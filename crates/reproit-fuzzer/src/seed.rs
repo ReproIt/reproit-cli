@@ -68,6 +68,10 @@ impl SeededMutationalEngine {
         self.retained_action_paths.len()
     }
 
+    pub fn corpus(&self) -> &CaseStore {
+        &self.corpus
+    }
+
     fn build_actions(&mut self) -> Result<Vec<FuzzAction>, Error> {
         let mut actions = Vec::new();
         let workloads = self.campaign.file.workload.clone();

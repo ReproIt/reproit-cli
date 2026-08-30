@@ -5,7 +5,7 @@ use std::{
 
 use reproit_core::model::{FuzzAction, FuzzCampaign, FuzzSignal};
 
-use crate::{Error, ErrorCode};
+use crate::{Error, ErrorCode, case_plan::CaseStore};
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum IsolationScope {
@@ -22,6 +22,10 @@ pub trait TargetAdapter {
 
     fn payload_bytes(&self, _action: &FuzzAction) -> Result<u64, Error> {
         Ok(0)
+    }
+
+    fn sync_corpus(&mut self, _corpus: &CaseStore) -> Result<(), Error> {
+        Ok(())
     }
 
     fn set_operation_timeout(&mut self, _timeout: Duration) -> Result<(), Error> {

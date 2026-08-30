@@ -12,6 +12,7 @@ use reproit_fuzzer::{
     campaign::CampaignFile,
     case_plan::CaseStore,
     runner::{Cancellation, CaseRunner},
+    seed::{FuzzEngine, SeededMutationalEngine},
 };
 
 #[test]
@@ -84,6 +85,59 @@ fn native_process_runs_http_oracle_and_removes_case_state() {
     assert_eq!(result.root_service.as_deref(), Some("orders"));
     let case_root = workspace.path().join(".reproit/fuzz-cases");
     assert_eq!(fs::read_dir(case_root).expect("case root").count(), 0);
+}
+
+#[test]
+fn native_process_receives_mutated_engine_payloads() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    fs::create_dir_all(workspace.path().join("bin")).expect("binary directory");
+    fs::create_dir(workspace.path().join("seed")).expect("seed World");
+    fs::write(workspace.path().join("payload.bin"), b"payload").expect("payload");
+    let program_name = if cfg!(windows) {
+        "bin/service.exe"
+    } else {
+        "bin/service"
+    };
+    let target_program = workspace.path().join(program_name);
+    fs::copy(env!("CARGO_BIN_EXE_fixture-http-service"), &target_program).expect("fixture service");
+    make_executable(&target_program);
+    let campaign_text = support::campaign_text(program_name, available_port()).replace(
+        "path = \"/checkout\"",
+        "path = \"/checkout\"\nbody_template = \"payload.bin\"",
+    );
+    let campaign = CampaignFile::parse(&campaign_text).expect("campaign");
+    let prepared = campaign
+        .prepare(
+            workspace.path(),
+            support::CAMPAIGN_ID.parse().expect("campaign ID"),
+        )
+        .expect("prepared campaign");
+    let corpus = CaseStore::load(workspace.path(), &campaign).expect("corpus");
+    let mut engine =
+        SeededMutationalEngine::new(prepared.clone(), corpus.clone(), 17).expect("engine");
+    let plan = engine.next_case().expect("case plan").expect("one case");
+    let action = plan
+        .actions
+        .iter()
+        .find(|action| matches!(action, FuzzAction::SendHttp { .. }))
+        .expect("HTTP action");
+    let mutated_bytes = match action {
+        FuzzAction::SendHttp { body_digest, .. } => engine.corpus().get(*body_digest),
+        _ => None,
+    }
+    .expect("mutated payload");
+    assert_ne!(mutated_bytes, b"payload");
+
+    let mut adapter = NativeProcessAdapter::new(
+        workspace.path(),
+        campaign,
+        corpus,
+        None,
+        prepared.contract.campaign_id,
+    )
+    .expect("process adapter");
+    adapter.sync_corpus(engine.corpus()).expect("corpus sync");
+    assert_eq!(adapter.payload_bytes(action).expect("payload size"), 7);
 }
 
 #[test]

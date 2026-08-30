@@ -203,6 +203,7 @@ pub fn run_campaign(
         let Some(plan) = engine.next_case()? else {
             break;
         };
+        runner.adapter_mut().sync_corpus(engine.corpus())?;
         let now = current_timestamp()?;
         let issuer = FuzzContextIssuer::new(launch.campaign_grant.clone(), &now)?;
         let context = issuer.issue(
