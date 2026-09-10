@@ -7,13 +7,12 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
+reproit-sdk-platform.workspace = true
 reproit-core.workspace = true
 reproit-cloud-api.workspace = true
-reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-thiserror.workspace = true
 time.workspace = true
 toml.workspace = true
 uuid.workspace = true
@@ -67,3 +66,7 @@ path = "../../tests/process_adapter.rs"
 [[test]]
 name = "runner"
 path = "../../tests/runner.rs"
+
+[[test]]
+name = "search"
+path = "../../tests/search.rs"

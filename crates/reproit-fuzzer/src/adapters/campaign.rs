@@ -55,6 +55,14 @@ impl CampaignAdapter {
             Self::Oci(adapter) => adapter.set_context(context),
         }
     }
+
+    pub fn set_corpus(&mut self, corpus: CaseStore) {
+        match self {
+            Self::Kubernetes(adapter) => adapter.set_corpus(corpus),
+            Self::Native(adapter) => adapter.set_corpus(corpus),
+            Self::Oci(adapter) => adapter.set_corpus(corpus),
+        }
+    }
 }
 
 impl TargetAdapter for CampaignAdapter {

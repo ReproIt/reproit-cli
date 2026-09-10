@@ -4,6 +4,11 @@ The fuzzer engine uses one host-neutral `TargetAdapter` contract.
 An adapter validates a campaign, restores a seed World, starts a case, applies
 actions, observes signals, and cleans up.
 
+The search backend is separate from the target adapter. The built-in backend
+creates Repro Case Plans. AFL++ and libFuzzer generate inputs for a customer
+fuzz harness. The adapter still controls the target environment and bounded
+fault actions.
+
 The engine calls cleanup after success, failure, timeout, cancellation, and process-start errors.
 An adapter must treat repeated cleanup as a completed operation.
 An adapter must return action errors to the engine.
@@ -33,6 +38,11 @@ bounded delivered-work buffer. A broker integration can translate that value to
 its native metadata map without changing the Case Plan contract. The adapter
 supports controlled delivery, duplication, removal, and cleanup.
 
+HTTP faults also support connection reset, bounded partial reads and writes,
+response truncation, and bounded request timeout changes. Queue faults support
+reordering and redelivery through bounded duplication. Each fault is an
+explicit action with a campaign limit.
+
 ## OCI and Kubernetes
 
 The OCI adapter accepts only digest-pinned service images. It invokes Docker or
@@ -44,7 +54,7 @@ containers, network, queue state, and case directory.
 
 The Kubernetes adapter accepts a validated namespace prefix and digest-pinned
 service images. It uses the active `kubectl` context. Each case gets a generated
-namespace whose name includes the Cloud campaign ID, a same-namespace
+namespace whose name includes the local campaign ID, a same-namespace
 NetworkPolicy, Deployments, Services, and bounded port-forward processes. The
 local seed World must be empty. Each pod gets an `emptyDir` World at
 `/reproit/world`, and the immutable image defines its initial filesystem.

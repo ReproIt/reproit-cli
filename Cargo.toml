@@ -10,14 +10,13 @@ rust-version = "1.94.0"
 version = "1.0.0"
 
 [workspace.dependencies]
-reproit-core = { git = "https://github.com/ReproIt/reproit-core", rev = "e8d4b9be18aad9d94aae530b076339c4c795f8e5", version = "=1.0.0" }
-reproit-cloud-api = { git = "https://github.com/ReproIt/reproit-core", rev = "e8d4b9be18aad9d94aae530b076339c4c795f8e5", version = "=1.0.0" }
-reqwest = { version = "=0.13.4", default-features = false, features = ["blocking", "rustls"] }
+reproit-sdk-platform = { git = "https://github.com/ReproIt/reproit-sdk", rev = "51ddebda3f0e7a6acddb59b718b881f6b5571a44" }
+reproit-core = { git = "https://github.com/ReproIt/reproit-core", rev = "8d026203b29881fe216fa3196a242a61cb850eac", version = "=1.0.0" }
+reproit-cloud-api = { git = "https://github.com/ReproIt/reproit-core", rev = "8d026203b29881fe216fa3196a242a61cb850eac", version = "=1.0.0" }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.151"
 sha2 = "=0.11.0"
 tempfile = "=3.27.0"
-thiserror = "=2.0.19"
 time = { version = "=0.3.55", default-features = false, features = ["formatting", "parsing", "std"] }
 toml = "=1.1.4"
 uuid = { version = "=1.24.0", default-features = false, features = ["std"] }

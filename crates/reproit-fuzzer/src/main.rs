@@ -2,10 +2,11 @@ use std::{env, fs, io, path::Path, process::ExitCode};
 
 use reproit_core::canonical;
 use reproit_fuzzer::{
-    campaign::CampaignFile,
+    campaign::{CampaignFile, TargetEnvironment},
     case_plan::CaseStore,
-    coordinator::{CampaignLaunch, CloudCaseReporter, run_campaign},
+    coordinator::{CampaignLaunch, LocalCaseReporter, run_campaign},
     runner::Cancellation,
+    search,
 };
 
 fn main() -> ExitCode {
@@ -47,8 +48,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Some("run") => {
+            if campaign.search.engine != search::SearchEngine::BuiltIn {
+                return run_external_search(workspace, &campaign);
+            }
             let launch = CampaignLaunch::read(io::stdin().lock())?;
-            let mut reporter = CloudCaseReporter::new(&launch)?;
+            let mut reporter = LocalCaseReporter;
             let summary = run_campaign(
                 workspace,
                 campaign,
@@ -62,6 +66,33 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             );
             Ok(())
         }
-        _ => Err("The operation must be validate, describe, or run.".into()),
+        Some("search") => run_external_search(workspace, &campaign),
+        _ => Err("The operation must be validate, describe, run, or search.".into()),
     }
+}
+
+fn run_external_search(
+    workspace: &Path,
+    campaign: &CampaignFile,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let limits = campaign.execution_limits();
+    let launch = if campaign.target_environment == TargetEnvironment::Production {
+        Some(CampaignLaunch::read(io::stdin().lock())?)
+    } else {
+        None
+    };
+    let authorization = launch
+        .as_ref()
+        .and_then(|launch| launch.production_authorization.as_deref());
+    let result = search::run(workspace, campaign, &limits, authorization)?
+        .ok_or("The campaign uses the built-in search engine.")?;
+    println!(
+        "Search complete: {} findings, status {}, elapsed {} ms, executions {:?}, coverage edges {:?}.",
+        result.findings.len(),
+        result.status,
+        result.stats.elapsed_millis,
+        result.stats.executions,
+        result.stats.coverage_edges,
+    );
+    Ok(())
 }

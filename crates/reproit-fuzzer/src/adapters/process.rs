@@ -3,7 +3,7 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    process::{Child, ChildStderr, ChildStdout, Command, Stdio},
+    process::{ChildStderr, ChildStdout, Command, Stdio},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -26,6 +26,8 @@ use crate::{
     limits::ExecutionLimits,
     platform,
 };
+
+use reproit_sdk_platform::process::{CLEANUP_TIMEOUT, ProcessTree, finish_reader};
 
 const START_WAIT: Duration = Duration::from_secs(5);
 
@@ -63,7 +65,7 @@ impl ProcessCase {
 }
 
 struct ProcessSlot {
-    child: Option<Child>,
+    child: Option<ProcessTree>,
     config: ServiceTarget,
     output: Vec<JoinHandle<OutputCapture>>,
     program: PathBuf,
@@ -73,14 +75,19 @@ struct ProcessSlot {
 struct HttpFault {
     delay: Duration,
     drop: bool,
+    partial_bytes: Option<usize>,
     duplicate: u16,
+    reset: bool,
     status: Option<u16>,
+    timeout: Option<Duration>,
+    truncate_bytes: Option<usize>,
 }
 
 #[derive(Debug, Default)]
 struct QueueFault {
     drop: bool,
     duplicate: u16,
+    reorder: bool,
 }
 
 #[derive(Debug)]
@@ -117,6 +124,10 @@ impl NativeProcessAdapter {
         self.context = context;
     }
 
+    pub fn set_corpus(&mut self, corpus: CaseStore) {
+        self.corpus = corpus;
+    }
+
     fn spawn_process(
         case_directory: &Path,
         slot: &mut ProcessSlot,
@@ -125,21 +136,20 @@ impl NativeProcessAdapter {
         if slot.child.is_some() {
             return Err(Error::adapter("The service process already exists."));
         }
-        let mut child = Command::new(&slot.program)
+        let mut command = Command::new(&slot.program);
+        command
             .args(&slot.config.arguments)
             .current_dir(case_directory)
             .env("REPROIT_FUZZ_TARGET", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+            .stderr(Stdio::piped());
+        let mut child = ProcessTree::spawn(command)?;
         let stdout = child
-            .stdout
-            .take()
+            .take_stdout()
             .ok_or_else(|| Error::adapter("The service output stream is unavailable."))?;
         let stderr = child
-            .stderr
-            .take()
+            .take_stderr()
             .ok_or_else(|| Error::adapter("The service error stream is unavailable."))?;
         slot.output.push(drain_output(stdout, max_output_bytes));
         slot.output.push(drain_error(stderr, max_output_bytes));
@@ -149,10 +159,7 @@ impl NativeProcessAdapter {
 
     fn stop_process(slot: &mut ProcessSlot) -> Result<(), Error> {
         if let Some(mut child) = slot.child.take() {
-            if child.try_wait()?.is_none() {
-                child.kill()?;
-            }
-            child.wait()?;
+            child.terminate()?;
         }
         Ok(())
     }
@@ -174,6 +181,12 @@ impl NativeProcessAdapter {
         deadline.wait(fault.delay)?;
         if fault.drop {
             case.signals.push(FuzzSignal::RequestTimeout {
+                service: target.to_owned(),
+            });
+            return Ok(());
+        }
+        if fault.reset {
+            case.signals.push(FuzzSignal::InvalidHttpResponse {
                 service: target.to_owned(),
             });
             return Ok(());
@@ -200,10 +213,33 @@ impl NativeProcessAdapter {
                     method,
                     parent_operation: None,
                     path,
-                    timeout: deadline.remaining()?,
+                    partial_bytes: fault.partial_bytes,
+                    timeout: fault.timeout.map_or_else(
+                        || deadline.remaining(),
+                        |timeout| deadline.remaining().map(|remaining| remaining.min(timeout)),
+                    )?,
                 },
                 usize::try_from(self.limits.max_output_bytes).unwrap_or(usize::MAX),
-            )?;
+            );
+            let response = match response {
+                Ok(response) => response,
+                Err(_) if fault.timeout.is_some() => {
+                    case.signals.push(FuzzSignal::RequestTimeout {
+                        service: target.to_owned(),
+                    });
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            if fault
+                .truncate_bytes
+                .is_some_and(|maximum| response.body.len() > maximum)
+            {
+                case.signals.push(FuzzSignal::InvalidHttpResponse {
+                    service: target.to_owned(),
+                });
+                continue;
+            }
             case.signals.push(FuzzSignal::HttpStatus {
                 service: target.to_owned(),
                 status: response.status,
@@ -245,6 +281,9 @@ impl NativeProcessAdapter {
             .get(payload_digest)
             .ok_or_else(|| Error::adapter("The queue payload is missing."))?;
         adapter.deliver(payload.to_vec(), self.context.as_deref(), None)?;
+        if fault.reorder {
+            adapter.reorder();
+        }
         for _ in 1..fault.duplicate.max(1) {
             adapter.duplicate_front()?;
         }
@@ -397,6 +436,8 @@ impl TargetAdapter for NativeProcessAdapter {
         Ok(())
     }
 
+    // Keep the exhaustive action dispatch at the adapter boundary.
+    #[allow(clippy::too_many_lines)]
     fn apply(&mut self, case: &mut Self::Case, action: &FuzzAction) -> Result<(), Error> {
         match action {
             FuzzAction::SendHttp {
@@ -421,6 +462,41 @@ impl TargetAdapter for NativeProcessAdapter {
             }
             FuzzAction::HttpDrop { target, .. } => {
                 case.faults.entry(target.clone()).or_default().drop = true;
+                Ok(())
+            }
+            FuzzAction::HttpReset { target, .. } => {
+                case.faults.entry(target.clone()).or_default().reset = true;
+                Ok(())
+            }
+            FuzzAction::HttpPartial {
+                maximum_bytes,
+                target,
+                ..
+            } => {
+                case.faults.entry(target.clone()).or_default().partial_bytes =
+                    Some(usize::try_from(*maximum_bytes).map_err(|_| {
+                        Error::new(ErrorCode::Bounds, "The partial I/O limit is invalid.")
+                    })?);
+                Ok(())
+            }
+            FuzzAction::HttpTruncate {
+                maximum_bytes,
+                target,
+                ..
+            } => {
+                case.faults
+                    .entry(target.clone())
+                    .or_default()
+                    .truncate_bytes = Some(usize::try_from(*maximum_bytes).map_err(|_| {
+                    Error::new(ErrorCode::Bounds, "The truncation limit is invalid.")
+                })?);
+                Ok(())
+            }
+            FuzzAction::HttpTimeout {
+                maximum_ms, target, ..
+            } => {
+                case.faults.entry(target.clone()).or_default().timeout =
+                    Some(Duration::from_millis(*maximum_ms));
                 Ok(())
             }
             FuzzAction::HttpDuplicate { count, target, .. } => {
@@ -450,6 +526,14 @@ impl TargetAdapter for NativeProcessAdapter {
                     return Err(Error::adapter("The queue target is not allowlisted."));
                 }
                 case.queue_faults.entry(key).or_default().duplicate = *count;
+                Ok(())
+            }
+            FuzzAction::QueueReorder { queue, target, .. } => {
+                let key = (target.clone(), queue.clone());
+                if !case.queues.contains_key(&key) {
+                    return Err(Error::adapter("The queue target is not allowlisted."));
+                }
+                case.queue_faults.entry(key).or_default().reorder = true;
                 Ok(())
             }
             FuzzAction::ProcessPause {
@@ -566,9 +650,9 @@ fn drain(mut stream: impl Read, maximum_bytes: u64) -> OutputCapture {
 }
 
 fn join_output(slot: &mut ProcessSlot) -> Result<(), Error> {
+    let deadline = Instant::now() + CLEANUP_TIMEOUT;
     for handle in slot.output.drain(..) {
-        let output = handle
-            .join()
+        let output = finish_reader(handle, deadline)
             .map_err(|_| Error::adapter("The output reader stopped unexpectedly."))?;
         if output.overflow {
             return Err(Error::new(

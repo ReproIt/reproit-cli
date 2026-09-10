@@ -11,6 +11,44 @@ fn main() -> ExitCode {
     let Some(address) = env::args().nth(1) else {
         return ExitCode::FAILURE;
     };
+    if address == "--search-output" {
+        let count = env::args()
+            .nth(2)
+            .unwrap()
+            .parse::<usize>()
+            .unwrap()
+            .min(65_536);
+        std::io::stdout().write_all(&vec![b'x'; count]).unwrap();
+        return ExitCode::SUCCESS;
+    }
+    if address == "--search-descendant" {
+        let marker = env::args().nth(2).unwrap();
+        let mut child = std::process::Command::new(env::current_exe().unwrap())
+            .args(["--search-wait", &marker])
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !std::path::Path::new(&marker).exists() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        if env::args().nth(3).as_deref() == Some("wait") {
+            child.wait().unwrap();
+        } else {
+            std::thread::spawn(move || child.wait().unwrap());
+        }
+        return ExitCode::SUCCESS;
+    }
+    if address == "--search-wait" {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        std::fs::write(
+            env::args().nth(2).unwrap(),
+            listener.local_addr().unwrap().port().to_string(),
+        )
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        return ExitCode::SUCCESS;
+    }
     let Ok(listener) = TcpListener::bind(address) else {
         return ExitCode::FAILURE;
     };

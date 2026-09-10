@@ -17,6 +17,7 @@ use reproit_fuzzer::{
 };
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn oci_adapter_runs_an_immutable_image_and_cleans_up() {
     let Ok(image) = std::env::var("REPROIT_TEST_OCI_IMAGE") else {
         eprintln!("OCI conformance skipped because REPROIT_TEST_OCI_IMAGE is not set");
@@ -106,6 +107,7 @@ fn oci_adapter_runs_an_immutable_image_and_cleans_up() {
             method: "GET",
             parent_operation: None,
             path: "/",
+            partial_bytes: None,
             timeout: std::time::Duration::from_secs(2),
         },
         1_024,

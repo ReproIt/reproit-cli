@@ -1,6 +1,11 @@
 mod support;
 
-use std::{fs, net::TcpListener, path::PathBuf};
+use std::{
+    fs,
+    net::TcpListener,
+    path::PathBuf,
+    sync::{Mutex, OnceLock},
+};
 
 use reproit_cloud_api::{FuzzCampaignGrant, FuzzCampaignGrantFormat, FuzzCaseAccepted};
 use reproit_core::model::FuzzCaseState;
@@ -37,6 +42,7 @@ impl CaseReporter for Reporter {
 
 #[test]
 fn coordinator_runs_and_reports_one_bounded_native_case() {
+    let _guard = coordinator_test_lock();
     let workspace = tempfile::tempdir().expect("campaign workspace");
     fs::create_dir_all(workspace.path().join("bin")).expect("binary directory");
     fs::create_dir(workspace.path().join("seed")).expect("seed World");
@@ -54,7 +60,7 @@ fn coordinator_runs_and_reports_one_bounded_native_case() {
         support::campaign_text(program_name, port).replace("max_cases = 10", "max_cases = 1");
     let campaign = CampaignFile::parse(&text).expect("campaign");
     let launch = CampaignLaunch {
-        bearer_token: "test-bearer".to_owned(),
+        bearer_token: "test-token".to_owned(),
         campaign_grant: FuzzCampaignGrant {
             campaign_id: support::CAMPAIGN_ID.parse().expect("campaign ID"),
             expires_at: "2098-01-01T00:00:00.000Z".parse().expect("expiry"),
@@ -67,7 +73,7 @@ fn coordinator_runs_and_reports_one_bounded_native_case() {
                 .parse()
                 .expect("service ID"),
         },
-        cloud_origin: "https://cloud.reproit.test".to_owned(),
+        cloud_origin: "https://cloud.invalid/".to_owned(),
         format: "reproit.fuzz-launch.v1".to_owned(),
         production_authorization: None,
         seed: 7,
@@ -98,6 +104,7 @@ fn coordinator_runs_and_reports_one_bounded_native_case() {
 
 #[test]
 fn coordinator_reports_a_nondeterministic_replay_as_unstable() {
+    let _guard = coordinator_test_lock();
     let workspace = tempfile::tempdir().expect("campaign workspace");
     fs::create_dir_all(workspace.path().join("bin")).expect("binary directory");
     fs::create_dir(workspace.path().join("seed")).expect("seed World");
@@ -145,7 +152,7 @@ fn coordinator_reports_a_nondeterministic_replay_as_unstable() {
 
 fn test_launch() -> CampaignLaunch {
     CampaignLaunch {
-        bearer_token: "test-bearer".to_owned(),
+        bearer_token: "test-token".to_owned(),
         campaign_grant: FuzzCampaignGrant {
             campaign_id: support::CAMPAIGN_ID.parse().expect("campaign ID"),
             expires_at: "2098-01-01T00:00:00.000Z".parse().expect("expiry"),
@@ -158,7 +165,7 @@ fn test_launch() -> CampaignLaunch {
                 .parse()
                 .expect("service ID"),
         },
-        cloud_origin: "https://cloud.reproit.test".to_owned(),
+        cloud_origin: "https://cloud.invalid/".to_owned(),
         format: "reproit.fuzz-launch.v1".to_owned(),
         production_authorization: None,
         seed: 7,
@@ -168,6 +175,13 @@ fn test_launch() -> CampaignLaunch {
 fn available_port() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").expect("ephemeral port");
     listener.local_addr().expect("local address").port()
+}
+
+fn coordinator_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .expect("test lock")
 }
 
 #[cfg(unix)]

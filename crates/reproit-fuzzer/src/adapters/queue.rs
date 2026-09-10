@@ -83,6 +83,12 @@ impl QueueAdapter {
         self.queued.pop_front().is_some()
     }
 
+    pub fn reorder(&mut self) {
+        if let Some(work) = self.queued.pop_back() {
+            self.queued.push_front(work);
+        }
+    }
+
     pub fn clear(&mut self) {
         self.queued.clear();
     }

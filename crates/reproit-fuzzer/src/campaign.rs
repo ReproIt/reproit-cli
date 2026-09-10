@@ -21,6 +21,7 @@ use crate::{
     limits::{
         ExecutionLimits, MAX_FAULT_DURATION_MS, MAX_OUTPUT_BYTES, MAX_PROCESSES, MAX_RESTARTS,
     },
+    search::SearchConfig,
 };
 
 const CAMPAIGN_FORMAT: &str = "reproit.fuzz-campaign.v1";
@@ -112,6 +113,21 @@ pub enum FaultPolicy {
     HttpDrop {
         target: String,
     },
+    HttpReset {
+        target: String,
+    },
+    HttpPartial {
+        maximum_bytes: u64,
+        target: String,
+    },
+    HttpTruncate {
+        maximum_bytes: u64,
+        target: String,
+    },
+    HttpTimeout {
+        maximum_ms: u64,
+        target: String,
+    },
     HttpDuplicate {
         maximum_count: u16,
         target: String,
@@ -126,6 +142,10 @@ pub enum FaultPolicy {
     },
     QueueDuplicate {
         maximum_count: u16,
+        queue: String,
+        target: String,
+    },
+    QueueReorder {
         queue: String,
         target: String,
     },
@@ -162,6 +182,8 @@ pub struct CampaignFile {
     pub name: String,
     pub oracle: Vec<OraclePolicy>,
     pub project_id: String,
+    #[serde(default)]
+    pub search: SearchConfig,
     pub service_id: String,
     pub target: CampaignTarget,
     #[serde(default)]
@@ -273,6 +295,7 @@ impl CampaignFile {
             return Err(Error::campaign("The campaign structure is invalid."));
         }
         self.execution_limits().validate()?;
+        self.search.validate()?;
         validate_relative_path(&self.target.seed_world)?;
         let services = self.validate_services()?;
         self.validate_workloads(&services)?;
@@ -499,6 +522,8 @@ impl CampaignFile {
         Ok(())
     }
 
+    // Keep the fault policy validation together with the service allowlist checks.
+    #[allow(clippy::too_many_lines)]
     fn validate_faults(&self, services: &BTreeSet<&str>) -> Result<(), Error> {
         for fault in &self.fault_policy {
             if self.adapter == "kubernetes" && matches!(fault, FaultPolicy::ProcessPause { .. }) {
@@ -511,6 +536,30 @@ impl CampaignFile {
                 | FaultPolicy::ProcessPause { maximum_ms, target } => {
                     if *maximum_ms == 0 || *maximum_ms > self.limits.max_fault_duration_ms {
                         return Err(Error::campaign("A fault duration is invalid."));
+                    }
+                    target
+                }
+                FaultPolicy::HttpTimeout { maximum_ms, target } => {
+                    if *maximum_ms == 0 || *maximum_ms > self.limits.max_fault_duration_ms {
+                        return Err(Error::campaign("A timeout fault is invalid."));
+                    }
+                    target
+                }
+                FaultPolicy::HttpTruncate {
+                    maximum_bytes,
+                    target,
+                } => {
+                    if *maximum_bytes == 0 || *maximum_bytes > self.limits.max_payload_bytes {
+                        return Err(Error::campaign("A truncation fault is invalid."));
+                    }
+                    target
+                }
+                FaultPolicy::HttpPartial {
+                    maximum_bytes,
+                    target,
+                } => {
+                    if *maximum_bytes == 0 || *maximum_bytes > self.limits.max_payload_bytes {
+                        return Err(Error::campaign("A partial I/O limit is invalid."));
                     }
                     target
                 }
@@ -545,6 +594,23 @@ impl CampaignFile {
                     }
                     target
                 }
+                FaultPolicy::QueueReorder { queue, target } => {
+                    if !valid_component(queue)
+                        || !self.workload.iter().any(|workload| {
+                            matches!(
+                                workload,
+                                Workload::Queue {
+                                    queue: allowed_queue,
+                                    target: allowed_target,
+                                    ..
+                                } if allowed_queue == queue && allowed_target == target
+                            )
+                        })
+                    {
+                        return Err(Error::campaign("A queue reorder fault is invalid."));
+                    }
+                    target
+                }
                 FaultPolicy::HttpError { status, target } => {
                     if !(400..=599).contains(status) {
                         return Err(Error::campaign("An HTTP error status is invalid."));
@@ -552,6 +618,7 @@ impl CampaignFile {
                     target
                 }
                 FaultPolicy::HttpDrop { target }
+                | FaultPolicy::HttpReset { target }
                 | FaultPolicy::QueueDrop { target, .. }
                 | FaultPolicy::ProcessRestart { target }
                 | FaultPolicy::ProcessTerminate { target } => target,

@@ -1,4 +1,7 @@
-use std::{collections::BTreeSet, str::FromStr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    str::FromStr,
+};
 
 use reproit_core::{
     canonical,
@@ -32,8 +35,11 @@ pub struct SeededMutationalEngine {
     case_index: u64,
     corpus: CaseStore,
     random: DeterministicRandom,
+    plan_payloads: BTreeMap<Digest, Vec<Digest>>,
+    payload_scores: BTreeMap<Digest, u64>,
     retained_action_paths: BTreeSet<Digest>,
     retained_failures: BTreeSet<Digest>,
+    single_fault_found: bool,
 }
 
 impl SeededMutationalEngine {
@@ -59,8 +65,11 @@ impl SeededMutationalEngine {
             case_index: 0,
             corpus,
             random: DeterministicRandom::new(seed),
+            plan_payloads: BTreeMap::new(),
+            payload_scores: BTreeMap::new(),
             retained_action_paths: BTreeSet::new(),
             retained_failures: BTreeSet::new(),
+            single_fault_found: false,
         })
     }
 
@@ -68,10 +77,28 @@ impl SeededMutationalEngine {
         self.retained_action_paths.len()
     }
 
+    pub fn unique_failures(&self) -> usize {
+        self.retained_failures.len()
+    }
+
+    pub fn corpus(&self) -> CaseStore {
+        self.corpus.clone()
+    }
+
     fn build_actions(&mut self) -> Result<Vec<FuzzAction>, Error> {
         let mut actions = Vec::new();
         let workloads = self.campaign.file.workload.clone();
-        for workload in &workloads {
+        let maximum_actions = usize::from(self.campaign.limits.campaign.max_actions_per_case);
+        let fault_count = if self.campaign.file.fault_policy.is_empty() {
+            0
+        } else if self.single_fault_found && self.campaign.file.fault_policy.len() > 1 {
+            2
+        } else {
+            1
+        };
+        let workload_limit = maximum_actions.saturating_sub(fault_count);
+        let mut payloads = Vec::new();
+        for workload in workloads.iter().take(workload_limit) {
             match workload {
                 Workload::Http {
                     body_template,
@@ -83,7 +110,8 @@ impl SeededMutationalEngine {
                         .as_ref()
                         .and_then(|path| self.corpus.digest_for_path(path))
                         .unwrap_or_else(|| Digest::of(&[]));
-                    let body_digest = self.mutated_payload_digest(base_digest)?;
+                    let body_digest = self.payload_for_case(base_digest)?;
+                    payloads.push(body_digest);
                     actions.push(FuzzAction::SendHttp {
                         body_digest,
                         method: method.clone(),
@@ -101,7 +129,8 @@ impl SeededMutationalEngine {
                         .as_ref()
                         .and_then(|path| self.corpus.digest_for_path(path))
                         .unwrap_or_else(|| Digest::of(&[]));
-                    let payload_digest = self.mutated_payload_digest(base_digest)?;
+                    let payload_digest = self.payload_for_case(base_digest)?;
+                    payloads.push(payload_digest);
                     actions.push(FuzzAction::SendQueue {
                         payload_digest,
                         queue: queue.clone(),
@@ -111,7 +140,7 @@ impl SeededMutationalEngine {
                 }
             }
         }
-        if let Some(policy) = self.random_choice_fault().cloned() {
+        for policy in self.selected_faults(fault_count) {
             actions.push(action_from_policy(&policy, &mut self.random));
         }
         self.random.shuffle(&mut actions);
@@ -126,25 +155,107 @@ impl SeededMutationalEngine {
     }
 
     fn mutated_payload_digest(&mut self, fallback: Digest) -> Result<Digest, Error> {
-        let Some(original) = self.corpus.get(fallback) else {
+        let base = self.choose_base_digest(fallback);
+        let Some(original) = self.corpus.get(base) else {
             return Ok(fallback);
         };
         let mut bytes = original.to_vec();
-        if !bytes.is_empty() {
-            let index = self.random.index(bytes.len());
-            bytes[index] ^= 1_u8 << (self.random.next_u64() % 8);
+        if bytes.is_empty() && self.corpus.dictionary().is_empty() {
+            return Ok(base);
+        }
+        match self.random.next_u64() % 7 {
+            0 if !bytes.is_empty() => {
+                let index = self.random.index(bytes.len());
+                bytes[index] ^= 1_u8 << (self.random.next_u64() % 8);
+            }
+            1 if !bytes.is_empty() => {
+                let index = self.random.index(bytes.len());
+                bytes[index] = self.random_byte();
+            }
+            2 => {
+                let index = self.random.index(bytes.len().saturating_add(1));
+                bytes.insert(index, self.random_byte());
+            }
+            3 if !bytes.is_empty() => {
+                bytes.remove(self.random.index(bytes.len()));
+            }
+            4 if bytes.len() > 1 => {
+                let start = self.random.index(bytes.len());
+                let end = start + self.random.index(bytes.len() - start) + 1;
+                let chunk = bytes[start..end].to_vec();
+                bytes.splice(end..end, chunk);
+            }
+            5 if !self.corpus.dictionary().is_empty() => {
+                let digest =
+                    self.corpus.dictionary()[self.random.index(self.corpus.dictionary().len())];
+                if let Some(token) = self.corpus.get(digest) {
+                    let index = self.random.index(bytes.len().saturating_add(1));
+                    bytes.splice(index..index, token.iter().copied());
+                }
+            }
+            _ if bytes.is_empty() => bytes.push(self.random_byte()),
+            _ => self.random.shuffle(&mut bytes),
         }
         self.corpus
             .insert(bytes, self.campaign.limits.campaign.max_payload_bytes)
     }
 
-    fn random_choice_fault(&mut self) -> Option<&FaultPolicy> {
-        let policies = &self.campaign.file.fault_policy;
-        if policies.is_empty() {
-            None
-        } else {
-            Some(&policies[self.random.index(policies.len())])
+    fn payload_for_case(&mut self, fallback: Digest) -> Result<Digest, Error> {
+        if self.case_index == 0 {
+            return Ok(fallback);
         }
+        self.mutated_payload_digest(fallback)
+    }
+
+    fn random_byte(&mut self) -> u8 {
+        self.random.next_u64().to_le_bytes()[0]
+    }
+
+    fn choose_base_digest(&mut self, fallback: Digest) -> Digest {
+        let digests = self
+            .corpus
+            .digests()
+            .filter(|digest| {
+                self.corpus
+                    .get(*digest)
+                    .is_some_and(|bytes| !bytes.is_empty())
+            })
+            .collect::<Vec<_>>();
+        if digests.is_empty() || !self.random.next_u64().is_multiple_of(4) {
+            return fallback;
+        }
+        let total_score = digests
+            .iter()
+            .map(|digest| self.payload_scores.get(digest).copied().unwrap_or(1))
+            .sum::<u64>();
+        let mut selected = self.random.next_u64() % total_score.max(1);
+        for digest in digests {
+            let score = self.payload_scores.get(&digest).copied().unwrap_or(1);
+            if selected < score {
+                return digest;
+            }
+            selected -= score;
+        }
+        fallback
+    }
+
+    fn selected_faults(&mut self, count: usize) -> Vec<FaultPolicy> {
+        let policies = &self.campaign.file.fault_policy;
+        if count == 0 || policies.is_empty() {
+            return Vec::new();
+        }
+        let first = self.random.index(policies.len());
+        let mut selected = vec![policies[first].clone()];
+        if count > 1 {
+            let mut second = self.random.index(policies.len());
+            if policies.len() > 1 {
+                while second == first {
+                    second = self.random.index(policies.len());
+                }
+            }
+            selected.push(policies[second].clone());
+        }
+        selected
     }
 }
 
@@ -180,6 +291,16 @@ impl FuzzEngine for SeededMutationalEngine {
         };
         plan.plan_digest = fuzz_plan_digest(&plan)?;
         plan.validate()?;
+        let payloads = plan
+            .actions
+            .iter()
+            .filter_map(|action| match action {
+                FuzzAction::SendHttp { body_digest, .. } => Some(*body_digest),
+                FuzzAction::SendQueue { payload_digest, .. } => Some(*payload_digest),
+                _ => None,
+            })
+            .collect();
+        self.plan_payloads.insert(plan.plan_digest, payloads);
         self.case_index += 1;
         Ok(Some(plan))
     }
@@ -192,10 +313,18 @@ impl FuzzEngine for SeededMutationalEngine {
                 "The result belongs to another campaign.",
             ));
         }
-        let action_path = result.plan_digest;
-        let fingerprint = canonical::digest(&result.signals)?;
-        self.retained_failures.insert(fingerprint);
-        self.retained_action_paths.insert(action_path);
+        if result.outcome == reproit_core::model::FuzzOutcome::Found {
+            let action_path = result.plan_digest;
+            let fingerprint = canonical::digest(&result.signals)?;
+            let is_new_failure = self.retained_failures.insert(fingerprint);
+            self.retained_action_paths.insert(action_path);
+            self.single_fault_found |= !result.signals.is_empty();
+            if is_new_failure && let Some(payloads) = self.plan_payloads.get(&result.plan_digest) {
+                for payload in payloads {
+                    *self.payload_scores.entry(*payload).or_default() += 1;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -256,6 +385,31 @@ fn action_from_policy(policy: &FaultPolicy, random: &mut DeterministicRandom) ->
             sequence: 0,
             target: target.clone(),
         },
+        FaultPolicy::HttpReset { target } => FuzzAction::HttpReset {
+            sequence: 0,
+            target: target.clone(),
+        },
+        FaultPolicy::HttpPartial {
+            maximum_bytes,
+            target,
+        } => FuzzAction::HttpPartial {
+            maximum_bytes: bounded_nonzero(random, *maximum_bytes),
+            sequence: 0,
+            target: target.clone(),
+        },
+        FaultPolicy::HttpTruncate {
+            maximum_bytes,
+            target,
+        } => FuzzAction::HttpTruncate {
+            maximum_bytes: bounded_nonzero(random, *maximum_bytes),
+            sequence: 0,
+            target: target.clone(),
+        },
+        FaultPolicy::HttpTimeout { maximum_ms, target } => FuzzAction::HttpTimeout {
+            maximum_ms: bounded_nonzero(random, *maximum_ms),
+            sequence: 0,
+            target: target.clone(),
+        },
         FaultPolicy::HttpDuplicate {
             maximum_count,
             target,
@@ -286,6 +440,11 @@ fn action_from_policy(policy: &FaultPolicy, random: &mut DeterministicRandom) ->
             sequence: 0,
             target: target.clone(),
         },
+        FaultPolicy::QueueReorder { queue, target } => FuzzAction::QueueReorder {
+            queue: queue.clone(),
+            sequence: 0,
+            target: target.clone(),
+        },
         FaultPolicy::ProcessPause { maximum_ms, target } => FuzzAction::ProcessPause {
             duration_ms: bounded_nonzero(random, *maximum_ms),
             sequence: 0,
@@ -312,10 +471,15 @@ fn set_sequence(action: &mut FuzzAction, value: u16) {
         | FuzzAction::SendQueue { sequence, .. }
         | FuzzAction::HttpDelay { sequence, .. }
         | FuzzAction::HttpDrop { sequence, .. }
+        | FuzzAction::HttpReset { sequence, .. }
+        | FuzzAction::HttpPartial { sequence, .. }
+        | FuzzAction::HttpTruncate { sequence, .. }
+        | FuzzAction::HttpTimeout { sequence, .. }
         | FuzzAction::HttpDuplicate { sequence, .. }
         | FuzzAction::HttpError { sequence, .. }
         | FuzzAction::QueueDrop { sequence, .. }
         | FuzzAction::QueueDuplicate { sequence, .. }
+        | FuzzAction::QueueReorder { sequence, .. }
         | FuzzAction::ProcessPause { sequence, .. }
         | FuzzAction::ProcessResume { sequence, .. }
         | FuzzAction::ProcessRestart { sequence, .. }

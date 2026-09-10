@@ -4,6 +4,7 @@ use std::fs;
 
 use reproit_fuzzer::{
     adapters::campaign::CampaignAdapter, campaign::CampaignFile, case_plan::CaseStore,
+    search::SearchEngine,
 };
 
 #[test]
@@ -25,6 +26,47 @@ fn unknown_fields_negative_limits_and_unsupported_actions_fail() {
         base.replace("max_cases = 10", "max_cases = -1"),
         base.replace("kind = \"http-delay\"", "kind = \"system-call\""),
     ] {
+        assert!(CampaignFile::parse(&invalid).is_err());
+    }
+}
+
+#[test]
+fn external_search_engine_config_is_scoped_to_a_relative_harness() {
+    let text = format!(
+        "{}\n[search]\nengine = \"afl-plus-plus\"\nprogram = \"bin/fuzz-target\"\n\n",
+        support::campaign_text("bin/service", 18_080)
+    );
+    let campaign = CampaignFile::parse(&text).expect("external search campaign");
+    assert_eq!(campaign.search.engine, SearchEngine::AflPlusPlus);
+    assert_eq!(
+        campaign.search.program.as_deref(),
+        Some(std::path::Path::new("bin/fuzz-target"))
+    );
+
+    let invalid = text.replace("bin/fuzz-target", "../fuzz-target");
+    assert!(CampaignFile::parse(&invalid).is_err());
+}
+
+#[test]
+fn new_lightweight_faults_require_allowlisted_targets() {
+    for kind in [
+        "http-reset",
+        "http-partial",
+        "http-truncate",
+        "http-timeout",
+    ] {
+        let replacement = match kind {
+            "http-partial" => "kind = \"http-partial\"\ntarget = \"orders\"\nmaximum_bytes = 32",
+            "http-truncate" => "kind = \"http-truncate\"\ntarget = \"orders\"\nmaximum_bytes = 32",
+            "http-timeout" => "kind = \"http-timeout\"\ntarget = \"orders\"\nmaximum_ms = 32",
+            _ => "kind = \"http-reset\"\ntarget = \"orders\"",
+        };
+        let text = support::campaign_text("bin/service", 18_080).replace(
+            "kind = \"http-delay\"\ntarget = \"orders\"\nmaximum_ms = 50",
+            replacement,
+        );
+        CampaignFile::parse(&text).expect("valid lightweight fault");
+        let invalid = text.replace("target = \"orders\"", "target = \"unknown\"");
         assert!(CampaignFile::parse(&invalid).is_err());
     }
 }

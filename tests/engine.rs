@@ -72,3 +72,22 @@ fn queue_workload_produces_a_bounded_delivered_work_action() {
         )
     }));
 }
+
+#[test]
+fn dictionary_entries_join_the_mutation_corpus() {
+    let workspace = tempfile::tempdir().expect("campaign workspace");
+    fs::create_dir(workspace.path().join("seed")).expect("seed");
+    fs::write(workspace.path().join("dictionary.txt"), b"alpha\nbeta\n").expect("dictionary");
+    let campaign_text = format!(
+        "{}\n[search]\ndictionary = [\"dictionary.txt\"]\n",
+        support::campaign_text("bin/service", 18_080)
+    );
+    let campaign = CampaignFile::parse(&campaign_text).expect("campaign");
+    let corpus = CaseStore::load(workspace.path(), &campaign).expect("corpus");
+    assert_eq!(corpus.dictionary().len(), 2);
+    assert!(corpus.dictionary().iter().all(|digest| {
+        corpus
+            .get(*digest)
+            .is_some_and(|bytes| bytes == b"alpha" || bytes == b"beta")
+    }));
+}

@@ -1,4 +1,4 @@
-use std::{io::Read, path::Path, str::FromStr, time::Duration as StandardDuration};
+use std::{io::Read, path::Path, str::FromStr, time::Instant};
 
 use reproit_cloud_api::{FuzzCampaignGrant, FuzzCaseAccepted};
 use reproit_core::{
@@ -6,7 +6,6 @@ use reproit_core::{
     identity::Timestamp,
     model::{FuzzCaseResult, FuzzCleanup, FuzzOutcome, FuzzResultFormat, Validate},
 };
-use reqwest::{StatusCode, Url, blocking::Client};
 use serde::Deserialize;
 use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -22,9 +21,8 @@ use crate::{
 
 const LAUNCH_FORMAT: &str = "reproit.fuzz-launch.v1";
 const MAX_LAUNCH_BYTES: u64 = 32 * 1_024;
-const MAX_CLOUD_RESPONSE_BYTES: u64 = 2 * 1_024 * 1_024;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CampaignLaunch {
     pub bearer_token: String,
@@ -62,97 +60,34 @@ impl CampaignLaunch {
     }
 }
 
-impl serde::Serialize for CampaignLaunch {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        use serde::ser::SerializeStruct as _;
-
-        let mut state = serializer.serialize_struct("CampaignLaunch", 6)?;
-        state.serialize_field("bearer_token", &self.bearer_token)?;
-        state.serialize_field("campaign_grant", &self.campaign_grant)?;
-        state.serialize_field("cloud_origin", &self.cloud_origin)?;
-        state.serialize_field("format", &self.format)?;
-        state.serialize_field("production_authorization", &self.production_authorization)?;
-        state.serialize_field("seed", &self.seed)?;
-        state.end()
-    }
-}
-
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct CampaignRunSummary {
     pub cases_found: u64,
     pub cases_reported: u64,
+    pub cases_unstable: u64,
+    pub unique_failures: u64,
+    pub elapsed_millis: u64,
+    pub first_finding_millis: Option<u64>,
 }
 
 pub trait CaseReporter {
     fn report(&mut self, result: &FuzzCaseResult) -> Result<FuzzCaseAccepted, Error>;
 }
 
-pub struct CloudCaseReporter {
-    bearer_token: String,
-    campaign_grant: FuzzCampaignGrant,
-    client: Client,
-    origin: Url,
-}
+pub struct LocalCaseReporter;
 
-impl CloudCaseReporter {
-    pub fn new(launch: &CampaignLaunch) -> Result<Self, Error> {
-        let origin = validate_cloud_origin(&launch.cloud_origin)?;
-        let client = Client::builder()
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(StandardDuration::from_secs(10))
-            .timeout(StandardDuration::from_secs(30))
-            .build()
-            .map_err(|_| cloud_error())?;
-        Ok(Self {
-            bearer_token: launch.bearer_token.clone(),
-            campaign_grant: launch.campaign_grant.clone(),
-            client,
-            origin,
-        })
-    }
-}
-
-impl CaseReporter for CloudCaseReporter {
+impl CaseReporter for LocalCaseReporter {
     fn report(&mut self, result: &FuzzCaseResult) -> Result<FuzzCaseAccepted, Error> {
-        if result.campaign_id != self.campaign_grant.campaign_id {
-            return Err(Error::campaign("The result belongs to another campaign."));
-        }
         result.validate()?;
-        let path = format!(
-            "/v1/fuzz-campaigns/{}/cases",
-            self.campaign_grant.campaign_id
-        );
-        let response = self
-            .client
-            .post(self.origin.join(&path).map_err(|_| cloud_error())?)
-            .bearer_auth(&self.bearer_token)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(canonical::canonical_bytes(result)?)
-            .send()
-            .map_err(|_| cloud_error())?;
-        if response.status() != StatusCode::OK {
-            return Err(cloud_error());
-        }
-        let mut bytes = Vec::new();
-        response
-            .take(MAX_CLOUD_RESPONSE_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| cloud_error())?;
-        if bytes.len() as u64 > MAX_CLOUD_RESPONSE_BYTES {
-            return Err(Error::new(
-                ErrorCode::Bounds,
-                "The Cloud response exceeds its byte limit.",
-            ));
-        }
-        let accepted: FuzzCaseAccepted = canonical::parse_strict(&bytes)?;
-        if accepted.campaign_id != result.campaign_id || accepted.case_id != result.case_id {
-            return Err(cloud_error());
-        }
-        Ok(accepted)
+        Ok(FuzzCaseAccepted {
+            campaign_id: result.campaign_id,
+            case_id: result.case_id,
+            state: if result.outcome == FuzzOutcome::Found {
+                reproit_core::model::FuzzCaseState::Found
+            } else {
+                reproit_core::model::FuzzCaseState::Complete
+            },
+        })
     }
 }
 
@@ -197,12 +132,18 @@ pub fn run_campaign(
     let mut summary = CampaignRunSummary {
         cases_found: 0,
         cases_reported: 0,
+        cases_unstable: 0,
+        unique_failures: 0,
+        elapsed_millis: 0,
+        first_finding_millis: None,
     };
+    let started = Instant::now();
 
     while !cancellation.is_cancelled() {
         let Some(plan) = engine.next_case()? else {
             break;
         };
+        runner.adapter_mut().set_corpus(engine.corpus());
         let now = current_timestamp()?;
         let issuer = FuzzContextIssuer::new(launch.campaign_grant.clone(), &now)?;
         let context = issuer.issue(
@@ -236,7 +177,14 @@ pub fn run_campaign(
         engine.record_result(&result)?;
         summary.cases_reported += 1;
         summary.cases_found += u64::from(result.outcome == FuzzOutcome::Found);
+        summary.cases_unstable += u64::from(result.outcome == FuzzOutcome::Unstable);
+        if result.outcome == FuzzOutcome::Found && summary.first_finding_millis.is_none() {
+            summary.first_finding_millis =
+                Some(started.elapsed().as_millis().try_into().unwrap_or(u64::MAX));
+        }
     }
+    summary.unique_failures = engine.unique_failures() as u64;
+    summary.elapsed_millis = started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
     Ok(summary)
 }
 
@@ -294,23 +242,4 @@ fn format_timestamp(value: OffsetDateTime) -> Result<Timestamp, Error> {
         .strip_suffix('Z')
         .ok_or_else(|| Error::new(ErrorCode::Protocol, "The current time is invalid."))?;
     Timestamp::from_str(&format!("{base}.{milliseconds:03}Z")).map_err(Into::into)
-}
-
-fn validate_cloud_origin(value: &str) -> Result<Url, Error> {
-    let origin = Url::parse(value).map_err(|_| cloud_error())?;
-    if origin.scheme() != "https"
-        || origin.host_str().is_none()
-        || !origin.username().is_empty()
-        || origin.password().is_some()
-        || origin.query().is_some()
-        || origin.fragment().is_some()
-        || origin.path() != "/"
-    {
-        return Err(cloud_error());
-    }
-    Ok(origin)
-}
-
-fn cloud_error() -> Error {
-    Error::new(ErrorCode::Protocol, "The Cloud campaign operation failed.")
 }

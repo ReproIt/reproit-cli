@@ -13,6 +13,7 @@ pub mod minimize;
 pub mod oracle;
 pub mod platform;
 pub mod runner;
+pub mod search;
 pub mod seed;
 
 pub use error::{Error, ErrorCode};

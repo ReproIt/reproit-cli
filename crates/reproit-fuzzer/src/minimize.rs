@@ -63,10 +63,15 @@ fn set_sequence(action: &mut FuzzAction, new_sequence: u16) {
         | FuzzAction::SendQueue { sequence, .. }
         | FuzzAction::HttpDelay { sequence, .. }
         | FuzzAction::HttpDrop { sequence, .. }
+        | FuzzAction::HttpReset { sequence, .. }
+        | FuzzAction::HttpPartial { sequence, .. }
+        | FuzzAction::HttpTruncate { sequence, .. }
+        | FuzzAction::HttpTimeout { sequence, .. }
         | FuzzAction::HttpDuplicate { sequence, .. }
         | FuzzAction::HttpError { sequence, .. }
         | FuzzAction::QueueDrop { sequence, .. }
         | FuzzAction::QueueDuplicate { sequence, .. }
+        | FuzzAction::QueueReorder { sequence, .. }
         | FuzzAction::ProcessPause { sequence, .. }
         | FuzzAction::ProcessResume { sequence, .. }
         | FuzzAction::ProcessRestart { sequence, .. }

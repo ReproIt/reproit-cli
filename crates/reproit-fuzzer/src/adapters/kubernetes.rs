@@ -52,14 +52,19 @@ pub struct KubernetesCase {
 struct HttpFault {
     delay: Duration,
     drop: bool,
+    partial_bytes: Option<usize>,
     duplicate: u16,
+    reset: bool,
     status: Option<u16>,
+    timeout: Option<Duration>,
+    truncate_bytes: Option<usize>,
 }
 
 #[derive(Debug, Default)]
 struct QueueFault {
     drop: bool,
     duplicate: u16,
+    reorder: bool,
 }
 
 impl KubernetesAdapter {
@@ -96,6 +101,10 @@ impl KubernetesAdapter {
 
     pub fn set_context(&mut self, context: Option<String>) {
         self.context = context;
+    }
+
+    pub fn set_corpus(&mut self, corpus: CaseStore) {
+        self.corpus = corpus;
     }
 
     fn command(&self, arguments: &[String]) -> Result<(), Error> {
@@ -310,6 +319,12 @@ impl KubernetesAdapter {
             });
             return Ok(());
         }
+        if fault.reset {
+            case.signals.push(FuzzSignal::InvalidHttpResponse {
+                service: target.to_owned(),
+            });
+            return Ok(());
+        }
         if let Some(status) = fault.status {
             case.signals.push(FuzzSignal::HttpStatus {
                 service: target.to_owned(),
@@ -331,10 +346,33 @@ impl KubernetesAdapter {
                     method,
                     parent_operation: None,
                     path,
-                    timeout: deadline.remaining()?,
+                    partial_bytes: fault.partial_bytes,
+                    timeout: fault.timeout.map_or_else(
+                        || deadline.remaining(),
+                        |timeout| deadline.remaining().map(|remaining| remaining.min(timeout)),
+                    )?,
                 },
                 usize::try_from(self.limits.max_output_bytes).unwrap_or(usize::MAX),
-            )?;
+            );
+            let response = match response {
+                Ok(response) => response,
+                Err(_) if fault.timeout.is_some() => {
+                    case.signals.push(FuzzSignal::RequestTimeout {
+                        service: target.to_owned(),
+                    });
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            if fault
+                .truncate_bytes
+                .is_some_and(|maximum| response.body.len() > maximum)
+            {
+                case.signals.push(FuzzSignal::InvalidHttpResponse {
+                    service: target.to_owned(),
+                });
+                continue;
+            }
             case.signals.push(FuzzSignal::HttpStatus {
                 service: target.to_owned(),
                 status: response.status,
@@ -367,6 +405,9 @@ impl KubernetesAdapter {
             .get(payload_digest)
             .ok_or_else(|| Error::adapter("The queue payload is missing."))?;
         adapter.deliver(payload.to_vec(), self.context.as_deref(), None)?;
+        if fault.reorder {
+            adapter.reorder();
+        }
         for _ in 1..fault.duplicate.max(1) {
             adapter.duplicate_front()?;
         }
@@ -504,6 +545,8 @@ impl TargetAdapter for KubernetesAdapter {
         Ok(())
     }
 
+    // Keep the exhaustive action dispatch at the adapter boundary.
+    #[allow(clippy::too_many_lines)]
     fn apply(&mut self, case: &mut Self::Case, action: &FuzzAction) -> Result<(), Error> {
         let target = action.target();
         self.service(target)?;
@@ -528,6 +571,33 @@ impl TargetAdapter for KubernetesAdapter {
                 case.faults.entry(target.to_owned()).or_default().drop = true;
                 Ok(())
             }
+            FuzzAction::HttpReset { .. } => {
+                case.faults.entry(target.to_owned()).or_default().reset = true;
+                Ok(())
+            }
+            FuzzAction::HttpPartial { maximum_bytes, .. } => {
+                case.faults
+                    .entry(target.to_owned())
+                    .or_default()
+                    .partial_bytes = Some(usize::try_from(*maximum_bytes).map_err(|_| {
+                    Error::new(ErrorCode::Bounds, "The partial I/O limit is invalid.")
+                })?);
+                Ok(())
+            }
+            FuzzAction::HttpTruncate { maximum_bytes, .. } => {
+                case.faults
+                    .entry(target.to_owned())
+                    .or_default()
+                    .truncate_bytes = Some(usize::try_from(*maximum_bytes).map_err(|_| {
+                    Error::new(ErrorCode::Bounds, "The truncation limit is invalid.")
+                })?);
+                Ok(())
+            }
+            FuzzAction::HttpTimeout { maximum_ms, .. } => {
+                case.faults.entry(target.to_owned()).or_default().timeout =
+                    Some(Duration::from_millis(*maximum_ms));
+                Ok(())
+            }
             FuzzAction::HttpDuplicate { count, .. } => {
                 case.faults.entry(target.to_owned()).or_default().duplicate = *count;
                 Ok(())
@@ -550,6 +620,14 @@ impl TargetAdapter for KubernetesAdapter {
                     return Err(Error::adapter("The queue target is not allowlisted."));
                 }
                 case.queue_faults.entry(key).or_default().duplicate = *count;
+                Ok(())
+            }
+            FuzzAction::QueueReorder { queue, .. } => {
+                let key = (target.to_owned(), queue.clone());
+                if !case.queues.contains_key(&key) {
+                    return Err(Error::adapter("The queue target is not allowlisted."));
+                }
+                case.queue_faults.entry(key).or_default().reorder = true;
                 Ok(())
             }
             FuzzAction::ProcessRestart { .. } => self.namespaced_command(
