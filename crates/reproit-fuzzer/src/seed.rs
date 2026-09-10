@@ -81,8 +81,8 @@ impl SeededMutationalEngine {
         self.retained_failures.len()
     }
 
-    pub fn corpus(&self) -> CaseStore {
-        self.corpus.clone()
+    pub fn corpus(&self) -> &CaseStore {
+        &self.corpus
     }
 
     fn build_actions(&mut self) -> Result<Vec<FuzzAction>, Error> {

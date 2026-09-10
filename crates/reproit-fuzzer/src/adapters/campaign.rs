@@ -63,6 +63,14 @@ impl CampaignAdapter {
             Self::Oci(adapter) => adapter.set_corpus(corpus),
         }
     }
+
+    pub fn sync_corpus(&mut self, corpus: &CaseStore) -> Result<(), Error> {
+        match self {
+            Self::Kubernetes(adapter) => adapter.sync_corpus(corpus),
+            Self::Native(adapter) => adapter.sync_corpus(corpus),
+            Self::Oci(adapter) => adapter.sync_corpus(corpus),
+        }
+    }
 }
 
 impl TargetAdapter for CampaignAdapter {
@@ -90,6 +98,10 @@ impl TargetAdapter for CampaignAdapter {
             Self::Native(adapter) => adapter.payload_bytes(action),
             Self::Oci(adapter) => adapter.payload_bytes(action),
         }
+    }
+
+    fn sync_corpus(&mut self, corpus: &CaseStore) -> Result<(), Error> {
+        CampaignAdapter::sync_corpus(self, corpus)
     }
 
     fn set_operation_timeout(&mut self, timeout: Duration) -> Result<(), Error> {

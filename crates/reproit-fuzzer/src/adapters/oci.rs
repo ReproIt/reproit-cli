@@ -355,6 +355,11 @@ impl TargetAdapter for OciAdapter {
             .map_err(|_| Error::new(ErrorCode::Bounds, "The payload size is invalid."))
     }
 
+    fn sync_corpus(&mut self, corpus: &CaseStore) -> Result<(), Error> {
+        self.corpus.replace_from(corpus);
+        Ok(())
+    }
+
     fn set_operation_timeout(&mut self, timeout: Duration) -> Result<(), Error> {
         if timeout.is_zero() {
             return Err(Error::new(

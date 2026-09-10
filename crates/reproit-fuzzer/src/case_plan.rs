@@ -96,6 +96,10 @@ impl CaseStore {
         self.payloads.get(&digest).map(Vec::as_slice)
     }
 
+    pub fn replace_from(&mut self, source: &Self) {
+        self.clone_from(source);
+    }
+
     pub fn digest_for_path(&self, path: &Path) -> Option<Digest> {
         self.paths.get(path).copied()
     }

@@ -84,6 +84,10 @@ fn dictionary_entries_join_the_mutation_corpus() {
     );
     let campaign = CampaignFile::parse(&campaign_text).expect("campaign");
     let corpus = CaseStore::load(workspace.path(), &campaign).expect("corpus");
+    let mut copied = CaseStore::default();
+    copied.replace_from(&corpus);
+    assert_eq!(copied.dictionary(), corpus.dictionary());
+    assert_eq!(copied.total_bytes(), corpus.total_bytes());
     assert_eq!(corpus.dictionary().len(), 2);
     assert!(corpus.dictionary().iter().all(|digest| {
         corpus
