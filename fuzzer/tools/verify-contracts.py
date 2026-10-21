@@ -34,8 +34,9 @@ def main() -> None:
         document = json.loads((ROOT / f"specs/v1/{name}.json").read_text())
         if document.get("$schema") != "https://json-schema.org/draft/2020-12/schema":
             raise SystemExit(f"{name} schema is invalid")
+    if not (ROOT.parent / "LICENSE").is_file():
+        raise SystemExit("release file is missing: LICENSE")
     for name in (
-        "LICENSE",
         "README.md",
         "SECURITY.md",
         "tools/package.py",

@@ -15,8 +15,15 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
+# The fuzzer is one member of the Repro It Cargo workspace.
+WORKSPACE_ROOT = ROOT.parent
+TARGET_ROOT = WORKSPACE_ROOT / "target"
 CATALOG_PATH = ROOT / "docs" / "release-targets.json"
-PACKAGE_FILES = ("LICENSE", "README.md", "SECURITY.md")
+PACKAGE_FILES = (
+    WORKSPACE_ROOT / "LICENSE",
+    ROOT / "README.md",
+    ROOT / "SECURITY.md",
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -51,15 +58,24 @@ def workspace_version() -> str:
 
 
 def build(target: str) -> None:
-    command = ["cargo", "build", "--locked", "--release", "--target", target]
+    command = [
+        "cargo",
+        "build",
+        "--locked",
+        "--release",
+        "--package",
+        "reproit-fuzzer",
+        "--target",
+        target,
+    ]
     subprocess.run(command, cwd=ROOT, check=True)
 
 
 def copy_package_tree(stage: Path, binary: Path) -> Path:
     package_root = stage / "reproit-fuzzer"
     package_root.mkdir()
-    for name in PACKAGE_FILES:
-        shutil.copy2(ROOT / name, package_root / name)
+    for source in PACKAGE_FILES:
+        shutil.copy2(source, package_root / source.name)
     shutil.copy2(binary, package_root / binary.name)
     return package_root
 
@@ -91,18 +107,18 @@ def main() -> None:
         build(target)
 
     extension = ".exe" if host["host"] == "windows" else ""
-    binary = ROOT / "target" / target / "release" / f"reproit-fuzzer{extension}"
+    binary = TARGET_ROOT / target / "release" / f"reproit-fuzzer{extension}"
     if not binary.is_file():
         raise SystemExit(f"The release binary does not exist: {binary}")
 
-    dist = ROOT / "target" / "dist"
+    dist = TARGET_ROOT / "dist"
     dist.mkdir(parents=True, exist_ok=True)
     archive_base = f"reproit-fuzzer-{workspace_version()}-{target}"
     archive_format = host["package"]
     suffix = ".tar.gz" if archive_format == "tar.gz" else ".zip"
     archive = dist / f"{archive_base}{suffix}"
 
-    with tempfile.TemporaryDirectory(prefix="package-", dir=ROOT / "target") as stage:
+    with tempfile.TemporaryDirectory(prefix="package-", dir=TARGET_ROOT) as stage:
         package_root = copy_package_tree(Path(stage), binary)
         if archive_format == "tar.gz":
             write_tar_gz(archive, package_root)
