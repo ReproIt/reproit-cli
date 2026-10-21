@@ -30,6 +30,10 @@ type captureContract struct {
 func loadCaptureContract(t *testing.T) captureContract {
 	t.Helper()
 	path := os.Getenv("REPROIT_PROCESSOR_CAPTURE")
+	if path == "" {
+		// The test runs in sdk/sdks/go/reproit inside the Repro It workspace.
+		path = "../../../../core/specs/v1/processor-capture.json"
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)

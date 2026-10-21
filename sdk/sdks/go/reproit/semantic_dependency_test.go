@@ -295,7 +295,12 @@ func semanticTestResponse(outcome observationOutcome) semanticDependencyResponse
 
 func semanticPublishedResponse(t *testing.T, name string) []byte {
 	t.Helper()
-	encoded, err := os.ReadFile(os.Getenv("REPROIT_PROTOCOL_VECTORS"))
+	path := os.Getenv("REPROIT_PROTOCOL_VECTORS")
+	if path == "" {
+		// The test runs in sdk/sdks/go/reproit inside the Repro It workspace.
+		path = "../../../../core/specs/v1/protocol-vectors.json"
+	}
+	encoded, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal("The published protocol vectors are unavailable.")
 	}

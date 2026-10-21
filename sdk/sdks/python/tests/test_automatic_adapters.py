@@ -89,7 +89,12 @@ def replay_response(request: bytes, outcome: str, value: bytes | None) -> bytes:
 class AutomaticAdapterTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        core_root = Path(os.environ["REPROIT_CORE_ROOT"])
+        core_root = Path(
+            os.environ.get(
+                "REPROIT_CORE_ROOT",
+                Path(__file__).resolve().parents[4] / "core",
+            )
+        )
         vector_path = core_root / "specs/v1/semantic-observation-vector.json"
         cls.vectors = json.loads(vector_path.read_bytes())
 
