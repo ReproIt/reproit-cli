@@ -59,5 +59,5 @@ This behavior prevents incomplete or sensitive Worlds from leaving the process.
 ## Verify SDK source
 
 ```sh
-./tools/with-core.sh python -m pytest sdks/python/tests
+uv run --project sdks/python --frozen pytest sdks/python/tests
 ```

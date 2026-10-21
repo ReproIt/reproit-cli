@@ -4,6 +4,8 @@ set -euo pipefail
 repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly repository_root
 cd "$repository_root"
+workspace_root="$(cd .. && pwd)"
+readonly workspace_root
 
 if command -v dotnet >/dev/null 2>&1; then
   exec dotnet run --project sdks/dotnet/ReproIt.Sdk.Conformance
@@ -32,15 +34,15 @@ exec docker run --rm --platform "$native_oci_platform" --network none --read-onl
   --tmpfs /tmp:rw,noexec,nosuid,size=32m \
   --tmpfs /work:rw,exec,nosuid,size=512m \
   --env DOTNET_CLI_HOME=/work/dotnet \
-  --env REPROIT_SDK_ENGINE_ABI=/source/crates/reproit-sdk-engine/sdk-engine-abi.json \
-  --env REPROIT_PROTOCOL_VECTORS=/source/.core/specs/v1/protocol-vectors.json \
-  --env REPROIT_CLOUD_API_VECTORS=/source/.core/specs/v1/cloud-api-vectors.json \
-  --volume "$repository_root:/source:ro" \
+  --env REPROIT_SDK_ENGINE_ABI=/source/sdk/crates/reproit-sdk-engine/sdk-engine-abi.json \
+  --env REPROIT_PROTOCOL_VECTORS=/source/core/specs/v1/protocol-vectors.json \
+  --env REPROIT_CLOUD_API_VECTORS=/source/core/specs/v1/cloud-api-vectors.json \
+  --volume "$workspace_root:/source:ro" \
   mcr.microsoft.com/dotnet/sdk:10.0@sha256:72dd743782f2ae7e5476fd64f6a460045e3998dc862218b80e6944cba79a01b0 \
   bash -lc '
-    cp -R /source/sdks/dotnet/. /work/
+    cp -R /source/sdk/sdks/dotnet/. /work/
     mkdir -p /work/ReproIt.Sdk.Conformance/conformance
-    cp /source/conformance/distributed-fuzz-context-vectors.json \
+    cp /source/sdk/conformance/distributed-fuzz-context-vectors.json \
       /work/ReproIt.Sdk.Conformance/conformance/
     cd /work/ReproIt.Sdk.Conformance
     dotnet run --configuration Release

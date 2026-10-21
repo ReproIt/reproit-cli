@@ -10,14 +10,12 @@ use reproit_app::{
         AgentOperations, CheckReprosInput, CheckReprosResult, GetReproInput, ListReprosInput,
         RunReproInput, RunReproResult, TriageReproInput,
     },
-    profiles::{AUTHORED_REPRO_CAPABILITY, ProfileCapabilityRegistry},
     remove_kept,
 };
 use reproit_core::{
     Error, ErrorCode,
     contracts::{CLOUD_API_SCHEMAS, CORE_SCHEMAS, MCP_SCHEMAS},
 };
-use reproit_experiments::CancellationFlag;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader};
@@ -26,7 +24,6 @@ use tokio::{sync::Mutex, task::JoinSet};
 use crate::{
     FilesystemRepository,
     agent::ProductionAgent,
-    authored_repro::{AddReproInput, add_repro_with_cancellation},
     render::{PublicErrorContext, structured_error},
 };
 
@@ -38,13 +35,11 @@ const MAX_EXECUTION_CALLS: usize = 2;
 
 #[derive(Clone)]
 struct ActiveCancellation {
-    authored_repro: CancellationFlag,
     signal: tokio::sync::watch::Sender<bool>,
 }
 
 impl ActiveCancellation {
     fn cancel(&self) {
-        self.authored_repro.cancel();
         let _ = self.signal.send(true);
     }
 }
@@ -124,14 +119,10 @@ where
             };
             let request_id = request_identity(&id);
             let (cancelled, mut cancellation) = tokio::sync::watch::channel(false);
-            let authored_cancellation = CancellationFlag::new();
             if !register_active_request(
                 &mut *cancellations.lock().await,
                 request_id.clone(),
-                ActiveCancellation {
-                    authored_repro: authored_cancellation.clone(),
-                    signal: cancelled,
-                },
+                ActiveCancellation { signal: cancelled },
             ) {
                 write_locked(
                     &output,
@@ -152,7 +143,6 @@ where
                         root.as_ref(),
                         &mut task_initialized,
                         request,
-                        authored_cancellation,
                     ) => response,
                     result = cancellation.changed() => {
                         let _ = result;
@@ -171,14 +161,8 @@ where
             });
             continue;
         }
-        if let Some(response) = handle_request(
-            agent.as_ref(),
-            root.as_ref(),
-            &mut initialized,
-            request,
-            CancellationFlag::new(),
-        )
-        .await
+        if let Some(response) =
+            handle_request(agent.as_ref(), root.as_ref(), &mut initialized, request).await
         {
             write_locked(&output, response).await?;
         }
@@ -218,7 +202,7 @@ fn tool_call_identity(request: &Value) -> Option<(Value, bool)> {
     let name = object.get("params")?.get("name")?.as_str()?;
     let execution = matches!(
         name,
-        "add_repro" | "triage_repro" | "run_repro" | "check_repros" | "keep_repro" | "remove_repro"
+        "triage_repro" | "run_repro" | "check_repros" | "keep_repro" | "remove_repro"
     );
     Some((id, execution))
 }
@@ -247,7 +231,6 @@ async fn handle_request(
     root: &std::path::Path,
     initialized: &mut bool,
     request: Value,
-    cancellation: CancellationFlag,
 ) -> Option<Value> {
     let Some(object) = request.as_object() else {
         return Some(protocol_error(Value::Null, -32600, "Invalid request."));
@@ -295,10 +278,7 @@ async fn handle_request(
         "tools/list" => Some(success(response_id, json!({"tools": tools()}))),
         "tools/call" => {
             let params = object.get("params").cloned().unwrap_or(Value::Null);
-            Some(success(
-                response_id,
-                call_tool(agent, root, params, cancellation).await,
-            ))
+            Some(success(response_id, call_tool(agent, root, params).await))
         }
         _ => Some(protocol_error(
             response_id,
@@ -315,37 +295,12 @@ struct ToolCall {
     name: String,
 }
 
-async fn call_tool(
-    agent: &impl AgentOperations,
-    root: &std::path::Path,
-    params: Value,
-    cancellation: CancellationFlag,
-) -> Value {
+async fn call_tool(agent: &impl AgentOperations, root: &std::path::Path, params: Value) -> Value {
     let call: ToolCall = match serde_json::from_value(params) {
         Ok(call) => call,
         Err(_) => return tool_error(safe_error(Error::schema_invalid())),
     };
     match call.name.as_str() {
-        "add_repro" => {
-            let input =
-                match validated_input::<AddReproInput>(call.arguments, AddReproInput::validate) {
-                    Ok(input) => input,
-                    Err(error) => return tool_error(error),
-                };
-            let root = root.to_owned();
-            let result = tokio::task::spawn_blocking(move || {
-                add_repro_with_cancellation(&root, &input, &cancellation)
-            })
-            .await
-            .map_err(|_| {
-                Error::new(
-                    ErrorCode::EvaluationError,
-                    "The authored Repro task stopped.",
-                )
-            })
-            .and_then(std::convert::identity);
-            tool_result(result.map_err(safe_error))
-        }
         "list_repros" => {
             let input = match validated_input::<ListReprosInput>(call.arguments, |input| {
                 input.validate()
@@ -474,11 +429,7 @@ fn safe_check_result(mut result: CheckReprosResult) -> CheckReprosResult {
 }
 
 fn tools() -> Vec<Value> {
-    tools_for(ProfileCapabilityRegistry::installed())
-}
-
-fn tools_for(registry: ProfileCapabilityRegistry) -> Vec<Value> {
-    let mut tools = [
+    [
         (
             "list_repros",
             "List visible or kept Repros.",
@@ -531,96 +482,7 @@ fn tools_for(registry: ProfileCapabilityRegistry) -> Vec<Value> {
             "outputSchema": schema(output)
         })
     })
-    .collect::<Vec<_>>();
-    if registry.has_capability(AUTHORED_REPRO_CAPABILITY) {
-        tools.push(json!({
-            "name": "add_repro",
-            "description": "Verify and seal one portable research recipe.",
-            "inputSchema": add_repro_input_schema(),
-            "outputSchema": add_repro_output_schema()
-        }));
-        tools.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
-    }
-    tools
-}
-
-fn add_repro_input_schema() -> Value {
-    json!({
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "$defs": {},
-        "additionalProperties": false,
-        "properties": {
-            "definition_path": {"maxLength": 512, "minLength": 1, "type": "string"}
-        },
-        "required": ["definition_path"],
-        "type": "object"
-    })
-}
-
-fn add_repro_output_schema() -> Value {
-    json!({
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "$defs": {},
-        "additionalProperties": false,
-        "properties": {
-            "capsule_digest": {
-                "pattern": "^sha256:[0-9a-f]{64}$",
-                "type": "string"
-            },
-            "claim_digest": {
-                "pattern": "^sha256:[0-9a-f]{64}$",
-                "type": "string"
-            },
-            "next_command": {"maxLength": 256, "minLength": 1, "type": "string"},
-            "observed_results": {
-                "items": {
-                    "additionalProperties": false,
-                    "properties": {
-                        "criterion_id": {"maxLength": 128, "minLength": 1, "type": "string"},
-                        "expected_maximum": {"maximum": 1_000_000_000, "minimum": 1, "type": "integer"},
-                        "expected_minimum": {"maximum": 1_000_000_000, "minimum": 1, "type": "integer"},
-                        "observed_maximum": {"maximum": 1_000_000_000, "minimum": 1, "type": "integer"},
-                        "observed_median": {"maximum": 1_000_000_000, "minimum": 1, "type": "integer"},
-                        "observed_minimum": {"maximum": 1_000_000_000, "minimum": 1, "type": "integer"},
-                        "unit": {"maxLength": 256, "minLength": 1, "type": "string"}
-                    },
-                    "required": [
-                        "criterion_id",
-                        "expected_maximum",
-                        "expected_minimum",
-                        "observed_maximum",
-                        "observed_median",
-                        "observed_minimum",
-                        "unit"
-                    ],
-                    "type": "object"
-                },
-                "maxItems": 64,
-                "minItems": 1,
-                "type": "array"
-            },
-            "profile": {"const": "experiments"},
-            "repro_id": {
-                "pattern": "^rpr_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                "type": "string"
-            },
-            "tracked_reference_path": {
-                "maxLength": 512,
-                "minLength": 1,
-                "type": "string"
-            }
-        },
-        "required": [
-            "capsule_digest",
-            "claim_digest",
-            "next_command",
-            "observed_results",
-            "profile",
-            "repro_id",
-            "tracked_reference_path"
-        ],
-        "type": "object"
-    })
+    .collect::<Vec<_>>()
 }
 
 fn schema(name: &str) -> Value {
@@ -961,24 +823,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(responses.len(), 2);
         let tools = responses[1]["result"]["tools"].as_array().unwrap();
-        let expected_tool_count = if cfg!(any(
-            target_os = "macos",
-            target_os = "linux",
-            target_os = "windows"
-        )) {
-            8
-        } else {
-            7
-        };
-        assert_eq!(tools.len(), expected_tool_count);
-        assert_eq!(
-            tools.iter().any(|tool| tool["name"] == "add_repro"),
-            cfg!(any(
-                target_os = "macos",
-                target_os = "linux",
-                target_os = "windows"
-            ))
-        );
+        assert_eq!(tools.len(), 7);
         assert!(tools.iter().any(|tool| tool["name"] == "remove_repro"));
     }
 
@@ -1023,7 +868,6 @@ mod tests {
                     "workflow": ["OPEN", "REGRESSED"]
                 }
             }),
-            CancellationFlag::new(),
         )
         .await;
         assert_eq!(result["structuredContent"]["scope"], "cloud");
@@ -1048,21 +892,9 @@ mod tests {
     fn schema_tools_use_the_normative_machine_contract() {
         for tool in tools() {
             let name = tool["name"].as_str().unwrap();
-            if name == "add_repro" {
-                assert_eq!(tool["inputSchema"], add_repro_input_schema());
-                assert_eq!(tool["outputSchema"], add_repro_output_schema());
-            } else {
-                assert_eq!(tool["inputSchema"], schema(&format!("{name}_input")));
-                assert_eq!(tool["outputSchema"], schema(&format!("{name}_result")));
-            }
+            assert_eq!(tool["inputSchema"], schema(&format!("{name}_input")));
+            assert_eq!(tool["outputSchema"], schema(&format!("{name}_result")));
         }
-    }
-
-    #[test]
-    fn authored_tool_is_hidden_without_the_capability() {
-        let tools = tools_for(ProfileCapabilityRegistry::empty());
-        assert_eq!(tools.len(), 7);
-        assert!(!tools.iter().any(|tool| tool["name"] == "add_repro"));
     }
 
     #[test]
@@ -1127,30 +959,20 @@ mod tests {
     fn duplicate_request_id_does_not_replace_the_active_cancellation() {
         let (original, original_receiver) = tokio::sync::watch::channel(false);
         let (duplicate, duplicate_receiver) = tokio::sync::watch::channel(false);
-        let original_authored = CancellationFlag::new();
-        let duplicate_authored = CancellationFlag::new();
         let mut active = BTreeMap::new();
         assert!(register_active_request(
             &mut active,
             "1".to_owned(),
-            ActiveCancellation {
-                authored_repro: original_authored.clone(),
-                signal: original,
-            },
+            ActiveCancellation { signal: original },
         ));
         assert!(!register_active_request(
             &mut active,
             "1".to_owned(),
-            ActiveCancellation {
-                authored_repro: duplicate_authored.clone(),
-                signal: duplicate,
-            },
+            ActiveCancellation { signal: duplicate },
         ));
         active["1"].cancel();
         assert!(*original_receiver.borrow());
         assert!(!*duplicate_receiver.borrow());
-        assert!(original_authored.is_cancelled());
-        assert!(!duplicate_authored.is_cancelled());
     }
 
     #[test]

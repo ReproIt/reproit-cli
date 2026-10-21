@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+cd "$(dirname "${BASH_SOURCE[0]}")/../../.."
+
 readonly rust_image="reproit-sdk-rust-conformance:$PPID-$$"
 readonly python_image="reproit-sdk-python-conformance:$PPID-$$"
 case "$(docker info --format '{{.Architecture}}')" in
@@ -25,11 +27,11 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 docker build --platform "$native_oci_platform" \
-  --file conformance/sdk/Dockerfile \
+  --file sdk/conformance/sdk/Dockerfile \
   --tag "$rust_image" . >/dev/null
 
 docker build --platform "$native_oci_platform" \
-  --file conformance/sdk/Python.Dockerfile \
+  --file sdk/conformance/sdk/Python.Dockerfile \
   --tag "$python_image" . >/dev/null
 
 docker run --rm --platform "$native_oci_platform" --network none --read-only \
@@ -40,11 +42,11 @@ docker run --rm --platform "$native_oci_platform" --network none --read-only \
   --security-opt label=disable \
   --tmpfs /tmp:rw,exec,nosuid,size=256m \
   --env GOCACHE=/tmp/go-cache \
-  --env REPROIT_PROTOCOL_VECTORS=/source/.core/specs/v1/protocol-vectors.json \
-  --env REPROIT_CLOUD_API_VECTORS=/source/.core/specs/v1/cloud-api-vectors.json \
-  --env REPROIT_CORE_ROOT=/source/.core \
-  --env REPROIT_PROCESSOR_CAPTURE=/source/.core/specs/v1/processor-capture.json \
-  --volume "$PWD:/source:ro" --workdir /source/sdks/go \
+  --env REPROIT_PROTOCOL_VECTORS=/source/core/specs/v1/protocol-vectors.json \
+  --env REPROIT_CLOUD_API_VECTORS=/source/core/specs/v1/cloud-api-vectors.json \
+  --env REPROIT_CORE_ROOT=/source/core \
+  --env REPROIT_PROCESSOR_CAPTURE=/source/core/specs/v1/processor-capture.json \
+  --volume "$PWD:/source:ro" --workdir /source/sdk/sdks/go \
   golang:1.26.5-bookworm@sha256:6c5605ab3a9a9fb3c4eafe5b3d63cdbf3881caf113262b67862547b54a9db599 \
   go test ./...
 
@@ -54,19 +56,19 @@ docker run --rm --platform "$native_oci_platform" --network none --read-only \
   --tmpfs /work:rw,exec,nosuid,size=128m \
   --env HOME=/tmp \
   --env NPM_CONFIG_CACHE=/tmp/npm-cache \
-  --env REPROIT_PROTOCOL_VECTORS=/source/.core/specs/v1/protocol-vectors.json \
-  --env REPROIT_CLOUD_API_VECTORS=/source/.core/specs/v1/cloud-api-vectors.json \
-  --env REPROIT_PROCESSOR_CAPTURE=/source/.core/specs/v1/processor-capture.json \
+  --env REPROIT_PROTOCOL_VECTORS=/source/core/specs/v1/protocol-vectors.json \
+  --env REPROIT_CLOUD_API_VECTORS=/source/core/specs/v1/cloud-api-vectors.json \
+  --env REPROIT_PROCESSOR_CAPTURE=/source/core/specs/v1/processor-capture.json \
   --volume "$PWD:/source:ro" --workdir /work \
   node:24.18.0-bookworm-slim@sha256:6f7b03f7c2c8e2e784dcf9295400527b9b1270fd37b7e9a7285cf83b6951452d \
   bash -lc '
-    cd /source/sdks/node
+    cd /source/sdk/sdks/node
     npm pack --pack-destination /tmp >/dev/null
     mkdir /work/fixture
     cd /work/fixture
     npm install --ignore-scripts /tmp/reproit-sdk-1.0.0.tgz >/dev/null
     node -e "import(\"@reproit/sdk\").then(module => { if (!module.Sdk) process.exit(1) })"
-    cd /source/sdks/node
+    cd /source/sdk/sdks/node
     npm test
   '
 
@@ -74,13 +76,13 @@ docker run --rm --platform "$native_oci_platform" --network none --read-only \
   --security-opt label=disable \
   --tmpfs /tmp:rw,noexec,nosuid,size=32m \
   --tmpfs /work:rw,exec,nosuid,size=512m \
-  --env REPROIT_SDK_ENGINE_ABI=/source/crates/reproit-sdk-engine/sdk-engine-abi.json \
-  --env REPROIT_PROTOCOL_VECTORS=/source/.core/specs/v1/protocol-vectors.json \
-  --env REPROIT_CLOUD_API_VECTORS=/source/.core/specs/v1/cloud-api-vectors.json \
+  --env REPROIT_SDK_ENGINE_ABI=/source/sdk/crates/reproit-sdk-engine/sdk-engine-abi.json \
+  --env REPROIT_PROTOCOL_VECTORS=/source/core/specs/v1/protocol-vectors.json \
+  --env REPROIT_CLOUD_API_VECTORS=/source/core/specs/v1/cloud-api-vectors.json \
   --volume "$PWD:/source:ro" \
   mcr.microsoft.com/dotnet/sdk:10.0@sha256:72dd743782f2ae7e5476fd64f6a460045e3998dc862218b80e6944cba79a01b0 \
   bash -lc '
-    cp -R /source/sdks/dotnet/. /work/
+    cp -R /source/sdk/sdks/dotnet/. /work/
     dotnet pack /work/ReproIt.Sdk/ReproIt.Sdk.csproj \
       --configuration Release --output /tmp/packages >/dev/null
     test -f /tmp/packages/ReproIt.Sdk.1.0.0.nupkg
@@ -90,9 +92,9 @@ docker run --rm --platform "$native_oci_platform" --network none --read-only \
 
 # Cross-SDK processor-capture differential: all five SDKs on this one host
 # must derive the byte-identical sorted capability list from the canonical
-# capture rule in the pinned Core specs/v1/processor-capture.json, and a Linux host must
+# capture rule in the Core specs/v1/processor-capture.json, and a Linux host must
 # capture at least one capability.
-capture_root="$PWD/.work/processor-capture"
+capture_root="$PWD/target/sdk-conformance/processor-capture"
 mkdir -p "$capture_root"
 find "$capture_root" -mindepth 1 -depth -delete
 capture_cleanup() {
@@ -119,7 +121,7 @@ docker run --rm --platform "$native_oci_platform" --network none --read-only \
   --security-opt label=disable \
   --tmpfs /tmp:rw,exec,nosuid,size=256m \
   --env GOCACHE=/tmp/go-cache \
-  --volume "$PWD:/source:ro" --workdir /source/sdks/go \
+  --volume "$PWD:/source:ro" --workdir /source/sdk/sdks/go \
   golang:1.26.5-bookworm@sha256:6c5605ab3a9a9fb3c4eafe5b3d63cdbf3881caf113262b67862547b54a9db599 \
   go run ./cmd/reproit-processor-capture \
   >"$capture_root/go.txt"
@@ -130,7 +132,7 @@ docker run --rm --platform "$native_oci_platform" --network none --read-only \
   --volume "$PWD:/source:ro" \
   node:24.18.0-bookworm-slim@sha256:6f7b03f7c2c8e2e784dcf9295400527b9b1270fd37b7e9a7285cf83b6951452d \
   node --input-type=module -e \
-  'const m = await import("/source/sdks/node/src/processor-capture.js");
+  'const m = await import("/source/sdk/sdks/node/src/processor-capture.js");
 for (const capability of m.captureProcessorCapabilities()) console.log(capability);' \
   >"$capture_root/node.txt"
 
@@ -141,7 +143,7 @@ docker run --rm --platform "$native_oci_platform" --network none --read-only \
   --volume "$PWD:/source:ro" \
   mcr.microsoft.com/dotnet/sdk:10.0@sha256:72dd743782f2ae7e5476fd64f6a460045e3998dc862218b80e6944cba79a01b0 \
   bash -lc '
-    cp -R /source/sdks/dotnet/. /work/
+    cp -R /source/sdk/sdks/dotnet/. /work/
     cd /work/ReproIt.Sdk.Conformance
     dotnet build --configuration Release --verbosity quiet >/dev/null
     dotnet run --configuration Release --no-build -- processor-capture

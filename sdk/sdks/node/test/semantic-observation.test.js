@@ -25,7 +25,7 @@ const require = createRequire(import.meta.url);
 const cryptoModule = require("node:crypto");
 const fsModule = require("node:fs");
 const coreRoot = process.env.REPROIT_CORE_ROOT ??
-  path.resolve(import.meta.dirname, "../../../.core");
+  path.resolve(import.meta.dirname, "../../../../core");
 const vectors = JSON.parse(fs.readFileSync(
   path.join(coreRoot, "specs/v1/semantic-observation-vector.json"),
   "utf8",

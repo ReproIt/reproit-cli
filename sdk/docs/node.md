@@ -56,5 +56,5 @@ adapter boundary.
 ## Verify SDK source
 
 ```sh
-./tools/with-core.sh sh -c 'cd sdks/node && npm test'
+cd sdks/node && npm test
 ```

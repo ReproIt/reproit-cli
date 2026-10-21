@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, path::Path, process::ExitCode};
+use std::{collections::BTreeSet, process::ExitCode};
 
 mod capture_detection;
 mod capture_probe;
@@ -20,11 +20,8 @@ use reproit_app::{
 };
 use reproit_backend::config::{BackendSdk, ProjectConfig, ProjectSourceConfig, RunSpec};
 use reproit_cli::agent::ProductionAgent;
-use reproit_cli::authored_repro::{AuthoredCheckOutcome, check_authored_repro};
 use reproit_cli::cloud::HttpCloudClient;
-use reproit_cli::render::{
-    PublicErrorContext, parse_cli, render_error, render_observed_results, stdout_line,
-};
+use reproit_cli::render::{PublicErrorContext, parse_cli, render_error, stdout_line};
 use reproit_cli::{
     FilesystemRepository, NativeCredentialStore, current_git_repository,
     initialization::{InitializationDirectory, InitializationService},
@@ -207,7 +204,7 @@ async fn run(cli: Cli) -> Result<(), Error> {
             Ok(())
         }
         Command::Debug { repro_id } => debug_command(&agent, repro_id).await,
-        Command::Check { repro_id } => check_command(&root, &agent, repro_id).await,
+        Command::Check { repro_id } => check_command(&agent, repro_id).await,
         Command::Keep { repro_id } => keep_command(&agent, repro_id).await,
         Command::Mcp => reproit_cli::mcp::serve(root).await,
     }
@@ -228,33 +225,7 @@ async fn debug_command(agent: &ProductionAgent, repro_id: ReproId) -> Result<(),
     }
 }
 
-async fn check_command(
-    root: &Path,
-    agent: &ProductionAgent,
-    repro_id: Option<ReproId>,
-) -> Result<(), Error> {
-    if let Some(repro_id) = repro_id
-        && let Some(result) = check_authored_repro(root, repro_id)?
-    {
-        let label = match result.outcome {
-            AuthoredCheckOutcome::Pass => "PASS",
-            AuthoredCheckOutcome::Regression => "REGRESSION",
-            AuthoredCheckOutcome::Unknown => "UNKNOWN",
-        };
-        stdout_line(format_args!("{label} {repro_id}"))?;
-        render_observed_results(&result.observed_results)?;
-        return match result.outcome {
-            AuthoredCheckOutcome::Pass => Ok(()),
-            AuthoredCheckOutcome::Regression => Err(Error::new(
-                ErrorCode::DifferentFailure,
-                "The authored research result is outside its expected range.",
-            )),
-            AuthoredCheckOutcome::Unknown => Err(Error::new(
-                ErrorCode::EvaluationError,
-                "The authored research result is unknown.",
-            )),
-        };
-    }
+async fn check_command(agent: &ProductionAgent, repro_id: Option<ReproId>) -> Result<(), Error> {
     let is_set_check = repro_id.is_none();
     let result = agent
         .check_repros_streaming(

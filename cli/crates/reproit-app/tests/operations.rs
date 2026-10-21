@@ -8,7 +8,7 @@ use reproit_core::{
 };
 use serde_json::Value;
 
-const VECTORS: &str = include_str!("../../../specs/v1/protocol-vectors.json");
+const VECTORS: &str = include_str!("../../../../core/specs/v1/protocol-vectors.json");
 
 #[derive(Default)]
 struct MemoryStore {

@@ -38,7 +38,7 @@ provider boundary, and replay compatibility rules.
 
 ## Maintain the SDKs
 
-This repository pins the shared contract revision in `core-pin.json`. Run the local checks with:
+The SDK uses Core from `core/` in this workspace. Run the checks from the workspace root:
 
 ```sh
 ./tools/test.sh
@@ -47,7 +47,7 @@ This repository pins the shared contract revision in `core-pin.json`. Run the lo
 Run the native Linux package matrix with:
 
 ```sh
-./tools/with-core.sh ./conformance/sdk/run.sh
+./sdk/conformance/sdk/run.sh
 ```
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before you change behavior shared by the five SDKs.

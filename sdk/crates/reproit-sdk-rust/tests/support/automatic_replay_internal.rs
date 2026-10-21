@@ -211,7 +211,7 @@ fn resolved_vector() -> (
     BTreeMap<ObjectId, Vec<u8>>,
 ) {
     let vector: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../.core/specs/v1/managed-capsule-vector.json"
+        "../../../../../core/specs/v1/managed-capsule-vector.json"
     ))
     .unwrap();
     let capsule: ReplayCapsule =

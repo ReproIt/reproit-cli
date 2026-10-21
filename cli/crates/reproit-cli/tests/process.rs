@@ -142,24 +142,7 @@ fn mcp_stdio_lists_the_bounded_tools() {
     let tools = responses[1]["result"]["tools"]
         .as_array()
         .expect("MCP tools");
-    let expected_tool_count = if cfg!(any(
-        target_os = "macos",
-        target_os = "linux",
-        target_os = "windows"
-    )) {
-        8
-    } else {
-        7
-    };
-    assert_eq!(tools.len(), expected_tool_count);
-    assert_eq!(
-        tools.iter().any(|tool| tool["name"] == "add_repro"),
-        cfg!(any(
-            target_os = "macos",
-            target_os = "linux",
-            target_os = "windows"
-        ))
-    );
+    assert_eq!(tools.len(), 7);
     assert!(tools.iter().any(|tool| tool["name"] == "remove_repro"));
 }
 

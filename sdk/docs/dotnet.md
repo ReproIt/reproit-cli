@@ -47,5 +47,5 @@ Dispose each unfinished operation and the project.
 ## Verify SDK source
 
 ```sh
-./tools/with-core.sh dotnet run --project sdks/dotnet/ReproIt.Sdk.Conformance
+dotnet run --project sdks/dotnet/ReproIt.Sdk.Conformance
 ```

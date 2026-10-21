@@ -94,7 +94,7 @@ The command writes the archive and its SHA-256 checksum to `target/dist/`.
 
 ## Verify the repository
 
-Run:
+Run this command from the workspace root:
 
 ```sh
 ./tools/test.sh

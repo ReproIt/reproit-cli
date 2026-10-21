@@ -90,7 +90,7 @@ def host_target() -> str | None:
 
 
 def load_abi_contract(workspace: Path) -> tuple[bytes, dict[str, object]]:
-    path = workspace / "crates" / ENGINE_PACKAGE / "sdk-engine-abi.json"
+    path = workspace / "sdk" / "crates" / ENGINE_PACKAGE / "sdk-engine-abi.json"
     try:
         size = path.stat().st_size
         if size <= 0 or size > MAX_ABI_CONTRACT_BYTES:
@@ -249,7 +249,7 @@ def parse_arguments(arguments: list[str]) -> argparse.Namespace:
 
 def main(arguments: list[str]) -> int:
     options = parse_arguments(arguments)
-    workspace = Path(__file__).resolve().parents[2]
+    workspace = Path(__file__).resolve().parents[3]
     output_root = workspace / "target" / "sdk-engine-releases"
     try:
         digest, _ = build_release(

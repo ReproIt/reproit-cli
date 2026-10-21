@@ -2,14 +2,14 @@
 
 ## Change an SDK
 
-1. Confirm that `core-pin.json` names the required Core revision.
+1. Read the Core contract in `core/specs/v1`.
 2. Change the smallest SDK surface that owns the behavior.
 3. Add a regression test for success, rejection, and the affected limit.
-4. Run `./tools/test.sh`.
+4. Run `./tools/test.sh` from the workspace root.
 5. Run the native conformance matrix when wire behavior, packaging, or processor capture changes.
 
-Do not copy a schema, vector, or shared rule from Repro It Core. Change Core first, publish one
-immutable Core commit, then update `core-pin.json` and the Rust Git dependencies together.
+Do not copy a schema, vector, or shared rule from Repro It Core. Change Core and the SDKs in the same
+commit.
 
 Do not add a vendored dependency directory. Lock files and exact dependency versions provide the
 reproducible dependency identity.

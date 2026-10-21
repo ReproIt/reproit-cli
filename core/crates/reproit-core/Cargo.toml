@@ -3,7 +3,7 @@ name = "reproit-core"
 description = "Deterministic Repro It Core contracts"
 edition.workspace = true
 license.workspace = true
-rust-version.workspace = true
+rust-version = "1.88.0"
 version.workspace = true
 
 [dependencies]

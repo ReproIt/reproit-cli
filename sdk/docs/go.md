@@ -62,5 +62,5 @@ Close each unfinished operation and the project.
 ## Verify SDK source
 
 ```sh
-./tools/with-core.sh sh -c 'cd sdks/go && go test ./... && go vet ./...'
+cd sdks/go && go test ./... && go vet ./...
 ```

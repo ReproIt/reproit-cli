@@ -75,7 +75,7 @@ Read the [quick start](docs/quick-start.md) for the full bug-fix loop. Use the
 
 ## Develop the CLI
 
-Run the complete repository check:
+Run the complete check from the workspace root:
 
 ```sh
 ./tools/test.sh

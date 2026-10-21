@@ -1,7 +1,4 @@
 .DS_Store
-/.core/
-/.work/
-/target/
 **/target/
 **/.pytest_cache/
 **/.venv/

@@ -49,6 +49,6 @@ normal Repro upload path. Runs without this variable remain production captures.
 ## Verify SDK source
 
 ```sh
-./tools/with-core.sh cargo test --workspace --all-targets --locked
-./tools/with-core.sh cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
 ```

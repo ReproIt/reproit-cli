@@ -7,8 +7,9 @@
 3. Add positive and negative tests for the boundary.
 4. Run the formatter, strict linter, and complete test suite.
 5. Run each fuzz target when parser behavior changes.
-6. Publish one immutable Core identity.
-7. Update the pinned Core identity in the SDK, CLI, and Cloud repositories.
+6. Change the SDK, CLI, and fuzzer in the same commit. They use Core through path
+   dependencies in this workspace.
+7. Update the single Repro It revision in the Cloud repository.
 
 Do not change consumers first. A consumer cannot define or repair a Core contract.
 

@@ -19,8 +19,8 @@ class ReleaseBuilderTest(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.workspace = Path(self.temporary.name)
         (self.workspace / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
-        contract = SCRIPT.parents[2] / "crates/reproit-sdk-engine/sdk-engine-abi.json"
-        destination = self.workspace / "crates/reproit-sdk-engine/sdk-engine-abi.json"
+        contract = SCRIPT.parents[3] / "sdk/crates/reproit-sdk-engine/sdk-engine-abi.json"
+        destination = self.workspace / "sdk/crates/reproit-sdk-engine/sdk-engine-abi.json"
         destination.parent.mkdir(parents=True)
         destination.write_bytes(contract.read_bytes())
         self.output = self.workspace / "target/sdk-engine-releases"
@@ -65,7 +65,7 @@ class ReleaseBuilderTest(unittest.TestCase):
                 "abi_contract_digest": release.sha256_bytes(
                     (
                         self.workspace
-                        / "crates/reproit-sdk-engine/sdk-engine-abi.json"
+                        / "sdk/crates/reproit-sdk-engine/sdk-engine-abi.json"
                     ).read_bytes()
                 ),
                 "artifacts": [
@@ -102,7 +102,7 @@ class ReleaseBuilderTest(unittest.TestCase):
             with self.assertRaisesRegex(release.ReleaseError, "loader filename"):
                 release.build_release(self.workspace, self.output, "macos-arm64", loader)
 
-        contract_path = self.workspace / "crates/reproit-sdk-engine/sdk-engine-abi.json"
+        contract_path = self.workspace / "sdk/crates/reproit-sdk-engine/sdk-engine-abi.json"
         contract = json.loads(contract_path.read_bytes())
         contract["libraries"][0]["name"] = "unexpected.so"
         contract_path.write_text(json.dumps(contract), encoding="utf-8")

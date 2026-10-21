@@ -4,8 +4,6 @@ use clap::error::{ContextKind, ContextValue, ErrorKind};
 
 use reproit_core::{Error, ErrorCode};
 
-use crate::authored_repro::AuthoredObservedResult;
-
 const MAX_LINE_BYTES: usize = 8 * 1024;
 
 #[derive(Clone, Copy)]
@@ -56,22 +54,6 @@ pub fn parse_cli<Cli: clap::Parser>(binary_name: &str) -> Result<Cli, ExitCode> 
             Err(ExitCode::from(2))
         }
     }
-}
-
-pub fn render_observed_results(results: &[AuthoredObservedResult]) -> Result<(), Error> {
-    for observed in results {
-        stdout_line(format_args!(
-            "Observed {}: {} to {} {}. Median: {}. Expected: {} to {}.",
-            observed.criterion_id,
-            observed.observed_minimum,
-            observed.observed_maximum,
-            observed.unit,
-            observed.observed_median,
-            observed.expected_minimum,
-            observed.expected_maximum,
-        ))?;
-    }
-    Ok(())
 }
 
 pub fn render_error(context: PublicErrorContext, error: &Error, details: bool) {
