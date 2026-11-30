@@ -188,7 +188,7 @@ impl Recorder {
     /// Finishes an operation. Returns the capture ID when it was captured.
     pub fn end(&self, id: &OperationId, outcome: Outcome) -> Option<CaptureId> {
         self.inject(Fault::End);
-        let (operation, incomplete, snapshot) = {
+        let (operation, incomplete) = {
             let mut state = self.state.lock().ok()?;
             let open = state.open.remove(id)?;
             let operation = Operation {
@@ -199,6 +199,39 @@ impl Recorder {
                 effects: open.effects,
                 outcome,
             };
+            (operation, open.incomplete)
+        };
+        self.finish(operation, incomplete)
+    }
+
+    /// Records a finished operation in one call. An SDK that collects the
+    /// effects itself (Node.js, where each call into the engine costs a
+    /// crossing) uses it instead of `begin`, `effect`, and `end`.
+    pub fn record(
+        &self,
+        mut operation: Operation,
+        incomplete: Option<String>,
+    ) -> Option<CaptureId> {
+        self.inject(Fault::End);
+        let mut incomplete = incomplete;
+        if operation.effects.len() > EFFECTS_PER_OPERATION {
+            operation.effects.truncate(EFFECTS_PER_OPERATION);
+            incomplete.get_or_insert_with(|| format!("more than {EFFECTS_PER_OPERATION} effects"));
+        }
+        if matches!(&operation.input, Input::Http { body, .. } if body.is_digest_only()) {
+            incomplete.get_or_insert_with(|| "inbound body above its limit".to_owned());
+        }
+        for (seq, effect) in operation.effects.iter_mut().enumerate() {
+            effect.seq = u32::try_from(seq).unwrap_or(u32::MAX);
+        }
+        self.finish(operation, incomplete)
+    }
+
+    /// Keeps a finished operation in the ring buffer, and captures it when it
+    /// fails or is sampled.
+    fn finish(&self, operation: Operation, incomplete: Option<String>) -> Option<CaptureId> {
+        let (target, snapshot) = {
+            let mut state = self.state.lock().ok()?;
             if operation.kind() == OperationKind::Startup {
                 state.startup = Some(operation);
                 return None;
@@ -206,12 +239,17 @@ impl Recorder {
             // A task runs inside its parent in replay, so it is never a target. A
             // failing task shows up as a failure of its parent or as a child.
             let wanted = operation.kind() != OperationKind::Task && self.wanted(&operation);
-            let snapshot = wanted.then(|| (state.startup.clone(), state.ring.clone()));
-            push_ring(&mut state, operation.clone());
-            (operation, open.incomplete, snapshot)
+            if wanted {
+                let snapshot = (state.startup.clone(), state.ring.clone());
+                push_ring(&mut state, operation.clone());
+                (operation, snapshot)
+            } else {
+                push_ring(&mut state, operation);
+                return None;
+            }
         };
-        let (startup, ring) = snapshot?;
-        let capture = self.assemble(startup?, ring, operation, incomplete)?;
+        let (startup, ring) = snapshot;
+        let capture = self.assemble(startup?, ring, target, incomplete)?;
         self.submit(capture)
     }
 

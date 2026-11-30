@@ -231,10 +231,21 @@ fn sorted_query(url: &str) -> String {
     format!("{base}?{}", pairs.join("&"))
 }
 
+/// Headers that do not describe the request: `host` repeats the URL, and
+/// `user-agent` names the client runtime (the AWS SDK puts the OS and the
+/// Node.js version in it), which differs between the recording host and the
+/// replay host.
+const UNKEYED_HEADERS: &[&str] = &["host", "user-agent"];
+
 fn key_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
     let mut kept: Vec<(String, String)> = headers
         .iter()
-        .filter(|(name, _)| !is_secret_header(name) && !name.eq_ignore_ascii_case("host"))
+        .filter(|(name, _)| {
+            !is_secret_header(name)
+                && !UNKEYED_HEADERS
+                    .iter()
+                    .any(|unkeyed| unkeyed.eq_ignore_ascii_case(name))
+        })
         .map(|(name, value)| (name.to_ascii_lowercase(), value.clone()))
         .collect();
     kept.sort();

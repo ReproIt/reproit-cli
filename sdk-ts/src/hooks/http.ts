@@ -20,12 +20,12 @@ import {
   currentMode,
   errorFromJson,
   errorJson,
-  guarded,
   HookError,
+  markIncomplete,
+  recordEffect,
   replayLookup,
   suppressed,
 } from "../mode.ts";
-import { native } from "../engine.ts";
 
 /** The real request functions, for the replay dispatcher. */
 export const realHttp = { request: http.request, get: http.get };
@@ -57,9 +57,7 @@ function recordResponse(status: number, headers: [string, string][], bytes: Uint
   const contentType = headers.find(([name]) => name === "content-type")?.[1];
   const body = captureBody(bytes, contentType);
   const context = current();
-  if (body.encoding === "digest" && context) {
-    guarded(() => native.markIncomplete(context.id, "an outbound response body is above its limit"));
-  }
+  if (body.encoding === "digest" && context) markIncomplete(context, "an outbound response body is above its limit");
   return { status, headers, body };
 }
 
@@ -94,14 +92,14 @@ async function hookedFetch(input: string | URL | Request, init?: RequestInit): P
     const bytes = new Uint8Array(await response.arrayBuffer());
     const headers = sortedHeaders(response.headers);
     const recorded = recordResponse(response.status, headers, bytes);
-    guarded(() => native.effect(context.id, JSON.stringify(call), JSON.stringify({ ok: recorded })));
+    recordEffect(context, call, { ok: recorded });
     return new Response(NULL_BODY_STATUS.has(response.status) ? null : bytes, {
       status: response.status,
       statusText: response.statusText,
       headers: response.headers,
     });
   } catch (error) {
-    guarded(() => native.effect(context.id, JSON.stringify(call), JSON.stringify({ error: errorJson(error) })));
+    recordEffect(context, call, { error: errorJson(error) });
     throw error;
   }
 }
@@ -170,13 +168,13 @@ function recordedRequest(real: RequestFunction, defaultProtocol: string, args: u
       if (event === "end") {
         const headers = sortedHeaders(Object.entries(response.headers));
         const recorded = recordResponse(response.statusCode ?? 0, headers, Buffer.concat(received));
-        guarded(() => native.effect(context.id, JSON.stringify(callOf()), JSON.stringify({ ok: recorded })));
+        recordEffect(context, callOf(), { ok: recorded });
       }
       return emit(event, ...rest);
     }) as typeof response.emit;
   });
   request.prependListener("error", (error: Error) => {
-    guarded(() => native.effect(context.id, JSON.stringify(callOf()), JSON.stringify({ error: errorJson(error) })));
+    recordEffect(context, callOf(), { error: errorJson(error) });
   });
   return request;
 }

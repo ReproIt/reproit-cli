@@ -14,8 +14,11 @@
 
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Mutex, OnceLock};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use napi::bindgen_prelude::{AsyncTask, Buffer};
 use napi::{Env, Error, Result, Task};
 use napi_derive::napi;
@@ -25,7 +28,7 @@ use reproit_engine::serve::{
     ControlClient, ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayClient, ReplayError,
 };
 use reproit_record::limits::BODY_BYTES;
-use reproit_record::{Body, Call, ErrorIdentity, Input, OperationId, Outcome};
+use reproit_record::{Body, Call, Effect, ErrorIdentity, Operation, OperationId, Outcome};
 use serde_json::{Value, json};
 
 const SDK_NAME: &str = "reproit-node";
@@ -109,56 +112,119 @@ fn operation_id(text: &str) -> Result<OperationId> {
     OperationId::try_from(text.to_owned()).map_err(failure)
 }
 
-#[napi]
-pub fn begin(operation: String, name: String, parent: Option<String>, input_json: String) {
-    let Some(recorder) = recorder() else { return };
-    guarded(|| {
-        let id = operation_id(&operation)?;
-        let parent = parent.as_deref().map(operation_id).transpose()?;
-        let input: Input = parse("input", &input_json)?;
-        recorder.begin(id, name, parent, input);
-        Ok(())
-    });
+/// A body as the SDK saw it: base64 bytes and the content type. The engine
+/// encodes it, so the SDK does no JSON work per request.
+#[derive(serde::Deserialize)]
+struct RawBody {
+    raw: String,
+    content_type: Option<String>,
 }
 
-#[napi]
-pub fn effect(operation: String, call_json: String, result_json: String) {
-    let Some(recorder) = recorder() else { return };
-    guarded(|| {
-        let call: Call = parse("call", &call_json)?;
-        let result: Value = parse("result", &result_json)?;
-        recorder.effect(&operation_id(&operation)?, call, result);
-        Ok(())
-    });
+impl RawBody {
+    fn body(&self) -> Result<Body> {
+        let bytes = STANDARD
+            .decode(&self.raw)
+            .map_err(|e| failure(format!("bad body: {e}")))?;
+        Ok(Body::capture(
+            &bytes,
+            self.content_type.as_deref(),
+            BODY_BYTES,
+        ))
+    }
 }
 
-#[napi]
-pub fn end(operation: String, outcome_json: String) {
-    let Some(recorder) = recorder() else { return };
-    guarded(|| {
-        let outcome: Outcome = parse("outcome", &outcome_json)?;
-        recorder.end(&operation_id(&operation)?, outcome);
-        Ok(())
-    });
+#[derive(serde::Deserialize)]
+struct RawOutcome {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: RawBody,
+    error: Option<ErrorIdentity>,
 }
 
-#[napi]
-pub fn set_input(operation: String, name: String, input_json: String) {
-    let Some(recorder) = recorder() else { return };
-    guarded(|| {
-        let input: Input = parse("input", &input_json)?;
-        recorder.set_input(&operation_id(&operation)?, name, input);
-        Ok(())
-    });
+/// One finished operation as the SDK collected it. An HTTP input has a raw
+/// body; effects are `{kind, call, result}`.
+#[derive(serde::Deserialize)]
+struct Finished {
+    id: String,
+    name: String,
+    parent: Option<String>,
+    input: Value,
+    effects: Vec<Value>,
+    outcome: RawOutcome,
+    incomplete: Option<String>,
 }
 
+fn operation_of(finished: Finished) -> Result<Operation> {
+    let mut input = finished.input;
+    if let Some(raw) = input.pointer("/input/body").cloned()
+        && raw.get("raw").is_some()
+    {
+        let raw: RawBody = serde_json::from_value(raw).map_err(|e| failure(e.to_string()))?;
+        input["input"]["body"] =
+            serde_json::to_value(raw.body()?).map_err(|e| failure(e.to_string()))?;
+    }
+    let effects = finished
+        .effects
+        .into_iter()
+        .enumerate()
+        .map(|(seq, mut value)| {
+            let result = value.get_mut("result").map_or(Value::Null, Value::take);
+            let call: Call =
+                serde_json::from_value(value).map_err(|e| failure(format!("bad call: {e}")))?;
+            Ok(Effect::unkeyed(
+                u32::try_from(seq).unwrap_or(u32::MAX),
+                call,
+                result,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let outcome = finished.outcome;
+    Ok(Operation {
+        id: operation_id(&finished.id)?,
+        name: finished.name,
+        parent: finished.parent.as_deref().map(operation_id).transpose()?,
+        input: serde_json::from_value(input).map_err(|e| failure(format!("bad input: {e}")))?,
+        effects,
+        outcome: Outcome::undigested(
+            outcome.status,
+            outcome.headers,
+            outcome.body.body()?,
+            outcome.error,
+        ),
+    })
+}
+
+/// Finished operations waiting for the recording thread. When full, an
+/// operation is dropped: the app must never wait for the SDK.
+const RECORD_QUEUE: usize = 4_096;
+
+static RECORDING: OnceLock<SyncSender<String>> = OnceLock::new();
+
+/// Records one finished operation: one crossing per request. The engine
+/// work runs on a background thread, in completion order, off the event loop.
 #[napi]
-pub fn mark_incomplete(operation: String, reason: String) {
+pub fn record_operation(finished_json: String) {
     let Some(recorder) = recorder() else { return };
-    guarded(|| {
-        recorder.mark_incomplete(&operation_id(&operation)?, &reason);
-        Ok(())
+    let sender = RECORDING.get_or_init(|| {
+        let (sender, receiver) = sync_channel::<String>(RECORD_QUEUE);
+        let spawned = std::thread::Builder::new()
+            .name("reproit-record".into())
+            .spawn(move || {
+                while let Ok(json) = receiver.recv() {
+                    guarded(|| {
+                        let finished: Finished = parse("operation", &json)?;
+                        let incomplete = finished.incomplete.clone();
+                        recorder.record(operation_of(finished)?, incomplete);
+                        Ok(())
+                    });
+                }
+            });
+        if spawned.is_err() {
+            eprintln!("reproit: record mode cannot start its thread");
+        }
+        sender
     });
+    let _ = sender.try_send(finished_json);
 }
 
 /// The recorded `{"position", "result"}` of a call, as JSON.
@@ -218,7 +284,8 @@ pub fn next_operation() -> AsyncTask<NextOperation> {
 
 #[napi]
 pub fn send_outcome(operation: String, outcome_json: String, handled: bool) -> Result<()> {
-    let outcome: Outcome = parse("outcome", &outcome_json)?;
+    let raw: RawOutcome = parse("outcome", &outcome_json)?;
+    let outcome = Outcome::new(raw.status, raw.headers, raw.body.body()?, raw.error);
     let mut guard = CONTROL.lock().map_err(|_| failure("control lock"))?;
     let control = guard
         .as_mut()
@@ -240,22 +307,6 @@ pub fn capture_body(bytes: Buffer, content_type: Option<String>) -> String {
 pub fn body_bytes(body_json: String) -> Result<Option<Buffer>> {
     let body: Body = parse("body", &body_json)?;
     Ok(body.to_bytes().map(Buffer::from))
-}
-
-/// An outcome with its body digest and sorted lowercase headers, as JSON.
-#[napi]
-pub fn make_outcome(
-    status: u32,
-    headers_json: String,
-    body_json: String,
-    error_json: Option<String>,
-) -> Result<String> {
-    let headers: Vec<(String, String)> = parse("headers", &headers_json)?;
-    let body: Body = parse("body", &body_json)?;
-    let error: Option<ErrorIdentity> = error_json.map(|json| parse("error", &json)).transpose()?;
-    let status = u16::try_from(status).map_err(|_| failure("status is out of range"))?;
-    serde_json::to_string(&Outcome::new(status, headers, body, error))
-        .map_err(|e| failure(e.to_string()))
 }
 
 /// The digest of a secret crypto input or key. A mask is its own digest.

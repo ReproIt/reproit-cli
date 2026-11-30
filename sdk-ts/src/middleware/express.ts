@@ -8,8 +8,8 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import { captureBody, makeOutcome, native, type Outcome } from "../engine.ts";
-import { currentMode, failureFor, guarded, inputJson, newContext, nextHttpId, noteError, type OpContext, operations } from "../mode.ts";
+import { rawBody, type RawOutcome } from "../engine.ts";
+import { currentMode, failureFor, finishOperation, newContext, nextHttpId, noteError, type OpContext, operations } from "../mode.ts";
 import { OPERATION_HEADER, NAME_HEADER, reportOutcome } from "../serve.ts";
 
 interface ExpressRequest extends IncomingMessage {
@@ -62,13 +62,11 @@ function headerPairs(headers: Record<string, unknown>): [string, string][] {
     .map(([name, value]) => [name.toLowerCase(), Array.isArray(value) ? value.join(", ") : String(value)]);
 }
 
-function outcomeOf(context: OpContext, response: ServerResponse, sent: Buffer[]): Outcome {
+function outcomeOf(context: OpContext, response: ServerResponse, sent: Buffer[]): RawOutcome {
   const headers = headerPairs(response.getHeaders());
   const contentType = headers.find(([name]) => name === "content-type")?.[1];
-  const body = captureBody(Buffer.concat(sent), contentType);
   const status = response.statusCode;
-  const error = failureFor(context, status);
-  return makeOutcome(status, headers, body, error);
+  return { status, headers, body: rawBody(Buffer.concat(sent), contentType), error: failureFor(context, status) };
 }
 
 export function express(): (request: ExpressRequest, response: ServerResponse, next: Next) => void {
@@ -81,14 +79,12 @@ export function express(): (request: ExpressRequest, response: ServerResponse, n
     const context = newContext(id, name);
     const received = mode === "record" ? watchBody(request) : [];
     const sent = watchResponse(response);
-    if (mode === "record") guarded(() => native.begin(id, name, null, inputJson("http", httpInput(request, []))));
     response.once("finish", () => {
       context.handled = request.route !== undefined;
       if (mode === "record") context.name = routeName(request);
       const outcome = outcomeOf(context, response, sent);
       if (mode === "replay") return reportOutcome(id, outcome, context.handled);
-      guarded(() => native.setInput(id, context.name, inputJson("http", httpInput(request, received))));
-      guarded(() => native.end(id, JSON.stringify(outcome)));
+      finishOperation(context, { kind: "http", input: httpInput(request, received) }, outcome);
     });
     operations.run(context, () => next());
   };
@@ -101,7 +97,7 @@ function httpInput(request: ExpressRequest, received: Buffer[]): unknown {
     method: request.method ?? "GET",
     path: request.originalUrl ?? request.url ?? "/",
     headers,
-    body: captureBody(Buffer.concat(received), contentType),
+    body: rawBody(Buffer.concat(received), contentType),
   };
 }
 

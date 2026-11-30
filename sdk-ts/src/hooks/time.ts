@@ -7,18 +7,17 @@
 
 import { performance } from "node:perf_hooks";
 
-import { native } from "../engine.ts";
 import {
   current,
   currentMode,
   DivergedError,
   effectSync,
-  guarded,
   isQuiet,
   type OpContext,
   operations,
   outsideOperationInReplay,
   real,
+  recordEffect,
   replayLookup,
 } from "../mode.ts";
 
@@ -125,9 +124,7 @@ function replayFired(context: OpContext, delay: number): number | null {
 /** In record: records the timer when it fires, then runs the callback. */
 function recorded(context: OpContext, delay: number, callback: () => void): () => void {
   return () => {
-    guarded(() =>
-      native.effect(context.id, JSON.stringify(timerCall(delay)), JSON.stringify({ ok: { fired: true } })),
-    );
+    recordEffect(context, timerCall(delay), { ok: { fired: true } });
     callback();
   };
 }

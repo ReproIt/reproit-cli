@@ -765,3 +765,19 @@ for each.
 39. **Record-mode cost.** The engine computes call keys and checks the frame
     limit only for operations it captures, and it estimates the ring buffer
     size without encoding each operation.
+40. **`user-agent` is not in the HTTP call key.** The AWS SDK puts the OS and
+    the Node.js version in it, so a capture from macOS would never match a
+    replay on Linux. Like `host`, it does not describe the request.
+41. **Node.js records one operation per crossing.** Each call into the
+    addon costs a crossing and JSON work on both sides. The TypeScript SDK
+    collects an operation's effects in JavaScript and hands the finished
+    operation, with raw bodies, to the engine in one call. A background
+    thread records it in completion order through a bounded queue of 4,096
+    operations; a full queue drops the operation. So `REPROIT_FAULT=begin`
+    and `effect` apply only to the Rust SDK. The Rust record path also
+    leaves the response digest to capture time.
+42. **Overhead benchmark method.** `examples/bench.sh` runs the release build
+    in `off` and `record` mode in alternating rounds, with 4,000 requests at
+    concurrency 8 per round (a mix of list, stats, and update requests by a
+    logged-in user, against live services and the S3 sink), and compares the
+    median p99. The Node.js addon must be a release build.

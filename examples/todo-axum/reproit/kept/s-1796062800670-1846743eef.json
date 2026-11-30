@@ -1,5 +1,5 @@
 {
-  "captured_at_ms": 1796062150480,
+  "captured_at_ms": 1796062800670,
   "children": [],
   "expected": {
     "body": {
@@ -20,7 +20,7 @@
     ],
     "status": 200
   },
-  "id": "s-1796062150480-18ed7bc05f",
+  "id": "s-1796062800670-1846743eef",
   "label": "success",
   "ported": null,
   "prefix": [],
@@ -28,7 +28,7 @@
     "state": "complete"
   },
   "request_id": null,
-  "revision": "ab6d0f36b4383172829079e29f6a3d50f6cf92f2",
+  "revision": "4c6d860942f9eea23e1352a0ac2107522e7e2145",
   "runtime": "rust",
   "sdk_version": "0.1.0",
   "startup": {
@@ -41,7 +41,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-c3feafdf4c5415f2648c3ef23d678e37"
+            "value": "redacted-3d52104585c0b3280adaef2472f8b42d"
           }
         },
         "seq": 0
@@ -54,7 +54,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "postgres://redacted-9387a620fe2725ddfb3de4a28124638a.invalid"
+            "value": "postgres://redacted-1865d088c6968914fa70e4e4fc19ba11.invalid"
           }
         },
         "seq": 1
@@ -67,7 +67,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redis://redacted-5d2327e4929e22cd8b942a9dc841ec8b.invalid"
+            "value": "redis://redacted-0cb082b132cda962ede0bca1ded2079b.invalid"
           }
         },
         "seq": 2
@@ -80,7 +80,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "http://redacted-018e6642a937d984df48ba6c89e35a4f.invalid"
+            "value": "http://redacted-d82d6ba8465268a66867d027aaaf8c6b.invalid"
           }
         },
         "seq": 3
@@ -93,7 +93,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7decb10b59f6dc584508f21a151338b5"
+            "value": "redacted-65875eb219417917a85fc585f0a625ff"
           }
         },
         "seq": 4
@@ -119,7 +119,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-4cfcbf6dff412333ef944508c7bae54f"
+            "value": "redacted-1ee1ee01483c442e6fe2d662b2e7aaef"
           }
         },
         "seq": 6
@@ -132,7 +132,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-4c206ee5bc47f74c22244f9b41174461"
+            "value": "redacted-68c974eaecfd3ecf3f8feeff9398b898"
           }
         },
         "seq": 7
@@ -145,7 +145,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "http://redacted-722373ce2c186e04d04777a49c2e1895.invalid"
+            "value": "http://redacted-843ec8377bcebe024570b65ffc599bfb.invalid"
           }
         },
         "seq": 8
@@ -158,7 +158,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-154a7af704bd634d227306bb6324416c"
+            "value": "redacted-b4318b2b786a0aa1d7f6f26807c203ee"
           }
         },
         "seq": 9
@@ -223,7 +223,7 @@
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
         "kind": "clock",
         "result": {
-          "ok": 1796062148813501000
+          "ok": 1796062798934063000
         },
         "seq": 14
       },
@@ -235,7 +235,7 @@
           "headers": [
             [
               "authorization",
-              "AWS4-HMAC-SHA256 redacted-63406096fe89692694b97d70a76cb969"
+              "AWS4-HMAC-SHA256 redacted-89d7461b806d1b249b797e7edc87f36f"
             ],
             [
               "x-amz-content-sha256",
@@ -243,18 +243,19 @@
             ],
             [
               "x-amz-date",
-              "20261130T180908Z"
+              "20261130T181958Z"
             ]
           ],
           "method": "PUT",
-          "url": "http://redacted-018e6642a937d984df48ba6c89e35a4f.invalid/redacted-7decb10b59f6dc584508f21a151338b5"
+          "url": "http://redacted-d82d6ba8465268a66867d027aaaf8c6b.invalid/redacted-65875eb219417917a85fc585f0a625ff"
         },
-        "call_key": "sha256:5f59e546e3421dff83e8fc90b121ceb14aeeb4e27eed7d10f25713284f8122d7",
+        "call_key": "sha256:43f4e3787555663756ee21d62862b8919ea48ad0a899a118c1cffcc59aa791ca",
         "kind": "http",
         "result": {
           "ok": {
             "body": {
-              "encoding": "empty"
+              "encoding": "text",
+              "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>BucketAlreadyOwnedByYou</Code><Message>Your previous request to create the named bucket succeeded and you already own it.</Message><BucketName>redacted-65875eb219417917a85fc585f0a625ff</BucketName><Resource>/redacted-65875eb219417917a85fc585f0a625ff</Resource><RequestId>18ECE59984F73724</RequestId><HostId>dd9025bab4ad464b049177c95eb6ebf374d3b3fd1af9251148b658df7ac2e3e8</HostId></Error>"
             },
             "headers": [
               [
@@ -263,15 +264,15 @@
               ],
               [
                 "content-length",
-                "0"
+                "380"
+              ],
+              [
+                "content-type",
+                "application/xml"
               ],
               [
                 "date",
-                "Mon, 30 Nov 2026 18:09:08 GMT"
-              ],
-              [
-                "location",
-                "/redacted-7decb10b59f6dc584508f21a151338b5"
+                "Mon, 30 Nov 2026 18:19:58 GMT"
               ],
               [
                 "server",
@@ -295,7 +296,7 @@
               ],
               [
                 "x-amz-request-id",
-                "18ECE50226BA15E8"
+                "18ECE59984F73724"
               ],
               [
                 "x-content-type-options",
@@ -303,18 +304,18 @@
               ],
               [
                 "x-ratelimit-limit",
-                "1910"
+                "1904"
               ],
               [
                 "x-ratelimit-remaining",
-                "1910"
+                "1904"
               ],
               [
                 "x-xss-protection",
                 "1; mode=block"
               ]
             ],
-            "status": 200
+            "status": 409
           }
         },
         "seq": 15
@@ -339,18 +340,18 @@
     "effects": [
       {
         "call": {
-          "input_digest": "redacted-20e23424905f9631d9316104f1405806",
-          "key_digest": "redacted-154a7af704bd634d227306bb6324416c",
+          "input_digest": "redacted-ba54aa9be2856bd58c27eae54f5b5228",
+          "key_digest": "redacted-b4318b2b786a0aa1d7f6f26807c203ee",
           "op": "jwt_verify"
         },
-        "call_key": "sha256:6840fda8e04798ac0a87d7ebb8a83b32ca6324fed087bbc9e4ef9b99b57553ca",
+        "call_key": "sha256:c0baae1685de1e474e42943e235aeeffcb434622b973b61b6d1270e83c301172",
         "kind": "crypto",
         "result": {
           "ok": {
             "claims": {
-              "exp": 1796065750,
-              "sid": "c88f3e09-4f44-4a29-9b0a-4c6c4be071a8",
-              "sub": "1"
+              "exp": 1796066400,
+              "sid": "144f455a-c97d-490d-991d-20b5ae97fbee",
+              "sub": "80"
             }
           }
         },
@@ -363,32 +364,32 @@
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
         "kind": "clock",
         "result": {
-          "ok": 1796062150477656000
+          "ok": 1796062800667648000
         },
         "seq": 1
       },
       {
         "call": {
           "args": [
-            "session:c88f3e09-4f44-4a29-9b0a-4c6c4be071a8"
+            "session:144f455a-c97d-490d-991d-20b5ae97fbee"
           ],
           "command": "GET"
         },
-        "call_key": "sha256:8171b5954ce0fae045f1a013c6a36064173471350782f447a2df538d198551c3",
+        "call_key": "sha256:226186f9fc7b1f866313ecf9738774e2cd48383f3475cacc0619dd9bd10dc416",
         "kind": "cache",
         "result": {
-          "ok": "1"
+          "ok": "80"
         },
         "seq": 2
       },
       {
         "call": {
           "params": [
-            1
+            80
           ],
           "sql": "SELECT done, archived FROM todos WHERE user_id = $1"
         },
-        "call_key": "sha256:e7ce07d6e5698b16eeaec6bf1aa25f646c9ae28a51fcc48a7ac0fed9e93782dc",
+        "call_key": "sha256:ca264ad29da7ca8f0f453165c5b732f1553de7ff3a54e4cf1414ce0cab6bec90",
         "kind": "database",
         "result": {
           "ok": {
@@ -424,7 +425,7 @@
         ],
         [
           "authorization",
-          "Bearer redacted-20e23424905f9631d9316104f1405806"
+          "Bearer redacted-ba54aa9be2856bd58c27eae54f5b5228"
         ]
       ],
       "method": "GET",

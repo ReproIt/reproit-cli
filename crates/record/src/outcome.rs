@@ -42,6 +42,27 @@ impl Outcome {
         }
     }
 
+    /// An outcome whose body digest is computed later. Record mode keeps every
+    /// outcome in memory but captures few; redaction fills the digest.
+    pub fn undigested(
+        status: u16,
+        mut headers: Vec<(String, String)>,
+        body: Body,
+        error: Option<ErrorIdentity>,
+    ) -> Outcome {
+        for (name, _) in &mut headers {
+            *name = name.to_ascii_lowercase();
+        }
+        headers.sort();
+        Outcome {
+            status,
+            headers,
+            body,
+            body_digest: String::new(),
+            error,
+        }
+    }
+
     /// A 5xx status, a thrown error, a panic, or an assertion.
     pub fn is_failure(&self) -> bool {
         self.status >= 500 || self.error.is_some()

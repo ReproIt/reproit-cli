@@ -4,8 +4,8 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import { captureBody, makeOutcome, native, type Outcome } from "../engine.ts";
-import { currentMode, failureFor, guarded, inputJson, newContext, nextHttpId, noteError, type OpContext, operations } from "../mode.ts";
+import { rawBody, type RawOutcome } from "../engine.ts";
+import { currentMode, failureFor, finishOperation, newContext, nextHttpId, noteError, type OpContext, operations } from "../mode.ts";
 import { NAME_HEADER, OPERATION_HEADER, reportOutcome } from "../serve.ts";
 
 interface FastifyRequest {
@@ -52,16 +52,16 @@ function payloadBytes(payload: unknown): Buffer {
 function input(request: FastifyRequest, received: Buffer[]): unknown {
   const headers = pairs(request.headers);
   const contentType = headers.find(([name]) => name === "content-type")?.[1];
-  return { method: request.method, path: request.url, headers, body: captureBody(Buffer.concat(received), contentType) };
+  return { method: request.method, path: request.url, headers, body: rawBody(Buffer.concat(received), contentType) };
 }
 
-function outcomeOf(state: State, reply: FastifyReply): Outcome {
+function outcomeOf(state: State, reply: FastifyReply): RawOutcome {
   const headers = pairs(reply.getHeaders());
   const contentType = headers.find(([name]) => name === "content-type")?.[1];
   const status = reply.statusCode;
   const { context } = state;
   const error = failureFor(context, status);
-  return makeOutcome(status, headers, captureBody(state.sent, contentType), error);
+  return { status, headers, body: rawBody(state.sent, contentType), error };
 }
 
 function onRequest(request: FastifyRequest, _reply: FastifyReply, done: Done): void {
@@ -79,7 +79,6 @@ function onRequest(request: FastifyRequest, _reply: FastifyReply, done: Done): v
       if (chunk !== null && chunk !== undefined) received.push(Buffer.from(chunk as Uint8Array));
       return push(chunk, encoding);
     }) as typeof request.raw.push;
-    guarded(() => native.begin(id, name, null, inputJson("http", input(request, []))));
   }
   states.set(request, { context, received, sent: Buffer.alloc(0) });
   // The rest of this request's lifecycle runs in the operation.
@@ -108,8 +107,7 @@ function onResponse(request: FastifyRequest, reply: FastifyReply, done: Done): v
   if (currentMode() === "replay") {
     reportOutcome(context.id, outcome, context.handled);
   } else {
-    guarded(() => native.setInput(context.id, context.name, inputJson("http", input(request, state.received))));
-    guarded(() => native.end(context.id, JSON.stringify(outcome)));
+    finishOperation(context, { kind: "http", input: input(request, state.received) }, outcome);
   }
   done();
 }

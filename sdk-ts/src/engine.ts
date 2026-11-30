@@ -8,18 +8,13 @@ import { fileURLToPath } from "node:url";
 
 interface Native {
   init(revision: string, version: string): string;
-  begin(operation: string, name: string, parent: string | null, inputJson: string): void;
-  effect(operation: string, callJson: string, resultJson: string): void;
-  end(operation: string, outcomeJson: string): void;
-  setInput(operation: string, name: string, inputJson: string): void;
-  markIncomplete(operation: string, reason: string): void;
+  recordOperation(finishedJson: string): void;
   replayEffect(operation: string, seq: number, callJson: string): string;
   connectControl(version: string): void;
   nextOperation(): Promise<string | null>;
   sendOutcome(operation: string, outcomeJson: string, handled: boolean): void;
   captureBody(bytes: Buffer, contentType: string | null): string;
   bodyBytes(bodyJson: string): Buffer | null;
-  makeOutcome(status: number, headersJson: string, bodyJson: string, errorJson: string | null): string;
   cryptoDigest(bytes: Buffer): string;
   stats(): string;
 }
@@ -74,19 +69,25 @@ export function bodyBytes(body: Body): Buffer | null {
   return native.bodyBytes(JSON.stringify(body));
 }
 
-export function makeOutcome(
-  status: number,
-  headers: [string, string][],
-  body: Body,
-  error: ErrorIdentity | null,
-): Outcome {
-  const json = native.makeOutcome(
-    status,
-    JSON.stringify(headers),
-    JSON.stringify(body),
-    error ? JSON.stringify(error) : null,
-  );
-  return JSON.parse(json) as Outcome;
+/** A body as the SDK saw it. The engine encodes it only when it captures
+ * the operation, so record mode does no JSON work on bodies. */
+export interface RawBody {
+  raw: string;
+  content_type: string | null;
+}
+
+export const EMPTY_BODY: RawBody = { raw: "", content_type: null };
+
+export function rawBody(bytes: Uint8Array, contentType: string | undefined): RawBody {
+  return bytes.length === 0 ? { raw: "", content_type: contentType ?? null } : { raw: Buffer.from(bytes).toString("base64"), content_type: contentType ?? null };
+}
+
+/** An outcome with a raw body, for recordOperation and sendOutcome. */
+export interface RawOutcome {
+  status: number;
+  headers: [string, string][];
+  body: RawBody;
+  error: ErrorIdentity | null;
 }
 
 export function cryptoDigest(input: string | Uint8Array): string {

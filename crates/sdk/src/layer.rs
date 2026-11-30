@@ -177,7 +177,9 @@ async fn outcome_of(
     let stored = Body::capture(&bytes, content_type(&parts.headers).as_deref(), BODY_BYTES);
     let status = parts.status.as_u16();
     let error = context.failure().or_else(|| server_error(context, status));
-    let outcome = Outcome::new(status, header_pairs(&parts.headers), stored, error);
+    // The digest is filled when the operation is captured, or before replay
+    // sends the outcome: most recorded operations are never captured.
+    let outcome = Outcome::undigested(status, header_pairs(&parts.headers), stored, error);
     (Response::from_parts(parts, AxumBody::from(bytes)), outcome)
 }
 
@@ -287,7 +289,11 @@ async fn run_operation(router: &axum::Router, operation: RunOperation) -> (Outco
             };
             let call = AssertUnwindSafe(router.clone().oneshot(request)).catch_unwind();
             match OPERATION.scope(Arc::clone(&context), call).await {
-                Ok(Ok(response)) => outcome_of(response, &context).await.1,
+                Ok(Ok(response)) => {
+                    let mut outcome = outcome_of(response, &context).await.1;
+                    outcome.body_digest = outcome.body.digest();
+                    outcome
+                }
                 Ok(Err(infallible)) => match infallible {},
                 Err(_) => failed_outcome(&context, "panic"),
             }

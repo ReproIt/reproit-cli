@@ -6,8 +6,8 @@
 // A task needs no hook in Node.js: AsyncLocalStorage carries the operation
 // into every promise and callback the operation starts.
 
-import { makeOutcome, native, type Outcome } from "../engine.ts";
-import { current, currentMode, guarded, inputJson, newContext, nextHttpId, noteError, type OpContext, operations } from "../mode.ts";
+import { EMPTY_BODY, type RawOutcome } from "../engine.ts";
+import { current, currentMode, finishOperation, newContext, nextHttpId, noteError, type OpContext, operations } from "../mode.ts";
 
 type Handler = (payload: unknown) => Promise<void>;
 
@@ -39,23 +39,20 @@ export function spawnWorker(worker: () => Promise<void>): void {
 export async function dispatch(message: string): Promise<void> {
   const parsed = JSON.parse(message) as { job?: string; id?: string | null; parent?: string | null; payload?: unknown };
   const name = parsed.job ?? "job";
-  const context = newContext(parsed.id ?? nextHttpId(), name);
-  if (currentMode() === "record") {
-    guarded(() => native.begin(context.id, name, parsed.parent ?? null, inputJson("job", { message: parsed.payload ?? null })));
-  }
+  const context = newContext(parsed.id ?? nextHttpId(), name, parsed.parent ?? null);
   const { outcome } = await runJob(context, name, parsed.payload ?? null);
-  if (currentMode() === "record") guarded(() => native.end(context.id, JSON.stringify(outcome)));
+  if (currentMode() === "record") finishOperation(context, { kind: "job", input: { message: parsed.payload ?? null } }, outcome);
   if (outcome.status >= 500) throw new Error(`job ${name} failed`);
 }
 
 /** Runs the registered handler inside the job's operation. Replay calls it
  * for each recorded job. */
-export async function runJob(context: OpContext, name: string, payload: unknown): Promise<{ outcome: Outcome; handled: boolean }> {
+export async function runJob(context: OpContext, name: string, payload: unknown): Promise<{ outcome: RawOutcome; handled: boolean }> {
   const handler = handlers.get(name);
   if (!handler) {
     const error = { error_type: "job_error", frame: "", route: name, message: `no handler is registered for job ${name}` };
     // Like a removed route: replay reports the job as stale.
-    return { outcome: makeOutcome(404, [], { encoding: "empty" }, error), handled: false };
+    return { outcome: { status: 404, headers: [], body: EMPTY_BODY, error }, handled: false };
   }
   try {
     await operations.run(context, () => handler(payload));
@@ -63,5 +60,5 @@ export async function runJob(context: OpContext, name: string, payload: unknown)
     noteError(context, error);
   }
   const status = context.failure ? 500 : 200;
-  return { outcome: makeOutcome(status, [], { encoding: "empty" }, context.failure), handled: true };
+  return { outcome: { status, headers: [], body: EMPTY_BODY, error: context.failure }, handled: true };
 }

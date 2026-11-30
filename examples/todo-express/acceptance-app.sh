@@ -8,7 +8,9 @@ ROUTE_DOWNLOAD="/todos/:id/attachments/:aid"
 ROUTE_TODO="/todos/:id"
 
 build_app() {
-  (cd "$ROOT/sdk-ts" && npm run --silent build:native >/dev/null && npm run --silent build)
+  local native="build:native"
+  [ -n "${RELEASE:-}" ] && native="build:native:release"
+  (cd "$ROOT/sdk-ts" && npm run --silent "$native" >/dev/null && npm run --silent build)
   (cd "$DIR" && npm install --silent >/dev/null)
 }
 

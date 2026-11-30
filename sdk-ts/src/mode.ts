@@ -13,7 +13,7 @@ import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { type Call, type ErrorIdentity, type Mode, native, SDK_VERSION } from "./engine.ts";
+import { type Call, EMPTY_BODY, type ErrorIdentity, type Mode, native, type RawOutcome, SDK_VERSION } from "./engine.ts";
 
 export interface OpContext {
   id: string;
@@ -25,6 +25,11 @@ export interface OpContext {
   handled: boolean;
   /** Set inside a live hooked call, so its internal calls are not recorded. */
   suppressed: boolean;
+  parent: string | null;
+  /** Record mode: the effects so far, in completion order. The finished
+   * operation goes to the engine in one call. */
+  effects: unknown[];
+  incomplete: string | null;
 }
 
 export const operations = new AsyncLocalStorage<OpContext>();
@@ -46,8 +51,20 @@ export const real = {
   setImmediate: globalThis.setImmediate,
 };
 
-export function newContext(id: string, name: string): OpContext {
-  return { id, name, seq: 0, tasks: 0, jobs: 0, failure: null, handled: false, suppressed: false };
+export function newContext(id: string, name: string, parent: string | null = null): OpContext {
+  return {
+    id,
+    name,
+    seq: 0,
+    tasks: 0,
+    jobs: 0,
+    failure: null,
+    handled: false,
+    suppressed: false,
+    parent,
+    effects: [],
+    incomplete: null,
+  };
 }
 
 export function init(revision: string): Mode {
@@ -55,7 +72,6 @@ export function init(revision: string): Mode {
   process.env.REPROIT_NODE_VERSION = process.versions.node;
   mode = native.init(revision, SDK_VERSION) as Mode;
   startup = newContext("startup", "startup");
-  if (mode === "record") guarded(() => native.begin("startup", "startup", null, inputJson("startup", {})));
   return mode;
 }
 
@@ -73,9 +89,43 @@ export function finishStartup(): void {
   if (startupDone || !startup) return;
   startupDone = true;
   if (mode === "record") {
-    const failure = startup.failure;
-    guarded(() => native.end("startup", outcomeJson(200, failure)));
+    const outcome: RawOutcome = { status: 200, headers: [], body: EMPTY_BODY, error: startup.failure };
+    finishOperation(startup, { kind: "startup", input: {} }, outcome);
   }
+}
+
+/** Effects one operation may record. */
+const EFFECTS_PER_OPERATION = 1024;
+
+/** Record mode: adds one finished call to its operation. */
+export function recordEffect(context: OpContext, call: Call, result: unknown): void {
+  if (context.effects.length >= EFFECTS_PER_OPERATION) {
+    context.incomplete ??= `more than ${EFFECTS_PER_OPERATION} effects`;
+    return;
+  }
+  context.effects.push({ kind: call.kind, call: call.call, result });
+}
+
+export function markIncomplete(context: OpContext, reason: string): void {
+  context.incomplete ??= reason;
+}
+
+/** Record mode: hands the finished operation to the engine, which keeps it
+ * in the ring buffer and captures it when it fails or is sampled. */
+export function finishOperation(context: OpContext, input: { kind: string; input: unknown }, outcome: RawOutcome): void {
+  guarded(() =>
+    native.recordOperation(
+      JSON.stringify({
+        id: context.id,
+        name: context.name,
+        parent: context.parent,
+        input,
+        effects: context.effects,
+        outcome,
+        incomplete: context.incomplete,
+      }),
+    ),
+  );
 }
 
 export function nextHttpId(): string {
@@ -92,20 +142,6 @@ export function guarded(work: () => void): void {
   } catch {
     // The capture is lost; the app is not affected.
   }
-}
-
-export function inputJson(kind: string, input: unknown): string {
-  return JSON.stringify({ kind, input });
-}
-
-function outcomeJson(status: number, error: ErrorIdentity | null): string {
-  return JSON.stringify({
-    status,
-    headers: [],
-    body: { encoding: "empty" },
-    body_digest: "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    error,
-  });
 }
 
 /** Replay has no recording for a call. The CLI has recorded the divergence. */
@@ -198,7 +234,7 @@ export function replayLookup(context: OpContext | undefined, call: Call): { posi
 }
 
 function record(context: OpContext, call: Call, wire: { ok: unknown } | { error: unknown }): void {
-  guarded(() => native.effect(context.id, JSON.stringify(call), JSON.stringify(wire)));
+  recordEffect(context, call, wire);
 }
 
 /** Runs `live` with recording suppressed, so a driver's own calls to the

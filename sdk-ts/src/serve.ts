@@ -7,7 +7,7 @@
 import http from "node:http";
 import { duplexPair } from "node:stream";
 
-import { bodyBytes, type Body, makeOutcome, native, type Outcome, SDK_VERSION } from "./engine.ts";
+import { bodyBytes, type Body, EMPTY_BODY, native, type RawOutcome, SDK_VERSION } from "./engine.ts";
 import { runJob } from "./hooks/task.ts";
 import { realHttp } from "./hooks/http.ts";
 import { currentMode, finishStartup, newContext } from "./mode.ts";
@@ -27,14 +27,14 @@ interface RunOperation {
 }
 
 interface Replayed {
-  outcome: Outcome;
+  outcome: RawOutcome;
   handled: boolean;
 }
 
 const waiting = new Map<string, (replayed: Replayed) => void>();
 
 /** Called by the middleware when a replayed request finishes. */
-export function reportOutcome(id: string, outcome: Outcome, handled: boolean): void {
+export function reportOutcome(id: string, outcome: RawOutcome, handled: boolean): void {
   waiting.get(id)?.({ outcome, handled });
   waiting.delete(id);
 }
@@ -74,7 +74,7 @@ async function runHttp(server: http.Server, operation: RunOperation): Promise<Re
   const fallback = new Promise<Replayed>((resolve) =>
     setImmediate(() => {
       const timer = setTimeoutReal(() => {
-        const outcome = makeOutcome(response.status, response.headers, { encoding: "empty" }, null);
+        const outcome: RawOutcome = { status: response.status, headers: response.headers, body: EMPTY_BODY, error: null };
         resolve({ outcome, handled: response.status !== 404 });
       }, OUTCOME_WAIT_MS);
       void reported.then(() => clearTimeoutReal(timer));
@@ -91,7 +91,7 @@ async function runOperation(server: http.Server, operation: RunOperation): Promi
   if (kind === "http") return runHttp(server, operation);
   if (kind === "job") return runJob(newContext(operation.id, operation.name), operation.name, input.message ?? null);
   const error = { error_type: "unsupported_operation", frame: "", route: operation.name, message: "" };
-  return { outcome: makeOutcome(500, [], { encoding: "empty" }, error), handled: false };
+  return { outcome: { status: 500, headers: [], body: EMPTY_BODY, error }, handled: false };
 }
 
 async function replayLoop(server: http.Server): Promise<void> {
