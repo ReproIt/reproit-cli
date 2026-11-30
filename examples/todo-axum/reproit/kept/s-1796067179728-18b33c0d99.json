@@ -1,16 +1,26 @@
 {
-  "captured_at_ms": 1796064697561,
+  "captured_at_ms": 1796067179728,
   "children": [],
   "expected": {
     "body": {
-      "encoding": "empty"
+      "encoding": "json",
+      "value": {
+        "done": 1,
+        "open": 0,
+        "total": 1
+      }
     },
-    "body_digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "body_digest": "sha256:e8ae2892240aeaeb8354d5a14b7b863e9cb72eb203db0ee04a9c8991e39899c6",
     "error": null,
-    "headers": [],
+    "headers": [
+      [
+        "content-type",
+        "application/json"
+      ]
+    ],
     "status": 200
   },
-  "id": "s-1796064697561-1098155425",
+  "id": "s-1796067179728-18b33c0d99",
   "label": "success",
   "ported": null,
   "prefix": [],
@@ -18,7 +28,7 @@
     "state": "complete"
   },
   "request_id": null,
-  "revision": "e9ec3521b7e687080e4c56501df5cd0e804976d8",
+  "revision": "6b85f2868bbe9e98e94db23eb39bb1bd5e0aa1fc",
   "runtime": "rust",
   "sdk_version": "0.1.0",
   "startup": {
@@ -31,7 +41,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-fb63805feb3f03ee69b4a627d7c22830"
+            "value": "redacted-c29f265f20eed921cadcd705be0c520e"
           }
         },
         "seq": 0
@@ -44,7 +54,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "postgres://redacted-316528dadc30c3ffc71da83ac3a41c0b.invalid"
+            "value": "postgres://redacted-511b42ecece6fc26d0961ed666b696be.invalid"
           }
         },
         "seq": 1
@@ -57,7 +67,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redis://redacted-4cf1a426270365c3e484f72a7a4e96c2.invalid"
+            "value": "redis://redacted-8eb825d47bc5112855c912affcd64c03.invalid"
           }
         },
         "seq": 2
@@ -70,7 +80,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "http://redacted-6eb3a2e2f14b46cb3dbf24a787291aa8.invalid"
+            "value": "http://redacted-0bce0d64c11400fd4d072189ea9eb9f7.invalid"
           }
         },
         "seq": 3
@@ -83,7 +93,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-c61ceabe148473f7c2fe789146e4006f"
+            "value": "redacted-9b463f1e13a2adc2e9b4789ca2eff13d"
           }
         },
         "seq": 4
@@ -109,7 +119,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-24e1df9923c6d6d93ecc7cbc4e489e23"
+            "value": "redacted-ff2524bc68d366dd44e3ce7c942c1612"
           }
         },
         "seq": 6
@@ -122,7 +132,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-22b81e4769f518603401b64e1014a8f6"
+            "value": "redacted-e0ba91fbf9c872416d4dffc049fbe1b7"
           }
         },
         "seq": 7
@@ -135,7 +145,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "http://redacted-8cc5e8619e832f082601b1752e2b910b.invalid"
+            "value": "http://redacted-27ca37a1365473c813651a13255fb838.invalid"
           }
         },
         "seq": 8
@@ -148,7 +158,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-c2b69ddaa7869f538f4cbf361983630d"
+            "value": "redacted-8604d57175385172a0a935a43ea98638"
           }
         },
         "seq": 9
@@ -213,7 +223,7 @@
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
         "kind": "clock",
         "result": {
-          "ok": 1796064696204814000
+          "ok": 1796067178099943000
         },
         "seq": 14
       },
@@ -225,7 +235,7 @@
           "headers": [
             [
               "authorization",
-              "AWS4-HMAC-SHA256 redacted-68e353bdaf10da8a66a2a8d01bd2758c"
+              "AWS4-HMAC-SHA256 redacted-2e5d36bbd1c0dd8a7005718463de4b53"
             ],
             [
               "x-amz-content-sha256",
@@ -233,19 +243,18 @@
             ],
             [
               "x-amz-date",
-              "20261130T185136Z"
+              "20261130T193258Z"
             ]
           ],
           "method": "PUT",
-          "url": "http://redacted-6eb3a2e2f14b46cb3dbf24a787291aa8.invalid/redacted-c61ceabe148473f7c2fe789146e4006f"
+          "url": "http://redacted-0bce0d64c11400fd4d072189ea9eb9f7.invalid/redacted-9b463f1e13a2adc2e9b4789ca2eff13d"
         },
-        "call_key": "sha256:d30d96de5d14dddb05be677fd188aedbbc8c1a63332f1c02fbb22e0b5867a1f8",
+        "call_key": "sha256:047a5e9c95e691a7a2fa9a75b89c2e34b520845ef6e7d9815520224c6f87fd0a",
         "kind": "http",
         "result": {
           "ok": {
             "body": {
-              "encoding": "text",
-              "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>BucketAlreadyOwnedByYou</Code><Message>Your previous request to create the named bucket succeeded and you already own it.</Message><BucketName>redacted-c61ceabe148473f7c2fe789146e4006f</BucketName><Resource>/redacted-c61ceabe148473f7c2fe789146e4006f</Resource><RequestId>18ECE753433E1A27</RequestId><HostId>dd9025bab4ad464b049177c95eb6ebf374d3b3fd1af9251148b658df7ac2e3e8</HostId></Error>"
+              "encoding": "empty"
             },
             "headers": [
               [
@@ -254,15 +263,15 @@
               ],
               [
                 "content-length",
-                "380"
-              ],
-              [
-                "content-type",
-                "application/xml"
+                "0"
               ],
               [
                 "date",
-                "Mon, 30 Nov 2026 18:51:36 GMT"
+                "Mon, 30 Nov 2026 19:32:58 GMT"
+              ],
+              [
+                "location",
+                "/redacted-9b463f1e13a2adc2e9b4789ca2eff13d"
               ],
               [
                 "server",
@@ -286,7 +295,7 @@
               ],
               [
                 "x-amz-request-id",
-                "18ECE753433E1A27"
+                "18ECE9951FADDF65"
               ],
               [
                 "x-content-type-options",
@@ -294,18 +303,18 @@
               ],
               [
                 "x-ratelimit-limit",
-                "1921"
+                "1919"
               ],
               [
                 "x-ratelimit-remaining",
-                "1921"
+                "1919"
               ],
               [
                 "x-xss-protection",
                 "1; mode=block"
               ]
             ],
-            "status": 409
+            "status": 200
           }
         },
         "seq": 15
@@ -330,110 +339,118 @@
     "effects": [
       {
         "call": {
-          "params": [
-            281,
-            15
-          ],
-          "sql": "SELECT u.email, t.title FROM todos t JOIN users u ON u.id = t.user_id WHERE t.id = $1 AND t.user_id = $2"
+          "input_digest": "redacted-fc3e5a014a8d1dcf3555d2139cd74950",
+          "key_digest": "redacted-8604d57175385172a0a935a43ea98638",
+          "op": "jwt_verify"
         },
-        "call_key": "sha256:46c7f556e7854602f26dc51f16c6f81387d78c1e9aeb1193f71e23f2ede785d3",
-        "kind": "database",
+        "call_key": "sha256:6f932ae05c209bbe22dd612c7b96223c6071ee8f8429d7427834f239642f4f29",
+        "kind": "crypto",
         "result": {
           "ok": {
-            "rows": [
-              {
-                "email": "redacted-d61a5569c92b236b242548d7fbe64605@redacted.invalid",
-                "title": "buy milk"
-              }
-            ],
-            "rows_affected": 1
+            "claims": {
+              "exp": 1796070779,
+              "sid": "65814aa5-e1bf-4a3c-8f53-9e697291e27f",
+              "sub": "1"
+            }
           }
         },
         "seq": 0
       },
       {
         "call": {
-          "body": {
-            "encoding": "json",
-            "value": {
-              "From": {
-                "Email": "todo@example.test"
-              },
-              "Subject": "New todo",
-              "Text": "buy milk",
-              "To": [
-                {
-                  "Email": "redacted-d61a5569c92b236b242548d7fbe64605@redacted.invalid"
-                }
-              ]
-            }
-          },
-          "headers": [
-            [
-              "content-type",
-              "application/json"
-            ]
-          ],
-          "method": "POST",
-          "url": "http://redacted-8cc5e8619e832f082601b1752e2b910b.invalid/api/v1/send"
+          "source": "wall"
         },
-        "call_key": "sha256:030ef00d386eaf427c33d765a4834a697103630c61d36c66a441ffedfdec926e",
-        "kind": "http",
+        "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+        "kind": "clock",
         "result": {
-          "ok": {
-            "body": {
-              "encoding": "json",
-              "value": {
-                "ID": "RWsvnajn6JtJTiGi9tTZVB"
-              }
-            },
-            "headers": [
-              [
-                "content-security-policy",
-                "default-src 'self'; script-src 'nonce-m3XQxinf8ckH55h9e2ANgp'; style-src * 'unsafe-inline'; frame-src 'self'; img-src * data: blob:; font-src * data:; media-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self';"
-              ],
-              [
-                "content-type",
-                "application/json"
-              ],
-              [
-                "date",
-                "Mon, 30 Nov 2026 18:51:37 GMT"
-              ],
-              [
-                "referrer-policy",
-                "no-referrer"
-              ],
-              [
-                "transfer-encoding",
-                "chunked"
-              ]
-            ],
-            "status": 200
-          }
+          "ok": 1796067179725485000
         },
         "seq": 1
+      },
+      {
+        "call": {
+          "args": [
+            "session:65814aa5-e1bf-4a3c-8f53-9e697291e27f"
+          ],
+          "command": "GET"
+        },
+        "call_key": "sha256:40b14d23e5fad85ad8b50f24140e8d52eae35bc7affbafde439b057fd9584c0b",
+        "kind": "cache",
+        "result": {
+          "ok": "1"
+        },
+        "seq": 2
+      },
+      {
+        "call": {
+          "params": [
+            1
+          ],
+          "sql": "SELECT done, archived FROM todos WHERE user_id = $1"
+        },
+        "call_key": "sha256:e7ce07d6e5698b16eeaec6bf1aa25f646c9ae28a51fcc48a7ac0fed9e93782dc",
+        "kind": "database",
+        "result": {
+          "ok": {
+            "rows": [
+              {
+                "archived": false,
+                "done": true
+              }
+            ],
+            "rows_affected": 1
+          }
+        },
+        "seq": 3
       }
     ],
-    "id": "h9/j0",
+    "id": "h17",
     "input": {
-      "message": {
-        "todo_id": 281,
-        "type": "todo_created",
-        "user_id": 15
-      }
-    },
-    "kind": "job",
-    "name": "todo_created",
-    "outcome": {
       "body": {
         "encoding": "empty"
       },
-      "body_digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "headers": [
+        [
+          "host",
+          "127.0.0.1:18190"
+        ],
+        [
+          "user-agent",
+          "curl/8.7.1"
+        ],
+        [
+          "accept",
+          "*/*"
+        ],
+        [
+          "authorization",
+          "Bearer redacted-fc3e5a014a8d1dcf3555d2139cd74950"
+        ]
+      ],
+      "method": "GET",
+      "path": "/stats"
+    },
+    "kind": "http",
+    "name": "GET /stats",
+    "outcome": {
+      "body": {
+        "encoding": "json",
+        "value": {
+          "done": 1,
+          "open": 0,
+          "total": 1
+        }
+      },
+      "body_digest": "sha256:e8ae2892240aeaeb8354d5a14b7b863e9cb72eb203db0ee04a9c8991e39899c6",
       "error": null,
-      "headers": [],
+      "headers": [
+        [
+          "content-type",
+          "application/json"
+        ]
+      ],
       "status": 200
     },
-    "parent": "h9"
+    "parent": null
   }
 }

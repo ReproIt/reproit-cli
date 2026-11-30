@@ -796,7 +796,8 @@ for each.
     alternating rounds, median p99, closed-loop at concurrency 8 (the Node.js
     event loop about 65% busy in off mode):
     - Axum: +1.9% (also +2.8% open-loop at 2,000 req/s).
-    - Express: +6% and +12.7% in two runs. Record-mode p99 is steady at about
+    - Express: +6% and +12.7% in two runs, then +3.8%, +27.3%, +5.7%, and
+      +8.2% on the committed code. One run in six meets the target. Record-mode p99 is steady at about
       5.0 to 5.3 ms; off-mode p99 swings from 4.4 to 5.7 ms between rounds.
     At concurrency 4 both apps measure below zero (Express -7.9%, Axum
     -2.6%): the benchmark cannot resolve a few percent at that load, so that
