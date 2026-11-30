@@ -100,14 +100,6 @@ fn router(state: AppState, crash_routes: bool) -> Router {
         .with_state(state)
 }
 
-async fn shutdown() {
-    if let Err(err) = tokio::signal::ctrl_c().await {
-        // Without a signal handler the server must keep running, not exit.
-        eprintln!("ctrl-c handler unavailable: {err}");
-        std::future::pending::<()>().await;
-    }
-}
-
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     reproit::init!();
@@ -132,11 +124,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     jobs::register(pool.clone(), mailer);
     let state = AppState::new(pool, app_conn, storage, &cfg.jwt_secret);
     reproit::job::spawn_worker(jobs::run(worker_conn));
-    reproit::serve_with_shutdown(
-        ("0.0.0.0", cfg.port),
-        router(state, crash_routes),
-        shutdown(),
-    )
-    .await?;
+    // Stops on SIGTERM or Ctrl-C and drains the capture uploads.
+    reproit::serve(("0.0.0.0", cfg.port), router(state, crash_routes)).await?;
     Ok(())
 }

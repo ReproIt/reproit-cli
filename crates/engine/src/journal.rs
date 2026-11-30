@@ -717,7 +717,7 @@ impl CrashReporter {
     /// Waits at most `limit` for the queued uploads, then writes the rest to
     /// the spool.
     pub fn finish(self, limit: Duration) {
-        self.recorder.drain(limit);
+        self.recorder.uploader().drain(limit);
     }
 }
 

@@ -23,6 +23,8 @@ interface Native {
   journalWrite(json: string): void;
   journalEndStartup(): void;
   journalMarkClean(): void;
+  drain(): Promise<number>;
+  spoolQueued(): void;
 }
 
 export const SDK_VERSION = "0.1.0";

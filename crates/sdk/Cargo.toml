@@ -28,7 +28,7 @@ serde.workspace = true
 serde_json.workspace = true
 sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio", "chrono", "uuid", "json"] }
 thiserror.workspace = true
-tokio = { version = "1.53.1", features = ["rt", "macros", "net", "time", "sync"] }
+tokio = { version = "1.53.1", features = ["rt", "macros", "net", "time", "sync", "signal"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 uuid = { version = "1.24.0", default-features = false, features = ["std"] }
 

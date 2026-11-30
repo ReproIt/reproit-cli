@@ -14,8 +14,10 @@
 
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -27,7 +29,9 @@ use reproit_engine::redact::crypto_digest as engine_crypto_digest;
 use reproit_engine::serve::{
     ControlClient, ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayClient, ReplayError,
 };
-use reproit_record::limits::{BODY_BYTES, EFFECTS_PER_OPERATION, PREFIX_BYTES, PREFIX_OPERATIONS};
+use reproit_record::limits::{
+    BODY_BYTES, EFFECTS_PER_OPERATION, PREFIX_BYTES, PREFIX_OPERATIONS, UPLOAD_DRAIN,
+};
 use reproit_record::{Body, Call, Effect, ErrorIdentity, Operation, OperationId, Outcome};
 use serde_json::{Value, json};
 
@@ -212,6 +216,8 @@ fn operation_of(finished: Finished, request: &[u8], response: &[u8]) -> Result<O
 const RECORD_QUEUE: usize = 4_096;
 
 static RECORDING: OnceLock<SyncSender<String>> = OnceLock::new();
+/// Captures sent to the recording thread and not yet handed to the uploader.
+static RECORDING_PENDING: AtomicUsize = AtomicUsize::new(0);
 
 /// Whether a finished operation is captured. It uses the sampling budget, so
 /// the SDK asks once per operation and encodes only what is captured.
@@ -269,6 +275,7 @@ pub fn record_capture(capture_json: String) {
             .spawn(move || {
                 while let Ok(json) = receiver.recv() {
                     guarded(|| capture_of(&json));
+                    RECORDING_PENDING.fetch_sub(1, Ordering::SeqCst);
                 }
             });
         if spawned.is_err() {
@@ -276,7 +283,10 @@ pub fn record_capture(capture_json: String) {
         }
         sender
     });
-    let _ = sender.try_send(capture_json);
+    RECORDING_PENDING.fetch_add(1, Ordering::SeqCst);
+    if sender.try_send(capture_json).is_err() {
+        RECORDING_PENDING.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// The limits the SDK's ring of recent operations keeps, as JSON.
@@ -386,6 +396,7 @@ pub fn stats() -> String {
             "captures": recorder.captures(),
             "uploaded": recorder.uploaded(),
             "dropped": recorder.dropped(),
+            "spooled": recorder.uploader().spooled(),
         })
         .to_string(),
         None => "{}".into(),
@@ -421,6 +432,57 @@ pub fn journal_mark_clean() {
     if let Some(recorder) = recorder() {
         guarded(|| {
             recorder.mark_clean();
+            Ok(())
+        });
+    }
+}
+
+pub struct Drain;
+
+impl Task for Drain {
+    type Output = u32;
+    type JsValue = u32;
+
+    /// Waits on a worker thread, so the event loop keeps running.
+    fn compute(&mut self) -> Result<u32> {
+        let Some(recorder) = recorder() else {
+            return Ok(0);
+        };
+        let deadline = Instant::now() + UPLOAD_DRAIN;
+        // Captures still on the recording thread reach the uploader first.
+        while RECORDING_PENDING.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut spooled = 0;
+        guarded(|| {
+            let left = deadline.saturating_duration_since(Instant::now());
+            spooled = recorder.uploader().drain(left);
+            Ok(())
+        });
+        // A shutdown by SIGTERM is not a crash.
+        recorder.mark_clean();
+        Ok(u32::try_from(spooled).unwrap_or(u32::MAX))
+    }
+
+    fn resolve(&mut self, _env: Env, output: u32) -> Result<u32> {
+        Ok(output)
+    }
+}
+
+/// Shutdown: uploads the queued captures for at most 5 seconds, then writes
+/// the rest to the spool. Resolves to the number of captures spooled.
+#[napi]
+pub fn drain() -> AsyncTask<Drain> {
+    AsyncTask::new(Drain)
+}
+
+/// The process exits now: writes the queued captures to the spool, with no
+/// network.
+#[napi]
+pub fn spool_queued() {
+    if let Some(recorder) = recorder() {
+        guarded(|| {
+            recorder.uploader().drain(Duration::ZERO);
             Ok(())
         });
     }

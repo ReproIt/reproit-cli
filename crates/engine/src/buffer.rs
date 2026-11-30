@@ -165,7 +165,11 @@ impl Recorder {
             keep_env: config.map(|c| c.redact.keep_env).unwrap_or_default(),
             fault,
         };
-        let uploader = Uploader::start(store, fault == Some(Fault::Sink));
+        let uploader = Uploader::start(
+            store,
+            crate::journal::dir().join("spool"),
+            fault == Some(Fault::Sink),
+        );
         Ok(Recorder::new(settings, uploader))
     }
 
@@ -230,16 +234,6 @@ impl Recorder {
                 self.submit(capture)
             })
             .count()
-    }
-
-    /// Waits at most `limit` for queued uploads to finish.
-    pub fn drain(&self, limit: std::time::Duration) {
-        let deadline = Instant::now() + limit;
-        while self.uploader.uploaded() + self.uploader.dropped() < self.captures()
-            && Instant::now() < deadline
-        {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
     }
 
     /// The mask the redactor gives a secret. The SDK uses it nowhere else.
@@ -404,6 +398,11 @@ impl Recorder {
 
     pub fn uploaded(&self) -> u64 {
         self.uploader.uploaded()
+    }
+
+    /// The uploader, for the shutdown drain.
+    pub fn uploader(&self) -> &Uploader {
+        &self.uploader
     }
 
     fn inject(&self, fault: Fault) {
@@ -668,7 +667,7 @@ mod tests {
         };
         Recorder::new(
             settings,
-            Uploader::start(Store::Local(dir.to_path_buf()), false),
+            Uploader::start(Store::Local(dir.to_path_buf()), dir.join("spool"), false),
         )
     }
 
