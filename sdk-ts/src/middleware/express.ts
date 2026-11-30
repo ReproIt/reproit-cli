@@ -8,7 +8,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import { rawBody, type RawOutcome } from "../engine.ts";
+import { deferredBody, rawBody, type RawOutcome } from "../engine.ts";
 import { currentMode, failureFor, finishOperation, newContext, nextHttpId, noteError, type OpContext, operations } from "../mode.ts";
 import { OPERATION_HEADER, NAME_HEADER, reportOutcome } from "../serve.ts";
 
@@ -62,11 +62,14 @@ function headerPairs(headers: Record<string, unknown>): [string, string][] {
     .map(([name, value]) => [name.toLowerCase(), Array.isArray(value) ? value.join(", ") : String(value)]);
 }
 
-function outcomeOf(context: OpContext, response: ServerResponse, sent: Buffer[]): RawOutcome {
+/** The outcome. In record mode the body bytes go to the engine as a buffer;
+ * in replay they go back to the dispatcher inline. */
+function outcomeOf(context: OpContext, response: ServerResponse, sent: Buffer, inline: boolean): RawOutcome {
   const headers = headerPairs(response.getHeaders());
   const contentType = headers.find(([name]) => name === "content-type")?.[1];
   const status = response.statusCode;
-  return { status, headers, body: rawBody(Buffer.concat(sent), contentType), error: failureFor(context, status) };
+  const body = inline ? rawBody(sent, contentType) : deferredBody(contentType);
+  return { status, headers, body, error: failureFor(context, status) };
 }
 
 export function express(): (request: ExpressRequest, response: ServerResponse, next: Next) => void {
@@ -82,22 +85,24 @@ export function express(): (request: ExpressRequest, response: ServerResponse, n
     response.once("finish", () => {
       context.handled = request.route !== undefined;
       if (mode === "record") context.name = routeName(request);
-      const outcome = outcomeOf(context, response, sent);
+      const sentBytes = Buffer.concat(sent);
+      const outcome = outcomeOf(context, response, sentBytes, mode === "replay");
       if (mode === "replay") return reportOutcome(id, outcome, context.handled);
-      finishOperation(context, { kind: "http", input: httpInput(request, received) }, outcome);
+      const input = { kind: "http", input: httpInput(request) };
+      finishOperation(context, input, outcome, Buffer.concat(received), sentBytes);
     });
     operations.run(context, () => next());
   };
 }
 
-function httpInput(request: ExpressRequest, received: Buffer[]): unknown {
+function httpInput(request: ExpressRequest): unknown {
   const headers = headerPairs(request.headers);
   const contentType = headers.find(([name]) => name === "content-type")?.[1];
   return {
     method: request.method ?? "GET",
     path: request.originalUrl ?? request.url ?? "/",
     headers,
-    body: rawBody(Buffer.concat(received), contentType),
+    body: deferredBody(contentType),
   };
 }
 

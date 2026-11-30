@@ -110,22 +110,28 @@ export function markIncomplete(context: OpContext, reason: string): void {
   context.incomplete ??= reason;
 }
 
+const NO_BYTES = Buffer.alloc(0);
+
 /** Record mode: hands the finished operation to the engine, which keeps it
- * in the ring buffer and captures it when it fails or is sampled. */
-export function finishOperation(context: OpContext, input: { kind: string; input: unknown }, outcome: RawOutcome): void {
-  guarded(() =>
-    native.recordOperation(
-      JSON.stringify({
-        id: context.id,
-        name: context.name,
-        parent: context.parent,
-        input,
-        effects: context.effects,
-        outcome,
-        incomplete: context.incomplete,
-      }),
-    ),
-  );
+ * in the ring buffer and captures it when it fails or is sampled. Bodies made
+ * with `deferredBody` take their bytes from `request` and `response`. */
+export function finishOperation(
+  context: OpContext,
+  input: { kind: string; input: unknown },
+  outcome: RawOutcome,
+  request: Buffer = NO_BYTES,
+  response: Buffer = NO_BYTES,
+): void {
+  const finished = {
+    id: context.id,
+    name: context.name,
+    parent: context.parent,
+    input,
+    effects: context.effects,
+    outcome,
+    incomplete: context.incomplete,
+  };
+  guarded(() => native.recordOperation(JSON.stringify(finished), request, response));
 }
 
 export function nextHttpId(): string {
@@ -281,7 +287,9 @@ export function effectSync<T>(
   if (path.kind === "live") return live().value;
   const built = call();
   try {
-    const result = suppressed(path.context, live);
+    // Synchronous: nothing continues later, so a depth counter suppresses
+    // nested hooks without a new async context.
+    const result = quietly(live);
     record(path.context, built, { ok: result.recorded });
     return result.value;
   } catch (thrown) {

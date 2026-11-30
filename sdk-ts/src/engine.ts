@@ -2,13 +2,14 @@
 // the engine: this file only loads the addon and gives it types. Values cross
 // as JSON strings in the record format.
 
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 interface Native {
   init(revision: string, version: string): string;
-  recordOperation(finishedJson: string): void;
+  recordOperation(finishedJson: string, request: Buffer, response: Buffer): void;
   replayEffect(operation: string, seq: number, callJson: string): string;
   connectControl(version: string): void;
   nextOperation(): Promise<string | null>;
@@ -72,11 +73,17 @@ export function bodyBytes(body: Body): Buffer | null {
 /** A body as the SDK saw it. The engine encodes it only when it captures
  * the operation, so record mode does no JSON work on bodies. */
 export interface RawBody {
-  raw: string;
+  /** Base64 bytes, or null when the bytes go to the engine as a buffer. */
+  raw: string | null;
   content_type: string | null;
 }
 
 export const EMPTY_BODY: RawBody = { raw: "", content_type: null };
+
+/** A body whose bytes go to `recordOperation` as a buffer. */
+export function deferredBody(contentType: string | undefined): RawBody {
+  return { raw: null, content_type: contentType ?? null };
+}
 
 export function rawBody(bytes: Uint8Array, contentType: string | undefined): RawBody {
   return bytes.length === 0 ? { raw: "", content_type: contentType ?? null } : { raw: Buffer.from(bytes).toString("base64"), content_type: contentType ?? null };
@@ -90,6 +97,25 @@ export interface RawOutcome {
   error: ErrorIdentity | null;
 }
 
+const MASK = /^(?:[a-z][a-z0-9+]*:\/\/redacted-[0-9a-f]{32}\.invalid|redacted-[0-9a-f]{32}(?:@redacted\.invalid)?)$/;
+
+/** The engine's crypto digest (`redact::crypto_digest`): a mask is its own
+ * digest, anything else is `sha256:<hex>`. Computed here, because it runs for
+ * every crypto call and a crossing into the addon costs more than the hash. */
+// The same key and token come back on every request of a session.
+const DIGESTS = new Map<string, string>();
+const DIGEST_CACHE = 256;
+const DIGEST_CACHE_CHARS = 4_096;
+
 export function cryptoDigest(input: string | Uint8Array): string {
-  return native.cryptoDigest(Buffer.from(input));
+  if (typeof input !== "string") return `sha256:${createHash("sha256").update(input).digest("hex")}`;
+  if (MASK.test(input)) return input;
+  const cached = DIGESTS.get(input);
+  if (cached !== undefined) return cached;
+  const digest = `sha256:${createHash("sha256").update(input).digest("hex")}`;
+  if (input.length <= DIGEST_CACHE_CHARS) {
+    if (DIGESTS.size >= DIGEST_CACHE) DIGESTS.clear();
+    DIGESTS.set(input, digest);
+  }
+  return digest;
 }

@@ -4,7 +4,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import { rawBody, type RawOutcome } from "../engine.ts";
+import { deferredBody, rawBody, type RawOutcome } from "../engine.ts";
 import { currentMode, failureFor, finishOperation, newContext, nextHttpId, noteError, type OpContext, operations } from "../mode.ts";
 import { NAME_HEADER, OPERATION_HEADER, reportOutcome } from "../serve.ts";
 
@@ -49,10 +49,10 @@ function payloadBytes(payload: unknown): Buffer {
   return Buffer.alloc(0);
 }
 
-function input(request: FastifyRequest, received: Buffer[]): unknown {
+function input(request: FastifyRequest): unknown {
   const headers = pairs(request.headers);
   const contentType = headers.find(([name]) => name === "content-type")?.[1];
-  return { method: request.method, path: request.url, headers, body: rawBody(Buffer.concat(received), contentType) };
+  return { method: request.method, path: request.url, headers, body: deferredBody(contentType) };
 }
 
 function outcomeOf(state: State, reply: FastifyReply): RawOutcome {
@@ -61,7 +61,9 @@ function outcomeOf(state: State, reply: FastifyReply): RawOutcome {
   const status = reply.statusCode;
   const { context } = state;
   const error = failureFor(context, status);
-  return { status, headers, body: rawBody(state.sent, contentType), error };
+  // Record mode sends the bytes as a buffer; replay sends them back inline.
+  const body = currentMode() === "replay" ? rawBody(state.sent, contentType) : deferredBody(contentType);
+  return { status, headers, body, error };
 }
 
 function onRequest(request: FastifyRequest, _reply: FastifyReply, done: Done): void {
@@ -107,7 +109,8 @@ function onResponse(request: FastifyRequest, reply: FastifyReply, done: Done): v
   if (currentMode() === "replay") {
     reportOutcome(context.id, outcome, context.handled);
   } else {
-    finishOperation(context, { kind: "http", input: input(request, state.received) }, outcome);
+    const finished = { kind: "http", input: input(request) };
+    finishOperation(context, finished, outcome, Buffer.concat(state.received), state.sent);
   }
   done();
 }

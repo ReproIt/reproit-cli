@@ -17,16 +17,32 @@ interface PgModule {
 }
 
 /** A JSON form of a value that keeps dates and bytes. */
+// Record mode runs this on every row, so it uses plain loops and no
+// intermediate arrays.
 export function encodeValue(value: unknown): unknown {
+  if (value === null) return null;
+  switch (typeof value) {
+    case "undefined":
+      return null;
+    case "bigint":
+      return { $bigint: value.toString() };
+    case "object":
+      break;
+    default:
+      return value;
+  }
   if (value instanceof Date) return { $date: value.toISOString() };
   if (Buffer.isBuffer(value)) return { $bytes: value.toString("base64") };
-  if (typeof value === "bigint") return { $bigint: value.toString() };
-  if (value === undefined) return null;
-  if (Array.isArray(value)) return value.map(encodeValue);
-  if (value && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, encodeValue(item)]));
+  if (Array.isArray(value)) {
+    const items = new Array<unknown>(value.length);
+    for (let index = 0; index < value.length; index += 1) items[index] = encodeValue(value[index]);
+    return items;
   }
-  return value;
+  const out: Record<string, unknown> = {};
+  for (const key in value) {
+    if (Object.hasOwn(value, key)) out[key] = encodeValue((value as Record<string, unknown>)[key]);
+  }
+  return out;
 }
 
 export function decodeValue(value: unknown): unknown {
@@ -90,7 +106,9 @@ function hookedQuery(realQuery: Query): Query {
     const run = effect(
       () => ({ kind: "database", call: { sql: config.text, params: encodeValue(config.values ?? []) } }),
       async () => {
-        const result = await (realQuery.call(this, config) as Promise<unknown>);
+        // The app's own argument shape: a config object makes pg copy it.
+        const shape = typeof args[0] === "string" ? [config.text, config.values] : [config];
+        const result = await (realQuery.apply(this, shape) as Promise<unknown>);
         return { recorded: resultJson(result), value: result };
       },
       resultOf,
@@ -125,7 +143,10 @@ function hookedConnect(realConnect: Query): Query {
 }
 
 function hookedPoolConnect(realConnect: Query): Query {
-  return function connect(this: unknown, ...args: unknown[]): unknown {
+  return function connect(this: { _idle?: unknown[] }, ...args: unknown[]): unknown {
+    // With an idle client the pool connects nothing, so there is no driver
+    // work to suppress.
+    if ((this._idle?.length ?? 0) > 0) return realConnect.apply(this, args);
     const bound = bindCaller(args);
     return driverWork(() => realConnect.apply(this, bound));
   };

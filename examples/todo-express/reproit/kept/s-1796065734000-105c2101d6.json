@@ -1,5 +1,5 @@
 {
-  "captured_at_ms": 1796062848497,
+  "captured_at_ms": 1796065734000,
   "children": [],
   "expected": {
     "body": {
@@ -10,7 +10,7 @@
     "headers": [],
     "status": 200
   },
-  "id": "s-1796062848497-1061a0631e",
+  "id": "s-1796065734000-105c2101d6",
   "label": "success",
   "ported": null,
   "prefix": [],
@@ -18,7 +18,7 @@
     "state": "complete"
   },
   "request_id": null,
-  "revision": "4c6d860942f9eea23e1352a0ac2107522e7e2145",
+  "revision": "e9ec3521b7e687080e4c56501df5cd0e804976d8",
   "runtime": "node 26.8.1",
   "sdk_version": "0.1.0",
   "startup": {
@@ -119,7 +119,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-620c1cc624baa4742a03d17f571361ab"
+            "value": "redacted-3cb31fd620b4fa78168c6b46ac14eb40"
           }
         },
         "seq": 8
@@ -132,7 +132,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "postgres://redacted-5d93b70ce2aaacc7a4d337bc393ce909.invalid"
+            "value": "postgres://redacted-da46307b999d5e4e419b7cddf4929470.invalid"
           }
         },
         "seq": 9
@@ -162,7 +162,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redis://redacted-24884599648f1df5ba808b594e2eb9c1.invalid"
+            "value": "redis://redacted-cad887a32ad30e3807b2ffac4492e07c.invalid"
           }
         },
         "seq": 11
@@ -174,7 +174,7 @@
         "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
         "kind": "random",
         "result": {
-          "ok": "b34f2465"
+          "ok": "0fd83e43"
         },
         "seq": 12
       },
@@ -185,7 +185,7 @@
         "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
         "kind": "random",
         "result": {
-          "ok": "089ea2ac"
+          "ok": "aee43f3a"
         },
         "seq": 13
       },
@@ -197,7 +197,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "http://redacted-48a64445abbf29e020dce7a8893d1c01.invalid"
+            "value": "http://redacted-f5dc77c49707dc2c211ddb7bd6c497c4.invalid"
           }
         },
         "seq": 14
@@ -223,7 +223,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-157e7536547a919e8ee0791f920e0404"
+            "value": "redacted-593c0762863231a8422838bc24d96320"
           }
         },
         "seq": 16
@@ -236,7 +236,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-8840e052420041b9add4006c4bf8f949"
+            "value": "redacted-dff59a6cd73db9c80f037c3f16e62a55"
           }
         },
         "seq": 17
@@ -249,7 +249,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-68bc782b7ebd552f96b9f7fdaf61c01b"
+            "value": "redacted-4163852fe803c55b64ccde2de6ccb8f3"
           }
         },
         "seq": 18
@@ -283,7 +283,7 @@
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
         "kind": "clock",
         "result": {
-          "ok": 1796062848002
+          "ok": 1796065733522
         },
         "seq": 21
       },
@@ -317,7 +317,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 24
@@ -374,7 +374,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 29
@@ -420,7 +420,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 33
@@ -488,7 +488,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 39
@@ -545,7 +545,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 44
@@ -591,7 +591,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 48
@@ -659,7 +659,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 54
@@ -716,7 +716,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 59
@@ -762,7 +762,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 63
@@ -830,7 +830,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 69
@@ -887,7 +887,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 74
@@ -933,7 +933,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 78
@@ -1001,7 +1001,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 84
@@ -1058,7 +1058,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 89
@@ -1104,7 +1104,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 93
@@ -1172,7 +1172,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 99
@@ -1229,7 +1229,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 104
@@ -1275,7 +1275,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 108
@@ -1365,7 +1365,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 116
@@ -1422,7 +1422,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 121
@@ -1468,7 +1468,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 125
@@ -1547,7 +1547,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 132
@@ -1604,7 +1604,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 137
@@ -1650,7 +1650,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 141
@@ -1729,7 +1729,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 148
@@ -1786,7 +1786,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 153
@@ -1832,7 +1832,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 157
@@ -1899,7 +1899,7 @@
         "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
         "kind": "random",
         "result": {
-          "ok": "eeedeccab61fb3575c558dfe4aaef714"
+          "ok": "cfb695150adfd79bcadff0fcce375cce"
         },
         "seq": 163
       },
@@ -1933,7 +1933,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 166
@@ -1990,7 +1990,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 171
@@ -2036,7 +2036,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d1b5ac4388cac385de65c40be5671af4"
+            "value": "redacted-ce5b643cc2bf474f621e398d17dc27f7"
           }
         },
         "seq": 175
@@ -2081,7 +2081,7 @@
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
         "kind": "clock",
         "result": {
-          "ok": 1796062848011
+          "ok": 1796065733530
         },
         "seq": 179
       },
@@ -2092,7 +2092,7 @@
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
         "kind": "clock",
         "result": {
-          "ok": 1796062848011
+          "ok": 1796065733530
         },
         "seq": 180
       },
@@ -2104,7 +2104,7 @@
           "headers": [
             [
               "amz-sdk-invocation-id",
-              "eeedecca-b61f-4357-9c55-8dfe4aaef714"
+              "cfb69515-0adf-479b-8adf-f0fcce375cce"
             ],
             [
               "amz-sdk-request",
@@ -2112,7 +2112,7 @@
             ],
             [
               "authorization",
-              "AWS4-HMAC-SHA256 redacted-c112e4538586effae19e722440f936dc"
+              "AWS4-HMAC-SHA256 redacted-34a738e7817b8d7cdf3da99db2a3b739"
             ],
             [
               "content-type",
@@ -2132,7 +2132,7 @@
             ],
             [
               "x-amz-date",
-              "20261130T182048Z"
+              "20261130T190853Z"
             ],
             [
               "x-amz-user-agent",
@@ -2140,14 +2140,15 @@
             ]
           ],
           "method": "PUT",
-          "url": "http://redacted-48a64445abbf29e020dce7a8893d1c01.invalid/redacted-68bc782b7ebd552f96b9f7fdaf61c01b/"
+          "url": "http://redacted-f5dc77c49707dc2c211ddb7bd6c497c4.invalid/redacted-4163852fe803c55b64ccde2de6ccb8f3/"
         },
-        "call_key": "sha256:1cdc35068adb1460e7fd77e8d7fbe8a5a226701a4304ea24a5cf785418057dae",
+        "call_key": "sha256:87b83c607bc5b27452cc7fb974ad93d5549f9b4311642b2c41feacf7809c5012",
         "kind": "http",
         "result": {
           "ok": {
             "body": {
-              "encoding": "empty"
+              "encoding": "text",
+              "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>BucketAlreadyOwnedByYou</Code><Message>Your previous request to create the named bucket succeeded and you already own it.</Message><BucketName>redacted-4163852fe803c55b64ccde2de6ccb8f3</BucketName><Resource>/redacted-4163852fe803c55b64ccde2de6ccb8f3/</Resource><RequestId>18ECE844C92DF70C</RequestId><HostId>dd9025bab4ad464b049177c95eb6ebf374d3b3fd1af9251148b658df7ac2e3e8</HostId></Error>"
             },
             "headers": [
               [
@@ -2156,15 +2157,15 @@
               ],
               [
                 "content-length",
-                "0"
+                "381"
+              ],
+              [
+                "content-type",
+                "application/xml"
               ],
               [
                 "date",
-                "Mon, 30 Nov 2026 18:20:48 GMT"
-              ],
-              [
-                "location",
-                "/redacted-68bc782b7ebd552f96b9f7fdaf61c01b"
+                "Mon, 30 Nov 2026 19:08:53 GMT"
               ],
               [
                 "server",
@@ -2184,7 +2185,7 @@
               ],
               [
                 "x-amz-request-id",
-                "18ECE5A4F287CE1E"
+                "18ECE844C92DF70C"
               ],
               [
                 "x-content-type-options",
@@ -2192,18 +2193,18 @@
               ],
               [
                 "x-ratelimit-limit",
-                "1914"
+                "1903"
               ],
               [
                 "x-ratelimit-remaining",
-                "1914"
+                "1903"
               ],
               [
                 "x-xss-protection",
                 "1; mode=block"
               ]
             ],
-            "status": 200
+            "status": 409
           }
         },
         "seq": 181
@@ -2215,7 +2216,7 @@
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
         "kind": "clock",
         "result": {
-          "ok": 1796062848029
+          "ok": 1796065733549
         },
         "seq": 182
       },
@@ -2227,7 +2228,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "http://redacted-53d9f7d538bac4bf13e715dc0123c2fc.invalid"
+            "value": "http://redacted-20ca5ccdd21b8cf5fae88720b7c6103a.invalid"
           }
         },
         "seq": 183
@@ -2240,7 +2241,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-3f96b0b8da7f5bf94277b56f413b168e"
+            "value": "redacted-5c8e40a54a03daf6ce6f199d54a83df1"
           }
         },
         "seq": 184
@@ -2277,12 +2278,12 @@
       {
         "call": {
           "params": [
-            1,
-            1
+            3101,
+            156
           ],
           "sql": "SELECT u.email, t.title FROM todos t JOIN users u ON u.id = t.user_id WHERE t.id = $1 AND t.user_id = $2"
         },
-        "call_key": "sha256:3781fb4c94638e10015ee1b8c408d0d11a5ff494eb8947011e8c0be6d3b8046d",
+        "call_key": "sha256:e5e84462424846513ca5285e7d9787f1a80a98f85f175b916e5360375d1ea5e2",
         "kind": "database",
         "result": {
           "ok": {
@@ -2300,7 +2301,7 @@
             "rowCount": 1,
             "rows": [
               {
-                "email": "redacted-9b4b58a94a50724ce2a3fd0ad3e214d1@redacted.invalid",
+                "email": "redacted-b023f411536862abccf3776a25cd275f@redacted.invalid",
                 "title": "buy milk"
               }
             ]
@@ -2320,7 +2321,7 @@
               "Text": "buy milk",
               "To": [
                 {
-                  "Email": "redacted-9b4b58a94a50724ce2a3fd0ad3e214d1@redacted.invalid"
+                  "Email": "redacted-b023f411536862abccf3776a25cd275f@redacted.invalid"
                 }
               ]
             }
@@ -2332,16 +2333,16 @@
             ]
           ],
           "method": "POST",
-          "url": "http://redacted-53d9f7d538bac4bf13e715dc0123c2fc.invalid/api/v1/send"
+          "url": "http://redacted-20ca5ccdd21b8cf5fae88720b7c6103a.invalid/api/v1/send"
         },
-        "call_key": "sha256:81d2b35585aff1a7c60aa73b64afdf566723fdf0c1bd030dceaf30f3fe0e7139",
+        "call_key": "sha256:2c6920d9c2ac6fa4022b69528f2cd81b0169975a4cab1ebafdf4882e44b56c5b",
         "kind": "http",
         "result": {
           "ok": {
             "body": {
               "encoding": "json",
               "value": {
-                "ID": "G6LkxnpNA7iaE6m778jLnV"
+                "ID": "HMKkvkCFb2ExGjX39Qz3hi"
               }
             },
             "headers": [
@@ -2355,7 +2356,7 @@
               ],
               [
                 "content-security-policy",
-                "default-src 'self'; script-src 'nonce-S2XCY6WAAEkFMrcUTrTisE'; style-src * 'unsafe-inline'; frame-src 'self'; img-src * data: blob:; font-src * data:; media-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self';"
+                "default-src 'self'; script-src 'nonce-cJXJDvoJntP86rR8ZJrQgJ'; style-src * 'unsafe-inline'; frame-src 'self'; img-src * data: blob:; font-src * data:; media-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self';"
               ],
               [
                 "content-type",
@@ -2363,7 +2364,7 @@
               ],
               [
                 "date",
-                "Mon, 30 Nov 2026 18:20:48 GMT"
+                "Mon, 30 Nov 2026 19:08:53 GMT"
               ],
               [
                 "referrer-policy",
@@ -2379,9 +2380,9 @@
     "id": "h9/j0",
     "input": {
       "message": {
-        "todo_id": 1,
+        "todo_id": 3101,
         "type": "todo_created",
-        "user_id": 1
+        "user_id": 156
       }
     },
     "kind": "job",

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { cryptoDigest, native } from "../src/engine.ts";
 import { decodeValue, encodeValue } from "../src/hooks/pg.ts";
 import { appFrame } from "../src/mode.ts";
 
@@ -21,4 +22,11 @@ void test("the app frame skips dependencies and runtime frames", () => {
     "    at handler (file:///srv/app/src/routes.ts:42:7)",
   ].join("\n");
   assert.equal(appFrame(stack), "/srv/app/src/routes.ts:42");
+});
+
+void test("the crypto digest matches the engine's for plain values and masks", () => {
+  const mask = `redacted-${"0123456789abcdef".repeat(2)}`;
+  for (const input of ["hunter22", "", mask, `${mask}@redacted.invalid`, `postgres://${mask}.invalid`]) {
+    assert.equal(cryptoDigest(input), native.cryptoDigest(Buffer.from(input)), input);
+  }
 });

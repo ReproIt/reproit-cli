@@ -791,3 +791,17 @@ for each.
 44. **The TypeScript SDK reads the revision only in record mode.** It uses
     `REPROIT_REVISION`, then `.reproit-revision`, then `git rev-parse HEAD`
     with a 5-second limit. In replay, git may not run inside the sandbox.
+45. **The overhead target is met for Rust, not yet for Node.js.** Measured on
+    an M1 Ultra against live services, release builds, 7 alternating rounds,
+    median p99:
+    - Axum: +1.9% closed-loop (concurrency 8), +2.8% open-loop (2,000 req/s).
+    - Express: +9% closed-loop (runs from +4% to +12%), +20% open-loop
+      (noisy: the off-mode p99 alone ranges from 5 to 15 ms between rounds).
+    Record mode costs Express about 58 µs of event-loop CPU per request (80
+    before the work in items 39 and 41, the buffer bodies, and the digest
+    cache). An experiment that removed the hand-off to the engine
+    completely still gave +13.6%, so the remaining cost is in the hooks
+    themselves: promise wrappers, async context switches, and the patched
+    clock, timers, and environment. Meeting 5% on Node.js needs a redesign of
+    that path. `examples/bench.sh` takes a fifth argument, a request rate,
+    for the open-loop measure.

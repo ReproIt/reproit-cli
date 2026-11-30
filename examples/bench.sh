@@ -4,13 +4,16 @@
 # rounds, and compares the median p99 latency. The target from
 # docs/design.md is at most 5 percent added.
 #
-#   examples/bench.sh todo-axum|todo-express [ROUNDS] [REQUESTS] [CONCURRENCY]
+#   examples/bench.sh todo-axum|todo-express [ROUNDS] [REQUESTS] [CONCURRENCY] [RATE]
+#
+# With RATE (requests per second) the load is open-loop; see bench.mjs.
 set -euo pipefail
 
 APP="${1:?usage: bench.sh todo-axum|todo-express [ROUNDS] [REQUESTS] [CONCURRENCY]}"
 ROUNDS="${2:-5}"
 REQUESTS="${3:-4000}"
 CONCURRENCY="${4:-8}"
+RATE="${5:-0}"
 TARGET_PERCENT="${TARGET_PERCENT:-5}"
 EXAMPLES="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$EXAMPLES/.." && pwd)"
@@ -33,7 +36,7 @@ RELEASE=1 build_app
 for round in $(seq 1 "$ROUNDS"); do
   for mode in off record; do
     RELEASE=1 start_app "$mode" "$PORT"
-    node "$EXAMPLES/bench.mjs" "http://127.0.0.1:$PORT" "$REQUESTS" "$CONCURRENCY" > "$WORK/$mode-$round.json"
+    node "$EXAMPLES/bench.mjs" "http://127.0.0.1:$PORT" "$REQUESTS" "$CONCURRENCY" "$RATE" > "$WORK/$mode-$round.json"
     stop_app
     echo "round $round $mode $(cat "$WORK/$mode-$round.json")"
   done

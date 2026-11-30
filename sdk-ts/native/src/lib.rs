@@ -116,17 +116,30 @@ fn operation_id(text: &str) -> Result<OperationId> {
 /// encodes it, so the SDK does no JSON work per request.
 #[derive(serde::Deserialize)]
 struct RawBody {
-    raw: String,
+    /// Base64 bytes, or null when the bytes come as a separate buffer.
+    raw: Option<String>,
     content_type: Option<String>,
 }
 
 impl RawBody {
     fn body(&self) -> Result<Body> {
-        let bytes = STANDARD
-            .decode(&self.raw)
-            .map_err(|e| failure(format!("bad body: {e}")))?;
+        self.body_or(&[])
+    }
+
+    /// The body from its base64 bytes, or from `separate` when it has none.
+    fn body_or(&self, separate: &[u8]) -> Result<Body> {
+        let decoded;
+        let bytes = match &self.raw {
+            Some(raw) => {
+                decoded = STANDARD
+                    .decode(raw)
+                    .map_err(|e| failure(format!("bad body: {e}")))?;
+                decoded.as_slice()
+            }
+            None => separate,
+        };
         Ok(Body::capture(
-            &bytes,
+            bytes,
             self.content_type.as_deref(),
             BODY_BYTES,
         ))
@@ -154,14 +167,14 @@ struct Finished {
     incomplete: Option<String>,
 }
 
-fn operation_of(finished: Finished) -> Result<Operation> {
+fn operation_of(finished: Finished, request: &[u8], response: &[u8]) -> Result<Operation> {
     let mut input = finished.input;
     if let Some(raw) = input.pointer("/input/body").cloned()
-        && raw.get("raw").is_some()
+        && raw.get("content_type").is_some()
     {
         let raw: RawBody = serde_json::from_value(raw).map_err(|e| failure(e.to_string()))?;
         input["input"]["body"] =
-            serde_json::to_value(raw.body()?).map_err(|e| failure(e.to_string()))?;
+            serde_json::to_value(raw.body_or(request)?).map_err(|e| failure(e.to_string()))?;
     }
     let effects = finished
         .effects
@@ -188,7 +201,7 @@ fn operation_of(finished: Finished) -> Result<Operation> {
         outcome: Outcome::undigested(
             outcome.status,
             outcome.headers,
-            outcome.body.body()?,
+            outcome.body.body_or(response)?,
             outcome.error,
         ),
     })
@@ -198,23 +211,28 @@ fn operation_of(finished: Finished) -> Result<Operation> {
 /// operation is dropped: the app must never wait for the SDK.
 const RECORD_QUEUE: usize = 4_096;
 
-static RECORDING: OnceLock<SyncSender<String>> = OnceLock::new();
+/// One finished operation: its JSON, then the request and response bodies.
+type Finishing = (String, Vec<u8>, Vec<u8>);
+
+static RECORDING: OnceLock<SyncSender<Finishing>> = OnceLock::new();
 
 /// Records one finished operation: one crossing per request. The engine
 /// work runs on a background thread, in completion order, off the event loop.
+/// The bodies come as buffers, so the SDK neither encodes nor escapes them.
 #[napi]
-pub fn record_operation(finished_json: String) {
+pub fn record_operation(finished_json: String, request: Buffer, response: Buffer) {
     let Some(recorder) = recorder() else { return };
     let sender = RECORDING.get_or_init(|| {
-        let (sender, receiver) = sync_channel::<String>(RECORD_QUEUE);
+        let (sender, receiver) = sync_channel::<Finishing>(RECORD_QUEUE);
         let spawned = std::thread::Builder::new()
             .name("reproit-record".into())
             .spawn(move || {
-                while let Ok(json) = receiver.recv() {
+                while let Ok((json, request, response)) = receiver.recv() {
                     guarded(|| {
                         let finished: Finished = parse("operation", &json)?;
                         let incomplete = finished.incomplete.clone();
-                        recorder.record(operation_of(finished)?, incomplete);
+                        let operation = operation_of(finished, &request, &response)?;
+                        recorder.record(operation, incomplete);
                         Ok(())
                     });
                 }
@@ -224,7 +242,7 @@ pub fn record_operation(finished_json: String) {
         }
         sender
     });
-    let _ = sender.try_send(finished_json);
+    let _ = sender.try_send((finished_json, request.to_vec(), response.to_vec()));
 }
 
 /// The recorded `{"position", "result"}` of a call, as JSON.

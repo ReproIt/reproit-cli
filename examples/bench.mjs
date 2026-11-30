@@ -2,10 +2,17 @@
 // updates todos with a fixed concurrency. Prints the latency percentiles in
 // milliseconds as JSON.
 //
-//   node bench.mjs BASE_URL REQUESTS CONCURRENCY
-const [base, total = "4000", concurrency = "8"] = process.argv.slice(2);
+//   node bench.mjs BASE_URL REQUESTS CONCURRENCY [RATE]
+//
+// Without RATE the load is closed-loop: CONCURRENCY clients send the next
+// request when the last one returns. With RATE the load is open-loop:
+// requests start at RATE per second whatever the latency, and latency counts
+// from the scheduled start, so a slow server cannot hide its queueing.
+const [base, total = "4000", concurrency = "8", rateText = "0"] = process.argv.slice(2);
 const requests = Number(total);
 const workers = Number(concurrency);
+const rate = Number(rateText);
+const MAX_IN_FLIGHT = 512;
 
 async function call(method, path, token, body) {
   const headers = { "content-type": "application/json" };
@@ -58,7 +65,31 @@ async function run(count) {
   return latencies.sort((a, b) => a - b);
 }
 
-await run(Math.min(500, requests));
-const latencies = await run(requests);
+async function runAtRate(count) {
+  const latencies = [];
+  const started = performance.now();
+  let inFlight = 0;
+  const pending = [];
+  for (let i = 0; i < count; i += 1) {
+    const scheduled = started + (i * 1000) / rate;
+    const wait = scheduled - performance.now();
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    if (inFlight >= MAX_IN_FLIGHT) throw new Error("the server cannot keep up with the rate");
+    inFlight += 1;
+    pending.push(
+      mix[i % mix.length](i).then((response) => {
+        inFlight -= 1;
+        if (!response.ok) throw new Error(`request ${i} failed with ${response.status}`);
+        latencies.push(performance.now() - scheduled);
+      }),
+    );
+  }
+  await Promise.all(pending);
+  return latencies.sort((a, b) => a - b);
+}
+
+const measure = rate > 0 ? runAtRate : run;
+await measure(Math.min(500, requests));
+const latencies = await measure(requests);
 const at = (q) => latencies[Math.min(latencies.length - 1, Math.floor(q * latencies.length))];
 console.log(JSON.stringify({ p50: at(0.5), p99: at(0.99), requests: latencies.length }));
