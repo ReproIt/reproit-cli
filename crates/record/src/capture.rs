@@ -8,80 +8,30 @@ use crate::limits::ID_CHARS;
 use crate::operation::Operation;
 use crate::outcome::Outcome;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct CaptureId(String);
-
-impl CaptureId {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for CaptureId {
-    type Error = String;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
+checked_string!(
+    CaptureId,
+    |value| {
         let valid_char = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
-        if value.is_empty() || value.len() > ID_CHARS || !value.chars().all(valid_char) {
-            return Err(format!("invalid capture id {value:?}"));
-        }
-        Ok(CaptureId(value))
-    }
-}
+        !value.is_empty() && value.len() <= ID_CHARS && value.chars().all(valid_char)
+    },
+    "invalid capture id {:?}"
+);
 
-impl From<CaptureId> for String {
-    fn from(value: CaptureId) -> String {
-        value.0
-    }
-}
+checked_string!(
+    /// The git SHA of the build that recorded the capture. A capture without a
+    /// revision is rejected.
+    Revision,
+    |value| {
+        let hex = |c: char| c.is_ascii_hexdigit() && !c.is_ascii_uppercase();
+        (7..=64).contains(&value.len()) && value.chars().all(hex)
+    },
+    "invalid revision {:?}: expected a lowercase git SHA"
+);
 
-impl std::fmt::Display for CaptureId {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-/// The git SHA of the build that recorded the capture. A capture without a
-/// revision is rejected.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct Revision(String);
-
-impl Revision {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for Revision {
-    type Error = String;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        let hex = value
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase());
-        if !(7..=64).contains(&value.len()) || !hex {
-            return Err(format!(
-                "invalid revision {value:?}: expected a lowercase git SHA"
-            ));
-        }
-        Ok(Revision(value))
-    }
-}
-
-impl From<Revision> for String {
-    fn from(value: Revision) -> String {
-        value.0
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Label {
-    Failure,
-    Success,
-}
+named_enum!(Label {
+    Failure = "failure",
+    Success = "success",
+});
 
 /// Whether replay can reproduce the capture.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,15 +93,15 @@ impl std::fmt::Display for CrashKind {
     }
 }
 
-/// Why a crash capture was made.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CrashSource {
-    /// The process ended during the operation.
-    Crashed,
-    /// The supervisor saw memory use reach the threshold during the operation.
-    MemoryPressure,
-}
+named_enum!(
+    /// Why a crash capture was made.
+    CrashSource {
+        /// The process ended during the operation.
+        Crashed = "crashed",
+        /// The supervisor saw memory use reach the threshold during the operation.
+        MemoryPressure = "memory_pressure",
+    }
+);
 
 /// A target operation that did not finish because its process ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

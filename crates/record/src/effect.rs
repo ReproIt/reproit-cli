@@ -26,40 +26,24 @@ pub const SECRET_HEADERS: &[&str] = &[
 ];
 
 pub fn is_secret_header(name: &str) -> bool {
-    SECRET_HEADERS
-        .iter()
-        .any(|secret| secret.eq_ignore_ascii_case(name))
+    listed(SECRET_HEADERS, name)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EffectKind {
-    Http,
-    Database,
-    Cache,
-    Clock,
-    Random,
-    Timer,
-    Env,
-    Crypto,
-    Spawn,
+fn listed(names: &[&str], name: &str) -> bool {
+    names.iter().any(|listed| listed.eq_ignore_ascii_case(name))
 }
 
-impl EffectKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            EffectKind::Http => "http",
-            EffectKind::Database => "database",
-            EffectKind::Cache => "cache",
-            EffectKind::Clock => "clock",
-            EffectKind::Random => "random",
-            EffectKind::Timer => "timer",
-            EffectKind::Env => "env",
-            EffectKind::Crypto => "crypto",
-            EffectKind::Spawn => "spawn",
-        }
-    }
-}
+named_enum!(EffectKind {
+    Http = "http",
+    Database = "database",
+    Cache = "cache",
+    Clock = "clock",
+    Random = "random",
+    Timer = "timer",
+    Env = "env",
+    Crypto = "crypto",
+    Spawn = "spawn",
+});
 
 /// The content of a hooked call. The serialized form is
 /// `{"kind": "...", "call": {...}}`.
@@ -164,9 +148,7 @@ impl Call {
                 collapse_whitespace(sql),
                 Value::Array(params.clone())
             ),
-            Call::Cache { command, args } => {
-                format!("cache {command} {}", Value::Array(args.clone()))
-            }
+            Call::Cache { command, args } => format!("cache {command} {}", json!(args)),
             Call::Clock { source } => format!("clock {source}"),
             Call::Random { bytes } => format!("random {bytes} bytes"),
             Call::Timer { delay_ms } => format!("timer {delay_ms} ms"),
@@ -192,13 +174,9 @@ pub struct Effect {
 
 impl Effect {
     pub fn new(seq: u32, call: Call, result: Value) -> Effect {
-        let call_key = call.key();
-        Effect {
-            seq,
-            call,
-            call_key,
-            result,
-        }
+        let mut effect = Effect::unkeyed(seq, call, result);
+        effect.call_key = effect.call.key();
+        effect
     }
 
     /// An effect whose call key is computed later. Record mode keeps every
@@ -240,12 +218,7 @@ const UNKEYED_HEADERS: &[&str] = &["host", "user-agent"];
 fn key_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
     let mut kept: Vec<(String, String)> = headers
         .iter()
-        .filter(|(name, _)| {
-            !is_secret_header(name)
-                && !UNKEYED_HEADERS
-                    .iter()
-                    .any(|unkeyed| unkeyed.eq_ignore_ascii_case(name))
-        })
+        .filter(|(name, _)| !is_secret_header(name) && !listed(UNKEYED_HEADERS, name))
         .map(|(name, value)| (name.to_ascii_lowercase(), value.clone()))
         .collect();
     kept.sort();

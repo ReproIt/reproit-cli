@@ -9,22 +9,24 @@ use crate::effect::Effect;
 use crate::limits::ID_CHARS;
 use crate::outcome::Outcome;
 
-/// An operation ID. The SDK assigns IDs that replay can derive again:
-/// `startup`, `h<n>` for requests, `<parent>/t<n>` for the n-th task a parent
-/// spawns, and `<parent>/j<n>` for the n-th job it enqueues.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct OperationId(String);
+checked_string!(
+    /// An operation ID. The SDK assigns IDs that replay can derive again:
+    /// `startup`, `h<n>` for requests, `<parent>/t<n>` for the n-th task a parent
+    /// spawns, and `<parent>/j<n>` for the n-th job it enqueues.
+    OperationId,
+    |value| {
+        let valid_char =
+            |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':');
+        !value.is_empty() && value.len() <= ID_CHARS && value.chars().all(valid_char)
+    },
+    "invalid operation id {:?}"
+);
 
 impl OperationId {
     pub const STARTUP: &'static str = "startup";
 
     pub fn startup() -> OperationId {
         OperationId(Self::STARTUP.to_owned())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
     }
 
     /// The ID of the `index`-th child of `self`. `tag` is `t` for a task and
@@ -35,40 +37,13 @@ impl OperationId {
     }
 }
 
-impl TryFrom<String> for OperationId {
-    type Error = String;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        let valid_char =
-            |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':');
-        if value.is_empty() || value.len() > ID_CHARS || !value.chars().all(valid_char) {
-            return Err(format!("invalid operation id {value:?}"));
-        }
-        Ok(OperationId(value))
-    }
-}
-
-impl From<OperationId> for String {
-    fn from(value: OperationId) -> String {
-        value.0
-    }
-}
-
-impl std::fmt::Display for OperationId {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OperationKind {
-    Startup,
-    Http,
-    Job,
-    Task,
-    Cron,
-}
+named_enum!(OperationKind {
+    Startup = "startup",
+    Http = "http",
+    Job = "job",
+    Task = "task",
+    Cron = "cron",
+});
 
 /// What started the operation. The serialized form is
 /// `{"kind": "...", "input": {...}}`.

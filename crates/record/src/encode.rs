@@ -4,8 +4,6 @@
 //! every stored capture, every call key input, and every replay frame, so
 //! the same content always gives the same bytes.
 
-use std::fmt::Write as _;
-
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -32,80 +30,58 @@ pub fn digest(bytes: &[u8]) -> String {
     format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
 }
 
-/// The digest of the canonical JSON of `value`.
 pub fn digest_json(value: &Value) -> String {
     digest(canonical_json(value).as_bytes())
 }
 
-/// JSON with sorted keys and no whitespace.
 pub fn canonical_json(value: &Value) -> String {
-    let mut out = String::new();
-    write_canonical(value, &mut out);
-    out
-}
-
-/// The canonical JSON of any serializable value.
-pub fn to_canonical<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
-    Ok(canonical_json(&serde_json::to_value(value)?))
-}
-
-fn write_canonical(value: &Value, out: &mut String) {
     match value {
         Value::Object(map) => {
             let mut entries: Vec<(&String, &Value)> = map.iter().collect();
             entries.sort_by(|left, right| left.0.cmp(right.0));
-            out.push('{');
-            for (index, (key, item)) in entries.into_iter().enumerate() {
-                if index > 0 {
-                    out.push(',');
-                }
-                write_scalar(&Value::String(key.clone()), out);
-                out.push(':');
-                write_canonical(item, out);
-            }
-            out.push('}');
+            let fields: Vec<String> = entries
+                .into_iter()
+                .map(|(key, item)| format!("{}:{}", scalar_json(key), canonical_json(item)))
+                .collect();
+            format!("{{{}}}", fields.join(","))
         }
         Value::Array(items) => {
-            out.push('[');
-            for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    out.push(',');
-                }
-                write_canonical(item, out);
-            }
-            out.push(']');
+            let items: Vec<String> = items.iter().map(canonical_json).collect();
+            format!("[{}]", items.join(","))
         }
-        scalar => write_scalar(scalar, out),
+        scalar => scalar_json(scalar),
     }
 }
 
-fn write_scalar(value: &Value, out: &mut String) {
-    // A scalar always serializes; the fallback keeps this function total.
-    let text = serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned());
-    let _ = write!(out, "{text}");
+pub fn to_canonical<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
+    Ok(canonical_json(&serde_json::to_value(value)?))
 }
 
-/// Validates `capture` and returns its canonical bytes.
-pub fn encode_capture(capture: &Capture) -> Result<Vec<u8>, DecodeError> {
-    validate(capture)?;
-    let bytes = to_canonical(capture)?.into_bytes();
-    if bytes.len() > CAPTURE_BYTES {
+fn scalar_json<T: Serialize + ?Sized>(value: &T) -> String {
+    // A string or a JSON scalar always serializes. The fallback keeps this total.
+    serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned())
+}
+
+fn check_size(size: usize) -> Result<(), DecodeError> {
+    if size > CAPTURE_BYTES {
         return Err(DecodeError::TooLarge {
-            size: bytes.len(),
+            size,
             limit: CAPTURE_BYTES,
         });
     }
+    Ok(())
+}
+
+pub fn encode_capture(capture: &Capture) -> Result<Vec<u8>, DecodeError> {
+    validate(capture)?;
+    let bytes = to_canonical(capture)?.into_bytes();
+    check_size(bytes.len())?;
     Ok(bytes)
 }
 
 /// Parses and validates a capture from untrusted bytes.
 pub fn decode_capture(bytes: &[u8]) -> Result<Capture, DecodeError> {
-    if bytes.len() > CAPTURE_BYTES {
-        return Err(DecodeError::TooLarge {
-            size: bytes.len(),
-            limit: CAPTURE_BYTES,
-        });
-    }
+    check_size(bytes.len())?;
     let capture: Capture = serde_json::from_slice(bytes)?;
     validate(&capture)?;
     Ok(capture)
@@ -147,60 +123,47 @@ pub fn validate(capture: &Capture) -> Result<(), DecodeError> {
             ));
         }
     }
-    let inbound_too_large = matches!(
-        &capture.target.input,
-        Input::Http { body, .. } if body.is_digest_only()
-    );
-    if inbound_too_large && capture.replayability == Replayability::Complete {
+    if let Input::Http { body, .. } = &capture.target.input
+        && body.is_digest_only()
+        && capture.replayability == Replayability::Complete
+    {
         return invalid("target body is stored as a digest only, so capture is incomplete".into());
     }
     Ok(())
 }
 
 fn validate_operation(operation: &Operation) -> Result<(), String> {
+    let id = &operation.id;
     if operation.name.chars().count() > TEXT_CHARS {
-        return Err(format!("operation {} name is too long", operation.id));
+        return Err(format!("operation {id} name is too long"));
     }
-    if operation.effects.len() > EFFECTS_PER_OPERATION {
+    let effects = operation.effects.len();
+    if effects > EFFECTS_PER_OPERATION {
         return Err(format!(
-            "operation {} has {} effects, above the limit of {EFFECTS_PER_OPERATION}",
-            operation.id,
-            operation.effects.len()
+            "operation {id} has {effects} effects, above the limit of {EFFECTS_PER_OPERATION}"
         ));
     }
     for (index, effect) in operation.effects.iter().enumerate() {
         if effect.seq as usize != index {
             return Err(format!(
-                "operation {} effect {index} has seq {}",
-                operation.id, effect.seq
+                "operation {id} effect {index} has seq {}",
+                effect.seq
             ));
         }
         if effect.call_key != effect.call.key() {
             return Err(format!(
-                "operation {} effect {index} has a wrong call key",
-                operation.id
+                "operation {id} effect {index} has a wrong call key"
             ));
         }
     }
-    let body_size = match &operation.input {
-        Input::Http { body, .. } => body.size(),
-        _ => 0,
-    };
-    let body_stored = match &operation.input {
-        Input::Http { body, .. } => !body.is_digest_only(),
-        _ => true,
-    };
-    if body_stored && body_size > BODY_BYTES as u64 {
-        return Err(format!(
-            "operation {} body is above its limit",
-            operation.id
-        ));
+    if let Input::Http { body, .. } = &operation.input
+        && !body.is_digest_only()
+        && body.size() > BODY_BYTES as u64
+    {
+        return Err(format!("operation {id} body is above its limit"));
     }
     if operation.outcome.body_digest != operation.outcome.body.digest() {
-        return Err(format!(
-            "operation {} outcome has a wrong body digest",
-            operation.id
-        ));
+        return Err(format!("operation {id} outcome has a wrong body digest"));
     }
     Ok(())
 }
