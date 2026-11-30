@@ -586,8 +586,8 @@ Redacted values enter the key as their digest.
 
 ### Sink
 
-- One `Store` trait with four implementations: `s3` (SigV4 with the
-  `aws-sigv4` crate, credentials from `aws-config`), `gcs` (the JSON API with
+- One `Store` with four kinds: `s3` (SigV4 with the `aws-sigv4` crate, and
+  the AWS credential order of decision 58), `gcs` (the JSON API with
   an OAuth token from Application Default Credentials), `azure` (the Blob REST
   API with a SAS token, account key, or managed identity), and `dir`. All use
   `reqwest`. Do not add a full cloud SDK for one call.
@@ -715,6 +715,8 @@ Done when:
 
 ## Backlog
 
+- Wire the success corpus (decision 79): `keep` and `list` should keep one
+  success per `corpus_key`.
 - Move the per-call bookkeeping of the Node.js record path into native code,
   and measure it against the decision 47 baseline (Express +10.2% p99, about
   500 us, at concurrency 8 on Node.js 26).
@@ -1180,13 +1182,13 @@ for each.
     `catch_unwind`. After a failure the reporter is dropped with one warning.
     The supervisor calls `finish` with the 5 s drain on every exit, also on
     exit 0, so pressure captures can upload.
-74. **Size budget counts code lines.** The budget in "Build order" counts the
-    lines of each `src` file before its `#[cfg(test)]` module, without blank
-    lines and comment lines. Step 10 adds the journal, the supervisor, three
-    sinks with their credential chains, the spool, and crash replay, and the
-    comments that explain them. Counting comments would make the budget a
-    reason to remove explanations. The physical line counts are reported
-    too.
+74. **Size budget counts physical lines.** The budget in "Build order"
+    counts every line of each `src` file before its `#[cfg(test)]` module,
+    with blank and comment lines. Step 10 first came to about 10,250 lines,
+    so the code was made shorter to fit: one remote store for the three
+    cloud sinks, shared CLI helpers, one journal record type, and no
+    comments that only repeat the code. No feature, limit, or test was
+    removed. The rustfmt settings did not change.
 75. **Journals are read through a mapping.** The supervisor reads live
     journals when the cgroup is near its limit. In a Docker test the kernel
     killed the app, and then killed the supervisor too, because the
@@ -1218,3 +1220,8 @@ for each.
       137, and the test accepts that.
     - The proxy can route to the previous container for a moment, so the
       script waits for three good health checks in a row.
+79. **Gap found: the success corpus is not wired.** "Minimize" asks to keep
+    one success capture for each route, status, and effect-kind signature.
+    `minimize::corpus_key` computes that key, but no command uses it, so
+    `keep` keeps every success it is given. This is from an earlier step and
+    is in the backlog.
