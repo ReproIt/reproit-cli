@@ -37,6 +37,7 @@ fail() { echo "FAIL $*" >&2; "${COMPOSE[@]}" logs --tail 30 "$SERVICE" >&2 || tr
 
 cleanup() {
   "${COMPOSE[@]}" down -v >/dev/null 2>&1 || true
+  [ -f "$WORK/reproit.toml.saved" ] && cp "$WORK/reproit.toml.saved" "$DIR/reproit.toml"
   if [ -d "$WORK/src" ]; then
     rm -rf "${DIR:?}/src"
     cp -R "$WORK/src" "$DIR/src"
@@ -170,4 +171,38 @@ ID="$(wait_capture slow)"
 TYPE="$("$REPROIT" list --json | jq -r --arg id "$ID" '.[] | select(.id == $id) | (.error // "") | split(" at ")[0]')"
 [ "$TYPE" = crashed ] || fail "docker kill gave $ID with error type $TYPE, want crashed"
 pass "docker kill -s KILL during a request: a crashed capture $ID at the next start"
+# --- A dir sink on a mounted volume ------------------------------------------
+# The container writes captures to a host directory mounted at /captures, and
+# the host replays them from that directory.
+"${COMPOSE[@]}" down -v >/dev/null 2>&1
+mkdir -p "$WORK/mounted"
+sed -e '/^\[sink\]/,/^$/d' "$EXAMPLES/crash/reproit-$SERVICE.toml" > "$WORK/mounted/container.toml"
+printf '[sink]\nkind = "dir"\nurl = "/captures"\n' >> "$WORK/mounted/container.toml"
+IMAGE="reproit-crash-$SERVICE"
+RUN=(docker run -d --network reproit-examples_default --memory 256m --init
+  -v "$WORK/mounted:/captures" -e REPROIT_CONFIG=/captures/container.toml)
+while IFS= read -r pair; do RUN+=(-e "$pair"); done < <(
+  "${COMPOSE[@]}" config --format json | jq -r --arg s "$SERVICE" \
+    '.services[$s].environment | to_entries[] | "\(.key)=\(.value)"')
+CONTAINER="$("${RUN[@]}" "$IMAGE" sh -c "$APP_COMMAND")"
+in_container() { docker run --rm --network "container:$CONTAINER" curlimages/curl:8.11.1 -s "$@"; }
+wait_in_container() {
+  for _ in $(seq 1 60); do in_container -f -o /dev/null http://127.0.0.1:8080/health && return 0; sleep 0.5; done
+  fail "the mounted-volume container did not start"
+}
+wait_in_container
+in_container -m 10 -o /dev/null http://127.0.0.1:8080/crash/segfault || true
+docker wait "$CONTAINER" >/dev/null
+docker start "$CONTAINER" >/dev/null
+wait_in_container
+for _ in $(seq 1 50); do ls "$WORK/mounted/captures" 2>/dev/null | grep -q . && break; sleep 0.2; done
+docker rm -f "$CONTAINER" >/dev/null
+sed -e '/^\[sink\]/,/^$/d' reproit.toml > "$WORK/reproit.toml.host"
+cp reproit.toml "$WORK/reproit.toml.saved"
+{ cat "$WORK/reproit.toml.host"; printf '[sink]\nkind = "dir"\nurl = "%s"\n' "$WORK/mounted"; } > reproit.toml
+ID="$(crash_ids segfault | tail -1)"
+VERDICT="$( [ -n "$ID" ] && verdict "$ID")"
+cp "$WORK/reproit.toml.saved" reproit.toml
+[ "$VERDICT" = still_fails ] || fail "dir sink on a mounted volume: ${ID:-no capture} gave ${VERDICT:-nothing}"
+pass "dir sink on a mounted volume: capture $ID written in the container, replayed on the host as still_fails"
 echo "crash: all checks passed for $APP"
