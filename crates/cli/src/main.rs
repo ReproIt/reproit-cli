@@ -65,7 +65,7 @@ enum Command {
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some(sandbox::HELPER) {
-        return run_sandbox_helper(&args.split_off(2));
+        return sandbox::run_helper(&args.split_off(2));
     }
     let cli = Cli::parse();
     let result = match &cli.command {
@@ -84,15 +84,4 @@ fn main() -> ExitCode {
         eprintln!("error: {error}");
         ExitCode::from(2)
     })
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-fn run_sandbox_helper(args: &[String]) -> ExitCode {
-    sandbox::run_helper(args)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-fn run_sandbox_helper(_: &[String]) -> ExitCode {
-    eprintln!("error: the sandbox helper is not used on this operating system");
-    ExitCode::from(2)
 }

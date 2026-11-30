@@ -56,10 +56,8 @@ pub fn spawn(command: &mut Command) -> io::Result<Receiver<Ending>> {
     std::mem::forget(job);
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
-        let ending = child.wait().map_or(Ending::Code(1), |status| {
-            Ending::Code(status.code().unwrap_or(1))
-        });
-        let _ = sender.send(ending);
+        let code = child.wait().ok().and_then(|status| status.code());
+        let _ = sender.send(Ending::Code(code.unwrap_or(1)));
     });
     Ok(receiver)
 }

@@ -10,7 +10,8 @@ use reproit_record::limits::STALE_COMMITS;
 use reproit_record::{Capture, Label, Verdict};
 use serde::Serialize;
 
-use crate::app::{self, ReplayOptions};
+use crate::app::{self, ReplayFlags, ReplayOptions};
+use crate::commands::print_json;
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink::{self, Source};
@@ -19,12 +20,8 @@ use crate::sink::{self, Source};
 pub struct Args {
     /// Capture or kept check IDs. Without IDs, every kept check runs.
     pub ids: Vec<String>,
-    /// Run without the network sandbox. Results are labeled `unsandboxed`.
-    #[arg(long)]
-    pub no_sandbox: bool,
-    /// Skip `[app] build`.
-    #[arg(long)]
-    pub no_build: bool,
+    #[command(flatten)]
+    pub replay: ReplayFlags,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -41,13 +38,7 @@ pub struct CheckResult {
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
     let captures = selected(&project, &args.ids)?;
-    if !args.no_build {
-        app::build(&project)?;
-    }
-    let options = ReplayOptions {
-        sandbox: !args.no_sandbox,
-        ..ReplayOptions::default()
-    };
+    let options = args.replay.prepare(&project)?;
     let mut results = Vec::new();
     for (capture, source) in &captures {
         let result = check_one(&project, capture, source, &options)?;
@@ -58,19 +49,13 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     }
     let failed = results.iter().filter(|result| result.blocks).count();
     if json {
-        let text = serde_json::to_string_pretty(&results).unwrap_or_default();
-        println!("{text}");
+        print_json(&results);
     } else {
         println!("{} checked, {failed} failed", results.len());
     }
-    Ok(if failed == 0 {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    Ok(ExitCode::from(u8::from(failed > 0)))
 }
 
-/// Replays one capture and decides whether its verdict blocks.
 pub fn check_one(
     project: &Project,
     capture: &Capture,
@@ -112,10 +97,8 @@ fn commits_since_change(root: &Path, path: &Path) -> Option<u32> {
             .current_dir(root)
             .output()
             .ok()?;
-        output
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        output.status.success().then_some(text)
     };
     let file = path.to_str()?;
     let last = git(&["log", "-1", "--format=%H", "--", file]).filter(|sha| !sha.is_empty())?;
@@ -124,10 +107,10 @@ fn commits_since_change(root: &Path, path: &Path) -> Option<u32> {
         .ok()
 }
 
-fn selected(project: &Project, ids: &[String]) -> Result<Vec<(Capture, Source)>, CliError> {
+pub fn selected(project: &Project, ids: &[String]) -> Result<Vec<(Capture, Source)>, CliError> {
     if ids.is_empty() {
-        return Ok(sink::kept(project)?
-            .into_iter()
+        let kept = sink::kept(project)?.into_iter();
+        return Ok(kept
             .map(|(path, capture)| (capture, Source::Kept(path)))
             .collect());
     }
@@ -141,12 +124,8 @@ fn print_result(result: &CheckResult) {
     } else {
         " (unsandboxed)"
     };
-    println!(
-        "{mark:<4} {:<18} {:<34} {}{sandbox}",
-        result.verdict.as_str(),
-        result.id,
-        result.route
-    );
+    let (verdict, id, route) = (result.verdict.as_str(), &result.id, &result.route);
+    println!("{mark:<4} {verdict:<18} {id:<34} {route}{sandbox}");
     if !result.detail.is_empty() && result.verdict != Verdict::Same {
         for line in result.detail.lines() {
             println!("       {line}");

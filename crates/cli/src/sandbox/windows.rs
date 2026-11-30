@@ -4,9 +4,9 @@
 //! the helper grants the replay directory (the socket), the project, and the
 //! program's directory.
 //!
-//! The CLI starts itself as a helper (`reproit __sandbox`). The helper starts
-//! the app in the `AppContainer` inside a job object that kills the app when
-//! the helper ends, waits, and exits with the app's exit code.
+//! The helper starts the app in the `AppContainer` inside a job object that
+//! kills the app when the helper ends, waits, and exits with the app's exit
+//! code.
 
 // Win32 calls have no safe wrapper in the standard library. Each `unsafe`
 // block below states the invariant it relies on.
@@ -14,11 +14,10 @@
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use windows_sys::Win32::Foundation::GENERIC_ALL;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
+use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_ALL, HANDLE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo, SE_WINDOW_OBJECT,
     SetEntriesInAclW, SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN,
@@ -39,33 +38,21 @@ use windows_sys::Win32::System::JobObjects::{
     SetInformationJobObject,
 };
 use windows_sys::Win32::System::StationsAndDesktops::{GetProcessWindowStation, GetThreadDesktop};
-use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-    GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ResumeThread,
-    STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+    GetCurrentThreadId, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
+    LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION,
+    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute,
+    WaitForSingleObject,
 };
+
+use crate::app;
 
 const CONTAINER_NAME: &str = "reproit.replay";
 const ALREADY_EXISTS: i32 = 0x8007_00B7_u32.cast_signed();
 
-/// `args`: the replay directory, the project root, `--`, then the app argv.
-pub fn run_helper(args: &[String]) -> ExitCode {
-    let Some(split) = args.iter().position(|arg| arg == "--") else {
-        eprintln!("error: sandbox helper: missing --");
-        return ExitCode::from(2);
-    };
-    let (Some(replay_dir), Some(project_root)) = (args.first(), args.get(1)) else {
-        eprintln!("error: sandbox helper: missing directories");
-        return ExitCode::from(2);
-    };
-    let app_argv = &args[split + 1..];
-    if app_argv.is_empty() {
-        eprintln!("error: sandbox helper: no program");
-        return ExitCode::from(2);
-    }
-    match run(Path::new(replay_dir), Path::new(project_root), app_argv) {
+pub fn run_helper(replay_dir: &Path, project_root: &Path, argv: &[String]) -> ExitCode {
+    match run(replay_dir, project_root, argv) {
         Ok(code) => u8::try_from(code).map_or_else(
             |_| {
                 // An NTSTATUS such as 0xC0000005 (an access violation). The
@@ -131,19 +118,17 @@ impl ContainerSid {
                 &raw mut sid,
             )
         };
-        if created == ALREADY_EXISTS {
-            // SAFETY: as above; `sid` receives a SID that FreeSid releases.
+        let (status, verb) = if created == ALREADY_EXISTS {
+            // SAFETY: as above. `sid` receives a SID that FreeSid releases.
             let derived =
                 unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &raw mut sid) };
-            if derived != 0 {
-                return Err(format!(
-                    "cannot open the AppContainer profile: {derived:#x}"
-                ));
-            }
-        } else if created != 0 {
-            return Err(format!(
-                "cannot create the AppContainer profile: {created:#x}"
-            ));
+            (derived, "open")
+        } else {
+            (created, "create")
+        };
+        if status != 0 {
+            let reason = format!("cannot {verb} the AppContainer profile: {status:#x}");
+            return Err(reason);
         }
         Ok(ContainerSid(sid))
     }
@@ -182,16 +167,10 @@ impl Drop for ContainerSid {
 fn grant_session(sid: &ContainerSid) -> Result<(), String> {
     // SAFETY: both functions return handles owned by the process and the
     // thread, which must not be closed.
-    let (station, desktop) = unsafe {
-        (
-            GetProcessWindowStation(),
-            GetThreadDesktop(GetCurrentThreadId()),
-        )
-    };
-    for (handle, name) in [
-        (station.cast::<std::ffi::c_void>(), "window station"),
-        (desktop.cast::<std::ffi::c_void>(), "desktop"),
-    ] {
+    let station = unsafe { GetProcessWindowStation() }.cast::<std::ffi::c_void>();
+    // SAFETY: as above.
+    let desktop = unsafe { GetThreadDesktop(GetCurrentThreadId()) }.cast::<std::ffi::c_void>();
+    for (handle, name) in [(station, "window station"), (desktop, "desktop")] {
         if handle.is_null() {
             return Err(format!("no {name}"));
         }
@@ -253,9 +232,11 @@ fn grant_object(handle: HANDLE, sid: PSID) -> Result<(), u32> {
 fn grant(sid: &str, path: &Path, rights: &str) -> Result<(), String> {
     let status = Command::new("icacls")
         .arg(path)
-        .arg("/grant")
-        .arg(format!("*{sid}:{rights}"))
-        .arg("/Q")
+        .args([
+            "/grant".to_owned(),
+            format!("*{sid}:{rights}"),
+            "/Q".to_owned(),
+        ])
         .stdout(std::process::Stdio::null())
         .status()
         .map_err(|e| format!("cannot run icacls: {e}"))?;
@@ -271,16 +252,10 @@ fn grant(sid: &str, path: &Path, rights: &str) -> Result<(), String> {
 /// symlink flags Node.js keeps the given paths and needs no parent access.
 fn node_without_realpath(argv: &[String]) -> Vec<String> {
     let mut argv = argv.to_vec();
-    let is_node = Path::new(&argv[0])
-        .file_stem()
-        .is_some_and(|stem| stem.eq_ignore_ascii_case("node"));
-    if is_node {
+    if app::is_node(&argv[0]) {
         argv.splice(
             1..1,
-            [
-                "--preserve-symlinks".to_owned(),
-                "--preserve-symlinks-main".to_owned(),
-            ],
+            ["--preserve-symlinks", "--preserve-symlinks-main"].map(String::from),
         );
     }
     argv
@@ -289,27 +264,22 @@ fn node_without_realpath(argv: &[String]) -> Vec<String> {
 /// The directory of the program. A bare name (`node`) is looked up on `PATH`,
 /// because a user-wide install (`WinGet` puts Node.js under `AppData`) is not
 /// readable by an `AppContainer` until it is granted.
-fn program_dir(program: &str) -> Option<std::path::PathBuf> {
-    let bases: Vec<std::path::PathBuf> = if program.contains(['/', '\\']) {
-        vec![Path::new(program).to_path_buf()]
+fn program_dir(program: &str) -> Option<PathBuf> {
+    let bases: Vec<PathBuf> = if program.contains(['/', '\\']) {
+        vec![PathBuf::from(program)]
     } else {
-        std::env::var_os("PATH")
-            .map(|path| {
-                std::env::split_paths(&path)
-                    .map(|dir| dir.join(program))
-                    .collect()
-            })
-            .unwrap_or_default()
+        let path = std::env::var_os("PATH");
+        path.iter()
+            .flat_map(std::env::split_paths)
+            .map(|dir| dir.join(program))
+            .collect()
     };
-    let candidates: Vec<std::path::PathBuf> = bases
+    let found = bases
         .iter()
         .flat_map(|base| [base.clone(), base.with_extension("exe")])
         .filter(|candidate| candidate.is_file())
-        .collect();
-    candidates
-        .iter()
-        .find_map(|candidate| candidate.canonicalize().ok())
-        .and_then(|found| found.parent().map(Path::to_path_buf))
+        .find_map(|candidate| candidate.canonicalize().ok())?;
+    found.parent().map(Path::to_path_buf)
 }
 
 pub(crate) struct Job(pub(crate) HANDLE);
@@ -351,13 +321,8 @@ pub(crate) fn kill_on_close_job() -> Result<Job, String> {
 }
 
 fn start_in_container(sid: &ContainerSid, argv: &[String]) -> Result<PROCESS_INFORMATION, String> {
-    let mut command_line = wide(
-        &argv
-            .iter()
-            .map(|arg| quote(arg))
-            .collect::<Vec<_>>()
-            .join(" "),
-    );
+    let quoted: Vec<String> = argv.iter().map(|arg| quote(arg)).collect();
+    let mut command_line = wide(&quoted.join(" "));
     let mut capabilities = SECURITY_CAPABILITIES {
         AppContainerSid: sid.0,
         Capabilities: std::ptr::null_mut(),
@@ -421,10 +386,7 @@ fn start_in_container(sid: &ContainerSid, argv: &[String]) -> Result<PROCESS_INF
 }
 
 fn wide(text: &str) -> Vec<u16> {
-    OsStr::new(text)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect()
+    OsStr::new(text).encode_wide().chain([0]).collect()
 }
 
 /// Quotes one argument by the rules of `CommandLineToArgvW`.

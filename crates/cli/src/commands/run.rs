@@ -9,10 +9,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use reproit_engine::journal::{self, CrashReporter, Memory};
+use reproit_engine::memory::Cgroup;
 use reproit_record::CrashKind;
 use reproit_record::limits::UPLOAD_DRAIN;
-
-use reproit_engine::memory::Cgroup;
 
 use crate::crash;
 use crate::error::CliError;
@@ -34,10 +33,9 @@ pub struct Args {
 pub fn run(args: &Args) -> Result<ExitCode, CliError> {
     // Before any thread starts, so every thread inherits the signal mask.
     supervise::prepare();
-    let (program, program_args) = args
-        .command
-        .split_first()
-        .ok_or_else(|| CliError::Usage("missing command after --".into()))?;
+    let Some((program, program_args)) = args.command.split_first() else {
+        return Err(CliError::Usage("missing command after --".into()));
+    };
     let mut reporter = CrashReporter::from_environment(&journal::dir())
         .map_err(|error| warn(&format!("crash reports are off: {error}")))
         .ok();
@@ -48,39 +46,27 @@ pub fn run(args: &Args) -> Result<ExitCode, CliError> {
         Ok(endings) => endings,
         Err(error) => {
             eprintln!("error: cannot start {program}: {error}");
-            let code = if error.kind() == std::io::ErrorKind::NotFound {
-                127
-            } else {
-                126
-            };
-            std::process::exit(code);
+            // The shell convention: 127 when the program is not found, else 126.
+            let found = error.kind() != std::io::ErrorKind::NotFound;
+            std::process::exit(if found { 126 } else { 127 });
         }
     };
     let mut pressure = limit_bytes.map(Pressure::new);
     let ending = match (&group, &mut pressure) {
         (Some(group), Some(pressure)) => watch(&endings, group, pressure, |memory| {
-            guard(&mut reporter, |reporter| {
-                reporter.report_pressure(memory);
-            });
+            guard(&mut reporter, |r| r.report_pressure(memory));
         }),
         _ => endings.recv().expect("the wait thread sends the ending"),
     };
+    let peak_bytes = group.as_ref().and_then(Cgroup::peak_bytes);
     let memory = Memory {
         limit_bytes,
-        peak_bytes: group
-            .as_ref()
-            .and_then(Cgroup::peak_bytes)
-            .or(pressure.map(|pressure| pressure.peak_bytes)),
+        peak_bytes: peak_bytes.or(pressure.map(|p| p.peak_bytes)),
     };
-    let out_of_memory = group
-        .as_ref()
-        .and_then(Cgroup::oom_kills)
-        .zip(oom_kills_before)
-        .is_some_and(|(after, before)| after > before);
+    let oom_kills_after = group.as_ref().and_then(Cgroup::oom_kills);
+    let out_of_memory = oom_kills_before.is_some() && oom_kills_after > oom_kills_before;
     if let Some(kind) = crash_kind(ending, out_of_memory) {
-        guard(&mut reporter, |reporter| {
-            reporter.report_ended(&kind, memory);
-        });
+        guard(&mut reporter, |r| r.report_ended(&kind, memory));
     }
     if let Some(reporter) = reporter {
         let finished = std::panic::catch_unwind(AssertUnwindSafe(|| reporter.finish(UPLOAD_DRAIN)));
@@ -119,7 +105,7 @@ fn watch(
 
 /// Runs one reporter call. A reporter that panics is dropped, so it can
 /// never stop the child or change the exit code.
-fn guard(reporter: &mut Option<CrashReporter>, call: impl FnOnce(&mut CrashReporter)) {
+fn guard<T>(reporter: &mut Option<CrashReporter>, call: impl FnOnce(&mut CrashReporter) -> T) {
     let Some(active) = reporter else { return };
     if std::panic::catch_unwind(AssertUnwindSafe(|| call(active))).is_err() {
         warn("crash reports are off after a reporter failure");
@@ -140,7 +126,6 @@ fn exit_code(ending: Ending) -> i32 {
     }
 }
 
-/// The crash kind to report, or `None` for a clean exit.
 fn crash_kind(ending: Ending, out_of_memory: bool) -> Option<CrashKind> {
     if ending == Ending::Code(0) {
         return None;

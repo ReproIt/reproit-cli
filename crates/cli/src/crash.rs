@@ -6,7 +6,6 @@ use std::process::ExitStatus;
 
 use reproit_record::CrashKind;
 
-/// The crash kind of an exit status. None for a successful exit.
 pub fn kind_of(status: ExitStatus) -> Option<CrashKind> {
     if status.success() {
         return None;
@@ -27,27 +26,14 @@ pub fn kind_of(status: ExitStatus) -> Option<CrashKind> {
 
 #[cfg(unix)]
 pub fn signal_name(signal: i32) -> String {
-    const NAMES: [(libc::c_int, &str); 18] = [
-        (libc::SIGHUP, "SIGHUP"),
-        (libc::SIGINT, "SIGINT"),
-        (libc::SIGQUIT, "SIGQUIT"),
-        (libc::SIGILL, "SIGILL"),
-        (libc::SIGTRAP, "SIGTRAP"),
-        (libc::SIGABRT, "SIGABRT"),
-        (libc::SIGBUS, "SIGBUS"),
-        (libc::SIGFPE, "SIGFPE"),
-        (libc::SIGKILL, "SIGKILL"),
-        (libc::SIGUSR1, "SIGUSR1"),
-        (libc::SIGSEGV, "SIGSEGV"),
-        (libc::SIGUSR2, "SIGUSR2"),
-        (libc::SIGPIPE, "SIGPIPE"),
-        (libc::SIGALRM, "SIGALRM"),
-        (libc::SIGTERM, "SIGTERM"),
-        (libc::SIGXCPU, "SIGXCPU"),
-        (libc::SIGXFSZ, "SIGXFSZ"),
-        (libc::SIGSYS, "SIGSYS"),
+    macro_rules! named {
+        ($($name:ident),*) => { [$((libc::$name, stringify!($name))),*] };
+    }
+    let names = named![
+        SIGHUP, SIGINT, SIGQUIT, SIGILL, SIGTRAP, SIGABRT, SIGBUS, SIGFPE, SIGKILL, SIGUSR1,
+        SIGSEGV, SIGUSR2, SIGPIPE, SIGALRM, SIGTERM, SIGXCPU, SIGXFSZ, SIGSYS
     ];
-    NAMES
+    names
         .iter()
         .find(|(number, _)| *number == signal)
         .map_or_else(|| format!("SIG{signal}"), |(_, name)| (*name).to_owned())

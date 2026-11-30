@@ -18,13 +18,12 @@ use reproit_engine::compare::compare;
 use reproit_record::OperationId;
 use serde_json::Value;
 
-use crate::app::{self, Override, ReplayOptions};
+use crate::app::{self, Override, ReplayFlags};
+use crate::commands::print_json;
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
 
-// Each flag is one independent command-line switch.
-#[allow(clippy::struct_excessive_bools)]
 #[derive(clap::Args, Debug)]
 pub struct Args {
     pub id: String,
@@ -37,35 +36,22 @@ pub struct Args {
     /// Run without a debugger: only the perturbation and the verdict.
     #[arg(long)]
     pub no_debugger: bool,
-    #[arg(long)]
-    pub no_sandbox: bool,
-    #[arg(long)]
-    pub no_build: bool,
+    #[command(flatten)]
+    pub replay: ReplayFlags,
 }
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
     let (capture, _) = sink::load(&project, &args.id)?;
-    let overrides = args
-        .set
-        .iter()
-        .map(|text| parse_override(text, &capture.target.id))
-        .collect::<Result<Vec<_>, _>>()?;
-    if !args.no_build {
-        app::build(&project)?;
-    }
-    let start = project
-        .config
-        .app
-        .start_argv()
-        .map_err(|e| CliError::Config(e.to_string()))?;
-    let is_node = is_node(&start[0]);
-    let mut options = ReplayOptions {
-        sandbox: !args.no_sandbox && !is_node,
-        overrides,
-        interactive: true,
-        ..ReplayOptions::default()
-    };
+    let target = &capture.target.id;
+    let overrides = args.set.iter().map(|text| parse_override(text, target));
+    let overrides = overrides.collect::<Result<Vec<_>, _>>()?;
+    let mut options = args.replay.prepare(&project)?;
+    let start = project.start_argv()?;
+    let is_node = app::is_node(&start[0]);
+    options.sandbox &= !is_node;
+    options.overrides = overrides;
+    options.interactive = true;
     if args.rr {
         if !cfg!(target_os = "linux") {
             return Err(CliError::Usage("--rr needs Linux".into()));
@@ -80,16 +66,12 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let end = app::replay(&project, &capture, &options)?;
     let comparison = compare(&capture, &end, &project.config.compare.ignore);
     if json {
-        let report = serde_json::json!({
+        print_json(&serde_json::json!({
             "id": capture.id,
             "verdict": comparison.verdict,
             "detail": comparison.detail,
             "sandboxed": options.sandbox,
-        });
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&report).unwrap_or_default()
-        );
+        }));
     } else {
         let label = if options.sandbox {
             ""
@@ -107,29 +89,21 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn is_node(program: &str) -> bool {
-    let name = std::path::Path::new(program)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or_default();
-    name == "node"
-}
-
 /// The debugger command that takes the program and its arguments next.
 fn debugger() -> Result<Vec<String>, CliError> {
     if let Ok(custom) = std::env::var("REPROIT_DEBUGGER") {
         return reproit_record::config::shell_split(&custom)
             .map_err(|e| CliError::Usage(e.to_string()));
     }
-    let wrapper: &[&str] = if cfg!(target_os = "macos") {
-        &["lldb", "--"]
+    let wrapper: [&str; 2] = if cfg!(target_os = "macos") {
+        ["lldb", "--"]
     } else if cfg!(windows) {
         // -o: also debug the app, which the sandbox helper starts.
-        &["cdb", "-o"]
+        ["cdb", "-o"]
     } else {
-        &["gdb", "--args"]
+        ["gdb", "--args"]
     };
-    Ok(wrapper.iter().map(|part| (*part).to_owned()).collect())
+    Ok(wrapper.map(str::to_owned).to_vec())
 }
 
 /// `effect.<seq>.result=<json>`, or `<operation>.effect.<seq>.result=<json>`.
@@ -141,10 +115,10 @@ pub fn parse_override(text: &str, target: &OperationId) -> Result<Override, CliE
     };
     let (path, json) = text.split_once('=').ok_or_else(usage)?;
     let (operation, rest) = match path.rsplit_once(".effect.") {
-        Some((operation, rest)) => {
-            let id = OperationId::try_from(operation.to_owned()).map_err(CliError::Usage)?;
-            (id, rest)
-        }
+        Some((operation, rest)) => (
+            OperationId::try_from(operation.to_owned()).map_err(CliError::Usage)?,
+            rest,
+        ),
         None => (
             target.clone(),
             path.strip_prefix("effect.").ok_or_else(usage)?,
