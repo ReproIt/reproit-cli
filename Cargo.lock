@@ -2187,12 +2187,14 @@ name = "reproit-engine"
 version = "0.1.0"
 dependencies = [
  "aws-credential-types",
+ "aws-lc-rs",
  "aws-sigv4",
  "base64 0.23.1",
  "getrandom 0.4.3",
  "hex",
  "hmac 0.13.0",
  "http",
+ "httpdate",
  "libc",
  "memmap2",
  "reproit-record",

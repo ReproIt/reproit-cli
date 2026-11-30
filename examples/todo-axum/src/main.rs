@@ -132,6 +132,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     jobs::register(pool.clone(), mailer);
     let state = AppState::new(pool, app_conn, storage, &cfg.jwt_secret);
     reproit::job::spawn_worker(jobs::run(worker_conn));
-    reproit::serve_with_shutdown(("0.0.0.0", cfg.port), router(state, crash_routes), shutdown()).await?;
+    reproit::serve_with_shutdown(
+        ("0.0.0.0", cfg.port),
+        router(state, crash_routes),
+        shutdown(),
+    )
+    .await?;
     Ok(())
 }

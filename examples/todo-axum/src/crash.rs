@@ -48,7 +48,10 @@ async fn memory() -> String {
         #[allow(clippy::disallowed_methods)]
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    format!("held {} bytes", std::hint::black_box(&held).len() * CHUNK_BYTES)
+    format!(
+        "held {} bytes",
+        std::hint::black_box(&held).len() * CHUNK_BYTES
+    )
 }
 
 /// A request that is still running when the test kills the container.
