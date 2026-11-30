@@ -21,6 +21,8 @@ pub const UPLOAD_CAPTURES: usize = 16;
 pub const UPLOAD_BYTES: usize = 32 * 1024 * 1024;
 /// Upload attempts after the first one fails.
 pub const UPLOAD_RETRIES: u32 = 3;
+/// The crash journal file of one process.
+pub const JOURNAL_BYTES: usize = 8 * 1024 * 1024;
 /// One failure capture per error identity in this interval.
 pub const FAILURE_INTERVAL: Duration = Duration::from_secs(60);
 /// Successes uploaded per route and status in one sampling interval.

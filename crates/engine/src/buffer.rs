@@ -21,11 +21,13 @@ use reproit_record::limits::{
     CHILD_OPERATIONS, EFFECTS_PER_OPERATION, FRAME_BYTES, PREFIX_BYTES, PREFIX_OPERATIONS,
 };
 use reproit_record::{
-    Call, Capture, CaptureId, Effect, ErrorIdentity, Input, Label, Operation, OperationId,
-    OperationKind, Outcome, Replayability, Revision, encode_capture,
+    Call, Capture, CaptureId, CrashKind, CrashSource, Effect, ErrorIdentity, Input, Label,
+    Operation, OperationId, OperationKind, Outcome, Replayability, Revision, encode_capture,
 };
 use serde_json::Value;
 
+use crate::journal::{self, CrashCapture, Journal, Meta, Record as JournalRecord};
+use crate::memory::Cgroup;
 use crate::redact::Redactor;
 use crate::sample::Sampler;
 use crate::sink::{Store, Uploader};
@@ -66,6 +68,7 @@ pub struct Recorder {
     sampler: Mutex<Sampler>,
     state: Mutex<State>,
     uploader: Uploader,
+    journal: Option<Journal>,
     captures: AtomicU64,
     dropped: AtomicU64,
     next_capture: AtomicU64,
@@ -96,6 +99,44 @@ impl Recorder {
         runtime: &str,
         sdk_version: &str,
     ) -> Result<Recorder, String> {
+        let mut recorder = Recorder::configured(revision, runtime, sdk_version)?;
+        let dir = journal::dir();
+        let crashes: Vec<CrashCapture> = journal::scan(&dir, true)
+            .into_iter()
+            .filter(|(_, recovered)| !recovered.clean)
+            .flat_map(|(_, recovered)| {
+                journal::crash_captures(
+                    recovered,
+                    CrashSource::Crashed,
+                    &CrashKind::Unknown,
+                    None,
+                    &[],
+                )
+            })
+            .collect();
+        recorder.submit_crashes(crashes);
+        let meta = Meta {
+            revision: revision.to_owned(),
+            runtime: runtime.to_owned(),
+            sdk_version: sdk_version.to_owned(),
+            pid: std::process::id(),
+            started_at_ms: now_ms(),
+            memory_limit_bytes: Cgroup::of_self().and_then(|cgroup| cgroup.limit_bytes()),
+        };
+        match Journal::create(&dir, &meta) {
+            Ok(journal) => recorder.journal = Some(journal),
+            Err(error) => eprintln!("reproit: no crash journal in {}: {error}", dir.display()),
+        }
+        Ok(recorder)
+    }
+
+    /// The recorder the supervisor uses: it only makes crash captures from
+    /// journals, which carry their own revision.
+    pub fn for_crashes() -> Result<Recorder, String> {
+        Recorder::configured("0000000", "", "")
+    }
+
+    fn configured(revision: &str, runtime: &str, sdk_version: &str) -> Result<Recorder, String> {
         let revision = Revision::try_from(revision.to_owned())?;
         let config_path = std::env::var("REPROIT_CONFIG")
             .map_or_else(|_| PathBuf::from(config::FILE_NAME), PathBuf::from);
@@ -136,9 +177,68 @@ impl Recorder {
             sampler: Mutex::new(Sampler::default()),
             state: Mutex::new(State::default()),
             uploader,
+            journal: None,
             captures: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
             next_capture: AtomicU64::new(0),
+        }
+    }
+
+    /// This process's crash journal, when it could be created.
+    pub fn journal(&self) -> Option<&Journal> {
+        self.journal.as_ref()
+    }
+
+    fn journal_write(&self, record: &JournalRecord<'_>) {
+        if let Some(journal) = &self.journal {
+            journal.write(record);
+        }
+    }
+
+    /// A fatal error the process sees before it ends: a panic that may abort,
+    /// or an uncaught exception.
+    pub fn fatal(&self, operation: Option<&OperationId>, error: &ErrorIdentity) {
+        self.journal_write(&JournalRecord::Fatal {
+            id: operation,
+            error,
+        });
+    }
+
+    /// The process ends cleanly: its journal holds no crash.
+    pub fn mark_clean(&self) {
+        if let Some(journal) = &self.journal {
+            journal.mark_clean();
+        }
+    }
+
+    /// Queues crash captures from a journal. Returns how many were queued.
+    pub fn submit_crashes(&self, crashes: Vec<CrashCapture>) -> usize {
+        crashes
+            .into_iter()
+            .filter_map(|crash| {
+                let ring = crash
+                    .earlier
+                    .into_iter()
+                    .map(|operation| (operation, 0))
+                    .collect();
+                let mut capture =
+                    self.assemble(crash.startup, ring, crash.target, crash.incomplete)?;
+                capture.revision = Revision::try_from(crash.meta.revision).ok()?;
+                capture.runtime = crash.meta.runtime;
+                capture.sdk_version = crash.meta.sdk_version;
+                capture.crash = Some(crash.crash);
+                self.submit(capture)
+            })
+            .count()
+    }
+
+    /// Waits at most `limit` for queued uploads to finish.
+    pub fn drain(&self, limit: std::time::Duration) {
+        let deadline = Instant::now() + limit;
+        while self.uploader.uploaded() + self.uploader.dropped() < self.captures()
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
 
@@ -155,6 +255,15 @@ impl Recorder {
             }
             _ => None,
         };
+        self.journal_write(&JournalRecord::Begin {
+            id: &id,
+            name: &name,
+            parent: parent.as_ref(),
+            input: &input,
+        });
+        if let Some(reason) = &incomplete {
+            self.journal_write(&JournalRecord::Incomplete { id: &id, reason });
+        }
         let open = Open {
             name,
             parent,
@@ -182,12 +291,29 @@ impl Recorder {
             return;
         }
         let seq = u32::try_from(open.effects.len()).unwrap_or(u32::MAX);
+        if let Some(journal) = &self.journal {
+            journal.write(&JournalRecord::Effect {
+                id: operation,
+                call: &call,
+                result: &result,
+            });
+        }
         open.effects.push(Effect::unkeyed(seq, call, result));
     }
 
     /// Finishes an operation. Returns the capture ID when it was captured.
     pub fn end(&self, id: &OperationId, outcome: Outcome) -> Option<CaptureId> {
         self.inject(Fault::End);
+        self.journal_write(&JournalRecord::End {
+            id,
+            status: outcome.status,
+            error: outcome.error.as_ref(),
+        });
+        if id.as_str() == OperationId::STARTUP
+            && let Some(journal) = &self.journal
+        {
+            journal.end_startup();
+        }
         let (operation, incomplete) = {
             let mut state = self.state.lock().ok()?;
             let open = state.open.remove(id)?;
@@ -240,7 +366,16 @@ impl Recorder {
                 && body.is_digest_only()
             {
                 open.incomplete = Some("inbound body above its limit".to_owned());
+                self.journal_write(&JournalRecord::Incomplete {
+                    id: operation,
+                    reason: "inbound body above its limit",
+                });
             }
+            self.journal_write(&JournalRecord::Input {
+                id: operation,
+                name: &name,
+                input: &input,
+            });
             open.name = name;
             open.input = input;
         }
@@ -248,6 +383,10 @@ impl Recorder {
 
     /// Marks an open operation as one that replay cannot reproduce in full.
     pub fn mark_incomplete(&self, operation: &OperationId, reason: &str) {
+        self.journal_write(&JournalRecord::Incomplete {
+            id: operation,
+            reason,
+        });
         if let Ok(mut state) = self.state.lock()
             && let Some(open) = state.open.get_mut(operation)
         {

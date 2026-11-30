@@ -4,6 +4,9 @@
 //!
 //! 1. `buffer`: open operations collect effects. Finished operations enter a
 //!    ring buffer. A failure or a sampled success becomes a capture.
+//!    `journal` keeps the same operations in a file that outlives a crash,
+//!    and turns the unfinished ones of an ended process into crash captures.
+//!    `memory` maps that file and reads memory use.
 //! 2. `redact`: secrets become stable masks before anything is written.
 //! 3. `sample`: which finished operations are captured.
 //! 4. `sink`: the bounded uploader and the capture store.
@@ -18,6 +21,7 @@
 
 pub mod buffer;
 pub mod journal;
+pub mod memory;
 pub mod redact;
 pub mod sample;
 pub mod sink;
