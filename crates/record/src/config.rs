@@ -159,6 +159,121 @@ impl JsonPath {
     pub fn as_str(&self) -> &str {
         &self.text
     }
+
+    /// The field name of the last segment, if it is a field.
+    pub fn last_field(&self) -> Option<&str> {
+        match self.segments.last() {
+            Some(Segment::Field(name) | Segment::AnyDepth(name)) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// Calls `visit` on every value the path selects in `root`.
+    pub fn visit_mut(
+        &self,
+        root: &mut serde_json::Value,
+        visit: &mut dyn FnMut(&mut serde_json::Value),
+    ) {
+        visit_segments(root, &self.segments, visit);
+    }
+
+    /// Removes every value the path selects in `root`.
+    pub fn remove(&self, root: &mut serde_json::Value) {
+        let Some((last, parents)) = self.segments.split_last() else {
+            return;
+        };
+        let mut remove_last = |parent: &mut serde_json::Value| match (last, parent) {
+            (Segment::Field(name), serde_json::Value::Object(map)) => {
+                map.remove(name);
+            }
+            (Segment::AnyDepth(name), value) => remove_any_depth(value, name),
+            (Segment::Index(index), serde_json::Value::Array(items)) if *index < items.len() => {
+                items.remove(*index);
+            }
+            (Segment::AllItems, serde_json::Value::Array(items)) => items.clear(),
+            _ => {}
+        };
+        if parents.is_empty() {
+            remove_last(root);
+        } else {
+            visit_segments(root, parents, &mut remove_last);
+        }
+    }
+}
+
+fn visit_segments(
+    value: &mut serde_json::Value,
+    segments: &[Segment],
+    visit: &mut dyn FnMut(&mut serde_json::Value),
+) {
+    use serde_json::Value;
+    let Some((first, rest)) = segments.split_first() else {
+        visit(value);
+        return;
+    };
+    match (first, value) {
+        (Segment::Field(name), Value::Object(map)) => {
+            if let Some(child) = map.get_mut(name) {
+                visit_segments(child, rest, visit);
+            }
+        }
+        (Segment::Index(index), Value::Array(items)) => {
+            if let Some(child) = items.get_mut(*index) {
+                visit_segments(child, rest, visit);
+            }
+        }
+        (Segment::AllItems, Value::Array(items)) => {
+            for child in items {
+                visit_segments(child, rest, visit);
+            }
+        }
+        (Segment::AnyDepth(name), value) => visit_any_depth(value, name, rest, visit),
+        _ => {}
+    }
+}
+
+fn visit_any_depth(
+    value: &mut serde_json::Value,
+    name: &str,
+    rest: &[Segment],
+    visit: &mut dyn FnMut(&mut serde_json::Value),
+) {
+    use serde_json::Value;
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                if key == name {
+                    visit_segments(child, rest, visit);
+                } else {
+                    visit_any_depth(child, name, rest, visit);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                visit_any_depth(child, name, rest, visit);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn remove_any_depth(value: &mut serde_json::Value, name: &str) {
+    use serde_json::Value;
+    match value {
+        Value::Object(map) => {
+            map.remove(name);
+            for child in map.values_mut() {
+                remove_any_depth(child, name);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                remove_any_depth(child, name);
+            }
+        }
+        _ => {}
+    }
 }
 
 impl TryFrom<String> for JsonPath {
@@ -371,6 +486,22 @@ fields = ["$.email", "$.password"]
         );
         assert!(JsonPath::try_from("$".to_owned()).is_err());
         assert!(JsonPath::try_from("$.a[x]".to_owned()).is_err());
+    }
+
+    #[test]
+    fn json_paths_visit_and_remove() {
+        let path = |text: &str| JsonPath::try_from(text.to_owned()).unwrap();
+        let mut value = serde_json::json!({
+            "email": "a@x.io",
+            "items": [{"owner": {"email": "b@x.io"}}, {"owner": {"email": "c@x.io"}}],
+        });
+        let mut seen = Vec::new();
+        path("$..email").visit_mut(&mut value, &mut |found| seen.push(found.clone()));
+        assert_eq!(seen.len(), 3);
+        path("$.items[*].owner.email").remove(&mut value);
+        assert_eq!(value["items"][0]["owner"], serde_json::json!({}));
+        path("$.email").remove(&mut value);
+        assert!(value.get("email").is_none());
     }
 
     #[test]

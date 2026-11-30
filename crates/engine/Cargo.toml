@@ -1,0 +1,31 @@
+[package]
+name = "reproit-engine"
+description = "What happens to a Repro It capture: buffer, redaction, sampling, sink, replay serving, matching, timers, compare, and minimize."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+reproit-record.workspace = true
+aws-credential-types = "1.2.13"
+aws-sigv4 = "1.6.6"
+getrandom = "0.4.3"
+hex.workspace = true
+hmac = "0.13.0"
+http = "1.4.0"
+reqwest = { version = "0.13.4", default-features = false, features = ["blocking", "rustls"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1.2.1"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

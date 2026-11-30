@@ -1,0 +1,454 @@
+//! The record-mode buffer: open operations collect their effects, and each
+//! finished operation enters a bounded ring buffer. When an operation fails,
+//! or a success is sampled, the buffer assembles a capture from the startup
+//! operation, the ring (the prefix), and the operation itself, then redacts
+//! it and hands it to the uploader.
+//!
+//! The SDK calls this from hooked code, so nothing here may block for long or
+//! fail the app. The SDK catches panics; the buffer reports problems by
+//! dropping the capture and counting it.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use reproit_record::config::JsonPath;
+use reproit_record::encode::to_canonical;
+use reproit_record::limits::{
+    CHILD_OPERATIONS, EFFECTS_PER_OPERATION, FRAME_BYTES, PREFIX_BYTES, PREFIX_OPERATIONS,
+};
+use reproit_record::{
+    Call, Capture, CaptureId, Effect, Input, Label, Operation, OperationId, OperationKind, Outcome,
+    Replayability, Revision, encode_capture,
+};
+use serde_json::Value;
+
+use crate::redact::Redactor;
+use crate::sample::Sampler;
+use crate::sink::Uploader;
+
+/// A fault the SDK fault tests inject through `REPROIT_FAULT`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    Begin,
+    Effect,
+    End,
+    Sink,
+}
+
+impl Fault {
+    pub fn from_env_value(value: &str) -> Option<Fault> {
+        match value {
+            "begin" => Some(Fault::Begin),
+            "effect" => Some(Fault::Effect),
+            "end" => Some(Fault::End),
+            "sink" => Some(Fault::Sink),
+            _ => None,
+        }
+    }
+}
+
+pub struct RecordSettings {
+    pub revision: Revision,
+    pub runtime: String,
+    pub sdk_version: String,
+    pub redact_fields: Vec<JsonPath>,
+    pub fault: Option<Fault>,
+}
+
+pub struct Recorder {
+    settings: RecordSettings,
+    redactor: Redactor,
+    sampler: Mutex<Sampler>,
+    state: Mutex<State>,
+    uploader: Uploader,
+    captures: AtomicU64,
+    dropped: AtomicU64,
+    next_capture: AtomicU64,
+}
+
+#[derive(Default)]
+struct State {
+    open: HashMap<OperationId, Open>,
+    startup: Option<Operation>,
+    ring: VecDeque<(Operation, usize)>,
+    ring_bytes: usize,
+}
+
+struct Open {
+    name: String,
+    parent: Option<OperationId>,
+    input: Input,
+    effects: Vec<Effect>,
+    incomplete: Option<String>,
+}
+
+impl Recorder {
+    pub fn new(settings: RecordSettings, uploader: Uploader) -> Recorder {
+        let redactor = Redactor::new(settings.redact_fields.clone());
+        Recorder {
+            settings,
+            redactor,
+            sampler: Mutex::new(Sampler::default()),
+            state: Mutex::new(State::default()),
+            uploader,
+            captures: AtomicU64::new(0),
+            dropped: AtomicU64::new(0),
+            next_capture: AtomicU64::new(0),
+        }
+    }
+
+    /// The mask the redactor gives a secret. The SDK uses it nowhere else.
+    pub fn redactor(&self) -> &Redactor {
+        &self.redactor
+    }
+
+    pub fn begin(&self, id: OperationId, name: String, parent: Option<OperationId>, input: Input) {
+        self.inject(Fault::Begin);
+        let incomplete = match &input {
+            Input::Http { body, .. } if body.is_digest_only() => {
+                Some("inbound body above its limit".to_owned())
+            }
+            _ => None,
+        };
+        let open = Open {
+            name,
+            parent,
+            input,
+            effects: Vec::new(),
+            incomplete,
+        };
+        if let Ok(mut state) = self.state.lock() {
+            state.open.insert(id, open);
+        }
+    }
+
+    /// Records one finished call. The position in completion order is the
+    /// effect's `seq`.
+    pub fn effect(&self, operation: &OperationId, call: Call, result: Value) {
+        self.inject(Fault::Effect);
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        let Some(open) = state.open.get_mut(operation) else {
+            return;
+        };
+        if open.effects.len() >= EFFECTS_PER_OPERATION {
+            open.incomplete = Some(format!("more than {EFFECTS_PER_OPERATION} effects"));
+            return;
+        }
+        let seq = u32::try_from(open.effects.len()).unwrap_or(u32::MAX);
+        let effect = Effect::new(seq, call, result);
+        if to_canonical(&effect).map_or(true, |text| text.len() > FRAME_BYTES / 2) {
+            open.incomplete = Some(format!("effect {seq} is above the replay frame limit"));
+        }
+        open.effects.push(effect);
+    }
+
+    /// Finishes an operation. Returns the capture ID when it was captured.
+    pub fn end(&self, id: &OperationId, outcome: Outcome) -> Option<CaptureId> {
+        self.inject(Fault::End);
+        let (operation, incomplete, snapshot) = {
+            let mut state = self.state.lock().ok()?;
+            let open = state.open.remove(id)?;
+            let operation = Operation {
+                id: id.clone(),
+                name: open.name,
+                parent: open.parent,
+                input: open.input,
+                effects: open.effects,
+                outcome,
+            };
+            if operation.kind() == OperationKind::Startup {
+                state.startup = Some(operation);
+                return None;
+            }
+            let wanted = self.wanted(&operation);
+            let snapshot = wanted.then(|| (state.startup.clone(), state.ring.clone()));
+            push_ring(&mut state, operation.clone());
+            (operation, open.incomplete, snapshot)
+        };
+        let (startup, ring) = snapshot?;
+        let capture = self.assemble(startup?, ring, operation, incomplete)?;
+        self.submit(capture)
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed) + self.uploader.dropped()
+    }
+
+    pub fn captures(&self) -> u64 {
+        self.captures.load(Ordering::Relaxed)
+    }
+
+    pub fn uploaded(&self) -> u64 {
+        self.uploader.uploaded()
+    }
+
+    fn inject(&self, fault: Fault) {
+        assert!(
+            self.settings.fault != Some(fault),
+            "injected fault: {fault:?}"
+        );
+    }
+
+    fn wanted(&self, operation: &Operation) -> bool {
+        let Ok(mut sampler) = self.sampler.lock() else {
+            return false;
+        };
+        let now = Instant::now();
+        let outcome = &operation.outcome;
+        if outcome.is_failure() {
+            let key = outcome.error.as_ref().map_or_else(
+                || format!("{}:{}", operation.name, outcome.status),
+                reproit_record::ErrorIdentity::key,
+            );
+            sampler.allow_failure(&key, now)
+        } else {
+            sampler.allow_success(&operation.name, outcome.status, now)
+        }
+    }
+
+    fn assemble(
+        &self,
+        startup: Operation,
+        ring: VecDeque<(Operation, usize)>,
+        target: Operation,
+        incomplete: Option<String>,
+    ) -> Option<Capture> {
+        let earlier: Vec<Operation> = ring
+            .into_iter()
+            .map(|(operation, _)| operation)
+            .filter(|operation| operation.id != target.id)
+            .collect();
+        let (tasks, prefix): (Vec<Operation>, Vec<Operation>) = earlier
+            .into_iter()
+            .partition(|operation| operation.kind() == OperationKind::Task);
+        let mut known: HashSet<OperationId> = prefix.iter().map(|op| op.id.clone()).collect();
+        known.insert(target.id.clone());
+        known.insert(startup.id.clone());
+        let mut children: Vec<Operation> = Vec::new();
+        for task in tasks {
+            if task
+                .parent
+                .as_ref()
+                .is_some_and(|parent| known.contains(parent))
+            {
+                known.insert(task.id.clone());
+                children.push(task);
+            }
+        }
+        let skip = children.len().saturating_sub(CHILD_OPERATIONS);
+        children.drain(..skip);
+        let label = if target.outcome.is_failure() {
+            Label::Failure
+        } else {
+            Label::Success
+        };
+        let replayability = match incomplete {
+            Some(reason) => Replayability::Incomplete { reason },
+            None => Replayability::Complete,
+        };
+        let request_id = request_id(&target.input);
+        Some(Capture {
+            id: self.capture_id(label)?,
+            label,
+            revision: self.settings.revision.clone(),
+            runtime: self.settings.runtime.clone(),
+            sdk_version: self.settings.sdk_version.clone(),
+            request_id,
+            captured_at_ms: now_ms(),
+            replayability,
+            startup,
+            prefix,
+            expected: target.outcome.clone(),
+            target,
+            children,
+            ported: None,
+        })
+    }
+
+    fn submit(&self, capture: Capture) -> Option<CaptureId> {
+        let capture = self.redactor.redact(capture);
+        let Ok(bytes) = encode_capture(&capture) else {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+            return None;
+        };
+        let key = format!("captures/{}.json", capture.id);
+        if self.uploader.submit(key, bytes) {
+            self.captures.fetch_add(1, Ordering::Relaxed);
+            Some(capture.id)
+        } else {
+            None
+        }
+    }
+
+    fn capture_id(&self, label: Label) -> Option<CaptureId> {
+        let tag = match label {
+            Label::Failure => 'f',
+            Label::Success => 's',
+        };
+        let mut random = [0_u8; 4];
+        let _ = getrandom::fill(&mut random);
+        let counter = self.next_capture.fetch_add(1, Ordering::Relaxed);
+        let text = format!("{tag}-{}-{counter}{}", now_ms(), hex::encode(random));
+        CaptureId::try_from(text).ok()
+    }
+}
+
+fn push_ring(state: &mut State, operation: Operation) {
+    let size = to_canonical(&operation).map_or(PREFIX_BYTES, |text| text.len());
+    state.ring.push_back((operation, size));
+    state.ring_bytes += size;
+    while state.ring.len() > PREFIX_OPERATIONS || state.ring_bytes > PREFIX_BYTES {
+        match state.ring.pop_front() {
+            Some((_, removed)) => state.ring_bytes -= removed,
+            None => break,
+        }
+    }
+}
+
+fn request_id(input: &Input) -> Option<String> {
+    let Input::Http { headers, .. } = input else {
+        return None;
+    };
+    headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("x-request-id"))
+        .map(|(_, value)| value.chars().take(128).collect())
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use reproit_record::{Body, ErrorIdentity, decode_capture};
+    use serde_json::json;
+
+    use super::*;
+    use crate::sink::Store;
+    use crate::test_support::http_input;
+
+    fn recorder(dir: &std::path::Path) -> Recorder {
+        let settings = RecordSettings {
+            revision: Revision::try_from("abcdef0".to_owned()).unwrap(),
+            runtime: "test".into(),
+            sdk_version: "0".into(),
+            redact_fields: vec![JsonPath::try_from("$.email".to_owned()).unwrap()],
+            fault: None,
+        };
+        Recorder::new(
+            settings,
+            Uploader::start(Store::Local(dir.to_path_buf()), false),
+        )
+    }
+
+    fn id(text: &str) -> OperationId {
+        OperationId::try_from(text.to_owned()).unwrap()
+    }
+
+    fn run(
+        recorder: &Recorder,
+        op: &str,
+        status: u16,
+        error: Option<ErrorIdentity>,
+    ) -> Option<CaptureId> {
+        recorder.begin(
+            id(op),
+            "POST /todos".into(),
+            None,
+            http_input("POST", "/todos", json!({"email": "a@b.io"})),
+        );
+        recorder.effect(
+            &id(op),
+            Call::Clock {
+                source: "wall".into(),
+            },
+            json!(1),
+        );
+        recorder.end(&id(op), Outcome::new(status, vec![], Body::Empty, error))
+    }
+
+    fn wait_for_file(path: &std::path::Path) -> Vec<u8> {
+        for _ in 0..300 {
+            if let Ok(bytes) = std::fs::read(path) {
+                return bytes;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("{} was not written", path.display());
+    }
+
+    #[test]
+    fn failure_capture_has_startup_prefix_and_redaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = recorder(dir.path());
+        recorder.begin(id("startup"), "startup".into(), None, Input::Startup {});
+        recorder.end(&id("startup"), Outcome::new(200, vec![], Body::Empty, None));
+        for index in 0..3 {
+            run(&recorder, &format!("h{index}"), 201, None);
+        }
+        let failure = run(&recorder, "h9", 500, None).expect("failure is captured");
+        let bytes = wait_for_file(&dir.path().join(format!("captures/{failure}.json")));
+        let capture = decode_capture(&bytes).unwrap();
+        assert_eq!(capture.label, Label::Failure);
+        assert_eq!(capture.prefix.len(), 3);
+        assert_eq!(capture.startup.id.as_str(), "startup");
+        assert!(!String::from_utf8(bytes).unwrap().contains("a@b.io"));
+    }
+
+    #[test]
+    fn second_failure_with_same_identity_is_rate_limited() {
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = recorder(dir.path());
+        recorder.begin(id("startup"), "startup".into(), None, Input::Startup {});
+        recorder.end(&id("startup"), Outcome::new(200, vec![], Body::Empty, None));
+        assert!(run(&recorder, "h1", 500, None).is_some());
+        assert!(run(&recorder, "h2", 500, None).is_none());
+    }
+
+    #[test]
+    fn ring_holds_at_most_the_prefix_limit() {
+        let mut state = State::default();
+        for index in 0..PREFIX_OPERATIONS + 5 {
+            let operation = Operation {
+                id: id(&format!("h{index}")),
+                name: "x".into(),
+                parent: None,
+                input: Input::Task {},
+                effects: vec![],
+                outcome: Outcome::new(200, vec![], Body::Empty, None),
+            };
+            push_ring(&mut state, operation);
+        }
+        assert_eq!(state.ring.len(), PREFIX_OPERATIONS);
+        assert_eq!(state.ring.front().unwrap().0.id.as_str(), "h5");
+    }
+
+    #[test]
+    fn effects_above_limit_mark_operation_incomplete() {
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = recorder(dir.path());
+        recorder.begin(id("h1"), "x".into(), None, Input::Task {});
+        for _ in 0..=EFFECTS_PER_OPERATION {
+            recorder.effect(
+                &id("h1"),
+                Call::Clock {
+                    source: "wall".into(),
+                },
+                json!(1),
+            );
+        }
+        let state = recorder.state.lock().unwrap();
+        let open = &state.open[&id("h1")];
+        assert_eq!(open.effects.len(), EFFECTS_PER_OPERATION);
+        assert!(open.incomplete.is_some());
+    }
+}

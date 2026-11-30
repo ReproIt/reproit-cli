@@ -216,7 +216,7 @@ fn sorted_query(url: &str) -> String {
 fn key_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
     let mut kept: Vec<(String, String)> = headers
         .iter()
-        .filter(|(name, _)| !is_secret_header(name))
+        .filter(|(name, _)| !is_secret_header(name) && !name.eq_ignore_ascii_case("host"))
         .map(|(name, value)| (name.to_ascii_lowercase(), value.clone()))
         .collect();
     kept.sort();

@@ -1,0 +1,328 @@
+//! Compares a replayed outcome with the expected one and gives a verdict.
+//!
+//! A failure capture asks "does the bug still happen?": `fixed`,
+//! `still_fails`, or `different_failure`. A success capture asks "did the
+//! behavior change by accident?": `same` or `changed`. A failure that was
+//! kept after its fix has a non-failure expected outcome, so it is also a
+//! positive check: a later wrong success is `changed`.
+
+use reproit_record::config::IgnoreRule;
+use reproit_record::effect::is_secret_header;
+use reproit_record::{Body, Capture, Label, Outcome, Replayability, Verdict};
+use serde::Serialize;
+
+/// Headers that depend on the connection or the wall clock of the server
+/// framework, not on the app.
+const TRANSPORT_HEADERS: &[&str] = &["date", "connection", "keep-alive", "transfer-encoding"];
+
+/// How a replay ended.
+#[derive(Clone, Debug)]
+pub enum ReplayEnd {
+    Outcome(Outcome),
+    /// A call had no recording.
+    Diverged(String),
+    /// The app stopped or timed out before it gave an outcome.
+    Crashed(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Comparison {
+    pub verdict: Verdict,
+    pub detail: String,
+}
+
+impl Comparison {
+    fn new(verdict: Verdict, detail: impl Into<String>) -> Comparison {
+        Comparison {
+            verdict,
+            detail: detail.into(),
+        }
+    }
+}
+
+/// The verdict for one replay of `capture`.
+pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Comparison {
+    match &capture.replayability {
+        Replayability::Incomplete { reason } => {
+            return Comparison::new(Verdict::Incomplete, reason);
+        }
+        Replayability::Unsupported { reason } => {
+            return Comparison::new(Verdict::Unsupported, reason);
+        }
+        Replayability::Complete => {}
+    }
+    let actual = match end {
+        ReplayEnd::Diverged(reason) => return Comparison::new(Verdict::Diverged, reason),
+        ReplayEnd::Crashed(reason) => {
+            let verdict = match capture.label {
+                Label::Failure => Verdict::DifferentFailure,
+                Label::Success => Verdict::Changed,
+            };
+            return Comparison::new(verdict, format!("app ended without an outcome: {reason}"));
+        }
+        ReplayEnd::Outcome(outcome) => outcome,
+    };
+    if let Some(reason) = stale_reason(capture, actual) {
+        return Comparison::new(Verdict::Stale, reason);
+    }
+    match capture.label {
+        Label::Failure => compare_failure(capture, actual, ignore),
+        Label::Success => match difference(&capture.expected, actual, ignore) {
+            None => Comparison::new(Verdict::Same, "outcome is the same"),
+            Some(difference) => Comparison::new(Verdict::Changed, difference),
+        },
+    }
+}
+
+fn compare_failure(capture: &Capture, actual: &Outcome, ignore: &[IgnoreRule]) -> Comparison {
+    let original = &capture.target.outcome;
+    if actual.is_failure() {
+        let same = match (&original.error, &actual.error) {
+            (Some(before), Some(after)) => before.same_identity(after),
+            (None, None) => original.status == actual.status,
+            _ => false,
+        };
+        let described = describe_failure(actual);
+        return if same {
+            Comparison::new(Verdict::StillFails, described)
+        } else {
+            Comparison::new(Verdict::DifferentFailure, described)
+        };
+    }
+    if capture.expected.is_failure() {
+        return Comparison::new(Verdict::Fixed, format!("status {}", actual.status));
+    }
+    match difference(&capture.expected, actual, ignore) {
+        None => Comparison::new(Verdict::Fixed, "outcome is the kept fixed outcome"),
+        Some(difference) => Comparison::new(Verdict::Changed, difference),
+    }
+}
+
+fn describe_failure(outcome: &Outcome) -> String {
+    match &outcome.error {
+        Some(error) => format!(
+            "status {}: {} at {}: {}",
+            outcome.status, error.error_type, error.frame, error.message
+        ),
+        None => format!("status {}", outcome.status),
+    }
+}
+
+/// The input is rejected now: the route is gone, or a success capture's
+/// request no longer validates.
+fn stale_reason(capture: &Capture, actual: &Outcome) -> Option<String> {
+    let recorded = capture.target.outcome.status;
+    if actual.status == recorded {
+        return None;
+    }
+    let route_gone = matches!(actual.status, 404 | 405);
+    let rejected =
+        matches!(actual.status, 400 | 422) && capture.label == Label::Success && recorded < 400;
+    (route_gone || rejected).then(|| {
+        format!(
+            "input rejected with status {} (recorded {recorded}): port it with `reproit port {}`",
+            actual.status, capture.id
+        )
+    })
+}
+
+/// The first difference between two outcomes after the ignore rules, or
+/// `None` when they are the same.
+pub fn difference(expected: &Outcome, actual: &Outcome, ignore: &[IgnoreRule]) -> Option<String> {
+    if expected.status != actual.status {
+        return Some(format!(
+            "status {} became {}",
+            expected.status, actual.status
+        ));
+    }
+    let headers = |outcome: &Outcome| -> Vec<(String, String)> {
+        outcome
+            .headers
+            .iter()
+            .filter(|(name, _)| {
+                !is_secret_header(name)
+                    && !TRANSPORT_HEADERS.contains(&name.as_str())
+                    && !ignore.contains(&IgnoreRule::Header(name.clone()))
+            })
+            .cloned()
+            .collect()
+    };
+    let (before, after) = (headers(expected), headers(actual));
+    if before != after {
+        let changed = before
+            .iter()
+            .chain(&after)
+            .find(|pair| !before.contains(pair) || !after.contains(pair))
+            .map_or_else(String::new, |(name, _)| name.clone());
+        return Some(format!("header {changed} changed"));
+    }
+    match (&expected.body, &actual.body) {
+        (Body::Json { value: before }, Body::Json { value: after }) => {
+            let (mut before, mut after) = (before.clone(), after.clone());
+            for rule in ignore {
+                if let IgnoreRule::Body(path) = rule {
+                    path.remove(&mut before);
+                    path.remove(&mut after);
+                }
+            }
+            json_difference("$", &before, &after)
+        }
+        (before, after) => (before.digest() != after.digest()).then(|| "body changed".to_owned()),
+    }
+}
+
+fn json_difference(
+    path: &str,
+    before: &serde_json::Value,
+    after: &serde_json::Value,
+) -> Option<String> {
+    use serde_json::Value;
+    match (before, after) {
+        (Value::Object(left), Value::Object(right)) => {
+            let keys: std::collections::BTreeSet<&String> =
+                left.keys().chain(right.keys()).collect();
+            keys.into_iter().find_map(|key| {
+                let child = format!("{path}.{key}");
+                match (left.get(key), right.get(key)) {
+                    (Some(l), Some(r)) => json_difference(&child, l, r),
+                    (None, _) => Some(format!("{child} was added")),
+                    (_, None) => Some(format!("{child} was removed")),
+                }
+            })
+        }
+        (Value::Array(left), Value::Array(right)) if left.len() == right.len() => left
+            .iter()
+            .zip(right)
+            .enumerate()
+            .find_map(|(index, (l, r))| json_difference(&format!("{path}[{index}]"), l, r)),
+        (left, right) if left == right => None,
+        (left, right) => {
+            let show = |value: &Value| value.to_string().chars().take(80).collect::<String>();
+            Some(format!("{path}: {} became {}", show(left), show(right)))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use reproit_record::ErrorIdentity;
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::test_support::{capture_with, http_input};
+
+    fn outcome(status: u16, body: Value) -> Outcome {
+        Outcome::new(status, vec![], Body::Json { value: body }, None)
+    }
+
+    fn failure(capture_status: u16, error: Option<&str>) -> Capture {
+        let mut capture = capture_with(http_input("GET", "/x", Value::Null), vec![], Value::Null);
+        let identity = error.map(|frame| ErrorIdentity {
+            error_type: "panic".into(),
+            frame: frame.into(),
+            route: "GET /x".into(),
+            message: "boom".into(),
+        });
+        capture.target.outcome = Outcome::new(capture_status, vec![], Body::Empty, identity);
+        capture.expected = capture.target.outcome.clone();
+        capture.label = Label::Failure;
+        capture
+    }
+
+    fn verdict(capture: &Capture, actual: Outcome, ignore: &[IgnoreRule]) -> Verdict {
+        compare(capture, &ReplayEnd::Outcome(actual), ignore).verdict
+    }
+
+    #[test]
+    fn failure_verdicts() {
+        let capture = failure(500, Some("src/a.rs:1"));
+        let same = Outcome::new(
+            500,
+            vec![],
+            Body::Empty,
+            capture.target.outcome.error.clone(),
+        );
+        assert_eq!(verdict(&capture, same, &[]), Verdict::StillFails);
+        let mut other_error = capture.target.outcome.error.clone().unwrap();
+        other_error.frame = "src/b.rs:9".into();
+        let other = Outcome::new(500, vec![], Body::Empty, Some(other_error));
+        assert_eq!(verdict(&capture, other, &[]), Verdict::DifferentFailure);
+        assert_eq!(
+            verdict(&capture, outcome(200, json!({})), &[]),
+            Verdict::Fixed
+        );
+        assert_eq!(
+            verdict(&capture, outcome(404, json!({})), &[]),
+            Verdict::Stale
+        );
+    }
+
+    #[test]
+    fn kept_fixed_failure_is_a_positive_check() {
+        let mut capture = failure(500, None);
+        capture.expected = outcome(200, json!({"open": 0}));
+        assert_eq!(
+            verdict(&capture, outcome(200, json!({"open": 0})), &[]),
+            Verdict::Fixed
+        );
+        assert_eq!(
+            verdict(&capture, outcome(200, json!({"open": 1})), &[]),
+            Verdict::Changed
+        );
+        assert_eq!(
+            verdict(&capture, outcome(500, json!({})), &[]),
+            Verdict::StillFails
+        );
+    }
+
+    #[test]
+    fn success_verdicts_use_ignore_rules() {
+        let mut capture = capture_with(http_input("GET", "/x", Value::Null), vec![], Value::Null);
+        capture.expected = outcome(200, json!({"a": 1, "updated_at": "t1"}));
+        capture.target.outcome = capture.expected.clone();
+        let ignore = [IgnoreRule::try_from("$.updated_at".to_owned()).unwrap()];
+        let later = outcome(200, json!({"a": 1, "updated_at": "t2"}));
+        assert_eq!(verdict(&capture, later.clone(), &ignore), Verdict::Same);
+        let result = compare(&capture, &ReplayEnd::Outcome(later), &[]);
+        assert_eq!(result.verdict, Verdict::Changed);
+        assert!(result.detail.contains("$.updated_at"), "{}", result.detail);
+        assert_eq!(
+            verdict(&capture, outcome(400, json!({})), &[]),
+            Verdict::Stale
+        );
+    }
+
+    #[test]
+    fn divergence_and_replayability_take_precedence() {
+        let mut capture = failure(500, None);
+        let diverged = compare(
+            &capture,
+            &ReplayEnd::Diverged("database SELECT 2".into()),
+            &[],
+        );
+        assert_eq!(diverged.verdict, Verdict::Diverged);
+        capture.replayability = Replayability::Incomplete {
+            reason: "body".into(),
+        };
+        assert_eq!(
+            verdict(&capture, outcome(200, json!({})), &[]),
+            Verdict::Incomplete
+        );
+    }
+
+    #[test]
+    fn date_and_secret_headers_are_not_compared() {
+        let with = |date: &str, cookie: &str| {
+            Outcome::new(
+                200,
+                vec![
+                    ("Date".into(), date.into()),
+                    ("set-cookie".into(), cookie.into()),
+                ],
+                Body::Empty,
+                None,
+            )
+        };
+        assert!(difference(&with("a", "x"), &with("b", "y"), &[]).is_none());
+    }
+}

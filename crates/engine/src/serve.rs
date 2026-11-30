@@ -1,0 +1,525 @@
+//! The replay socket between the CLI and the app.
+//!
+//! The CLI listens on a Unix domain socket. The SDK in the app connects
+//! twice: an effects channel, where it asks for the recorded result of each
+//! hooked call, and a control channel, where the CLI tells it which recorded
+//! operation to run and the SDK answers with the outcome. The SDK dispatches
+//! each operation to the app in-process, so the app needs no port.
+//!
+//! A frame is a 4-byte big-endian length, then canonical JSON. A frame is at
+//! most `FRAME_BYTES`.
+
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use reproit_record::encode::to_canonical;
+use reproit_record::limits::FRAME_BYTES;
+use reproit_record::{Call, Input, Operation, OperationId, Outcome};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[cfg(unix)]
+pub use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(windows)]
+pub use uds_windows::{UnixListener, UnixStream};
+
+use crate::matcher::Matcher;
+
+/// The environment the CLI passes to the app.
+pub const ENV_MODE: &str = "REPROIT_MODE";
+pub const ENV_SOCKET: &str = "REPROIT_REPLAY_SOCKET";
+pub const ENV_TOKEN: &str = "REPROIT_REPLAY_TOKEN";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Channel {
+    Effects,
+    Control,
+}
+
+/// Messages from the SDK to the CLI.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SdkMessage {
+    Hello {
+        token: String,
+        sdk: String,
+        version: String,
+        channel: Channel,
+    },
+    Effect {
+        id: u64,
+        operation_id: OperationId,
+        seq: u32,
+        call_key: String,
+        call: Call,
+    },
+    Outcome {
+        operation_id: OperationId,
+        outcome: Outcome,
+    },
+}
+
+/// Messages from the CLI to the SDK.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CliMessage {
+    /// `seq` is the recorded position of the effect. Virtual timers use it.
+    Result {
+        id: u64,
+        seq: u32,
+        result: Value,
+    },
+    Diverged {
+        id: u64,
+        reason: String,
+    },
+    Run {
+        operation: RunOperation,
+    },
+    Shutdown,
+}
+
+/// The part of a recorded operation that the SDK needs to run it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunOperation {
+    pub id: OperationId,
+    pub name: String,
+    pub parent: Option<OperationId>,
+    pub input: Input,
+}
+
+impl From<&Operation> for RunOperation {
+    fn from(operation: &Operation) -> RunOperation {
+        RunOperation {
+            id: operation.id.clone(),
+            name: operation.name.clone(),
+            parent: operation.parent.clone(),
+            input: operation.input.clone(),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ServeError {
+    #[error("replay socket: {0}")]
+    Io(#[from] io::Error),
+    #[error("replay frame of {0} bytes is above the limit")]
+    FrameTooLarge(usize),
+    #[error("replay message is not valid: {0}")]
+    Message(String),
+    #[error("the app did not connect to the replay socket within {0:?}")]
+    NoConnection(Duration),
+    #[error("the app closed the replay connection")]
+    Closed,
+}
+
+pub fn write_frame<T: Serialize>(stream: &mut impl Write, message: &T) -> Result<(), ServeError> {
+    let text = to_canonical(message).map_err(|error| ServeError::Message(error.to_string()))?;
+    if text.len() > FRAME_BYTES {
+        return Err(ServeError::FrameTooLarge(text.len()));
+    }
+    let length = u32::try_from(text.len()).map_err(|_| ServeError::FrameTooLarge(text.len()))?;
+    let mut frame = Vec::with_capacity(4 + text.len());
+    frame.extend_from_slice(&length.to_be_bytes());
+    frame.extend_from_slice(text.as_bytes());
+    stream.write_all(&frame)?;
+    stream.flush()?;
+    Ok(())
+}
+
+/// Reads one frame. `Ok(None)` means the peer closed the connection.
+pub fn read_frame<T: DeserializeOwned>(stream: &mut impl Read) -> Result<Option<T>, ServeError> {
+    let mut header = [0_u8; 4];
+    match stream.read_exact(&mut header) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    let length = u32::from_be_bytes(header) as usize;
+    if length > FRAME_BYTES {
+        return Err(ServeError::FrameTooLarge(length));
+    }
+    let mut body = vec![0_u8; length];
+    stream.read_exact(&mut body)?;
+    serde_json::from_slice(&body)
+        .map(Some)
+        .map_err(|error| ServeError::Message(error.to_string()))
+}
+
+/// The CLI side: serves effects from a matcher and drives operations.
+pub struct ReplayServer {
+    path: PathBuf,
+    shared: Arc<Shared>,
+    controls: Receiver<UnixStream>,
+}
+
+struct Shared {
+    token: String,
+    matcher: Mutex<Matcher>,
+    divergence: Mutex<Option<String>>,
+}
+
+impl ReplayServer {
+    pub fn bind(path: &Path, token: String, matcher: Matcher) -> Result<ReplayServer, ServeError> {
+        let listener = UnixListener::bind(path)?;
+        let shared = Arc::new(Shared {
+            token,
+            matcher: Mutex::new(matcher),
+            divergence: Mutex::new(None),
+        });
+        let (sender, controls) = channel();
+        let accept_shared = Arc::clone(&shared);
+        std::thread::Builder::new()
+            .name("reproit-replay-accept".into())
+            .spawn(move || accept_loop(&listener, &accept_shared, &sender))?;
+        Ok(ReplayServer {
+            path: path.to_path_buf(),
+            shared,
+            controls,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Waits until the app finished startup and opened its control channel.
+    pub fn accept_control(&self, timeout: Duration) -> Result<ControlChannel, ServeError> {
+        let stream = self
+            .controls
+            .recv_timeout(timeout)
+            .map_err(|_| ServeError::NoConnection(timeout))?;
+        Ok(ControlChannel { stream })
+    }
+
+    /// The first call that had no recording, if any.
+    pub fn divergence(&self) -> Option<String> {
+        self.shared
+            .divergence
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+}
+
+fn accept_loop(listener: &UnixListener, shared: &Arc<Shared>, controls: &Sender<UnixStream>) {
+    for stream in listener.incoming() {
+        let Ok(mut stream) = stream else {
+            continue;
+        };
+        let hello = read_frame::<SdkMessage>(&mut stream);
+        let Ok(Some(SdkMessage::Hello { token, channel, .. })) = hello else {
+            continue;
+        };
+        if token != shared.token {
+            continue;
+        }
+        match channel {
+            Channel::Control => {
+                if controls.send(stream).is_err() {
+                    return;
+                }
+            }
+            Channel::Effects => {
+                let shared = Arc::clone(shared);
+                let spawned = std::thread::Builder::new()
+                    .name("reproit-replay-effects".into())
+                    .spawn(move || serve_effects(stream, &shared));
+                if spawned.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+fn serve_effects(mut stream: UnixStream, shared: &Shared) {
+    while let Ok(Some(message)) = read_frame::<SdkMessage>(&mut stream) {
+        let SdkMessage::Effect {
+            id,
+            operation_id,
+            call,
+            ..
+        } = message
+        else {
+            return;
+        };
+        let answer = match shared.matcher.lock() {
+            Ok(mut matcher) => matcher.answer(&operation_id, &call),
+            Err(_) => Err("replay matcher failed".to_owned()),
+        };
+        let reply = match answer {
+            Ok((seq, result)) => CliMessage::Result { id, seq, result },
+            Err(reason) => {
+                if let Ok(mut divergence) = shared.divergence.lock() {
+                    divergence.get_or_insert(reason.clone());
+                }
+                CliMessage::Diverged { id, reason }
+            }
+        };
+        if write_frame(&mut stream, &reply).is_err() {
+            return;
+        }
+    }
+}
+
+/// The CLI end of the control channel.
+pub struct ControlChannel {
+    stream: UnixStream,
+}
+
+impl ControlChannel {
+    /// Runs one recorded operation and waits for its outcome.
+    pub fn run(&mut self, operation: &Operation, timeout: Duration) -> Result<Outcome, ServeError> {
+        self.stream.set_read_timeout(Some(timeout))?;
+        let run = CliMessage::Run {
+            operation: RunOperation::from(operation),
+        };
+        write_frame(&mut self.stream, &run)?;
+        loop {
+            match read_frame::<SdkMessage>(&mut self.stream)? {
+                Some(SdkMessage::Outcome {
+                    operation_id,
+                    outcome,
+                }) if operation_id == operation.id => return Ok(outcome),
+                Some(_) => {}
+                None => return Err(ServeError::Closed),
+            }
+        }
+    }
+
+    pub fn shutdown(mut self) {
+        let _ = write_frame(&mut self.stream, &CliMessage::Shutdown);
+    }
+}
+
+/// Why a replayed call got no result.
+#[derive(Debug, thiserror::Error)]
+pub enum ReplayError {
+    #[error("diverged: {0}")]
+    Diverged(String),
+    #[error("{0}")]
+    Serve(#[from] ServeError),
+}
+
+/// The SDK side of the effects channel.
+pub struct ReplayClient {
+    stream: Mutex<UnixStream>,
+    next_id: AtomicU64,
+}
+
+impl ReplayClient {
+    pub fn connect(
+        path: &Path,
+        token: &str,
+        sdk: &str,
+        version: &str,
+    ) -> Result<ReplayClient, ServeError> {
+        let stream = connect(path, token, sdk, version, Channel::Effects)?;
+        Ok(ReplayClient {
+            stream: Mutex::new(stream),
+            next_id: AtomicU64::new(0),
+        })
+    }
+
+    /// The recorded result of `call` and its recorded position.
+    pub fn effect(
+        &self,
+        operation: &OperationId,
+        seq: u32,
+        call: &Call,
+    ) -> Result<(u32, Value), ReplayError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let message = SdkMessage::Effect {
+            id,
+            operation_id: operation.clone(),
+            seq,
+            call_key: call.key(),
+            call: call.clone(),
+        };
+        let mut stream = self
+            .stream
+            .lock()
+            .map_err(|_| ServeError::Message("replay client lock poisoned".into()))?;
+        write_frame(&mut *stream, &message)?;
+        match read_frame::<CliMessage>(&mut *stream)? {
+            Some(CliMessage::Result {
+                id: got,
+                seq,
+                result,
+            }) if got == id => Ok((seq, result)),
+            Some(CliMessage::Diverged { reason, .. }) => Err(ReplayError::Diverged(reason)),
+            Some(other) => Err(ServeError::Message(format!("unexpected reply {other:?}")).into()),
+            None => Err(ServeError::Closed.into()),
+        }
+    }
+}
+
+/// The SDK side of the control channel.
+pub struct ControlClient {
+    stream: UnixStream,
+}
+
+impl ControlClient {
+    pub fn connect(
+        path: &Path,
+        token: &str,
+        sdk: &str,
+        version: &str,
+    ) -> Result<ControlClient, ServeError> {
+        Ok(ControlClient {
+            stream: connect(path, token, sdk, version, Channel::Control)?,
+        })
+    }
+
+    /// The next operation to run, or `None` when the CLI is done.
+    pub fn next_operation(&mut self) -> Result<Option<RunOperation>, ServeError> {
+        match read_frame::<CliMessage>(&mut self.stream)? {
+            Some(CliMessage::Run { operation }) => Ok(Some(operation)),
+            Some(CliMessage::Shutdown) | None => Ok(None),
+            Some(other) => Err(ServeError::Message(format!("unexpected control {other:?}"))),
+        }
+    }
+
+    pub fn send_outcome(
+        &mut self,
+        operation_id: OperationId,
+        outcome: Outcome,
+    ) -> Result<(), ServeError> {
+        write_frame(
+            &mut self.stream,
+            &SdkMessage::Outcome {
+                operation_id,
+                outcome,
+            },
+        )
+    }
+}
+
+fn connect(
+    path: &Path,
+    token: &str,
+    sdk: &str,
+    version: &str,
+    channel: Channel,
+) -> Result<UnixStream, ServeError> {
+    let mut stream = UnixStream::connect(path)?;
+    let hello = SdkMessage::Hello {
+        token: token.to_owned(),
+        sdk: sdk.to_owned(),
+        version: version.to_owned(),
+        channel,
+    };
+    write_frame(&mut stream, &hello)?;
+    Ok(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use reproit_record::Body;
+    use serde_json::json;
+
+    use super::*;
+    use crate::test_support::{capture_with, http_input};
+
+    #[test]
+    fn frame_limit_holds_at_and_above_boundary() {
+        let mut buffer = Vec::new();
+        let at_limit = "a".repeat(FRAME_BYTES - 2);
+        write_frame(&mut buffer, &at_limit).unwrap();
+        let back: Option<String> = read_frame(&mut buffer.as_slice()).unwrap();
+        assert_eq!(back.unwrap().len(), FRAME_BYTES - 2);
+        let above = "a".repeat(FRAME_BYTES - 1);
+        assert!(matches!(
+            write_frame(&mut Vec::new(), &above),
+            Err(ServeError::FrameTooLarge(_))
+        ));
+        let mut oversized = u32::try_from(FRAME_BYTES + 1)
+            .unwrap()
+            .to_be_bytes()
+            .to_vec();
+        oversized.extend_from_slice(b"{}");
+        assert!(matches!(
+            read_frame::<Value>(&mut oversized.as_slice()),
+            Err(ServeError::FrameTooLarge(_))
+        ));
+    }
+
+    #[test]
+    fn effect_message_round_trips() {
+        let message = SdkMessage::Effect {
+            id: 1,
+            operation_id: OperationId::startup(),
+            seq: 0,
+            call_key: "k".into(),
+            call: Call::Env {
+                name: "PORT".into(),
+            },
+        };
+        let mut buffer = Vec::new();
+        write_frame(&mut buffer, &message).unwrap();
+        assert_eq!(
+            read_frame::<SdkMessage>(&mut buffer.as_slice()).unwrap(),
+            Some(message)
+        );
+    }
+
+    #[test]
+    fn server_serves_effects_and_runs_operations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replay.sock");
+        let effect = reproit_record::Effect::new(
+            0,
+            Call::Env {
+                name: "PORT".into(),
+            },
+            json!({"value": "x"}),
+        );
+        let capture = capture_with(
+            http_input("GET", "/", Value::Null),
+            vec![effect],
+            Value::Null,
+        );
+        let server = ReplayServer::bind(&path, "t".into(), Matcher::new(&capture)).unwrap();
+        let target = capture.target.clone();
+        let app = std::thread::spawn(move || {
+            let client = ReplayClient::connect(&path, "t", "test", "0").unwrap();
+            let mut control = ControlClient::connect(&path, "t", "test", "0").unwrap();
+            let run = control.next_operation().unwrap().unwrap();
+            let (_, result) = client
+                .effect(
+                    &run.id,
+                    0,
+                    &Call::Env {
+                        name: "PORT".into(),
+                    },
+                )
+                .unwrap();
+            assert_eq!(result["value"], "x");
+            let missing = client.effect(
+                &run.id,
+                1,
+                &Call::Env {
+                    name: "HOME".into(),
+                },
+            );
+            assert!(matches!(missing, Err(ReplayError::Diverged(_))));
+            control
+                .send_outcome(run.id, Outcome::new(204, vec![], Body::Empty, None))
+                .unwrap();
+            assert!(control.next_operation().unwrap().is_none());
+        });
+        let mut control = server.accept_control(Duration::from_secs(5)).unwrap();
+        let outcome = control.run(&target, Duration::from_secs(5)).unwrap();
+        assert_eq!(outcome.status, 204);
+        control.shutdown();
+        app.join().unwrap();
+        assert!(server.divergence().unwrap().contains("env HOME"));
+    }
+}
