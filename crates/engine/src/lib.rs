@@ -1,23 +1,7 @@
-//! What happens to a capture, in flow order.
-//!
-//! Record mode, in the app:
-//!
-//! 1. `buffer`: open operations collect effects. Finished operations enter a
-//!    ring buffer. A failure or a sampled success becomes a capture.
-//!    `journal` keeps the same operations in a file that outlives a crash,
-//!    and turns the unfinished ones of an ended process into crash captures.
-//!    `memory` maps that file and reads memory use.
-//! 2. `redact`: secrets become stable masks before anything is written.
-//! 3. `sample`: which finished operations are captured.
-//! 4. `sink`: the bounded uploader and the capture store.
-//!
-//! Replay, between the CLI and the app:
-//!
-//! 5. `serve`: the replay socket, its frames, and both of its ends.
-//! 6. `matcher`: the recorded result for each live call.
-//! 7. `timers`: virtual timers that fire at once, in recorded order.
-//! 8. `compare`: the verdict for a replayed outcome.
-//! 9. `minimize`: delta debugging on the prefix and the body.
+//! What happens to a capture, in flow order. Record mode, in the app:
+//! `buffer`, `journal`, `memory`, `redact`, `sample`, and `sink`. Replay,
+//! between the CLI and the app: `serve`, `matcher`, `timers`, `compare`, and
+//! `minimize`. Each module says what it does.
 
 pub mod buffer;
 pub mod journal;

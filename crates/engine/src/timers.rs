@@ -29,11 +29,10 @@ impl<T> VirtualTimers<T> {
     pub fn pop_next(&mut self) -> Option<T> {
         self.pending.pop_first().map(|(_, timer)| timer)
     }
+}
 
-    pub fn len(&self) -> usize {
-        self.pending.len()
-    }
-
+#[cfg(test)]
+impl<T> VirtualTimers<T> {
     pub fn is_empty(&self) -> bool {
         self.pending.is_empty()
     }

@@ -5,7 +5,7 @@
 //! interval. Every operation stays in the prefix buffer either way.
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use reproit_record::limits::{FAILURE_INTERVAL, SUCCESS_BUDGET, SUCCESS_INTERVAL};
 
@@ -13,47 +13,25 @@ use reproit_record::limits::{FAILURE_INTERVAL, SUCCESS_BUDGET, SUCCESS_INTERVAL}
 /// can only allow an extra capture, never block the app.
 const TRACKED_KEYS: usize = 4_096;
 
+#[derive(Default)]
 pub struct Sampler {
-    failure_interval: Duration,
-    success_interval: Duration,
-    success_budget: u32,
     failures: HashMap<String, Instant>,
-    successes: HashMap<(String, u16), Window>,
-}
-
-struct Window {
-    started: Instant,
-    used: u32,
-}
-
-impl Default for Sampler {
-    fn default() -> Sampler {
-        Sampler::new(FAILURE_INTERVAL, SUCCESS_INTERVAL, SUCCESS_BUDGET)
-    }
+    /// When the window of a route and status started, and how much of its
+    /// budget it used.
+    successes: HashMap<(String, u16), (Instant, u32)>,
 }
 
 impl Sampler {
-    pub fn new(failure_interval: Duration, success_interval: Duration, budget: u32) -> Sampler {
-        Sampler {
-            failure_interval,
-            success_interval,
-            success_budget: budget,
-            failures: HashMap::new(),
-            successes: HashMap::new(),
-        }
-    }
-
     /// True when a failure with this identity key may be captured now.
     pub fn allow_failure(&mut self, identity_key: &str, now: Instant) -> bool {
         if let Some(last) = self.failures.get(identity_key)
-            && now.duration_since(*last) < self.failure_interval
+            && now.duration_since(*last) < FAILURE_INTERVAL
         {
             return false;
         }
         if self.failures.len() >= TRACKED_KEYS {
-            let interval = self.failure_interval;
             self.failures
-                .retain(|_, last| now.duration_since(*last) < interval);
+                .retain(|_, last| now.duration_since(*last) < FAILURE_INTERVAL);
         }
         self.failures.insert(identity_key.to_owned(), now);
         true
@@ -62,33 +40,26 @@ impl Sampler {
     /// True when a success on this route and status is within the budget.
     pub fn allow_success(&mut self, route: &str, status: u16, now: Instant) -> bool {
         if self.successes.len() >= TRACKED_KEYS {
-            let interval = self.success_interval;
-            self.successes
-                .retain(|_, window| now.duration_since(window.started) < interval);
+            let recent = |started: &Instant| now.duration_since(*started) < SUCCESS_INTERVAL;
+            self.successes.retain(|_, (started, _)| recent(started));
         }
-        let window = self
-            .successes
-            .entry((route.to_owned(), status))
-            .or_insert(Window {
-                started: now,
-                used: 0,
-            });
-        if now.duration_since(window.started) >= self.success_interval {
-            *window = Window {
-                started: now,
-                used: 0,
-            };
+        let key = (route.to_owned(), status);
+        let (started, used) = self.successes.entry(key).or_insert((now, 0));
+        if now.duration_since(*started) >= SUCCESS_INTERVAL {
+            (*started, *used) = (now, 0);
         }
-        if window.used >= self.success_budget {
+        if *used >= SUCCESS_BUDGET {
             return false;
         }
-        window.used += 1;
+        *used += 1;
         true
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     #[test]
