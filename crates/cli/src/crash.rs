@@ -18,82 +18,99 @@ pub fn kind_of(status: ExitStatus) -> Option<CrashKind> {
         });
     }
     let code = status.code()?;
-    Some(windows_crash(code).unwrap_or(CrashKind::ExitCode { code }))
+    Some(if cfg!(windows) {
+        windows_kind(code.cast_unsigned())
+    } else {
+        CrashKind::ExitCode { code }
+    })
 }
 
-/// The portable name of a Unix signal number on this host.
 #[cfg(unix)]
 pub fn signal_name(signal: i32) -> String {
-    let known = [
-        (libc::SIGSEGV, "SIGSEGV"),
-        (libc::SIGBUS, "SIGBUS"),
-        (libc::SIGABRT, "SIGABRT"),
+    const NAMES: [(libc::c_int, &str); 18] = [
+        (libc::SIGHUP, "SIGHUP"),
+        (libc::SIGINT, "SIGINT"),
+        (libc::SIGQUIT, "SIGQUIT"),
         (libc::SIGILL, "SIGILL"),
+        (libc::SIGTRAP, "SIGTRAP"),
+        (libc::SIGABRT, "SIGABRT"),
+        (libc::SIGBUS, "SIGBUS"),
         (libc::SIGFPE, "SIGFPE"),
         (libc::SIGKILL, "SIGKILL"),
-        (libc::SIGTERM, "SIGTERM"),
-        (libc::SIGINT, "SIGINT"),
-        (libc::SIGHUP, "SIGHUP"),
-        (libc::SIGQUIT, "SIGQUIT"),
-        (libc::SIGTRAP, "SIGTRAP"),
-        (libc::SIGPIPE, "SIGPIPE"),
         (libc::SIGUSR1, "SIGUSR1"),
+        (libc::SIGSEGV, "SIGSEGV"),
         (libc::SIGUSR2, "SIGUSR2"),
+        (libc::SIGPIPE, "SIGPIPE"),
+        (libc::SIGALRM, "SIGALRM"),
+        (libc::SIGTERM, "SIGTERM"),
+        (libc::SIGXCPU, "SIGXCPU"),
+        (libc::SIGXFSZ, "SIGXFSZ"),
+        (libc::SIGSYS, "SIGSYS"),
     ];
-    known
+    NAMES
         .iter()
         .find(|(number, _)| *number == signal)
         .map_or_else(|| format!("SIG{signal}"), |(_, name)| (*name).to_owned())
 }
 
-/// Windows ends a crashed process with an NTSTATUS exit code. The codes
-/// that mean the same as a Unix crash signal get that signal's name.
-fn windows_crash(code: i32) -> Option<CrashKind> {
-    if !cfg!(windows) {
-        return None;
-    }
-    let name = match u32::from_ne_bytes(code.to_ne_bytes()) {
-        // An access violation, and a stack overflow.
+/// Windows crash codes get the name of the Unix signal with the same
+/// meaning, so a capture compares the same on every host.
+pub fn windows_kind(code: u32) -> CrashKind {
+    let name = match code {
         0xC000_0005 | 0xC000_00FD => "SIGSEGV",
-        0xC000_001D => "SIGILL",
-        0xC000_0094 | 0xC000_008E => "SIGFPE",
-        // A fast fail (Rust aborts this way) and a C runtime abort.
+        0xC000_0006 => "SIGBUS",
+        0xC000_001D | 0xC000_0096 => "SIGILL",
+        0xC000_008C..=0xC000_0095 => "SIGFPE",
         0xC000_0409 | 0xC000_0602 | 3 => "SIGABRT",
-        _ => return None,
+        0xC000_013A => "SIGINT",
+        0xC000_0017 => return CrashKind::OutOfMemory,
+        _ => {
+            return CrashKind::ExitCode {
+                code: code.cast_signed(),
+            };
+        }
     };
-    Some(CrashKind::Signal { name: name.into() })
+    CrashKind::Signal { name: name.into() }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn signal(name: &str) -> CrashKind {
+        CrashKind::Signal { name: name.into() }
+    }
+
     #[cfg(unix)]
     #[test]
-    fn signals_get_portable_names() {
-        assert_eq!(signal_name(libc::SIGSEGV), "SIGSEGV");
-        assert_eq!(signal_name(libc::SIGBUS), "SIGBUS");
-        assert_eq!(signal_name(libc::SIGKILL), "SIGKILL");
-        assert_eq!(signal_name(77), "SIG77");
-        let status = std::process::Command::new("sh")
-            .args(["-c", "kill -SEGV $$"])
-            .status()
-            .unwrap();
-        let segv = CrashKind::Signal {
-            name: "SIGSEGV".into(),
+    fn exit_statuses_get_portable_kinds() {
+        let status = |script: &str| {
+            std::process::Command::new("sh")
+                .args(["-c", script])
+                .status()
+                .unwrap()
         };
-        assert_eq!(kind_of(status), Some(segv));
-        let exit = std::process::Command::new("sh")
-            .args(["-c", "exit 3"])
-            .status()
-            .unwrap();
-        assert_eq!(kind_of(exit), Some(CrashKind::ExitCode { code: 3 }));
+        assert_eq!(kind_of(status("kill -SEGV $$")), Some(signal("SIGSEGV")));
+        assert_eq!(
+            kind_of(status("exit 3")),
+            Some(CrashKind::ExitCode { code: 3 })
+        );
+        assert_eq!(kind_of(status("exit 0")), None);
+        assert_eq!(signal_name(libc::SIGABRT), "SIGABRT");
+        assert_eq!(signal_name(libc::SIGBUS), "SIGBUS");
+        assert_eq!(signal_name(64), "SIG64");
     }
 
     #[test]
-    fn windows_codes_map_only_on_windows() {
-        let access_violation = i32::from_ne_bytes(0xC000_0005_u32.to_ne_bytes());
-        assert_eq!(windows_crash(access_violation).is_some(), cfg!(windows));
-        assert_eq!(windows_crash(42), None);
+    fn windows_crash_codes_map_to_signal_names() {
+        assert_eq!(windows_kind(0xC000_0005), signal("SIGSEGV"));
+        assert_eq!(windows_kind(0xC000_00FD), signal("SIGSEGV"));
+        assert_eq!(windows_kind(0xC000_0409), signal("SIGABRT"));
+        assert_eq!(windows_kind(0xC000_0602), signal("SIGABRT"));
+        assert_eq!(windows_kind(3), signal("SIGABRT"));
+        assert_eq!(windows_kind(0xC000_0094), signal("SIGFPE"));
+        assert_eq!(windows_kind(0xC000_013A), signal("SIGINT"));
+        assert_eq!(windows_kind(0xC000_0017), CrashKind::OutOfMemory);
+        assert_eq!(windows_kind(1), CrashKind::ExitCode { code: 1 });
     }
 }

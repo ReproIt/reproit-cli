@@ -9,4 +9,5 @@ pub mod mcp;
 pub mod minimize;
 pub mod port;
 pub mod remove;
+pub mod run;
 pub mod triage;

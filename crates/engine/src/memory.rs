@@ -67,13 +67,12 @@ pub struct Cgroup {
 }
 
 impl Cgroup {
-    /// The cgroup of this process: the `0::` line of `/proc/self/cgroup`
-    /// under `/sys/fs/cgroup`. None off Linux or without cgroup v2.
+    /// The group of this process, from `/proc/self/cgroup` and the cgroup2
+    /// mount in `/proc/self/mountinfo`. None off Linux or without cgroup v2.
     pub fn of_self() -> Option<Cgroup> {
-        let text = std::fs::read_to_string("/proc/self/cgroup").ok()?;
-        let path = text.lines().find_map(|line| line.strip_prefix("0::"))?;
-        let dir = Path::new("/sys/fs/cgroup").join(path.trim().trim_start_matches('/'));
-        // In a container with its own cgroup namespace, the path is `/`.
+        let membership = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+        let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        let dir = group_dir(&membership, &mounts)?;
         dir.join("memory.current")
             .is_file()
             .then_some(Cgroup { dir })
@@ -115,6 +114,27 @@ impl Cgroup {
     }
 }
 
+/// The group directory: the cgroup2 mount point joined with the group path
+/// relative to the mount root. `/sys/fs/cgroup` when no mount is listed.
+fn group_dir(membership: &str, mounts: &str) -> Option<PathBuf> {
+    let group = membership
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))?;
+    let (root, mount_point) = mounts
+        .lines()
+        .find_map(|line| {
+            let (fields, rest) = line.split_once(" - ")?;
+            if rest.split(' ').next()? != "cgroup2" {
+                return None;
+            }
+            let mut fields = fields.split(' ').skip(3);
+            Some((fields.next()?, fields.next()?))
+        })
+        .unwrap_or(("/", "/sys/fs/cgroup"));
+    let relative = group.strip_prefix(root).unwrap_or(group);
+    Some(Path::new(mount_point).join(relative.trim_start_matches('/')))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,5 +162,24 @@ mod tests {
         assert_eq!(cgroup.limit_bytes(), Some(268_435_456));
         assert_eq!(cgroup.current_bytes(), Some(1000));
         assert_eq!(cgroup.oom_kills(), Some(1));
+    }
+
+    #[test]
+    fn group_dir_uses_the_cgroup2_mount() {
+        let mounts = "30 23 0:26 / /sys/fs/cgroup rw,nosuid - cgroup2 cgroup2 rw\n";
+        assert_eq!(
+            group_dir("0::/system.slice/app.service\n", mounts),
+            Some(PathBuf::from("/sys/fs/cgroup/system.slice/app.service"))
+        );
+        let nested = "1 0 0:26 /kubepods/pod1 /mnt/cg rw - cgroup2 none rw\n";
+        assert_eq!(
+            group_dir("0::/kubepods/pod1/app\n", nested),
+            Some(PathBuf::from("/mnt/cg/app"))
+        );
+        assert_eq!(
+            group_dir("0::/\n", ""),
+            Some(PathBuf::from("/sys/fs/cgroup"))
+        );
+        assert_eq!(group_dir("1:memory:/x\n", mounts), None);
     }
 }

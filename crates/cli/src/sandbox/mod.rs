@@ -19,6 +19,8 @@ pub use linux::run_helper;
 #[cfg(target_os = "macos")]
 pub use macos::run_helper;
 #[cfg(windows)]
+pub(crate) use windows::kill_on_close_job;
+#[cfg(windows)]
 pub use windows::run_helper;
 
 /// The hidden subcommand that applies the sandbox in a helper process and

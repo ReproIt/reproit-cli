@@ -312,7 +312,7 @@ fn program_dir(program: &str) -> Option<std::path::PathBuf> {
         .and_then(|found| found.parent().map(Path::to_path_buf))
 }
 
-struct Job(HANDLE);
+pub(crate) struct Job(pub(crate) HANDLE);
 
 impl Drop for Job {
     fn drop(&mut self) {
@@ -324,7 +324,7 @@ impl Drop for Job {
     }
 }
 
-fn kill_on_close_job() -> Result<Job, String> {
+pub(crate) fn kill_on_close_job() -> Result<Job, String> {
     // SAFETY: null arguments ask for an unnamed job with default security.
     let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
     if handle.is_null() {
