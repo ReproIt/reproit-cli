@@ -43,6 +43,9 @@ services:
   express:
     <<: *app
     command: ${EXPRESS_COMMAND:-reproit run -- node src/server.ts}
+    # Node.js as PID 1 ignores the SIGSEGV that /crash/segfault sends with
+    # kill, so the app runs under the Docker init process, as is common.
+    init: true
     build:
       context: ../..
       dockerfile: examples/crash/Dockerfile
