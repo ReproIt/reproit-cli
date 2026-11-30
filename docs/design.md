@@ -1045,3 +1045,72 @@ for each.
     `REPROIT_REVISION` from the environment before it asks git, so a
     container build without `.git` has a revision. `reproit init` writes the
     same build script.
+58. **A short hand-written AWS credential chain, not `aws-config`.**
+    `aws-config` is async. It needs a tokio runtime in the uploader thread
+    and brings about 40 crates into the CLI and the Node.js addon. The chain
+    is five file or HTTP reads on the blocking `reqwest` client that the sink
+    already uses, in the AWS SDK order: environment, shared credentials file,
+    web identity (STS `AssumeRoleWithWebIdentity`), the ECS container
+    endpoint (also the EKS Pod Identity token file), then EC2 IMDSv2
+    (`AWS_EC2_METADATA_SERVICE_ENDPOINT` replaces its host,
+    `AWS_EC2_METADATA_DISABLED=true` skips it). The shared file comes before
+    IMDS, so a laptop does not wait for the IMDS timeout. Only static keys
+    are read from the shared file: SSO and role chaining are not supported.
+    Credentials that expire are fetched again 5 minutes before they expire.
+59. **One `Remote` trait inside the sink.** Each remote kind builds only its
+    object request and one list page. `Store` does the status checks, the
+    missing-object case, and the page limit once for all kinds. All remote
+    kinds share one client: a 3 s connect timeout, a 30 s request timeout, a
+    5 s timeout for metadata servers, no redirects, 8 MiB per object or list
+    page, and 64 KiB per credential response. A request error never holds
+    the URL, which can hold a SAS token.
+60. **Sink URLs.** `s3://bucket/prefix`, `gs://bucket/prefix`,
+    `azure://account/container/prefix`, and for `dir` a path or
+    `dir:///absolute/path`. A relative `dir` path is relative to the project
+    root. Name and prefix parts allow only letters, digits, `-`, `_`, and
+    `.`. `endpoint` is the account URL for Azure and the API root for GCS.
+61. **Emulators and GCS and Azure credentials.** As in the Google client
+    libraries, `STORAGE_EMULATOR_HOST` makes the `gcs` sink use that host
+    with no token. Azurite uses its public development key through
+    `AZURE_STORAGE_KEY`, so the tests check real SharedKey signing. A GCS
+    service account key file is signed as an RS256 JWT with `aws-lc-rs`,
+    which rustls already builds. `GCE_METADATA_HOST` replaces the metadata
+    host. The `authorized_user` file of `gcloud auth application-default
+    login` is not read. Azure order: `AZURE_STORAGE_SAS_TOKEN`, then
+    `AZURE_STORAGE_KEY`, then a managed identity from `IDENTITY_ENDPOINT`
+    with `IDENTITY_HEADER` (Container Apps) or from IMDS
+    (`AZURE_POD_IDENTITY_AUTHORITY_HOST` replaces its host).
+    `AZURE_CLIENT_ID` selects a user-assigned identity. Credentials are
+    resolved at the first request, so a missing credential is an upload or
+    list error, not an error when the store opens.
+62. **Spool layout and sharing.** The spool is `<journal dir>/spool/`. Each
+    file is `<ms>-<pid>-<seq>.capture` and holds the store key, a newline,
+    and the redacted capture. A write goes to a temporary file and then a
+    rename. A process claims a file by renaming it to `.claim`. A claim or
+    temporary file older than 10 minutes belongs to a process that ended and
+    is taken back. An upload after a lost claim writes the same key again,
+    which does no harm. The 64 MiB bound covers the whole spool directory,
+    so processes that share a journal directory share one bound. The oldest
+    pending capture is deleted first. Claimed files count but are never
+    deleted.
+63. **Spool retry.** The uploader thread retries the spool at its start,
+    after each successful upload, and every 30 s while the sink fails. It
+    uploads queued captures first.
+64. **Drain.** A drain sends new captures to the spool directly. Queued and
+    in-flight uploads continue until the queue is empty or 5 s pass. Then
+    the rest of the queue and the in-flight capture go to the spool.
+65. **Rust shutdown.** `reproit::serve` stops gracefully on `SIGTERM` or
+    Ctrl-C in every mode, drains, marks the journal clean, and returns. The
+    off mode does the same, so record mode does not change behavior.
+    `serve_with_shutdown` drains after the app's own signal, and
+    `reproit::shutdown()` is for apps that end another way. In safe Rust the
+    process cannot raise `SIGTERM` again after tokio handles it, so it exits
+    with code 0 after a clean shutdown.
+66. **Node.js shutdown.** In record mode the SDK adds one `SIGTERM`
+    listener. When it is the only one, it drains on a worker thread, marks
+    the journal clean, removes itself, and raises `SIGTERM` again, so the
+    process still ends by `SIGTERM`. A second `SIGTERM` ends the process at
+    once. When the app has its own listener, the SDK does nothing on
+    `SIGTERM`. On `exit` it writes the queued captures to the spool with no
+    network, and an exit with code 0 marks the journal clean. A capture that
+    the event loop is still encoding when the process ends is lost.
