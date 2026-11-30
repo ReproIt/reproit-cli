@@ -24,26 +24,17 @@ pub struct Outcome {
 impl Outcome {
     pub fn new(
         status: u16,
-        mut headers: Vec<(String, String)>,
+        headers: Vec<(String, String)>,
         body: Body,
         error: Option<ErrorIdentity>,
     ) -> Outcome {
-        for (name, _) in &mut headers {
-            *name = name.to_ascii_lowercase();
-        }
-        headers.sort();
-        let body_digest = body.digest();
-        Outcome {
-            status,
-            headers,
-            body,
-            body_digest,
-            error,
-        }
+        let mut outcome = Outcome::undigested(status, headers, body, error);
+        outcome.body_digest = outcome.body.digest();
+        outcome
     }
 
     /// An outcome whose body digest is computed later. Record mode keeps every
-    /// outcome in memory but captures few; redaction fills the digest.
+    /// outcome in memory but captures few. Redaction fills the digest.
     pub fn undigested(
         status: u16,
         mut headers: Vec<(String, String)>,
@@ -51,7 +42,7 @@ impl Outcome {
         error: Option<ErrorIdentity>,
     ) -> Outcome {
         for (name, _) in &mut headers {
-            *name = name.to_ascii_lowercase();
+            name.make_ascii_lowercase();
         }
         headers.sort();
         Outcome {
@@ -87,64 +78,41 @@ pub struct ErrorIdentity {
 impl ErrorIdentity {
     /// A stable key for file names and grouping.
     pub fn key(&self) -> String {
-        let digest = digest_json(&serde_json::json!([
-            self.error_type,
-            self.frame,
-            self.route
-        ]));
+        let digest = digest_json(&serde_json::json!(self.identity()));
         digest.trim_start_matches("sha256:")[..16].to_owned()
     }
 
     pub fn same_identity(&self, other: &ErrorIdentity) -> bool {
-        self.error_type == other.error_type
-            && self.frame == other.frame
-            && self.route == other.route
+        self.identity() == other.identity()
+    }
+
+    fn identity(&self) -> [&str; 3] {
+        [&self.error_type, &self.frame, &self.route]
     }
 }
 
-/// The result of a compare. The labels come from the "Compare" and
-/// "API changes" sections of `docs/design.md`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Verdict {
-    Fixed,
-    StillFails,
-    DifferentFailure,
-    Same,
-    Changed,
-    Diverged,
-    Stale,
-    Incomplete,
-    Unsupported,
-}
+named_enum!(
+    /// The result of a compare. The labels come from the "Compare" and
+    /// "API changes" sections of `docs/design.md`.
+    Verdict {
+        Fixed = "fixed",
+        StillFails = "still_fails",
+        DifferentFailure = "different_failure",
+        Same = "same",
+        Changed = "changed",
+        Diverged = "diverged",
+        Stale = "stale",
+        Incomplete = "incomplete",
+        Unsupported = "unsupported",
+    }
+);
 
 impl Verdict {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Verdict::Fixed => "fixed",
-            Verdict::StillFails => "still_fails",
-            Verdict::DifferentFailure => "different_failure",
-            Verdict::Same => "same",
-            Verdict::Changed => "changed",
-            Verdict::Diverged => "diverged",
-            Verdict::Stale => "stale",
-            Verdict::Incomplete => "incomplete",
-            Verdict::Unsupported => "unsupported",
-        }
-    }
-
-    /// The default `[check] block` list.
     pub const DEFAULT_BLOCK: [Verdict; 3] = [
         Verdict::StillFails,
         Verdict::DifferentFailure,
         Verdict::Changed,
     ];
-}
-
-impl std::fmt::Display for Verdict {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.as_str())
-    }
 }
 
 #[cfg(test)]
@@ -164,6 +132,23 @@ mod tests {
     fn identity_key_ignores_message() {
         assert_eq!(identity("a").key(), identity("b").key());
         assert!(identity("a").same_identity(&identity("b")));
+    }
+
+    #[test]
+    fn verdict_name_is_its_stored_form() {
+        for verdict in [
+            Verdict::StillFails,
+            Verdict::DifferentFailure,
+            Verdict::Fixed,
+        ] {
+            let stored = serde_json::to_value(verdict).unwrap();
+            assert_eq!(stored, verdict.as_str());
+            assert_eq!(verdict.to_string(), verdict.as_str());
+        }
+        assert_eq!(
+            serde_json::to_value(Verdict::StillFails).unwrap(),
+            "still_fails"
+        );
     }
 
     #[test]

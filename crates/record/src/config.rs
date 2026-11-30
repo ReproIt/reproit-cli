@@ -3,6 +3,7 @@
 //! file through this one parser.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::outcome::Verdict;
 
@@ -43,15 +44,13 @@ impl App {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SinkKind {
-    S3,
-    Gcs,
-    Azure,
-    Dir,
-    Cloud,
-}
+named_enum!(SinkKind {
+    S3 = "s3",
+    Gcs = "gcs",
+    Azure = "azure",
+    Dir = "dir",
+    Cloud = "cloud",
+});
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -91,45 +90,19 @@ pub enum SinkLocation {
 
 impl Sink {
     pub fn location(&self) -> Result<SinkLocation, ConfigError> {
-        let invalid = |why: &str| ConfigError::Invalid(format!("[sink] url {:?}: {why}", self.url));
-        // The names after the scheme, then the prefix as the last item.
-        let split = |scheme: &str, names: usize| -> Result<Vec<String>, ConfigError> {
-            let rest = self
-                .url
-                .strip_prefix(scheme)
-                .ok_or_else(|| invalid(&format!("expected {scheme}")))?;
-            let mut parts: Vec<&str> = rest.splitn(names + 1, '/').collect();
-            parts.resize(names + 1, "");
-            let prefix = parts[names].trim_matches('/');
-            if !parts[..names].iter().all(|name| valid_name(name))
-                || !(prefix.is_empty() || prefix.split('/').all(valid_name))
-            {
-                return Err(invalid("a name or the prefix is not valid"));
-            }
-            parts[names] = prefix;
-            Ok(parts.into_iter().map(str::to_owned).collect())
-        };
         Ok(match self.kind {
-            SinkKind::S3 | SinkKind::Gcs => {
-                let scheme = if self.kind == SinkKind::S3 {
-                    "s3://"
-                } else {
-                    "gs://"
-                };
-                let mut parts = split(scheme, 1)?;
-                let (prefix, bucket) = (parts.remove(1), parts.remove(0));
-                if self.kind == SinkKind::S3 {
-                    SinkLocation::S3 { bucket, prefix }
-                } else {
-                    SinkLocation::Gcs { bucket, prefix }
-                }
-            }
+            SinkKind::S3 => self
+                .names("s3://")
+                .map(|[bucket, prefix]| SinkLocation::S3 { bucket, prefix })?,
+            SinkKind::Gcs => self
+                .names("gs://")
+                .map(|[bucket, prefix]| SinkLocation::Gcs { bucket, prefix })?,
             SinkKind::Azure => {
-                let mut parts = split("azure://", 2)?;
+                let [account, container, prefix] = self.names("azure://")?;
                 SinkLocation::Azure {
-                    prefix: parts.remove(2),
-                    container: parts.remove(1),
-                    account: parts.remove(0),
+                    account,
+                    container,
+                    prefix,
                 }
             }
             SinkKind::Dir => {
@@ -138,21 +111,43 @@ impl Sink {
                 // `dir:///var/caps`, or `dir://C:\caps` on Windows.
                 let url_form = path.len() < self.url.len();
                 if path.is_empty() || (url_form && !std::path::Path::new(path).is_absolute()) {
-                    return Err(invalid("expected a path or dir:// and an absolute path"));
+                    return Err(self.invalid("expected a path or dir:// and an absolute path"));
                 }
                 SinkLocation::Dir(path.into())
             }
             SinkKind::Cloud => SinkLocation::Cloud,
         })
     }
+
+    /// The `N - 1` names after `scheme`, then the prefix as the last item.
+    fn names<const N: usize>(&self, scheme: &str) -> Result<[String; N], ConfigError> {
+        let rest = self
+            .url
+            .strip_prefix(scheme)
+            .ok_or_else(|| self.invalid(&format!("expected {scheme}")))?;
+        let mut parts = [""; N];
+        for (part, text) in parts.iter_mut().zip(rest.splitn(N, '/')) {
+            *part = text;
+        }
+        parts[N - 1] = parts[N - 1].trim_matches('/');
+        let prefix = parts[N - 1];
+        if !parts[..N - 1].iter().all(|name| valid_name(name))
+            || !(prefix.is_empty() || prefix.split('/').all(valid_name))
+        {
+            return Err(self.invalid("a name or the prefix is not valid"));
+        }
+        Ok(parts.map(str::to_owned))
+    }
+
+    fn invalid(&self, why: &str) -> ConfigError {
+        ConfigError::Invalid(format!("[sink] url {:?}: {why}", self.url))
+    }
 }
 
 /// A bucket, account, container, or prefix segment: ASCII letters, digits,
 /// `-`, `_`, and `.`, but not `.` or `..`.
 fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
+    !matches!(name, "" | "." | "..")
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
@@ -247,7 +242,6 @@ impl JsonPath {
         &self.text
     }
 
-    /// The field name of the last segment, if it is a field.
     pub fn last_field(&self) -> Option<&str> {
         match self.segments.last() {
             Some(Segment::Field(name) | Segment::AnyDepth(name)) => Some(name),
@@ -255,77 +249,61 @@ impl JsonPath {
         }
     }
 
-    /// Calls `visit` on every value the path selects in `root`.
-    pub fn visit_mut(
-        &self,
-        root: &mut serde_json::Value,
-        visit: &mut dyn FnMut(&mut serde_json::Value),
-    ) {
+    pub fn visit_mut(&self, root: &mut Value, visit: &mut dyn FnMut(&mut Value)) {
         visit_segments(root, &self.segments, visit);
     }
 
-    /// Removes every value the path selects in `root`.
-    pub fn remove(&self, root: &mut serde_json::Value) {
+    pub fn remove(&self, root: &mut Value) {
         let Some((last, parents)) = self.segments.split_last() else {
             return;
         };
-        let mut remove_last = |parent: &mut serde_json::Value| match (last, parent) {
-            (Segment::Field(name), serde_json::Value::Object(map)) => {
+        let mut remove_last = |parent: &mut Value| match (last, parent) {
+            (Segment::Field(name), Value::Object(map)) => {
                 map.remove(name);
             }
             (Segment::AnyDepth(name), value) => remove_any_depth(value, name),
-            (Segment::Index(index), serde_json::Value::Array(items)) if *index < items.len() => {
+            (Segment::Index(index), Value::Array(items)) if *index < items.len() => {
                 items.remove(*index);
             }
-            (Segment::AllItems, serde_json::Value::Array(items)) => items.clear(),
+            (Segment::AllItems, Value::Array(items)) => items.clear(),
             _ => {}
         };
-        if parents.is_empty() {
-            remove_last(root);
-        } else {
-            visit_segments(root, parents, &mut remove_last);
-        }
+        visit_segments(root, parents, &mut remove_last);
     }
 }
 
-fn visit_segments(
-    value: &mut serde_json::Value,
-    segments: &[Segment],
-    visit: &mut dyn FnMut(&mut serde_json::Value),
-) {
-    use serde_json::Value;
+fn visit_segments(value: &mut Value, segments: &[Segment], visit: &mut dyn FnMut(&mut Value)) {
     let Some((first, rest)) = segments.split_first() else {
         visit(value);
         return;
     };
-    match (first, value) {
-        (Segment::Field(name), Value::Object(map)) => {
-            if let Some(child) = map.get_mut(name) {
-                visit_segments(child, rest, visit);
-            }
-        }
-        (Segment::Index(index), Value::Array(items)) => {
-            if let Some(child) = items.get_mut(*index) {
-                visit_segments(child, rest, visit);
-            }
-        }
+    let child = match (first, value) {
+        (Segment::Field(name), Value::Object(map)) => map.get_mut(name),
+        (Segment::Index(index), Value::Array(items)) => items.get_mut(*index),
         (Segment::AllItems, Value::Array(items)) => {
             for child in items {
                 visit_segments(child, rest, visit);
             }
+            None
         }
-        (Segment::AnyDepth(name), value) => visit_any_depth(value, name, rest, visit),
-        _ => {}
+        (Segment::AnyDepth(name), value) => {
+            visit_any_depth(value, name, rest, visit);
+            None
+        }
+        _ => None,
+    };
+    if let Some(child) = child {
+        visit_segments(child, rest, visit);
     }
 }
 
+/// Visits each value under the key `name` at any depth, but not below a match.
 fn visit_any_depth(
-    value: &mut serde_json::Value,
+    value: &mut Value,
     name: &str,
     rest: &[Segment],
-    visit: &mut dyn FnMut(&mut serde_json::Value),
+    visit: &mut dyn FnMut(&mut Value),
 ) {
-    use serde_json::Value;
     match value {
         Value::Object(map) => {
             for (key, child) in map.iter_mut() {
@@ -345,20 +323,16 @@ fn visit_any_depth(
     }
 }
 
-fn remove_any_depth(value: &mut serde_json::Value, name: &str) {
-    use serde_json::Value;
+fn remove_any_depth(value: &mut Value, name: &str) {
     match value {
         Value::Object(map) => {
             map.remove(name);
-            for child in map.values_mut() {
-                remove_any_depth(child, name);
-            }
+            map.values_mut()
+                .for_each(|child| remove_any_depth(child, name));
         }
-        Value::Array(items) => {
-            for child in items {
-                remove_any_depth(child, name);
-            }
-        }
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|child| remove_any_depth(child, name)),
         _ => {}
     }
 }
@@ -383,25 +357,24 @@ fn parse_path(text: &str) -> Result<Vec<Segment>, String> {
     let mut rest = text.strip_prefix('$').ok_or("must start with $")?;
     let mut segments = Vec::new();
     while !rest.is_empty() {
-        if let Some(after) = rest.strip_prefix("..") {
-            let (name, tail) = take_name(after)?;
-            segments.push(Segment::AnyDepth(name));
-            rest = tail;
+        let (segment, tail) = if let Some(after) = rest.strip_prefix("..") {
+            take_name(after, Segment::AnyDepth)?
         } else if let Some(after) = rest.strip_prefix('.') {
-            let (name, tail) = take_name(after)?;
-            segments.push(Segment::Field(name));
-            rest = tail;
+            take_name(after, Segment::Field)?
         } else if let Some(after) = rest.strip_prefix('[') {
             let (inside, tail) = after.split_once(']').ok_or("has an unclosed [")?;
-            segments.push(if inside == "*" {
-                Segment::AllItems
-            } else {
-                Segment::Index(inside.parse().map_err(|_| "has a bad index")?)
-            });
-            rest = tail;
+            match inside {
+                "*" => (Segment::AllItems, tail),
+                index => (
+                    Segment::Index(index.parse().map_err(|_| "has a bad index")?),
+                    tail,
+                ),
+            }
         } else {
             return Err(format!("unexpected text {rest:?}"));
-        }
+        };
+        segments.push(segment);
+        rest = tail;
     }
     if segments.is_empty() {
         return Err("selects the whole document".into());
@@ -409,14 +382,14 @@ fn parse_path(text: &str) -> Result<Vec<Segment>, String> {
     Ok(segments)
 }
 
-fn take_name(text: &str) -> Result<(String, &str), String> {
+fn take_name(text: &str, segment: fn(String) -> Segment) -> Result<(Segment, &str), String> {
     let end = text.find(['.', '[']).unwrap_or(text.len());
     let name = &text[..end];
     let valid = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     if name.is_empty() || !name.chars().all(valid) {
         return Err(format!("bad field name {name:?}"));
     }
-    Ok((name.to_owned(), &text[end..]))
+    Ok((segment(name.to_owned()), &text[end..]))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -462,51 +435,29 @@ impl Config {
 /// and backslash escapes outside single quotes.
 pub fn shell_split(text: &str) -> Result<Vec<String>, ConfigError> {
     let mut words = Vec::new();
-    let mut word = String::new();
-    let mut in_word = false;
+    // `None` between words. A quoted empty string still makes a word.
+    let mut current: Option<String> = None;
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
+        if c.is_whitespace() {
+            words.extend(current.take());
+            continue;
+        }
+        let word = current.get_or_insert_default();
         match c {
-            '\'' => {
-                in_word = true;
-                loop {
-                    match chars.next() {
-                        Some('\'') => break,
-                        Some(inner) => word.push(inner),
-                        None => return Err(ConfigError::Invalid("unclosed ' in command".into())),
-                    }
+            '\'' | '"' => loop {
+                match chars.next() {
+                    Some(inner) if inner == c => break,
+                    Some('\\') if c == '"' => word.extend(chars.next()),
+                    Some(inner) => word.push(inner),
+                    None => return Err(ConfigError::Invalid(format!("unclosed {c} in command"))),
                 }
-            }
-            '"' => {
-                in_word = true;
-                loop {
-                    match chars.next() {
-                        Some('"') => break,
-                        Some('\\') => word.extend(chars.next()),
-                        Some(inner) => word.push(inner),
-                        None => return Err(ConfigError::Invalid("unclosed \" in command".into())),
-                    }
-                }
-            }
-            '\\' => {
-                in_word = true;
-                word.extend(chars.next());
-            }
-            c if c.is_whitespace() => {
-                if in_word {
-                    words.push(std::mem::take(&mut word));
-                    in_word = false;
-                }
-            }
-            c => {
-                in_word = true;
-                word.push(c);
-            }
+            },
+            '\\' => word.extend(chars.next()),
+            c => word.push(c),
         }
     }
-    if in_word {
-        words.push(word);
-    }
+    words.extend(current);
     Ok(words)
 }
 
@@ -641,5 +592,7 @@ fields = ["$.email", "$.password"]
         let argv = shell_split(r#"node "dist/my server.js" --name='a b' c\ d"#).unwrap();
         assert_eq!(argv, ["node", "dist/my server.js", "--name=a b", "c d"]);
         assert!(shell_split("node 'open").is_err());
+        assert!(shell_split("node \"open").is_err());
+        assert_eq!(shell_split(" a '' b ").unwrap(), ["a", "", "b"]);
     }
 }

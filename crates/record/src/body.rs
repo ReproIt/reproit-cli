@@ -48,10 +48,8 @@ impl Body {
         if is_json && let Ok(value) = serde_json::from_slice::<Value>(bytes) {
             return Body::Json { value };
         }
-        match std::str::from_utf8(bytes) {
-            Ok(text) => Body::Text {
-                text: text.to_owned(),
-            },
+        match String::from_utf8(bytes.to_vec()) {
+            Ok(text) => Body::Text { text },
             Err(_) => Body::Base64 {
                 data: STANDARD.encode(bytes),
             },
@@ -78,7 +76,6 @@ impl Body {
         }
     }
 
-    /// The size of the original body in bytes.
     pub fn size(&self) -> u64 {
         match self {
             Body::Digest { size, .. } => *size,
