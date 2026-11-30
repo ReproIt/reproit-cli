@@ -1,0 +1,13 @@
+# reproit.toml inside the express image: the sink is MinIO on the compose network.
+[app]
+start = "unused in the image"
+
+[sink]
+kind = "s3"
+url = "s3://captures/todo-express"
+endpoint = "http://minio:9000"
+region = "us-east-1"
+
+[redact]
+fields = ["$.email", "$.password", "$.token"]
+keep_env = ["S3_REGION"]

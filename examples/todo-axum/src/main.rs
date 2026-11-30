@@ -5,6 +5,7 @@ mod assert;
 mod auth;
 mod cache;
 mod clock;
+mod crash;
 mod db;
 mod error;
 mod ids;
@@ -67,8 +68,14 @@ impl Config {
     }
 }
 
-fn router(state: AppState) -> Router {
+fn router(state: AppState, crash_routes: bool) -> Router {
+    let crash = if crash_routes {
+        crash::routes()
+    } else {
+        Router::new()
+    };
     Router::new()
+        .merge(crash)
         .route("/health", get(routes::health))
         .route("/register", post(routes::register))
         .route("/login", post(routes::login))
@@ -105,6 +112,7 @@ async fn shutdown() {
 async fn main() -> Result<(), Box<dyn Error>> {
     reproit::init!();
     let cfg = Config::from_env()?;
+    let crash_routes = env_var("EXAMPLE_CRASH_ROUTES").is_ok();
     let pool = db::connect(&cfg.database_url).await?;
     db::migrate(&pool).await?;
     let redis = reproit::redis::Client::open(&cfg.redis_url)?;
@@ -124,6 +132,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
     jobs::register(pool.clone(), mailer);
     let state = AppState::new(pool, app_conn, storage, &cfg.jwt_secret);
     reproit::job::spawn_worker(jobs::run(worker_conn));
-    reproit::serve_with_shutdown(("0.0.0.0", cfg.port), router(state), shutdown()).await?;
+    reproit::serve_with_shutdown(("0.0.0.0", cfg.port), router(state, crash_routes), shutdown()).await?;
     Ok(())
 }

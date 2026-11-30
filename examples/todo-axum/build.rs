@@ -4,13 +4,17 @@
 use std::process::Command;
 
 fn main() {
-    let revision = Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-        .unwrap_or_default();
+    // A build without git (a container image) passes the revision in.
+    let revision = std::env::var("REPROIT_REVISION").unwrap_or_else(|_| {
+        Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            .unwrap_or_default()
+    });
+    println!("cargo:rerun-if-env-changed=REPROIT_REVISION");
     println!("cargo:rustc-env=REPROIT_REVISION={revision}");
     println!("cargo:rerun-if-changed=../../.git/HEAD");
     println!("cargo:rerun-if-changed=../../.git/refs/heads");

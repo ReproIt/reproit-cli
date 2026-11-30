@@ -9,6 +9,7 @@ import { startWorker } from "./jobs.ts";
 import { connectMail } from "./mail.ts";
 import * as routes from "./routes.ts";
 import { connectStorage, ensureBucket } from "./storage.ts";
+import { addCrashRoutes } from "./crash.ts";
 
 // The only module that reads the environment. Everything else receives its
 // configuration through the connect functions called from here.
@@ -27,10 +28,11 @@ function port(): number {
 
 // Attachment uploads are mounted before express.json so the JSON parser never
 // consumes a raw upload body, whatever its Content-Type.
-function buildApp(): express.Express {
+function buildApp(crashRoutes: boolean): express.Express {
   const app = express();
   // First, so every request is an operation.
   app.use(reproit.express());
+  if (crashRoutes) addCrashRoutes(app);
   app.get("/health", routes.health);
   app.post(
     "/todos/:id/attachments",
@@ -55,6 +57,7 @@ function buildApp(): express.Express {
 
 async function main(): Promise<void> {
   const listenPort = port();
+  const crashRoutes = process.env.EXAMPLE_CRASH_ROUTES !== undefined;
   await connectDb(envVar("DATABASE_URL"));
   await connectCache(envVar("REDIS_URL"));
   connectStorage({
@@ -68,7 +71,7 @@ async function main(): Promise<void> {
   connectMail(envVar("MAIL_URL"));
   connectAuth(envVar("JWT_SECRET"));
   startWorker();
-  buildApp().listen(listenPort, () => console.log(`listening on ${listenPort}`));
+  buildApp(crashRoutes).listen(listenPort, () => console.log(`listening on ${listenPort}`));
 }
 
 main().catch((err: unknown) => {

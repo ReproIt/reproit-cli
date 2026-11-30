@@ -132,6 +132,17 @@ pub enum CrashKind {
     Unknown,
 }
 
+impl std::fmt::Display for CrashKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CrashKind::Signal { name } => formatter.write_str(name),
+            CrashKind::ExitCode { code } => write!(formatter, "exit code {code}"),
+            CrashKind::OutOfMemory => formatter.write_str("out of memory"),
+            CrashKind::Unknown => formatter.write_str("an unknown cause"),
+        }
+    }
+}
+
 /// Why a crash capture was made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -1,0 +1,70 @@
+# The example apps in containers with a memory limit, for examples/crash.sh.
+# They use the backing services of examples/services (start them with
+# examples/services/dev first) and are reached by name through the edge
+# proxy: http://axum.reproit.localhost and http://express.reproit.localhost.
+name: reproit-crash
+
+x-app: &app
+  mem_limit: 256m
+  memswap_limit: 256m
+  restart: "no"
+  networks: [services, edge]
+  environment: &env
+    PORT: "8080"
+    DATABASE_URL: postgres://todo:todo-dev-password@postgres:5432/todo
+    REDIS_URL: redis://redis:6379
+    S3_ENDPOINT: http://minio:9000
+    S3_BUCKET: attachments
+    S3_REGION: us-east-1
+    S3_ACCESS_KEY: todo-access
+    S3_SECRET_KEY: todo-secret-key
+    MAIL_URL: http://mailpit:8025
+    JWT_SECRET: todo-jwt-secret-for-local-dev
+    AWS_ACCESS_KEY_ID: todo-access
+    AWS_SECRET_ACCESS_KEY: todo-secret-key
+    EXAMPLE_CRASH_ROUTES: "1"
+
+services:
+  axum:
+    <<: *app
+    command: ${AXUM_COMMAND:-reproit run -- todo-axum}
+    build:
+      context: ../..
+      dockerfile: examples/crash/Dockerfile
+      target: axum
+      args: [REPROIT_REVISION]
+    volumes: [axum-journal:/journal]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=edge
+      - traefik.http.routers.reproit-axum.rule=Host(`axum.reproit.localhost`)
+      - traefik.http.services.reproit-axum.loadbalancer.server.port=8080
+
+  express:
+    <<: *app
+    command: ${EXPRESS_COMMAND:-reproit run -- node src/server.ts}
+    build:
+      context: ../..
+      dockerfile: examples/crash/Dockerfile
+      target: express
+      args: [REPROIT_REVISION]
+    environment:
+      <<: *env
+      REPROIT_REVISION: ${REPROIT_REVISION:-}
+    volumes: [express-journal:/journal]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=edge
+      - traefik.http.routers.reproit-express.rule=Host(`express.reproit.localhost`)
+      - traefik.http.services.reproit-express.loadbalancer.server.port=8080
+
+volumes:
+  axum-journal:
+  express-journal:
+
+networks:
+  services:
+    name: reproit-examples_default
+    external: true
+  edge:
+    external: true

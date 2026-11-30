@@ -1,0 +1,6 @@
+.git
+target
+**/node_modules
+**/.reproit
+sdk-ts/dist
+sdk-ts/native/*.node

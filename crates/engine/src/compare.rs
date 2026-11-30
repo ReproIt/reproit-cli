@@ -128,7 +128,7 @@ fn crash_verdict(crash: Option<&Crash>, kind: &CrashKind, detail: &str) -> Compa
     } else {
         Verdict::DifferentFailure
     };
-    Comparison::new(verdict, format!("the app ended with {kind:?}: {detail}"))
+    Comparison::new(verdict, format!("the app ended with {kind}: {detail}"))
 }
 
 /// Replay has no cgroup, so an out-of-memory crash still fails when the
