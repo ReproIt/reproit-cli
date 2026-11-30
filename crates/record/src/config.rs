@@ -47,6 +47,9 @@ impl App {
 #[serde(rename_all = "snake_case")]
 pub enum SinkKind {
     S3,
+    Gcs,
+    Azure,
+    Dir,
     Cloud,
 }
 
@@ -54,25 +57,102 @@ pub enum SinkKind {
 #[serde(deny_unknown_fields)]
 pub struct Sink {
     pub kind: SinkKind,
-    /// `s3://bucket/prefix` for S3.
+    /// `s3://bucket/prefix`, `gs://bucket/prefix`,
+    /// `azure://account/container/prefix`, or for `dir` a path or
+    /// `dir:///absolute/path`.
     pub url: String,
-    /// The endpoint of an S3-compatible store, for example `MinIO`.
+    /// The endpoint of an emulator or an S3-compatible store, for example
+    /// `MinIO`.
     pub endpoint: Option<String>,
     pub region: Option<String>,
 }
 
+/// Where a sink keeps its objects. The names are checked, so they are safe
+/// in a URL path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SinkLocation {
+    S3 {
+        bucket: String,
+        prefix: String,
+    },
+    Gcs {
+        bucket: String,
+        prefix: String,
+    },
+    Azure {
+        account: String,
+        container: String,
+        prefix: String,
+    },
+    /// A relative path is relative to the project root.
+    Dir(std::path::PathBuf),
+    Cloud,
+}
+
 impl Sink {
-    /// The bucket and key prefix of an `s3://` URL.
-    pub fn s3_location(&self) -> Result<(String, String), ConfigError> {
-        let rest = self.url.strip_prefix("s3://").ok_or_else(|| {
-            ConfigError::Invalid(format!("[sink] url {:?} is not s3://", self.url))
-        })?;
-        let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
-        if bucket.is_empty() {
-            return Err(ConfigError::Invalid("[sink] url has no bucket".into()));
-        }
-        Ok((bucket.to_owned(), prefix.trim_matches('/').to_owned()))
+    pub fn location(&self) -> Result<SinkLocation, ConfigError> {
+        let invalid = |why: &str| ConfigError::Invalid(format!("[sink] url {:?}: {why}", self.url));
+        // The names after the scheme, then the prefix as the last item.
+        let split = |scheme: &str, names: usize| -> Result<Vec<String>, ConfigError> {
+            let rest = self
+                .url
+                .strip_prefix(scheme)
+                .ok_or_else(|| invalid(&format!("expected {scheme}")))?;
+            let mut parts: Vec<&str> = rest.splitn(names + 1, '/').collect();
+            parts.resize(names + 1, "");
+            let prefix = parts[names].trim_matches('/');
+            if !parts[..names].iter().all(|name| valid_name(name))
+                || !(prefix.is_empty() || prefix.split('/').all(valid_name))
+            {
+                return Err(invalid("a name or the prefix is not valid"));
+            }
+            parts[names] = prefix;
+            Ok(parts.into_iter().map(str::to_owned).collect())
+        };
+        Ok(match self.kind {
+            SinkKind::S3 | SinkKind::Gcs => {
+                let scheme = if self.kind == SinkKind::S3 {
+                    "s3://"
+                } else {
+                    "gs://"
+                };
+                let mut parts = split(scheme, 1)?;
+                let (prefix, bucket) = (parts.remove(1), parts.remove(0));
+                if self.kind == SinkKind::S3 {
+                    SinkLocation::S3 { bucket, prefix }
+                } else {
+                    SinkLocation::Gcs { bucket, prefix }
+                }
+            }
+            SinkKind::Azure => {
+                let mut parts = split("azure://", 2)?;
+                SinkLocation::Azure {
+                    prefix: parts.remove(2),
+                    container: parts.remove(1),
+                    account: parts.remove(0),
+                }
+            }
+            SinkKind::Dir => {
+                let path = self.url.strip_prefix("dir://").unwrap_or(&self.url);
+                if path.is_empty() || (path.len() < self.url.len() && !path.starts_with('/')) {
+                    return Err(invalid("expected a path or dir:///absolute/path"));
+                }
+                SinkLocation::Dir(path.into())
+            }
+            SinkKind::Cloud => SinkLocation::Cloud,
+        })
     }
+}
+
+/// A bucket, account, container, or prefix segment: ASCII letters, digits,
+/// `-`, `_`, and `.`, but not `.` or `..`.
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
@@ -359,10 +439,8 @@ impl Config {
             source,
         })?;
         config.app.start_argv()?;
-        if let Some(sink) = &config.sink
-            && sink.kind == SinkKind::S3
-        {
-            sink.s3_location()?;
+        if let Some(sink) = &config.sink {
+            sink.location()?;
         }
         Ok(config)
     }
@@ -455,8 +533,11 @@ fields = ["$.email", "$.password"]
         let config = Config::parse(EXAMPLE, "reproit.toml").unwrap();
         assert_eq!(config.app.start_argv().unwrap(), ["./target/release/todo"]);
         assert_eq!(
-            config.sink.unwrap().s3_location().unwrap(),
-            ("acme-captures".to_owned(), "todo".to_owned())
+            config.sink.unwrap().location().unwrap(),
+            SinkLocation::S3 {
+                bucket: "acme-captures".into(),
+                prefix: "todo".into()
+            }
         );
         assert_eq!(config.compare.ignore.len(), 2);
         assert_eq!(config.check.block, Verdict::DEFAULT_BLOCK.to_vec());
@@ -474,6 +555,43 @@ fields = ["$.email", "$.password"]
         assert!(Config::parse(bad_path, "t").is_err());
         let bad_block = "[app]\nstart = \"x\"\n[check]\nblock = [\"broken\"]\n";
         assert!(Config::parse(bad_block, "t").is_err());
+    }
+
+    #[test]
+    fn sink_urls_parse_and_bad_ones_are_rejected() {
+        let sink = |kind, url: &str| Sink {
+            kind,
+            url: url.into(),
+            endpoint: None,
+            region: None,
+        };
+        let azure = sink(SinkKind::Azure, "azure://acct/caps/a/b/");
+        let expected = SinkLocation::Azure {
+            account: "acct".into(),
+            container: "caps".into(),
+            prefix: "a/b".into(),
+        };
+        assert_eq!(azure.location().unwrap(), expected);
+        let gcs = SinkLocation::Gcs {
+            bucket: "b".into(),
+            prefix: String::new(),
+        };
+        assert_eq!(sink(SinkKind::Gcs, "gs://b").location().unwrap(), gcs);
+        let dir = sink(SinkKind::Dir, "dir:///var/caps").location().unwrap();
+        assert_eq!(dir, SinkLocation::Dir("/var/caps".into()));
+        let relative = sink(SinkKind::Dir, "caps").location().unwrap();
+        assert_eq!(relative, SinkLocation::Dir("caps".into()));
+        for (kind, url) in [
+            (SinkKind::S3, "gs://b/p"),
+            (SinkKind::S3, "s3:///p"),
+            (SinkKind::S3, "s3://b/../x"),
+            (SinkKind::Gcs, "gs://b?x/p"),
+            (SinkKind::Azure, "azure://acct"),
+            (SinkKind::Dir, "dir://relative"),
+            (SinkKind::Dir, ""),
+        ] {
+            assert!(sink(kind, url).location().is_err(), "{url}");
+        }
     }
 
     #[test]

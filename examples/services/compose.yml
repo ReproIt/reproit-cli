@@ -33,3 +33,12 @@ services:
 
   mailpit:
     image: axllent/mailpit:v1.27
+
+  # Storage emulators for the sink tests (examples/sinks-test.sh).
+  fake-gcs:
+    image: fsouza/fake-gcs-server:1.52.2
+    command: -scheme http -port 4443 -backend memory -public-host gcs.reproit.localhost
+
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:3.35.0
+    command: azurite-blob --blobHost 0.0.0.0 --skipApiVersionCheck --disableProductStyleUrl
