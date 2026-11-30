@@ -25,7 +25,8 @@ const TRANSPORT_HEADERS: &[&str] = &[
 /// How a replay ended.
 #[derive(Clone, Debug)]
 pub enum ReplayEnd {
-    Outcome(Outcome),
+    /// `handled` is false when no route or job handler took the input.
+    Outcome { outcome: Outcome, handled: bool },
     /// A call had no recording.
     Diverged(String),
     /// The app stopped or timed out before it gave an outcome.
@@ -67,9 +68,10 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
             };
             return Comparison::new(verdict, format!("app ended without an outcome: {reason}"));
         }
-        ReplayEnd::Outcome(outcome) => outcome,
+        ReplayEnd::Outcome { outcome, handled } => (outcome, *handled),
     };
-    if let Some(reason) = stale_reason(capture, actual) {
+    let (actual, handled) = actual;
+    if let Some(reason) = stale_reason(capture, actual, handled) {
         return Comparison::new(Verdict::Stale, reason);
     }
     match capture.label {
@@ -115,14 +117,15 @@ fn describe_failure(outcome: &Outcome) -> String {
     }
 }
 
-/// The input is rejected now: the route is gone, or a success capture's
-/// request no longer validates.
-fn stale_reason(capture: &Capture, actual: &Outcome) -> Option<String> {
+/// The input is rejected now: no route or job handler takes it, or a
+/// success capture's request no longer validates. A 404 from a handler is an
+/// ordinary outcome, because a fix can return it.
+fn stale_reason(capture: &Capture, actual: &Outcome, handled: bool) -> Option<String> {
     let recorded = capture.target.outcome.status;
     if actual.status == recorded {
         return None;
     }
-    let route_gone = matches!(actual.status, 404 | 405);
+    let route_gone = !handled && matches!(actual.status, 404 | 405);
     let rejected =
         matches!(actual.status, 400 | 422) && capture.label == Label::Success && recorded < 400;
     (route_gone || rejected).then(|| {
@@ -218,6 +221,11 @@ mod tests {
     use super::*;
     use crate::test_support::{capture_with, http_input};
 
+    fn replayed(outcome: Outcome) -> ReplayEnd {
+        let handled = outcome.status != 404;
+        ReplayEnd::Outcome { outcome, handled }
+    }
+
     fn outcome(status: u16, body: Value) -> Outcome {
         Outcome::new(status, vec![], Body::Json { value: body }, None)
     }
@@ -237,7 +245,7 @@ mod tests {
     }
 
     fn verdict(capture: &Capture, actual: Outcome, ignore: &[IgnoreRule]) -> Verdict {
-        compare(capture, &ReplayEnd::Outcome(actual), ignore).verdict
+        compare(capture, &replayed(actual), ignore).verdict
     }
 
     #[test]
@@ -290,7 +298,7 @@ mod tests {
         let ignore = [IgnoreRule::try_from("$.updated_at".to_owned()).unwrap()];
         let later = outcome(200, json!({"a": 1, "updated_at": "t2"}));
         assert_eq!(verdict(&capture, later.clone(), &ignore), Verdict::Same);
-        let result = compare(&capture, &ReplayEnd::Outcome(later), &[]);
+        let result = compare(&capture, &replayed(later), &[]);
         assert_eq!(result.verdict, Verdict::Changed);
         assert!(result.detail.contains("$.updated_at"), "{}", result.detail);
         assert_eq!(

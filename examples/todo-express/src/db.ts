@@ -142,17 +142,13 @@ export async function unarchiveTodo(userId: number, todoId: number): Promise<boo
 }
 
 export async function todoStats(userId: number): Promise<Stats> {
-  const result = await client().query<{ total: string; done: string }>(
-    [
-      "SELECT",
-      "  count(*) FILTER (WHERE NOT archived) AS total,",
-      "  count(*) FILTER (WHERE done) AS done", // BUG B
-      "FROM todos WHERE user_id = $1",
-    ].join("\n"),
+  const result = await client().query<{ done: boolean; archived: boolean }>(
+    "SELECT done, archived FROM todos WHERE user_id = $1",
     [userId],
   );
-  const row = result.rows[0];
-  return { total: toNumber(row.total), done: toNumber(row.done) };
+  const total = result.rows.filter((todo) => !todo.archived).length;
+  const done = result.rows.filter((todo) => todo.done).length; // BUG B
+  return { total, done };
 }
 
 export async function todoExists(userId: number, todoId: number): Promise<boolean> {

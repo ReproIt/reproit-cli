@@ -27,9 +27,7 @@ CREATE TABLE IF NOT EXISTS attachments (
 );
 ";
 
-const COUNT_TOTAL: &str =
-    "SELECT COUNT(*) AS count FROM todos WHERE user_id = $1 AND archived = FALSE";
-const COUNT_DONE: &str = "SELECT COUNT(*) AS count FROM todos WHERE user_id = $1 AND done = TRUE"; // BUG B
+const TODO_FLAGS: &str = "SELECT done, archived FROM todos WHERE user_id = $1";
 
 #[derive(Serialize, Deserialize)]
 pub struct Todo {
@@ -62,8 +60,9 @@ struct Id {
 }
 
 #[derive(Deserialize)]
-struct Count {
-    count: i64,
+struct Flags {
+    done: bool,
+    archived: bool,
 }
 
 #[derive(Deserialize)]
@@ -184,17 +183,13 @@ pub async fn todo_belongs_to(pool: &PgPool, user_id: i64, todo_id: i64) -> Resul
 }
 
 pub async fn todo_counts(pool: &PgPool, user_id: i64) -> Result<Counts, Error> {
-    let total = query(COUNT_TOTAL)
-        .bind(user_id)
-        .fetch_one::<Count>(pool)
-        .await?
-        .count;
-    let done = query(COUNT_DONE)
-        .bind(user_id)
-        .fetch_one::<Count>(pool)
-        .await?
-        .count;
-    Ok(Counts { total, done })
+    let flags: Vec<Flags> = query(TODO_FLAGS).bind(user_id).fetch_all(pool).await?;
+    let total = flags.iter().filter(|todo| !todo.archived).count();
+    let done = flags.iter().filter(|todo| todo.done).count(); // BUG B
+    Ok(Counts {
+        total: i64::try_from(total).unwrap_or(i64::MAX),
+        done: i64::try_from(done).unwrap_or(i64::MAX),
+    })
 }
 
 pub async fn insert_attachment(

@@ -169,7 +169,7 @@ fn drive(
         }
     }
     let end = match control.run(&capture.target, operation_limit) {
-        Ok(outcome) => ReplayEnd::Outcome(outcome),
+        Ok((outcome, handled)) => ReplayEnd::Outcome { outcome, handled },
         Err(error) => crashed(
             server,
             &format!("target {}: {error}", capture.target.id),

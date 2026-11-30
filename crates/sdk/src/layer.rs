@@ -69,6 +69,13 @@ where
         if mode::mode() == Mode::Record {
             Box::pin(record_request(inner, request))
         } else {
+            // The fallback has no matched path, so replay can tell a removed
+            // route from a 404 that a handler returns.
+            if request.extensions().get::<MatchedPath>().is_some()
+                && let Some(context) = mode::current()
+            {
+                context.mark_handled();
+            }
             Box::pin(inner.oneshot(request))
         }
     }
@@ -261,14 +268,14 @@ async fn replay_loop(router: axum::Router) -> Result<(), ServeError> {
             return Ok(());
         };
         let id = operation.id.clone();
-        let outcome = run_operation(&router, operation).await;
-        control.send_outcome(id, outcome)?;
+        let (outcome, handled) = run_operation(&router, operation).await;
+        control.send_outcome(id, outcome, handled)?;
     }
 }
 
-async fn run_operation(router: &axum::Router, operation: RunOperation) -> Outcome {
+async fn run_operation(router: &axum::Router, operation: RunOperation) -> (Outcome, bool) {
     let context = OpContext::new(operation.id.clone(), operation.name.clone());
-    match operation.input {
+    let outcome = match operation.input {
         Input::Http {
             method,
             path,
@@ -276,7 +283,7 @@ async fn run_operation(router: &axum::Router, operation: RunOperation) -> Outcom
             body,
         } => {
             let Some(request) = build_request(&method, &path, &headers, &body) else {
-                return failed_outcome(&context, "replay_request");
+                return (failed_outcome(&context, "replay_request"), false);
             };
             let call = AssertUnwindSafe(router.clone().oneshot(request)).catch_unwind();
             match OPERATION.scope(Arc::clone(&context), call).await {
@@ -285,11 +292,14 @@ async fn run_operation(router: &axum::Router, operation: RunOperation) -> Outcom
                 Err(_) => failed_outcome(&context, "panic"),
             }
         }
-        Input::Job { message } => task::run_job_operation(context, &operation.name, message).await,
+        Input::Job { message } => {
+            task::run_job_operation(Arc::clone(&context), &operation.name, message).await
+        }
         Input::Startup {} | Input::Task {} | Input::Cron { .. } => {
             failed_outcome(&context, "unsupported_operation")
         }
-    }
+    };
+    (outcome, context.handled())
 }
 
 fn build_request(

@@ -138,11 +138,15 @@ pub(crate) async fn run_job_operation(
         .ok()
         .and_then(|handlers| handlers.get(name).cloned());
     let Some(handler) = handler else {
-        return job_outcome(
+        // Like a removed route: replay reports the job as stale.
+        let mut outcome = job_outcome(
             &context,
             Some(format!("no handler is registered for job {name}")),
         );
+        outcome.status = 404;
+        return outcome;
     };
+    context.mark_handled();
     let call = AssertUnwindSafe(handler(message)).catch_unwind();
     match OPERATION.scope(Arc::clone(&context), call).await {
         Ok(Ok(())) => job_outcome(&context, None),

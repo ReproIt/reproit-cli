@@ -189,8 +189,8 @@ pub async fn download_attachment(
     let attachment = db::find_attachment(&state.db, user.user_id, todo_id, attachment_id)
         .await?
         .ok_or(AppError::NotFound)?;
-    let content_type = attachment.content_type.unwrap(); // BUG A
     let bytes = state.storage.get(&attachment.object_key).await?;
+    let content_type = attachment.content_type.unwrap(); // BUG A
     Ok(([(header::CONTENT_TYPE, content_type)], bytes))
 }
 

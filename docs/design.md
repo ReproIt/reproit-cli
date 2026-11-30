@@ -629,3 +629,49 @@ for each.
 13. **Example backing services.** MinIO and Mailpit are reached by name
     through the shared edge proxy. Postgres and Redis use a loopback port that
     Docker chooses, because the apps run on the host in record mode.
+14. **One replay socket, no app socket.** The design has the app serve HTTP
+    on `REPROIT_APP_SOCKET`. Node.js cannot listen on a Unix socket on
+    Windows (it uses named pipes), and tokio has no Unix sockets on Windows.
+    So the SDK connects to the CLI socket twice: an effects channel and a
+    control channel. The CLI sends `run {operation}` on the control channel,
+    and the SDK dispatches the recorded request to the app in-process (Rust:
+    `Router::oneshot`, Node.js: an in-memory socket pair). The app opens no
+    socket at all in replay. `REPROIT_APP_SOCKET` is not used.
+15. **`stale` needs to know that no handler took the input.** A 404 from a
+    handler is an ordinary outcome (a fix can return it). The outcome message
+    carries `handled`: false when no route matched (Rust: no `MatchedPath`,
+    Node.js: no `req.route`) or no job handler is registered. `stale` is a
+    404 or 405 with `handled = false`, or a 400 or 422 for a success capture
+    that was recorded with a 2xx or 3xx status. A divergence stays
+    `diverged`: the CLI cannot tell which calls a rework changed.
+16. **Compare skips transport headers.** `date`, `connection`, `keep-alive`,
+    `transfer-encoding`, and `content-length` are not compared. Axum adds
+    `content-length` outside the route layers, so record mode never sees it.
+    The body is compared anyway. Credential headers are not compared either.
+17. **Calls outside an operation.** After startup, a call outside any
+    operation (a queue poll loop) is not recorded. In replay the clock,
+    randomness, and timers use the real source there, and I/O fails with
+    `diverged`. `reproit::job::spawn_worker` does not run the loop in replay.
+18. **Jobs carry an envelope.** `reproit::job::envelope` wraps the payload as
+    `{job, id, parent, payload}` in the enqueuing operation, so the job
+    knows its parent and gets an ID replay can derive. Other consumers of
+    the queue see the envelope.
+19. **Rust hook APIs.** A `hyper` connector sees TLS bytes, so outbound HTTP is
+    hooked at the request level: `reproit::http::Client` wraps
+    `reqwest::Client`. This covers S3 with `SigV4` header signing, because
+    `authorization` is not in the call key and the signing time comes from
+    the replayed clock. The AWS SDK and SeaORM are not covered yet.
+    `sqlx` rows cannot be built without a connection, so
+    `reproit::sqlx::query` returns rows as JSON that the app decodes with
+    `serde`, in every mode. Redis replies are JSON the same way.
+    `reproit::crypto` covers JWT sign and verify and argon2 hash and verify.
+20. **Linux sandbox is a seccomp filter, not namespaces.** Ubuntu 24.04 (the
+    DGX host) blocks unprivileged user namespaces through AppArmor, so a
+    namespace sandbox cannot start without root. A seccomp filter needs no
+    privileges: every `socket` call except `AF_UNIX`, and `io_uring_setup`,
+    fails with `EACCES`. The CLI applies it in a helper process
+    (`reproit __sandbox`) that then runs the app.
+21. **Reference scenario: fixes add no dependency call.** A fix that makes a
+    new call can only be `diverged` (a known limit). So Bug A reads the
+    object before it uses the content type, and Bug B reads the flags with
+    one query and counts in the app.

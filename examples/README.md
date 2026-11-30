@@ -83,9 +83,9 @@ response is `401 {"error":"unauthorized"}`.
 | `PATCH /todos/:id` `{done}` | Update the user's todo. `404` if not found. `200` todo |
 | `POST /todos/:id/archive` | Set `archived = true` for the user's todo, `404` if not found. Push the ID to the in-memory undo list of the user. `200 {"archived": id}` |
 | `POST /todos/undo-archive` | Bug C, below. Pop the last ID from the in-memory undo list of the user, set `archived = false`. `200 {"restored": id}` |
-| `GET /stats` | Bug B, below. `200 {"total","done","open"}` |
+| `GET /stats` | Bug B, below. Read the `done` and `archived` columns of all the user's todos with one query, then count in the app: `total` = not archived, `done`, `open = total - done`. `200 {"total","done","open"}` |
 | `POST /todos/:id/attachments` | Raw body, up to 1 MiB. Object key `todos/<todo_id>/<uuid v4>`. S3 `PUT`. Insert the row with `content_type` from the request header, or NULL when the header is absent. `201 {"id","size"}` |
-| `GET /todos/:id/attachments/:aid` | Bug A, below. S3 `GET`. `200` with the bytes and the stored content type |
+| `GET /todos/:id/attachments/:aid` | Bug A, below. Find the row, S3 `GET` the object, then set the content type. `200` with the bytes and the stored content type |
 
 ## Job worker
 
@@ -103,16 +103,17 @@ A non-2xx mail response is a job failure.
 
 Each bug has one fix. The acceptance script applies each fix as a source
 edit, so the fix lines are marked with a `BUG A`, `BUG B`, or `BUG C`
-comment.
+comment. No fix adds a dependency call, so replay can prove each fix: a fix
+that makes a new call can only be reported as `diverged`.
 
 - **Bug A (server error).** The download route assumes `content_type` is set.
   An attachment uploaded without a `Content-Type` header makes the route fail
-  with a 500 (Rust: `unwrap` panics, TypeScript: a thrown `TypeError`). Fix:
-  use `application/octet-stream` when it is NULL.
-- **Bug B (assertion).** `GET /stats` counts `done` without the
-  `archived = false` filter, so `open = total - done` can be negative. The app
-  then calls the assertion hook `fail("negative open count")` and still
-  returns 200. Fix: add the filter.
+  with a 500 after the S3 `GET` (Rust: `unwrap` panics, TypeScript: a thrown
+  `TypeError`). Fix: use `application/octet-stream` when it is NULL.
+- **Bug B (assertion).** `GET /stats` counts `done` over archived todos too,
+  so `open = total - done` can be negative. The app then calls the assertion
+  hook `fail("negative open count")` and still returns 200. Fix: count only
+  done todos that are not archived.
 - **Bug C (needs a prefix).** `POST /todos/undo-archive` returns 404 when the
   user has no undo list. When the list exists but is empty (after an archive
   and one undo), the pop fails with a 500. Fix: return 404 for an empty list

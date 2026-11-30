@@ -59,6 +59,8 @@ pub(crate) struct OpContext {
     next_task: AtomicU32,
     next_job: AtomicU32,
     failure: Mutex<Option<ErrorIdentity>>,
+    /// Set when a route or job handler took the operation's input.
+    handled: AtomicBool,
 }
 
 impl OpContext {
@@ -70,6 +72,7 @@ impl OpContext {
             next_task: AtomicU32::new(0),
             next_job: AtomicU32::new(0),
             failure: Mutex::new(None),
+            handled: AtomicBool::new(false),
         })
     }
 
@@ -86,6 +89,14 @@ impl OpContext {
     /// The first failure recorded by a panic or by `fail`.
     pub(crate) fn failure(&self) -> Option<ErrorIdentity> {
         self.failure.lock().ok().and_then(|guard| guard.clone())
+    }
+
+    pub(crate) fn mark_handled(&self) {
+        self.handled.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn handled(&self) -> bool {
+        self.handled.load(Ordering::Relaxed)
     }
 
     fn set_failure(&self, identity: ErrorIdentity) {

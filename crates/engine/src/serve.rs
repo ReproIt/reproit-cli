@@ -62,6 +62,8 @@ pub enum SdkMessage {
     Outcome {
         operation_id: OperationId,
         outcome: Outcome,
+        /// False when no route or job handler took the input.
+        handled: bool,
     },
 }
 
@@ -275,8 +277,13 @@ pub struct ControlChannel {
 }
 
 impl ControlChannel {
-    /// Runs one recorded operation and waits for its outcome.
-    pub fn run(&mut self, operation: &Operation, timeout: Duration) -> Result<Outcome, ServeError> {
+    /// Runs one recorded operation and waits for its outcome and whether a
+    /// handler took it.
+    pub fn run(
+        &mut self,
+        operation: &Operation,
+        timeout: Duration,
+    ) -> Result<(Outcome, bool), ServeError> {
         self.stream.set_read_timeout(Some(timeout))?;
         let run = CliMessage::Run {
             operation: RunOperation::from(operation),
@@ -287,7 +294,8 @@ impl ControlChannel {
                 Some(SdkMessage::Outcome {
                     operation_id,
                     outcome,
-                }) if operation_id == operation.id => return Ok(outcome),
+                    handled,
+                }) if operation_id == operation.id => return Ok((outcome, handled)),
                 Some(_) => {}
                 None => return Err(ServeError::Closed),
             }
@@ -391,12 +399,14 @@ impl ControlClient {
         &mut self,
         operation_id: OperationId,
         outcome: Outcome,
+        handled: bool,
     ) -> Result<(), ServeError> {
         write_frame(
             &mut self.stream,
             &SdkMessage::Outcome {
                 operation_id,
                 outcome,
+                handled,
             },
         )
     }
@@ -511,12 +521,12 @@ mod tests {
             );
             assert!(matches!(missing, Err(ReplayError::Diverged(_))));
             control
-                .send_outcome(run.id, Outcome::new(204, vec![], Body::Empty, None))
+                .send_outcome(run.id, Outcome::new(204, vec![], Body::Empty, None), true)
                 .unwrap();
             assert!(control.next_operation().unwrap().is_none());
         });
         let mut control = server.accept_control(Duration::from_secs(5)).unwrap();
-        let outcome = control.run(&target, Duration::from_secs(5)).unwrap();
+        let (outcome, _) = control.run(&target, Duration::from_secs(5)).unwrap();
         assert_eq!(outcome.status, 204);
         control.shutdown();
         app.join().unwrap();
