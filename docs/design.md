@@ -507,6 +507,19 @@ All limits are explicit and tested at the boundary. Initial values:
 - Serverless functions (AWS Lambda, Vercel functions) are out of scope. They
   freeze or stop the process after the response, so the upload and the
   journal are not reliable.
+- When the kernel kills the app for memory, it can also kill the supervisor
+  if the supervisor needs memory before the app's memory is freed, or when
+  the platform kills the whole container (Kubernetes). The journal then stays
+  on its volume and the SDK reports the crash, as `unknown`, at the next
+  start. A memory pressure capture needs growth that the 50 ms poll can see.
+- A crash from outside the process with no supervisor (`docker kill` of the
+  whole container) is reported as `unknown` at the next start. Replay then
+  counts any crash as the same, and a target that waits on a timer that
+  never fired in production stays waiting until the operation time limit.
+- A signal sent with `kill` to a process that is PID 1 and has no handler
+  is ignored by the kernel. A real fault still ends PID 1.
+- The sinks take TLS roots from the operating system. An image without CA
+  certificates cannot upload, and the SDK says so once.
 
 ## Cloud
 
@@ -614,7 +627,11 @@ crates/
     limits.rs        every limit in one place
     encode.rs        canonical encoding and validation
   engine/            what happens to a capture, in flow order
+    sink/            mod.rs (Store), s3.rs, gcs.rs, azure.rs, http.rs,
+                     upload.rs (queue, drain), upload/spool.rs
     buffer.rs        ring buffer of operations (record mode)
+    journal.rs       crash journal, and crash captures from it
+    memory.rs        journal mapping, peak memory, cgroup v2 files
     redact.rs
     sample.rs
     serve.rs         replay socket for the SDK
@@ -628,6 +645,10 @@ crates/
     app.rs           build and start the user app
     sandbox/         linux.rs, macos.rs, windows.rs
     sink.rs          read captures from Cloud or object storage
+    commands/run.rs  `reproit run`: the supervisor
+    supervise/       unix.rs, windows.rs: start the child, pass signals
+    pressure.rs      memory pressure episodes
+    crash.rs         portable crash kinds of an exit
     config.rs        reproit.toml
   sdk/               the Rust SDK
     mode.rs          Record, Replay, Off: chosen once at startup
@@ -1166,3 +1187,34 @@ for each.
     comments that explain them. Counting comments would make the budget a
     reason to remove explanations. The physical line counts are reported
     too.
+75. **Journals are read through a mapping.** The supervisor reads live
+    journals when the cgroup is near its limit. In a Docker test the kernel
+    killed the app, and then killed the supervisor too, because the
+    supervisor copied an 8 MiB journal into heap memory before the app's
+    memory was freed (kernel log: `reproit invoked oom-killer`). A read-only
+    mapping uses page cache, which the kernel can drop. On Windows the
+    writer's lock blocks reads through other handles, so the scan reads
+    through the handle that holds the lock.
+76. **A sink client that cannot start says so once.** The sinks take TLS
+    roots from the operating system, and the client cannot start without CA
+    certificates (`node:*-slim` images have none), also for a plain HTTP
+    sink. Every capture then goes to the spool. The SDK prints one line that
+    names the cause. The example images install `ca-certificates`.
+77. **`dir://` takes any absolute path of the host.** `dir:///var/caps` on
+    Unix and `dir://C:\caps` on Windows.
+78. **Crash acceptance tests.** `examples/crash.sh <app>` runs each crash
+    route in Docker (256 MiB, no swap) with and without `reproit run`, then
+    `docker kill -s KILL`, then a `dir` sink on a mounted volume. Each
+    capture must replay as `still_fails`, and as `fixed` after the edit on
+    its `// CRASH` line. `examples/crash-k8s.sh <app>` runs the memory route
+    in a kind pod with an `emptyDir` journal. `examples/sinks-test.sh`
+    records into every sink kind and replays from it. Test-only choices:
+    - The Express service runs under the Docker init process, because Node.js
+      as PID 1 ignores the `SIGSEGV` that the route sends with `kill`.
+    - MinIO images are no longer on Docker Hub, so the kind test uses S3Mock
+      behind the same service name.
+    - Kubernetes reports `OOMKilled` only when the main process is the
+      victim. When the kernel kills only the app, `reproit run` exits with
+      137, and the test accepts that.
+    - The proxy can route to the previous container for a moment, so the
+      script waits for three good health checks in a row.
