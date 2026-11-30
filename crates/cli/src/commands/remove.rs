@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use serde::Serialize;
 
+use crate::commands::print_json;
 use crate::config::Project;
 use crate::error::CliError;
 
@@ -26,24 +27,17 @@ pub struct RemoveReport {
 }
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
-    let project = Project::find()?;
-    let report = remove_one(&project, &args.id, args.reason.as_deref())?;
+    let report = remove_one(&Project::find()?, &args.id, args.reason.as_deref())?;
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&report).unwrap_or_default()
-        );
-    } else {
-        if report.kept {
-            println!(
-                "removed kept check {} ({})",
-                report.id,
-                report.reason.as_deref().unwrap_or("")
-            );
-        }
-        if report.capture {
-            println!("removed capture {} from the sink", report.id);
-        }
+        print_json(&report);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if report.kept {
+        let reason = report.reason.as_deref().unwrap_or("");
+        println!("removed kept check {} ({reason})", report.id);
+    }
+    if report.capture {
+        println!("removed capture {} from the sink", report.id);
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -63,24 +57,18 @@ pub fn remove_one(
     }
     let store = project.store()?;
     let key = format!("captures/{id}.json");
-    let stored = store
-        .get(&key)
-        .map_err(|e| CliError::Sink(e.to_string()))?
-        .is_some();
+    let stored = store.get(&key)?.is_some();
     if !kept && !stored {
-        return Err(CliError::Capture {
-            id: id.to_owned(),
-            reason: "not found in reproit/kept/ or the sink".into(),
-        });
+        return Err(CliError::capture(
+            id,
+            "not found in reproit/kept/ or the sink",
+        ));
     }
     if kept {
-        std::fs::remove_file(&kept_path)
-            .map_err(|e| CliError::io(&kept_path.display().to_string(), &e))?;
+        std::fs::remove_file(&kept_path).map_err(|e| CliError::io(kept_path.display(), &e))?;
     }
     if stored {
-        store
-            .delete(&key)
-            .map_err(|e| CliError::Sink(e.to_string()))?;
+        store.delete(&key)?;
     }
     Ok(RemoveReport {
         id: id.to_owned(),

@@ -5,9 +5,11 @@
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
+use reproit_engine::sink::Store;
 use reproit_record::{Capture, ErrorIdentity, Label};
 use serde::{Deserialize, Serialize};
 
+use crate::commands::print_json;
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
@@ -48,10 +50,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     if let Some(identity) = &args.identity {
         let triage = update(&project, identity, args)?;
         if json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&triage).unwrap_or_default()
-            );
+            print_json(&triage);
         } else {
             println!("{identity}: {triage:?}");
         }
@@ -59,20 +58,16 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     }
     let groups = groups(&project)?;
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&groups).unwrap_or_default()
-        );
+        print_json(&groups);
         return Ok(ExitCode::SUCCESS);
     }
     for group in &groups {
         let state = group.triage.state.as_deref().unwrap_or("open");
         let priority = group.triage.priority.as_deref().unwrap_or("-");
         let assignee = group.triage.assignee.as_deref().unwrap_or("-");
-        println!(
-            "{} {:>3}x {state:<7} {priority:<4} {assignee:<12} {} {}",
-            group.identity, group.count, group.route, group.error
-        );
+        let (identity, count, route, error) =
+            (&group.identity, group.count, &group.route, &group.error);
+        println!("{identity} {count:>3}x {state:<7} {priority:<4} {assignee:<12} {route} {error}");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -87,23 +82,24 @@ pub fn groups(project: &Project) -> Result<Vec<Group>, CliError> {
             continue;
         }
         if let Some(error) = capture.target.outcome.error.clone() {
-            let entry = by_identity
+            by_identity
                 .entry(error.key())
-                .or_insert_with(|| (error, Vec::new()));
-            entry.1.push(capture);
+                .or_insert_with(|| (error, Vec::new()))
+                .1
+                .push(capture);
         }
     }
     let mut groups = Vec::new();
     for (identity, (error, captures)) in by_identity {
         let latest = &captures[0];
         groups.push(Group {
-            identity: identity.clone(),
             error: format!("{} at {}: {}", error.error_type, error.frame, error.message),
             route: error.route.clone(),
             count: captures.len(),
             latest: latest.id.to_string(),
             latest_at_ms: latest.captured_at_ms,
             triage: read(&store, &identity)?,
+            identity,
         });
     }
     groups.sort_by(|a, b| {
@@ -123,25 +119,23 @@ pub fn update(project: &Project, identity: &str, args: &Args) -> Result<Triage, 
     }
     let store = project.store()?;
     let mut triage = read(&store, identity)?;
-    if let Some(priority) = &args.priority {
-        triage.priority = Some(priority.clone());
-    }
-    if let Some(assignee) = &args.assign {
-        triage.assignee = Some(assignee.clone());
-    }
-    if let Some(state) = &args.state {
-        triage.state = Some(state.clone());
+    for (slot, given) in [
+        (&mut triage.priority, &args.priority),
+        (&mut triage.assignee, &args.assign),
+        (&mut triage.state, &args.state),
+    ] {
+        if given.is_some() {
+            slot.clone_from(given);
+        }
     }
     let bytes = serde_json::to_vec_pretty(&triage).unwrap_or_default();
-    store
-        .put(&format!("triage/{identity}.json"), &bytes)
-        .map_err(|e| CliError::Sink(e.to_string()))?;
+    store.put(&format!("triage/{identity}.json"), &bytes)?;
     Ok(triage)
 }
 
-fn read(store: &reproit_engine::sink::Store, identity: &str) -> Result<Triage, CliError> {
+fn read(store: &Store, identity: &str) -> Result<Triage, CliError> {
     let key = format!("triage/{identity}.json");
-    match store.get(&key).map_err(|e| CliError::Sink(e.to_string()))? {
+    match store.get(&key)? {
         Some(bytes) => {
             serde_json::from_slice(&bytes).map_err(|e| CliError::Sink(format!("{key}: {e}")))
         }

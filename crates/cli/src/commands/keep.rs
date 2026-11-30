@@ -21,8 +21,8 @@ use reproit_record::{Body, Capture, Input, Label, Verdict};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::app::{self, ReplayOptions};
-use crate::commands::minimize;
+use crate::app::{self, ReplayFlags, ReplayOptions};
+use crate::commands::{minimize, print_json};
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink::{self, Source};
@@ -32,10 +32,8 @@ pub struct Args {
     /// Capture IDs to keep.
     #[arg(required = true)]
     pub ids: Vec<String>,
-    #[arg(long)]
-    pub no_sandbox: bool,
-    #[arg(long)]
-    pub no_build: bool,
+    #[command(flatten)]
+    pub replay: ReplayFlags,
     /// Keep the capture without shrinking it.
     #[arg(long)]
     pub no_minimize: bool,
@@ -53,13 +51,7 @@ pub struct KeepReport {
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
-    if !args.no_build {
-        app::build(&project)?;
-    }
-    let options = ReplayOptions {
-        sandbox: !args.no_sandbox,
-        ..ReplayOptions::default()
-    };
+    let options = args.replay.prepare(&project)?;
     let mut reports = Vec::new();
     for id in &args.ids {
         let (capture, source) = sink::load(&project, id)?;
@@ -70,10 +62,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         reports.push(report);
     }
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&reports).unwrap_or_default()
-        );
+        print_json(&reports);
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -87,10 +76,6 @@ pub fn keep_one(
 ) -> Result<KeepReport, CliError> {
     let end = app::replay(project, &capture, options)?;
     let comparison = compare(&capture, &end, &project.config.compare.ignore);
-    let refuse = |why: &str| CliError::Capture {
-        id: capture.id.to_string(),
-        reason: format!("not kept: replay gives {}: {why}", comparison.verdict),
-    };
     let prefix_before = capture.prefix.len();
     // The verdict the kept check must hold from now on.
     let holds = match (capture.label, comparison.verdict, &end) {
@@ -104,20 +89,21 @@ pub fn keep_one(
                 Verdict::Same
             }
         }
-        _ => return Err(refuse(&comparison.detail)),
+        (_, verdict, _) => {
+            let reason = format!("not kept: replay gives {verdict}: {}", comparison.detail);
+            return Err(CliError::capture(&capture.id, reason));
+        }
     };
     if shrink {
         capture = minimize::shrink(project, &capture, options, holds)?;
     }
     let findings = scan(&capture);
     if !findings.is_empty() {
-        return Err(CliError::Capture {
-            id: capture.id.to_string(),
-            reason: format!(
-                "not kept: it holds data that looks secret. Add [redact] rules and record again:\n{}",
-                findings.join("\n")
-            ),
-        });
+        let reason = format!(
+            "not kept: it holds data that looks secret. Add [redact] rules and record again:\n{}",
+            findings.join("\n")
+        );
+        return Err(CliError::capture(&capture.id, reason));
     }
     let is_new = !matches!(source, Source::Kept(_));
     if is_new && !room_for_another(sink::kept(project)?.len()) {
@@ -138,11 +124,9 @@ pub fn keep_one(
 
 fn print_report(report: &KeepReport) {
     println!("kept {} ({}) -> {}", report.id, report.verdict, report.path);
-    if report.prefix_after != report.prefix_before {
-        println!(
-            "  minimized prefix: {} -> {} operations",
-            report.prefix_before, report.prefix_after
-        );
+    let (before, after) = (report.prefix_before, report.prefix_after);
+    if after != before {
+        println!("  minimized prefix: {before} -> {after} operations");
     }
     println!("  stored fields (review before you commit):");
     for field in &report.fields {
@@ -150,14 +134,9 @@ fn print_report(report: &KeepReport) {
     }
 }
 
-/// The request and response data the kept check stores.
 fn stored_fields(capture: &Capture) -> Vec<String> {
     let mut fields = Vec::new();
-    for operation in capture
-        .prefix
-        .iter()
-        .chain(std::iter::once(&capture.target))
-    {
+    for operation in capture.prefix.iter().chain([&capture.target]) {
         if let Input::Http {
             method,
             path,
@@ -166,12 +145,12 @@ fn stored_fields(capture: &Capture) -> Vec<String> {
         } = &operation.input
         {
             let names: Vec<&str> = headers.iter().map(|(name, _)| name.as_str()).collect();
+            let id = &operation.id;
             fields.push(format!(
-                "{} {method} {path} headers: {}",
-                operation.id,
+                "{id} {method} {path} headers: {}",
                 names.join(", ")
             ));
-            fields.extend(body_fields(&format!("{} request", operation.id), body));
+            fields.extend(body_fields(&format!("{id} request"), body));
         }
     }
     fields.extend(body_fields("expected response", &capture.expected.body));
@@ -182,74 +161,67 @@ fn body_fields(label: &str, body: &Body) -> Vec<String> {
     let Body::Json { value } = body else {
         return Vec::new();
     };
-    let mut leaves = Vec::new();
-    leaf_values(value, "$", &mut leaves);
-    leaves
-        .into_iter()
-        .map(|(path, value)| {
-            let shown = if is_masked(&value) {
-                "(redacted)".to_owned()
-            } else {
-                value
-            };
-            format!(
-                "{label} {path} = {}",
-                shown.chars().take(60).collect::<String>()
-            )
-        })
-        .collect()
+    let mut fields = Vec::new();
+    walk(value, "$", JSON_PATH, &mut |path, leaf| {
+        let text = leaf.as_str().map_or(leaf.to_string(), str::to_owned);
+        let shown = if is_masked(&text) {
+            "(redacted)"
+        } else {
+            &text
+        };
+        let shown: String = shown.chars().take(60).collect();
+        fields.push(format!("{label} {path} = {shown}"));
+    });
+    fields
 }
 
-fn leaf_values(value: &Value, path: &str, out: &mut Vec<(String, String)>) {
+/// How `walk` writes paths: the key separator, the index brackets, and the
+/// array items it visits.
+type PathStyle = (&'static str, &'static str, &'static str, usize);
+/// `$.a[0]`, with the first five items of an array, for review.
+const JSON_PATH: PathStyle = (".", "[", "]", 5);
+/// `/a/0`, with every item, for the secret scan.
+const JSON_POINTER: PathStyle = ("/", "/", "", usize::MAX);
+
+/// Calls `visit` with each leaf of `value` and its path.
+fn walk(value: &Value, path: &str, style: PathStyle, visit: &mut dyn FnMut(&str, &Value)) {
+    let (dot, open, close, max_items) = style;
     match value {
         Value::Object(map) => {
             for (key, child) in map {
-                leaf_values(child, &format!("{path}.{key}"), out);
+                walk(child, &format!("{path}{dot}{key}"), style, visit);
             }
         }
         Value::Array(items) => {
-            for (index, child) in items.iter().enumerate().take(5) {
-                leaf_values(child, &format!("{path}[{index}]"), out);
+            for (index, child) in items.iter().enumerate().take(max_items) {
+                walk(child, &format!("{path}{open}{index}{close}"), style, visit);
             }
         }
-        Value::String(text) => out.push((path.to_owned(), text.clone())),
-        other => out.push((path.to_owned(), other.to_string())),
+        leaf => visit(path, leaf),
     }
 }
 
-struct Detector {
-    name: &'static str,
-    pattern: Regex,
-}
-
-static DETECTORS: LazyLock<Vec<Detector>> = LazyLock::new(|| {
-    let detector = |name, pattern: &str| Detector {
-        name,
-        pattern: Regex::new(pattern).expect("detector patterns are valid"),
-    };
-    vec![
-        detector(
-            "email",
-            r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}",
-        ),
-        detector(
-            "JWT",
-            r"eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{8,}",
-        ),
-        detector("bearer token", r"(?i)bearer\s+[A-Za-z0-9._~+/=-]{12,}"),
-        detector("AWS access key", r"\b(AKIA|ASIA)[0-9A-Z]{16}\b"),
-        detector("private key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-        detector(
+static DETECTORS: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
+    [
+        ("email", r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"),
+        ("JWT", r"eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{8,}"),
+        ("bearer token", r"(?i)bearer\s+[A-Za-z0-9._~+/=-]{12,}"),
+        ("AWS access key", r"\b(AKIA|ASIA)[0-9A-Z]{16}\b"),
+        ("private key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+        (
             "API token",
             r"\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bsk_(live|test)_[A-Za-z0-9]{16,}",
         ),
-        detector("URL password", r"[a-z][a-z0-9+.-]*://[^/\s:@]+:[^@\s/]+@"),
+        ("URL password", r"[a-z][a-z0-9+.-]*://[^/\s:@]+:[^@\s/]+@"),
     ]
+    .into_iter()
+    .map(|(name, pattern)| (name, Regex::new(pattern).expect("detector patterns are valid")))
+    .collect()
 });
 
 /// Domains reserved for examples and tests (RFC 2606, RFC 6761). An address
 /// there cannot belong to a person.
-const RESERVED_DOMAINS: &[&str] = &[
+const RESERVED_DOMAINS: [&str; 7] = [
     ".test",
     ".example",
     ".invalid",
@@ -268,30 +240,17 @@ pub fn scan(capture: &Capture) -> Vec<String> {
 }
 
 fn scan_value(value: &Value, pointer: &str, findings: &mut Vec<String>) {
-    match value {
-        Value::Object(map) => {
-            for (key, child) in map {
-                scan_value(child, &format!("{pointer}/{key}"), findings);
+    walk(value, pointer, JSON_POINTER, &mut |pointer, leaf| {
+        let Some(text) = leaf.as_str() else { return };
+        for (name, pattern) in DETECTORS.iter() {
+            if pattern
+                .find_iter(text)
+                .any(|found| !allowed(name, found.as_str()))
+            {
+                findings.push(format!("  {pointer}: {name}"));
             }
         }
-        Value::Array(items) => {
-            for (index, child) in items.iter().enumerate() {
-                scan_value(child, &format!("{pointer}/{index}"), findings);
-            }
-        }
-        Value::String(text) => {
-            for detector in DETECTORS.iter() {
-                let secret = detector
-                    .pattern
-                    .find_iter(text)
-                    .any(|found| !allowed(detector.name, found.as_str()));
-                if secret {
-                    findings.push(format!("  {pointer}: {}", detector.name));
-                }
-            }
-        }
-        _ => {}
-    }
+    });
 }
 
 fn allowed(kind: &str, found: &str) -> bool {
@@ -299,13 +258,13 @@ fn allowed(kind: &str, found: &str) -> bool {
     if is_masked(token) || found.contains("redacted-") {
         return true;
     }
+    let lower = found.to_ascii_lowercase();
     kind == "email"
         && RESERVED_DOMAINS
             .iter()
-            .any(|domain| found.to_ascii_lowercase().ends_with(domain))
+            .any(|domain| lower.ends_with(domain))
 }
 
-/// Whether a repository with `kept` checks may keep one more.
 fn room_for_another(kept: usize) -> bool {
     kept < KEPT_CHECKS
 }

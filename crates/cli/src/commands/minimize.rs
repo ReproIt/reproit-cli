@@ -11,6 +11,7 @@ use reproit_engine::compare::compare;
 use reproit_engine::minimize::{ddmin, removable_fields, removable_prefix, without_fields};
 use reproit_record::limits::MINIMIZER_REPLAYS;
 use reproit_record::{Body, Capture, Input, OperationId, Verdict};
+use serde_json::Value;
 
 use crate::app::{self, ReplayOptions};
 use crate::config::Project;
@@ -60,38 +61,20 @@ pub fn shrink(
 /// prefix) among the removable ones, and without the children of removed
 /// operations.
 fn with_prefix(capture: &Capture, removable: &[usize], kept: &[usize]) -> Capture {
-    let removed: HashSet<usize> = removable
-        .iter()
-        .filter(|i| !kept.contains(i))
-        .copied()
-        .collect();
+    let removed = |index: &usize| removable.contains(index) && !kept.contains(index);
     let mut smaller = capture.clone();
-    smaller.prefix = capture
-        .prefix
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| !removed.contains(index))
-        .map(|(_, operation)| operation.clone())
-        .collect();
-    let mut present: HashSet<OperationId> = smaller.prefix.iter().map(|op| op.id.clone()).collect();
-    present.insert(smaller.target.id.clone());
-    present.insert(smaller.startup.id.clone());
-    smaller.children.retain(|child| {
-        child
-            .parent
-            .as_ref()
-            .is_some_and(|parent| present.contains(parent))
-    });
+    let numbered = capture.prefix.iter().enumerate();
+    let prefix = numbered.filter(|(index, _)| !removed(index));
+    smaller.prefix = prefix.map(|(_, operation)| operation.clone()).collect();
+    let mut present: HashSet<&OperationId> = smaller.prefix.iter().map(|op| &op.id).collect();
+    present.extend([&smaller.target.id, &smaller.startup.id]);
+    smaller
+        .children
+        .retain(|child| child.parent.as_ref().is_some_and(|p| present.contains(p)));
     smaller
 }
 
-/// The capture whose target body keeps only the fields in `kept`.
-fn with_body(
-    capture: &Capture,
-    original: &serde_json::Value,
-    fields: &[String],
-    kept: &[String],
-) -> Capture {
+fn with_body(capture: &Capture, original: &Value, fields: &[String], kept: &[String]) -> Capture {
     let removed: Vec<String> = fields
         .iter()
         .filter(|f| !kept.contains(f))
@@ -99,9 +82,8 @@ fn with_body(
         .collect();
     let mut smaller = capture.clone();
     if let Input::Http { body, .. } = &mut smaller.target.input {
-        *body = Body::Json {
-            value: without_fields(original, &removed),
-        };
+        let value = without_fields(original, &removed);
+        *body = Body::Json { value };
     }
     smaller
 }

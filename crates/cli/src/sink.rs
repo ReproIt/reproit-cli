@@ -1,14 +1,13 @@
 //! Reads captures: kept checks from `reproit/kept/`, and raw captures from
 //! the configured sink or `.reproit/captures/`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use reproit_record::{Capture, decode_capture, encode_capture};
 
 use crate::config::Project;
 use crate::error::CliError;
 
-/// Where a capture was found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     Kept(PathBuf),
@@ -21,9 +20,7 @@ pub fn load(project: &Project, id: &str) -> Result<(Capture, Source), CliError> 
     if kept.is_file() {
         return Ok((read_file(&kept, id)?, Source::Kept(kept)));
     }
-    let store = project.store()?;
-    let key = format!("captures/{id}.json");
-    if let Some(bytes) = store.get(&key).map_err(|e| CliError::Sink(e.to_string()))? {
+    if let Some(bytes) = project.store()?.get(&format!("captures/{id}.json"))? {
         return Ok((decode(&bytes, id)?, Source::Store));
     }
     let matches: Vec<String> = all_ids(project)?
@@ -32,28 +29,26 @@ pub fn load(project: &Project, id: &str) -> Result<(Capture, Source), CliError> 
         .collect();
     match matches.as_slice() {
         [only] if only != id => load(project, only),
-        [] | [_] => Err(CliError::Capture {
-            id: id.to_owned(),
-            reason: "not found in reproit/kept/ or the sink".into(),
-        }),
-        many => Err(CliError::Capture {
-            id: id.to_owned(),
-            reason: format!("prefix matches {} captures", many.len()),
-        }),
+        [] | [_] => Err(CliError::capture(
+            id,
+            "not found in reproit/kept/ or the sink",
+        )),
+        many => Err(CliError::capture(
+            id,
+            format!("prefix matches {} captures", many.len()),
+        )),
     }
 }
 
-/// Every kept check, sorted by ID.
 pub fn kept(project: &Project) -> Result<Vec<(PathBuf, Capture)>, CliError> {
     let dir = project.kept_dir();
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(CliError::io(&dir.display().to_string(), &error)),
+        Err(error) => return Err(CliError::io(dir.display(), &error)),
     };
     let mut checks = Vec::new();
-    for entry in entries.filter_map(Result::ok) {
-        let path = entry.path();
+    for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
         if path.extension().is_some_and(|ext| ext == "json") {
             let id = path
                 .file_stem()
@@ -67,15 +62,11 @@ pub fn kept(project: &Project) -> Result<Vec<(PathBuf, Capture)>, CliError> {
     Ok(checks)
 }
 
-/// Every raw capture in the sink.
 pub fn stored(project: &Project) -> Result<Vec<Capture>, CliError> {
     let store = project.store()?;
-    let keys = store
-        .list("captures/")
-        .map_err(|e| CliError::Sink(e.to_string()))?;
     let mut captures = Vec::new();
-    for key in keys {
-        if let Some(bytes) = store.get(&key).map_err(|e| CliError::Sink(e.to_string()))? {
+    for key in store.list("captures/")? {
+        if let Some(bytes) = store.get(&key)? {
             captures.push(decode(&bytes, &key)?);
         }
     }
@@ -85,18 +76,14 @@ pub fn stored(project: &Project) -> Result<Vec<Capture>, CliError> {
 
 /// Writes a kept check atomically.
 pub fn write_kept(project: &Project, capture: &Capture) -> Result<PathBuf, CliError> {
-    let bytes = encode_capture(capture).map_err(|e| CliError::Capture {
-        id: capture.id.to_string(),
-        reason: e.to_string(),
-    })?;
+    let bytes = encode_capture(capture).map_err(|e| CliError::capture(&capture.id, e))?;
     let path = project.kept_path(capture.id.as_str());
     let dir = project.kept_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| CliError::io(&dir.display().to_string(), &e))?;
+    std::fs::create_dir_all(&dir).map_err(|e| CliError::io(dir.display(), &e))?;
     let partial = path.with_extension("partial");
-    let pretty = pretty_json(&bytes);
-    std::fs::write(&partial, pretty)
-        .map_err(|e| CliError::io(&partial.display().to_string(), &e))?;
-    std::fs::rename(&partial, &path).map_err(|e| CliError::io(&path.display().to_string(), &e))?;
+    std::fs::write(&partial, pretty_json(&bytes))
+        .map_err(|e| CliError::io(partial.display(), &e))?;
+    std::fs::rename(&partial, &path).map_err(|e| CliError::io(path.display(), &e))?;
     Ok(path)
 }
 
@@ -106,25 +93,23 @@ fn pretty_json(canonical: &[u8]) -> Vec<u8> {
         .and_then(|value| serde_json::to_vec_pretty(&value))
         .map_or_else(
             |_| canonical.to_vec(),
-            |mut bytes| {
-                bytes.push(b'\n');
-                bytes
-            },
+            |bytes| [bytes, b"\n".to_vec()].concat(),
         )
 }
 
 fn all_ids(project: &Project) -> Result<Vec<String>, CliError> {
-    let store = project.store()?;
-    let mut ids: Vec<String> = store
-        .list("captures/")
-        .map_err(|e| CliError::Sink(e.to_string()))?
+    let stored = project
+        .store()?
+        .list("captures/")?
         .into_iter()
         .filter_map(|key| {
-            key.strip_prefix("captures/")?
-                .strip_suffix(".json")
-                .map(str::to_owned)
-        })
-        .collect();
+            Some(
+                key.strip_prefix("captures/")?
+                    .strip_suffix(".json")?
+                    .to_owned(),
+            )
+        });
+    let mut ids: Vec<String> = stored.collect();
     ids.extend(
         kept(project)?
             .into_iter()
@@ -135,14 +120,11 @@ fn all_ids(project: &Project) -> Result<Vec<String>, CliError> {
     Ok(ids)
 }
 
-fn read_file(path: &std::path::Path, id: &str) -> Result<Capture, CliError> {
-    let bytes = std::fs::read(path).map_err(|e| CliError::io(&path.display().to_string(), &e))?;
+fn read_file(path: &Path, id: &str) -> Result<Capture, CliError> {
+    let bytes = std::fs::read(path).map_err(|e| CliError::io(path.display(), &e))?;
     decode(&bytes, id)
 }
 
 fn decode(bytes: &[u8], id: &str) -> Result<Capture, CliError> {
-    decode_capture(bytes).map_err(|e| CliError::Capture {
-        id: id.to_owned(),
-        reason: e.to_string(),
-    })
+    decode_capture(bytes).map_err(|e| CliError::capture(id, e))
 }

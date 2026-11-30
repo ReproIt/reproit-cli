@@ -11,3 +11,12 @@ pub mod port;
 pub mod remove;
 pub mod run;
 pub mod triage;
+
+/// Prints the `--json` output of a command. Scripts read it, and `mcp`
+/// returns the same values.
+pub fn print_json(value: &impl serde::Serialize) {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(value).unwrap_or_default()
+    );
+}

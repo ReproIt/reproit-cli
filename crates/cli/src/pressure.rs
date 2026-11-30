@@ -4,7 +4,6 @@
 
 use reproit_record::limits::MEMORY_PRESSURE_PERCENT;
 
-/// next can start only after use falls below it again.
 pub struct Pressure {
     limit_bytes: u64,
     above: bool,

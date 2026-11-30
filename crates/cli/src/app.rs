@@ -8,13 +8,15 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use reproit_engine::compare::ReplayEnd;
 use reproit_engine::matcher::Matcher;
-use reproit_engine::serve::{ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayServer, ServeError};
-use reproit_record::{Capture, CrashKind, OperationId, OperationKind};
+use reproit_engine::serve::{
+    ControlChannel, ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayServer, ServeError,
+};
+use reproit_record::{Capture, OperationId, OperationKind};
 use serde_json::Value;
 
 use crate::config::Project;
@@ -28,40 +30,42 @@ const EXIT_GRACE: Duration = Duration::from_secs(5);
 const LOG_TAIL_LINES: usize = 20;
 /// Environment variables a replayed app keeps: the ones a process needs to
 /// start and to find its tools, none that hold secrets.
-const KEPT_ENV: &[&str] = &[
-    "PATH",
-    "HOME",
-    "USER",
-    "LANG",
-    "TMPDIR",
-    "TEMP",
-    "TMP",
-    "SystemRoot",
-    "SystemDrive",
-    "USERPROFILE",
-    "APPDATA",
-    "LOCALAPPDATA",
-    "PATHEXT",
-    "COMSPEC",
-    "WINDIR",
-    "NODE_OPTIONS",
-];
+const KEPT_ENV: &str = "PATH HOME USER LANG TMPDIR TEMP TMP SystemRoot SystemDrive USERPROFILE \
+                        APPDATA LOCALAPPDATA PATHEXT COMSPEC WINDIR NODE_OPTIONS";
 
-/// Runs `[app] build` with the shell, if it is set.
+#[derive(clap::Args, Debug, Default)]
+pub struct ReplayFlags {
+    /// Run without the network sandbox. Results are labeled `unsandboxed`.
+    #[arg(long)]
+    pub no_sandbox: bool,
+    /// Skip `[app] build`.
+    #[arg(long)]
+    pub no_build: bool,
+}
+
+impl ReplayFlags {
+    pub fn prepare(&self, project: &Project) -> Result<ReplayOptions, CliError> {
+        if !self.no_build {
+            build(project)?;
+        }
+        Ok(ReplayOptions {
+            sandbox: !self.no_sandbox,
+            ..ReplayOptions::default()
+        })
+    }
+}
+
 pub fn build(project: &Project) -> Result<(), CliError> {
     let Some(build) = &project.config.app.build else {
         return Ok(());
     };
-    let mut command = if cfg!(windows) {
-        let mut command = Command::new("cmd");
-        command.args(["/C", build]);
-        command
+    let (shell, flag) = if cfg!(windows) {
+        ("cmd", "/C")
     } else {
-        let mut command = Command::new("sh");
-        command.args(["-c", build]);
-        command
+        ("sh", "-c")
     };
-    let status = command
+    let status = Command::new(shell)
+        .args([flag, build])
         .current_dir(&project.root)
         .stdout(Stdio::null())
         .status()
@@ -71,6 +75,13 @@ pub fn build(project: &Project) -> Result<(), CliError> {
     } else {
         Err(CliError::Build(format!("{build:?} exited with {status}")))
     }
+}
+
+/// Whether the program is Node.js. Windows names are not case sensitive.
+pub fn is_node(program: &str) -> bool {
+    Path::new(program)
+        .file_stem()
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("node"))
 }
 
 /// One perturbation: `effect.<seq>.result=<json>` on an operation.
@@ -95,7 +106,6 @@ pub struct ReplayOptions {
     pub interactive: bool,
 }
 
-/// Replays `capture` once and reports how it ended.
 pub fn replay(
     project: &Project,
     capture: &Capture,
@@ -118,11 +128,11 @@ pub fn replay(
     let log_path = dir.path().join("app.log");
     let mut child = start(project, options, dir.path(), &socket, &token, &log_path)?;
     let end = drive(&server, capture, options, &mut child, &log_path);
-    stop(&mut child);
-    Ok(match server.divergence() {
-        Some(reason) => ReplayEnd::Diverged(reason),
-        None => end,
-    })
+    if wait_up_to(&mut child, EXIT_GRACE).is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    Ok(server.divergence().map_or(end, ReplayEnd::Diverged))
 }
 
 fn start(
@@ -133,11 +143,7 @@ fn start(
     token: &str,
     log: &Path,
 ) -> Result<Child, CliError> {
-    let mut argv = project
-        .config
-        .app
-        .start_argv()
-        .map_err(|e| CliError::Config(e.to_string()))?;
+    let mut argv = project.start_argv()?;
     argv.splice(1..1, options.program_args.iter().cloned());
     argv.splice(0..0, options.launcher.iter().cloned());
     let sandboxed = sandbox::command(&argv, dir, &project.root, options.sandbox)?;
@@ -145,23 +151,19 @@ fn start(
     let mut command = match options.wrapper.split_first() {
         None => sandboxed,
         Some((debugger, debugger_args)) => {
-            let mut wrapped = std::process::Command::new(debugger);
-            wrapped
-                .args(debugger_args)
-                .arg(sandboxed.get_program())
-                .args(sandboxed.get_args());
+            let mut wrapped = Command::new(debugger);
+            wrapped.args(debugger_args).arg(sandboxed.get_program());
+            wrapped.args(sandboxed.get_args());
             wrapped
         }
     };
     // The app sees only what it needs to start. A hooked read returns the
     // recorded mask, and an unhooked read finds no real secret.
-    command.env_clear();
-    for name in KEPT_ENV {
-        if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
-        }
-    }
+    let kept_env = KEPT_ENV.split_whitespace();
+    let kept_env = kept_env.filter_map(|name| Some((name, std::env::var_os(name)?)));
     command
+        .env_clear()
+        .envs(kept_env)
         .current_dir(&project.root)
         .env(ENV_MODE, "replay")
         .env(ENV_SOCKET, socket)
@@ -207,8 +209,8 @@ fn drive(
                 log,
             );
         }
-        if server.divergence().is_some() {
-            return ReplayEnd::Diverged(server.divergence().unwrap_or_default());
+        if let Some(divergence) = server.divergence() {
+            return ReplayEnd::Diverged(divergence);
         }
     }
     let end = match control.run(&capture.target, operation_limit) {
@@ -219,7 +221,8 @@ fn drive(
         },
         Err(error) => {
             let reason = format!("target {}: {error}", capture.target.id);
-            match exit_kind(child) {
+            let kind = wait_up_to(child, EXIT_GRACE).and_then(crash::kind_of);
+            match kind {
                 Some(kind) if server.divergence().is_none() => ReplayEnd::Exited {
                     kind,
                     detail: format!("{reason}\n--- app log (last lines) ---\n{}", log_tail(log)),
@@ -237,7 +240,7 @@ fn accept(
     server: &ReplayServer,
     child: &mut Child,
     limit: Duration,
-) -> Result<reproit_engine::serve::ControlChannel, String> {
+) -> Result<ControlChannel, String> {
     let started = Instant::now();
     loop {
         match server.accept_control(Duration::from_millis(200)) {
@@ -269,28 +272,15 @@ fn crashed(server: &ReplayServer, reason: &str, log: &Path) -> ReplayEnd {
     }
 }
 
-/// How the app ended, when it ended abnormally within the exit grace time.
-fn exit_kind(child: &mut Child) -> Option<CrashKind> {
-    let deadline = Instant::now() + EXIT_GRACE;
+fn wait_up_to(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
+    let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
         if let Ok(Some(status)) = child.try_wait() {
-            return crash::kind_of(status);
+            return Some(status);
         }
         std::thread::sleep(Duration::from_millis(20));
     }
     None
-}
-
-fn stop(child: &mut Child) {
-    let deadline = Instant::now() + EXIT_GRACE;
-    while Instant::now() < deadline {
-        if let Ok(Some(_)) = child.try_wait() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 fn log_tail(path: &Path) -> String {
@@ -298,8 +288,7 @@ fn log_tail(path: &Path) -> String {
         return String::new();
     };
     let lines: Vec<String> = BufReader::new(file).lines().map_while(Result::ok).collect();
-    let start = lines.len().saturating_sub(LOG_TAIL_LINES);
-    lines[start..].join("\n")
+    lines[lines.len().saturating_sub(LOG_TAIL_LINES)..].join("\n")
 }
 
 fn random_token() -> String {

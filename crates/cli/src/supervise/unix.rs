@@ -13,21 +13,15 @@ use std::process::{Command, ExitStatus};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use libc::{SIGALRM, SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH};
+
 use super::Ending;
 
 /// Stop and control requests that the child must see. Fault signals
 /// (`SIGSEGV`) belong to the process that caused them, and `SIGKILL` and
 /// `SIGSTOP` cannot be caught.
 const FORWARDED: [libc::c_int; 9] = [
-    libc::SIGTERM,
-    libc::SIGINT,
-    libc::SIGHUP,
-    libc::SIGQUIT,
-    libc::SIGUSR1,
-    libc::SIGUSR2,
-    libc::SIGWINCH,
-    libc::SIGALRM,
-    libc::SIGCONT,
+    SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGUSR1, SIGUSR2, SIGWINCH, SIGALRM, SIGCONT,
 ];
 
 fn forwarded_set() -> libc::sigset_t {
@@ -110,10 +104,9 @@ fn wait(pid: libc::pid_t, alive: &Mutex<bool>, reap_orphans: bool) -> Ending {
         }
     }
     let status = ExitStatus::from_raw(status);
-    match (status.code(), status.signal()) {
-        (_, Some(signal)) => Ending::Signal(signal),
-        (code, None) => Ending::Code(code.unwrap_or(1)),
-    }
+    status
+        .signal()
+        .map_or_else(|| Ending::Code(status.code().unwrap_or(1)), Ending::Signal)
 }
 
 /// Returns when the child has ended, and leaves it a zombie. As PID 1 it

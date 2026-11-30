@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use reproit_record::{Capture, Label};
 use serde::Serialize;
 
+use crate::commands::print_json;
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
@@ -44,34 +45,29 @@ impl Row {
     }
 }
 
+fn label_name(label: Label) -> &'static str {
+    match label {
+        Label::Failure => "failure",
+        Label::Success => "success",
+    }
+}
+
+pub fn rows(project: &Project, label: Option<&str>) -> Result<Vec<Row>, CliError> {
+    let captures = sink::stored(project)?;
+    let wanted = |c: &&Capture| label.is_none_or(|l| l.eq_ignore_ascii_case(label_name(c.label)));
+    Ok(captures.iter().filter(wanted).map(Row::of).collect())
+}
+
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
-    let project = Project::find()?;
-    let rows: Vec<Row> = sink::stored(&project)?
-        .iter()
-        .filter(|capture| match args.label.as_deref() {
-            Some("failure") => capture.label == Label::Failure,
-            Some("success") => capture.label == Label::Success,
-            _ => true,
-        })
-        .map(Row::of)
-        .collect();
+    let rows = rows(&Project::find()?, args.label.as_deref())?;
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&rows).unwrap_or_default()
-        );
+        print_json(&rows);
         return Ok(ExitCode::SUCCESS);
     }
     for row in &rows {
-        let label = match row.label {
-            Label::Failure => "failure",
-            Label::Success => "success",
-        };
+        let (id, label, status, route) = (&row.id, label_name(row.label), row.status, &row.route);
         let error = row.error.as_deref().unwrap_or("");
-        println!(
-            "{:<34} {label:<8} {:>3} {:<34} {error}",
-            row.id, row.status, row.route
-        );
+        println!("{id:<34} {label:<8} {status:>3} {route:<34} {error}");
     }
     println!("{} captures", rows.len());
     Ok(ExitCode::SUCCESS)
