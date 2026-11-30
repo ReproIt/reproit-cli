@@ -1,0 +1,41 @@
+# The example apps in a Kubernetes pod with a memory limit and an emptyDir
+# journal, plus their backing services, for examples/crash-k8s.sh.
+apiVersion: v1
+kind: List
+items:
+  - apiVersion: v1
+    kind: Pod
+    metadata: {name: postgres, labels: {app: postgres}}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            - {name: POSTGRES_USER, value: todo}
+            - {name: POSTGRES_PASSWORD, value: todo-dev-password}
+            - {name: POSTGRES_DB, value: todo}
+  - apiVersion: v1
+    kind: Pod
+    metadata: {name: redis, labels: {app: redis}}
+    spec:
+      containers: [{name: redis, image: "redis:7-alpine"}]
+  - apiVersion: v1
+    kind: Pod
+    metadata: {name: minio, labels: {app: minio}}
+    spec:
+      containers:
+        - name: minio
+          image: minio/minio:latest
+          args: [server, /data]
+          env:
+            - {name: MINIO_ROOT_USER, value: todo-access}
+            - {name: MINIO_ROOT_PASSWORD, value: todo-secret-key}
+  - apiVersion: v1
+    kind: Pod
+    metadata: {name: mailpit, labels: {app: mailpit}}
+    spec:
+      containers: [{name: mailpit, image: "axllent/mailpit:v1.27"}]
+  - {apiVersion: v1, kind: Service, metadata: {name: postgres}, spec: {selector: {app: postgres}, ports: [{port: 5432}]}}
+  - {apiVersion: v1, kind: Service, metadata: {name: redis}, spec: {selector: {app: redis}, ports: [{port: 6379}]}}
+  - {apiVersion: v1, kind: Service, metadata: {name: minio}, spec: {selector: {app: minio}, ports: [{port: 9000}]}}
+  - {apiVersion: v1, kind: Service, metadata: {name: mailpit}, spec: {selector: {app: mailpit}, ports: [{port: 8025}]}}

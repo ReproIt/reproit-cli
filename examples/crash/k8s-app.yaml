@@ -1,0 +1,31 @@
+# One example app (APP is axum or express) in a pod with a 256 MiB memory
+# limit and its journal in an emptyDir volume, which a container restart
+# keeps. Applied by examples/crash-k8s.sh with APP replaced.
+apiVersion: v1
+kind: Pod
+metadata: {name: todo-APP, labels: {app: todo-APP}}
+spec:
+  restartPolicy: Always
+  volumes: [{name: journal, emptyDir: {}}]
+  containers:
+    - name: app
+      image: reproit-crash-APP:latest
+      imagePullPolicy: Never
+      resources: {limits: {memory: 256Mi}}
+      volumeMounts: [{name: journal, mountPath: /journal}]
+      readinessProbe: {httpGet: {path: /health, port: 8080}, periodSeconds: 1}
+      env:
+        - {name: PORT, value: "8080"}
+        - {name: DATABASE_URL, value: "postgres://todo:todo-dev-password@postgres:5432/todo"}
+        - {name: REDIS_URL, value: "redis://redis:6379"}
+        - {name: S3_ENDPOINT, value: "http://minio:9000"}
+        - {name: S3_BUCKET, value: attachments}
+        - {name: S3_REGION, value: us-east-1}
+        - {name: S3_ACCESS_KEY, value: todo-access}
+        - {name: S3_SECRET_KEY, value: todo-secret-key}
+        - {name: MAIL_URL, value: "http://mailpit:8025"}
+        - {name: JWT_SECRET, value: todo-jwt-secret-for-local-dev}
+        - {name: AWS_ACCESS_KEY_ID, value: todo-access}
+        - {name: AWS_SECRET_ACCESS_KEY, value: todo-secret-key}
+        - {name: EXAMPLE_CRASH_ROUTES, value: "1"}
+        - {name: REPROIT_REVISION, value: "REVISION"}

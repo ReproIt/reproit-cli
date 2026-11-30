@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# The Kubernetes crash test: an out-of-memory kill in a pod with an emptyDir
+# journal gives a capture. Run it on a Linux host with Docker and kind:
+#
+#   examples/crash-k8s.sh todo-axum|todo-express
+#
+# It builds the image, loads it into the kind cluster CLUSTER (default
+# reproit-step10), starts the backing services and the app, sends the
+# allocation past the 256 MiB limit, and waits for the capture in MinIO.
+set -euo pipefail
+
+APP="${1:?usage: crash-k8s.sh todo-axum|todo-express}"
+SERVICE="${APP#todo-}"
+EXAMPLES="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$EXAMPLES/.." && pwd)"
+CLUSTER="${CLUSTER:-reproit-step10}"
+KIND="${KIND:-kind}"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/reproit-k8s.XXXXXX")"
+export KUBECONFIG="$WORK/kubeconfig"
+REVISION="$(cat "$ROOT/.reproit-revision" 2>/dev/null || git -C "$ROOT" rev-parse HEAD)"
+
+pass() { echo "PASS $*"; }
+fail() { echo "FAIL $*" >&2; kubectl describe pod "todo-$SERVICE" | tail -20 >&2 || true; exit 1; }
+cleanup() {
+  kubectl delete pod "todo-$SERVICE" --wait=false >/dev/null 2>&1 || true
+  [ -n "${FORWARD:-}" ] && kill "$FORWARD" 2>/dev/null
+  rm -rf "${WORK:?}"
+}
+trap cleanup EXIT
+
+"$KIND" get kubeconfig --name "$CLUSTER" > "$KUBECONFIG"
+(cd "$ROOT" && cargo build -q --release -p reproit-cli)
+REPROIT_REVISION="$REVISION" docker compose -f "$EXAMPLES/crash/compose.yml" build -q "$SERVICE"
+"$KIND" load docker-image --name "$CLUSTER" "reproit-crash-$SERVICE:latest" >/dev/null
+kubectl apply -f "$EXAMPLES/crash/k8s.yaml" >/dev/null
+kubectl wait --for=condition=Ready pod/postgres pod/redis pod/minio pod/mailpit --timeout=180s >/dev/null
+
+# The sink: MinIO through a port forward, read with the reproit CLI.
+kubectl port-forward pod/minio 0:9000 > "$WORK/forward.log" 2>&1 &
+FORWARD=$!
+for _ in $(seq 1 50); do grep -q "Forwarding from" "$WORK/forward.log" && break; sleep 0.2; done
+PORT="$(sed -n 's/.*127.0.0.1:\([0-9]*\) ->.*/\1/p' "$WORK/forward.log" | head -1)"
+export AWS_ACCESS_KEY_ID=todo-access AWS_SECRET_ACCESS_KEY=todo-secret-key AWS_REGION=us-east-1
+curl -s -o /dev/null --aws-sigv4 "aws:amz:us-east-1:s3" --user "todo-access:todo-secret-key" \
+  -X PUT "http://127.0.0.1:$PORT/captures"
+mkdir -p "$WORK/project"
+sed "s|http://minio:9000|http://127.0.0.1:$PORT|" "$EXAMPLES/crash/reproit-$SERVICE.toml" \
+  > "$WORK/project/reproit.toml"
+list() { (cd "$WORK/project" && "$ROOT/target/release/reproit" list --json); }
+
+kubectl delete pod "todo-$SERVICE" --ignore-not-found >/dev/null
+sed -e "s/APP/$SERVICE/g" -e "s/REVISION/$REVISION/" "$EXAMPLES/crash/k8s-app.yaml" | kubectl apply -f - >/dev/null
+kubectl wait --for=condition=Ready "pod/todo-$SERVICE" --timeout=180s >/dev/null
+before="$(list | jq '[.[] | select(.route == "GET /crash/memory")] | length')"
+kubectl run "curl-$SERVICE" --rm -i --restart=Never --image=curlimages/curl:8.11.1 --quiet -- \
+  curl -s -m 60 "http://$(kubectl get pod "todo-$SERVICE" -o jsonpath='{.status.podIP}'):8080/crash/memory" \
+  >/dev/null 2>&1 || true
+for _ in $(seq 1 120); do
+  reason="$(kubectl get pod "todo-$SERVICE" -o jsonpath='{.status.containerStatuses[0].lastState.terminated.reason}')"
+  [ -n "$reason" ] && break
+  sleep 0.5
+done
+[ "$reason" = OOMKilled ] || fail "the container was not OOMKilled (last state: ${reason:-none})"
+pass "the container was OOMKilled and restarted with its emptyDir journal"
+kubectl wait --for=condition=Ready "pod/todo-$SERVICE" --timeout=180s >/dev/null
+for _ in $(seq 1 60); do
+  after="$(list | jq '[.[] | select(.route == "GET /crash/memory")] | length')"
+  [ "$after" -gt "$before" ] && break
+  sleep 1
+done
+[ "$after" -gt "$before" ] || fail "no capture of GET /crash/memory after the OOM kill"
+list | jq -r '[.[] | select(.route == "GET /crash/memory")] | sort_by(.captured_at_ms) | last | "\(.id) \(.error)"' \
+  | sed 's/^/PASS capture: /'
+echo "crash-k8s: passed for $APP"
