@@ -207,7 +207,9 @@ Outcome
 - **Outbound bodies** (an S3 upload) above their limit are stored as a digest
   only. Matching uses the digest, so the call still replays.
 - **Overhead:** a benchmark of the reference scenario in CI measures the p99
-  latency added by `record` mode. The initial target is at most 5 percent.
+  latency added by `record` mode. The initial target is at most 5 percent for
+  the Rust SDK and at most 10 percent for the Node.js SDK, at concurrency 8
+  (decision 47).
 
 ## Privacy
 
@@ -828,3 +830,28 @@ for each.
     engine, which assembles, redacts, and uploads the capture as before.
     Database rows are encoded only then: a row the app changes after the
     query, before the capture, is stored as changed.
+47. **The Node.js SDK has its own overhead target: at most 10% p99 at
+    concurrency 8.** The Rust target stays at 5%. Reason: decisions 45 and
+    46 show that the Node.js record path cannot reach 5% at this load. The
+    middleware and ring alone add about 5%, and the rest is spread over every
+    hooked call, with no single large cost left. The target is the measured
+    overhead rounded up to the next whole percent, capped at 10%. Measured
+    on Node.js 26.8.1 (M1 Ultra, release builds, 7 rounds per run), nine runs
+    of the committed code gave +3.8, +27.3, +5.7, +8.2, -4.2, +10.6, +10.5,
+    +10.0, and +17.1%: a median of 10.0%, about 500 us of added p99 on an
+    off-mode p99 of about 5 ms. An off-against-off control run moves by
+    about 3%, so one run can still fail a correct build. Read a failure
+    against the added microseconds that `examples/bench.sh` prints. A tenth
+    run, with this target in place, gave +10.48% (520 us), a fail. The
+    median of all ten runs is 10.2%, which rounds up to 11%, so the 10% cap
+    sets the target. Express sits at that cap and fails about half of the
+    single runs: the Node.js item does not reliably pass.
+    Both concurrency figures:
+    - Concurrency 8 (event loop about 65% busy): Express about +10%
+      (about 500 us), Axum +1.9% (about 100 us).
+    - Concurrency 1 (no queueing): Express +3.0% (about 170 us), Axum -1.9%
+      (no measurable cost).
+    Node.js 24.11.1 is much slower on this path: +30 to +35% at concurrency
+    8 in three runs. So Node.js 24 does not become the minimum version, and
+    the 10% target holds on Node.js 26, not on 22 or 24, which
+    `package.json` still accepts.

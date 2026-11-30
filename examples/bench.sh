@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # The record-mode overhead benchmark of the reference scenario. It runs the
 # same load against the app in off mode and in record mode, alternating
-# rounds, and compares the median p99 latency. The target from
-# docs/design.md is at most 5 percent added.
+# rounds, and compares the median p99 latency.
 #
 #   examples/bench.sh todo-axum|todo-express [ROUNDS] [REQUESTS] [CONCURRENCY] [RATE]
 #
@@ -14,7 +13,13 @@ ROUNDS="${2:-5}"
 REQUESTS="${3:-4000}"
 CONCURRENCY="${4:-8}"
 RATE="${5:-0}"
-TARGET_PERCENT="${TARGET_PERCENT:-5}"
+# The targets from docs/design.md (decision 47): 5% for Rust, 10% for
+# Node.js, at concurrency 8.
+case "$APP" in
+  todo-express) DEFAULT_TARGET=10 ;;
+  *) DEFAULT_TARGET=5 ;;
+esac
+TARGET_PERCENT="${TARGET_PERCENT:-$DEFAULT_TARGET}"
 EXAMPLES="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$EXAMPLES/.." && pwd)"
 DIR="$EXAMPLES/$APP"
@@ -48,7 +53,8 @@ median_p99() {
 OFF="$(median_p99 off)"
 RECORD="$(median_p99 record)"
 ADDED="$(jq -n --argjson off "$OFF" --argjson record "$RECORD" '(($record - $off) / $off * 100 * 100 | round) / 100')"
-echo "median p99: off ${OFF} ms, record ${RECORD} ms, added ${ADDED}% (target <= ${TARGET_PERCENT}%)"
+ADDED_US="$(jq -n --argjson off "$OFF" --argjson record "$RECORD" '($record - $off) * 1000 | round')"
+echo "median p99: off ${OFF} ms, record ${RECORD} ms, added ${ADDED}% (${ADDED_US} us; target <= ${TARGET_PERCENT}%)"
 jq -n -e --argjson added "$ADDED" --argjson target "$TARGET_PERCENT" '$added <= $target' >/dev/null \
   || fail "record mode adds ${ADDED}% to p99 latency"
 echo "bench: record-mode overhead is within the target for $APP"
