@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/record"]
+members = ["crates/record", "examples/todo-axum"]
 resolver = "3"
 
 [workspace.package]
