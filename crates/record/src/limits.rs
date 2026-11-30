@@ -39,3 +39,9 @@ pub const STALE_COMMITS: u32 = 50;
 pub const ID_CHARS: usize = 128;
 /// Characters in a short text field (route, error type, frame, message).
 pub const TEXT_CHARS: usize = 1_024;
+/// The supervisor reports memory pressure when cgroup memory use reaches
+/// this percentage of the cgroup limit.
+pub const MEMORY_PRESSURE_PERCENT: u64 = 90;
+/// How long the upload queue may drain at shutdown before the rest goes to
+/// the spool.
+pub const UPLOAD_DRAIN: Duration = Duration::from_secs(5);

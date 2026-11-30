@@ -10,7 +10,9 @@ mod error;
 mod sink;
 
 mod app;
+mod cgroup;
 mod sandbox;
+mod supervise;
 
 mod commands;
 
@@ -18,7 +20,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-use crate::commands::{check, debug, init, keep, list, mcp, port, remove, triage};
+use crate::commands::{check, debug, init, keep, list, mcp, port, remove, run, triage};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -52,6 +54,9 @@ enum Command {
     Remove(remove::Args),
     /// Group failures by error identity, or update one group.
     Triage(triage::Args),
+    /// Run the app as a child and report its crashes. Use it as the entry
+    /// point in a Dockerfile or a systemd unit.
+    Run(run::Args),
     /// Serve the CLI operations to agents over MCP on stdio.
     Mcp,
 }
@@ -71,6 +76,7 @@ fn main() -> ExitCode {
         Command::Port(args) => port::run(args, cli.json),
         Command::Remove(args) => remove::run(args, cli.json),
         Command::Triage(args) => triage::run(args, cli.json),
+        Command::Run(args) => run::run(args),
         Command::Mcp => mcp::run(),
     };
     result.unwrap_or_else(|error| {
