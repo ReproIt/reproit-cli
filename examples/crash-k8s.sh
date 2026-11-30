@@ -11,6 +11,11 @@ set -euo pipefail
 
 APP="${1:?usage: crash-k8s.sh todo-axum|todo-express}"
 SERVICE="${APP#todo-}"
+case "$SERVICE" in
+  axum) COMMAND='["todo-axum"]' ;;
+  express) COMMAND='["node", "src/server.ts"]' ;;
+  *) echo "unknown app $APP" >&2; exit 2 ;;
+esac
 EXAMPLES="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$EXAMPLES/.." && pwd)"
 CLUSTER="${CLUSTER:-reproit-step10}"
@@ -49,7 +54,7 @@ sed "s|http://minio:9000|http://127.0.0.1:$PORT|" "$EXAMPLES/crash/reproit-$SERV
 list() { (cd "$WORK/project" && "$ROOT/target/release/reproit" list --json); }
 
 kubectl delete pod "todo-$SERVICE" --ignore-not-found >/dev/null
-sed -e "s/APP/$SERVICE/g" -e "s/__REVISION__/$REVISION/" "$EXAMPLES/crash/k8s-app.yaml" | kubectl apply -f - >/dev/null
+sed -e "s/APP/$SERVICE/g" -e "s/__REVISION__/$REVISION/" -e "s|__COMMAND__|$COMMAND|" "$EXAMPLES/crash/k8s-app.yaml" | kubectl apply -f - >/dev/null
 kubectl wait --for=condition=Ready "pod/todo-$SERVICE" --timeout=600s >/dev/null
 before="$(list | jq '[.[] | select(.route == "GET /crash/memory")] | length')"
 kubectl run "curl-$SERVICE" --rm -i --restart=Never --image=curlimages/curl:8.11.1 --quiet -- \
@@ -61,11 +66,9 @@ for _ in $(seq 1 120); do
   [ -n "$reason" ] && break
   sleep 0.5
 done
-# OOMKilled when the kernel killed the whole container. When it killed only
-# the app, `reproit run` survives and exits with 128 + 9.
-[ "$reason" = OOMKilled ] || [ "$code" = 137 ] ||
-  fail "the container did not end by an out-of-memory kill (${reason:-none}, ${code:-none})"
-pass "the container ended by an out-of-memory kill ($reason, exit $code) and restarted with its emptyDir journal"
+[ "$reason" = OOMKilled ] ||
+  fail "the container was not OOMKilled (${reason:-none}, exit ${code:-none})"
+pass "the container was OOMKilled (exit $code) and restarted with its emptyDir journal"
 kubectl wait --for=condition=Ready "pod/todo-$SERVICE" --timeout=600s >/dev/null
 for _ in $(seq 1 60); do
   after="$(list | jq '[.[] | select(.route == "GET /crash/memory")] | length')"

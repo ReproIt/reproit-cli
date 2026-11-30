@@ -10,6 +10,9 @@ spec:
   containers:
     - name: app
       image: reproit-crash-APP:latest
+      # The app is the main process, so Kubernetes reports its OOM kill as
+      # OOMKilled. The SDK reports the crash from the emptyDir journal.
+      command: __COMMAND__
       imagePullPolicy: Never
       resources: {limits: {memory: 256Mi}}
       volumeMounts: [{name: journal, mountPath: /journal}]
