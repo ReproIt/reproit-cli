@@ -791,17 +791,29 @@ for each.
 44. **The TypeScript SDK reads the revision only in record mode.** It uses
     `REPROIT_REVISION`, then `.reproit-revision`, then `git rev-parse HEAD`
     with a 5-second limit. In replay, git may not run inside the sandbox.
-45. **The overhead target is met for Rust, not yet for Node.js.** Measured on
-    an M1 Ultra against live services, release builds, 7 alternating rounds,
-    median p99:
-    - Axum: +1.9% closed-loop (concurrency 8), +2.8% open-loop (2,000 req/s).
-    - Express: +9% closed-loop (runs from +4% to +12%), +20% open-loop
-      (noisy: the off-mode p99 alone ranges from 5 to 15 ms between rounds).
-    Record mode costs Express about 58 µs of event-loop CPU per request (80
-    before the work in items 39 and 41, the buffer bodies, and the digest
-    cache). An experiment that removed the hand-off to the engine
-    completely still gave +13.6%, so the remaining cost is in the hooks
-    themselves: promise wrappers, async context switches, and the patched
-    clock, timers, and environment. Meeting 5% on Node.js needs a redesign of
-    that path. `examples/bench.sh` takes a fifth argument, a request rate,
-    for the open-loop measure.
+45. **The overhead target is met for Rust, not for Node.js at high load.**
+    Measured on an M1 Ultra against live services, release builds, 7
+    alternating rounds, median p99, closed-loop at concurrency 8 (the Node.js
+    event loop about 65% busy in off mode):
+    - Axum: +1.9% (also +2.8% open-loop at 2,000 req/s).
+    - Express: +6% and +12.7% in two runs. Record-mode p99 is steady at about
+      5.0 to 5.3 ms; off-mode p99 swings from 4.4 to 5.7 ms between rounds.
+    At concurrency 4 both apps measure below zero (Express -7.9%, Axum
+    -2.6%): the benchmark cannot resolve a few percent at that load, so that
+    is not a pass. Record mode costs Express about 25 to 45 us of event-loop
+    CPU per request (80 at first). At 65% load a 5% p99 budget allows about
+    2 to 3% extra CPU, under 10 us per request, which the JavaScript hooks do
+    not reach: each request still pays for an async context, its body
+    capture, and its hooked calls. `examples/bench.sh` takes a fifth argument,
+    a request rate, for an open-loop measure.
+46. **The Node.js SDK keeps the ring of recent operations itself.** Encoding
+    each finished operation for the engine cost more event-loop time than the
+    request's own hooks. So `src/buffer.ts` keeps finished operations as
+    JavaScript objects, in a ring with the engine's limits (`limits()`). For
+    each operation it asks the engine `should_capture` (the engine's sampler
+    and rate limits still decide). Only for a captured operation does it
+    encode the startup operation, the ring, and the target, one operation per
+    event-loop turn so no request stalls behind it, and hand them to the
+    engine, which assembles, redacts, and uploads the capture as before.
+    Database rows are encoded only then: a row the app changes after the
+    query, before the capture, is stored as changed.

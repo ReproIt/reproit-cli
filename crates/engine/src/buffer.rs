@@ -21,8 +21,8 @@ use reproit_record::limits::{
     CHILD_OPERATIONS, EFFECTS_PER_OPERATION, FRAME_BYTES, PREFIX_BYTES, PREFIX_OPERATIONS,
 };
 use reproit_record::{
-    Call, Capture, CaptureId, Effect, Input, Label, Operation, OperationId, OperationKind, Outcome,
-    Replayability, Revision, encode_capture,
+    Call, Capture, CaptureId, Effect, ErrorIdentity, Input, Label, Operation, OperationId,
+    OperationKind, Outcome, Replayability, Revision, encode_capture,
 };
 use serde_json::Value;
 
@@ -204,29 +204,6 @@ impl Recorder {
         self.finish(operation, incomplete)
     }
 
-    /// Records a finished operation in one call. An SDK that collects the
-    /// effects itself (Node.js, where each call into the engine costs a
-    /// crossing) uses it instead of `begin`, `effect`, and `end`.
-    pub fn record(
-        &self,
-        mut operation: Operation,
-        incomplete: Option<String>,
-    ) -> Option<CaptureId> {
-        self.inject(Fault::End);
-        let mut incomplete = incomplete;
-        if operation.effects.len() > EFFECTS_PER_OPERATION {
-            operation.effects.truncate(EFFECTS_PER_OPERATION);
-            incomplete.get_or_insert_with(|| format!("more than {EFFECTS_PER_OPERATION} effects"));
-        }
-        if matches!(&operation.input, Input::Http { body, .. } if body.is_digest_only()) {
-            incomplete.get_or_insert_with(|| "inbound body above its limit".to_owned());
-        }
-        for (seq, effect) in operation.effects.iter_mut().enumerate() {
-            effect.seq = u32::try_from(seq).unwrap_or(u32::MAX);
-        }
-        self.finish(operation, incomplete)
-    }
-
     /// Keeps a finished operation in the ring buffer, and captures it when it
     /// fails or is sampled.
     fn finish(&self, operation: Operation, incomplete: Option<String>) -> Option<CaptureId> {
@@ -298,20 +275,43 @@ impl Recorder {
     }
 
     fn wanted(&self, operation: &Operation) -> bool {
+        let outcome = &operation.outcome;
+        self.wants(&operation.name, outcome.status, outcome.error.as_ref())
+    }
+
+    /// Whether a finished operation with this route, status, and failure is
+    /// captured. It counts against the sampling budget, so ask once per
+    /// operation. The Node.js SDK asks first and encodes only what is captured.
+    pub fn wants(&self, name: &str, status: u16, error: Option<&ErrorIdentity>) -> bool {
         let Ok(mut sampler) = self.sampler.lock() else {
             return false;
         };
         let now = Instant::now();
-        let outcome = &operation.outcome;
-        if outcome.is_failure() {
-            let key = outcome.error.as_ref().map_or_else(
-                || format!("{}:{}", operation.name, outcome.status),
-                reproit_record::ErrorIdentity::key,
-            );
+        if status >= 500 || error.is_some() {
+            let key = error.map_or_else(|| format!("{name}:{status}"), ErrorIdentity::key);
             sampler.allow_failure(&key, now)
         } else {
-            sampler.allow_success(&operation.name, outcome.status, now)
+            sampler.allow_success(name, status, now)
         }
+    }
+
+    /// Captures `target` with the startup operation and the earlier operations
+    /// an SDK kept itself (the Node.js SDK keeps its ring of recent operations
+    /// in JavaScript, so a request that is not captured is never encoded).
+    pub fn capture(
+        &self,
+        startup: Operation,
+        earlier: Vec<Operation>,
+        target: Operation,
+        incomplete: Option<String>,
+    ) -> Option<CaptureId> {
+        self.inject(Fault::End);
+        let ring = earlier
+            .into_iter()
+            .map(|operation| (operation, 0))
+            .collect();
+        let capture = self.assemble(startup, ring, target, incomplete)?;
+        self.submit(capture)
     }
 
     fn assemble(

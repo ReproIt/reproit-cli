@@ -9,7 +9,9 @@ import { fileURLToPath } from "node:url";
 
 interface Native {
   init(revision: string, version: string): string;
-  recordOperation(finishedJson: string, request: Buffer, response: Buffer): void;
+  shouldCapture(name: string, status: number, errorJson: string | null): boolean;
+  recordCapture(captureJson: string): void;
+  limits(): string;
   replayEffect(operation: string, seq: number, callJson: string): string;
   connectControl(version: string): void;
   nextOperation(): Promise<string | null>;

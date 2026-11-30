@@ -7,6 +7,7 @@
 // Opening connections is driver work that depends on pool state, not on the
 // app, so it is suppressed and never recorded.
 
+import { Lazy } from "../buffer.ts";
 import { bindCaller, currentMode, driverWork, effect, errorFromJson, HookError } from "../mode.ts";
 
 type Query = (...args: unknown[]) => unknown;
@@ -109,7 +110,8 @@ function hookedQuery(realQuery: Query): Query {
         // The app's own argument shape: a config object makes pg copy it.
         const shape = typeof args[0] === "string" ? [config.text, config.values] : [config];
         const result = await (realQuery.apply(this, shape) as Promise<unknown>);
-        return { recorded: resultJson(result), value: result };
+        // Encoded only if the operation is captured.
+        return { recorded: new Lazy(() => resultJson(result)), value: result };
       },
       resultOf,
     ).catch((error: unknown) => {

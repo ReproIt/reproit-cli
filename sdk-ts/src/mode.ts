@@ -13,6 +13,7 @@ import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { finish } from "./buffer.ts";
 import { type Call, EMPTY_BODY, type ErrorIdentity, type Mode, native, type RawOutcome, SDK_VERSION } from "./engine.ts";
 
 export interface OpContext {
@@ -112,9 +113,9 @@ export function markIncomplete(context: OpContext, reason: string): void {
 
 const NO_BYTES = Buffer.alloc(0);
 
-/** Record mode: hands the finished operation to the engine, which keeps it
- * in the ring buffer and captures it when it fails or is sampled. Bodies made
- * with `deferredBody` take their bytes from `request` and `response`. */
+/** Record mode: keeps the finished operation in the buffer, which hands it
+ * to the engine when the engine captures it. Bodies made with `deferredBody`
+ * take their bytes from `request` and `response`. */
 export function finishOperation(
   context: OpContext,
   input: { kind: string; input: unknown },
@@ -130,8 +131,10 @@ export function finishOperation(
     effects: context.effects,
     outcome,
     incomplete: context.incomplete,
+    request,
+    response,
   };
-  guarded(() => native.recordOperation(JSON.stringify(finished), request, response));
+  guarded(() => finish(finished));
 }
 
 export function nextHttpId(): string {

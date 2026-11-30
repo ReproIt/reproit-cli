@@ -27,7 +27,7 @@ use reproit_engine::redact::crypto_digest as engine_crypto_digest;
 use reproit_engine::serve::{
     ControlClient, ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayClient, ReplayError,
 };
-use reproit_record::limits::BODY_BYTES;
+use reproit_record::limits::{BODY_BYTES, EFFECTS_PER_OPERATION, PREFIX_BYTES, PREFIX_OPERATIONS};
 use reproit_record::{Body, Call, Effect, ErrorIdentity, Operation, OperationId, Outcome};
 use serde_json::{Value, json};
 
@@ -207,34 +207,68 @@ fn operation_of(finished: Finished, request: &[u8], response: &[u8]) -> Result<O
     })
 }
 
-/// Finished operations waiting for the recording thread. When full, an
-/// operation is dropped: the app must never wait for the SDK.
+/// Captures waiting for the recording thread. When full, a capture is
+/// dropped: the app must never wait for the SDK.
 const RECORD_QUEUE: usize = 4_096;
 
-/// One finished operation: its JSON, then the request and response bodies.
-type Finishing = (String, Vec<u8>, Vec<u8>);
+static RECORDING: OnceLock<SyncSender<String>> = OnceLock::new();
 
-static RECORDING: OnceLock<SyncSender<Finishing>> = OnceLock::new();
-
-/// Records one finished operation: one crossing per request. The engine
-/// work runs on a background thread, in completion order, off the event loop.
-/// The bodies come as buffers, so the SDK neither encodes nor escapes them.
+/// Whether a finished operation is captured. It uses the sampling budget, so
+/// the SDK asks once per operation and encodes only what is captured.
 #[napi]
-pub fn record_operation(finished_json: String, request: Buffer, response: Buffer) {
-    let Some(recorder) = recorder() else { return };
+pub fn should_capture(name: String, status: u32, error_json: Option<String>) -> bool {
+    let Some(recorder) = recorder() else {
+        return false;
+    };
+    let error: Option<ErrorIdentity> = error_json.and_then(|json| serde_json::from_str(&json).ok());
+    let status = u16::try_from(status).unwrap_or(u16::MAX);
+    let mut wanted = false;
+    guarded(|| {
+        wanted = recorder.wants(&name, status, error.as_ref());
+        Ok(())
+    });
+    wanted
+}
+
+#[derive(serde::Deserialize)]
+struct Captured {
+    startup: Finished,
+    earlier: Vec<Finished>,
+    target: Finished,
+}
+
+fn capture_of(json: &str) -> Result<()> {
+    let Some(recorder) = recorder() else {
+        return Ok(());
+    };
+    let captured: Captured = parse("capture", json)?;
+    let incomplete = captured.target.incomplete.clone();
+    let startup = operation_of(captured.startup, &[], &[])?;
+    let earlier = captured
+        .earlier
+        .into_iter()
+        .map(|finished| operation_of(finished, &[], &[]))
+        .collect::<Result<Vec<_>>>()?;
+    let target = operation_of(captured.target, &[], &[])?;
+    recorder.capture(startup, earlier, target, incomplete);
+    Ok(())
+}
+
+/// Captures one operation with the startup and the earlier operations the SDK
+/// kept. Assembly, redaction, and upload run on a background thread, so the
+/// event loop only sends the JSON.
+#[napi]
+pub fn record_capture(capture_json: String) {
+    if recorder().is_none() {
+        return;
+    }
     let sender = RECORDING.get_or_init(|| {
-        let (sender, receiver) = sync_channel::<Finishing>(RECORD_QUEUE);
+        let (sender, receiver) = sync_channel::<String>(RECORD_QUEUE);
         let spawned = std::thread::Builder::new()
             .name("reproit-record".into())
             .spawn(move || {
-                while let Ok((json, request, response)) = receiver.recv() {
-                    guarded(|| {
-                        let finished: Finished = parse("operation", &json)?;
-                        let incomplete = finished.incomplete.clone();
-                        let operation = operation_of(finished, &request, &response)?;
-                        recorder.record(operation, incomplete);
-                        Ok(())
-                    });
+                while let Ok(json) = receiver.recv() {
+                    guarded(|| capture_of(&json));
                 }
             });
         if spawned.is_err() {
@@ -242,7 +276,18 @@ pub fn record_operation(finished_json: String, request: Buffer, response: Buffer
         }
         sender
     });
-    let _ = sender.try_send((finished_json, request.to_vec(), response.to_vec()));
+    let _ = sender.try_send(capture_json);
+}
+
+/// The limits the SDK's ring of recent operations keeps, as JSON.
+#[napi]
+pub fn limits() -> String {
+    json!({
+        "prefix_operations": PREFIX_OPERATIONS,
+        "prefix_bytes": PREFIX_BYTES,
+        "effects_per_operation": EFFECTS_PER_OPERATION,
+    })
+    .to_string()
 }
 
 /// The recorded `{"position", "result"}` of a call, as JSON.
