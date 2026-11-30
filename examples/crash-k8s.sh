@@ -49,7 +49,7 @@ sed "s|http://minio:9000|http://127.0.0.1:$PORT|" "$EXAMPLES/crash/reproit-$SERV
 list() { (cd "$WORK/project" && "$ROOT/target/release/reproit" list --json); }
 
 kubectl delete pod "todo-$SERVICE" --ignore-not-found >/dev/null
-sed -e "s/APP/$SERVICE/g" -e "s/REVISION/$REVISION/" "$EXAMPLES/crash/k8s-app.yaml" | kubectl apply -f - >/dev/null
+sed -e "s/APP/$SERVICE/g" -e "s/__REVISION__/$REVISION/" "$EXAMPLES/crash/k8s-app.yaml" | kubectl apply -f - >/dev/null
 kubectl wait --for=condition=Ready "pod/todo-$SERVICE" --timeout=600s >/dev/null
 before="$(list | jq '[.[] | select(.route == "GET /crash/memory")] | length')"
 kubectl run "curl-$SERVICE" --rm -i --restart=Never --image=curlimages/curl:8.11.1 --quiet -- \

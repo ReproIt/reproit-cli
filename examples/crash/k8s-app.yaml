@@ -28,4 +28,4 @@ spec:
         - {name: AWS_ACCESS_KEY_ID, value: todo-access}
         - {name: AWS_SECRET_ACCESS_KEY, value: todo-secret-key}
         - {name: EXAMPLE_CRASH_ROUTES, value: "1"}
-        - {name: REPROIT_REVISION, value: "REVISION"}
+        - {name: REPROIT_REVISION, value: "__REVISION__"}
