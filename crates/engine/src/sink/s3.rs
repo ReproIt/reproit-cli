@@ -3,173 +3,120 @@
 use std::time::SystemTime;
 
 use aws_credential_types::Credentials;
-use aws_sigv4::http_request::{
-    PayloadChecksumKind, SignableBody, SignableRequest, SigningSettings, sign,
-};
+use aws_sigv4::http_request::{PayloadChecksumKind, SignableBody, SignableRequest};
+use aws_sigv4::http_request::{SigningSettings, sign};
 use aws_sigv4::sign::v4;
-use reproit_record::config::{Sink, SinkLocation};
-
-use super::http::{
-    self, Cached, Env, Expiring, OBJECT_BYTES, Response, credential, encode, http_url, object_name,
-    relative, xml_values,
-};
-use super::{Page, Remote, SinkError};
+use reproit_record::config::Sink;
 use reqwest::Method;
+
+use super::http::{self, Cached, Env, Expiring, Response, credential, encode, http_url};
+use super::http::{xml_value, xml_values};
+use super::{Opened, Page, Remote};
+
+type Found = Result<Expiring<Credentials>, String>;
 
 /// An S3-compatible bucket. Requests use path-style URLs and `SigV4` header
 /// signing.
-pub struct S3Store {
-    endpoint: String,
-    bucket: String,
-    prefix: String,
+struct S3Store {
+    bucket_url: String,
     region: String,
     env: Env,
     credentials: Cached<Credentials>,
 }
 
-impl S3Store {
-    pub(super) fn from_config(sink: &Sink, env: Env) -> Result<S3Store, SinkError> {
-        let Ok(SinkLocation::S3 { bucket, prefix }) = sink.location() else {
-            return Err(SinkError::Config(format!("[sink] url {:?}", sink.url)));
-        };
-        let region = (sink.region.clone())
-            .or_else(|| env("AWS_REGION"))
-            .or_else(|| env("AWS_DEFAULT_REGION"))
-            .unwrap_or_else(|| "us-east-1".into());
-        let endpoint = match &sink.endpoint {
-            Some(endpoint) => http_url("[sink] endpoint", endpoint).map_err(SinkError::Config)?,
-            None => format!("https://s3.{region}.amazonaws.com"),
-        };
-        Ok(S3Store {
-            endpoint,
-            bucket,
-            prefix,
-            region,
-            env,
-            credentials: Cached::new(),
-        })
-    }
-}
-
-impl Remote for S3Store {
-    fn sink(&self) -> &'static str {
-        "S3"
-    }
-
-    fn object(&self, method: &Method, key: &str, body: &[u8]) -> Response {
-        let name = encode(&object_name(&self.prefix, key), true);
-        self.send(
-            method,
-            &format!("{}/{}/{name}", self.endpoint, self.bucket),
-            body,
-        )
-    }
-
-    fn page(&self, prefix: &str, token: Option<&str>) -> Result<Page, SinkError> {
-        let full_prefix = encode(&object_name(&self.prefix, prefix), false);
-        let mut url = format!(
-            "{}/{}?list-type=2&prefix={full_prefix}",
-            self.endpoint, self.bucket
-        );
-        if let Some(token) = token {
-            url = format!("{url}&continuation-token={}", encode(token, false));
-        }
-        let page = http::checked("S3", "LIST", prefix, self.send(&Method::GET, &url, &[]))?;
-        let xml = String::from_utf8_lossy(&page);
-        let next = xml_values(&xml, "NextContinuationToken").into_iter().next();
-        Ok((relative(&self.prefix, xml_values(&xml, "Key")), next))
-    }
+pub(super) fn open(sink: &Sink, bucket: &str, env: Env) -> Opened {
+    let region = (sink.region.clone())
+        .or_else(|| env("AWS_REGION"))
+        .or_else(|| env("AWS_DEFAULT_REGION"))
+        .unwrap_or_else(|| "us-east-1".into());
+    let endpoint = http::endpoint(sink, &format!("https://s3.{region}.amazonaws.com"))?;
+    let (bucket_url, credentials) = (format!("{endpoint}/{bucket}"), Cached::new("AWS"));
+    Ok(Box::new(S3Store {
+        bucket_url,
+        region,
+        env,
+        credentials,
+    }))
 }
 
 impl S3Store {
     fn send(&self, method: &Method, url: &str, body: &[u8]) -> Response {
-        let credentials = self
-            .credentials
-            .get(|| aws_credentials(&self.env, &self.region))
-            .map_err(|e| e.to_string())?;
+        let fetch = || aws_credentials(&self.env, &self.region);
+        let identity = self.credentials.get(fetch)?.into();
         let mut settings = SigningSettings::default();
         settings.payload_checksum_kind = PayloadChecksumKind::XAmzSha256;
-        let identity = credentials.into();
-        let params = v4::SigningParams::builder()
-            .identity(&identity)
-            .region(&self.region)
-            .name("s3")
-            .time(SystemTime::now())
-            .settings(settings)
-            .build()
-            .map_err(|e| e.to_string())?
-            .into();
-        let signable = SignableRequest::new(
-            method.as_str(),
-            url,
-            std::iter::empty(),
-            SignableBody::Bytes(body),
-        )
-        .map_err(|e| e.to_string())?;
-        let (instructions, _) = sign(signable, &params)
-            .map_err(|e| e.to_string())?
-            .into_parts();
-        let mut request = http::client()?
-            .request(method.clone(), url)
-            .body(body.to_vec());
+        let params = v4::SigningParams::builder().identity(&identity);
+        let params = params.region(&self.region).name("s3").settings(settings);
+        let params = params.time(SystemTime::now()).build();
+        let params = params.map_err(|e| e.to_string())?;
+        let signable = SignableBody::Bytes(body);
+        let signable = SignableRequest::new(method.as_str(), url, std::iter::empty(), signable);
+        let signed = sign(signable.map_err(|e| e.to_string())?, &params.into());
+        let (instructions, _) = signed.map_err(|e| e.to_string())?.into_parts();
+        let mut request = http::client()?.request(method.clone(), url);
         for (name, value) in instructions.headers() {
             request = request.header(name, value);
         }
-        http::send(request, OBJECT_BYTES)
+        http::send(request.body(body.to_vec()), http::OBJECT_BYTES)
+    }
+}
+
+impl Remote for S3Store {
+    fn object(&self, method: &Method, name: &str, body: &[u8]) -> Response {
+        let url = format!("{}/{}", self.bucket_url, encode(name, true));
+        self.send(method, &url, body)
+    }
+
+    fn list(&self, prefix: &str, token: Option<&str>) -> Response {
+        let prefix = encode(prefix, false);
+        let mut url = format!("{}?list-type=2&prefix={prefix}", self.bucket_url);
+        if let Some(token) = token {
+            url = format!("{url}&continuation-token={}", encode(token, false));
+        }
+        self.send(&Method::GET, &url, &[])
+    }
+
+    fn parse(&self, page: &[u8]) -> Option<Page> {
+        let xml = String::from_utf8_lossy(page);
+        let next = xml_values(&xml, "NextContinuationToken").into_iter().next();
+        Some((xml_values(&xml, "Key"), next))
     }
 }
 
 /// The AWS default chain, in the order of the AWS SDKs: environment
 /// variables, the shared credentials file, web identity, the ECS container
 /// endpoint, and EC2 `IMDSv2`.
-fn aws_credentials(env: &Env, region: &str) -> Result<Expiring<Credentials>, SinkError> {
-    let fail = |reason: String| SinkError::Credentials(format!("AWS: {reason}"));
+fn aws_credentials(env: &Env, region: &str) -> Found {
     if let (Some(id), Some(secret)) = (env("AWS_ACCESS_KEY_ID"), env("AWS_SECRET_ACCESS_KEY")) {
-        return issue(id, secret, env("AWS_SESSION_TOKEN"), None).map_err(fail);
+        return issue(id, secret, env("AWS_SESSION_TOKEN"), None);
     }
-    if let Some(found) = profile(env).map_err(fail)? {
+    if let Some(found) = profile(env)? {
         return Ok(found);
     }
     if let (Some(file), Some(role)) = (env("AWS_WEB_IDENTITY_TOKEN_FILE"), env("AWS_ROLE_ARN")) {
-        return web_identity(env, &file, &role, region).map_err(fail);
+        return web_identity(env, &file, &role, region);
     }
-    let ecs = match (
-        env("AWS_CONTAINER_CREDENTIALS_FULL_URI"),
-        env("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"),
-    ) {
-        (Some(full), _) => Some(http_url("AWS_CONTAINER_CREDENTIALS_FULL_URI", &full)),
-        (None, Some(path)) if path.starts_with('/') => {
-            Some(Ok(format!("http://169.254.170.2{path}")))
+    if let Some(full) = env("AWS_CONTAINER_CREDENTIALS_FULL_URI") {
+        return ecs_credentials(env, &http_url("AWS_CONTAINER_CREDENTIALS_FULL_URI", &full)?);
+    }
+    if let Some(path) = env("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI") {
+        if !path.starts_with('/') {
+            return Err("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI is not a path".into());
         }
-        (None, Some(_)) => Some(Err(
-            "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI is not a path".into()
-        )),
-        (None, None) => None,
-    };
-    if let Some(url) = ecs {
-        return ecs_credentials(env, &url.map_err(fail)?).map_err(fail);
+        return ecs_credentials(env, &format!("http://169.254.170.2{path}"));
     }
     if env("AWS_EC2_METADATA_DISABLED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
-        return Err(fail(
-            "no credentials in the environment, a profile, or ECS".into(),
-        ));
+        return Err("no credentials in the environment, a profile, or ECS".into());
     }
-    imds(env).map_err(|e| fail(format!("no credentials found (EC2 IMDS: {e})")))
+    imds(env).map_err(|e| format!("no credentials found (EC2 IMDS: {e})"))
 }
 
-fn issue(
-    id: String,
-    secret: String,
-    token: Option<String>,
-    expiration: Option<&str>,
-) -> Result<Expiring<Credentials>, String> {
+fn issue(id: String, secret: String, token: Option<String>, at: Option<&str>) -> Found {
     if id.is_empty() || secret.is_empty() || token.as_ref().is_some_and(String::is_empty) {
         return Err("the credentials are incomplete".into());
     }
-    let expiry = match expiration {
-        Some(text) => Some(http::parse_utc(text).ok_or("the expiration is not a UTC time")?),
-        None => None,
-    };
+    let expiry = at.map(|at| http::parse_utc(at).ok_or("the expiration is not a UTC time"));
+    let expiry = expiry.transpose()?;
     Ok((
         Credentials::new(id, secret, token, expiry, "reproit"),
         expiry,
@@ -183,13 +130,12 @@ fn profile(env: &Env) -> Result<Option<Expiring<Credentials>>, String> {
         let home = env("HOME").or_else(|| env("USERPROFILE"))?;
         Some(format!("{home}/.aws/credentials"))
     });
-    let Some(text) = file.filter(|f| std::path::Path::new(f).is_file()) else {
+    let Some(file) = file.filter(|f| std::path::Path::new(f).is_file()) else {
         return Ok(None);
     };
-    let text = http::read_small(&text)?;
+    let text = http::read_small(&file)?;
     let wanted = env("AWS_PROFILE").unwrap_or_else(|| "default".into());
-    let mut section = String::new();
-    let mut values = std::collections::HashMap::new();
+    let (mut section, mut values) = (String::new(), std::collections::HashMap::new());
     for line in text.lines().map(str::trim) {
         if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             name.trim().clone_into(&mut section);
@@ -207,60 +153,40 @@ fn profile(env: &Env) -> Result<Option<Expiring<Credentials>>, String> {
 }
 
 /// EKS: trade the service account token for role credentials at STS.
-fn web_identity(
-    env: &Env,
-    file: &str,
-    role: &str,
-    region: &str,
-) -> Result<Expiring<Credentials>, String> {
-    let token = http::read_small(file)?;
+fn web_identity(env: &Env, file: &str, role: &str, region: &str) -> Found {
+    let token = encode(http::read_small(file)?.trim(), false);
     let sts = match env("AWS_ENDPOINT_URL_STS") {
         Some(url) => http_url("AWS_ENDPOINT_URL_STS", &url)?,
         None => format!("https://sts.{region}.amazonaws.com"),
     };
     let session = env("AWS_ROLE_SESSION_NAME").unwrap_or_else(|| "reproit".into());
+    let (role, session) = (encode(role, false), encode(&session, false));
     let form = format!(
-        "Action=AssumeRoleWithWebIdentity&Version=2011-06-15&RoleArn={}&RoleSessionName={}\
-         &WebIdentityToken={}",
-        encode(role, false),
-        encode(&session, false),
-        encode(token.trim(), false)
+        "Action=AssumeRoleWithWebIdentity&Version=2011-06-15&RoleArn={role}\
+         &RoleSessionName={session}&WebIdentityToken={token}"
     );
-    let request = http::client()?
-        .post(format!("{sts}/"))
-        .header("content-type", "application/x-www-form-urlencoded")
-        .body(form);
-    let body = credential(request)?;
+    let body = credential(http::post_form(format!("{sts}/"), form)?)?;
     let xml = String::from_utf8_lossy(&body);
-    let one = |tag| xml_values(&xml, tag).into_iter().next().unwrap_or_default();
-    let expiration = one("Expiration");
-    let (id, secret) = (one("AccessKeyId"), one("SecretAccessKey"));
-    issue(id, secret, Some(one("SessionToken")), Some(&expiration))
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct JsonCredentials {
-    access_key_id: String,
-    secret_access_key: String,
-    token: String,
-    expiration: String,
-}
-
-fn json_credentials(body: &[u8]) -> Result<Expiring<Credentials>, String> {
-    let json: JsonCredentials =
-        serde_json::from_slice(body).map_err(|_| "the credential response is not valid")?;
-    let expiration = json.expiration;
+    let value = |tag| xml_value(&xml, tag);
+    let (id, secret) = (value("AccessKeyId"), value("SecretAccessKey"));
     issue(
-        json.access_key_id,
-        json.secret_access_key,
-        Some(json.token),
-        Some(&expiration),
+        id,
+        secret,
+        Some(value("SessionToken")),
+        Some(&value("Expiration")),
     )
 }
 
+fn json_credentials(body: &[u8]) -> Found {
+    let invalid = "the credential response is not valid";
+    let json: serde_json::Value = serde_json::from_slice(body).map_err(|_| invalid)?;
+    let text = |field: &str| json[field].as_str().map(str::to_owned).ok_or(invalid);
+    let (id, secret) = (text("AccessKeyId")?, text("SecretAccessKey")?);
+    issue(id, secret, Some(text("Token")?), Some(&text("Expiration")?))
+}
+
 /// ECS and EKS Pod Identity: the container credentials endpoint.
-fn ecs_credentials(env: &Env, url: &str) -> Result<Expiring<Credentials>, String> {
+fn ecs_credentials(env: &Env, url: &str) -> Found {
     let token = match env("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE") {
         Some(file) => Some(http::read_small(&file)?.trim().to_owned()),
         None => env("AWS_CONTAINER_AUTHORIZATION_TOKEN"),
@@ -273,27 +199,21 @@ fn ecs_credentials(env: &Env, url: &str) -> Result<Expiring<Credentials>, String
 }
 
 /// EC2 `IMDSv2`: a session token first, then the credentials of the role.
-fn imds(env: &Env) -> Result<Expiring<Credentials>, String> {
+fn imds(env: &Env) -> Found {
     let base = match env("AWS_EC2_METADATA_SERVICE_ENDPOINT") {
         Some(url) => http_url("AWS_EC2_METADATA_SERVICE_ENDPOINT", &url)?,
         None => "http://169.254.169.254".into(),
     };
     let client = http::client()?;
-    let token = credential(
-        client
-            .put(format!("{base}/latest/api/token"))
-            .header("x-aws-ec2-metadata-token-ttl-seconds", "21600"),
-    )?;
+    let token = client.put(format!("{base}/latest/api/token"));
+    let token = credential(token.header("x-aws-ec2-metadata-token-ttl-seconds", "21600"))?;
     let token = String::from_utf8(token).map_err(|_| "the IMDS token is not text")?;
     let roles_url = format!("{base}/latest/meta-data/iam/security-credentials/");
     let get = |url: String| credential(client.get(url).header("x-aws-ec2-metadata-token", &token));
     let roles = String::from_utf8(get(roles_url.clone())?).unwrap_or_default();
     let role = roles.lines().next().unwrap_or_default().trim();
-    if role.is_empty()
-        || !role
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"+=,.@_-".contains(&b))
-    {
+    let valid = |b: u8| b.is_ascii_alphanumeric() || b"+=,.@_-".contains(&b);
+    if role.is_empty() || !role.bytes().all(valid) {
         return Err("the instance has no valid IAM role".into());
     }
     json_credentials(&get(format!("{roles_url}{role}"))?)
@@ -316,7 +236,7 @@ mod tests {
             endpoint: Some(stub.url.clone()),
             region: None,
         };
-        Store::S3(S3Store::from_config(&sink, stub::env(env)).unwrap())
+        Store::remote(&sink, sink.location().unwrap(), stub::env(env)).unwrap()
     }
 
     fn signed_with(stub: &Stub, key_id: &str) {

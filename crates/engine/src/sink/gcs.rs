@@ -1,81 +1,78 @@
 //! Google Cloud Storage through the JSON API, with Application Default
 //! Credentials.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use reproit_record::config::{Sink, SinkLocation};
+use reproit_record::config::Sink;
 use reqwest::Method;
+use reqwest::blocking::RequestBuilder;
 
-use super::http::{
-    self, Cached, Env, Expiring, OBJECT_BYTES, Response, bearer_token, credential, encode,
-    http_url, object_name, relative,
-};
-use super::{Page, Remote, SinkError};
+use super::http::{self, Cached, Env, Expiring, Response, encode, http_url};
+use super::{Opened, Page, Remote};
 
 const SCOPE: &str = "https://www.googleapis.com/auth/devstorage.read_write";
 
-pub struct GcsStore {
+struct GcsStore {
     endpoint: String,
     bucket: String,
-    prefix: String,
-    /// `STORAGE_EMULATOR_HOST` is set: the emulator needs no token, as with
-    /// the Google client libraries.
-    emulator: bool,
     env: Env,
-    token: Cached<String>,
+    /// `None` with `STORAGE_EMULATOR_HOST`: the emulator needs no token, as
+    /// with the Google client libraries.
+    token: Option<Cached<String>>,
+}
+
+pub(super) fn open(sink: &Sink, bucket: String, env: Env) -> Opened {
+    let scheme = |host: &str| if host.contains("://") { "" } else { "http://" };
+    let emulator = env("STORAGE_EMULATOR_HOST").map(|host| format!("{}{host}", scheme(&host)));
+    let token = emulator.is_none().then(|| Cached::new("GCP"));
+    let default = emulator.unwrap_or_else(|| "https://storage.googleapis.com".into());
+    let endpoint = http::endpoint(sink, &default)?;
+    Ok(Box::new(GcsStore {
+        endpoint,
+        bucket,
+        env,
+        token,
+    }))
 }
 
 impl GcsStore {
-    pub(super) fn from_config(sink: &Sink, env: Env) -> Result<GcsStore, SinkError> {
-        let Ok(SinkLocation::Gcs { bucket, prefix }) = sink.location() else {
-            return Err(SinkError::Config(format!("[sink] url {:?}", sink.url)));
-        };
-        let emulator = env("STORAGE_EMULATOR_HOST").map(|host| {
-            if host.contains("://") {
-                host
-            } else {
-                format!("http://{host}")
-            }
-        });
-        let endpoint = sink.endpoint.clone().or_else(|| emulator.clone());
-        let endpoint = match endpoint {
-            Some(url) => http_url("[sink] endpoint", &url).map_err(SinkError::Config)?,
-            None => "https://storage.googleapis.com".into(),
-        };
-        Ok(GcsStore {
-            endpoint,
-            bucket,
-            prefix,
-            emulator: emulator.is_some(),
-            env,
-            token: Cached::new(),
-        })
+    fn send(&self, method: Method, url: &str, body: &[u8]) -> Response {
+        let mut request = http::client()?.request(method, url);
+        if !body.is_empty() {
+            request = request.header("content-type", "application/json");
+            request = request.body(body.to_vec());
+        }
+        if let Some(token) = &self.token {
+            request = request.header("authorization", token.get(|| gcp_token(&self.env))?);
+        }
+        http::send(request, http::OBJECT_BYTES)
     }
 }
 
 impl Remote for GcsStore {
-    fn sink(&self) -> &'static str {
-        "GCS"
+    fn object(&self, method: &Method, name: &str, body: &[u8]) -> Response {
+        let (endpoint, bucket, name) = (&self.endpoint, &self.bucket, encode(name, false));
+        let object = format!("{endpoint}/storage/v1/b/{bucket}/o/{name}");
+        let upload = format!("{endpoint}/upload/storage/v1/b/{bucket}/o?uploadType=media");
+        match *method {
+            Method::PUT => self.send(Method::POST, &format!("{upload}&name={name}"), body),
+            Method::GET => self.send(Method::GET, &format!("{object}?alt=media"), body),
+            _ => self.send(method.clone(), &object, body),
+        }
     }
 
-    fn object(&self, method: &Method, key: &str, body: &[u8]) -> Response {
-        let name = encode(&object_name(&self.prefix, key), false);
-        let (endpoint, bucket) = (&self.endpoint, &self.bucket);
-        if *method == Method::PUT {
-            let url =
-                format!("{endpoint}/upload/storage/v1/b/{bucket}/o?uploadType=media&name={name}");
-            return self.send(Method::POST, &url, body);
+    fn list(&self, prefix: &str, token: Option<&str>) -> Response {
+        let (endpoint, bucket, prefix) = (&self.endpoint, &self.bucket, encode(prefix, false));
+        let mut url = format!("{endpoint}/storage/v1/b/{bucket}/o?prefix={prefix}");
+        if let Some(token) = token {
+            url = format!("{url}&pageToken={}", encode(token, false));
         }
-        let mut url = format!("{endpoint}/storage/v1/b/{bucket}/o/{name}");
-        if *method == Method::GET {
-            url.push_str("?alt=media");
-        }
-        self.send(method.clone(), &url, body)
+        self.send(Method::GET, &url, &[])
     }
 
-    fn page(&self, prefix: &str, token: Option<&str>) -> Result<Page, SinkError> {
+    fn parse(&self, page: &[u8]) -> Option<Page> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Listing {
@@ -87,71 +84,30 @@ impl Remote for GcsStore {
         struct Item {
             name: String,
         }
-        let full_prefix = encode(&object_name(&self.prefix, prefix), false);
-        let mut url = format!(
-            "{}/storage/v1/b/{}/o?prefix={full_prefix}",
-            self.endpoint, self.bucket
-        );
-        if let Some(token) = token {
-            url = format!("{url}&pageToken={}", encode(token, false));
-        }
-        let result = self.send(Method::GET, &url, &[]);
-        let page = http::checked("GCS", "LIST", prefix, result)?;
-        let listing: Listing = serde_json::from_slice(&page).map_err(|_| SinkError::Request {
-            sink: "GCS",
-            method: "LIST".into(),
-            key: prefix.to_owned(),
-            reason: "the list response is not valid".into(),
-        })?;
+        let listing: Listing = serde_json::from_slice(page).ok()?;
         let names = listing.items.into_iter().map(|item| item.name).collect();
-        Ok((relative(&self.prefix, names), listing.next_page_token))
-    }
-}
-
-impl GcsStore {
-    fn send(&self, method: Method, url: &str, body: &[u8]) -> Response {
-        let mut request = http::client()?.request(method, url);
-        if !body.is_empty() {
-            request = request
-                .header("content-type", "application/json")
-                .body(body.to_vec());
-        }
-        if !self.emulator {
-            let token = self
-                .token
-                .get(|| gcp_token(&self.env))
-                .map_err(|e| e.to_string())?;
-            request = request.header("authorization", token);
-        }
-        http::send(request, OBJECT_BYTES)
+        Some((names, listing.next_page_token))
     }
 }
 
 /// Application Default Credentials: a service account key file, or the
 /// metadata server of GCE, GKE, and Cloud Run.
-fn gcp_token(env: &Env) -> Result<Expiring<String>, SinkError> {
-    let fail = |reason: String| SinkError::Credentials(format!("GCP: {reason}"));
-    let body = if let Some(path) = env("GOOGLE_APPLICATION_CREDENTIALS") {
-        service_account(&path).map_err(fail)?
-    } else {
-        let host = env("GCE_METADATA_HOST").unwrap_or_else(|| "metadata.google.internal".into());
-        if !host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
-        {
-            return Err(fail("GCE_METADATA_HOST is not a host name".into()));
-        }
-        let url =
-            format!("http://{host}/computeMetadata/v1/instance/service-accounts/default/token");
-        let client = http::client().map_err(fail)?;
-        credential(client.get(url).header("metadata-flavor", "Google"))
-            .map_err(|e| fail(format!("metadata server: {e}")))?
-    };
-    bearer_token(&body).map_err(fail)
+fn gcp_token(env: &Env) -> Result<Expiring<String>, String> {
+    if let Some(path) = env("GOOGLE_APPLICATION_CREDENTIALS") {
+        return http::bearer(service_account(&path)?, "token endpoint");
+    }
+    let host = env("GCE_METADATA_HOST").unwrap_or_else(|| "metadata.google.internal".into());
+    let host_byte = |b: u8| b.is_ascii_alphanumeric() || b".-:[]".contains(&b);
+    if !host.bytes().all(host_byte) {
+        return Err("GCE_METADATA_HOST is not a host name".into());
+    }
+    let url = format!("http://{host}/computeMetadata/v1/instance/service-accounts/default/token");
+    let request = http::client()?.get(url).header("metadata-flavor", "Google");
+    http::bearer(request, "metadata server")
 }
 
-/// Signs an RS256 JWT with the key file and trades it for a token.
-fn service_account(path: &str) -> Result<Vec<u8>, String> {
+/// The token request: an RS256 JWT signed with the key file.
+fn service_account(path: &str) -> Result<RequestBuilder, String> {
     #[derive(serde::Deserialize)]
     struct KeyFile {
         r#type: String,
@@ -165,43 +121,30 @@ fn service_account(path: &str) -> Result<Vec<u8>, String> {
         return Err(format!("{path}: type {:?} is not supported", key.r#type));
     }
     let token_uri = http_url("token_uri", &key.token_uri)?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or(Duration::ZERO)
-        .as_secs();
+    let now = UNIX_EPOCH.elapsed().unwrap_or(Duration::ZERO).as_secs();
     let claims = serde_json::json!({
         "iss": key.client_email, "scope": SCOPE, "aud": token_uri,
         "iat": now, "exp": now + 3_600,
     });
-    let unsigned = format!(
-        "{}.{}",
-        URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT"}"#),
-        URL_SAFE_NO_PAD.encode(claims.to_string())
-    );
-    let signature = rs256(&key.private_key, unsigned.as_bytes())?;
+    let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT"}"#);
+    let unsigned = format!("{header}.{}", URL_SAFE_NO_PAD.encode(claims.to_string()));
+    let signature = URL_SAFE_NO_PAD.encode(rs256(&key.private_key, unsigned.as_bytes())?);
     let form = format!(
-        "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion={unsigned}.{}",
-        URL_SAFE_NO_PAD.encode(signature)
+        "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion={unsigned}.\
+         {signature}"
     );
-    let request = http::client()?
-        .post(token_uri)
-        .header("content-type", "application/x-www-form-urlencoded")
-        .body(form);
-    credential(request).map_err(|e| format!("token endpoint: {e}"))
+    http::post_form(token_uri, form)
 }
 
 fn rs256(pem: &str, message: &[u8]) -> Result<Vec<u8>, String> {
     use aws_lc_rs::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
-    let base64: String = pem
-        .lines()
-        .filter(|line| !line.starts_with("-----"))
-        .collect();
+    let base64: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
     let invalid = || "the private_key is not a PKCS #8 RSA key".to_owned();
     let der = STANDARD.decode(base64.trim()).map_err(|_| invalid())?;
     let pair = RsaKeyPair::from_pkcs8(&der).map_err(|_| invalid())?;
     let mut signature = vec![0; pair.public_modulus_len()];
     let random = aws_lc_rs::rand::SystemRandom::new();
-    pair.sign(&RSA_PKCS1_SHA256, &random, message, &mut signature)
+    (pair.sign(&RSA_PKCS1_SHA256, &random, message, &mut signature))
         .map_err(|_| "cannot sign the token request".to_owned())?;
     Ok(signature)
 }
@@ -225,7 +168,7 @@ mod tests {
             endpoint: Some(stub.url.clone()),
             region: None,
         };
-        Store::Gcs(GcsStore::from_config(&sink, stub::env(env)).unwrap())
+        Store::remote(&sink, sink.location().unwrap(), stub::env(env)).unwrap()
     }
 
     #[test]

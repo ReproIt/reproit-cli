@@ -8,9 +8,9 @@
 //! directory: a process claims a file by renaming it to `<order>.claim`, and
 //! only the process whose rename succeeds uploads it.
 
-use std::io::ErrorKind;
+use std::io::ErrorKind::NotFound;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reproit_record::limits::SPOOL_BYTES;
@@ -22,18 +22,9 @@ const PARTIAL: &str = "tmp";
 /// much longer than one upload attempt.
 const STALE: Duration = Duration::from_mins(10);
 
-/// What happened to one capture written to the spool.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Written {
-    pub(super) stored: bool,
-    /// Older captures deleted to make room.
-    pub(super) evicted: u64,
-}
-
-pub(super) struct Spool {
-    dir: PathBuf,
-    next: AtomicU64,
-}
+/// The spool directory, and the sequence number of the next file.
+#[derive(Default)]
+pub(super) struct Spool(PathBuf, AtomicU64);
 
 /// A spool file this process claimed.
 pub(super) struct Claim {
@@ -54,58 +45,51 @@ impl Claim {
     }
 }
 
+struct File {
+    path: PathBuf,
+    len: u64,
+    pending: bool,
+}
+
 impl Spool {
     pub(super) fn new(dir: PathBuf) -> Spool {
-        Spool {
-            dir,
-            next: AtomicU64::new(0),
-        }
+        Spool(dir, AtomicU64::new(0))
     }
 
     /// Writes one capture. When the spool would grow above `SPOOL_BYTES`,
-    /// the oldest captures are deleted first.
-    pub(super) fn write(&self, key: &str, bytes: &[u8]) -> Written {
+    /// the oldest captures are deleted first. Returns whether the capture
+    /// was stored, and the number of older captures deleted.
+    pub(super) fn write(&self, key: &str, bytes: &[u8]) -> (bool, u64) {
         let size = (key.len() + 1 + bytes.len()) as u64;
-        let mut written = Written {
-            stored: false,
-            evicted: 0,
-        };
         if key.contains('\n') || size > SPOOL_BYTES {
-            return written;
+            return (false, 0);
         }
-        let Ok(mut files) = self.scan() else {
-            return written;
+        let Ok(files) = self.scan() else {
+            return (false, 0);
         };
-        let mut total: u64 = files.iter().map(|file| file.size).sum();
-        files.retain(|file| file.pending);
-        let mut oldest = files.iter();
-        while total + size > SPOOL_BYTES {
-            let Some(file) = oldest.next() else {
-                return written;
-            };
-            if std::fs::remove_file(&file.path).is_ok() {
-                written.evicted += 1;
+        let (mut total, mut evicted) = (files.iter().map(|file| file.len).sum::<u64>(), 0);
+        for file in files.iter().filter(|file| file.pending) {
+            if total + size <= SPOOL_BYTES {
+                break;
             }
-            total -= file.size;
+            evicted += u64::from(std::fs::remove_file(&file.path).is_ok());
+            total -= file.len;
         }
-        let order = format!(
-            "{:013}-{}-{:06}",
-            now_ms(),
-            std::process::id(),
-            self.next.fetch_add(1, Ordering::Relaxed)
-        );
-        let partial = self.dir.join(format!("{order}.{PARTIAL}"));
-        let mut content = Vec::with_capacity(bytes.len() + key.len() + 1);
-        content.extend_from_slice(key.as_bytes());
-        content.push(b'\n');
-        content.extend_from_slice(bytes);
-        written.stored = std::fs::create_dir_all(&self.dir).is_ok()
-            && std::fs::write(&partial, content).is_ok()
+        if total + size > SPOOL_BYTES {
+            return (false, evicted);
+        }
+        let ms = UNIX_EPOCH.elapsed().map_or(0, |time| time.as_millis());
+        let (pid, sequence) = (std::process::id(), self.1.fetch_add(1, Relaxed));
+        let partial = self
+            .0
+            .join(format!("{ms:013}-{pid}-{sequence:06}.{PARTIAL}"));
+        let stored = std::fs::create_dir_all(&self.0).is_ok()
+            && std::fs::write(&partial, [key.as_bytes(), b"\n", bytes].concat()).is_ok()
             && std::fs::rename(&partial, partial.with_extension(PENDING)).is_ok();
-        if !written.stored {
+        if !stored {
             let _ = std::fs::remove_file(&partial);
         }
-        written
+        (stored, evicted)
     }
 
     /// Claims the oldest pending capture. `None` when the spool is empty.
@@ -117,15 +101,11 @@ impl Spool {
                 continue;
             }
             // The age of a claim is its modified time, which a rename keeps.
-            let touched = std::fs::File::options()
-                .write(true)
-                .open(&path)
-                .and_then(|handle| handle.set_modified(SystemTime::now()));
-            let content = std::fs::read(&path);
-            let parsed = content.ok().and_then(|content| {
-                let split = content.iter().position(|byte| *byte == b'\n')?;
-                let key = String::from_utf8(content[..split].to_vec()).ok()?;
-                Some((key, content[split + 1..].to_vec()))
+            let touched = std::fs::File::options().write(true).open(&path);
+            let touched = touched.and_then(|handle| handle.set_modified(SystemTime::now()));
+            let parsed = std::fs::read(&path).ok().and_then(|content| {
+                let (key, bytes) = content.split_at(content.iter().position(|b| *b == b'\n')?);
+                Some((String::from_utf8(key.to_vec()).ok()?, bytes[1..].to_vec()))
             });
             match (touched, parsed) {
                 (Ok(()), Some((key, bytes))) => return Some(Claim { path, key, bytes }),
@@ -139,22 +119,17 @@ impl Spool {
     /// Every spool file, oldest first. Stale claims become pending again and
     /// stale partial files are deleted.
     fn scan(&self) -> std::io::Result<Vec<File>> {
-        let entries = match std::fs::read_dir(&self.dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error),
+        let entries = match std::fs::read_dir(&self.0) {
+            Err(error) if error.kind() == NotFound => return Ok(Vec::new()),
+            entries => entries?,
         };
         let mut files = Vec::new();
         for entry in entries.filter_map(Result::ok) {
-            let mut path = entry.path();
-            let Ok(metadata) = entry.metadata() else {
+            let (mut path, Ok(metadata)) = (entry.path(), entry.metadata()) else {
                 continue;
             };
-            let stale = metadata
-                .modified()
-                .ok()
-                .and_then(|time| time.elapsed().ok())
-                .is_some_and(|age| age > STALE);
+            let old = |time: SystemTime| time.elapsed().is_ok_and(|age| age > STALE);
+            let stale = metadata.modified().is_ok_and(old);
             let mut pending = has_extension(&path, PENDING);
             if stale && has_extension(&path, PARTIAL) {
                 let _ = std::fs::remove_file(&path);
@@ -166,11 +141,8 @@ impl Spool {
                 path = target;
             }
             if pending || has_extension(&path, CLAIMED) {
-                files.push(File {
-                    path,
-                    size: metadata.len(),
-                    pending,
-                });
+                let len = metadata.len();
+                files.push(File { path, len, pending });
             }
         }
         files.sort_by(|a, b| a.path.file_name().cmp(&b.path.file_name()));
@@ -178,20 +150,8 @@ impl Spool {
     }
 }
 
-struct File {
-    path: PathBuf,
-    size: u64,
-    pending: bool,
-}
-
 fn has_extension(path: &Path, extension: &str) -> bool {
     path.extension().is_some_and(|ext| ext == extension)
-}
-
-fn now_ms() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |time| time.as_millis())
 }
 
 #[cfg(test)]
@@ -211,7 +171,7 @@ mod tests {
 
     /// Fills the spool to `extra` bytes above or below the real limit with
     /// eight files, then checks what one more file evicts.
-    fn fill(extra: i64) -> (tempfile::TempDir, Spool, Vec<Written>) {
+    fn fill(extra: i64) -> (tempfile::TempDir, Spool, Vec<(bool, u64)>) {
         let dir = tempfile::tempdir().unwrap();
         let spool = Spool::new(dir.path().to_path_buf());
         let file_bytes = SPOOL_BYTES / 8;
@@ -228,14 +188,18 @@ mod tests {
     #[test]
     fn spool_holds_exactly_the_limit() {
         let (dir, _spool, results) = fill(0);
-        assert!(results.iter().all(|w| w.stored && w.evicted == 0));
+        assert!(
+            results
+                .iter()
+                .all(|&(stored, evicted)| stored && evicted == 0)
+        );
         assert_eq!(pending(dir.path()), 8);
     }
 
     #[test]
     fn one_byte_above_the_limit_evicts_the_oldest() {
         let (dir, spool, results) = fill(1);
-        assert_eq!(results.last().unwrap().evicted, 1);
+        assert_eq!(results.last().unwrap().1, 1);
         assert_eq!(pending(dir.path()), 7);
         // The oldest is gone: the first claim is the second file written.
         let claim = spool.claim().unwrap();
@@ -247,7 +211,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let first = Spool::new(dir.path().to_path_buf());
         let second = Spool::new(dir.path().to_path_buf());
-        assert!(first.write(KEY, b"{}").stored);
+        assert!(first.write(KEY, b"{}").0);
         let claim = first.claim().unwrap();
         assert_eq!(
             (claim.key.as_str(), claim.bytes.as_slice()),

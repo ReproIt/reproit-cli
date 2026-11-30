@@ -5,8 +5,10 @@ use std::io::Read;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use reproit_record::config::Sink;
 use reqwest::StatusCode;
 use reqwest::blocking::{Client, RequestBuilder};
+use reqwest::redirect::Policy;
 
 use super::SinkError;
 
@@ -18,7 +20,6 @@ const METADATA_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const OBJECT_BYTES: usize = reproit_record::limits::CAPTURE_BYTES;
 /// A credential response or a key file.
 pub(super) const CREDENTIAL_BYTES: usize = 64 * 1024;
-/// Credentials are fetched again this long before they expire.
 const REFRESH_BEFORE: Duration = Duration::from_secs(300);
 
 /// Reads an environment variable. Tests give a fixed map instead of the
@@ -33,65 +34,32 @@ pub(super) fn process_env() -> Env {
 /// runtime thread, and the SDK opens the store during startup.
 pub(super) fn client() -> Result<&'static Client, String> {
     static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            Client::builder()
-                .connect_timeout(CONNECT_TIMEOUT)
-                .timeout(REQUEST_TIMEOUT)
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .map_err(|e| {
-                    // Usually no CA certificates: TLS roots come from the OS.
-                    // Said once, because every capture then goes to the spool.
-                    eprintln!(
-                        "reproit: the sink client cannot start ({e}): install CA certificates"
-                    );
-                    e.to_string()
-                })
+    let made = CLIENT.get_or_init(|| {
+        let builder = Client::builder().connect_timeout(CONNECT_TIMEOUT);
+        let builder = builder.timeout(REQUEST_TIMEOUT).redirect(Policy::none());
+        builder.build().map_err(|e| {
+            // Usually no CA certificates: TLS roots come from the OS.
+            // Said once, because every capture then goes to the spool.
+            eprintln!("reproit: the sink client cannot start ({e}): install CA certificates");
+            e.to_string()
         })
-        .as_ref()
-        .map_err(Clone::clone)
+    });
+    made.as_ref().map_err(Clone::clone)
 }
 
-/// A status and a body, or why the request failed.
 pub(super) type Response = Result<(StatusCode, Vec<u8>), String>;
 
 /// Sends a request and reads at most `limit` body bytes. The error text
 /// never contains the URL, because a URL can hold a SAS token.
 pub(super) fn send(request: RequestBuilder, limit: usize) -> Response {
     let response = request.send().map_err(|e| e.without_url().to_string())?;
-    let status = response.status();
-    let mut body = Vec::new();
-    response
-        .take(limit as u64 + 1)
-        .read_to_end(&mut body)
+    let (status, mut body) = (response.status(), Vec::new());
+    (response.take(limit as u64 + 1).read_to_end(&mut body))
         .map_err(|e| format!("cannot read the response: {}", e.kind()))?;
     if body.len() > limit {
         return Err(format!("the response is larger than {limit} bytes"));
     }
     Ok((status, body))
-}
-
-/// A response body with a success status, or an error with the status and
-/// the start of the body.
-pub(super) fn checked(
-    sink: &'static str,
-    method: &str,
-    key: &str,
-    result: Response,
-) -> Result<Vec<u8>, SinkError> {
-    let error = |reason| SinkError::Request {
-        sink,
-        method: method.to_owned(),
-        key: key.to_owned(),
-        reason,
-    };
-    let (status, body) = result.map_err(error)?;
-    if !status.is_success() {
-        let text: String = String::from_utf8_lossy(&body).chars().take(300).collect();
-        return Err(error(format!("status {status}: {text}")));
-    }
-    Ok(body)
 }
 
 /// A credential request with the metadata timeout. Only the status goes
@@ -104,6 +72,12 @@ pub(super) fn credential(request: RequestBuilder) -> Result<Vec<u8>, String> {
     Ok(body)
 }
 
+/// A POST of a URL-encoded form, which STS and OAuth token endpoints take.
+pub(super) fn post_form(url: String, form: String) -> Result<RequestBuilder, String> {
+    let request = client()?.post(url).body(form);
+    Ok(request.header("content-type", "application/x-www-form-urlencoded"))
+}
+
 /// A URL from the environment or a key file must be HTTP or HTTPS.
 pub(super) fn http_url(name: &str, value: &str) -> Result<String, String> {
     if value.starts_with("http://") || value.starts_with("https://") {
@@ -113,12 +87,16 @@ pub(super) fn http_url(name: &str, value: &str) -> Result<String, String> {
     }
 }
 
-/// Reads a small file named by an environment variable.
+pub(super) fn endpoint(sink: &Sink, default: &str) -> Result<String, SinkError> {
+    let url = sink.endpoint.as_deref().unwrap_or(default);
+    http_url("[sink] endpoint", url).map_err(SinkError::Config)
+}
+
+/// A key file or token file, bounded like a credential response.
 pub(super) fn read_small(path: &str) -> Result<String, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("cannot open {path}: {e}"))?;
-    let mut text = String::new();
-    file.take(CREDENTIAL_BYTES as u64 + 1)
-        .read_to_string(&mut text)
+    let (mut file, mut text) = (file.take(CREDENTIAL_BYTES as u64 + 1), String::new());
+    file.read_to_string(&mut text)
         .map_err(|e| format!("cannot read {path}: {e}"))?;
     if text.len() > CREDENTIAL_BYTES {
         return Err(format!("{path} is larger than {CREDENTIAL_BYTES} bytes"));
@@ -126,31 +104,34 @@ pub(super) fn read_small(path: &str) -> Result<String, String> {
     Ok(text)
 }
 
-/// A credential and the time it expires, fetched again before then.
-pub(super) struct Cached<T>(Mutex<Option<(T, Option<SystemTime>)>>);
-
 pub(super) type Expiring<T> = (T, Option<SystemTime>);
 
+/// The credential of one cloud, fetched again `REFRESH_BEFORE` it expires.
+/// An error names the cloud and never holds a secret.
+pub(super) struct Cached<T>(&'static str, Mutex<Option<Expiring<T>>>);
+
 impl<T: Clone> Cached<T> {
-    pub(super) fn new() -> Cached<T> {
-        Cached(Mutex::new(None))
+    pub(super) fn new(cloud: &'static str) -> Cached<T> {
+        Cached(cloud, Mutex::new(None))
     }
 
     pub(super) fn get(
         &self,
-        fetch: impl FnOnce() -> Result<Expiring<T>, SinkError>,
-    ) -> Result<T, SinkError> {
-        let mut cached = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        fetch: impl FnOnce() -> Result<Expiring<T>, String>,
+    ) -> Result<T, String> {
+        let mut cached = self.1.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((value, expiry)) = cached.as_ref()
             && expiry.is_none_or(|at| at > SystemTime::now() + REFRESH_BEFORE)
         {
             return Ok(value.clone());
         }
-        let fresh = fetch()?;
-        let value = fresh.0.clone();
-        *cached = Some(fresh);
-        Ok(value)
+        let fresh = fetch().map_err(|e| format!("credentials: {}: {e}", self.0))?;
+        Ok(cached.insert(fresh).0.clone())
     }
+}
+
+pub(super) fn bearer(request: RequestBuilder, from: &str) -> Result<Expiring<String>, String> {
+    bearer_token(&credential(request).map_err(|e| format!("{from}: {e}"))?)
 }
 
 /// An OAuth token response from GCP or Azure: `access_token`, and
@@ -158,8 +139,7 @@ impl<T: Clone> Cached<T> {
 pub(super) fn bearer_token(body: &[u8]) -> Result<Expiring<String>, String> {
     let value: serde_json::Value =
         serde_json::from_slice(body).map_err(|_| "the token response is not JSON".to_owned())?;
-    let token = value["access_token"]
-        .as_str()
+    let token = (value["access_token"].as_str())
         .filter(|token| !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic()))
         .ok_or("the token response has no valid access_token")?;
     let seconds = |field: &str| match &value[field] {
@@ -181,13 +161,11 @@ pub(super) fn parse_utc(text: &str) -> Option<SystemTime> {
     let shape = bytes.len() >= 20
         && text.ends_with('Z')
         && [4, 7, 10, 13, 16].map(|i| bytes[i]) == *b"--T::";
-    if !shape {
-        return None;
-    }
     let num = |range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
     let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
     let (hour, minute, second) = (num(11..13)?, num(14..16)?, num(17..19)?);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+    if !shape || !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59
+    {
         return None;
     }
     // Days from 1970-01-01 to the date in the proleptic Gregorian calendar.
@@ -203,52 +181,31 @@ pub(super) fn parse_utc(text: &str) -> Option<SystemTime> {
 
 /// The text of each `<tag>` element, with the XML escapes undone.
 pub(super) fn xml_values(xml: &str, tag: &str) -> Vec<String> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    xml.split(open.as_str())
-        .skip(1)
-        .filter_map(|part| part.split_once(close.as_str()).map(|(value, _)| value))
-        .map(|value| {
-            value
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&quot;", "\"")
-                .replace("&apos;", "'")
-                .replace("&amp;", "&")
-        })
-        .collect()
+    let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+    let values = xml.split(open.as_str()).skip(1);
+    let values = values.filter_map(|part| Some(part.split_once(close.as_str())?.0));
+    let unescape = |value: &str| {
+        let value = value.replace("&lt;", "<").replace("&gt;", ">");
+        let value = value.replace("&quot;", "\"").replace("&apos;", "'");
+        value.replace("&amp;", "&")
+    };
+    values.map(unescape).collect()
+}
+
+pub(super) fn xml_value(xml: &str, tag: &str) -> String {
+    xml_values(xml, tag).into_iter().next().unwrap_or_default()
 }
 
 /// Percent-encodes all bytes except the unreserved ones, and `/` when
 /// `keep_slash` is true.
 pub(super) fn encode(text: &str, keep_slash: bool) -> String {
-    text.bytes()
-        .map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                (byte as char).to_string()
-            }
-            b'/' if keep_slash => "/".to_owned(),
-            other => format!("%{other:02X}"),
-        })
-        .collect()
-}
-
-/// The object name of `key` under `prefix`.
-pub(super) fn object_name(prefix: &str, key: &str) -> String {
-    if prefix.is_empty() {
-        key.to_owned()
-    } else {
-        format!("{prefix}/{key}")
+    let keep = |b: u8| b.is_ascii_alphanumeric() || b"-_.~".contains(&b) || keep_slash && b == b'/';
+    let mut encoded = String::new();
+    for b in text.bytes() {
+        let kept = keep(b).then(|| char::from(b).to_string());
+        encoded += &kept.unwrap_or_else(|| format!("%{b:02X}"));
     }
-}
-
-/// The names under `prefix`, without it.
-pub(super) fn relative(prefix: &str, names: Vec<String>) -> Vec<String> {
-    let strip = object_name(prefix, "");
-    names
-        .into_iter()
-        .filter_map(|name| name.strip_prefix(strip.as_str()).map(str::to_owned))
-        .collect()
+    encoded
 }
 
 #[cfg(test)]
@@ -346,7 +303,7 @@ mod tests {
 
     #[test]
     fn cached_values_refresh_before_expiry() {
-        let cache = Cached::new();
+        let cache = Cached::new("test");
         let mut fetches = 0;
         let soon = Some(SystemTime::now() + Duration::from_secs(60));
         for _ in 0..2 {
