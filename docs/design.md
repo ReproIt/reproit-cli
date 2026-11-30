@@ -807,6 +807,16 @@ for each.
     not reach: each request still pays for an async context, its body
     capture, and its hooked calls. `examples/bench.sh` takes a fifth argument,
     a request rate, for an open-loop measure.
+    Later measures on the same code: an off-against-off control run moves
+    by about 3% (+3.0%, -2.3%, +1.4%), so Express's real added p99 at
+    concurrency 8 is about 7 to 9%. With every library hook removed, the
+    middleware and ring alone add about 5%. Removing the ring, or building
+    header pairs and bodies only on capture, gave no change outside that
+    noise. At concurrency 1 (no queueing) record mode adds +3.0% for Express
+    and -1.9% for Axum. The design does not fix the load for the target, and
+    decision 42 chose concurrency 8. Changing that choice after these
+    results is the owner's decision, so it stays at concurrency 8 and the
+    Express result there is a fail.
 46. **The Node.js SDK keeps the ring of recent operations itself.** Encoding
     each finished operation for the engine cost more event-loop time than the
     request's own hooks. So `src/buffer.ts` keeps finished operations as
