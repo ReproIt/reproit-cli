@@ -973,3 +973,75 @@ for each.
       (no measurable cost).
     The backlog has the follow-up: native per-call bookkeeping, measured
     against this baseline.
+48. **Journal file format.** One file per process,
+    `<journal dir>/<start ms>-<pid>-<random>.journal`, of exactly 8 MiB
+    (`JOURNAL_BYTES`), mode 0600 in a 0700 directory. It has a 4 KiB header
+    (magic, state, active ring half, lossy flag, and the process metadata:
+    revision, runtime, SDK version, pid, start time, and the cgroup memory
+    limit), a 1 MiB startup area, and two ring halves of about 3.5 MiB. The
+    startup operation is written to its own area, so the ring never
+    overwrites it. When the active half is full, the other half starts again,
+    and a reader reads the older half, then the active half. So the prefix
+    holds at least one full half of recent operations. A record is a 4-byte
+    length and then JSON. The writer writes the JSON, then a zero length after
+    it, then the length, so a reader never sees a partial record. A record
+    that does not fit sets the lossy flag, and every capture from that
+    journal is `incomplete`.
+49. **A lock tells a live journal from an ended one.** The process holds an
+    exclusive file lock (`File::try_lock`) on its journal while it runs. A
+    reader that can lock a journal knows that its process ended. It reads the
+    journal and deletes it while it holds the lock, so two readers never
+    report the same crash. A scan reads at most 64 journals.
+50. **The journal holds unredacted data.** Redaction replaces a secret in
+    every part of a capture, so it needs the whole capture. The journal is
+    like the process memory: private to the user, never uploaded, and deleted
+    after it is read. Each capture made from it is redacted before it is
+    uploaded or spooled.
+51. **What the journal keeps.** Records are `begin` (name, parent, input),
+    `input` (a body or route known later), `effect`, `incomplete`, `end`
+    (status and error identity only), and `fatal` (the error identity of a
+    panic or uncaught exception). So the earlier operations of a crash
+    capture have no response headers or body. Compare uses only the target.
+    The Node.js SDK journals an HTTP request when it arrives, and again with
+    its body when the body is read. Express knows the route template only at
+    the end of a request, so a Node.js crash capture names the raw path.
+52. **The Node.js SDK journals with one addon call per record.** Each hook
+    sends its record as a JSON string to `journalWrite`. A database result
+    that the SDK encodes only for a capture (decision 46) is encoded at once
+    for the journal, because a crash can come before the capture.
+53. **Crash captures.** `Capture` has an optional `crash`: the source
+    (`crashed` or `memory_pressure`), the kind (`signal` with a portable name,
+    `exit_code`, `out_of_memory`, or `unknown`), the cgroup memory limit, and
+    the peak memory seen. The target outcome is status 500 with the error
+    identity `crashed:<kind>` (for example `crashed:SIGSEGV`) or
+    `memory_pressure`, and the route. A fatal record adds its frame and
+    message. When a fatal record names an unfinished operation, only that
+    operation is captured: the others were stopped by it. A journal gives at
+    most 16 captures (`UPLOAD_CAPTURES`). A crash during startup gives no
+    capture, because replay needs the finished startup operation.
+54. **Crash kind without the supervisor is `unknown`.** The SDK reads the
+    journals of ended processes at its next start and cannot see how they
+    ended. Replay counts any abnormal end of the target as the same crash,
+    and a peak memory at or above the recorded limit too.
+55. **A `SIGKILL` that is not an out-of-memory kill is `incomplete`.** The
+    supervisor sees the cgroup `oom_kill` count. A `SIGKILL` without it came
+    from outside the process, and replay cannot reproduce it, so the capture
+    is `incomplete` and never gives a false `fixed`.
+56. **Crash replay.** The CLI maps the exit status of the replayed app to the
+    same portable kinds: Unix signal names, and Windows NTSTATUS codes with
+    the same meaning (access violation to `SIGSEGV`, fast fail and abort to
+    `SIGABRT`). The Windows sandbox helper now exits with the full 32-bit
+    status of the app. The SDK reports the peak memory of its process with
+    each replayed outcome (`getrusage` on Unix, `GetProcessMemoryInfo` on
+    Windows), in both SDKs through the engine. The verdict of a crash
+    capture is `still_fails` when the app ends the same way during the
+    target, or when an out-of-memory or unknown crash reaches the recorded
+    limit. It is `fixed` when the target completes without a failure, and
+    `different_failure` otherwise. A kept fixed crash compares as before.
+57. **Crash routes in the examples.** The examples have test-only routes
+    under `/crash/` when `EXAMPLE_CRASH_ROUTES` is set. The Rust fatal panic
+    is a panic inside an `extern "C"` function, which cannot unwind and so
+    aborts, as with `panic = "abort"`. The Rust build script takes
+    `REPROIT_REVISION` from the environment before it asks git, so a
+    container build without `.git` has a revision. `reproit init` writes the
+    same build script.
