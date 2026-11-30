@@ -36,7 +36,7 @@ pub struct Args {
     pub no_sandbox: bool,
     #[arg(long)]
     pub no_build: bool,
-    /// Keep a failure without shrinking it.
+    /// Keep the capture without shrinking it.
     #[arg(long)]
     pub no_minimize: bool,
 }
@@ -92,15 +92,22 @@ pub fn keep_one(
         reason: format!("not kept: replay gives {}: {why}", comparison.verdict),
     };
     let prefix_before = capture.prefix.len();
-    match (capture.label, comparison.verdict, &end) {
-        (Label::Failure, Verdict::StillFails, _) if shrink => {
-            capture = minimize::shrink(project, &capture, options)?;
-        }
-        (Label::Success, Verdict::Same, _) | (Label::Failure, Verdict::StillFails, _) => {}
-        (_, Verdict::Changed | Verdict::Fixed, ReplayEnd::Outcome { outcome, .. }) => {
+    // The verdict the kept check must hold from now on.
+    let holds = match (capture.label, comparison.verdict, &end) {
+        (Label::Success, Verdict::Same, _) => Verdict::Same,
+        (Label::Failure, Verdict::StillFails, _) => Verdict::StillFails,
+        (label, Verdict::Changed | Verdict::Fixed, ReplayEnd::Outcome { outcome, .. }) => {
             capture.expected = outcome.clone();
+            if label == Label::Failure {
+                Verdict::Fixed
+            } else {
+                Verdict::Same
+            }
         }
         _ => return Err(refuse(&comparison.detail)),
+    };
+    if shrink {
+        capture = minimize::shrink(project, &capture, options, holds)?;
     }
     let findings = scan(&capture);
     if !findings.is_empty() {

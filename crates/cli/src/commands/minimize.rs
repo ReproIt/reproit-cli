@@ -1,7 +1,8 @@
-//! Shrinks a failure before it is kept: delta debugging on the prefix
+//! Shrinks a capture before it is kept: delta debugging on the prefix
 //! operations, then on the JSON fields of the target body. A step is kept
-//! only when replay still gives the same failure (`still_fails`), so a step
-//! that makes replay diverge is rejected. The replay budget is
+//! only when replay still gives the verdict the check must hold
+//! (`still_fails` for a failure, `same` for a success), so a step that makes
+//! replay diverge is rejected. The replay budget is
 //! `MINIMIZER_REPLAYS`.
 
 use std::collections::HashSet;
@@ -19,15 +20,13 @@ pub fn shrink(
     project: &Project,
     capture: &Capture,
     options: &ReplayOptions,
+    holds: Verdict,
 ) -> Result<Capture, CliError> {
     let mut budget = MINIMIZER_REPLAYS;
     let mut failure: Option<CliError> = None;
     let mut reproduces = |candidate: &Capture| -> bool {
         match app::replay(project, candidate, options) {
-            Ok(end) => {
-                compare(candidate, &end, &project.config.compare.ignore).verdict
-                    == Verdict::StillFails
-            }
+            Ok(end) => compare(candidate, &end, &project.config.compare.ignore).verdict == holds,
             Err(error) => {
                 failure.get_or_insert(error);
                 false
