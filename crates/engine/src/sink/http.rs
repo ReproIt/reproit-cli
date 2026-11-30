@@ -40,7 +40,14 @@ pub(super) fn client() -> Result<&'static Client, String> {
                 .timeout(REQUEST_TIMEOUT)
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
-                .map_err(|e| e.to_string())
+                .map_err(|e| {
+                    // Usually no CA certificates: TLS roots come from the OS.
+                    // Said once, because every capture then goes to the spool.
+                    eprintln!(
+                        "reproit: the sink client cannot start ({e}): install CA certificates"
+                    );
+                    e.to_string()
+                })
         })
         .as_ref()
         .map_err(Clone::clone)

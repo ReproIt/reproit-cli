@@ -164,6 +164,7 @@ fn crash_kind(ending: Ending, out_of_memory: bool) -> Option<CrashKind> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn signal(name: &str) -> CrashKind {
         CrashKind::Signal { name: name.into() }
     }

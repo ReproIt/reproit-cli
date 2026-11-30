@@ -33,6 +33,8 @@ RUN cp /tmp/libreproit_node.so "sdk-ts/native/reproit.linux-$(node -p process.ar
     && cd ../examples/todo-express && npm ci --omit=dev
 
 FROM node:26-bookworm-slim AS express
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=rust /out/reproit /usr/local/bin/
 COPY --from=node-build /src/sdk-ts /src/sdk-ts
 COPY --from=node-build /src/examples/todo-express /src/examples/todo-express

@@ -58,8 +58,9 @@ for _ in $(seq 1 50); do
   sleep 0.2
 done
 build_app
-REPROIT_REVISION="$(git rev-parse HEAD)" "${COMPOSE[@]}" build -q "$SERVICE"
+REPROIT_REVISION="$(git rev-parse HEAD)"
 export REPROIT_REVISION
+"${COMPOSE[@]}" build -q "$SERVICE"
 cd "$DIR"
 
 crash_ids() { # route: capture IDs for the route, oldest first
