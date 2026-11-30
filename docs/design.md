@@ -1114,3 +1114,55 @@ for each.
     `SIGTERM`. On `exit` it writes the queued captures to the spool with no
     network, and an exit with code 0 marks the journal clean. A capture that
     the event loop is still encoding when the process ends is lost.
+67. **`reproit run` exit code.** The supervisor exits with the exit code of
+    the child. When signal N kills the child on Unix, the supervisor exits
+    with 128 + N, as shells do. It never raises the signal on itself, so it
+    never dumps core. On Windows the full 32-bit exit code passes through. A
+    program that is not found gives 127, and one that cannot start gives 126.
+68. **Signals on Unix.** The supervisor blocks `TERM`, `INT`, `HUP`, `QUIT`,
+    `USR1`, `USR2`, `WINCH`, `ALRM`, and `CONT` in every thread, and one
+    thread takes them with `sigwait` and sends them to the child. The child
+    starts with them unblocked again (macOS keeps the mask over `exec`). It
+    does not forward fault signals, `KILL`, or the stop signals. It sees the
+    end of the child with `waitid(WNOWAIT)` and stops forwarding before it
+    reaps the child, so no signal reaches a reused PID. As PID 1 on Linux it
+    also reaps orphans, as tini does. The child stays in the supervisor's
+    process group, so in a terminal Ctrl-C can reach the child twice.
+    Containers and systemd have no terminal.
+69. **Windows stop path.** The child shares the console, so Ctrl-C,
+    Ctrl-Break, close, and shutdown reach it directly, and the child decides.
+    The supervisor uses a console handler, not the ignore flag, which the
+    child would inherit. For close, logoff, and shutdown the handler waits
+    for the child, within the Windows time limit. The child is in a job
+    object that ends it when the supervisor ends.
+70. **One map of crash kinds.** `cli/crash.rs` maps an exit to a portable
+    kind for `reproit run` and for replay. Windows codes: `0xC0000005` and
+    `0xC00000FD` to `SIGSEGV`, `0xC0000006` to `SIGBUS`, `0xC000001D` and
+    `0xC0000096` to `SIGILL`, `0xC000008C` to `0xC0000095` to `SIGFPE`,
+    `0xC0000409`, `0xC0000602`, and exit code 3 to `SIGABRT`, `0xC000013A`
+    to `SIGINT`, and `0xC0000017` to out of memory. A program that exits
+    with 3 on purpose is reported as `SIGABRT`.
+71. **Out of memory in the supervisor.** The kind is `out_of_memory` when
+    the `oom_kill` count in `memory.events` went up while the child ran. The
+    limit is `memory.max`, and the peak is `memory.peak`, or the highest
+    polled `memory.current` on kernels without `memory.peak`. The cgroup
+    directory comes from `/proc/self/cgroup` and the cgroup2 mount in
+    `/proc/self/mountinfo` (`memory::Cgroup`, one reader for the SDK and the
+    supervisor). A limit of `max` turns polling off.
+72. **Pressure polling.** The supervisor reads `memory.current` every 50 ms
+    and reports once per episode, at 90% of the limit or more. The next
+    episode starts only after use falls below 90%. Each read costs about
+    150 us of kernel time on a 20-core host, so 50 ms costs about 0.35% of
+    one core (25 ms costs about 0.6%). An operation reported for pressure is
+    not reported again when the process then crashes.
+73. **The supervisor never harms the child.** Every reporter call runs inside
+    `catch_unwind`. After a failure the reporter is dropped with one warning.
+    The supervisor calls `finish` with the 5 s drain on every exit, also on
+    exit 0, so pressure captures can upload.
+74. **Size budget counts code lines.** The budget in "Build order" counts the
+    lines of each `src` file before its `#[cfg(test)]` module, without blank
+    lines and comment lines. Step 10 adds the journal, the supervisor, three
+    sinks with their credential chains, the spool, and crash replay, and the
+    comments that explain them. Counting comments would make the budget a
+    reason to remove explanations. The physical line counts are reported
+    too.
