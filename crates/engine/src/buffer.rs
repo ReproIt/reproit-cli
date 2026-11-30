@@ -5,15 +5,14 @@
 //! it and hands it to the uploader.
 //!
 //! The SDK calls this from hooked code, so nothing here may block for long or
-//! fail the app. The SDK catches panics; the buffer reports problems by
+//! fail the app. The SDK catches panics. The buffer reports problems by
 //! dropping the capture and counting it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
-
-use std::path::{Path, PathBuf};
+use std::time::{Instant, UNIX_EPOCH};
 
 use reproit_record::config::{self, Config, JsonPath};
 use reproit_record::encode::to_canonical;
@@ -21,12 +20,14 @@ use reproit_record::limits::{
     CHILD_OPERATIONS, EFFECTS_PER_OPERATION, FRAME_BYTES, PREFIX_BYTES, PREFIX_OPERATIONS,
 };
 use reproit_record::{
-    Call, Capture, CaptureId, CrashKind, CrashSource, Effect, ErrorIdentity, Input, Label,
-    Operation, OperationId, OperationKind, Outcome, Replayability, Revision, encode_capture,
+    Body, Call, Capture, CaptureId, CrashKind, Effect, ErrorIdentity, Input, Label, Operation,
+    OperationId, OperationKind, Outcome, Replayability, Revision, encode_capture,
 };
 use serde_json::Value;
 
-use crate::journal::{self, CrashCapture, Journal, Meta, Record as JournalRecord};
+use crate::journal::{
+    self, CrashCapture, CrashReporter, Journal, Memory, Meta, Open, Record as JournalRecord,
+};
 use crate::memory::Cgroup;
 use crate::redact::Redactor;
 use crate::sample::Sampler;
@@ -39,18 +40,6 @@ pub enum Fault {
     Effect,
     End,
     Sink,
-}
-
-impl Fault {
-    pub fn from_env_value(value: &str) -> Option<Fault> {
-        match value {
-            "begin" => Some(Fault::Begin),
-            "effect" => Some(Fault::Effect),
-            "end" => Some(Fault::End),
-            "sink" => Some(Fault::Sink),
-            _ => None,
-        }
-    }
 }
 
 pub struct RecordSettings {
@@ -82,39 +71,23 @@ struct State {
     ring_bytes: usize,
 }
 
-struct Open {
-    name: String,
-    parent: Option<OperationId>,
-    input: Input,
-    effects: Vec<Effect>,
-    incomplete: Option<String>,
-}
-
 impl Recorder {
     /// The recorder the SDKs use: `reproit.toml` from `REPROIT_CONFIG` or the
     /// working directory (defaults when there is none), its sink, and the
-    /// fault switch `REPROIT_FAULT`.
+    /// fault switch `REPROIT_FAULT`. It first reports the crashes of ended
+    /// processes, then starts this process's journal.
     pub fn from_environment(
         revision: &str,
         runtime: &str,
         sdk_version: &str,
     ) -> Result<Recorder, String> {
-        let mut recorder = Recorder::configured(revision, runtime, sdk_version)?;
-        let dir = journal::dir();
-        let crashes: Vec<CrashCapture> = journal::scan(&dir, true)
-            .into_iter()
-            .filter(|(_, recovered)| !recovered.clean)
-            .flat_map(|(_, recovered)| {
-                journal::crash_captures(
-                    recovered,
-                    CrashSource::Crashed,
-                    &CrashKind::Unknown,
-                    None,
-                    &[],
-                )
-            })
-            .collect();
-        recorder.submit_crashes(crashes);
+        let reporter = CrashReporter {
+            dir: journal::dir(),
+            recorder: Recorder::configured(revision, runtime, sdk_version)?,
+            reported: HashMap::new(),
+        };
+        reporter.report_ended(&CrashKind::Unknown, Memory::default());
+        let (dir, mut recorder) = (reporter.dir, reporter.recorder);
         let meta = Meta {
             revision: revision.to_owned(),
             runtime: runtime.to_owned(),
@@ -130,13 +103,11 @@ impl Recorder {
         Ok(recorder)
     }
 
-    /// The recorder the supervisor uses: it only makes crash captures from
-    /// journals, which carry their own revision.
-    pub fn for_crashes() -> Result<Recorder, String> {
-        Recorder::configured("0000000", "", "")
-    }
-
-    fn configured(revision: &str, runtime: &str, sdk_version: &str) -> Result<Recorder, String> {
+    pub(crate) fn configured(
+        revision: &str,
+        runtime: &str,
+        sdk_version: &str,
+    ) -> Result<Recorder, String> {
         let revision = Revision::try_from(revision.to_owned())?;
         let config_path = std::env::var("REPROIT_CONFIG")
             .map_or_else(|_| PathBuf::from(config::FILE_NAME), PathBuf::from);
@@ -151,25 +122,24 @@ impl Recorder {
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
         let store = Store::open(config.as_ref().and_then(|c| c.sink.as_ref()), &root)
             .map_err(|error| error.to_string())?;
-        let fault = std::env::var("REPROIT_FAULT")
-            .ok()
-            .and_then(|value| Fault::from_env_value(&value));
+        let fault = match std::env::var("REPROIT_FAULT").as_deref() {
+            Ok("begin") => Some(Fault::Begin),
+            Ok("effect") => Some(Fault::Effect),
+            Ok("end") => Some(Fault::End),
+            Ok("sink") => Some(Fault::Sink),
+            _ => None,
+        };
+        let redact = config.map(|c| c.redact).unwrap_or_default();
         let settings = RecordSettings {
             revision,
             runtime: runtime.to_owned(),
             sdk_version: sdk_version.to_owned(),
-            redact_fields: config
-                .as_ref()
-                .map(|c| c.redact.fields.clone())
-                .unwrap_or_default(),
-            keep_env: config.map(|c| c.redact.keep_env).unwrap_or_default(),
+            redact_fields: redact.fields,
+            keep_env: redact.keep_env,
             fault,
         };
-        let uploader = Uploader::start(
-            store,
-            crate::journal::dir().join("spool"),
-            fault == Some(Fault::Sink),
-        );
+        let spool = journal::dir().join("spool");
+        let uploader = Uploader::start(store, spool, fault == Some(Fault::Sink));
         Ok(Recorder::new(settings, uploader))
     }
 
@@ -193,7 +163,7 @@ impl Recorder {
         self.journal.as_ref()
     }
 
-    /// Writes a record when there is a journal. The record is made only then.
+    /// The record is made only when there is a journal.
     fn journal_write(&self, record: impl FnOnce() -> JournalRecord) {
         if let Some(journal) = &self.journal {
             journal.write(&record());
@@ -219,13 +189,8 @@ impl Recorder {
         crashes
             .into_iter()
             .filter_map(|crash| {
-                let ring = crash
-                    .earlier
-                    .into_iter()
-                    .map(|operation| (operation, 0))
-                    .collect();
                 let mut capture =
-                    self.assemble(crash.startup, ring, crash.target, crash.incomplete)?;
+                    self.assemble(crash.startup, crash.earlier, crash.target, crash.incomplete)?;
                 capture.revision = Revision::try_from(crash.meta.revision).ok()?;
                 capture.runtime = crash.meta.runtime;
                 capture.sdk_version = crash.meta.sdk_version;
@@ -235,19 +200,10 @@ impl Recorder {
             .count()
     }
 
-    /// The mask the redactor gives a secret. The SDK uses it nowhere else.
-    pub fn redactor(&self) -> &Redactor {
-        &self.redactor
-    }
-
     pub fn begin(&self, id: OperationId, name: String, parent: Option<OperationId>, input: Input) {
         self.inject(Fault::Begin);
-        let incomplete = match &input {
-            Input::Http { body, .. } if body.is_digest_only() => {
-                Some("inbound body above its limit".to_owned())
-            }
-            _ => None,
-        };
+        let incomplete = matches!(&input, Input::Http { body, .. } if body.is_digest_only())
+            .then(|| "inbound body above its limit".to_owned());
         self.journal_write(|| JournalRecord::Begin {
             id: id.clone(),
             name: name.clone(),
@@ -257,13 +213,8 @@ impl Recorder {
         if let Some(reason) = &incomplete {
             self.mark_incomplete(&id, reason);
         }
-        let open = Open {
-            name,
-            parent,
-            input,
-            effects: Vec::new(),
-            incomplete,
-        };
+        let mut open = Open::new(name, parent, Some(input));
+        open.incomplete = incomplete;
         if let Ok(mut state) = self.state.lock() {
             state.open.insert(id, open);
         }
@@ -273,26 +224,24 @@ impl Recorder {
     /// effect's `seq`.
     pub fn effect(&self, operation: &OperationId, call: Call, result: Value) {
         self.inject(Fault::Effect);
-        let Ok(mut state) = self.state.lock() else {
-            return;
-        };
-        let Some(open) = state.open.get_mut(operation) else {
+        let mut state = self.state.lock();
+        let Some(open) = state.as_mut().ok().and_then(|s| s.open.get_mut(operation)) else {
             return;
         };
         if open.effects.len() >= EFFECTS_PER_OPERATION {
             open.incomplete = Some(format!("more than {EFFECTS_PER_OPERATION} effects"));
             return;
         }
-        let seq = u32::try_from(open.effects.len()).unwrap_or(u32::MAX);
         self.journal_write(|| JournalRecord::Effect {
             id: operation.clone(),
             call: call.clone(),
             result: result.clone(),
         });
-        open.effects.push(Effect::unkeyed(seq, call, result));
+        open.push(call, result);
     }
 
-    /// Finishes an operation. Returns the capture ID when it was captured.
+    /// Finishes an operation and keeps it in the ring buffer. Captures it when
+    /// it fails or is sampled, and returns the capture ID.
     pub fn end(&self, id: &OperationId, outcome: Outcome) -> Option<CaptureId> {
         self.inject(Fault::End);
         self.journal_write(|| JournalRecord::End {
@@ -305,45 +254,28 @@ impl Recorder {
         {
             journal.end_startup();
         }
-        let (operation, incomplete) = {
+        let (startup, earlier, target, incomplete) = {
             let mut state = self.state.lock().ok()?;
-            let open = state.open.remove(id)?;
-            let operation = Operation {
-                id: id.clone(),
-                name: open.name,
-                parent: open.parent,
-                input: open.input,
-                effects: open.effects,
-                outcome,
-            };
-            (operation, open.incomplete)
-        };
-        self.finish(operation, incomplete)
-    }
-
-    /// Keeps a finished operation in the ring buffer, and captures it when it
-    /// fails or is sampled.
-    fn finish(&self, operation: Operation, incomplete: Option<String>) -> Option<CaptureId> {
-        let (target, snapshot) = {
-            let mut state = self.state.lock().ok()?;
+            let (operation, incomplete) = state.open.remove(id)?.operation(id.clone(), outcome)?;
             if operation.kind() == OperationKind::Startup {
                 state.startup = Some(operation);
                 return None;
             }
             // A task runs inside its parent in replay, so it is never a target. A
             // failing task shows up as a failure of its parent or as a child.
-            let wanted = operation.kind() != OperationKind::Task && self.wanted(&operation);
-            if wanted {
-                let snapshot = (state.startup.clone(), state.ring.clone());
-                push_ring(&mut state, operation.clone());
-                (operation, snapshot)
-            } else {
+            let (status, error) = (operation.outcome.status, operation.outcome.error.as_ref());
+            if operation.kind() == OperationKind::Task
+                || !self.wants(&operation.name, status, error)
+            {
                 push_ring(&mut state, operation);
                 return None;
             }
+            let earlier = state.ring.iter().map(|(op, _)| op.clone()).collect();
+            let startup = state.startup.clone();
+            push_ring(&mut state, operation.clone());
+            (startup, earlier, operation, incomplete)
         };
-        let (startup, ring) = snapshot;
-        let capture = self.assemble(startup?, ring, target, incomplete)?;
+        let capture = self.assemble(startup?, earlier, target, incomplete)?;
         self.submit(capture)
     }
 
@@ -384,11 +316,6 @@ impl Recorder {
         );
     }
 
-    fn wanted(&self, operation: &Operation) -> bool {
-        let outcome = &operation.outcome;
-        self.wants(&operation.name, outcome.status, outcome.error.as_ref())
-    }
-
     /// Whether a finished operation with this route, status, and failure is
     /// captured. It counts against the sampling budget, so ask once per
     /// operation. The Node.js SDK asks first and encodes only what is captured.
@@ -416,64 +343,52 @@ impl Recorder {
         incomplete: Option<String>,
     ) -> Option<CaptureId> {
         self.inject(Fault::End);
-        let ring = earlier
-            .into_iter()
-            .map(|operation| (operation, 0))
-            .collect();
-        let capture = self.assemble(startup, ring, target, incomplete)?;
+        let capture = self.assemble(startup, earlier, target, incomplete)?;
         self.submit(capture)
     }
 
     fn assemble(
         &self,
         startup: Operation,
-        ring: VecDeque<(Operation, usize)>,
+        earlier: Vec<Operation>,
         target: Operation,
         incomplete: Option<String>,
     ) -> Option<Capture> {
-        let earlier: Vec<Operation> = ring
-            .into_iter()
-            .map(|(operation, _)| operation)
-            .filter(|operation| operation.id != target.id)
-            .collect();
         let (tasks, prefix): (Vec<Operation>, Vec<Operation>) = earlier
             .into_iter()
+            .filter(|operation| operation.id != target.id)
             .partition(|operation| operation.kind() == OperationKind::Task);
-        let mut known: HashSet<OperationId> = prefix.iter().map(|op| op.id.clone()).collect();
-        known.insert(target.id.clone());
-        known.insert(startup.id.clone());
+        let mut known: HashSet<OperationId> = prefix
+            .iter()
+            .chain([&target, &startup])
+            .map(|operation| operation.id.clone())
+            .collect();
         let mut children: Vec<Operation> = Vec::new();
         for task in tasks {
-            if task
-                .parent
-                .as_ref()
-                .is_some_and(|parent| known.contains(parent))
+            if let Some(parent) = &task.parent
+                && known.contains(parent)
             {
                 known.insert(task.id.clone());
                 children.push(task);
             }
         }
-        let skip = children.len().saturating_sub(CHILD_OPERATIONS);
-        children.drain(..skip);
+        children.drain(..children.len().saturating_sub(CHILD_OPERATIONS));
         let label = if target.outcome.is_failure() {
             Label::Failure
         } else {
             Label::Success
         };
-        let replayability = match incomplete {
-            Some(reason) => Replayability::Incomplete { reason },
-            None => Replayability::Complete,
-        };
-        let request_id = request_id(&target.input);
         Some(Capture {
             id: self.capture_id(label)?,
             label,
             revision: self.settings.revision.clone(),
             runtime: self.settings.runtime.clone(),
             sdk_version: self.settings.sdk_version.clone(),
-            request_id,
+            request_id: request_id(&target.input),
             captured_at_ms: now_ms(),
-            replayability,
+            replayability: incomplete.map_or(Replayability::Complete, |reason| {
+                Replayability::Incomplete { reason }
+            }),
             startup,
             prefix,
             expected: target.outcome.clone(),
@@ -503,19 +418,15 @@ impl Recorder {
             return None;
         };
         let key = format!("captures/{}.json", capture.id);
-        if self.uploader.submit(key, bytes) {
-            self.captures.fetch_add(1, Ordering::Relaxed);
-            Some(capture.id)
-        } else {
-            None
+        if !self.uploader.submit(key, bytes) {
+            return None;
         }
+        self.captures.fetch_add(1, Ordering::Relaxed);
+        Some(capture.id)
     }
 
     fn capture_id(&self, label: Label) -> Option<CaptureId> {
-        let tag = match label {
-            Label::Failure => 'f',
-            Label::Success => 's',
-        };
+        let tag = if label == Label::Failure { 'f' } else { 's' };
         let mut random = [0_u8; 4];
         let _ = getrandom::fill(&mut random);
         let counter = self.next_capture.fetch_add(1, Ordering::Relaxed);
@@ -549,20 +460,18 @@ fn estimated_size(operation: &Operation) -> usize {
         Input::Job { message } => value_size(message),
         _ => 0,
     };
-    let effects: usize = operation
-        .effects
-        .iter()
-        .map(|effect| 64 + call_size(&effect.call) + value_size(&effect.result))
-        .sum();
+    let effect_size = |effect: &Effect| 64 + call_size(&effect.call) + value_size(&effect.result);
+    let effects = sum(&operation.effects, effect_size);
     let outcome = headers_size(&operation.outcome.headers) + body_size(&operation.outcome.body);
     256 + operation.name.len() + input + effects + outcome
 }
 
+fn sum<T>(items: &[T], size: impl Fn(&T) -> usize) -> usize {
+    items.iter().map(size).sum()
+}
+
 fn headers_size(headers: &[(String, String)]) -> usize {
-    headers
-        .iter()
-        .map(|(name, value)| name.len() + value.len() + 8)
-        .sum()
+    sum(headers, |(name, value)| name.len() + value.len() + 8)
 }
 
 fn call_size(call: &Call) -> usize {
@@ -570,14 +479,13 @@ fn call_size(call: &Call) -> usize {
         Call::Http {
             url, headers, body, ..
         } => url.len() + headers_size(headers) + body_size(body),
-        Call::Database { sql, params } => sql.len() + params.iter().map(value_size).sum::<usize>(),
-        Call::Cache { command, args } => command.len() + args.iter().map(value_size).sum::<usize>(),
+        Call::Database { sql, params } => sql.len() + sum(params, value_size),
+        Call::Cache { command, args } => command.len() + sum(args, value_size),
         _ => 64,
     }
 }
 
-fn body_size(body: &reproit_record::Body) -> usize {
-    use reproit_record::Body;
+fn body_size(body: &Body) -> usize {
     match body {
         Body::Empty => 16,
         Body::Json { value } => value_size(value),
@@ -590,12 +498,12 @@ fn body_size(body: &reproit_record::Body) -> usize {
 fn value_size(value: &Value) -> usize {
     match value {
         Value::String(text) => text.len() + 2,
-        Value::Array(items) => items.iter().map(value_size).sum::<usize>() + 2,
+        Value::Array(items) => sum(items, value_size) + 2,
         Value::Object(map) => {
-            map.iter()
+            2 + map
+                .iter()
                 .map(|(key, item)| key.len() + 4 + value_size(item))
                 .sum::<usize>()
-                + 2
         }
         _ => 8,
     }
@@ -612,11 +520,8 @@ fn request_id(input: &Input) -> Option<String> {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
-        })
+    let elapsed = UNIX_EPOCH.elapsed().unwrap_or_default();
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

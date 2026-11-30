@@ -8,6 +8,7 @@
 
 use reproit_record::{Capture, OperationKind};
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 /// The smallest subset of `items` for which `reproduces` stays true, found
 /// with delta debugging (complements only). Each call of `reproduces` uses one
@@ -78,7 +79,6 @@ fn collect_fields(value: &Value, pointer: &str, out: &mut Vec<String>) {
     }
 }
 
-/// `value` without the fields at `pointers`.
 pub fn without_fields(value: &Value, pointers: &[String]) -> Value {
     let mut copy = value.clone();
     for pointer in pointers {
@@ -96,18 +96,13 @@ pub fn without_fields(value: &Value, pointers: &[String]) -> Value {
 /// The success corpus keeps one capture per route, status, and the kinds of
 /// effects the target made.
 pub fn corpus_key(capture: &Capture) -> String {
-    let mut kinds: Vec<&str> = capture
-        .target
-        .effects
-        .iter()
-        .map(|effect| effect.kind().as_str())
-        .collect();
-    kinds.sort_unstable();
-    kinds.dedup();
+    let target = &capture.target;
+    let kinds: BTreeSet<&str> = target.effects.iter().map(|e| e.kind().as_str()).collect();
+    let kinds: Vec<&str> = kinds.into_iter().collect();
     format!(
         "{}|{}|{}",
-        capture.target.name,
-        capture.target.outcome.status,
+        target.name,
+        target.outcome.status,
         kinds.join(",")
     )
 }
@@ -115,18 +110,10 @@ pub fn corpus_key(capture: &Capture) -> String {
 /// Prefix operations that the minimizer may remove. Jobs whose parent stays
 /// are kept with it by the caller, so only the driven kinds are listed.
 pub fn removable_prefix(capture: &Capture) -> Vec<usize> {
-    capture
-        .prefix
-        .iter()
-        .enumerate()
-        .filter(|(_, operation)| {
-            matches!(
-                operation.kind(),
-                OperationKind::Http | OperationKind::Job | OperationKind::Cron
-            )
-        })
-        .map(|(index, _)| index)
-        .collect()
+    let driven = [OperationKind::Http, OperationKind::Job, OperationKind::Cron];
+    let prefix = capture.prefix.iter().enumerate();
+    let removable = prefix.filter(|(_, operation)| driven.contains(&operation.kind()));
+    removable.map(|(index, _)| index).collect()
 }
 
 #[cfg(test)]

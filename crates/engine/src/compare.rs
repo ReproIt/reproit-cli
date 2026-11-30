@@ -10,6 +10,8 @@ use reproit_record::config::IgnoreRule;
 use reproit_record::effect::is_secret_header;
 use reproit_record::{Body, Capture, Crash, CrashKind, Label, Outcome, Replayability, Verdict};
 use serde::Serialize;
+use serde_json::Value;
+use std::collections::BTreeSet;
 
 /// Headers that depend on the connection, on the wall clock of the server
 /// framework, or only on the body length. The body is compared anyway, and a
@@ -25,7 +27,6 @@ const TRANSPORT_HEADERS: &[&str] = &[
     "etag",
 ];
 
-/// How a replay ended.
 #[derive(Clone, Debug)]
 pub enum ReplayEnd {
     /// `handled` is false when no route or job handler took the input.
@@ -68,7 +69,7 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
         }
         Replayability::Complete => {}
     }
-    let actual = match end {
+    let (actual, handled) = match end {
         ReplayEnd::Diverged(reason) => return Comparison::new(Verdict::Diverged, reason),
         ReplayEnd::Exited { kind, detail } if capture.crash.is_some() => {
             return crash_verdict(capture.crash.as_ref(), kind, detail);
@@ -95,7 +96,6 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
             outcome, handled, ..
         } => (outcome, *handled),
     };
-    let (actual, handled) = actual;
     if let Some(reason) = stale_reason(capture, actual, handled) {
         return Comparison::new(Verdict::Stale, reason);
     }
@@ -111,24 +111,15 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
 /// A crash still fails when the replayed app ends the same way. A crash
 /// seen only at the next start (`unknown`) still fails on any crash.
 fn crash_verdict(crash: Option<&Crash>, kind: &CrashKind, detail: &str) -> Comparison {
-    let recorded = crash.map(|crash| &crash.kind);
-    let same = match recorded {
+    // Replay has no memory limit, but a host that runs out kills the app.
+    let killed = matches!(kind, CrashKind::Signal { name } if name == "SIGKILL");
+    let same = match crash.map(|crash| &crash.kind) {
         Some(CrashKind::Unknown) => true,
-        // Replay has no memory limit, but a host that runs out kills the app.
-        Some(CrashKind::OutOfMemory) => {
-            *kind
-                == (CrashKind::Signal {
-                    name: "SIGKILL".into(),
-                })
-        }
+        Some(CrashKind::OutOfMemory) => killed,
         other => other == Some(kind),
     };
-    let verdict = if same {
-        Verdict::StillFails
-    } else {
-        Verdict::DifferentFailure
-    };
-    Comparison::new(verdict, format!("the app ended with {kind}: {detail}"))
+    let detail = format!("the app ended with {kind}: {detail}");
+    Comparison::new(failure_verdict(same), detail)
 }
 
 /// Replay has no cgroup, so an out-of-memory crash still fails when the
@@ -148,12 +139,7 @@ fn compare_failure(capture: &Capture, actual: &Outcome, ignore: &[IgnoreRule]) -
             (None, None) => original.status == actual.status,
             _ => false,
         };
-        let described = describe_failure(actual);
-        return if same {
-            Comparison::new(Verdict::StillFails, described)
-        } else {
-            Comparison::new(Verdict::DifferentFailure, described)
-        };
+        return Comparison::new(failure_verdict(same), describe_failure(actual));
     }
     if capture.expected.is_failure() {
         return Comparison::new(Verdict::Fixed, format!("status {}", actual.status));
@@ -161,6 +147,14 @@ fn compare_failure(capture: &Capture, actual: &Outcome, ignore: &[IgnoreRule]) -
     match difference(&capture.expected, actual, ignore) {
         None => Comparison::new(Verdict::Fixed, "outcome is the kept fixed outcome"),
         Some(difference) => Comparison::new(Verdict::Changed, difference),
+    }
+}
+
+fn failure_verdict(same: bool) -> Verdict {
+    if same {
+        Verdict::StillFails
+    } else {
+        Verdict::DifferentFailure
     }
 }
 
@@ -196,11 +190,9 @@ fn stale_reason(capture: &Capture, actual: &Outcome, handled: bool) -> Option<St
 /// The first difference between two outcomes after the ignore rules, or
 /// `None` when they are the same.
 pub fn difference(expected: &Outcome, actual: &Outcome, ignore: &[IgnoreRule]) -> Option<String> {
-    if expected.status != actual.status {
-        return Some(format!(
-            "status {} became {}",
-            expected.status, actual.status
-        ));
+    let (before, after) = (expected.status, actual.status);
+    if before != after {
+        return Some(format!("status {before} became {after}"));
     }
     let headers = |outcome: &Outcome| -> Vec<(String, String)> {
         outcome
@@ -232,42 +224,50 @@ pub fn difference(expected: &Outcome, actual: &Outcome, ignore: &[IgnoreRule]) -
                     path.remove(&mut after);
                 }
             }
-            json_difference("$", &before, &after)
+            let mut differences = Vec::new();
+            json_differences("$", Some(&before), Some(&after), &mut differences);
+            differences
+                .into_iter()
+                .next()
+                .map(|(path, left, right)| match (left, right) {
+                    (None, _) => format!("{path} was added"),
+                    (_, None) => format!("{path} was removed"),
+                    _ => format!("{path}: {} became {}", shown(left, 80), shown(right, 80)),
+                })
         }
         (before, after) => (before.digest() != after.digest()).then(|| "body changed".to_owned()),
     }
 }
 
-fn json_difference(
+/// Every path where `before` and `after` differ, depth first in key order,
+/// with the value on each side. A missing field is `None`. Arrays of
+/// different lengths differ as a whole.
+pub(crate) fn json_differences<'a>(
     path: &str,
-    before: &serde_json::Value,
-    after: &serde_json::Value,
-) -> Option<String> {
-    use serde_json::Value;
+    before: Option<&'a Value>,
+    after: Option<&'a Value>,
+    out: &mut Vec<(String, Option<&'a Value>, Option<&'a Value>)>,
+) {
     match (before, after) {
-        (Value::Object(left), Value::Object(right)) => {
-            let keys: std::collections::BTreeSet<&String> =
-                left.keys().chain(right.keys()).collect();
-            keys.into_iter().find_map(|key| {
-                let child = format!("{path}.{key}");
-                match (left.get(key), right.get(key)) {
-                    (Some(l), Some(r)) => json_difference(&child, l, r),
-                    (None, _) => Some(format!("{child} was added")),
-                    (_, None) => Some(format!("{child} was removed")),
-                }
-            })
+        (Some(Value::Object(left)), Some(Value::Object(right))) => {
+            let keys: BTreeSet<&String> = left.keys().chain(right.keys()).collect();
+            for key in keys {
+                json_differences(&format!("{path}.{key}"), left.get(key), right.get(key), out);
+            }
         }
-        (Value::Array(left), Value::Array(right)) if left.len() == right.len() => left
-            .iter()
-            .zip(right)
-            .enumerate()
-            .find_map(|(index, (l, r))| json_difference(&format!("{path}[{index}]"), l, r)),
-        (left, right) if left == right => None,
-        (left, right) => {
-            let show = |value: &Value| value.to_string().chars().take(80).collect::<String>();
-            Some(format!("{path}: {} became {}", show(left), show(right)))
+        (Some(Value::Array(left)), Some(Value::Array(right))) if left.len() == right.len() => {
+            for (index, (l, r)) in left.iter().zip(right).enumerate() {
+                json_differences(&format!("{path}[{index}]"), Some(l), Some(r), out);
+            }
         }
+        (left, right) if left != right => out.push((path.to_owned(), left, right)),
+        _ => {}
     }
+}
+
+pub(crate) fn shown(value: Option<&Value>, chars: usize) -> String {
+    let text = value.unwrap_or(&Value::Null).to_string();
+    text.chars().take(chars).collect()
 }
 
 #[cfg(test)]

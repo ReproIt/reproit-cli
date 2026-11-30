@@ -9,14 +9,12 @@ use std::path::{Path, PathBuf};
 
 use memmap2::MmapMut;
 
-/// Maps a journal file for writing.
 pub fn map(file: &File) -> std::io::Result<MmapMut> {
     // SAFETY: the file is created and locked by this process, and no other
     // process changes it while the lock is held. Readers only read it.
     unsafe { MmapMut::map_mut(file) }
 }
 
-/// Maps a journal file for reading.
 pub fn map_read(file: &File) -> std::io::Result<memmap2::Mmap> {
     // SAFETY: a reader holds the lock of an ended journal, or reads a live
     // one that its writer only appends to. A torn record is rejected.
@@ -36,11 +34,8 @@ pub fn peak_bytes() -> Option<u64> {
     };
     let max = u64::try_from(usage.ru_maxrss).ok()?;
     // Linux gives KiB, macOS gives bytes.
-    Some(if cfg!(target_os = "macos") {
-        max
-    } else {
-        max * 1024
-    })
+    let unit = if cfg!(target_os = "macos") { 1 } else { 1024 };
+    Some(max * unit)
 }
 
 /// The peak working set of this process.

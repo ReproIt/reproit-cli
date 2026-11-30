@@ -10,7 +10,7 @@
 //! most `FRAME_BYTES`.
 
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -100,18 +100,6 @@ pub struct RunOperation {
     pub input: Input,
 }
 
-impl From<&Operation> for RunOperation {
-    fn from(operation: &Operation) -> RunOperation {
-        RunOperation {
-            id: operation.id.clone(),
-            name: operation.name.clone(),
-            parent: operation.parent.clone(),
-            input: operation.input.clone(),
-        }
-    }
-}
-
-/// The result of one replayed operation.
 #[derive(Clone, Debug)]
 pub struct Ran {
     pub outcome: Outcome,
@@ -143,8 +131,7 @@ pub fn write_frame<T: Serialize>(stream: &mut impl Write, message: &T) -> Result
     frame.extend_from_slice(&length.to_be_bytes());
     frame.extend_from_slice(text.as_bytes());
     stream.write_all(&frame)?;
-    stream.flush()?;
-    Ok(())
+    Ok(stream.flush()?)
 }
 
 /// Reads one frame. `Ok(None)` means the peer closed the connection.
@@ -168,7 +155,6 @@ pub fn read_frame<T: DeserializeOwned>(stream: &mut impl Read) -> Result<Option<
 
 /// The CLI side: serves effects from a matcher and drives operations.
 pub struct ReplayServer {
-    path: PathBuf,
     shared: Arc<Shared>,
     controls: Receiver<UnixStream>,
 }
@@ -192,15 +178,7 @@ impl ReplayServer {
         std::thread::Builder::new()
             .name("reproit-replay-accept".into())
             .spawn(move || accept_loop(&listener, &accept_shared, &sender))?;
-        Ok(ReplayServer {
-            path: path.to_path_buf(),
-            shared,
-            controls,
-        })
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
+        Ok(ReplayServer { shared, controls })
     }
 
     /// Waits until the app finished startup and opened its control channel.
@@ -214,56 +192,40 @@ impl ReplayServer {
 
     /// The first call that had no recording, if any.
     pub fn divergence(&self) -> Option<String> {
-        self.shared
-            .divergence
-            .lock()
-            .ok()
-            .and_then(|guard| guard.clone())
+        self.shared.divergence.lock().ok()?.clone()
     }
 }
 
 fn accept_loop(listener: &UnixListener, shared: &Arc<Shared>, controls: &Sender<UnixStream>) {
-    for stream in listener.incoming() {
-        let Ok(mut stream) = stream else {
-            continue;
+    for mut stream in listener.incoming().filter_map(Result::ok) {
+        let channel = match read_frame::<SdkMessage>(&mut stream) {
+            Ok(Some(SdkMessage::Hello { token, channel, .. })) if token == shared.token => channel,
+            _ => continue,
         };
-        let hello = read_frame::<SdkMessage>(&mut stream);
-        let Ok(Some(SdkMessage::Hello { token, channel, .. })) = hello else {
-            continue;
-        };
-        if token != shared.token {
-            continue;
-        }
-        match channel {
-            Channel::Control => {
-                if controls.send(stream).is_err() {
-                    return;
-                }
-            }
+        let running = match channel {
+            Channel::Control => controls.send(stream).is_ok(),
             Channel::Effects => {
                 let shared = Arc::clone(shared);
-                let spawned = std::thread::Builder::new()
+                std::thread::Builder::new()
                     .name("reproit-replay-effects".into())
-                    .spawn(move || serve_effects(stream, &shared));
-                if spawned.is_err() {
-                    return;
-                }
+                    .spawn(move || serve_effects(stream, &shared))
+                    .is_ok()
             }
+        };
+        if !running {
+            return;
         }
     }
 }
 
 fn serve_effects(mut stream: UnixStream, shared: &Shared) {
-    while let Ok(Some(message)) = read_frame::<SdkMessage>(&mut stream) {
-        let SdkMessage::Effect {
-            id,
-            operation_id,
-            call,
-            ..
-        } = message
-        else {
-            return;
-        };
+    while let Ok(Some(SdkMessage::Effect {
+        id,
+        operation_id,
+        call,
+        ..
+    })) = read_frame::<SdkMessage>(&mut stream)
+    {
         let answer = match shared.matcher.lock() {
             Ok(mut matcher) => matcher.answer(&operation_id, &call),
             Err(_) => Err("replay matcher failed".to_owned()),
@@ -294,7 +256,12 @@ impl ControlChannel {
     pub fn run(&mut self, operation: &Operation, timeout: Duration) -> Result<Ran, ServeError> {
         self.stream.set_read_timeout(Some(timeout))?;
         let run = CliMessage::Run {
-            operation: RunOperation::from(operation),
+            operation: RunOperation {
+                id: operation.id.clone(),
+                name: operation.name.clone(),
+                parent: operation.parent.clone(),
+                input: operation.input.clone(),
+            },
         };
         write_frame(&mut self.stream, &run)?;
         loop {
@@ -416,15 +383,13 @@ impl ControlClient {
         outcome: Outcome,
         handled: bool,
     ) -> Result<(), ServeError> {
-        write_frame(
-            &mut self.stream,
-            &SdkMessage::Outcome {
-                operation_id,
-                outcome,
-                handled,
-                peak_memory_bytes: crate::memory::peak_bytes(),
-            },
-        )
+        let message = SdkMessage::Outcome {
+            operation_id,
+            outcome,
+            handled,
+            peak_memory_bytes: crate::memory::peak_bytes(),
+        };
+        write_frame(&mut self.stream, &message)
     }
 }
 

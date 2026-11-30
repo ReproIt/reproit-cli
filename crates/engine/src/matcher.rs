@@ -10,6 +10,8 @@ use std::collections::HashMap;
 use reproit_record::{Call, Capture, Effect, EffectKind, OperationId};
 use serde_json::{Value, json};
 
+use crate::compare::{json_differences, shown};
+
 pub struct Matcher {
     operations: HashMap<OperationId, Vec<Slot>>,
 }
@@ -21,20 +23,15 @@ struct Slot {
 
 impl Matcher {
     pub fn new(capture: &Capture) -> Matcher {
-        let operations = capture
-            .operations()
-            .map(|operation| {
-                let slots = operation
-                    .effects
-                    .iter()
-                    .map(|effect| Slot {
-                        effect: effect.clone(),
-                        used: false,
-                    })
-                    .collect();
-                (operation.id.clone(), slots)
-            })
-            .collect();
+        let mut operations = HashMap::new();
+        for operation in capture.operations() {
+            let effects = operation.effects.iter().cloned();
+            let slots = effects.map(|effect| Slot {
+                effect,
+                used: false,
+            });
+            operations.insert(operation.id.clone(), slots.collect());
+        }
         Matcher { operations }
     }
 
@@ -98,44 +95,25 @@ fn nearest_difference<'a>(call: &Call, unused: impl Iterator<Item = &'a Slot>) -
     for slot in unused.filter(|slot| slot.effect.kind() == call.kind()) {
         let recorded = serde_json::to_value(&slot.effect.call).unwrap_or(Value::Null);
         let mut differences = Vec::new();
-        differing_leaves("", &recorded, &live, &mut differences);
+        json_differences("", Some(&recorded), Some(&live), &mut differences);
+        // A missing field and null are the same call.
+        differences.retain(|(_, l, r)| l.unwrap_or(&Value::Null) != r.unwrap_or(&Value::Null));
         if best
             .as_ref()
             .is_none_or(|(count, _)| differences.len() < *count)
-            && let Some(first) = differences.first()
+            && let Some((path, l, r)) = differences.first()
         {
-            best = Some((differences.len(), first.clone()));
+            let first = format!(
+                "{path}: recorded {}, now {}",
+                shown(*l, 120),
+                shown(*r, 120)
+            );
+            best = Some((differences.len(), first));
         }
     }
     best.map_or_else(String::new, |(_, first)| {
         format!(" (nearest recording differs at {first})")
     })
-}
-
-fn differing_leaves(path: &str, recorded: &Value, live: &Value, out: &mut Vec<String>) {
-    match (recorded, live) {
-        (Value::Object(left), Value::Object(right)) => {
-            let keys: std::collections::BTreeSet<&String> =
-                left.keys().chain(right.keys()).collect();
-            for key in keys {
-                let (l, r) = (
-                    left.get(key).unwrap_or(&Value::Null),
-                    right.get(key).unwrap_or(&Value::Null),
-                );
-                differing_leaves(&format!("{path}.{key}"), l, r, out);
-            }
-        }
-        (Value::Array(left), Value::Array(right)) if left.len() == right.len() => {
-            for (index, (l, r)) in left.iter().zip(right).enumerate() {
-                differing_leaves(&format!("{path}[{index}]"), l, r, out);
-            }
-        }
-        (l, r) if l != r => {
-            let show = |v: &Value| v.to_string().chars().take(120).collect::<String>();
-            out.push(format!("{path}: recorded {}, now {}", show(l), show(r)));
-        }
-        _ => {}
-    }
 }
 
 #[cfg(test)]

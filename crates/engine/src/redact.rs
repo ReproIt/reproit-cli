@@ -79,14 +79,6 @@ impl Redactor {
         }
     }
 
-    pub fn with_key(key: [u8; 32], fields: Vec<JsonPath>) -> Redactor {
-        Redactor {
-            key,
-            fields,
-            keep_env: Vec::new(),
-        }
-    }
-
     /// The mask of `secret`. It keeps the shape of emails and URLs.
     pub fn mask(&self, secret: &str) -> String {
         if is_masked(secret) {
@@ -117,14 +109,13 @@ impl Redactor {
         for operation in operations_mut(&mut capture) {
             self.mask_paths_and_collect(operation, &mut secrets);
         }
-        let mut expected = std::mem::replace(&mut capture.expected, empty_outcome());
-        self.mask_outcome(&mut expected, &mut secrets);
+        let expected = &mut capture.expected;
+        self.mask_parts(&mut expected.headers, &mut expected.body, &mut secrets);
         let scrub = secrets.into_scrub(self);
         for operation in operations_mut(&mut capture) {
             scrub.operation(operation);
         }
-        scrub.outcome(&mut expected);
-        capture.expected = expected;
+        scrub.outcome(&mut capture.expected);
         capture
     }
 
@@ -132,15 +123,14 @@ impl Redactor {
     /// collects every secret value for the scrub pass.
     fn mask_paths_and_collect(&self, operation: &mut Operation, secrets: &mut Secrets) {
         if let Input::Http { headers, body, .. } = &mut operation.input {
-            self.mask_headers(headers, secrets);
-            self.mask_body(body, secrets);
+            self.mask_parts(headers, body, secrets);
         }
-        self.mask_outcome(&mut operation.outcome, secrets);
+        let outcome = &mut operation.outcome;
+        self.mask_parts(&mut outcome.headers, &mut outcome.body, secrets);
         for effect in &mut operation.effects {
             match &mut effect.call {
                 Call::Http { headers, body, .. } => {
-                    self.mask_headers(headers, secrets);
-                    self.mask_body(body, secrets);
+                    self.mask_parts(headers, body, secrets);
                     self.mask_http_result(&mut effect.result, secrets);
                 }
                 Call::Database { .. } | Call::Cache { .. } => {
@@ -156,18 +146,18 @@ impl Redactor {
         }
     }
 
-    fn mask_outcome(&self, outcome: &mut Outcome, secrets: &mut Secrets) {
-        self.mask_headers(&mut outcome.headers, secrets);
-        self.mask_body(&mut outcome.body, secrets);
+    fn mask_parts(&self, headers: &mut [(String, String)], body: &mut Body, secrets: &mut Secrets) {
+        for (name, value) in headers.iter_mut() {
+            self.mask_header(name, value, secrets);
+        }
+        self.mask_body(body, secrets);
     }
 
-    fn mask_headers(&self, headers: &mut [(String, String)], secrets: &mut Secrets) {
-        for (name, value) in headers.iter_mut() {
-            if is_secret_header(name) {
-                for secret in header_secrets(name, value) {
-                    secrets.add(&secret);
-                    *value = value.replace(&secret, &self.mask(&secret));
-                }
+    fn mask_header(&self, name: &str, value: &mut String, secrets: &mut Secrets) {
+        if is_secret_header(name) {
+            for secret in header_secrets(name, value) {
+                secrets.add(&secret);
+                *value = value.replace(&secret, &self.mask(&secret));
             }
         }
     }
@@ -188,12 +178,8 @@ impl Redactor {
             for pair in headers.iter_mut() {
                 if let Some([Value::String(name), Value::String(value)]) =
                     pair.as_array_mut().map(Vec::as_mut_slice)
-                    && is_secret_header(name)
                 {
-                    for secret in header_secrets(name, value) {
-                        secrets.add(&secret);
-                        *value = value.replace(&secret, &self.mask(&secret));
-                    }
+                    self.mask_header(name, value, secrets);
                 }
             }
         }
@@ -209,8 +195,7 @@ impl Redactor {
     /// applies to its field name at any depth.
     fn mask_result_fields(&self, result: &mut Value, secrets: &mut Secrets) {
         for name in self.fields.iter().filter_map(JsonPath::last_field) {
-            let any_depth = JsonPath::try_from(format!("$..{name}"));
-            if let Ok(path) = any_depth {
+            if let Ok(path) = JsonPath::try_from(format!("$..{name}")) {
                 path.visit_mut(result, &mut |found| self.mask_value(found, secrets));
             }
         }
@@ -230,9 +215,9 @@ impl Redactor {
 
 fn mask_env_result(redactor: &Redactor, result: &mut Value, secrets: &mut Secrets) {
     if let Some(Value::String(text)) = result.get_mut("ok").and_then(|ok| ok.get_mut("value")) {
-        secrets.add_env(text);
-        for password in url_passwords(text) {
-            secrets.add(&password);
+        add_to(&mut secrets.env, text);
+        if let Some(password) = url_password(text) {
+            secrets.add(password);
         }
         *text = redactor.mask(text);
     }
@@ -241,50 +226,43 @@ fn mask_env_result(redactor: &Redactor, result: &mut Value, secrets: &mut Secret
 /// The secret parts of a credential header: the token after the scheme in
 /// `authorization`, and each cookie value in `cookie` and `set-cookie`.
 fn header_secrets(name: &str, value: &str) -> Vec<String> {
-    let name = name.to_ascii_lowercase();
-    let parts: Vec<String> = match name.as_str() {
-        "cookie" => value
+    // `set-cookie` sets one cookie: the attributes after it hold no secret.
+    let cookies = |count| {
+        value
             .split(';')
-            .filter_map(|pair| pair.split_once('=').map(|(_, v)| v.trim().to_owned()))
-            .collect(),
-        "set-cookie" => value
-            .split(';')
-            .next()
-            .and_then(|pair| pair.split_once('='))
-            .map(|(_, v)| vec![v.trim().to_owned()])
-            .unwrap_or_default(),
-        "authorization" | "proxy-authorization" => match value.split_once(' ') {
-            Some((_, token)) => vec![token.trim().to_owned()],
-            None => vec![value.to_owned()],
-        },
-        _ => vec![value.to_owned()],
+            .take(count)
+            .filter_map(|pair| pair.split_once('='))
     };
+    let parts: Vec<&str> = match name.to_ascii_lowercase().as_str() {
+        "cookie" => cookies(usize::MAX).map(|(_, v)| v.trim()).collect(),
+        "set-cookie" => cookies(1).map(|(_, v)| v.trim()).collect(),
+        "authorization" | "proxy-authorization" => {
+            vec![
+                value
+                    .split_once(' ')
+                    .map_or(value, |(_, token)| token.trim()),
+            ]
+        }
+        _ => vec![value],
+    };
+    let secret = |part: &&str| !part.is_empty() && !is_masked(part);
     parts
         .into_iter()
-        .filter(|part| !part.is_empty() && !is_masked(part))
+        .filter(secret)
+        .map(str::to_owned)
         .collect()
 }
 
-fn url_passwords(text: &str) -> Vec<String> {
-    let Some((_, rest)) = text.split_once("://") else {
-        return Vec::new();
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    authority
-        .rsplit_once('@')
-        .and_then(|(userinfo, _)| userinfo.split_once(':'))
-        .map(|(_, password)| vec![password.to_owned()])
-        .unwrap_or_default()
+fn url_password(text: &str) -> Option<&str> {
+    let authority = text.split_once("://")?.1.split(['/', '?', '#']).next()?;
+    let (userinfo, _) = authority.rsplit_once('@')?;
+    Some(userinfo.split_once(':')?.1)
 }
 
 fn looks_like_email(text: &str) -> bool {
     text.split_once('@').is_some_and(|(local, domain)| {
         !local.is_empty() && domain.contains('.') && !domain.contains(char::is_whitespace)
     })
-}
-
-fn empty_outcome() -> Outcome {
-    Outcome::new(0, Vec::new(), Body::Empty, None)
 }
 
 fn operations_mut(capture: &mut Capture) -> impl Iterator<Item = &mut Operation> {
@@ -306,42 +284,36 @@ struct Secrets {
 
 impl Secrets {
     fn add(&mut self, text: &str) {
-        if !text.is_empty() && !is_masked(text) {
-            self.everywhere.insert(text.to_owned());
-        }
-    }
-
-    fn add_env(&mut self, text: &str) {
-        if !text.is_empty() && !is_masked(text) {
-            self.env.insert(text.to_owned());
-        }
+        add_to(&mut self.everywhere, text);
     }
 
     fn into_scrub(self, redactor: &Redactor) -> Scrub {
-        let pairs = |set: &BTreeSet<String>| {
-            let mut pairs: Vec<(String, String)> =
-                set.iter().map(|s| (s.clone(), redactor.mask(s))).collect();
+        let all: BTreeSet<&String> = self.everywhere.iter().chain(&self.env).collect();
+        let pairs = |set: Vec<&String>| {
+            let mut pairs: Vec<(String, String)> = set
+                .into_iter()
+                .filter(|secret| secret.chars().count() >= MIN_SCRUB_CHARS)
+                .map(|secret| (secret.clone(), redactor.mask(secret)))
+                .collect();
             // Longer secrets first, so a secret that contains another one is
             // replaced whole.
             pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
             pairs
         };
-        let everywhere = pairs(&self.everywhere);
-        let mut in_effects = pairs(&self.everywhere.union(&self.env).cloned().collect());
-        in_effects.retain(|(secret, _)| secret.chars().count() >= MIN_SCRUB_CHARS);
-        let digests = self
-            .everywhere
-            .union(&self.env)
-            .map(|secret| (digest(secret.as_bytes()), redactor.mask(secret)))
-            .collect();
         Scrub {
-            everywhere: everywhere
-                .into_iter()
-                .filter(|(secret, _)| secret.chars().count() >= MIN_SCRUB_CHARS)
+            everywhere: pairs(self.everywhere.iter().collect()),
+            in_effects: pairs(all.iter().copied().collect()),
+            digests: all
+                .iter()
+                .map(|secret| (digest(secret.as_bytes()), redactor.mask(secret)))
                 .collect(),
-            in_effects,
-            digests,
         }
+    }
+}
+
+fn add_to(set: &mut BTreeSet<String>, text: &str) {
+    if !text.is_empty() && !is_masked(text) {
+        set.insert(text.to_owned());
     }
 }
 
@@ -355,19 +327,19 @@ struct Scrub {
 
 impl Scrub {
     fn operation(&self, operation: &mut Operation) {
-        if let Input::Http {
-            path,
-            headers,
-            body,
-            ..
-        } = &mut operation.input
-        {
-            *path = replace_all(path, &self.everywhere);
-            scrub_headers(headers, &self.everywhere);
-            scrub_body(body, &self.everywhere);
-        }
-        if let Input::Job { message } = &mut operation.input {
-            scrub_value(message, &self.everywhere);
+        let pairs = &self.everywhere;
+        match &mut operation.input {
+            Input::Http {
+                path,
+                headers,
+                body,
+                ..
+            } => {
+                *path = replace_all(path, pairs);
+                scrub_parts(headers, body, pairs);
+            }
+            Input::Job { message } => scrub_value(message, pairs),
+            _ => {}
         }
         self.outcome(&mut operation.outcome);
         for effect in &mut operation.effects {
@@ -380,8 +352,7 @@ impl Scrub {
     }
 
     fn outcome(&self, outcome: &mut Outcome) {
-        scrub_headers(&mut outcome.headers, &self.everywhere);
-        scrub_body(&mut outcome.body, &self.everywhere);
+        scrub_parts(&mut outcome.headers, &mut outcome.body, &self.everywhere);
         outcome.body_digest = outcome.body.digest();
     }
 
@@ -392,8 +363,7 @@ impl Scrub {
                 url, headers, body, ..
             } => {
                 *url = replace_all(url, pairs);
-                scrub_headers(headers, pairs);
-                scrub_body(body, pairs);
+                scrub_parts(headers, body, pairs);
             }
             Call::Database { params, .. } => params.iter_mut().for_each(|v| scrub_value(v, pairs)),
             Call::Cache { args, .. } => args.iter_mut().for_each(|v| scrub_value(v, pairs)),
@@ -427,13 +397,10 @@ fn replace_all(text: &str, pairs: &[(String, String)]) -> String {
     out
 }
 
-fn scrub_headers(headers: &mut [(String, String)], pairs: &[(String, String)]) {
+fn scrub_parts(headers: &mut [(String, String)], body: &mut Body, pairs: &[(String, String)]) {
     for (_, value) in headers.iter_mut() {
         *value = replace_all(value, pairs);
     }
-}
-
-fn scrub_body(body: &mut Body, pairs: &[(String, String)]) {
     match body {
         Body::Json { value } => scrub_value(value, pairs),
         Body::Text { text } => *text = replace_all(text, pairs),
@@ -447,6 +414,17 @@ fn scrub_value(value: &mut Value, pairs: &[(String, String)]) {
         Value::Array(items) => items.iter_mut().for_each(|item| scrub_value(item, pairs)),
         Value::Object(map) => map.values_mut().for_each(|item| scrub_value(item, pairs)),
         Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+#[cfg(test)]
+impl Redactor {
+    pub fn with_key(key: [u8; 32], fields: Vec<JsonPath>) -> Redactor {
+        Redactor {
+            key,
+            fields,
+            keep_env: Vec::new(),
+        }
     }
 }
 
@@ -572,9 +550,9 @@ mod tests {
     #[test]
     fn url_password_is_a_secret() {
         assert_eq!(
-            url_passwords("postgres://todo:pw-123@db:5432/x"),
-            ["pw-123"]
+            url_password("postgres://todo:pw-123@db:5432/x"),
+            Some("pw-123")
         );
-        assert_eq!(url_passwords("http://host/path"), Vec::<String>::new());
+        assert_eq!(url_password("http://host/path"), None);
     }
 }
