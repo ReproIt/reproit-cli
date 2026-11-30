@@ -70,7 +70,8 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         if !cfg!(target_os = "linux") {
             return Err(CliError::Usage("--rr needs Linux".into()));
         }
-        options.wrapper = vec!["rr".into(), "record".into()];
+        // rr runs inside the sandbox, so the trace starts at the app itself.
+        options.launcher = vec!["rr".into(), "record".into()];
     } else if is_node && !args.no_debugger {
         options.program_args = vec!["--inspect=127.0.0.1:9229".into()];
     } else if !args.no_debugger {

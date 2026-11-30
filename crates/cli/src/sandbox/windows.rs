@@ -17,12 +17,19 @@ use std::os::windows::ffi::OsStrExt as _;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
+use windows_sys::Win32::Foundation::GENERIC_ALL;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
-use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo, SE_WINDOW_OBJECT,
+    SetEntriesInAclW, SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN,
+};
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
-use windows_sys::Win32::Security::{FreeSid, PSID, SECURITY_CAPABILITIES};
+use windows_sys::Win32::Security::{
+    ACL, DACL_SECURITY_INFORMATION, FreeSid, NO_INHERITANCE, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_CAPABILITIES,
+};
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
@@ -31,6 +38,8 @@ use windows_sys::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject,
 };
+use windows_sys::Win32::System::StationsAndDesktops::{GetProcessWindowStation, GetThreadDesktop};
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
     GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
@@ -57,7 +66,14 @@ pub fn run_helper(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     }
     match run(Path::new(replay_dir), Path::new(project_root), argv) {
-        Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+        Ok(code) => u8::try_from(code).map_or_else(
+            |_| {
+                // An NTSTATUS such as 0xC0000135 (a DLL is missing or denied).
+                eprintln!("error: sandbox: the app ended with status {code:#010x}");
+                ExitCode::from(1)
+            },
+            ExitCode::from,
+        ),
         Err(reason) => {
             eprintln!("error: sandbox: {reason}");
             ExitCode::from(126)
@@ -73,6 +89,7 @@ fn run(replay_dir: &Path, project_root: &Path, argv: &[String]) -> Result<u32, S
     if let Some(dir) = program_dir(&argv[0]) {
         grant(&sid_text, &dir, "(OI)(CI)RX")?;
     }
+    grant_session(&sid)?;
     let job = kill_on_close_job()?;
     let process = start_in_container(&sid, argv)?;
     // SAFETY: both handles are valid: `job` from CreateJobObjectW and the
@@ -152,6 +169,79 @@ impl Drop for ContainerSid {
         unsafe {
             FreeSid(self.0);
         }
+    }
+}
+
+/// User32 initialization in the app opens the window station and the
+/// desktop. In a session without a console user (SSH, CI services) the
+/// AppContainer has no access to them, and every process fails with
+/// STATUS_DLL_INIT_FAILED. Granting the SID access to both fixes that.
+fn grant_session(sid: &ContainerSid) -> Result<(), String> {
+    // SAFETY: both functions return handles owned by the process and the
+    // thread, which must not be closed.
+    let (station, desktop) = unsafe {
+        (
+            GetProcessWindowStation(),
+            GetThreadDesktop(GetCurrentThreadId()),
+        )
+    };
+    for (handle, name) in [
+        (station.cast::<std::ffi::c_void>(), "window station"),
+        (desktop.cast::<std::ffi::c_void>(), "desktop"),
+    ] {
+        if handle.is_null() {
+            return Err(format!("no {name}"));
+        }
+        grant_object(handle, sid.0)
+            .map_err(|code| format!("cannot grant the {name}: error {code}"))?;
+    }
+    Ok(())
+}
+
+fn grant_object(handle: HANDLE, sid: PSID) -> Result<(), u32> {
+    let mut old: *mut ACL = std::ptr::null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: `handle` is a valid window object. GetSecurityInfo allocates
+    // `descriptor` (freed with LocalFree), and `old` points into it.
+    // SetEntriesInAclW allocates `new` (freed with LocalFree). The trustee
+    // name is the SID pointer, as TRUSTEE_IS_SID requires.
+    unsafe {
+        let got = GetSecurityInfo(
+            handle,
+            SE_WINDOW_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &raw mut old,
+            std::ptr::null_mut(),
+            &raw mut descriptor,
+        );
+        if got != 0 {
+            return Err(got);
+        }
+        let mut entry: EXPLICIT_ACCESS_W = std::mem::zeroed();
+        entry.grfAccessPermissions = GENERIC_ALL;
+        entry.grfAccessMode = GRANT_ACCESS;
+        entry.grfInheritance = NO_INHERITANCE;
+        entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        entry.Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN;
+        entry.Trustee.ptstrName = sid.cast();
+        let mut new: *mut ACL = std::ptr::null_mut();
+        let mut result = SetEntriesInAclW(1, &raw const entry, old, &raw mut new);
+        if result == 0 {
+            result = SetSecurityInfo(
+                handle,
+                SE_WINDOW_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                new,
+                std::ptr::null(),
+            );
+            LocalFree(new.cast());
+        }
+        LocalFree(descriptor.cast());
+        if result == 0 { Ok(()) } else { Err(result) }
     }
 }
 

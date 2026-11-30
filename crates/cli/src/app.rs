@@ -63,8 +63,10 @@ pub struct Override {
 #[derive(Clone, Debug, Default)]
 pub struct ReplayOptions {
     pub sandbox: bool,
-    /// The debugger command that wraps the app, for `reproit debug`.
+    /// The debugger command that starts the sandboxed app, for `reproit debug`.
     pub wrapper: Vec<String>,
+    /// A command inside the sandbox that starts the app: `rr record`.
+    pub launcher: Vec<String>,
     /// Extra arguments that go right after the program, for `node --inspect`.
     pub program_args: Vec<String>,
     pub overrides: Vec<Override>,
@@ -116,6 +118,7 @@ fn start(
         .start_argv()
         .map_err(|e| CliError::Config(e.to_string()))?;
     argv.splice(1..1, options.program_args.iter().cloned());
+    argv.splice(0..0, options.launcher.iter().cloned());
     let sandboxed = sandbox::command(&argv, dir, &project.root, options.sandbox)?;
     // The debugger runs outside the sandbox and starts the sandboxed app.
     let mut command = match options.wrapper.split_first() {

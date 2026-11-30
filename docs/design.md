@@ -682,3 +682,24 @@ for each.
 23. **`reproit init` limits the ban list to the app's dependencies.** Clippy
     rejects a `disallowed-methods` path that it cannot resolve, so init
     writes only the entries for crates in `Cargo.toml` (and `std`).
+24. **macOS uses the sandbox helper too.** `sandbox-exec` is a system binary
+    that lldb may not attach to, so `reproit debug` could not debug through
+    it. The helper (`reproit __sandbox`) applies the same profile with
+    `sandbox_init` and then runs the app. All three hosts now share the
+    helper design, and the debugger starts the helper and follows the exec
+    into the app.
+25. **Windows AppContainer needs the session's window station and desktop.**
+    In a session without a console user (SSH, CI services) every process in
+    the AppContainer fails with `STATUS_DLL_INIT_FAILED`. The helper grants the
+    container SID access to the window station and the desktop of the
+    session, to the replay directory, the project, and the program's
+    directory. It runs the app in a job object that kills it when the helper
+    ends.
+26. **Debugging.** `reproit debug` uses `lldb` (macOS), `gdb` (Linux), or
+    `cdb` (Windows), or `REPROIT_DEBUGGER`. A Node.js app gets
+    `--inspect=127.0.0.1:9229` and runs without the network sandbox, because
+    the inspector needs a TCP port; the result is labeled `unsandboxed`.
+    `--rr` runs `rr record` inside the sandbox, so the trace starts at the app
+    and `rr replay` has its symbols. rr 5.10 does not support the DGX CPU
+    (Arm part `0xd87`), so `--rr` is verified on the x86_64 Linux host.
+    `--set` takes the stored result JSON, `{"ok": ...}` or `{"error": ...}`.
