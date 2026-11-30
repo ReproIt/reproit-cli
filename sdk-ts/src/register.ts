@@ -15,7 +15,7 @@ import * as rand from "./hooks/rand.ts";
 import * as redis from "./hooks/redis.ts";
 import * as time from "./hooks/time.ts";
 import * as express from "./middleware/express.ts";
-import { init, noteError, operations } from "./mode.ts";
+import { init, journalFatal, noteError, operations } from "./mode.ts";
 import * as serve from "./serve.ts";
 
 /** The git revision: `REPROIT_REVISION`, then `.reproit-revision` (written
@@ -61,6 +61,7 @@ function start(): void {
   process.on("uncaughtExceptionMonitor", (error) => {
     const context = operations.getStore();
     if (context) noteError(context, error);
+    journalFatal(context, error);
   });
   // Last: the hooks above read the environment while they install.
   env.install();

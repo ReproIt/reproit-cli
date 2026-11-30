@@ -397,12 +397,19 @@ fn install_panic_hook() {
                 .map(|text| (*text).to_owned())
                 .or_else(|| info.payload().downcast_ref::<String>().cloned())
                 .unwrap_or_default();
-            context.set_failure(ErrorIdentity {
+            let identity = ErrorIdentity {
                 error_type: "panic".into(),
                 frame,
                 route: context.name.clone(),
                 message: message.chars().take(1_000).collect(),
-            });
+            };
+            // The panic may abort the process (`panic = "abort"`, or a panic
+            // that cannot unwind), so the journal gets it before the hook
+            // returns.
+            if let Some(recorder) = recorder() {
+                guarded(|| recorder.fatal(Some(&context.id), &identity));
+            }
+            context.set_failure(identity);
         }
         previous(info);
     }));

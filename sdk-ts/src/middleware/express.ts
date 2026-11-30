@@ -9,7 +9,18 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { deferredBody, rawBody, type RawOutcome } from "../engine.ts";
-import { currentMode, failureFor, finishOperation, newContext, nextHttpId, noteError, type OpContext, operations } from "../mode.ts";
+import {
+  beginOperation,
+  currentMode,
+  failureFor,
+  finishOperation,
+  journalInput,
+  newContext,
+  nextHttpId,
+  noteError,
+  type OpContext,
+  operations,
+} from "../mode.ts";
 import { OPERATION_HEADER, NAME_HEADER, reportOutcome } from "../serve.ts";
 
 interface ExpressRequest extends IncomingMessage {
@@ -81,6 +92,7 @@ export function express(): (request: ExpressRequest, response: ServerResponse, n
     const name = String(request.headers[NAME_HEADER] ?? `${request.method} ${request.url}`);
     const context = newContext(id, name);
     const received = mode === "record" ? watchBody(request) : [];
+    if (mode === "record") journalBegin(context, request, received);
     const sent = watchResponse(response);
     response.once("finish", () => {
       context.handled = request.route !== undefined;
@@ -93,6 +105,18 @@ export function express(): (request: ExpressRequest, response: ServerResponse, n
     });
     operations.run(context, () => next());
   };
+}
+
+/** Journals the request when it arrives, and again with its body once the
+ * body is read, so a crash in the handler keeps the input. */
+function journalBegin(context: OpContext, request: ExpressRequest, received: Buffer[]): void {
+  const input = httpInput(request) as { body: { raw: string | null } };
+  beginOperation(context, { kind: "http", input: { ...input, body: { ...input.body, raw: "" } } });
+  request.once("end", () => {
+    if (received.length === 0) return;
+    const body = { ...input.body, raw: Buffer.concat(received).toString("base64") };
+    journalInput(context, { kind: "http", input: { ...input, body } });
+  });
 }
 
 function httpInput(request: ExpressRequest): unknown {

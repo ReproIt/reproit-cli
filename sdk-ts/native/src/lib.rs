@@ -391,3 +391,37 @@ pub fn stats() -> String {
         None => "{}".into(),
     }
 }
+
+/// Appends one journal record, already JSON. The SDK writes each record
+/// before the hook returns, so a crash keeps it.
+#[napi]
+pub fn journal_write(json: String) {
+    if let Some(journal) = recorder().and_then(Recorder::journal) {
+        guarded(|| {
+            journal.write_json(json.as_bytes());
+            Ok(())
+        });
+    }
+}
+
+/// The startup operation ended: later journal records go to the ring.
+#[napi]
+pub fn journal_end_startup() {
+    if let Some(journal) = recorder().and_then(Recorder::journal) {
+        guarded(|| {
+            journal.end_startup();
+            Ok(())
+        });
+    }
+}
+
+/// The process exits cleanly: its journal holds no crash.
+#[napi]
+pub fn journal_mark_clean() {
+    if let Some(recorder) = recorder() {
+        guarded(|| {
+            recorder.mark_clean();
+            Ok(())
+        });
+    }
+}

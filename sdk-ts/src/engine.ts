@@ -20,6 +20,9 @@ interface Native {
   bodyBytes(bodyJson: string): Buffer | null;
   cryptoDigest(bytes: Buffer): string;
   stats(): string;
+  journalWrite(json: string): void;
+  journalEndStartup(): void;
+  journalMarkClean(): void;
 }
 
 export const SDK_VERSION = "0.1.0";

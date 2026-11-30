@@ -13,7 +13,7 @@ import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { finish } from "./buffer.ts";
+import { finish, Lazy } from "./buffer.ts";
 import { type Call, EMPTY_BODY, type ErrorIdentity, type Mode, native, type RawOutcome, SDK_VERSION } from "./engine.ts";
 
 export interface OpContext {
@@ -73,7 +73,45 @@ export function init(revision: string): Mode {
   process.env.REPROIT_NODE_VERSION = process.versions.node;
   mode = native.init(revision, SDK_VERSION) as Mode;
   startup = newContext("startup", "startup");
+  beginOperation(startup, { kind: "startup", input: {} });
+  if (mode === "record") {
+    // A process that exits with code 0 ended cleanly: its journal holds no crash.
+    process.once("exit", (code) => {
+      if (code === 0) guarded(() => native.journalMarkClean());
+    });
+  }
   return mode;
+}
+
+/** Record mode: appends one record to the crash journal, before the hook
+ * returns, so a crash keeps it. */
+function journal(record: object): void {
+  guarded(() => native.journalWrite(JSON.stringify(record)));
+}
+
+/** Record mode: journals the start of an operation, so a crash during it
+ * becomes a capture. An HTTP body is journaled as raw base64. */
+export function beginOperation(context: OpContext, input: { kind: string; input: unknown }): void {
+  if (mode === "record") journal({ t: "begin", id: context.id, name: context.name, parent: context.parent, input });
+}
+
+/** Record mode: journals an input that is known only later, such as a
+ * request body. */
+export function journalInput(context: OpContext, input: { kind: string; input: unknown }): void {
+  if (mode === "record") journal({ t: "input", id: context.id, name: context.name, input });
+}
+
+/** Record mode: journals a fatal error that will end the process. */
+export function journalFatal(context: OpContext | undefined, thrown: unknown): void {
+  if (mode !== "record") return;
+  const error = thrown instanceof Error ? thrown : new Error(String(thrown));
+  const identity = {
+    error_type: error.name || "Error",
+    frame: appFrame(error.stack),
+    route: context?.name ?? "",
+    message: error.message.slice(0, 1000),
+  };
+  journal({ t: "fatal", id: context?.id ?? null, error: identity });
 }
 
 export function currentMode(): Mode {
@@ -101,13 +139,17 @@ const EFFECTS_PER_OPERATION = 1024;
 /** Record mode: adds one finished call to its operation. */
 export function recordEffect(context: OpContext, call: Call, result: unknown): void {
   if (context.effects.length >= EFFECTS_PER_OPERATION) {
-    context.incomplete ??= `more than ${EFFECTS_PER_OPERATION} effects`;
+    markIncomplete(context, `more than ${EFFECTS_PER_OPERATION} effects`);
     return;
   }
   context.effects.push({ kind: call.kind, call: call.call, result });
+  const wire = result as { ok?: unknown };
+  const journaled = wire.ok instanceof Lazy ? { ok: wire.ok.value() } : result;
+  journal({ t: "effect", id: context.id, call, result: journaled });
 }
 
 export function markIncomplete(context: OpContext, reason: string): void {
+  if (context.incomplete === null) journal({ t: "incomplete", id: context.id, reason });
   context.incomplete ??= reason;
 }
 
@@ -123,6 +165,8 @@ export function finishOperation(
   request: Buffer = NO_BYTES,
   response: Buffer = NO_BYTES,
 ): void {
+  journal({ t: "end", id: context.id, status: outcome.status, error: outcome.error });
+  if (context.id === "startup") guarded(() => native.journalEndStartup());
   const finished = {
     id: context.id,
     name: context.name,

@@ -7,7 +7,7 @@
 // into every promise and callback the operation starts.
 
 import { EMPTY_BODY, type RawOutcome } from "../engine.ts";
-import { current, currentMode, finishOperation, newContext, nextHttpId, noteError, type OpContext, operations } from "../mode.ts";
+import { beginOperation, current, currentMode, finishOperation, newContext, nextHttpId, noteError, type OpContext, operations } from "../mode.ts";
 
 type Handler = (payload: unknown) => Promise<void>;
 
@@ -40,6 +40,7 @@ export async function dispatch(message: string): Promise<void> {
   const parsed = JSON.parse(message) as { job?: string; id?: string | null; parent?: string | null; payload?: unknown };
   const name = parsed.job ?? "job";
   const context = newContext(parsed.id ?? nextHttpId(), name, parsed.parent ?? null);
+  beginOperation(context, { kind: "job", input: { message: parsed.payload ?? null } });
   const { outcome } = await runJob(context, name, parsed.payload ?? null);
   if (currentMode() === "record") finishOperation(context, { kind: "job", input: { message: parsed.payload ?? null } }, outcome);
   if (outcome.status >= 500) throw new Error(`job ${name} failed`);
