@@ -1080,9 +1080,10 @@ for each.
     IMDS, so a laptop does not wait for the IMDS timeout. Only static keys
     are read from the shared file: SSO and role chaining are not supported.
     Credentials that expire are fetched again 5 minutes before they expire.
-59. **One `Remote` trait inside the sink.** Each remote kind builds only its
-    object request and one list page. `Store` does the status checks, the
-    missing-object case, and the page limit once for all kinds. All remote
+59. **One remote store for the cloud sinks.** `RemoteStore` does the status
+    checks, the missing-object case, the object prefix, list paging with its
+    page limit, and the error text once. `s3`, `gcs`, and `azure` only build
+    their requests and parse one list page. All remote
     kinds share one client: a 3 s connect timeout, a 30 s request timeout, a
     5 s timeout for metadata servers, no redirects, 8 MiB per object or list
     page, and 64 KiB per credential response. A request error never holds
