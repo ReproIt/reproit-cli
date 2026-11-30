@@ -1,0 +1,49 @@
+//! The project: the directory that holds `reproit.toml`, its config, and the
+//! places where captures and kept checks live.
+
+use std::path::PathBuf;
+
+use reproit_engine::sink::Store;
+use reproit_record::config::{Config, FILE_NAME};
+
+use crate::error::CliError;
+
+pub struct Project {
+    pub root: PathBuf,
+    pub config: Config,
+}
+
+impl Project {
+    /// Finds `reproit.toml` in the current directory or a parent.
+    pub fn find() -> Result<Project, CliError> {
+        let start = std::env::current_dir().map_err(|e| CliError::io("current directory", &e))?;
+        let root = start
+            .ancestors()
+            .find(|dir| dir.join(FILE_NAME).is_file())
+            .ok_or_else(|| {
+                CliError::Usage(format!(
+                    "no {FILE_NAME} in {} or a parent: run `reproit init`",
+                    start.display()
+                ))
+            })?
+            .to_path_buf();
+        let config =
+            Config::load(&root.join(FILE_NAME)).map_err(|e| CliError::Config(e.to_string()))?;
+        Ok(Project { root, config })
+    }
+
+    /// Kept checks are committed to git.
+    pub fn kept_dir(&self) -> PathBuf {
+        self.root.join("reproit").join("kept")
+    }
+
+    pub fn kept_path(&self, id: &str) -> PathBuf {
+        self.kept_dir().join(format!("{id}.json"))
+    }
+
+    /// The configured sink, or `.reproit/` when there is none.
+    pub fn store(&self) -> Result<Store, CliError> {
+        Store::open(self.config.sink.as_ref(), &self.root)
+            .map_err(|e| CliError::Sink(e.to_string()))
+    }
+}

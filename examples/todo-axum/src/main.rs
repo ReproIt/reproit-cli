@@ -29,7 +29,7 @@ const ATTACHMENT_LIMIT_BYTES: usize = 1024 * 1024;
 
 /// The only place that reads the environment.
 fn env_var(name: &str) -> Result<String, std::env::VarError> {
-    std::env::var(name)
+    reproit::env::var(name)
 }
 
 struct Config {
@@ -48,9 +48,12 @@ struct Config {
 impl Config {
     fn from_env() -> Result<Self, Box<dyn Error>> {
         Ok(Self {
+            // In replay every value is a mask, so a port that does not parse falls
+            // back to the default. Replay listens on no port anyway.
             port: env_var("PORT")
-                .unwrap_or_else(|_| "8080".to_owned())
-                .parse()?,
+                .ok()
+                .and_then(|port| port.parse().ok())
+                .unwrap_or(8080),
             database_url: env_var("DATABASE_URL")?,
             redis_url: env_var("REDIS_URL")?,
             s3_endpoint: env_var("S3_ENDPOINT")?,
@@ -85,6 +88,8 @@ fn router(state: AppState) -> Router {
         )
         // A panic in a handler becomes a 500 instead of a dropped connection.
         .layer(CatchPanicLayer::new())
+        // Outermost, so it sees the final response of every route.
+        .layer(reproit::Layer::new())
         .with_state(state)
 }
 
@@ -98,17 +103,15 @@ async fn shutdown() {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
+    reproit::init!();
     let cfg = Config::from_env()?;
     let pool = db::connect(&cfg.database_url).await?;
     db::migrate(&pool).await?;
-    let redis = redis::Client::open(cfg.redis_url.as_str())?;
-    let app_conn = redis.get_multiplexed_async_connection().await?;
-    // BRPOP holds the reply for up to a second, longer than the default response
+    let redis = reproit::redis::Client::open(&cfg.redis_url)?;
+    let app_conn = redis.connection().await?;
+    // BRPOP holds the reply for up to a second, longer than the default reply
     // timeout, so the worker connection must not time out replies.
-    let worker_config = redis::AsyncConnectionConfig::new().set_response_timeout(None);
-    let worker_conn = redis
-        .get_multiplexed_async_connection_with_config(&worker_config)
-        .await?;
+    let worker_conn = redis.connection_with_timeout(None).await?;
     let storage = Storage::new(
         &cfg.s3_endpoint,
         &cfg.s3_bucket,
@@ -118,11 +121,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     )?;
     storage.create_bucket().await?;
     let mailer = Mailer::new(cfg.mail_url)?;
-    let state = AppState::new(pool.clone(), app_conn, storage, &cfg.jwt_secret);
-    tokio::spawn(jobs::run(pool, worker_conn, mailer));
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", cfg.port)).await?;
-    axum::serve(listener, router(state))
-        .with_graceful_shutdown(shutdown())
-        .await?;
+    jobs::register(pool.clone(), mailer);
+    let state = AppState::new(pool, app_conn, storage, &cfg.jwt_secret);
+    reproit::job::spawn_worker(jobs::run(worker_conn));
+    reproit::serve_with_shutdown(("0.0.0.0", cfg.port), router(state), shutdown()).await?;
     Ok(())
 }

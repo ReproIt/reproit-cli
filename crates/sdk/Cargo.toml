@@ -1,0 +1,40 @@
+[package]
+name = "reproit-sdk"
+description = "The Repro It SDK for Rust web servers: a tower layer and hooks for every input from outside the process."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[lib]
+name = "reproit"
+
+[dependencies]
+reproit-engine.workspace = true
+reproit-record.workspace = true
+argon2 = { version = "0.5.3", features = ["std"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "matched-path"] }
+base64.workspace = true
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+futures-util = { version = "0.3.31", default-features = false, features = ["std"] }
+getrandom = "0.4.3"
+hex.workspace = true
+http-body-util = "0.1.5"
+jsonwebtoken = { version = "10.4.0", default-features = false, features = ["rust_crypto"] }
+redis = { version = "1.8.3", default-features = false, features = ["tokio-comp"] }
+reqwest = { version = "0.13.4", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio", "chrono", "uuid", "json"] }
+thiserror.workspace = true
+tokio = { version = "1.53.1", features = ["rt", "macros", "net", "time", "sync"] }
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
+uuid = { version = "1.24.0", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+
+[lints]
+workspace = true

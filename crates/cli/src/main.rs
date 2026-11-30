@@ -1,0 +1,70 @@
+//! The `reproit` command.
+//!
+//! Flow: `config` finds the project, `sink` reads captures, `app` builds the
+//! user app and replays a capture inside the `sandbox`, and each command in
+//! `commands` combines them. Every command prints machine-readable output
+//! with `--json`.
+
+mod config;
+mod error;
+mod sink;
+
+mod app;
+mod sandbox;
+
+mod commands;
+
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+
+use crate::commands::{check, list};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "reproit",
+    version,
+    about = "Replay production failures and successes locally."
+)]
+struct Cli {
+    /// Print machine-readable JSON.
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// List captures in the sink.
+    List(list::Args),
+    /// Replay kept checks or captures and compare their outcomes.
+    Check(check::Args),
+}
+
+fn main() -> ExitCode {
+    let mut args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some(sandbox::HELPER) {
+        return run_sandbox_helper(args.split_off(2));
+    }
+    let cli = Cli::parse();
+    let result = match &cli.command {
+        Command::List(args) => list::run(args, cli.json),
+        Command::Check(args) => check::run(args, cli.json),
+    };
+    result.unwrap_or_else(|error| {
+        eprintln!("error: {error}");
+        ExitCode::from(2)
+    })
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn run_sandbox_helper(args: Vec<String>) -> ExitCode {
+    sandbox::run_helper(&args)
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn run_sandbox_helper(_: Vec<String>) -> ExitCode {
+    eprintln!("error: the sandbox helper is not used on this operating system");
+    ExitCode::from(2)
+}

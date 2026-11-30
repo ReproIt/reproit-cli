@@ -1,0 +1,307 @@
+//! Inbound HTTP: the `tower` layer that turns each request into an `http`
+//! operation, and `serve`, which listens on TCP in record mode and takes
+//! recorded requests from the CLI in replay mode.
+
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
+use axum::body::{Body as AxumBody, Bytes};
+use axum::extract::MatchedPath;
+use axum::http::{HeaderMap, Request, Response};
+use futures_util::FutureExt as _;
+use http_body_util::BodyExt as _;
+use reproit_engine::serve::{ControlClient, RunOperation, ServeError};
+use reproit_record::limits::BODY_BYTES;
+use reproit_record::{Body, ErrorIdentity, Input, Outcome};
+use tower::ServiceExt as _;
+
+use crate::hooks::task;
+use crate::mode::{self, Mode, OPERATION, OpContext};
+
+/// Records each request as an `http` operation in record mode. In replay
+/// mode `serve` sets the operation, so the layer passes requests through.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Layer;
+
+impl Layer {
+    pub fn new() -> Layer {
+        Layer
+    }
+}
+
+impl<S> tower::Layer<S> for Layer {
+    type Service = Service<S>;
+
+    fn layer(&self, inner: S) -> Service<S> {
+        Service { inner }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Service<S> {
+    inner: S,
+}
+
+type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+impl<S> tower::Service<Request<AxumBody>> for Service<S>
+where
+    S: tower::Service<Request<AxumBody>, Response = Response<AxumBody>> + Clone + Send + 'static,
+    S::Future: Send,
+    S::Error: Send,
+{
+    type Response = Response<AxumBody>;
+    type Error = S::Error;
+    type Future = BoxFuture<Result<Response<AxumBody>, S::Error>>;
+
+    fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<Result<(), S::Error>> {
+        self.inner.poll_ready(context)
+    }
+
+    fn call(&mut self, request: Request<AxumBody>) -> Self::Future {
+        // The service that was polled ready serves this request; a clone
+        // takes its place for the next one.
+        let clone = self.inner.clone();
+        let inner = std::mem::replace(&mut self.inner, clone);
+        if mode::mode() == Mode::Record {
+            Box::pin(record_request(inner, request))
+        } else {
+            Box::pin(inner.oneshot(request))
+        }
+    }
+}
+
+async fn record_request<S>(
+    inner: S,
+    request: Request<AxumBody>,
+) -> Result<Response<AxumBody>, S::Error>
+where
+    S: tower::Service<Request<AxumBody>, Response = Response<AxumBody>> + Send,
+    S::Future: Send,
+{
+    let Some(recorder) = mode::recorder() else {
+        return inner.oneshot(request).await;
+    };
+    let (parts, body) = request.into_parts();
+    let (stored, body) = buffer_request(body, content_type(&parts.headers)).await;
+    let name = route_name(parts.method.as_str(), &parts.extensions, parts.uri.path());
+    let context = OpContext::new(mode::next_http_id(), name.clone());
+    let input = Input::Http {
+        method: parts.method.to_string(),
+        path: parts
+            .uri
+            .path_and_query()
+            .map_or_else(|| parts.uri.path().to_owned(), ToString::to_string),
+        headers: header_pairs(&parts.headers),
+        body: stored,
+    };
+    mode::guarded(|| recorder.begin(context.id.clone(), name, None, input));
+    let request = Request::from_parts(parts, body);
+    let call = AssertUnwindSafe(inner.oneshot(request)).catch_unwind();
+    match OPERATION.scope(Arc::clone(&context), call).await {
+        Ok(Ok(response)) => {
+            let (response, outcome) = outcome_of(response, &context).await;
+            mode::guarded(|| recorder.end(&context.id, outcome));
+            Ok(response)
+        }
+        Ok(Err(error)) => {
+            let outcome = failed_outcome(&context, "service_error");
+            mode::guarded(|| recorder.end(&context.id, outcome));
+            Err(error)
+        }
+        Err(panic) => {
+            let outcome = failed_outcome(&context, "panic");
+            mode::guarded(|| recorder.end(&context.id, outcome));
+            std::panic::resume_unwind(panic)
+        }
+    }
+}
+
+/// Reads the request body up to its limit. A larger body is passed on in
+/// full, but only the digest of its first part is stored and the capture is
+/// incomplete.
+async fn buffer_request(mut body: AxumBody, content_type: Option<String>) -> (Body, AxumBody) {
+    let mut collected: Vec<u8> = Vec::new();
+    loop {
+        match body.frame().await {
+            None => {
+                let stored = Body::capture(&collected, content_type.as_deref(), BODY_BYTES);
+                return (stored, AxumBody::from(collected));
+            }
+            Some(Ok(frame)) => {
+                if let Ok(data) = frame.into_data() {
+                    collected.extend_from_slice(&data);
+                }
+                if collected.len() > BODY_BYTES {
+                    let stored = Body::Digest {
+                        digest: reproit_record::digest(&collected),
+                        size: collected.len() as u64,
+                    };
+                    let head = futures_util::stream::iter([Ok::<Bytes, axum::Error>(Bytes::from(
+                        collected,
+                    ))]);
+                    let rest = futures_util::StreamExt::chain(head, body.into_data_stream());
+                    return (stored, AxumBody::from_stream(rest));
+                }
+            }
+            Some(Err(error)) => {
+                let stored = Body::capture(&collected, content_type.as_deref(), BODY_BYTES);
+                let head = futures_util::stream::iter([Ok(Bytes::from(collected)), Err(error)]);
+                return (stored, AxumBody::from_stream(head));
+            }
+        }
+    }
+}
+
+/// Buffers the response body so its outcome can be stored, then rebuilds the
+/// response with the same bytes.
+async fn outcome_of(
+    response: Response<AxumBody>,
+    context: &OpContext,
+) -> (Response<AxumBody>, Outcome) {
+    let (parts, body) = response.into_parts();
+    let bytes = match body.collect().await {
+        Ok(collected) => collected.to_bytes(),
+        Err(_) => Bytes::new(),
+    };
+    let stored = Body::capture(&bytes, content_type(&parts.headers).as_deref(), BODY_BYTES);
+    let status = parts.status.as_u16();
+    let error = context.failure().or_else(|| server_error(context, status));
+    let outcome = Outcome::new(status, header_pairs(&parts.headers), stored, error);
+    (Response::from_parts(parts, AxumBody::from(bytes)), outcome)
+}
+
+fn server_error(context: &OpContext, status: u16) -> Option<ErrorIdentity> {
+    (status >= 500).then(|| ErrorIdentity {
+        error_type: format!("http_{status}"),
+        frame: String::new(),
+        route: context.name.clone(),
+        message: String::new(),
+    })
+}
+
+fn failed_outcome(context: &OpContext, error_type: &str) -> Outcome {
+    let error = context.failure().unwrap_or_else(|| ErrorIdentity {
+        error_type: error_type.into(),
+        frame: String::new(),
+        route: context.name.clone(),
+        message: String::new(),
+    });
+    Outcome::new(500, Vec::new(), Body::Empty, Some(error))
+}
+
+fn route_name(method: &str, extensions: &axum::http::Extensions, path: &str) -> String {
+    let route = extensions
+        .get::<MatchedPath>()
+        .map_or(path, MatchedPath::as_str);
+    format!("{method} {route}")
+}
+
+fn content_type(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+}
+
+fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.as_str().to_owned(),
+                String::from_utf8_lossy(value.as_bytes()).into_owned(),
+            )
+        })
+        .collect()
+}
+
+/// Serves the app. In record and off mode it listens on `addr` with
+/// `axum::serve`. In replay mode it listens on nothing: it runs each recorded
+/// operation the CLI sends and returns when the CLI is done.
+pub async fn serve(
+    addr: impl tokio::net::ToSocketAddrs,
+    router: axum::Router,
+) -> std::io::Result<()> {
+    serve_with_shutdown(addr, router, std::future::pending()).await
+}
+
+/// `serve` with a graceful shutdown signal for record and off mode.
+pub async fn serve_with_shutdown(
+    addr: impl tokio::net::ToSocketAddrs,
+    router: axum::Router,
+    signal: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    mode::finish_startup();
+    if mode::mode() == Mode::Replay {
+        return replay_loop(router).await.map_err(std::io::Error::other);
+    }
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    axum::serve(listener, router)
+        .with_graceful_shutdown(signal)
+        .await
+}
+
+async fn replay_loop(router: axum::Router) -> Result<(), ServeError> {
+    let (socket, token) = mode::replay_socket()
+        .ok_or_else(|| ServeError::Message("replay socket environment is missing".into()))?;
+    let mut control = ControlClient::connect(&socket, &token, mode::SDK_NAME, mode::SDK_VERSION)?;
+    loop {
+        let (returned, next) = tokio::task::spawn_blocking(move || {
+            let next = control.next_operation();
+            (control, next)
+        })
+        .await
+        .map_err(|error| ServeError::Message(error.to_string()))?;
+        control = returned;
+        let Some(operation) = next? else {
+            return Ok(());
+        };
+        let id = operation.id.clone();
+        let outcome = run_operation(&router, operation).await;
+        control.send_outcome(id, outcome)?;
+    }
+}
+
+async fn run_operation(router: &axum::Router, operation: RunOperation) -> Outcome {
+    let context = OpContext::new(operation.id.clone(), operation.name.clone());
+    match operation.input {
+        Input::Http {
+            method,
+            path,
+            headers,
+            body,
+        } => {
+            let Some(request) = build_request(&method, &path, &headers, &body) else {
+                return failed_outcome(&context, "replay_request");
+            };
+            let call = AssertUnwindSafe(router.clone().oneshot(request)).catch_unwind();
+            match OPERATION.scope(Arc::clone(&context), call).await {
+                Ok(Ok(response)) => outcome_of(response, &context).await.1,
+                Ok(Err(infallible)) => match infallible {},
+                Err(_) => failed_outcome(&context, "panic"),
+            }
+        }
+        Input::Job { message } => task::run_job_operation(context, &operation.name, message).await,
+        Input::Startup {} | Input::Task {} | Input::Cron { .. } => {
+            failed_outcome(&context, "unsupported_operation")
+        }
+    }
+}
+
+fn build_request(
+    method: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: &Body,
+) -> Option<Request<AxumBody>> {
+    let mut builder = Request::builder().method(method).uri(path);
+    for (name, value) in headers {
+        builder = builder.header(name, value);
+    }
+    let bytes = body.to_bytes().unwrap_or_default();
+    builder.body(AxumBody::from(bytes)).ok()
+}

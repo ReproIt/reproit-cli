@@ -1,0 +1,10 @@
+[app]
+build = "cargo build -p todo-axum"
+start = "../../target/debug/todo-axum"
+port = 8080
+
+[compare]
+ignore = []
+
+[redact]
+fields = ["$.email", "$.password", "$.token"]

@@ -7,7 +7,8 @@ use aws_sigv4::http_request::{
     PayloadChecksumKind, SignableBody, SignableRequest, SigningParams, SigningSettings, sign,
 };
 use aws_sigv4::sign::v4;
-use reqwest::{Method, StatusCode};
+use reproit::http::{Client, Response};
+use reqwest::Method;
 
 use crate::clock;
 
@@ -17,7 +18,7 @@ const SIGNING_SERVICE: &str = "s3";
 #[derive(Debug)]
 pub enum StorageError {
     Sign(String),
-    Http(reqwest::Error),
+    Http(reproit::http::Error),
 }
 
 impl Display for StorageError {
@@ -38,8 +39,8 @@ impl Error for StorageError {
     }
 }
 
-impl From<reqwest::Error> for StorageError {
-    fn from(err: reqwest::Error) -> Self {
+impl From<reproit::http::Error> for StorageError {
+    fn from(err: reproit::http::Error) -> Self {
         Self::Http(err)
     }
 }
@@ -49,7 +50,7 @@ impl From<reqwest::Error> for StorageError {
 /// signature computed at send time.
 #[derive(Clone)]
 pub struct Storage {
-    http: reqwest::Client,
+    http: Client,
     endpoint: String,
     bucket: String,
     region: String,
@@ -65,9 +66,11 @@ impl Storage {
         secret_key: &str,
     ) -> Result<Self, reqwest::Error> {
         Ok(Self {
-            http: reqwest::Client::builder()
-                .timeout(REQUEST_TIMEOUT)
-                .build()?,
+            http: Client::new(
+                reqwest::Client::builder()
+                    .timeout(REQUEST_TIMEOUT)
+                    .build()?,
+            ),
             endpoint: endpoint.to_owned(),
             bucket: bucket.to_owned(),
             region: region.to_owned(),
@@ -79,7 +82,7 @@ impl Storage {
     pub async fn create_bucket(&self) -> Result<(), StorageError> {
         let url = format!("{}/{}", self.endpoint, self.bucket);
         let response = self.send(Method::PUT, &url, Vec::new()).await?;
-        if response.status() == StatusCode::CONFLICT {
+        if response.status() == 409 {
             return Ok(());
         }
         response.error_for_status()?;
@@ -100,7 +103,7 @@ impl Storage {
             .send(Method::GET, &url, Vec::new())
             .await?
             .error_for_status()?;
-        Ok(response.bytes().await?.to_vec())
+        Ok(response.into_bytes())
     }
 
     fn object_url(&self, key: &str) -> String {
@@ -112,11 +115,11 @@ impl Storage {
         method: Method,
         url: &str,
         body: Vec<u8>,
-    ) -> Result<reqwest::Response, StorageError> {
+    ) -> Result<Response, StorageError> {
         let headers = self.signed_headers(method.as_str(), url, &body)?;
         let mut request = self.http.request(method, url).body(body);
         for (name, value) in headers {
-            request = request.header(name, value);
+            request = request.header(&name, &value);
         }
         Ok(request.send().await?)
     }

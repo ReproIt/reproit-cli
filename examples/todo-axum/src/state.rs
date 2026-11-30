@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use redis::aio::MultiplexedConnection;
-use sqlx::PgPool;
+use reproit::redis::Connection;
+use reproit::sqlx::PgPool;
 
 use crate::storage::Storage;
 
@@ -10,7 +10,7 @@ use crate::storage::Storage;
 #[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,
-    pub redis: MultiplexedConnection,
+    pub redis: Connection,
     pub storage: Storage,
     pub jwt_secret: Arc<str>,
     undo: Arc<Mutex<HashMap<i64, Vec<i64>>>>,
@@ -25,7 +25,7 @@ pub enum UndoPop {
 }
 
 impl AppState {
-    pub fn new(db: PgPool, redis: MultiplexedConnection, storage: Storage, jwt: &str) -> Self {
+    pub fn new(db: PgPool, redis: Connection, storage: Storage, jwt: &str) -> Self {
         Self {
             db,
             redis,

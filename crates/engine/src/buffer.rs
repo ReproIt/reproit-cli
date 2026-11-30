@@ -174,6 +174,15 @@ impl Recorder {
         self.submit(capture)
     }
 
+    /// Marks an open operation as one that replay cannot reproduce in full.
+    pub fn mark_incomplete(&self, operation: &OperationId, reason: &str) {
+        if let Ok(mut state) = self.state.lock()
+            && let Some(open) = state.open.get_mut(operation)
+        {
+            open.incomplete.get_or_insert_with(|| reason.to_owned());
+        }
+    }
+
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed) + self.uploader.dropped()
     }

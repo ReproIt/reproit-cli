@@ -1,5 +1,7 @@
 //! Redaction runs before a capture is written or sent.
 //!
+//! Effect results have the SDK wire shape `{"ok": ...}` or `{"error": ...}`.
+//!
 //! A secret is replaced by a mask: a stable keyed digest of its value. The
 //! same secret gets the same mask everywhere in the capture, so replay still
 //! matches: the app receives the mask as input, passes it on, and makes the
@@ -162,6 +164,9 @@ impl Redactor {
     }
 
     fn mask_http_result(&self, result: &mut Value, secrets: &mut Secrets) {
+        let Some(result) = result.get_mut("ok") else {
+            return;
+        };
         if let Some(Value::Array(headers)) = result.get_mut("headers") {
             for pair in headers.iter_mut() {
                 if let Some([Value::String(name), Value::String(value)]) =
@@ -207,7 +212,7 @@ impl Redactor {
 }
 
 fn mask_env_result(redactor: &Redactor, result: &mut Value, secrets: &mut Secrets) {
-    if let Some(Value::String(text)) = result.get_mut("value") {
+    if let Some(Value::String(text)) = result.get_mut("ok").and_then(|ok| ok.get_mut("value")) {
         secrets.add_env(text);
         for password in url_passwords(text) {
             secrets.add(&password);
@@ -484,7 +489,7 @@ mod tests {
                 Call::Env {
                     name: "JWT_SECRET".into(),
                 },
-                json!({"value": "jwt-key-1"}),
+                json!({"ok": {"value": "jwt-key-1"}}),
             ),
             Effect::new(
                 2,
@@ -523,7 +528,7 @@ mod tests {
                 Call::Env {
                     name: "S3_BUCKET".into(),
                 },
-                json!({"value": "attachments"}),
+                json!({"ok": {"value": "attachments"}}),
             ),
             Effect::new(
                 1,
@@ -533,7 +538,7 @@ mod tests {
                     headers: vec![],
                     body: Body::Empty,
                 },
-                json!({"status": 200}),
+                json!({"ok": {"status": 200}}),
             ),
         ];
         let redacted = redactor().redact(capture_with(input, effects, Value::Null));

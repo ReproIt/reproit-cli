@@ -1,12 +1,8 @@
-use argon2::Argon2;
-use argon2::password_hash::{
-    Error as PasswordHashError, PasswordHash, PasswordHasher, PasswordVerifier, SaltString,
-    rand_core::OsRng,
-};
 use axum::extract::FromRequestParts;
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
-use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
+use jsonwebtoken::{Algorithm, Header, Validation};
+use reproit::crypto;
 use serde::{Deserialize, Serialize};
 
 use crate::cache::{self, SESSION_TTL_SECS};
@@ -27,50 +23,33 @@ pub struct AuthUser {
     pub session_id: String,
 }
 
-pub fn hash_password(password: &str) -> Result<String, PasswordHashError> {
-    let salt = SaltString::generate(&mut OsRng);
-    Ok(Argon2::default()
-        .hash_password(password.as_bytes(), &salt)?
-        .to_string())
+pub fn hash_password(password: &str) -> Result<String, crypto::Error> {
+    crypto::argon2_hash(password)
 }
 
-pub fn verify_password(password: &str, hash: &str) -> Result<bool, PasswordHashError> {
-    let parsed = PasswordHash::new(hash)?;
-    match Argon2::default().verify_password(password.as_bytes(), &parsed) {
-        Ok(()) => Ok(true),
-        Err(PasswordHashError::Password) => Ok(false),
-        Err(err) => Err(err),
-    }
+pub fn verify_password(password: &str, hash: &str) -> Result<bool, crypto::Error> {
+    crypto::argon2_verify(password, hash)
 }
 
-pub fn issue_token(
-    secret: &str,
-    user_id: i64,
-    session_id: &str,
-) -> Result<String, jsonwebtoken::errors::Error> {
+pub fn issue_token(secret: &str, user_id: i64, session_id: &str) -> Result<String, crypto::Error> {
     let claims = Claims {
         sub: user_id.to_string(),
         sid: session_id.to_owned(),
         exp: clock::now().timestamp() + SESSION_TTL_SECS,
     };
-    jsonwebtoken::encode(
-        &Header::new(Algorithm::HS256),
-        &claims,
-        &EncodingKey::from_secret(secret.as_bytes()),
-    )
+    crypto::jwt_encode(&Header::new(Algorithm::HS256), &claims, secret.as_bytes())
 }
 
 fn verify_token(secret: &str, token: &str) -> Result<Claims, AppError> {
     let mut validation = Validation::new(Algorithm::HS256);
     // Expiry is checked below against the app clock, so every timestamp has one source.
     validation.validate_exp = false;
-    let key = DecodingKey::from_secret(secret.as_bytes());
-    let data = jsonwebtoken::decode::<Claims>(token, &key, &validation)
+    let claims = crypto::jwt_decode::<Claims>(token, secret.as_bytes(), &validation)
         .map_err(|_| AppError::Unauthorized)?;
-    if data.claims.exp <= clock::now().timestamp() {
+    if claims.exp <= clock::now().timestamp() {
         return Err(AppError::Unauthorized);
     }
-    Ok(data.claims)
+    Ok(claims)
 }
 
 fn bearer_token(parts: &Parts) -> Option<&str> {

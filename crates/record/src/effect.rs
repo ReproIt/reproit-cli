@@ -159,8 +159,14 @@ impl Call {
     pub fn summary(&self) -> String {
         let text = match self {
             Call::Http { method, url, .. } => format!("http {method} {url}"),
-            Call::Database { sql, .. } => format!("database {}", collapse_whitespace(sql)),
-            Call::Cache { command, .. } => format!("cache {command}"),
+            Call::Database { sql, params } => format!(
+                "database {} {}",
+                collapse_whitespace(sql),
+                Value::Array(params.clone())
+            ),
+            Call::Cache { command, args } => {
+                format!("cache {command} {}", Value::Array(args.clone()))
+            }
             Call::Clock { source } => format!("clock {source}"),
             Call::Random { bytes } => format!("random {bytes} bytes"),
             Call::Timer { delay_ms } => format!("timer {delay_ms} ms"),
@@ -168,7 +174,7 @@ impl Call {
             Call::Crypto { op, .. } => format!("crypto {op}"),
             Call::Spawn { child } => format!("spawn {child}"),
         };
-        text.chars().take(200).collect()
+        text.chars().take(400).collect()
     }
 }
 

@@ -1,5 +1,4 @@
-use redis::RedisError;
-use redis::aio::MultiplexedConnection;
+use reproit::redis::{Connection, Error, cmd};
 
 pub const SESSION_TTL_SECS: i64 = 3600;
 const JOB_QUEUE: &str = "jobs";
@@ -12,56 +11,40 @@ fn session_key(session_id: &str) -> String {
 }
 
 pub async fn create_session(
-    conn: &mut MultiplexedConnection,
+    conn: &mut Connection,
     session_id: &str,
     user_id: i64,
-) -> Result<(), RedisError> {
-    redis::cmd("SET")
+) -> Result<(), Error> {
+    cmd("SET")
         .arg(session_key(session_id))
         .arg(user_id)
         .arg("EX")
         .arg(SESSION_TTL_SECS)
-        .query_async::<()>(conn)
+        .execute(conn)
         .await
 }
 
 pub async fn session_user(
-    conn: &mut MultiplexedConnection,
+    conn: &mut Connection,
     session_id: &str,
-) -> Result<Option<String>, RedisError> {
-    redis::cmd("GET")
-        .arg(session_key(session_id))
-        .query_async(conn)
-        .await
+) -> Result<Option<String>, Error> {
+    cmd("GET").arg(session_key(session_id)).query(conn).await
 }
 
-pub async fn delete_session(
-    conn: &mut MultiplexedConnection,
-    session_id: &str,
-) -> Result<(), RedisError> {
-    redis::cmd("DEL")
-        .arg(session_key(session_id))
-        .query_async::<()>(conn)
-        .await
+pub async fn delete_session(conn: &mut Connection, session_id: &str) -> Result<(), Error> {
+    cmd("DEL").arg(session_key(session_id)).execute(conn).await
 }
 
-pub async fn enqueue_job(
-    conn: &mut MultiplexedConnection,
-    payload: &str,
-) -> Result<(), RedisError> {
-    redis::cmd("LPUSH")
-        .arg(JOB_QUEUE)
-        .arg(payload)
-        .query_async::<()>(conn)
-        .await
+pub async fn enqueue_job(conn: &mut Connection, payload: &str) -> Result<(), Error> {
+    cmd("LPUSH").arg(JOB_QUEUE).arg(payload).execute(conn).await
 }
 
 /// Waits up to one second for a job. `None` means the wait timed out.
-pub async fn next_job(conn: &mut MultiplexedConnection) -> Result<Option<String>, RedisError> {
-    let reply: Option<(String, String)> = redis::cmd("BRPOP")
+pub async fn next_job(conn: &mut Connection) -> Result<Option<String>, Error> {
+    let reply: Option<(String, String)> = cmd("BRPOP")
         .arg(JOB_QUEUE)
         .arg(BRPOP_TIMEOUT_SECS)
-        .query_async(conn)
+        .query(conn)
         .await?;
     Ok(reply.map(|(_queue, payload)| payload))
 }

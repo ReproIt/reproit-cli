@@ -1,0 +1,48 @@
+//! The Repro It SDK for Rust web servers.
+//!
+//! Flow: `init!` chooses the mode and opens the startup operation. The app
+//! makes every outside call through a hook (`sqlx`, `redis`, `http`, `time`,
+//! `rand`, `env`, `crypto`, `spawn`), and `clippy.toml` from `reproit init`
+//! bans the raw calls. `Layer` turns each request into an operation, and
+//! `serve` ends startup and serves: on TCP in record mode, or the recorded
+//! requests from the CLI in replay mode.
+//!
+//! ```ignore
+//! #[tokio::main]
+//! async fn main() {
+//!     reproit::init!();
+//!     let pool = reproit::sqlx::PgPool::connect(&reproit::env::var("DATABASE_URL")?).await?;
+//!     let app = axum::Router::new().route("/", get(handler)).layer(reproit::Layer::new());
+//!     reproit::serve("0.0.0.0:8080", app).await?;
+//! }
+//! ```
+
+mod mode;
+
+mod layer;
+
+mod hooks;
+
+pub use hooks::task::spawn;
+pub use hooks::{crypto, env, http, rand, redis, sqlx, time};
+pub use layer::{Layer, Service, serve, serve_with_shutdown};
+pub use mode::{Mode, fail, init_with_revision, mode};
+
+/// Jobs: one queue message per operation.
+pub mod job {
+    pub use crate::hooks::task::{dispatch, envelope, register, spawn_worker};
+}
+
+/// UUIDs from recorded randomness.
+pub mod uuid {
+    pub use crate::hooks::rand::new_v4;
+}
+
+/// Starts the SDK with the git revision the build embedded. `reproit init`
+/// adds a `build.rs` that sets `REPROIT_REVISION`.
+#[macro_export]
+macro_rules! init {
+    () => {
+        $crate::init_with_revision(env!("REPROIT_REVISION"))
+    };
+}

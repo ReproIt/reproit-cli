@@ -1,0 +1,432 @@
+//! The mode is chosen once, at startup, from `REPROIT_MODE`:
+//!
+//! - `record` (the default): hooks call the real system and the engine
+//!   records each call. An SDK fault never reaches the app: the capture is
+//!   dropped and counted.
+//! - `replay`: hooks never call a real system. Each call gets its recorded
+//!   result from the CLI over the replay socket. A call with no recording
+//!   stops the replay.
+//! - `off`: hooks call the real system and nothing else happens.
+//!
+//! This module also holds the operation context, the one helper every hook
+//! uses (`effect`), and the assertion hook `fail`.
+
+use std::future::Future;
+use std::panic::{AssertUnwindSafe, Location};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use reproit_engine::buffer::{Fault, RecordSettings, Recorder};
+use reproit_engine::serve::{ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayClient, ReplayError};
+use reproit_engine::sink::{Store, Uploader};
+use reproit_record::config::Config;
+use reproit_record::{Body, Call, ErrorIdentity, Input, OperationId, Outcome, Revision};
+use serde_json::{Value, json};
+
+pub const SDK_NAME: &str = "reproit-rust";
+pub const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Record,
+    Replay,
+    Off,
+}
+
+enum Runtime {
+    Off,
+    Record(Arc<Recorder>),
+    Replay(ReplayClient),
+}
+
+static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+static STARTUP: OnceLock<Arc<OpContext>> = OnceLock::new();
+static STARTUP_DONE: AtomicBool = AtomicBool::new(false);
+static NEXT_HTTP: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    /// Set while the SDK itself runs engine code, so the panic hook does not
+    /// count an SDK fault as an app failure.
+    static IN_SDK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The state of one running operation.
+pub(crate) struct OpContext {
+    pub(crate) id: OperationId,
+    pub(crate) name: String,
+    next_seq: AtomicU32,
+    next_task: AtomicU32,
+    next_job: AtomicU32,
+    failure: Mutex<Option<ErrorIdentity>>,
+}
+
+impl OpContext {
+    pub(crate) fn new(id: OperationId, name: String) -> Arc<OpContext> {
+        Arc::new(OpContext {
+            id,
+            name,
+            next_seq: AtomicU32::new(0),
+            next_task: AtomicU32::new(0),
+            next_job: AtomicU32::new(0),
+            failure: Mutex::new(None),
+        })
+    }
+
+    pub(crate) fn next_task_id(&self) -> OperationId {
+        self.id
+            .child('t', self.next_task.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub(crate) fn next_job_id(&self) -> OperationId {
+        self.id
+            .child('j', self.next_job.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// The first failure recorded by a panic or by `fail`.
+    pub(crate) fn failure(&self) -> Option<ErrorIdentity> {
+        self.failure.lock().ok().and_then(|guard| guard.clone())
+    }
+
+    fn set_failure(&self, identity: ErrorIdentity) {
+        if let Ok(mut guard) = self.failure.lock() {
+            guard.get_or_insert(identity);
+        }
+    }
+}
+
+tokio::task_local! {
+    pub(crate) static OPERATION: Arc<OpContext>;
+}
+
+/// Starts the SDK. Call it first in `main`, through `reproit::init!()`, which
+/// passes the git revision that the build embedded.
+pub fn init_with_revision(revision: &str) {
+    if RUNTIME.get().is_some() {
+        return;
+    }
+    let runtime = match std::env::var(ENV_MODE).as_deref() {
+        Ok("off") => Runtime::Off,
+        Ok("replay") => connect_replay(),
+        Ok("record") | Err(_) => record_runtime(revision).unwrap_or_else(|reason| {
+            eprintln!("reproit: record mode is off: {reason}");
+            Runtime::Off
+        }),
+        Ok(other) => {
+            eprintln!("reproit: unknown REPROIT_MODE {other:?}, using off");
+            Runtime::Off
+        }
+    };
+    let _ = RUNTIME.set(runtime);
+    let startup = OpContext::new(OperationId::startup(), "startup".into());
+    let _ = STARTUP.set(Arc::clone(&startup));
+    install_panic_hook();
+    if let Some(Runtime::Record(recorder)) = RUNTIME.get() {
+        guarded(|| {
+            recorder.begin(
+                startup.id.clone(),
+                "startup".into(),
+                None,
+                Input::Startup {},
+            );
+        });
+    }
+}
+
+pub fn mode() -> Mode {
+    match RUNTIME.get() {
+        Some(Runtime::Record(_)) => Mode::Record,
+        Some(Runtime::Replay(_)) => Mode::Replay,
+        Some(Runtime::Off) | None => Mode::Off,
+    }
+}
+
+fn record_runtime(revision: &str) -> Result<Runtime, String> {
+    let revision = Revision::try_from(revision.to_owned())?;
+    let config_path = std::env::var("REPROIT_CONFIG").map_or_else(
+        |_| PathBuf::from(reproit_record::config::FILE_NAME),
+        PathBuf::from,
+    );
+    let config = if config_path.exists() {
+        Some(Config::load(&config_path).map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    let root = config_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let store = Store::open(config.as_ref().and_then(|c| c.sink.as_ref()), &root)
+        .map_err(|error| error.to_string())?;
+    let fault = std::env::var("REPROIT_FAULT")
+        .ok()
+        .and_then(|value| Fault::from_env_value(&value));
+    let settings = RecordSettings {
+        revision,
+        runtime: "rust".into(),
+        sdk_version: SDK_VERSION.into(),
+        redact_fields: config.map(|c| c.redact.fields).unwrap_or_default(),
+        fault,
+    };
+    let uploader = Uploader::start(store, fault == Some(Fault::Sink));
+    Ok(Runtime::Record(Arc::new(Recorder::new(settings, uploader))))
+}
+
+/// Replay fails closed: without the CLI socket nothing may run.
+fn connect_replay() -> Runtime {
+    let socket = std::env::var(ENV_SOCKET).unwrap_or_default();
+    let token = std::env::var(ENV_TOKEN).unwrap_or_default();
+    match ReplayClient::connect(Path::new(&socket), &token, SDK_NAME, SDK_VERSION) {
+        Ok(client) => Runtime::Replay(client),
+        Err(error) => {
+            eprintln!("reproit: replay mode cannot reach the CLI at {socket:?}: {error}");
+            std::process::exit(70);
+        }
+    }
+}
+
+pub(crate) fn replay_socket() -> Option<(PathBuf, String)> {
+    let socket = std::env::var(ENV_SOCKET).ok()?;
+    let token = std::env::var(ENV_TOKEN).ok()?;
+    Some((PathBuf::from(socket), token))
+}
+
+/// The operation the current task belongs to. Before serving starts, calls
+/// outside a request belong to the startup operation. After that they belong
+/// to no operation.
+pub(crate) fn current() -> Option<Arc<OpContext>> {
+    OPERATION.try_with(Arc::clone).ok().or_else(|| {
+        if STARTUP_DONE.load(Ordering::Acquire) {
+            None
+        } else {
+            STARTUP.get().cloned()
+        }
+    })
+}
+
+pub(crate) fn recorder() -> Option<&'static Recorder> {
+    match RUNTIME.get() {
+        Some(Runtime::Record(recorder)) => Some(recorder),
+        _ => None,
+    }
+}
+
+/// Ends the startup operation. Serving calls this once.
+pub(crate) fn finish_startup() {
+    if STARTUP_DONE.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if let (Some(recorder), Some(startup)) = (recorder(), STARTUP.get()) {
+        let outcome = Outcome::new(200, Vec::new(), Body::Empty, startup.failure());
+        guarded(|| recorder.end(&startup.id, outcome));
+    }
+}
+
+pub(crate) fn next_http_id() -> OperationId {
+    let index = NEXT_HTTP.fetch_add(1, Ordering::Relaxed);
+    OperationId::try_from(format!("h{index}")).unwrap_or_else(|_| OperationId::startup())
+}
+
+/// Runs engine code in record mode. A panic is caught, so an SDK fault never
+/// reaches the app.
+pub(crate) fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
+    IN_SDK.with(|flag| flag.set(true));
+    let result = std::panic::catch_unwind(AssertUnwindSafe(work)).ok();
+    IN_SDK.with(|flag| flag.set(false));
+    result
+}
+
+/// Why a hooked call has no result.
+#[derive(Debug, Clone)]
+pub(crate) enum HookError {
+    /// The call failed. The value is the recorded or live error.
+    Failed(Value),
+    /// Replay has no recording for the call.
+    Diverged(String),
+}
+
+/// The one shape of every hook: the record path and the replay path side by
+/// side. `live` returns the call's result as JSON, `Ok` or `Err`. The app gets
+/// the same JSON back in every mode, so record and replay run the same code.
+pub(crate) async fn effect<F, Fut>(call: impl FnOnce() -> Call, live: F) -> Result<Value, HookError>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<Value, Value>>,
+{
+    match (RUNTIME.get(), current()) {
+        (Some(Runtime::Replay(client)), context) => replay(client, context, &call()),
+        (Some(Runtime::Record(recorder)), Some(context)) => {
+            let call = call();
+            let result = live().await;
+            record(recorder, &context, call, &result);
+            result.map_err(HookError::Failed)
+        }
+        _ => live().await.map_err(HookError::Failed),
+    }
+}
+
+/// `effect` for a call whose live result for the app differs from what is
+/// recorded: `live` returns both, and replay rebuilds the app value from the
+/// recording with `from_recorded`.
+pub(crate) async fn effect_with<T, F, Fut>(
+    call: impl FnOnce() -> Call,
+    live: F,
+    from_recorded: impl FnOnce(Value) -> T,
+) -> Result<T, HookError>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<(Value, T), Value>>,
+{
+    match (RUNTIME.get(), current()) {
+        (Some(Runtime::Replay(client)), context) => {
+            replay(client, context, &call()).map(from_recorded)
+        }
+        (Some(Runtime::Record(recorder)), Some(context)) => {
+            let call = call();
+            let outcome = live().await;
+            let wire = outcome
+                .as_ref()
+                .map(|(value, _)| value.clone())
+                .map_err(Clone::clone);
+            record(recorder, &context, call, &wire);
+            outcome.map(|(_, app)| app).map_err(HookError::Failed)
+        }
+        _ => live().await.map(|(_, app)| app).map_err(HookError::Failed),
+    }
+}
+
+/// Marks the current operation incomplete in record mode.
+pub(crate) fn mark_incomplete(reason: &str) {
+    if let (Some(recorder), Some(context)) = (recorder(), current()) {
+        guarded(|| recorder.mark_incomplete(&context.id, reason));
+    }
+}
+
+/// `effect` for calls that do not wait: the clock, randomness, the
+/// environment, and crypto.
+pub(crate) fn effect_sync(
+    call: impl FnOnce() -> Call,
+    live: impl FnOnce() -> Result<Value, Value>,
+) -> Result<Value, HookError> {
+    match (RUNTIME.get(), current()) {
+        (Some(Runtime::Replay(client)), context) => replay(client, context, &call()),
+        (Some(Runtime::Record(recorder)), Some(context)) => {
+            let call = call();
+            let result = live();
+            record(recorder, &context, call, &result);
+            result.map_err(HookError::Failed)
+        }
+        _ => live().map_err(HookError::Failed),
+    }
+}
+
+/// Clock and randomness outside any operation need no recording, so in
+/// replay they use the real source.
+pub(crate) fn outside_operation_in_replay() -> bool {
+    matches!(RUNTIME.get(), Some(Runtime::Replay(_))) && current().is_none()
+}
+
+fn record(recorder: &Recorder, context: &OpContext, call: Call, result: &Result<Value, Value>) {
+    let wire = match result {
+        Ok(value) => json!({ "ok": value }),
+        Err(error) => json!({ "error": error }),
+    };
+    guarded(|| recorder.effect(&context.id, call, wire));
+}
+
+fn replay(
+    client: &ReplayClient,
+    context: Option<Arc<OpContext>>,
+    call: &Call,
+) -> Result<Value, HookError> {
+    let Some(context) = context else {
+        return Err(HookError::Diverged(format!(
+            "{} outside any operation",
+            call.summary()
+        )));
+    };
+    ask(client, &context, call).map(|(_, value)| value)
+}
+
+/// In replay, the recorded position and result of `call`. `None` in other
+/// modes. Hooks that must not run their live part in replay use it, and
+/// virtual timers use the position to fire in recorded order.
+pub(crate) fn replay_lookup(call: &Call) -> Option<Result<(u32, Value), HookError>> {
+    let Some(Runtime::Replay(client)) = RUNTIME.get() else {
+        return None;
+    };
+    let context = current()?;
+    Some(ask(client, &context, call))
+}
+
+fn ask(client: &ReplayClient, context: &OpContext, call: &Call) -> Result<(u32, Value), HookError> {
+    let seq = context.next_seq.fetch_add(1, Ordering::Relaxed);
+    let (position, wire) = client
+        .effect(&context.id, seq, call)
+        .map_err(|error| match error {
+            ReplayError::Diverged(reason) => HookError::Diverged(reason),
+            ReplayError::Serve(error) => HookError::Diverged(error.to_string()),
+        })?;
+    let Value::Object(mut wire) = wire else {
+        return Err(HookError::Diverged(format!(
+            "{}: bad recording",
+            call.summary()
+        )));
+    };
+    match (wire.remove("ok"), wire.remove("error")) {
+        (Some(value), _) => Ok((position, value)),
+        (None, Some(error)) => Err(HookError::Failed(error)),
+        (None, None) => Err(HookError::Diverged(format!(
+            "{}: bad recording",
+            call.summary()
+        ))),
+    }
+}
+
+/// Marks the current operation as failed, for a bug that does not raise an
+/// error. The response does not change. The capture is a failure.
+#[track_caller]
+pub fn fail(message: &str) {
+    let location = Location::caller();
+    if let Some(context) = current() {
+        context.set_failure(ErrorIdentity {
+            error_type: "assertion".into(),
+            frame: format!("{}:{}", location.file(), location.line()),
+            route: context.name.clone(),
+            message: message.chars().take(1_000).collect(),
+        });
+    }
+}
+
+fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if !IN_SDK.with(std::cell::Cell::get)
+            && let Some(context) = current()
+        {
+            let frame = info
+                .location()
+                .map(|l| format!("{}:{}", l.file(), l.line()))
+                .unwrap_or_default();
+            let message = info
+                .payload()
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+                .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            context.set_failure(ErrorIdentity {
+                error_type: "panic".into(),
+                frame,
+                route: context.name.clone(),
+                message: message.chars().take(1_000).collect(),
+            });
+        }
+        previous(info);
+    }));
+}
+
+/// Panics with a clear message when replay has no recording for a call that
+/// cannot return an error. The CLI has already recorded the divergence.
+pub(crate) fn diverged(reason: &str) -> ! {
+    panic!("reproit replay diverged: {reason}")
+}

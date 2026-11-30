@@ -8,7 +8,7 @@ use serde_json::json;
 
 use crate::auth::{self, AuthUser};
 use crate::error::AppError;
-use crate::jobs::Job;
+use crate::jobs::{self, Job};
 use crate::state::{AppState, UndoPop};
 use crate::{assert, cache, clock, db, ids};
 
@@ -93,10 +93,11 @@ pub async fn create_todo(
         return Err(AppError::BadRequest);
     }
     let todo = db::insert_todo(&state.db, user.user_id, &body.title, clock::now()).await?;
-    let payload = serde_json::to_string(&Job::TodoCreated {
+    let job = serde_json::to_value(Job::TodoCreated {
         todo_id: todo.id,
         user_id: user.user_id,
     })?;
+    let payload = reproit::job::envelope(jobs::TODO_CREATED, &job).to_string();
     let mut conn = state.redis.clone();
     cache::enqueue_job(&mut conn, &payload).await?;
     Ok((StatusCode::CREATED, Json(todo)))

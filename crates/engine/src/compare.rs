@@ -11,9 +11,16 @@ use reproit_record::effect::is_secret_header;
 use reproit_record::{Body, Capture, Label, Outcome, Replayability, Verdict};
 use serde::Serialize;
 
-/// Headers that depend on the connection or the wall clock of the server
-/// framework, not on the app.
-const TRANSPORT_HEADERS: &[&str] = &["date", "connection", "keep-alive", "transfer-encoding"];
+/// Headers that depend on the connection, on the wall clock of the server
+/// framework, or only on the body length. The body is compared anyway, and a
+/// framework can add `content-length` outside the layer that records.
+const TRANSPORT_HEADERS: &[&str] = &[
+    "date",
+    "connection",
+    "keep-alive",
+    "transfer-encoding",
+    "content-length",
+];
 
 /// How a replay ended.
 #[derive(Clone, Debug)]
