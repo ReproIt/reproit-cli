@@ -36,7 +36,7 @@ kubectl apply -f "$EXAMPLES/crash/k8s.yaml" >/dev/null
 kubectl wait --for=condition=Ready pod/postgres pod/redis pod/minio pod/mailpit --timeout=600s >/dev/null
 
 # The sink: MinIO through a port forward, read with the reproit CLI.
-kubectl port-forward pod/minio 0:9000 > "$WORK/forward.log" 2>&1 &
+kubectl port-forward pod/minio 0:9090 > "$WORK/forward.log" 2>&1 &
 FORWARD=$!
 for _ in $(seq 1 50); do grep -q "Forwarding from" "$WORK/forward.log" && break; sleep 0.2; done
 PORT="$(sed -n 's/.*127.0.0.1:\([0-9]*\) ->.*/\1/p' "$WORK/forward.log" | head -1)"

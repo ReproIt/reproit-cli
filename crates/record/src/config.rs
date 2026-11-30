@@ -59,7 +59,7 @@ pub struct Sink {
     pub kind: SinkKind,
     /// `s3://bucket/prefix`, `gs://bucket/prefix`,
     /// `azure://account/container/prefix`, or for `dir` a path or
-    /// `dir:///absolute/path`.
+    /// `dir://` and an absolute path.
     pub url: String,
     /// The endpoint of an emulator or an S3-compatible store, for example
     /// `MinIO`.
@@ -134,8 +134,11 @@ impl Sink {
             }
             SinkKind::Dir => {
                 let path = self.url.strip_prefix("dir://").unwrap_or(&self.url);
-                if path.is_empty() || (path.len() < self.url.len() && !path.starts_with('/')) {
-                    return Err(invalid("expected a path or dir:///absolute/path"));
+                // After `dir://` the path must be absolute on this host:
+                // `dir:///var/caps`, or `dir://C:\caps` on Windows.
+                let url_form = path.len() < self.url.len();
+                if path.is_empty() || (url_form && !std::path::Path::new(path).is_absolute()) {
+                    return Err(invalid("expected a path or dir:// and an absolute path"));
                 }
                 SinkLocation::Dir(path.into())
             }
@@ -577,8 +580,15 @@ fields = ["$.email", "$.password"]
             prefix: String::new(),
         };
         assert_eq!(sink(SinkKind::Gcs, "gs://b").location().unwrap(), gcs);
-        let dir = sink(SinkKind::Dir, "dir:///var/caps").location().unwrap();
-        assert_eq!(dir, SinkLocation::Dir("/var/caps".into()));
+        let absolute = if cfg!(windows) {
+            "C:\\var\\caps"
+        } else {
+            "/var/caps"
+        };
+        let dir = sink(SinkKind::Dir, &format!("dir://{absolute}"))
+            .location()
+            .unwrap();
+        assert_eq!(dir, SinkLocation::Dir(absolute.into()));
         let relative = sink(SinkKind::Dir, "caps").location().unwrap();
         assert_eq!(relative, SinkLocation::Dir("caps".into()));
         for (kind, url) in [

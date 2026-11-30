@@ -785,6 +785,13 @@ mod tests {
         journal
     }
 
+    /// The bytes of a journal, also a live one: on Windows the writer's lock
+    /// blocks reads through another handle, but not a mapping.
+    fn contents(path: &Path) -> Vec<u8> {
+        let file = File::open(path).unwrap();
+        memory::map_read(&file).unwrap().to_vec()
+    }
+
     fn only_file(dir: &Path) -> PathBuf {
         std::fs::read_dir(dir)
             .unwrap()
@@ -798,7 +805,7 @@ mod tests {
     fn unfinished_operations_survive_and_become_crash_captures() {
         let dir = tempfile::tempdir().unwrap();
         let journal = sample(dir.path());
-        let bytes = std::fs::read(only_file(dir.path())).unwrap();
+        let bytes = contents(&only_file(dir.path()));
         let recovered = read(&bytes).unwrap();
         assert_eq!(recovered.meta, meta());
         assert!(!recovered.clean && !recovered.lossy);
@@ -817,11 +824,7 @@ mod tests {
         assert_eq!(captures[0].crash.memory_limit_bytes, Some(256 << 20));
         assert!(captures[0].incomplete.is_none());
         journal.mark_clean();
-        assert!(
-            read(&std::fs::read(only_file(dir.path())).unwrap())
-                .unwrap()
-                .clean
-        );
+        assert!(read(&contents(&only_file(dir.path()))).unwrap().clean);
     }
 
     #[test]
@@ -835,13 +838,13 @@ mod tests {
             route: "GET /x".into(),
             message: "boom".into(),
         };
-        let bytes = std::fs::read(only_file(dir.path())).unwrap();
+        let bytes = contents(&only_file(dir.path()));
         assert_eq!(read(&bytes).unwrap().unfinished.len(), 2);
         journal.write(&Record::Fatal {
             id: Some(&id("h2")),
             error: &error,
         });
-        let bytes = std::fs::read(only_file(dir.path())).unwrap();
+        let bytes = contents(&only_file(dir.path()));
         let kind = CrashKind::Signal {
             name: "SIGKILL".into(),
         };
@@ -885,7 +888,7 @@ mod tests {
             "headers": [], "body": {"raw": "eyJhIjoxfQ==", "content_type": "application/json"}}}});
         journal.write_json(raw.to_string().as_bytes());
         let path = only_file(dir.path());
-        let mut bytes = std::fs::read(&path).unwrap();
+        let mut bytes = contents(&path);
         let recovered = read(&bytes).unwrap();
         let node = &recovered.unfinished[1].operation;
         let Input::Http { body, .. } = &node.input else {
@@ -918,10 +921,10 @@ mod tests {
         );
         // The startup area takes a record that fills it exactly.
         journal.write_json(&vec![b' '; STARTUP_BYTES - 4]);
-        let bytes = std::fs::read(only_file(dir.path())).unwrap();
+        let bytes = contents(&only_file(dir.path()));
         assert_eq!(get_u32(&bytes, LOSSY_AT), 0);
         journal.write_json(b"1");
-        let bytes = std::fs::read(only_file(dir.path())).unwrap();
+        let bytes = contents(&only_file(dir.path()));
         assert_eq!(
             get_u32(&bytes, LOSSY_AT),
             1,
@@ -933,7 +936,7 @@ mod tests {
         journal.write_json(&vec![b' '; HALF_BYTES - 4]);
         journal.write_json(&vec![b' '; HALF_BYTES - 3]);
         let path = only_file(&dir.path().join("b"));
-        let bytes = std::fs::read(&path).unwrap();
+        let bytes = contents(&path);
         assert_eq!(
             get_u32(&bytes, HEADER_BYTES + STARTUP_BYTES),
             HALF_BYTES - 4
@@ -954,7 +957,7 @@ mod tests {
             end(&journal, &operation);
             index += 1;
         }
-        let recovered = read(&std::fs::read(only_file(dir.path())).unwrap()).unwrap();
+        let recovered = read(&contents(&only_file(dir.path()))).unwrap();
         assert!(recovered.startup.is_some(), "startup is never overwritten");
         let first = recovered.finished.first().unwrap().id.as_str().to_owned();
         assert_ne!(first, "h0");
