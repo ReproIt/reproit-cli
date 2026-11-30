@@ -1,28 +1,19 @@
 //! The crash journal: open operations and recent finished operations in a
-//! memory-mapped file, so they outlive a process that crashes.
+//! memory-mapped file, so they outlive a process that crashes, also after
+//! `SIGKILL`. A later reader (the supervisor, or the SDK at its next start)
+//! turns each operation with no `end` record into a crash capture.
 //!
-//! Each record is appended before the hook returns. The operating system
-//! keeps the file contents when the process dies, also after `SIGKILL`. A
-//! later reader (the supervisor, or the SDK at its next start) finds the
-//! operations with no `end` record and turns each into a crash capture.
+//! Layout (`JOURNAL_BYTES`): a header (magic, state, active ring half, lossy
+//! flag, and the process metadata as JSON), a startup area that the ring
+//! never overwrites, and two ring halves. When the active half is full, the
+//! other one starts again, and a reader reads the older half first.
 //!
-//! Layout of the file (`JOURNAL_BYTES`):
-//!
-//! - A header: magic, state (running or clean), the active ring half, a
-//!   lossy flag, and the process metadata as JSON.
-//! - The startup area. Records go here until the startup operation ends, so
-//!   the startup operation is never overwritten.
-//! - Two ring halves. When the active half is full, the other half is
-//!   started again. A reader reads the older half, then the active half.
-//!
-//! A record is a 4-byte little-endian length and then JSON. The length is
-//! written last, after a zero length after the record, so a reader never
-//! sees a partial record. The process holds an exclusive lock on its file
-//! while it runs: a journal that can be locked belongs to a process that
-//! ended.
-//!
-//! The journal holds unredacted data, like the process memory. It is private
-//! to the user (mode 0600), and redaction runs on each capture made from it.
+//! A record is a 4-byte little-endian length and then JSON. The writer writes
+//! the JSON, then a zero length after it, then the length, so a reader never
+//! sees a partial record. The process locks its file while it runs, so a
+//! journal that can be locked belongs to a process that ended. The journal
+//! holds unredacted data, like the process memory: it is private to the user
+//! and each capture made from it is redacted.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
@@ -44,11 +35,9 @@ use serde_json::Value;
 use crate::buffer::Recorder;
 use crate::memory;
 
-/// The journal directory variable.
 pub const ENV_DIR: &str = "REPROIT_JOURNAL_DIR";
 /// Journals read in one scan of the directory.
 const SCAN_FILES: usize = 64;
-
 const MAGIC: &[u8; 8] = b"RPITJNL1";
 const STATE_AT: usize = 8;
 const ACTIVE_AT: usize = 12;
@@ -57,7 +46,7 @@ const META_AT: usize = 64;
 const HEADER_BYTES: usize = 4096;
 const STARTUP_BYTES: usize = 1024 * 1024;
 const HALF_BYTES: usize = (JOURNAL_BYTES - HEADER_BYTES - STARTUP_BYTES) / 2;
-const CLEAN: u32 = 1;
+const CLEAN: usize = 1;
 
 /// `REPROIT_JOURNAL_DIR`, or `.reproit/journal` in the working directory.
 pub fn dir() -> PathBuf {
@@ -78,207 +67,11 @@ pub struct Meta {
     pub memory_limit_bytes: Option<u64>,
 }
 
-/// One journal record, as the Rust SDK writes it. The Node.js SDK writes the
-/// same JSON.
-#[derive(Serialize)]
+/// One journal record. The Node.js SDK writes the same JSON, with an HTTP
+/// body as `{raw: <base64>, content_type}`, so an input is read as JSON.
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
-pub enum Record<'a> {
-    Begin {
-        id: &'a OperationId,
-        name: &'a str,
-        parent: Option<&'a OperationId>,
-        input: &'a Input,
-    },
-    Input {
-        id: &'a OperationId,
-        name: &'a str,
-        input: &'a Input,
-    },
-    Effect {
-        id: &'a OperationId,
-        call: &'a Call,
-        result: &'a Value,
-    },
-    Incomplete {
-        id: &'a OperationId,
-        reason: &'a str,
-    },
-    End {
-        id: &'a OperationId,
-        status: u16,
-        error: Option<&'a ErrorIdentity>,
-    },
-    /// A fatal error the process saw before it ended: a panic, or an
-    /// uncaught exception.
-    Fatal {
-        id: Option<&'a OperationId>,
-        error: &'a ErrorIdentity,
-    },
-}
-
-/// The writer of this process's journal.
-pub struct Journal {
-    writer: Mutex<Writer>,
-}
-
-struct Writer {
-    map: MmapMut,
-    /// The start and end of the area being written, and the next position.
-    area: (usize, usize),
-    position: usize,
-    half: Option<usize>,
-    /// Holds the lock until the process ends.
-    _file: File,
-}
-
-impl Journal {
-    /// Creates a new journal file in `dir` and locks it.
-    pub fn create(dir: &Path, meta: &Meta) -> std::io::Result<Journal> {
-        create_private_dir(dir)?;
-        let mut random = [0_u8; 4];
-        let _ = getrandom::fill(&mut random);
-        let name = format!(
-            "{}-{}-{}.journal",
-            meta.started_at_ms,
-            meta.pid,
-            hex::encode(random)
-        );
-        let file = private_options().create_new(true).open(dir.join(name))?;
-        file.try_lock().map_err(std::io::Error::other)?;
-        file.set_len(JOURNAL_BYTES as u64)?;
-        let mut map = memory::map(&file)?;
-        let meta_json = serde_json::to_vec(meta).map_err(std::io::Error::other)?;
-        if META_AT + 4 + meta_json.len() > HEADER_BYTES {
-            return Err(std::io::Error::other("journal metadata is too large"));
-        }
-        map[META_AT + 4..META_AT + 4 + meta_json.len()].copy_from_slice(&meta_json);
-        put_u32(&mut map, META_AT, meta_json.len());
-        map[..MAGIC.len()].copy_from_slice(MAGIC);
-        Ok(Journal {
-            writer: Mutex::new(Writer {
-                map,
-                area: (HEADER_BYTES, HEADER_BYTES + STARTUP_BYTES),
-                position: HEADER_BYTES,
-                half: None,
-                _file: file,
-            }),
-        })
-    }
-
-    pub fn write(&self, record: &Record<'_>) {
-        if let Ok(json) = serde_json::to_vec(record) {
-            self.write_json(&json);
-        }
-    }
-
-    /// Appends one record that is already JSON. A record that does not fit
-    /// is dropped, and the journal is marked lossy.
-    pub fn write_json(&self, json: &[u8]) {
-        if let Ok(mut writer) = self.writer.lock() {
-            writer.append(json);
-        }
-    }
-
-    /// The startup operation ended: later records go to the ring.
-    pub fn end_startup(&self) {
-        if let Ok(mut writer) = self.writer.lock()
-            && writer.half.is_none()
-        {
-            writer.start_half(0);
-        }
-    }
-
-    /// The process ends with no unfinished work to report.
-    pub fn mark_clean(&self) {
-        if let Ok(mut writer) = self.writer.lock() {
-            put_u32(&mut writer.map, STATE_AT, CLEAN as usize);
-            let _ = writer.map.flush_async();
-        }
-    }
-}
-
-impl Writer {
-    fn append(&mut self, json: &[u8]) {
-        let needed = 4 + json.len();
-        if self.position + needed > self.area.1 {
-            match self.half {
-                Some(half) if needed <= HALF_BYTES => self.start_half(1 - half),
-                _ => {
-                    put_u32(&mut self.map, LOSSY_AT, 1);
-                    return;
-                }
-            }
-        }
-        let start = self.position;
-        self.map[start + 4..start + needed].copy_from_slice(json);
-        if start + needed + 4 <= self.area.1 {
-            put_u32(&mut self.map, start + needed, 0);
-        }
-        put_u32(&mut self.map, start, json.len());
-        self.position = start + needed;
-    }
-
-    fn start_half(&mut self, half: usize) {
-        let start = HEADER_BYTES + STARTUP_BYTES + half * HALF_BYTES;
-        put_u32(&mut self.map, start, 0);
-        put_u32(&mut self.map, ACTIVE_AT, half);
-        self.area = (start, start + HALF_BYTES);
-        self.position = start;
-        self.half = Some(half);
-    }
-}
-
-fn put_u32(map: &mut [u8], at: usize, value: usize) {
-    let value = u32::try_from(value).unwrap_or(u32::MAX);
-    map[at..at + 4].copy_from_slice(&value.to_le_bytes());
-}
-
-fn get_u32(bytes: &[u8], at: usize) -> usize {
-    bytes
-        .get(at..at + 4)
-        .and_then(|slice| <[u8; 4]>::try_from(slice).ok())
-        .map_or(0, |raw| u32::from_le_bytes(raw) as usize)
-}
-
-fn private_options() -> OpenOptions {
-    let mut options = OpenOptions::new();
-    options.read(true).write(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
-}
-
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
-}
-
-/// What a journal held when it was read.
-#[derive(Debug)]
-pub struct Recovered {
-    pub meta: Meta,
-    pub clean: bool,
-    pub lossy: bool,
-    pub startup: Option<Operation>,
-    /// Finished operations in the order they ended, startup excluded.
-    pub finished: Vec<Operation>,
-    pub unfinished: Vec<Unfinished>,
-}
-
-/// An operation with no `end` record. Its outcome is a placeholder.
-#[derive(Debug)]
-pub struct Unfinished {
-    pub operation: Operation,
-    pub incomplete: Option<String>,
-    pub fatal: Option<ErrorIdentity>,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "t", rename_all = "snake_case")]
-enum Owned {
+pub enum Record {
     Begin {
         id: OperationId,
         name: String,
@@ -304,10 +97,164 @@ enum Owned {
         status: u16,
         error: Option<ErrorIdentity>,
     },
+    /// A panic or uncaught exception that may end the process.
     Fatal {
         id: Option<OperationId>,
         error: ErrorIdentity,
     },
+}
+
+/// The writer of this process's journal.
+pub struct Journal {
+    writer: Mutex<Writer>,
+}
+
+struct Writer {
+    map: MmapMut,
+    /// The area being written: its start and end, and the next position.
+    area: (usize, usize),
+    position: usize,
+    half: Option<usize>,
+    /// Holds the lock until the process ends.
+    _file: File,
+}
+
+impl Journal {
+    /// Creates a new journal file in `dir` and locks it.
+    pub fn create(dir: &Path, meta: &Meta) -> std::io::Result<Journal> {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(dir)?;
+        let mut random = [0_u8; 4];
+        let _ = getrandom::fill(&mut random);
+        let name = format!(
+            "{}-{}-{}.journal",
+            meta.started_at_ms,
+            meta.pid,
+            hex::encode(random)
+        );
+        let file = private_options().create_new(true).open(dir.join(name))?;
+        file.try_lock().map_err(std::io::Error::other)?;
+        file.set_len(JOURNAL_BYTES as u64)?;
+        let mut map = memory::map(&file)?;
+        let meta = serde_json::to_vec(meta).map_err(std::io::Error::other)?;
+        let Some(slot) = map.get_mut(META_AT + 4..META_AT + 4 + meta.len()) else {
+            return Err(std::io::Error::other("journal metadata is too large"));
+        };
+        slot.copy_from_slice(&meta);
+        put_u32(&mut map, META_AT, meta.len());
+        map[..MAGIC.len()].copy_from_slice(MAGIC);
+        let area = (HEADER_BYTES, HEADER_BYTES + STARTUP_BYTES);
+        let writer = Writer {
+            map,
+            area,
+            position: area.0,
+            half: None,
+            _file: file,
+        };
+        Ok(Journal {
+            writer: Mutex::new(writer),
+        })
+    }
+
+    pub fn write(&self, record: &Record) {
+        if let Ok(json) = serde_json::to_vec(record) {
+            self.write_json(&json);
+        }
+    }
+
+    /// Appends one record that is already JSON. A record that does not fit
+    /// is dropped, and the journal is marked lossy.
+    pub fn write_json(&self, json: &[u8]) {
+        if let Ok(mut writer) = self.writer.lock() {
+            writer.append(json);
+        }
+    }
+
+    /// The startup operation ended: later records go to the ring.
+    pub fn end_startup(&self) {
+        if let Ok(mut writer) = self.writer.lock()
+            && writer.half.is_none()
+        {
+            writer.start_half(0);
+        }
+    }
+
+    /// The process ends with no unfinished work to report.
+    pub fn mark_clean(&self) {
+        if let Ok(mut writer) = self.writer.lock() {
+            put_u32(&mut writer.map, STATE_AT, CLEAN);
+            let _ = writer.map.flush_async();
+        }
+    }
+}
+
+impl Writer {
+    fn append(&mut self, json: &[u8]) {
+        let needed = 4 + json.len();
+        if self.position + needed > self.area.1 {
+            match self.half {
+                Some(half) if needed <= HALF_BYTES => self.start_half(1 - half),
+                _ => return put_u32(&mut self.map, LOSSY_AT, 1),
+            }
+        }
+        let start = self.position;
+        self.map[start + 4..start + needed].copy_from_slice(json);
+        if start + needed + 4 <= self.area.1 {
+            put_u32(&mut self.map, start + needed, 0);
+        }
+        put_u32(&mut self.map, start, json.len());
+        self.position = start + needed;
+    }
+
+    fn start_half(&mut self, half: usize) {
+        let start = HEADER_BYTES + STARTUP_BYTES + half * HALF_BYTES;
+        put_u32(&mut self.map, start, 0);
+        put_u32(&mut self.map, ACTIVE_AT, half);
+        (self.area, self.position, self.half) = ((start, start + HALF_BYTES), start, Some(half));
+    }
+}
+
+fn put_u32(map: &mut [u8], at: usize, value: usize) {
+    let value = u32::try_from(value).unwrap_or(u32::MAX);
+    map[at..at + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn get_u32(bytes: &[u8], at: usize) -> usize {
+    bytes
+        .get(at..at + 4)
+        .and_then(|slice| <[u8; 4]>::try_from(slice).ok())
+        .map_or(0, |raw| u32::from_le_bytes(raw) as usize)
+}
+
+fn private_options() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+}
+
+/// What a journal held when it was read.
+#[derive(Debug)]
+pub struct Recovered {
+    pub meta: Meta,
+    pub clean: bool,
+    pub lossy: bool,
+    pub startup: Option<Operation>,
+    /// Finished operations in the order they ended, startup excluded.
+    pub finished: Vec<Operation>,
+    pub unfinished: Vec<Unfinished>,
+}
+
+/// An operation with no `end` record. Its outcome is a placeholder.
+#[derive(Debug)]
+pub struct Unfinished {
+    pub operation: Operation,
+    pub incomplete: Option<String>,
+    pub fatal: Option<ErrorIdentity>,
 }
 
 /// Reads a journal file's bytes. Records after the first damaged one in an
@@ -321,32 +268,30 @@ pub fn read(bytes: &[u8]) -> Result<Recovered, String> {
         .map_err(|e| format!("bad journal metadata: {e}"))?;
     let active = get_u32(bytes, ACTIVE_AT).min(1);
     let half = |index: usize| HEADER_BYTES + STARTUP_BYTES + index * HALF_BYTES;
-    let areas = [
-        (HEADER_BYTES, HEADER_BYTES + STARTUP_BYTES),
-        (half(1 - active), half(1 - active) + HALF_BYTES),
-        (half(active), half(active) + HALF_BYTES),
+    let starts = [
+        (HEADER_BYTES, STARTUP_BYTES),
+        (half(1 - active), HALF_BYTES),
     ];
     let mut state = Replay::default();
-    for (start, end) in areas {
+    for (start, size) in starts.into_iter().chain([(half(active), HALF_BYTES)]) {
         let mut at = start;
-        while at + 4 <= end {
+        loop {
             let length = get_u32(bytes, at);
-            if length == 0 || at + 4 + length > end {
-                break;
+            let json = bytes
+                .get(at + 4..at + 4 + length)
+                .filter(|_| at + 4 + length <= start + size);
+            match json
+                .filter(|_| length > 0)
+                .map(serde_json::from_slice::<Record>)
+            {
+                Some(Ok(record)) => state.apply(record),
+                _ => break,
             }
-            let Ok(record) = serde_json::from_slice::<Owned>(&bytes[at + 4..at + 4 + length])
-            else {
-                break;
-            };
-            state.apply(record);
             at += 4 + length;
         }
     }
-    Ok(state.finish(
-        meta,
-        get_u32(bytes, STATE_AT) == CLEAN as usize,
-        get_u32(bytes, LOSSY_AT) != 0,
-    ))
+    let flag = |at| get_u32(bytes, at);
+    Ok(state.finish(meta, flag(STATE_AT) == CLEAN, flag(LOSSY_AT) != 0))
 }
 
 #[derive(Default)]
@@ -367,109 +312,100 @@ struct Open {
 }
 
 impl Replay {
-    fn apply(&mut self, record: Owned) {
+    fn apply(&mut self, record: Record) {
         match record {
-            Owned::Begin {
+            Record::Begin {
                 id,
                 name,
                 parent,
                 input,
             } => {
+                let input = input_of(input);
                 let open = Open {
                     name,
                     parent,
-                    input: input_of(input),
-                    effects: Vec::new(),
+                    input,
+                    effects: vec![],
                     incomplete: None,
                 };
                 if self.open.insert(id.clone(), open).is_none() {
                     self.order.push(id);
                 }
             }
-            Owned::Input { id, name, input } => {
+            Record::Input { id, name, input } => {
                 if let Some(open) = self.open.get_mut(&id) {
-                    open.name = name;
-                    open.input = input_of(input);
+                    (open.name, open.input) = (name, input_of(input));
                 }
             }
-            Owned::Effect { id, call, result } => {
+            Record::Effect { id, call, result } => {
                 if let Some(open) = self.open.get_mut(&id) {
                     let seq = u32::try_from(open.effects.len()).unwrap_or(u32::MAX);
                     open.effects.push(Effect::unkeyed(seq, call, result));
                 }
             }
-            Owned::Incomplete { id, reason } => {
+            Record::Incomplete { id, reason } => {
                 if let Some(open) = self.open.get_mut(&id) {
                     open.incomplete.get_or_insert(reason);
                 }
             }
-            Owned::End { id, status, error } => {
-                let Some(open) = self.open.remove(&id) else {
-                    return;
-                };
-                let outcome = Outcome::undigested(status, Vec::new(), Body::Empty, error);
-                if let Some((operation, _)) = open.into_operation(id, outcome) {
-                    if operation.kind() == OperationKind::Startup {
-                        self.startup = Some(operation);
-                    } else {
-                        self.finished.push(operation);
-                    }
+            Record::End { id, status, error } => {
+                let outcome = Outcome::undigested(status, vec![], Body::Empty, error);
+                match self
+                    .open
+                    .remove(&id)
+                    .and_then(|open| open.operation(id, outcome))
+                {
+                    Some(op) if op.kind() == OperationKind::Startup => self.startup = Some(op),
+                    Some(op) => self.finished.push(op),
+                    None => {}
                 }
             }
-            Owned::Fatal { id, error } => {
+            Record::Fatal { id, error } => {
                 self.fatal.entry(id).or_insert(error);
             }
         }
     }
 
     fn finish(mut self, meta: Meta, clean: bool, lossy: bool) -> Recovered {
-        let placeholder = Outcome::undigested(500, Vec::new(), Body::Empty, None);
-        let unfinished = self
-            .order
-            .iter()
+        let placeholder = Outcome::undigested(500, vec![], Body::Empty, None);
+        let unfinished = (self.order.iter())
             .filter_map(|id| {
                 let open = self.open.remove(id)?;
-                let fatal = self.fatal.get(&Some(id.clone())).cloned();
-                let (operation, incomplete) =
-                    open.into_operation(id.clone(), placeholder.clone())?;
+                let incomplete = open.incomplete.clone();
                 Some(Unfinished {
-                    operation,
+                    operation: open.operation(id.clone(), placeholder.clone())?,
                     incomplete,
-                    fatal,
+                    fatal: self.fatal.get(&Some(id.clone())).cloned(),
                 })
             })
             .collect();
+        let (startup, finished) = (self.startup, self.finished);
         Recovered {
             meta,
             clean,
             lossy,
-            startup: self.startup,
-            finished: self.finished,
+            startup,
+            finished,
             unfinished,
         }
     }
 }
 
 impl Open {
-    fn into_operation(
-        self,
-        id: OperationId,
-        outcome: Outcome,
-    ) -> Option<(Operation, Option<String>)> {
-        let operation = Operation {
+    fn operation(self, id: OperationId, outcome: Outcome) -> Option<Operation> {
+        let (name, parent, effects) = (self.name, self.parent, self.effects);
+        Some(Operation {
             id,
-            name: self.name,
-            parent: self.parent,
+            name,
+            parent,
             input: self.input?,
-            effects: self.effects,
+            effects,
             outcome,
-        };
-        Some((operation, self.incomplete))
+        })
     }
 }
 
-/// An input in the record format, or as the Node.js SDK journals it: an HTTP
-/// body as `{raw: <base64>, content_type}`, which the engine encodes here.
+/// An input, with a Node.js raw HTTP body encoded as the engine stores it.
 fn input_of(mut value: Value) -> Option<Input> {
     if let Some(body) = value.pointer_mut("/input/body")
         && let Some(raw) = body.get("raw").and_then(Value::as_str)
@@ -493,9 +429,9 @@ pub struct CrashCapture {
     pub crash: Crash,
 }
 
-/// The crash captures for the unfinished operations of `recovered`. When a
-/// fatal error names an operation, only that operation is captured: the
-/// others were stopped by it.
+/// The crash captures for the unfinished operations of `recovered`, except
+/// `reported` ones. When a fatal error names an operation, only that one is
+/// captured: the others were stopped by it.
 pub fn crash_captures(
     recovered: Recovered,
     source: CrashSource,
@@ -506,48 +442,41 @@ pub fn crash_captures(
     let Some(startup) = recovered.startup else {
         return Vec::new();
     };
-    let candidates: Vec<Unfinished> = recovered
-        .unfinished
-        .into_iter()
+    let candidates: Vec<Unfinished> = (recovered.unfinished.into_iter())
         .filter(|item| item.operation.kind() != OperationKind::Task)
         .filter(|item| !reported.contains(&item.operation.id))
         .collect();
     let any_fatal = candidates.iter().any(|item| item.fatal.is_some());
     let earlier = ring(recovered.finished);
-    let killed_from_outside = source == CrashSource::Crashed
-        && *kind
-            == (CrashKind::Signal {
-                name: "SIGKILL".into(),
-            });
-    candidates
-        .into_iter()
+    let sigkill = CrashKind::Signal {
+        name: "SIGKILL".into(),
+    };
+    let from_outside = (source == CrashSource::Crashed && *kind == sigkill)
+        .then(|| "the process was killed from outside (SIGKILL, not out of memory)".to_owned());
+    let lossy = recovered
+        .lossy
+        .then(|| "the journal was above its limit".to_owned());
+    let limit = recovered.meta.memory_limit_bytes;
+    let meta = recovered.meta;
+    (candidates.into_iter())
         .filter(|item| !any_fatal || item.fatal.is_some())
         .take(UPLOAD_CAPTURES)
         .map(|item| {
             let mut target = item.operation;
             target.outcome = crash_outcome(&target.name, source, kind, item.fatal);
-            let incomplete = item
-                .incomplete
-                .or_else(|| {
-                    recovered
-                        .lossy
-                        .then(|| "the journal was above its limit".into())
-                })
-                .or_else(|| {
-                    killed_from_outside.then(|| {
-                        "the process was killed from outside (SIGKILL, not out of memory)".into()
-                    })
-                });
             CrashCapture {
-                meta: recovered.meta.clone(),
+                meta: meta.clone(),
                 startup: startup.clone(),
                 earlier: earlier.clone(),
                 target,
-                incomplete,
+                incomplete: item
+                    .incomplete
+                    .or_else(|| lossy.clone())
+                    .or_else(|| from_outside.clone()),
                 crash: Crash {
                     source,
                     kind: kind.clone(),
-                    memory_limit_bytes: recovered.meta.memory_limit_bytes,
+                    memory_limit_bytes: limit,
                     peak_memory_bytes: peak_bytes,
                 },
             }
@@ -557,12 +486,9 @@ pub fn crash_captures(
 
 /// The last finished operations within the prefix limits.
 fn ring(mut finished: Vec<Operation>) -> Vec<Operation> {
-    let skip = finished.len().saturating_sub(PREFIX_OPERATIONS);
-    finished.drain(..skip);
+    finished.drain(..finished.len().saturating_sub(PREFIX_OPERATIONS));
     let mut bytes = 0;
-    let mut kept: Vec<Operation> = finished
-        .into_iter()
-        .rev()
+    let mut kept: Vec<Operation> = (finished.into_iter().rev())
         .take_while(|operation| {
             bytes += serde_json::to_vec(operation).map_or(0, |json| json.len());
             bytes <= PREFIX_BYTES
@@ -580,7 +506,7 @@ fn crash_outcome(
     kind: &CrashKind,
     fatal: Option<ErrorIdentity>,
 ) -> Outcome {
-    let how = match (source, kind) {
+    let error_type = match (source, kind) {
         (CrashSource::MemoryPressure, _) => "memory_pressure".to_owned(),
         (_, CrashKind::Signal { name }) => format!("crashed:{name}"),
         (_, CrashKind::ExitCode { code }) => format!("crashed:exit_{code}"),
@@ -594,23 +520,22 @@ fn crash_outcome(
         )
     });
     let error = ErrorIdentity {
-        error_type: how,
+        error_type,
         frame,
         route: route.to_owned(),
         message,
     };
-    Outcome::undigested(500, Vec::new(), Body::Empty, Some(error))
+    Outcome::undigested(500, vec![], Body::Empty, Some(error))
 }
 
-/// Reads journals in `dir` and returns them with their paths. With
-/// `ended`, it reads only the journals of processes that ended (it can lock
-/// them) and deletes each one it read. Otherwise it reads only live ones.
+/// The journals in `dir` with their paths. With `ended`, only those of
+/// processes that ended (it can lock them), and each one read is deleted.
+/// Otherwise only live ones.
 pub fn scan(dir: &Path, ended: bool) -> Vec<(PathBuf, Recovered)> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut paths: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
+    let mut paths: Vec<PathBuf> = (entries.filter_map(Result::ok))
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "journal"))
         .collect();
@@ -621,16 +546,14 @@ pub fn scan(dir: &Path, ended: bool) -> Vec<(PathBuf, Recovered)> {
         let Ok(file) = private_options().open(&path) else {
             continue;
         };
-        let locked = file.try_lock().is_ok();
-        if locked != ended {
+        if file.try_lock().is_ok() != ended {
             continue;
         }
-        // Mapped, not copied: the supervisor reads live journals when the
-        // cgroup is near its memory limit, and a large heap allocation then
-        // can make the kernel kill the supervisor too.
+        // Mapped, not copied: near the cgroup memory limit a large heap
+        // allocation can make the kernel kill the supervisor too.
         let recovered = memory::map_read(&file).ok().map(|map| read(&map));
         if ended {
-            // Delete while the lock is held, so no other reader takes it too.
+            // Deleted while the lock is held, so no other reader takes it too.
             let _ = std::fs::remove_file(&path);
         }
         drop(file);
@@ -641,14 +564,6 @@ pub fn scan(dir: &Path, ended: bool) -> Vec<(PathBuf, Recovered)> {
     found
 }
 
-/// Turns journals into crash captures and uploads them, through the sink
-/// from `reproit.toml` (the same lookup as the SDKs).
-pub struct CrashReporter {
-    dir: PathBuf,
-    recorder: Recorder,
-    reported: HashMap<PathBuf, HashSet<OperationId>>,
-}
-
 /// Memory figures from the cgroup, when the process has one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Memory {
@@ -656,47 +571,57 @@ pub struct Memory {
     pub peak_bytes: Option<u64>,
 }
 
+/// Turns journals into crash captures and uploads them, through the sink
+/// from `reproit.toml` (the same lookup as the SDKs).
+pub struct CrashReporter {
+    dir: PathBuf,
+    recorder: Recorder,
+    /// Operations reported for memory pressure, per live journal.
+    reported: HashMap<PathBuf, HashSet<OperationId>>,
+}
+
 impl CrashReporter {
     pub fn from_environment(dir: &Path) -> Result<CrashReporter, String> {
+        let recorder = Recorder::for_crashes()?;
         Ok(CrashReporter {
             dir: dir.to_path_buf(),
-            recorder: Recorder::for_crashes()?,
+            recorder,
             reported: HashMap::new(),
         })
     }
 
-    /// The process that owned each unlocked journal has ended as `kind`.
-    /// Queues one `crashed` capture for each unfinished operation, then
-    /// deletes the journal. Returns the number of captures queued.
+    /// The process of each journal that can be locked ended as `kind`. Queues
+    /// one `crashed` capture for each unfinished operation not reported for
+    /// pressure, and deletes the journal. Returns the number queued.
     pub fn report_ended(&self, kind: &CrashKind, memory: Memory) -> usize {
         let mut queued = 0;
         for (path, mut recovered) in scan(&self.dir, true) {
             if recovered.clean {
                 continue;
             }
-            if recovered.meta.memory_limit_bytes.is_none() {
-                recovered.meta.memory_limit_bytes = memory.limit_bytes;
-            }
+            recovered.meta.memory_limit_bytes =
+                recovered.meta.memory_limit_bytes.or(memory.limit_bytes);
             let reported: Vec<OperationId> = self
                 .reported
                 .get(&path)
-                .map(|ids| ids.iter().cloned().collect())
-                .unwrap_or_default();
-            let captures = crash_captures(
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect();
+            let crashes = crash_captures(
                 recovered,
                 CrashSource::Crashed,
                 kind,
                 memory.peak_bytes,
                 &reported,
             );
-            queued += self.recorder.submit_crashes(captures);
+            queued += self.recorder.submit_crashes(crashes);
         }
         queued
     }
 
     /// Memory use reached the threshold. Queues one `memory_pressure` capture
-    /// for each unfinished operation in the live journals that was not
-    /// reported before. Returns the number of captures queued.
+    /// for each unfinished operation of the live journals not reported yet.
     pub fn report_pressure(&mut self, memory: Memory) -> usize {
         let mut queued = 0;
         for (path, mut recovered) in scan(&self.dir, false) {
@@ -705,20 +630,20 @@ impl CrashReporter {
             recovered
                 .unfinished
                 .retain(|item| reported.insert(item.operation.id.clone()));
-            let captures = crash_captures(
+            let source = CrashSource::MemoryPressure;
+            let crashes = crash_captures(
                 recovered,
-                CrashSource::MemoryPressure,
+                source,
                 &CrashKind::OutOfMemory,
                 memory.peak_bytes,
                 &[],
             );
-            queued += self.recorder.submit_crashes(captures);
+            queued += self.recorder.submit_crashes(crashes);
         }
         queued
     }
 
-    /// Waits at most `limit` for the queued uploads, then writes the rest to
-    /// the spool.
+    /// Waits at most `limit` for the queued uploads, then spools the rest.
     pub fn finish(self, limit: Duration) {
         self.recorder.uploader().drain(limit);
     }
@@ -748,16 +673,16 @@ mod tests {
 
     fn begin(journal: &Journal, operation: &OperationId, input: &Input) {
         journal.write(&Record::Begin {
-            id: operation,
-            name: "GET /x",
+            id: operation.clone(),
+            name: "GET /x".into(),
             parent: None,
-            input,
+            input: serde_json::to_value(input).unwrap(),
         });
     }
 
     fn end(journal: &Journal, operation: &OperationId) {
         journal.write(&Record::End {
-            id: operation,
+            id: operation.clone(),
             status: 200,
             error: None,
         });
@@ -776,11 +701,11 @@ mod tests {
         end(&journal, &id("h0"));
         begin(&journal, &id("h1"), &input);
         journal.write(&Record::Effect {
-            id: &id("h1"),
-            call: &Call::Clock {
+            id: id("h1"),
+            call: Call::Clock {
                 source: "wall".into(),
             },
-            result: &json!({"ok": 5}),
+            result: json!({"ok": 5}),
         });
         journal
     }
@@ -841,8 +766,8 @@ mod tests {
         let bytes = contents(&only_file(dir.path()));
         assert_eq!(read(&bytes).unwrap().unfinished.len(), 2);
         journal.write(&Record::Fatal {
-            id: Some(&id("h2")),
-            error: &error,
+            id: Some(id("h2")),
+            error: error.clone(),
         });
         let bytes = contents(&only_file(dir.path()));
         let kind = CrashKind::Signal {

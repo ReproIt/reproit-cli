@@ -193,19 +193,18 @@ impl Recorder {
         self.journal.as_ref()
     }
 
-    fn journal_write(&self, record: &JournalRecord<'_>) {
+    /// Writes a record when there is a journal. The record is made only then.
+    fn journal_write(&self, record: impl FnOnce() -> JournalRecord) {
         if let Some(journal) = &self.journal {
-            journal.write(record);
+            journal.write(&record());
         }
     }
 
     /// A fatal error the process sees before it ends: a panic that may abort,
     /// or an uncaught exception.
     pub fn fatal(&self, operation: Option<&OperationId>, error: &ErrorIdentity) {
-        self.journal_write(&JournalRecord::Fatal {
-            id: operation,
-            error,
-        });
+        let (id, error) = (operation.cloned(), error.clone());
+        self.journal_write(|| JournalRecord::Fatal { id, error });
     }
 
     /// The process ends cleanly: its journal holds no crash.
@@ -249,14 +248,14 @@ impl Recorder {
             }
             _ => None,
         };
-        self.journal_write(&JournalRecord::Begin {
-            id: &id,
-            name: &name,
-            parent: parent.as_ref(),
-            input: &input,
+        self.journal_write(|| JournalRecord::Begin {
+            id: id.clone(),
+            name: name.clone(),
+            parent: parent.clone(),
+            input: serde_json::to_value(&input).unwrap_or_default(),
         });
         if let Some(reason) = &incomplete {
-            self.journal_write(&JournalRecord::Incomplete { id: &id, reason });
+            self.mark_incomplete(&id, reason);
         }
         let open = Open {
             name,
@@ -285,23 +284,21 @@ impl Recorder {
             return;
         }
         let seq = u32::try_from(open.effects.len()).unwrap_or(u32::MAX);
-        if let Some(journal) = &self.journal {
-            journal.write(&JournalRecord::Effect {
-                id: operation,
-                call: &call,
-                result: &result,
-            });
-        }
+        self.journal_write(|| JournalRecord::Effect {
+            id: operation.clone(),
+            call: call.clone(),
+            result: result.clone(),
+        });
         open.effects.push(Effect::unkeyed(seq, call, result));
     }
 
     /// Finishes an operation. Returns the capture ID when it was captured.
     pub fn end(&self, id: &OperationId, outcome: Outcome) -> Option<CaptureId> {
         self.inject(Fault::End);
-        self.journal_write(&JournalRecord::End {
-            id,
+        self.journal_write(|| JournalRecord::End {
+            id: id.clone(),
             status: outcome.status,
-            error: outcome.error.as_ref(),
+            error: outcome.error.clone(),
         });
         if id.as_str() == OperationId::STARTUP
             && let Some(journal) = &self.journal
@@ -360,15 +357,15 @@ impl Recorder {
                 && body.is_digest_only()
             {
                 open.incomplete = Some("inbound body above its limit".to_owned());
-                self.journal_write(&JournalRecord::Incomplete {
-                    id: operation,
-                    reason: "inbound body above its limit",
+                self.journal_write(|| JournalRecord::Incomplete {
+                    id: operation.clone(),
+                    reason: "inbound body above its limit".into(),
                 });
             }
-            self.journal_write(&JournalRecord::Input {
-                id: operation,
-                name: &name,
-                input: &input,
+            self.journal_write(|| JournalRecord::Input {
+                id: operation.clone(),
+                name: name.clone(),
+                input: serde_json::to_value(&input).unwrap_or_default(),
             });
             open.name = name;
             open.input = input;
@@ -377,9 +374,9 @@ impl Recorder {
 
     /// Marks an open operation as one that replay cannot reproduce in full.
     pub fn mark_incomplete(&self, operation: &OperationId, reason: &str) {
-        self.journal_write(&JournalRecord::Incomplete {
-            id: operation,
-            reason,
+        self.journal_write(|| JournalRecord::Incomplete {
+            id: operation.clone(),
+            reason: reason.to_owned(),
         });
         if let Ok(mut state) = self.state.lock()
             && let Some(open) = state.open.get_mut(operation)
