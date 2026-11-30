@@ -5,7 +5,7 @@ mod spool;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,6 @@ use self::spool::Spool;
 use super::Store;
 
 const RETRY_BASE: Duration = Duration::from_millis(200);
-/// How often the spool is retried while the sink fails.
 const SPOOL_RETRY: Duration = Duration::from_secs(30);
 /// How long a drain waits for the worker to finish writing to the spool.
 const SPOOL_WRITE: Duration = Duration::from_secs(1);
@@ -25,10 +24,9 @@ const SPOOL_WRITE: Duration = Duration::from_secs(1);
 /// the app never waits. A capture that fails after its retries goes to the
 /// spool, which the thread retries at start, after each success, and every
 /// 30 seconds.
-pub struct Uploader {
-    shared: Arc<Shared>,
-}
+pub struct Uploader(Arc<Shared>);
 
+#[derive(Default)]
 struct Shared {
     queue: Mutex<Queue>,
     changed: Condvar,
@@ -38,6 +36,7 @@ struct Shared {
     spooled: AtomicU64,
 }
 
+#[derive(Default)]
 struct Queue {
     items: VecDeque<Arc<Item>>,
     /// Bytes of the queued items and the item in flight.
@@ -46,16 +45,15 @@ struct Queue {
     /// The worker writes a failed item to the spool.
     spooling: bool,
     phase: Phase,
-    worker_alive: bool,
+    worker_gone: bool,
 }
 
-struct Item {
-    key: String,
-    bytes: Vec<u8>,
-}
+/// The store key and the capture.
+type Item = (String, Vec<u8>);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Phase {
+    #[default]
     Open,
     /// Shutdown: queued items still upload, new captures go to the spool.
     Draining,
@@ -70,54 +68,42 @@ enum Next {
 }
 
 impl Uploader {
-    /// Starts the upload thread. `spool` is the spool directory.
     pub fn start(store: Store, spool: PathBuf, panic_in_thread: bool) -> Uploader {
         Uploader::start_with(store, spool, SPOOL_RETRY, panic_in_thread)
     }
 
     fn start_with(store: Store, spool: PathBuf, retry: Duration, fault: bool) -> Uploader {
+        let spool = Spool::new(spool);
         let shared = Arc::new(Shared {
-            queue: Mutex::new(Queue {
-                items: VecDeque::new(),
-                bytes: 0,
-                in_flight: None,
-                spooling: false,
-                phase: Phase::Open,
-                worker_alive: true,
-            }),
-            changed: Condvar::new(),
-            spool: Spool::new(spool),
-            dropped: AtomicU64::new(0),
-            uploaded: AtomicU64::new(0),
-            spooled: AtomicU64::new(0),
+            spool,
+            ..Shared::default()
         });
         let worker = Arc::clone(&shared);
-        let spawned = std::thread::Builder::new()
-            .name("reproit-upload".into())
-            .spawn(move || run(&worker, &store, retry, fault));
-        if spawned.is_err() {
-            shared.lock().worker_alive = false;
+        let work = move || run(&worker, &store, retry, fault);
+        let thread = std::thread::Builder::new().name("reproit-upload".into());
+        if thread.spawn(work).is_err() {
+            shared.lock().worker_gone = true;
         }
-        Uploader { shared }
+        Uploader(shared)
     }
 
     /// Queues one capture. Returns false when it was dropped. After a drain
     /// started, the capture goes to the spool at once.
     pub fn submit(&self, key: String, bytes: Vec<u8>) -> bool {
-        let item = Arc::new(Item { key, bytes });
-        let mut queue = self.shared.lock();
+        let (item, shared) = (Arc::new((key, bytes)), &self.0);
+        let mut queue = shared.lock();
         if queue.phase != Phase::Open {
             drop(queue);
-            return self.shared.spool_item(&item);
+            return shared.spool_item(&item);
         }
-        let size = item.bytes.len();
+        let size = item.1.len();
         if queue.items.len() >= UPLOAD_CAPTURES || queue.bytes + size > UPLOAD_BYTES {
-            self.shared.dropped.fetch_add(1, Ordering::Relaxed);
+            shared.dropped.fetch_add(1, Relaxed);
             return false;
         }
         queue.bytes += size;
         queue.items.push_back(item);
-        self.shared.changed.notify_all();
+        shared.changed.notify_all();
         true
     }
 
@@ -125,46 +111,43 @@ impl Uploader {
     /// the queue to empty, then writes what is left to the spool. Later
     /// captures go to the spool. Returns the number of captures it spooled.
     pub fn drain(&self, limit: Duration) -> usize {
-        let deadline = Instant::now() + limit;
-        let mut queue = self.shared.lock();
+        let (deadline, shared) = (Instant::now() + limit, &self.0);
+        let mut queue = shared.lock();
         if queue.phase == Phase::Open {
             queue.phase = Phase::Draining;
         }
-        while queue.worker_alive
+        while !queue.worker_gone
             && (!queue.items.is_empty() || queue.in_flight.is_some() || queue.spooling)
         {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;
             }
-            queue = self.shared.wait(queue, left);
+            queue = shared.wait(queue, left);
         }
         queue.phase = Phase::Stopped;
         let mut rest: Vec<Arc<Item>> = queue.items.drain(..).collect();
         rest.extend(queue.in_flight.take());
         queue.bytes = 0;
-        self.shared.changed.notify_all();
+        shared.changed.notify_all();
         let deadline = Instant::now() + SPOOL_WRITE;
         while queue.spooling && Instant::now() < deadline {
-            queue = self.shared.wait(queue, SPOOL_WRITE);
+            queue = shared.wait(queue, SPOOL_WRITE);
         }
         drop(queue);
-        rest.iter()
-            .filter(|item| self.shared.spool_item(item))
-            .count()
+        rest.iter().filter(|item| shared.spool_item(item)).count()
     }
 
     pub fn dropped(&self) -> u64 {
-        self.shared.dropped.load(Ordering::Relaxed)
+        self.0.dropped.load(Relaxed)
     }
 
     pub fn uploaded(&self) -> u64 {
-        self.shared.uploaded.load(Ordering::Relaxed)
+        self.0.uploaded.load(Relaxed)
     }
 
-    /// Captures written to the spool.
     pub fn spooled(&self) -> u64 {
-        self.shared.spooled.load(Ordering::Relaxed)
+        self.0.spooled.load(Relaxed)
     }
 }
 
@@ -174,25 +157,18 @@ impl Shared {
     }
 
     fn wait<'a>(&self, queue: MutexGuard<'a, Queue>, limit: Duration) -> MutexGuard<'a, Queue> {
-        self.changed
-            .wait_timeout(queue, limit)
-            .unwrap_or_else(PoisonError::into_inner)
-            .0
+        let waited = self.changed.wait_timeout(queue, limit);
+        waited.unwrap_or_else(PoisonError::into_inner).0
     }
 
-    fn spool_item(&self, item: &Item) -> bool {
-        let written = self.spool.write(&item.key, &item.bytes);
-        self.dropped.fetch_add(written.evicted, Ordering::Relaxed);
-        let counter = if written.stored {
-            &self.spooled
-        } else {
-            &self.dropped
-        };
-        counter.fetch_add(1, Ordering::Relaxed);
-        written.stored
+    fn spool_item(&self, (key, bytes): &Item) -> bool {
+        let (stored, evicted) = self.spool.write(key, bytes);
+        self.dropped.fetch_add(evicted, Relaxed);
+        let counter = if stored { &self.spooled } else { &self.dropped };
+        counter.fetch_add(1, Relaxed);
+        stored
     }
 
-    /// Waits for the next job of the worker.
     fn next(&self, spool_due: Instant) -> Next {
         let mut queue = self.lock();
         loop {
@@ -218,9 +194,9 @@ impl Shared {
         let Some(item) = queue.in_flight.take() else {
             return;
         };
-        queue.bytes -= item.bytes.len();
+        queue.bytes -= item.1.len();
         if sent {
-            self.uploaded.fetch_add(1, Ordering::Relaxed);
+            self.uploaded.fetch_add(1, Relaxed);
         } else {
             queue.spooling = true;
             drop(queue);
@@ -238,7 +214,7 @@ struct Alive<'a>(&'a Shared);
 
 impl Drop for Alive<'_> {
     fn drop(&mut self) {
-        self.0.lock().worker_alive = false;
+        self.0.lock().worker_gone = true;
         self.0.changed.notify_all();
     }
 }
@@ -251,53 +227,42 @@ fn run(shared: &Shared, store: &Store, retry: Duration, panic_in_thread: bool) {
             Next::Stop => return,
             Next::Upload(item) => {
                 assert!(!panic_in_thread, "injected fault: sink");
-                let sent = upload(shared, store, &item);
+                let put = || store.put(&item.0, &item.1).is_ok();
+                let sent = retried(put, || shared.lock().phase == Phase::Stopped);
                 shared.finish(sent);
                 if sent {
                     // The sink works again.
                     spool_due = Instant::now();
                 }
             }
-            Next::RetrySpool => {
-                let Some(claim) = shared.spool.claim() else {
-                    spool_due = Instant::now() + retry;
-                    continue;
-                };
-                if store.put(&claim.key, &claim.bytes).is_ok() {
+            Next::RetrySpool => match shared.spool.claim() {
+                Some(claim) if store.put(&claim.key, &claim.bytes).is_ok() => {
                     claim.done();
-                    shared.uploaded.fetch_add(1, Ordering::Relaxed);
-                } else {
-                    claim.release();
+                    shared.uploaded.fetch_add(1, Relaxed);
+                }
+                claim => {
+                    claim.into_iter().for_each(spool::Claim::release);
                     spool_due = Instant::now() + retry;
                 }
-            }
+            },
         }
     }
-}
-
-fn upload(shared: &Shared, store: &Store, item: &Item) -> bool {
-    retried(
-        || store.put(&item.key, &item.bytes).is_ok(),
-        || shared.lock().phase == Phase::Stopped,
-    )
 }
 
 /// One attempt and at most `UPLOAD_RETRIES` more, with a growing pause.
 fn retried(mut put: impl FnMut() -> bool, stopped: impl Fn() -> bool) -> bool {
     let mut delay = RETRY_BASE;
-    for attempt in 0..=UPLOAD_RETRIES {
-        if attempt > 0 {
-            std::thread::sleep(delay);
-            delay *= 2;
-            if stopped() {
-                return false;
-            }
-        }
+    for _ in 0..UPLOAD_RETRIES {
         if put() {
             return true;
         }
+        std::thread::sleep(delay);
+        delay *= 2;
+        if stopped() {
+            return false;
+        }
     }
-    false
+    put()
 }
 
 #[cfg(test)]
