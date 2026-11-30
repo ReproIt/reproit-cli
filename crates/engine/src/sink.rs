@@ -164,7 +164,9 @@ pub struct S3Store {
     prefix: String,
     region: String,
     credentials: aws_credential_types::Credentials,
-    client: reqwest::blocking::Client,
+    /// Made on first use: a blocking client must not be made or dropped on
+    /// an async runtime thread, and the SDK opens the store during startup.
+    client: std::sync::OnceLock<Result<reqwest::blocking::Client, String>>,
 }
 
 impl S3Store {
@@ -191,17 +193,13 @@ impl S3Store {
             None,
             "reproit",
         );
-        let client = reqwest::blocking::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            .build()
-            .map_err(|error| SinkError::Config(error.to_string()))?;
         Ok(S3Store {
             endpoint: endpoint.trim_end_matches('/').to_owned(),
             bucket,
             prefix,
             region,
             credentials,
-            client,
+            client: std::sync::OnceLock::new(),
         })
     }
 
@@ -302,7 +300,17 @@ impl S3Store {
             .into_parts();
         let method =
             reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| error(e.to_string()))?;
-        let mut request = self.client.request(method, url).body(body.to_vec());
+        let client = self
+            .client
+            .get_or_init(|| {
+                reqwest::blocking::Client::builder()
+                    .timeout(REQUEST_TIMEOUT)
+                    .build()
+                    .map_err(|e| e.to_string())
+            })
+            .as_ref()
+            .map_err(|e| error(e.clone()))?;
+        let mut request = client.request(method, url).body(body.to_vec());
         for (name, value) in instructions.headers() {
             request = request.header(name, value);
         }

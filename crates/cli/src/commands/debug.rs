@@ -133,7 +133,7 @@ fn debugger() -> Result<Vec<String>, CliError> {
 }
 
 /// `effect.<seq>.result=<json>`, or `<operation>.effect.<seq>.result=<json>`.
-fn parse_override(text: &str, target: &OperationId) -> Result<Override, CliError> {
+pub fn parse_override(text: &str, target: &OperationId) -> Result<Override, CliError> {
     let usage = || {
         CliError::Usage(format!(
             "--set {text:?}: expected effect.<seq>.result=<json>"

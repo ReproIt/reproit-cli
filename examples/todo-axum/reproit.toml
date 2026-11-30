@@ -3,6 +3,12 @@ build = "cargo build -p todo-axum"
 start = "../../target/debug/todo-axum"
 port = 8080
 
+[sink]
+kind = "s3"
+url = "s3://captures/todo-axum"
+endpoint = "http://minio.reproit.localhost"
+region = "us-east-1"
+
 [compare]
 ignore = []
 

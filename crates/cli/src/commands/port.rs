@@ -55,11 +55,20 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     }
     let report = port_one(&project, args)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
     } else {
-        println!("ported {} ({}) -> {}", report.id, report.verdict, report.path);
+        println!(
+            "ported {} ({}) -> {}",
+            report.id, report.verdict, report.path
+        );
         for change in &report.changes {
-            println!("  {}: {} -> {}", change.pointer, change.before, change.after);
+            println!(
+                "  {}: {} -> {}",
+                change.pointer, change.before, change.after
+            );
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -70,7 +79,8 @@ pub fn port_one(project: &Project, args: &Args) -> Result<PortReport, CliError> 
     let before = serde_json::to_value(&original).map_err(|e| invalid(&args.id, &e.to_string()))?;
     let mut after = match &args.file {
         Some(path) => {
-            let text = std::fs::read(path).map_err(|e| CliError::io(&path.display().to_string(), &e))?;
+            let text =
+                std::fs::read(path).map_err(|e| CliError::io(&path.display().to_string(), &e))?;
             serde_json::from_slice(&text).map_err(|e| invalid(&args.id, &e.to_string()))?
         }
         None => before.clone(),
@@ -82,7 +92,10 @@ pub fn port_one(project: &Project, args: &Args) -> Result<PortReport, CliError> 
         set_pointer(&mut after, setting)?;
     }
     let mut ported = rebuild(&after, &args.id)?;
-    let changes = diff(&before, &serde_json::to_value(&ported).unwrap_or(Value::Null));
+    let changes = diff(
+        &before,
+        &serde_json::to_value(&ported).unwrap_or(Value::Null),
+    );
     if changes.is_empty() {
         return Err(CliError::Usage("the port changes nothing".into()));
     }
@@ -99,12 +112,18 @@ pub fn port_one(project: &Project, args: &Args) -> Result<PortReport, CliError> 
     if matches!(comparison.verdict, Verdict::Stale | Verdict::Diverged) {
         return Err(CliError::Capture {
             id: args.id.clone(),
-            reason: format!("not ported: replay gives {}: {}", comparison.verdict, comparison.detail),
+            reason: format!(
+                "not ported: replay gives {}: {}",
+                comparison.verdict, comparison.detail
+            ),
         });
     }
     let findings = keep::scan(&ported);
     if !findings.is_empty() {
-        return Err(invalid(&args.id, &format!("it holds data that looks secret:\n{}", findings.join("\n"))));
+        return Err(invalid(
+            &args.id,
+            &format!("it holds data that looks secret:\n{}", findings.join("\n")),
+        ));
     }
     let path = sink::write_kept(project, &ported)?;
     Ok(PortReport {
@@ -118,7 +137,8 @@ pub fn port_one(project: &Project, args: &Args) -> Result<PortReport, CliError> 
 
 /// Recomputes every call key and digest, then validates.
 fn rebuild(value: &Value, id: &str) -> Result<Capture, CliError> {
-    let mut capture: Capture = serde_json::from_value(value.clone()).map_err(|e| invalid(id, &e.to_string()))?;
+    let mut capture: Capture =
+        serde_json::from_value(value.clone()).map_err(|e| invalid(id, &e.to_string()))?;
     let operations = std::iter::once(&mut capture.startup)
         .chain(capture.prefix.iter_mut())
         .chain(std::iter::once(&mut capture.target))
@@ -140,12 +160,16 @@ fn rename_route(capture: &mut Value, rename: &str) -> Result<(), CliError> {
         .split_once('=')
         .filter(|(old, new)| old.starts_with('/') && new.starts_with('/'))
         .ok_or_else(|| CliError::Usage(format!("--route {rename:?}: expected /old=/new")))?;
+    let Some(object) = capture.as_object_mut() else {
+        return Ok(());
+    };
     let mut operations: Vec<&mut Value> = Vec::new();
-    if let Some(Value::Array(prefix)) = capture.get_mut("prefix") {
-        operations.extend(prefix.iter_mut());
-    }
-    if let Some(target) = capture.get_mut("target") {
-        operations.push(target);
+    for (key, value) in object.iter_mut() {
+        match (key.as_str(), value) {
+            ("prefix", Value::Array(prefix)) => operations.extend(prefix.iter_mut()),
+            ("target", target) => operations.push(target),
+            _ => {}
+        }
     }
     for operation in operations {
         if operation["kind"] != "http" {
@@ -190,10 +214,16 @@ fn diff(before: &Value, after: &Value) -> Vec<PortChange> {
 fn diff_at(pointer: &str, before: &Value, after: &Value, out: &mut Vec<PortChange>) {
     match (before, after) {
         (Value::Object(left), Value::Object(right)) => {
-            let keys: std::collections::BTreeSet<&String> = left.keys().chain(right.keys()).collect();
+            let keys: std::collections::BTreeSet<&String> =
+                left.keys().chain(right.keys()).collect();
             for key in keys {
                 let child = format!("{pointer}/{}", key.replace('~', "~0").replace('/', "~1"));
-                diff_at(&child, left.get(key).unwrap_or(&Value::Null), right.get(key).unwrap_or(&Value::Null), out);
+                diff_at(
+                    &child,
+                    left.get(key).unwrap_or(&Value::Null),
+                    right.get(key).unwrap_or(&Value::Null),
+                    out,
+                );
             }
         }
         (Value::Array(left), Value::Array(right)) if left.len() == right.len() => {
@@ -239,7 +269,10 @@ mod tests {
     fn diff_lists_changed_leaves() {
         let before = json!({"a": {"b": 1, "call_key": "x"}, "c": [1, 2]});
         let after = json!({"a": {"b": 2, "call_key": "y"}, "c": [1, 3]});
-        let pointers: Vec<String> = diff(&before, &after).into_iter().map(|c| c.pointer).collect();
+        let pointers: Vec<String> = diff(&before, &after)
+            .into_iter()
+            .map(|c| c.pointer)
+            .collect();
         assert_eq!(pointers, ["/a/b", "/c/1"]);
     }
 }

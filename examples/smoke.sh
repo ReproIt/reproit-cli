@@ -3,8 +3,8 @@
 # the planted bugs. Usage: examples/smoke.sh http://127.0.0.1:8080
 set -euo pipefail
 BASE="${1:?usage: smoke.sh BASE_URL}"
-EMAIL="smoke-$RANDOM$RANDOM@example.test"
-PASSWORD="correct-horse-battery"
+EMAIL="${EMAIL:-smoke-$RANDOM$RANDOM@example.test}"
+PASSWORD="${PASSWORD:-correct-horse-battery}"
 # Bodies are built outside command substitutions: bash 3.2 (macOS) mis-parses
 # escaped quotes inside "$(...)".
 CREDENTIALS="$(printf '{"email":"%s","password":"%s"}' "$EMAIL" "$PASSWORD")"

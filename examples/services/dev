@@ -29,6 +29,10 @@ case "${1:-up}" in
     echo "export S3_SECRET_KEY=todo-secret-key"
     echo "export MAIL_URL=http://mail.reproit.localhost"
     echo "export JWT_SECRET=todo-jwt-secret-for-local-dev"
+    # The Repro It sink: the captures bucket in the same MinIO.
+    echo "export AWS_ACCESS_KEY_ID=todo-access"
+    echo "export AWS_SECRET_ACCESS_KEY=todo-secret-key"
+    echo "export AWS_REGION=us-east-1"
     ;;
   *)
     exec docker compose "${FILES[@]}" "$@"

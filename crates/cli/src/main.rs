@@ -18,7 +18,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-use crate::commands::{check, debug, init, keep, list};
+use crate::commands::{check, debug, init, keep, list, mcp, port, remove, triage};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -46,6 +46,14 @@ enum Command {
     Keep(keep::Args),
     /// Replay one capture under a debugger.
     Debug(debug::Args),
+    /// Translate a check to a reworked API.
+    Port(port::Args),
+    /// Remove a kept check or a raw capture.
+    Remove(remove::Args),
+    /// Group failures by error identity, or update one group.
+    Triage(triage::Args),
+    /// Serve the CLI operations to agents over MCP on stdio.
+    Mcp,
 }
 
 fn main() -> ExitCode {
@@ -60,6 +68,10 @@ fn main() -> ExitCode {
         Command::Check(args) => check::run(args, cli.json),
         Command::Keep(args) => keep::run(args, cli.json),
         Command::Debug(args) => debug::run(args, cli.json),
+        Command::Port(args) => port::run(args, cli.json),
+        Command::Remove(args) => remove::run(args, cli.json),
+        Command::Triage(args) => triage::run(args, cli.json),
+        Command::Mcp => mcp::run(),
     };
     result.unwrap_or_else(|error| {
         eprintln!("error: {error}");

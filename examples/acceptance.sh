@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+# The acceptance test of Repro It: the full flow from a request to a kept
+# check, against one example app. Read it top to bottom to see the product.
+#
+#   examples/acceptance.sh todo-axum
+#   examples/acceptance.sh todo-express
+#
+# 1. Record against live services (Postgres, Redis, MinIO, Mailpit). The SDK
+#    uploads captures to the S3 sink in MinIO.
+# 2. Check that no secret is in any uploaded capture.
+# 3. An injected SDK fault never changes an app response.
+# 4. Keep the three planted failures and one success per route. keep shrinks
+#    each one, and it refuses a capture with an unredacted email.
+# 5. Stop every service. Replay works with no database, network, or secrets:
+#    still_fails before each fix, fixed after it, same for successes.
+# 6. A behavior change is changed until kept. A new dependency call is
+#    diverged. An API rename is stale until ported.
+#
+# The kept checks stay in examples/<app>/reproit/kept/ for replay on other
+# hosts: `reproit check` there gives still_fails for the failures and same
+# for the successes.
+set -euo pipefail
+
+APP="${1:?usage: acceptance.sh todo-axum|todo-express}"
+EXAMPLES="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$EXAMPLES/.." && pwd)"
+DIR="$EXAMPLES/$APP"
+REPROIT="$ROOT/target/debug/reproit"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/reproit-acceptance.XXXXXX")"
+PORT="${PORT:-18190}"
+
+# shellcheck source=/dev/null
+source "$DIR/acceptance-app.sh"
+
+pass() { echo "PASS $*"; }
+fail() { echo "FAIL $*" >&2; exit 1; }
+
+cleanup() {
+  stop_app
+  if [ -d "$WORK/src" ]; then
+    rm -rf "${DIR:?}/src"
+    cp -R "$WORK/src" "$DIR/src"
+  fi
+  rm -rf "${WORK:?}"
+}
+trap cleanup EXIT
+
+cd "$ROOT"
+cargo build -q -p reproit-cli
+cp -R "$DIR/src" "$WORK/src"
+cd "$DIR"
+
+# --- 1. Record against live services -----------------------------------------
+"$EXAMPLES/services/dev" >/dev/null
+eval "$("$EXAMPLES/services/dev" env)"
+curl -s -o /dev/null --aws-sigv4 "aws:amz:$AWS_REGION:s3" \
+  --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" -X PUT "$S3_ENDPOINT/captures"
+rm -rf reproit/kept .reproit
+"$REPROIT" list --json | jq -r '.[].id' | while read -r id; do "$REPROIT" remove "$id" >/dev/null; done
+build_app
+
+export EMAIL="acceptance-$RANDOM@example.test" PASSWORD="acceptance-password-1"
+LEAK_ADDRESS="alice.leak@mailbox.org"
+start_app record "$PORT"
+BUG_A_STATUS=500 BUG_C_STATUS=500 /bin/bash "$EXAMPLES/smoke.sh" "http://127.0.0.1:$PORT" >/dev/null
+TOKEN="$(curl -s -H 'Content-Type: application/json' \
+  --data "$(printf '{"email":"%s","password":"%s"}' "$EMAIL" "$PASSWORD")" \
+  "http://127.0.0.1:$PORT/login" | jq -r .token)"
+curl -s -o /dev/null -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  --data "{\"title\":\"write to $LEAK_ADDRESS\"}" "http://127.0.0.1:$PORT/todos"
+sleep 2
+stop_app
+"$REPROIT" list --json > "$WORK/list.json"
+pass "recorded $(jq length "$WORK/list.json") captures in the S3 sink"
+
+capture_id() { # route status label [nth]
+  jq -r --arg r "$1" --argjson s "$2" --arg l "$3" --argjson n "${4:-0}" \
+    '[.[] | select(.route == $r and .status == $s and .label == $l)] | sort_by(.captured_at_ms) | .[$n].id // empty' \
+    "$WORK/list.json"
+}
+FAIL_A="$(capture_id "GET /todos/{id}/attachments/{aid}" 500 failure)"
+FAIL_B="$(capture_id "GET /stats" 200 failure)"
+FAIL_C="$(capture_id "POST /todos/undo-archive" 500 failure)"
+[ -n "$FAIL_A" ] && [ -n "$FAIL_B" ] && [ -n "$FAIL_C" ] || fail "a planted failure was not captured"
+pass "captured bug A ($FAIL_A), bug B assertion ($FAIL_B), bug C ($FAIL_C)"
+
+# --- 2. No secret in any uploaded capture -------------------------------------
+mkdir -p "$WORK/uploaded"
+jq -r '.[].id' "$WORK/list.json" | while read -r id; do
+  curl -s --aws-sigv4 "aws:amz:$AWS_REGION:s3" --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
+    "$S3_ENDPOINT/captures/$APP/captures/$id.json" > "$WORK/uploaded/$id.json"
+done
+for secret in "$EMAIL" "$PASSWORD" "$JWT_SECRET" "$S3_SECRET_KEY" "todo-dev-password" "eyJ"; do
+  if grep -rlF -- "$secret" "$WORK/uploaded" >/dev/null; then
+    fail "an uploaded capture holds a secret: $secret"
+  fi
+done
+pass "no redacted value appears in the $(ls "$WORK/uploaded" | wc -l | tr -d ' ') uploaded captures"
+
+# --- 3. An SDK fault never changes an app response -----------------------------
+for fault in begin effect end sink; do
+  REPROIT_FAULT="$fault" start_app record "$PORT"
+  BUG_A_STATUS=500 BUG_C_STATUS=500 EMAIL="fault-$fault-$RANDOM@example.test" \
+    /bin/bash "$EXAMPLES/smoke.sh" "http://127.0.0.1:$PORT" >/dev/null || fail "fault $fault changed a response"
+  stop_app
+done
+pass "injected faults (begin, effect, end, sink) left every smoke response unchanged"
+
+# --- 4. Keep checks -----------------------------------------------------------
+"$REPROIT" keep "$FAIL_A" "$FAIL_B" "$FAIL_C" >/dev/null
+PREFIX_BEFORE="$(jq '.prefix | length' "$WORK/uploaded/$FAIL_C.json")"
+PREFIX_AFTER="$(jq '.prefix | length' "reproit/kept/$FAIL_C.json")"
+[ "$PREFIX_AFTER" -lt "$PREFIX_BEFORE" ] || fail "bug C did not shrink ($PREFIX_BEFORE operations)"
+pass "kept the 3 failures; bug C shrank from $PREFIX_BEFORE to $PREFIX_AFTER prefix operations"
+
+SUCCESSES=""
+for route in "GET /todos:200" "GET /stats:200" "PATCH /todos/{id}:200" "POST /login:200" \
+             "POST /register:201" "GET /health:200" "todo_created:200"; do
+  id="$(capture_id "${route%:*}" "${route##*:}" success)"
+  [ -n "$id" ] || fail "no success capture for $route"
+  SUCCESSES="$SUCCESSES $id"
+done
+LIST_TODOS="$(capture_id "GET /todos" 200 success)"
+# shellcheck disable=SC2086
+"$REPROIT" keep --no-build $SUCCESSES >/dev/null
+pass "kept one success per route:$SUCCESSES"
+
+LEAK="$(capture_id "POST /todos" 201 success 1)"
+if "$REPROIT" keep --no-build "$LEAK" > "$WORK/leak.txt" 2>&1; then
+  fail "keep accepted a capture with the unredacted address $LEAK_ADDRESS"
+fi
+grep -q "email" "$WORK/leak.txt" || fail "keep refused $LEAK for another reason: $(cat "$WORK/leak.txt")"
+grep -rqF "$LEAK_ADDRESS" reproit/kept && fail "a kept check holds $LEAK_ADDRESS"
+pass "keep refused $LEAK, which holds an unredacted email"
+cp -R reproit/kept "$WORK/kept"
+
+# --- 5. Offline: no database, network, or secrets ------------------------------
+"$EXAMPLES/services/dev" down >/dev/null 2>&1
+unset DATABASE_URL REDIS_URL S3_ENDPOINT S3_BUCKET S3_ACCESS_KEY S3_SECRET_KEY MAIL_URL JWT_SECRET \
+  AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+pass "stopped every service and removed their network"
+
+verdicts() { # prints "id verdict" lines; the exit code is check's
+  "$REPROIT" check --json "$@" > "$WORK/check.json" || true
+  jq -r '.[] | "\(.id) \(.verdict)"' "$WORK/check.json"
+}
+expect() { # id verdict
+  grep -q "^$1 $2\$" "$WORK/verdicts" || fail "$1: want $2, got $(grep "^$1 " "$WORK/verdicts")"
+}
+
+verdicts > "$WORK/verdicts"
+for id in $FAIL_A $FAIL_B $FAIL_C; do expect "$id" still_fails; done
+for id in $SUCCESSES; do expect "$id" same; done
+pass "before the fixes: 3 still_fails, $(echo $SUCCESSES | wc -w | tr -d ' ') same"
+
+fix_a; fix_b; fix_c
+verdicts > "$WORK/verdicts"
+for id in $FAIL_A $FAIL_B $FAIL_C; do expect "$id" fixed; done
+for id in $SUCCESSES; do expect "$id" same; done
+"$REPROIT" check --no-build >/dev/null || fail "check failed after the fixes"
+pass "after the fixes: 3 fixed, every success same, check exits 0"
+
+# --- 6. Behavior change, new call, API rename ---------------------------------
+change_behavior
+verdicts "$LIST_TODOS" > "$WORK/verdicts"
+expect "$LIST_TODOS" changed
+"$REPROIT" check --no-build "$LIST_TODOS" >/dev/null && fail "check passed with a changed success"
+"$REPROIT" keep --no-build "$LIST_TODOS" >/dev/null
+verdicts "$LIST_TODOS" > "$WORK/verdicts"
+expect "$LIST_TODOS" same
+pass "a behavior change is changed until kept, then same"
+restore_source
+
+add_call
+verdicts "$LIST_TODOS" > "$WORK/verdicts"
+expect "$LIST_TODOS" diverged
+pass "a new dependency call is diverged: $(jq -r '.[0].detail' "$WORK/check.json" | cut -c1-80)"
+restore_source
+
+rename_route
+rm -rf reproit/kept && cp -R "$WORK/kept" reproit/kept
+verdicts "$LIST_TODOS" > "$WORK/verdicts"
+expect "$LIST_TODOS" stale
+"$REPROIT" check --no-build "$LIST_TODOS" >/dev/null || fail "a stale check failed the run"
+"$REPROIT" port --no-build "$LIST_TODOS" --route /todos=/tasks >/dev/null
+verdicts "$LIST_TODOS" > "$WORK/verdicts"
+expect "$LIST_TODOS" same
+jq -e '.ported.changes | length > 0' "reproit/kept/$LIST_TODOS.json" >/dev/null || fail "the port stored no diff"
+pass "an API rename is stale (a warning), and reproit port makes it same with a stored diff"
+restore_source
+
+# Leave the kept checks as they were before the fixes, for other hosts.
+rm -rf reproit/kept && cp -R "$WORK/kept" reproit/kept
+"$REPROIT" check --no-build --json > /dev/null || true
+echo "acceptance: all checks passed for $APP"

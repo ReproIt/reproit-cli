@@ -5,4 +5,8 @@ pub mod debug;
 pub mod init;
 pub mod keep;
 pub mod list;
+pub mod mcp;
 pub mod minimize;
+pub mod port;
+pub mod remove;
+pub mod triage;

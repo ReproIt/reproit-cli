@@ -703,3 +703,26 @@ for each.
     and `rr replay` has its symbols. rr 5.10 does not support the DGX CPU
     (Arm part `0xd87`), so `--rr` is verified on the x86_64 Linux host.
     `--set` takes the stored result JSON, `{"ok": ...}` or `{"error": ...}`.
+27. **`keep` scan allows reserved domains.** An email at a domain reserved for
+    examples and tests (RFC 2606 and RFC 6761: `.test`, `.example`,
+    `.invalid`, `.localhost`, `example.com`, `.net`, `.org`) cannot belong to a
+    person, so the scan accepts it. Masks are accepted too. Every other
+    email, JWT, bearer token, AWS key ID, private key, common API token, or
+    URL password is refused.
+28. **`port` inputs.** `--route /old=/new` renames a path prefix in every
+    recorded request, `--set <pointer>=<json>` changes one value, and
+    `--file` takes a whole edited capture. Call keys are recomputed. The port
+    is kept only when replay is not `stale` or `diverged`, and `ported`
+    stores each changed JSON pointer with its old and new value.
+29. **S3 sink credentials** come from `AWS_ACCESS_KEY_ID`,
+    `AWS_SECRET_ACCESS_KEY`, and the optional `AWS_SESSION_TOKEN`. The engine
+    reads them directly, so they never enter a capture. The S3 client is
+    made on first use, in the uploader thread.
+30. **The fault switch.** `REPROIT_FAULT=begin|effect|end|sink` makes the
+    engine panic at that point in record mode. The acceptance test uses it
+    to show that an SDK fault never changes an app response.
+31. **Acceptance test.** `examples/acceptance.sh <app>` walks the whole flow
+    for one example. Each example has an `acceptance-app.sh` with its build,
+    start, and the source edits for the fixes and API changes. The kept
+    checks it leaves in `examples/<app>/reproit/kept/` are replayed on the
+    other hosts.
