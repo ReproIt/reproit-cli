@@ -402,7 +402,7 @@ pub fn fail(message: &str) {
     if let Some(context) = current() {
         context.set_failure(ErrorIdentity {
             error_type: "assertion".into(),
-            frame: format!("{}:{}", location.file(), location.line()),
+            frame: frame(location.file(), location.line()),
             route: context.name.clone(),
             message: message.chars().take(1_000).collect(),
         });
@@ -417,7 +417,7 @@ fn install_panic_hook() {
         {
             let frame = info
                 .location()
-                .map(|l| format!("{}:{}", l.file(), l.line()))
+                .map(|l| frame(l.file(), l.line()))
                 .unwrap_or_default();
             let message = info
                 .payload()
@@ -440,4 +440,10 @@ fn install_panic_hook() {
 /// cannot return an error. The CLI has already recorded the divergence.
 pub(crate) fn diverged(reason: &str) -> ! {
     panic!("reproit replay diverged: {reason}")
+}
+
+/// `file:line` with `/` separators, so a capture from Windows and a replay on
+/// Linux name the same frame.
+fn frame(file: &str, line: u32) -> String {
+    format!("{}:{line}", file.replace('\\', "/"))
 }

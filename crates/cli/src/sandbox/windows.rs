@@ -1,8 +1,328 @@
-//! Windows: an AppContainer without network capabilities.
+//! Windows: an AppContainer without capabilities. An AppContainer process
+//! without `internetClient` or `privateNetworkClientServer` has no network,
+//! loopback included. It can reach only files whose ACL grants its SID, so
+//! the helper grants the replay directory (the socket), the project, and the
+//! program's directory.
+//!
+//! The CLI starts itself as a helper (`reproit __sandbox`). The helper starts
+//! the app in the AppContainer inside a job object that kills the app when
+//! the helper ends, waits, and exits with the app's exit code.
 
-use std::process::ExitCode;
+// Win32 calls have no safe wrapper in the standard library. Each `unsafe`
+// block below states the invariant it relies on.
+#![allow(unsafe_code)]
 
-pub fn run_helper(_args: &[String]) -> ExitCode {
-    eprintln!("error: sandbox: the AppContainer sandbox is not built yet");
-    ExitCode::from(126)
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt as _;
+use std::path::Path;
+use std::process::{Command, ExitCode};
+
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
+use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows_sys::Win32::Security::Isolation::{
+    CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
+};
+use windows_sys::Win32::Security::{FreeSid, PSID, SECURITY_CAPABILITIES};
+use windows_sys::Win32::System::Console::{
+    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    SetInformationJobObject,
+};
+use windows_sys::Win32::System::Threading::{
+    CREATE_SUSPENDED, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+    GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ResumeThread,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+};
+
+const CONTAINER_NAME: &str = "reproit.replay";
+const ALREADY_EXISTS: i32 = 0x8007_00B7_u32 as i32;
+
+/// `args`: the replay directory, the project root, `--`, then the app argv.
+pub fn run_helper(args: &[String]) -> ExitCode {
+    let Some(split) = args.iter().position(|arg| arg == "--") else {
+        eprintln!("error: sandbox helper: missing --");
+        return ExitCode::from(2);
+    };
+    let (Some(replay_dir), Some(project_root)) = (args.first(), args.get(1)) else {
+        eprintln!("error: sandbox helper: missing directories");
+        return ExitCode::from(2);
+    };
+    let argv = &args[split + 1..];
+    if argv.is_empty() {
+        eprintln!("error: sandbox helper: no program");
+        return ExitCode::from(2);
+    }
+    match run(Path::new(replay_dir), Path::new(project_root), argv) {
+        Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+        Err(reason) => {
+            eprintln!("error: sandbox: {reason}");
+            ExitCode::from(126)
+        }
+    }
+}
+
+fn run(replay_dir: &Path, project_root: &Path, argv: &[String]) -> Result<u32, String> {
+    let sid = ContainerSid::open()?;
+    let sid_text = sid.to_text()?;
+    grant(&sid_text, replay_dir, "(OI)(CI)F")?;
+    grant(&sid_text, project_root, "(OI)(CI)RX")?;
+    if let Some(dir) = program_dir(&argv[0]) {
+        grant(&sid_text, &dir, "(OI)(CI)RX")?;
+    }
+    let job = kill_on_close_job()?;
+    let process = start_in_container(&sid, argv)?;
+    // SAFETY: both handles are valid: `job` from CreateJobObjectW and the
+    // process and thread handles from CreateProcessW, which succeeded.
+    unsafe {
+        let assigned = AssignProcessToJobObject(job.0, process.hProcess);
+        ResumeThread(process.hThread);
+        CloseHandle(process.hThread);
+        if assigned == 0 {
+            CloseHandle(process.hProcess);
+            return Err("cannot put the app in a job object".into());
+        }
+        WaitForSingleObject(process.hProcess, INFINITE);
+        let mut code = 1_u32;
+        GetExitCodeProcess(process.hProcess, &mut code);
+        CloseHandle(process.hProcess);
+        Ok(code)
+    }
+}
+
+/// The AppContainer SID, made once per machine.
+struct ContainerSid(PSID);
+
+impl ContainerSid {
+    fn open() -> Result<ContainerSid, String> {
+        let name = wide(CONTAINER_NAME);
+        let mut sid: PSID = std::ptr::null_mut();
+        // SAFETY: the name strings are NUL-terminated and live for the call.
+        // No capabilities are passed, so the count is 0 with a null array.
+        let created = unsafe {
+            CreateAppContainerProfile(
+                name.as_ptr(),
+                name.as_ptr(),
+                name.as_ptr(),
+                std::ptr::null(),
+                0,
+                &mut sid,
+            )
+        };
+        if created == ALREADY_EXISTS {
+            // SAFETY: as above; `sid` receives a SID that FreeSid releases.
+            let derived =
+                unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) };
+            if derived != 0 {
+                return Err(format!(
+                    "cannot open the AppContainer profile: {derived:#x}"
+                ));
+            }
+        } else if created != 0 {
+            return Err(format!(
+                "cannot create the AppContainer profile: {created:#x}"
+            ));
+        }
+        Ok(ContainerSid(sid))
+    }
+
+    fn to_text(&self) -> Result<String, String> {
+        let mut text: *mut u16 = std::ptr::null_mut();
+        // SAFETY: `self.0` is a valid SID; the function allocates `text`,
+        // which is read up to its NUL and then freed with LocalFree.
+        unsafe {
+            if ConvertSidToStringSidW(self.0, &mut text) == 0 {
+                return Err("cannot convert the AppContainer SID".into());
+            }
+            let length = (0..).take_while(|&i| *text.add(i) != 0).count();
+            let value = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+            LocalFree(text.cast());
+            Ok(value)
+        }
+    }
+}
+
+impl Drop for ContainerSid {
+    fn drop(&mut self) {
+        // SAFETY: the SID came from one of the AppContainer functions above,
+        // which document FreeSid as its release function.
+        unsafe {
+            FreeSid(self.0);
+        }
+    }
+}
+
+/// Grants the AppContainer SID access to `path` with `icacls`, which also
+/// applies the rights to files that exist already (the replay socket).
+fn grant(sid: &str, path: &Path, rights: &str) -> Result<(), String> {
+    let status = Command::new("icacls")
+        .arg(path)
+        .arg("/grant")
+        .arg(format!("*{sid}:{rights}"))
+        .arg("/Q")
+        .stdout(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("cannot run icacls: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("icacls cannot grant access to {}", path.display()))
+    }
+}
+
+fn program_dir(program: &str) -> Option<std::path::PathBuf> {
+    if !program.contains(['/', '\\']) {
+        return None;
+    }
+    let path = Path::new(program);
+    let candidates = [path.to_path_buf(), path.with_extension("exe")];
+    candidates
+        .iter()
+        .find_map(|candidate| candidate.canonicalize().ok())
+        .and_then(|found| found.parent().map(Path::to_path_buf))
+}
+
+struct Job(HANDLE);
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from CreateJobObjectW. Closing the last
+        // handle kills the app, which is the intent when the helper ends.
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+
+fn kill_on_close_job() -> Result<Job, String> {
+    // SAFETY: null arguments ask for an unnamed job with default security.
+    let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if handle.is_null() {
+        return Err("cannot create a job object".into());
+    }
+    let job = Job(handle);
+    // SAFETY: the structure is plain data, zero is a valid start value, and
+    // the size passed matches the structure.
+    unsafe {
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let size = u32::try_from(std::mem::size_of_val(&limits)).unwrap_or(0);
+        let set = SetInformationJobObject(
+            job.0,
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size,
+        );
+        if set == 0 {
+            return Err("cannot configure the job object".into());
+        }
+    }
+    Ok(job)
+}
+
+fn start_in_container(sid: &ContainerSid, argv: &[String]) -> Result<PROCESS_INFORMATION, String> {
+    let mut command_line = wide(
+        &argv
+            .iter()
+            .map(|arg| quote(arg))
+            .collect::<Vec<_>>()
+            .join(" "),
+    );
+    let mut capabilities = SECURITY_CAPABILITIES {
+        AppContainerSid: sid.0,
+        Capabilities: std::ptr::null_mut(),
+        CapabilityCount: 0,
+        Reserved: 0,
+    };
+    let mut size = 0_usize;
+    // SAFETY: the first call only reports the size of a one-attribute list.
+    unsafe {
+        InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut size);
+    }
+    let mut buffer = vec![0_u8; size];
+    let list: LPPROC_THREAD_ATTRIBUTE_LIST = buffer.as_mut_ptr().cast();
+    // SAFETY: `buffer` has the size the first call reported and outlives the
+    // list; `capabilities` outlives CreateProcessW; the standard handles are
+    // the helper's own, which it inherited and may pass on.
+    unsafe {
+        if InitializeProcThreadAttributeList(list, 1, 0, &mut size) == 0 {
+            return Err("cannot initialize the process attributes".into());
+        }
+        let updated = UpdateProcThreadAttribute(
+            list,
+            0,
+            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
+            (&raw mut capabilities).cast(),
+            std::mem::size_of::<SECURITY_CAPABILITIES>(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        );
+        let mut startup: STARTUPINFOEXW = std::mem::zeroed();
+        startup.StartupInfo.cb = u32::try_from(std::mem::size_of::<STARTUPINFOEXW>()).unwrap_or(0);
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+        startup.StartupInfo.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+        startup.StartupInfo.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+        startup.lpAttributeList = list;
+        let mut process: PROCESS_INFORMATION = std::mem::zeroed();
+        let created = updated != 0
+            && CreateProcessW(
+                std::ptr::null(),
+                command_line.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
+                std::ptr::null(),
+                std::ptr::null(),
+                &raw const startup.StartupInfo,
+                &mut process,
+            ) != 0;
+        DeleteProcThreadAttributeList(list);
+        if !created {
+            return Err(format!(
+                "cannot start {}: {}",
+                argv[0],
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(process)
+    }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    OsStr::new(text)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+/// Quotes one argument by the rules of `CommandLineToArgvW`.
+fn quote(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+        return arg.to_owned();
+    }
+    let mut quoted = String::from("\"");
+    let mut backslashes = 0;
+    for c in arg.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                quoted.push_str(&"\\".repeat(backslashes * 2 + 1));
+                quoted.push('"');
+                backslashes = 0;
+            }
+            other => {
+                quoted.push_str(&"\\".repeat(backslashes));
+                quoted.push(other);
+                backslashes = 0;
+            }
+        }
+    }
+    quoted.push_str(&"\\".repeat(backslashes * 2));
+    quoted.push('"');
+    quoted
 }

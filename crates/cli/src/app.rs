@@ -116,8 +116,19 @@ fn start(
         .start_argv()
         .map_err(|e| CliError::Config(e.to_string()))?;
     argv.splice(1..1, options.program_args.iter().cloned());
-    let argv: Vec<String> = options.wrapper.iter().cloned().chain(argv).collect();
-    let mut command = sandbox::command(&argv, dir, &project.root, options.sandbox)?;
+    let sandboxed = sandbox::command(&argv, dir, &project.root, options.sandbox)?;
+    // The debugger runs outside the sandbox and starts the sandboxed app.
+    let mut command = match options.wrapper.split_first() {
+        None => sandboxed,
+        Some((debugger, debugger_args)) => {
+            let mut wrapped = std::process::Command::new(debugger);
+            wrapped
+                .args(debugger_args)
+                .arg(sandboxed.get_program())
+                .args(sandboxed.get_args());
+            wrapped
+        }
+    };
     command
         .current_dir(&project.root)
         .env(ENV_MODE, "replay")

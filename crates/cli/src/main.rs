@@ -18,7 +18,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-use crate::commands::{check, init, keep, list};
+use crate::commands::{check, debug, init, keep, list};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -44,12 +44,14 @@ enum Command {
     Check(check::Args),
     /// Keep a capture as a check in reproit/kept/.
     Keep(keep::Args),
+    /// Replay one capture under a debugger.
+    Debug(debug::Args),
 }
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some(sandbox::HELPER) {
-        return run_sandbox_helper(args.split_off(2));
+        return run_sandbox_helper(&args.split_off(2));
     }
     let cli = Cli::parse();
     let result = match &cli.command {
@@ -57,6 +59,7 @@ fn main() -> ExitCode {
         Command::List(args) => list::run(args, cli.json),
         Command::Check(args) => check::run(args, cli.json),
         Command::Keep(args) => keep::run(args, cli.json),
+        Command::Debug(args) => debug::run(args, cli.json),
     };
     result.unwrap_or_else(|error| {
         eprintln!("error: {error}");
@@ -64,13 +67,13 @@ fn main() -> ExitCode {
     })
 }
 
-#[cfg(any(target_os = "linux", windows))]
-fn run_sandbox_helper(args: Vec<String>) -> ExitCode {
-    sandbox::run_helper(&args)
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn run_sandbox_helper(args: &[String]) -> ExitCode {
+    sandbox::run_helper(args)
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
-fn run_sandbox_helper(_: Vec<String>) -> ExitCode {
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+fn run_sandbox_helper(_: &[String]) -> ExitCode {
     eprintln!("error: the sandbox helper is not used on this operating system");
     ExitCode::from(2)
 }

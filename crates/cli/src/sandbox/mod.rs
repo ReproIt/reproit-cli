@@ -16,11 +16,13 @@ mod windows;
 
 #[cfg(target_os = "linux")]
 pub use linux::run_helper;
+#[cfg(target_os = "macos")]
+pub use macos::run_helper;
 #[cfg(windows)]
 pub use windows::run_helper;
 
 /// The hidden subcommand that applies the sandbox in a helper process and
-/// then starts the app (Linux and Windows).
+/// then starts the app.
 pub const HELPER: &str = "__sandbox";
 
 /// The command that starts `argv` in the sandbox, or without it when
@@ -42,16 +44,7 @@ pub fn command(
     platform_command(argv, replay_dir, project_root)
 }
 
-#[cfg(target_os = "macos")]
-fn platform_command(
-    argv: &[String],
-    replay_dir: &Path,
-    _project_root: &Path,
-) -> Result<Command, CliError> {
-    macos::command(argv, replay_dir)
-}
-
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn platform_command(
     argv: &[String],
     replay_dir: &Path,
