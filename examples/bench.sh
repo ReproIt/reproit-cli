@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The record-mode overhead benchmark of the reference scenario. It runs the
-# same load against the app in off mode and in record mode, alternating
-# rounds, and compares the median p99 latency.
+# same load against the app in off mode and in record mode, in 10
+# interleaved rounds by default, and gates on the median p99 of each mode.
 #
 #   examples/bench.sh todo-axum|todo-express [ROUNDS] [REQUESTS] [CONCURRENCY] [RATE]
 #
@@ -9,7 +9,7 @@
 set -euo pipefail
 
 APP="${1:?usage: bench.sh todo-axum|todo-express [ROUNDS] [REQUESTS] [CONCURRENCY]}"
-ROUNDS="${2:-5}"
+ROUNDS="${2:-10}"
 REQUESTS="${3:-4000}"
 CONCURRENCY="${4:-8}"
 RATE="${5:-0}"
