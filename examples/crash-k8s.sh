@@ -57,11 +57,15 @@ kubectl run "curl-$SERVICE" --rm -i --restart=Never --image=curlimages/curl:8.11
   >/dev/null 2>&1 || true
 for _ in $(seq 1 120); do
   reason="$(kubectl get pod "todo-$SERVICE" -o jsonpath='{.status.containerStatuses[0].lastState.terminated.reason}')"
+  code="$(kubectl get pod "todo-$SERVICE" -o jsonpath='{.status.containerStatuses[0].lastState.terminated.exitCode}')"
   [ -n "$reason" ] && break
   sleep 0.5
 done
-[ "$reason" = OOMKilled ] || fail "the container was not OOMKilled (last state: ${reason:-none})"
-pass "the container was OOMKilled and restarted with its emptyDir journal"
+# OOMKilled when the kernel killed the whole container. When it killed only
+# the app, `reproit run` survives and exits with 128 + 9.
+[ "$reason" = OOMKilled ] || [ "$code" = 137 ] ||
+  fail "the container did not end by an out-of-memory kill (${reason:-none}, ${code:-none})"
+pass "the container ended by an out-of-memory kill ($reason, exit $code) and restarted with its emptyDir journal"
 kubectl wait --for=condition=Ready "pod/todo-$SERVICE" --timeout=600s >/dev/null
 for _ in $(seq 1 60); do
   after="$(list | jq '[.[] | select(.route == "GET /crash/memory")] | length')"
