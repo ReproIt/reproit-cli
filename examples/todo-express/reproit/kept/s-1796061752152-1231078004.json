@@ -1,0 +1,2471 @@
+{
+  "captured_at_ms": 1796061752152,
+  "children": [],
+  "expected": {
+    "body": {
+      "encoding": "json",
+      "value": {
+        "created_at": "2026-11-30T18:02:32.083Z",
+        "done": true,
+        "id": 9,
+        "title": "buy milk"
+      }
+    },
+    "body_digest": "sha256:fbc139f28f29bac24fa5100974ecdf6205e42f5fdea062e6e6cae306dcac1765",
+    "error": null,
+    "headers": [
+      [
+        "content-length",
+        "79"
+      ],
+      [
+        "content-type",
+        "application/json; charset=utf-8"
+      ],
+      [
+        "etag",
+        "W/\"4f-pgkNMS4Jn391JE7x+Yl3936lG3g\""
+      ],
+      [
+        "x-powered-by",
+        "Express"
+      ]
+    ],
+    "status": 200
+  },
+  "id": "s-1796061752152-1231078004",
+  "label": "success",
+  "ported": null,
+  "prefix": [],
+  "replayability": {
+    "state": "complete"
+  },
+  "request_id": null,
+  "revision": "97a27947ea3d7112a995adda59befc3f97687f99",
+  "runtime": "node 26.8.1",
+  "sdk_version": "0.1.0",
+  "startup": {
+    "effects": [
+      {
+        "call": {
+          "name": "NO_DEPRECATION"
+        },
+        "call_key": "sha256:f7799ee846e97cef20ca7ece3d666e063122d70276aaa40c84cba0287f81575f",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 0
+      },
+      {
+        "call": {
+          "name": "TRACE_DEPRECATION"
+        },
+        "call_key": "sha256:8e05dda06e62a6d6c36e386b9589ab31680c9d8629cf5efb811ca399c9a3de38",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 1
+      },
+      {
+        "call": {
+          "name": "NODE_V8_COVERAGE"
+        },
+        "call_key": "sha256:09364890da7415d577c19111ddc7b4dabb42a1eaa31eb307f99d1ef2cdcfd044",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 2
+      },
+      {
+        "call": {
+          "name": "NODE_V8_COVERAGE"
+        },
+        "call_key": "sha256:09364890da7415d577c19111ddc7b4dabb42a1eaa31eb307f99d1ef2cdcfd044",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 3
+      },
+      {
+        "call": {
+          "name": "NO_DEPRECATION"
+        },
+        "call_key": "sha256:f7799ee846e97cef20ca7ece3d666e063122d70276aaa40c84cba0287f81575f",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 4
+      },
+      {
+        "call": {
+          "name": "TRACE_DEPRECATION"
+        },
+        "call_key": "sha256:8e05dda06e62a6d6c36e386b9589ab31680c9d8629cf5efb811ca399c9a3de38",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 5
+      },
+      {
+        "call": {
+          "name": "AWS_LAMBDA_NODEJS_NO_GLOBAL_AWSLAMBDA"
+        },
+        "call_key": "sha256:784b468ce380e44319a049aef75ac382a4b94bf6af3de4f9e75bb7d4e406e074",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 6
+      },
+      {
+        "call": {
+          "name": "AWS_LAMBDA_BENCHMARK_MODE"
+        },
+        "call_key": "sha256:3c7a8706e5b4067f2e2b817fdbccb91c6a34b1cea56cb2d9febf6acbb64e747b",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 7
+      },
+      {
+        "call": {
+          "name": "PORT"
+        },
+        "call_key": "sha256:5f27180e314045bbe707b387ad8a246b4c1eb57a365893c01af0eb87e506d6bf",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-cbd31aba79fcf655be60a90bab2e6188"
+          }
+        },
+        "seq": 8
+      },
+      {
+        "call": {
+          "name": "DATABASE_URL"
+        },
+        "call_key": "sha256:772f1a39ca4581e275880933e777f68acabb190655e77b3598854903a97c89fa",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "postgres://redacted-d41501eb0babbefd55ffb5d06f69bea5.invalid"
+          }
+        },
+        "seq": 9
+      },
+      {
+        "call": {
+          "params": [],
+          "sql": "\nCREATE TABLE IF NOT EXISTS users (\n  id BIGSERIAL PRIMARY KEY,\n  email TEXT NOT NULL UNIQUE,\n  password_hash TEXT NOT NULL,\n  created_at TIMESTAMPTZ NOT NULL\n);\nCREATE TABLE IF NOT EXISTS todos (\n  id BIGSERIAL PRIMARY KEY,\n  user_id BIGINT NOT NULL REFERENCES users(id),\n  title TEXT NOT NULL,\n  done BOOLEAN NOT NULL DEFAULT FALSE,\n  archived BOOLEAN NOT NULL DEFAULT FALSE,\n  created_at TIMESTAMPTZ NOT NULL\n);\nCREATE TABLE IF NOT EXISTS attachments (\n  id BIGSERIAL PRIMARY KEY,\n  todo_id BIGINT NOT NULL REFERENCES todos(id),\n  object_key TEXT NOT NULL,\n  content_type TEXT,\n  size BIGINT NOT NULL\n);\n"
+        },
+        "call_key": "sha256:bb0c70b1c7a060229ae15b84eb38f2b804a5622d18774ecc676a6b418d2fe308",
+        "kind": "database",
+        "result": {
+          "ok": {
+            "command": null,
+            "fields": [],
+            "rowCount": null,
+            "rows": []
+          }
+        },
+        "seq": 10
+      },
+      {
+        "call": {
+          "name": "REDIS_URL"
+        },
+        "call_key": "sha256:4021e85a4c4bf93174670e08e7164374eca7909d71f5f7096064c837c9f82010",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redis://redacted-74d3b41d0382da1f5be2f8387f011332.invalid"
+          }
+        },
+        "seq": 11
+      },
+      {
+        "call": {
+          "bytes": 4
+        },
+        "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
+        "kind": "random",
+        "result": {
+          "ok": "eb3fce0d"
+        },
+        "seq": 12
+      },
+      {
+        "call": {
+          "bytes": 4
+        },
+        "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
+        "kind": "random",
+        "result": {
+          "ok": "ec4661ce"
+        },
+        "seq": 13
+      },
+      {
+        "call": {
+          "name": "S3_ENDPOINT"
+        },
+        "call_key": "sha256:5001405b932bcc484334e8af10e02e0c2943c053c4d9437e7b0800f1faa3dab9",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "http://redacted-c2d0edcb727f4a78747826a938705ddb.invalid"
+          }
+        },
+        "seq": 14
+      },
+      {
+        "call": {
+          "name": "S3_REGION"
+        },
+        "call_key": "sha256:ed2af0633f755fd2177defff249d65e79c19fa96902e0f979deb7f46215937c6",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "us-east-1"
+          }
+        },
+        "seq": 15
+      },
+      {
+        "call": {
+          "name": "S3_ACCESS_KEY"
+        },
+        "call_key": "sha256:d8d2c51e5d4ac3e29880dc568078c984b77b4b425637604783eb6a0c8394e990",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-19862fe22a7a1498be2f169dde1b563d"
+          }
+        },
+        "seq": 16
+      },
+      {
+        "call": {
+          "name": "S3_SECRET_KEY"
+        },
+        "call_key": "sha256:20e8c58eb04f4172c13c9abb350c30da41061ed90f43c04ccb56001768bbddf5",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-f88e8b931ad7306d2c5f69cf148f81c7"
+          }
+        },
+        "seq": 17
+      },
+      {
+        "call": {
+          "name": "S3_BUCKET"
+        },
+        "call_key": "sha256:6f5aeded08faf3068219f820794f17d440dbbd8790913cdac4a61a11ed0484cb",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-0e373c78c9e4c48db7e358e0ad34606c"
+          }
+        },
+        "seq": 18
+      },
+      {
+        "call": {
+          "name": "AWS_SDK_JS_NODE_VERSION_SUPPORT_WARNING_DISABLED"
+        },
+        "call_key": "sha256:6fbbfccce0bab0f38d1c8f73df7fdd8640d6e85ca67558eabc2f98f69ea81ba4",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 19
+      },
+      {
+        "call": {
+          "name": "AWS_DEFAULTS_MODE"
+        },
+        "call_key": "sha256:09968a14871cdeb6b1e62db04e22cc97583e1de1df6cabcce8a0533706b2e612",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 20
+      },
+      {
+        "call": {
+          "source": "wall"
+        },
+        "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+        "kind": "clock",
+        "result": {
+          "ok": 1796061751608
+        },
+        "seq": 21
+      },
+      {
+        "call": {
+          "name": "AWS_PROFILE"
+        },
+        "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 22
+      },
+      {
+        "call": {
+          "name": "AWS_SHARED_CREDENTIALS_FILE"
+        },
+        "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 23
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 24
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 25
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 26
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 27
+      },
+      {
+        "call": {
+          "name": "AWS_CONFIG_FILE"
+        },
+        "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 28
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 29
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 30
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 31
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 32
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 33
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 34
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 35
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 36
+      },
+      {
+        "call": {
+          "name": "AWS_PROFILE"
+        },
+        "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 37
+      },
+      {
+        "call": {
+          "name": "AWS_SHARED_CREDENTIALS_FILE"
+        },
+        "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 38
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 39
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 40
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 41
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 42
+      },
+      {
+        "call": {
+          "name": "AWS_CONFIG_FILE"
+        },
+        "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 43
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 44
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 45
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 46
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 47
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 48
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 49
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 50
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 51
+      },
+      {
+        "call": {
+          "name": "AWS_PROFILE"
+        },
+        "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 52
+      },
+      {
+        "call": {
+          "name": "AWS_SHARED_CREDENTIALS_FILE"
+        },
+        "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 53
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 54
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 55
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 56
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 57
+      },
+      {
+        "call": {
+          "name": "AWS_CONFIG_FILE"
+        },
+        "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 58
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 59
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 60
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 61
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 62
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 63
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 64
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 65
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 66
+      },
+      {
+        "call": {
+          "name": "AWS_PROFILE"
+        },
+        "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 67
+      },
+      {
+        "call": {
+          "name": "AWS_SHARED_CREDENTIALS_FILE"
+        },
+        "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 68
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 69
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 70
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 71
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 72
+      },
+      {
+        "call": {
+          "name": "AWS_CONFIG_FILE"
+        },
+        "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 73
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 74
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 75
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 76
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 77
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 78
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 79
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 80
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 81
+      },
+      {
+        "call": {
+          "name": "AWS_PROFILE"
+        },
+        "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 82
+      },
+      {
+        "call": {
+          "name": "AWS_SHARED_CREDENTIALS_FILE"
+        },
+        "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 83
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 84
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 85
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 86
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 87
+      },
+      {
+        "call": {
+          "name": "AWS_CONFIG_FILE"
+        },
+        "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 88
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 89
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 90
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 91
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 92
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 93
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 94
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 95
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 96
+      },
+      {
+        "call": {
+          "name": "AWS_PROFILE"
+        },
+        "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 97
+      },
+      {
+        "call": {
+          "name": "AWS_SHARED_CREDENTIALS_FILE"
+        },
+        "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 98
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 99
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 100
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 101
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 102
+      },
+      {
+        "call": {
+          "name": "AWS_CONFIG_FILE"
+        },
+        "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 103
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 104
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 105
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 106
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 107
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 108
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 109
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 110
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 111
+      },
+      {
+        "call": {
+          "name": "AWS_EXECUTION_ENV"
+        },
+        "call_key": "sha256:a954c75a315200438de43bb2c5d0cb5a1a5278cb6d46e3504db9007684b39c1a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 112
+      },
+      {
+        "call": {
+          "name": "AWS_MAX_ATTEMPTS"
+        },
+        "call_key": "sha256:d75d0ae333d4d1c9b62ba74417d376953da9d9265e5a4a26a451a030914d6eba",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 113
+      },
+      {
+        "call": {
+          "name": "AWS_PROFILE"
+        },
+        "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 114
+      },
+      {
+        "call": {
+          "name": "AWS_SHARED_CREDENTIALS_FILE"
+        },
+        "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 115
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 116
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 117
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 118
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 119
+      },
+      {
+        "call": {
+          "name": "AWS_CONFIG_FILE"
+        },
+        "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 120
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 121
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 122
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 123
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 124
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 125
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 126
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 127
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 128
+      },
+      {
+        "call": {
+          "name": "AWS_RETRY_MODE"
+        },
+        "call_key": "sha256:13c4a3bd923d04a7e5a123988cc10b0ae4552f82d4ef0a8050b3a8706dca2c19",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 129
+      },
+      {
+        "call": {
+          "name": "AWS_PROFILE"
+        },
+        "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 130
+      },
+      {
+        "call": {
+          "name": "AWS_SHARED_CREDENTIALS_FILE"
+        },
+        "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 131
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 132
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 133
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 134
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 135
+      },
+      {
+        "call": {
+          "name": "AWS_CONFIG_FILE"
+        },
+        "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 136
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 137
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 138
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 139
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 140
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 141
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 142
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 143
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 144
+      },
+      {
+        "call": {
+          "name": "AWS_SDK_UA_APP_ID"
+        },
+        "call_key": "sha256:c72186de093c068e780c175134db9f74dd73564d331791e7fcf0e5fc67366c96",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 145
+      },
+      {
+        "call": {
+          "name": "AWS_PROFILE"
+        },
+        "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 146
+      },
+      {
+        "call": {
+          "name": "AWS_SHARED_CREDENTIALS_FILE"
+        },
+        "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 147
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 148
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 149
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 150
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 151
+      },
+      {
+        "call": {
+          "name": "AWS_CONFIG_FILE"
+        },
+        "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 152
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 153
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 154
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 155
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 156
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 157
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 158
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 159
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 160
+      },
+      {
+        "call": {
+          "name": "AWS_LAMBDA_FUNCTION_NAME"
+        },
+        "call_key": "sha256:a7c610a7330e68ad6281b21e61b130e245311bfea35163f2fba83794832edbd8",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 161
+      },
+      {
+        "call": {
+          "name": "_X_AMZN_TRACE_ID"
+        },
+        "call_key": "sha256:5cbcee5872705c2f421d3033bc2e02429be9982611b0b8bed9c0dae38619681f",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 162
+      },
+      {
+        "call": {
+          "bytes": 16
+        },
+        "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
+        "kind": "random",
+        "result": {
+          "ok": "ad76a7c32167b6104b149d667f4f8fd8"
+        },
+        "seq": 163
+      },
+      {
+        "call": {
+          "name": "AWS_PROFILE"
+        },
+        "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 164
+      },
+      {
+        "call": {
+          "name": "AWS_SHARED_CREDENTIALS_FILE"
+        },
+        "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 165
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 166
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 167
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 168
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 169
+      },
+      {
+        "call": {
+          "name": "AWS_CONFIG_FILE"
+        },
+        "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 170
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 171
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 172
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 173
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 174
+      },
+      {
+        "call": {
+          "name": "HOME"
+        },
+        "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-b73080d17926f00eac8bb38d31db88d7"
+          }
+        },
+        "seq": 175
+      },
+      {
+        "call": {
+          "name": "USERPROFILE"
+        },
+        "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 176
+      },
+      {
+        "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 177
+      },
+      {
+        "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 178
+      },
+      {
+        "call": {
+          "source": "wall"
+        },
+        "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+        "kind": "clock",
+        "result": {
+          "ok": 1796061751621
+        },
+        "seq": 179
+      },
+      {
+        "call": {
+          "source": "wall"
+        },
+        "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+        "kind": "clock",
+        "result": {
+          "ok": 1796061751621
+        },
+        "seq": 180
+      },
+      {
+        "call": {
+          "body": {
+            "encoding": "empty"
+          },
+          "headers": [
+            [
+              "amz-sdk-invocation-id",
+              "ad76a7c3-2167-4610-8b14-9d667f4f8fd8"
+            ],
+            [
+              "amz-sdk-request",
+              "attempt=1; max=3"
+            ],
+            [
+              "authorization",
+              "AWS4-HMAC-SHA256 redacted-cbdcfdcdfd0cfdcba5d81c78c749b756"
+            ],
+            [
+              "content-type",
+              "application/xml"
+            ],
+            [
+              "host",
+              "minio.reproit.localhost"
+            ],
+            [
+              "user-agent",
+              "aws-sdk-js/3.1180.0 ua/2.1 os/darwin#25.1.0 lang/js md/nodejs#26.8.1 api/s3#3.1180.0 m/N,E,e"
+            ],
+            [
+              "x-amz-content-sha256",
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            ],
+            [
+              "x-amz-date",
+              "20261130T180231Z"
+            ],
+            [
+              "x-amz-user-agent",
+              "aws-sdk-js/3.1180.0"
+            ]
+          ],
+          "method": "PUT",
+          "url": "http://redacted-c2d0edcb727f4a78747826a938705ddb.invalid/redacted-0e373c78c9e4c48db7e358e0ad34606c/"
+        },
+        "call_key": "sha256:ada5308e7b4af79cd3ba6380c88080a7f28b772fe33c246875423f4f1aa97e95",
+        "kind": "http",
+        "result": {
+          "ok": {
+            "body": {
+              "encoding": "text",
+              "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>BucketAlreadyOwnedByYou</Code><Message>Your previous request to create the named bucket succeeded and you already own it.</Message><BucketName>redacted-0e373c78c9e4c48db7e358e0ad34606c</BucketName><Resource>/redacted-0e373c78c9e4c48db7e358e0ad34606c/</Resource><RequestId>18ECE4A5AD012C24</RequestId><HostId>dd9025bab4ad464b049177c95eb6ebf374d3b3fd1af9251148b658df7ac2e3e8</HostId></Error>"
+            },
+            "headers": [
+              [
+                "accept-ranges",
+                "bytes"
+              ],
+              [
+                "content-length",
+                "381"
+              ],
+              [
+                "content-type",
+                "application/xml"
+              ],
+              [
+                "date",
+                "Mon, 30 Nov 2026 18:02:31 GMT"
+              ],
+              [
+                "server",
+                "MinIO"
+              ],
+              [
+                "strict-transport-security",
+                "max-age=31536000; includeSubDomains"
+              ],
+              [
+                "vary",
+                "Origin, Accept-Encoding"
+              ],
+              [
+                "x-amz-id-2",
+                "dd9025bab4ad464b049177c95eb6ebf374d3b3fd1af9251148b658df7ac2e3e8"
+              ],
+              [
+                "x-amz-request-id",
+                "18ECE4A5AD012C24"
+              ],
+              [
+                "x-content-type-options",
+                "nosniff"
+              ],
+              [
+                "x-ratelimit-limit",
+                "1938"
+              ],
+              [
+                "x-ratelimit-remaining",
+                "1938"
+              ],
+              [
+                "x-xss-protection",
+                "1; mode=block"
+              ]
+            ],
+            "status": 409
+          }
+        },
+        "seq": 181
+      },
+      {
+        "call": {
+          "source": "wall"
+        },
+        "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+        "kind": "clock",
+        "result": {
+          "ok": 1796061751642
+        },
+        "seq": 182
+      },
+      {
+        "call": {
+          "name": "MAIL_URL"
+        },
+        "call_key": "sha256:9b123d416dd14df7b51298047ccab6b05a850574e3e321b622ebb5b63577843f",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "http://redacted-fe121756e13ca533904b436013950c13.invalid"
+          }
+        },
+        "seq": 183
+      },
+      {
+        "call": {
+          "name": "JWT_SECRET"
+        },
+        "call_key": "sha256:7e7d93f5fe6570127eb807aac159aa19d4ae454b51eb8aa05898befbf55a6083",
+        "kind": "env",
+        "result": {
+          "ok": {
+            "value": "redacted-cf97b7a71509206cf4731a81d03e3561"
+          }
+        },
+        "seq": 184
+      },
+      {
+        "call": {
+          "name": "NODE_ENV"
+        },
+        "call_key": "sha256:0f3645dcae3486297e3490838feb9b3e4bd586a46469561eb6167fc924d04abe",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 185
+      }
+    ],
+    "id": "startup",
+    "input": {},
+    "kind": "startup",
+    "name": "startup",
+    "outcome": {
+      "body": {
+        "encoding": "empty"
+      },
+      "body_digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "error": null,
+      "headers": [],
+      "status": 200
+    },
+    "parent": null
+  },
+  "target": {
+    "effects": [
+      {
+        "call": {
+          "source": "wall"
+        },
+        "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+        "kind": "clock",
+        "result": {
+          "ok": 1796061752149
+        },
+        "seq": 0
+      },
+      {
+        "call": {
+          "input_digest": "redacted-ce7a6dde72a91bc4b71f8c4fcbaad826",
+          "key_digest": "redacted-cf97b7a71509206cf4731a81d03e3561",
+          "op": "jwt_verify"
+        },
+        "call_key": "sha256:423ad72ed6f853a3d31989d48c3dcd422172a8ebdd0148b83e9ea8b4a31f6338",
+        "kind": "crypto",
+        "result": {
+          "ok": {
+            "claims": {
+              "exp": 1796065352,
+              "sid": "ef43d3cb-39e0-4d03-9c0a-f0a0bbc6e79b",
+              "sub": "17"
+            }
+          }
+        },
+        "seq": 1
+      },
+      {
+        "call": {
+          "args": [
+            "session:ef43d3cb-39e0-4d03-9c0a-f0a0bbc6e79b"
+          ],
+          "command": "GET"
+        },
+        "call_key": "sha256:e4bccf3c34c686323b93d3c58972793c297aeb06f067826cd2e2f941b7300ec7",
+        "kind": "cache",
+        "result": {
+          "ok": "17"
+        },
+        "seq": 2
+      },
+      {
+        "call": {
+          "params": [
+            17,
+            9,
+            true
+          ],
+          "sql": "UPDATE todos SET done = $3 WHERE id = $2 AND user_id = $1 RETURNING id, user_id, title, done, created_at"
+        },
+        "call_key": "sha256:e8e226a6dac23d606e4a7dbe47378b5931840c1092c3ca62a7e870c17e43a7d6",
+        "kind": "database",
+        "result": {
+          "ok": {
+            "command": "UPDATE",
+            "fields": [
+              {
+                "dataTypeID": 20,
+                "name": "id"
+              },
+              {
+                "dataTypeID": 20,
+                "name": "user_id"
+              },
+              {
+                "dataTypeID": 25,
+                "name": "title"
+              },
+              {
+                "dataTypeID": 16,
+                "name": "done"
+              },
+              {
+                "dataTypeID": 1184,
+                "name": "created_at"
+              }
+            ],
+            "rowCount": 1,
+            "rows": [
+              {
+                "created_at": {
+                  "$date": "2026-11-30T18:02:32.083Z"
+                },
+                "done": true,
+                "id": "9",
+                "title": "buy milk",
+                "user_id": "17"
+              }
+            ]
+          }
+        },
+        "seq": 3
+      }
+    ],
+    "id": "h11",
+    "input": {
+      "body": {
+        "encoding": "json",
+        "value": {
+          "done": true
+        }
+      },
+      "headers": [
+        [
+          "host",
+          "127.0.0.1:18190"
+        ],
+        [
+          "user-agent",
+          "curl/8.7.1"
+        ],
+        [
+          "accept",
+          "*/*"
+        ],
+        [
+          "authorization",
+          "Bearer redacted-ce7a6dde72a91bc4b71f8c4fcbaad826"
+        ],
+        [
+          "content-type",
+          "application/json"
+        ],
+        [
+          "content-length",
+          "13"
+        ]
+      ],
+      "method": "PATCH",
+      "path": "/todos/9"
+    },
+    "kind": "http",
+    "name": "PATCH /todos/:id",
+    "outcome": {
+      "body": {
+        "encoding": "json",
+        "value": {
+          "created_at": "2026-11-30T18:02:32.083Z",
+          "done": true,
+          "id": 9,
+          "title": "buy milk"
+        }
+      },
+      "body_digest": "sha256:fbc139f28f29bac24fa5100974ecdf6205e42f5fdea062e6e6cae306dcac1765",
+      "error": null,
+      "headers": [
+        [
+          "content-length",
+          "79"
+        ],
+        [
+          "content-type",
+          "application/json; charset=utf-8"
+        ],
+        [
+          "etag",
+          "W/\"4f-pgkNMS4Jn391JE7x+Yl3936lG3g\""
+        ],
+        [
+          "x-powered-by",
+          "Express"
+        ]
+      ],
+      "status": 200
+    },
+    "parent": null
+  }
+}

@@ -515,8 +515,9 @@ mod tests {
             let missing = client.effect(
                 &run.id,
                 1,
-                &Call::Env {
-                    name: "HOME".into(),
+                &Call::Database {
+                    sql: "SELECT 1".into(),
+                    params: vec![],
                 },
             );
             assert!(matches!(missing, Err(ReplayError::Diverged(_))));
@@ -530,6 +531,6 @@ mod tests {
         assert_eq!(outcome.status, 204);
         control.shutdown();
         app.join().unwrap();
-        assert!(server.divergence().unwrap().contains("env HOME"));
+        assert!(server.divergence().unwrap().contains("database SELECT 1"));
     }
 }

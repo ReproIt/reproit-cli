@@ -57,3 +57,7 @@ add_call() {
 rename_route() {
   perl -pi -e 's/\.route\("\/todos/.route("\/tasks/' src/main.rs
 }
+
+# Route templates as the framework names them.
+ROUTE_DOWNLOAD="/todos/{id}/attachments/{aid}"
+ROUTE_TODO="/todos/{id}"

@@ -14,3 +14,5 @@ ignore = []
 
 [redact]
 fields = ["$.email", "$.password", "$.token"]
+# No secret: the AWS SDK sends a different request for another region.
+keep_env = ["S3_REGION"]

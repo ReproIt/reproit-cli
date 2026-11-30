@@ -1,3 +1,5 @@
+import "@reproit/sdk/register";
+import * as reproit from "@reproit/sdk";
 import express from "express";
 import { connectAuth, requireAuth } from "./auth.ts";
 import { connectCache } from "./cache.ts";
@@ -16,10 +18,19 @@ function envVar(name: string, fallback?: string): string {
   return value;
 }
 
+// In replay every value is a mask, so a port that does not parse falls back to
+// the default. Replay listens on no port anyway.
+function port(): number {
+  const value = Number(envVar("PORT", "8080"));
+  return Number.isInteger(value) ? value : 8080;
+}
+
 // Attachment uploads are mounted before express.json so the JSON parser never
 // consumes a raw upload body, whatever its Content-Type.
 function buildApp(): express.Express {
   const app = express();
+  // First, so every request is an operation.
+  app.use(reproit.express());
   app.get("/health", routes.health);
   app.post(
     "/todos/:id/attachments",
@@ -43,7 +54,7 @@ function buildApp(): express.Express {
 }
 
 async function main(): Promise<void> {
-  const port = Number(envVar("PORT", "8080"));
+  const listenPort = port();
   await connectDb(envVar("DATABASE_URL"));
   await connectCache(envVar("REDIS_URL"));
   connectStorage({
@@ -57,7 +68,7 @@ async function main(): Promise<void> {
   connectMail(envVar("MAIL_URL"));
   connectAuth(envVar("JWT_SECRET"));
   startWorker();
-  buildApp().listen(port, () => console.log(`listening on ${port}`));
+  buildApp().listen(listenPort, () => console.log(`listening on ${listenPort}`));
 }
 
 main().catch((err: unknown) => {

@@ -78,7 +78,7 @@ capture_id() { # route status label [nth]
     '[.[] | select(.route == $r and .status == $s and .label == $l)] | sort_by(.captured_at_ms) | .[$n].id // empty' \
     "$WORK/list.json"
 }
-FAIL_A="$(capture_id "GET /todos/{id}/attachments/{aid}" 500 failure)"
+FAIL_A="$(capture_id "GET $ROUTE_DOWNLOAD" 500 failure)"
 FAIL_B="$(capture_id "GET /stats" 200 failure)"
 FAIL_C="$(capture_id "POST /todos/undo-archive" 500 failure)"
 [ -n "$FAIL_A" ] && [ -n "$FAIL_B" ] && [ -n "$FAIL_C" ] || fail "a planted failure was not captured"
@@ -114,7 +114,7 @@ PREFIX_AFTER="$(jq '.prefix | length' "reproit/kept/$FAIL_C.json")"
 pass "kept the 3 failures; bug C shrank from $PREFIX_BEFORE to $PREFIX_AFTER prefix operations"
 
 SUCCESSES=""
-for route in "GET /todos:200" "GET /stats:200" "PATCH /todos/{id}:200" "POST /login:200" \
+for route in "GET /todos:200" "GET /stats:200" "PATCH $ROUTE_TODO:200" "POST /login:200" \
              "POST /register:201" "GET /health:200" "todo_created:200"; do
   id="$(capture_id "${route%:*}" "${route##*:}" success)"
   [ -n "$id" ] || fail "no success capture for $route"

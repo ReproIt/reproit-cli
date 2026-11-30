@@ -88,6 +88,10 @@ pub struct Redact {
     /// JSON paths in request and response bodies.
     #[serde(default)]
     pub fields: Vec<JsonPath>,
+    /// Environment variables with no secret whose values are stored and
+    /// replayed as they are, because a library branches on them (a region).
+    #[serde(default)]
+    pub keep_env: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]

@@ -20,6 +20,9 @@ const TRANSPORT_HEADERS: &[&str] = &[
     "keep-alive",
     "transfer-encoding",
     "content-length",
+    // A digest of the body. Express computes it over the unredacted body in
+    // record mode, and the body itself is compared.
+    "etag",
 ];
 
 /// How a replay ended.

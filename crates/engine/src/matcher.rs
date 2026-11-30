@@ -7,8 +7,8 @@
 
 use std::collections::HashMap;
 
-use reproit_record::{Call, Capture, Effect, OperationId};
-use serde_json::Value;
+use reproit_record::{Call, Capture, Effect, EffectKind, OperationId};
+use serde_json::{Value, json};
 
 pub struct Matcher {
     operations: HashMap<OperationId, Vec<Slot>>,
@@ -56,7 +56,20 @@ impl Matcher {
                 slot.used = true;
                 Ok((slot.effect.seq, slot.effect.result.clone()))
             }
-            None => Err(call.summary()),
+            // A timer is recorded when it fires. A timer with no recording was
+            // cleared before it fired, so in replay it never fires.
+            None if kind == EffectKind::Timer => {
+                Ok((u32::MAX, json!({ "ok": { "fired": false } })))
+            }
+            // Runtimes and libraries read the environment depending on the
+            // terminal and on optional features (Node.js reads FORCE_COLOR when
+            // it prints). A read with no recording is not I/O, and the replay
+            // environment holds no secret, so it answers "not present".
+            None if kind == EffectKind::Env => Ok((u32::MAX, json!({ "error": "not_present" }))),
+            None => {
+                let nearest = nearest_difference(call, slots.iter().filter(|s| !s.used));
+                Err(format!("{}{nearest}", call.summary()))
+            }
         }
     }
 
@@ -74,6 +87,54 @@ impl Matcher {
             .ok_or_else(|| format!("operation {operation} has no effect {seq}"))?;
         slot.effect.result = result;
         Ok(())
+    }
+}
+
+/// The first field in which the closest unused recording of the same kind
+/// differs from `call`, so a divergence names the exact change.
+fn nearest_difference<'a>(call: &Call, unused: impl Iterator<Item = &'a Slot>) -> String {
+    let live = serde_json::to_value(call).unwrap_or(Value::Null);
+    let mut best: Option<(usize, String)> = None;
+    for slot in unused.filter(|slot| slot.effect.kind() == call.kind()) {
+        let recorded = serde_json::to_value(&slot.effect.call).unwrap_or(Value::Null);
+        let mut differences = Vec::new();
+        differing_leaves("", &recorded, &live, &mut differences);
+        if best
+            .as_ref()
+            .is_none_or(|(count, _)| differences.len() < *count)
+            && let Some(first) = differences.first()
+        {
+            best = Some((differences.len(), first.clone()));
+        }
+    }
+    best.map_or_else(String::new, |(_, first)| {
+        format!(" (nearest recording differs at {first})")
+    })
+}
+
+fn differing_leaves(path: &str, recorded: &Value, live: &Value, out: &mut Vec<String>) {
+    match (recorded, live) {
+        (Value::Object(left), Value::Object(right)) => {
+            let keys: std::collections::BTreeSet<&String> =
+                left.keys().chain(right.keys()).collect();
+            for key in keys {
+                let (l, r) = (
+                    left.get(key).unwrap_or(&Value::Null),
+                    right.get(key).unwrap_or(&Value::Null),
+                );
+                differing_leaves(&format!("{path}.{key}"), l, r, out);
+            }
+        }
+        (Value::Array(left), Value::Array(right)) if left.len() == right.len() => {
+            for (index, (l, r)) in left.iter().zip(right).enumerate() {
+                differing_leaves(&format!("{path}[{index}]"), l, r, out);
+            }
+        }
+        (l, r) if l != r => {
+            let show = |v: &Value| v.to_string().chars().take(120).collect::<String>();
+            out.push(format!("{path}: recorded {}, now {}", show(l), show(r)));
+        }
+        _ => {}
     }
 }
 
@@ -117,6 +178,30 @@ mod tests {
         assert!(error.contains("SELECT * FROM todos"), "{error}");
         let unknown = OperationId::try_from("h99".to_owned()).unwrap();
         assert!(matcher.answer(&unknown, &query(1)).is_err());
+    }
+
+    #[test]
+    fn missing_timer_never_fires_and_missing_env_is_not_present() {
+        let capture = capture_with(http_input("GET", "/", Value::Null), vec![], Value::Null);
+        let mut matcher = Matcher::new(&capture);
+        let target = capture.target.id.clone();
+        let timer = matcher
+            .answer(&target, &Call::Timer { delay_ms: 5 })
+            .unwrap();
+        assert_eq!(timer.1, json!({ "ok": { "fired": false } }));
+        let env = matcher
+            .answer(&target, &Call::Env { name: "X".into() })
+            .unwrap();
+        assert_eq!(env.1, json!({ "error": "not_present" }));
+    }
+
+    #[test]
+    fn divergence_names_the_nearest_difference() {
+        let effects = vec![Effect::new(0, query(1), json!("x"))];
+        let capture = capture_with(http_input("GET", "/", Value::Null), effects, Value::Null);
+        let mut matcher = Matcher::new(&capture);
+        let error = matcher.answer(&capture.target.id, &query(2)).unwrap_err();
+        assert!(error.contains("params[0]: recorded 1, now 2"), "{error}");
     }
 
     #[test]

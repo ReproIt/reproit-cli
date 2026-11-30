@@ -1,0 +1,65 @@
+// The one import: `import "@reproit/sdk/register"`, first in the app's entry
+// file. It chooses the mode, opens the startup operation, and installs every
+// hook before the app loads its libraries.
+
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+
+import * as crypto from "./hooks/crypto.ts";
+import * as env from "./hooks/env.ts";
+import * as http from "./hooks/http.ts";
+import * as pg from "./hooks/pg.ts";
+import * as rand from "./hooks/rand.ts";
+import * as redis from "./hooks/redis.ts";
+import * as time from "./hooks/time.ts";
+import * as express from "./middleware/express.ts";
+import { init, noteError, operations } from "./mode.ts";
+import * as serve from "./serve.ts";
+
+/** The git revision: `REPROIT_REVISION`, then `.reproit-revision` (written
+ * at build time for containers without git), then `git rev-parse HEAD`. */
+function revision(): string {
+  if (process.env.REPROIT_REVISION) return process.env.REPROIT_REVISION;
+  try {
+    return readFileSync(join(process.cwd(), ".reproit-revision"), "utf8").trim();
+  } catch {
+    // No file: ask git.
+  }
+  try {
+    return execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return "";
+  }
+}
+
+function start(): void {
+  let mode;
+  try {
+    mode = init(revision());
+  } catch (error) {
+    // Replay fails closed: without the CLI nothing may run.
+    console.error(`reproit: ${(error as Error).message}`);
+    process.exit(70);
+  }
+  if (mode === "off") return;
+  const require = createRequire(join(process.cwd(), "package.json"));
+  time.install();
+  rand.install();
+  http.install();
+  pg.install(require);
+  redis.install(require);
+  crypto.install(require);
+  express.install(require);
+  serve.install();
+  // Observes an error that will crash the process, without changing that.
+  process.on("uncaughtExceptionMonitor", (error) => {
+    const context = operations.getStore();
+    if (context) noteError(context, error);
+  });
+  // Last: the hooks above read the environment while they install.
+  env.install();
+}
+
+start();

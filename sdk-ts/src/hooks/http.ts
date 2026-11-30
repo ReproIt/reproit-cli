@@ -1,0 +1,287 @@
+// Outbound HTTP. Replaces fetch (undici) and http.request, https.request,
+// and their get forms, which also covers the AWS SDK.
+//
+// The request (method, URL, headers, body) is the call. The response is
+// buffered and recorded. In replay a request never leaves the process: fetch
+// gets a Response, and http.request gets a request object that emits the
+// recorded response.
+
+import http from "node:http";
+import https from "node:https";
+import { syncBuiltinESMExports } from "node:module";
+import { Readable, Writable } from "node:stream";
+
+import { bodyBytes, type Body, captureBody } from "../engine.ts";
+import {
+  type Call,
+} from "../engine.ts";
+import {
+  current,
+  currentMode,
+  errorFromJson,
+  errorJson,
+  guarded,
+  HookError,
+  replayLookup,
+  suppressed,
+} from "../mode.ts";
+import { native } from "../engine.ts";
+
+/** The real request functions, for the replay dispatcher. */
+export const realHttp = { request: http.request, get: http.get };
+const realHttps = { request: https.request, get: https.get };
+const realFetch = globalThis.fetch;
+
+interface Recorded {
+  status: number;
+  headers: [string, string][];
+  body: Body;
+}
+
+function httpCall(method: string, url: string, headers: [string, string][], body: Uint8Array): Call {
+  const contentType = headers.find(([name]) => name === "content-type")?.[1];
+  return { kind: "http", call: { method: method.toUpperCase(), url, headers, body: captureBody(body, contentType) } };
+}
+
+function sortedHeaders(entries: Iterable<[string, unknown]>): [string, string][] {
+  const pairs: [string, string][] = [];
+  for (const [name, value] of entries) {
+    if (value === undefined) continue;
+    const text = Array.isArray(value) ? value.join(", ") : typeof value === "string" ? value : JSON.stringify(value);
+    pairs.push([name.toLowerCase(), text]);
+  }
+  return pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : 1));
+}
+
+function recordResponse(status: number, headers: [string, string][], bytes: Uint8Array): Recorded {
+  const contentType = headers.find(([name]) => name === "content-type")?.[1];
+  const body = captureBody(bytes, contentType);
+  const context = current();
+  if (body.encoding === "digest" && context) {
+    guarded(() => native.markIncomplete(context.id, "an outbound response body is above its limit"));
+  }
+  return { status, headers, body };
+}
+
+// --- fetch -----------------------------------------------------------------
+
+const NULL_BODY_STATUS = new Set([101, 204, 205, 304]);
+
+function responseOf(recorded: Recorded): Response {
+  const bytes = new Uint8Array(bodyBytes(recorded.body) ?? Buffer.alloc(0));
+  const body = NULL_BODY_STATUS.has(recorded.status) ? null : bytes;
+  return new Response(body, { status: recorded.status, headers: recorded.headers });
+}
+
+async function hookedFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+  const mode = currentMode();
+  if (mode === "off") return realFetch(input, init);
+  const request = new Request(input, init);
+  const body = new Uint8Array(await request.clone().arrayBuffer());
+  const call = httpCall(request.method, request.url, sortedHeaders(request.headers), body);
+  const context = current();
+  if (mode === "replay" && !context?.suppressed) {
+    try {
+      return responseOf(replayLookup(context, call).value as Recorded);
+    } catch (error) {
+      if (error instanceof HookError) throw errorFromJson(error.recorded);
+      throw error;
+    }
+  }
+  if (!context || context.suppressed) return realFetch(request);
+  try {
+    const response = await suppressed(context, () => realFetch(request));
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const headers = sortedHeaders(response.headers);
+    const recorded = recordResponse(response.status, headers, bytes);
+    guarded(() => native.effect(context.id, JSON.stringify(call), JSON.stringify({ ok: recorded })));
+    return new Response(NULL_BODY_STATUS.has(response.status) ? null : bytes, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  } catch (error) {
+    guarded(() => native.effect(context.id, JSON.stringify(call), JSON.stringify({ error: errorJson(error) })));
+    throw error;
+  }
+}
+
+// --- http.request ------------------------------------------------------------
+
+type RequestFunction = typeof http.request;
+
+/** The URL of a request from its options, as Node builds it. */
+function requestUrl(options: http.RequestOptions, defaultProtocol: string): string {
+  const protocol = options.protocol ?? defaultProtocol;
+  const host = options.hostname ?? options.host ?? "localhost";
+  const defaultPort = protocol === "https:" ? 443 : 80;
+  const port = options.port && Number(options.port) !== defaultPort ? `:${options.port}` : "";
+  return `${protocol}//${host}${port}${options.path ?? "/"}`;
+}
+
+/** Normalizes the (url, options, callback) forms of http.request. */
+function requestArguments(args: unknown[]): { options: http.RequestOptions; callback?: (res: http.IncomingMessage) => void } {
+  let options: http.RequestOptions = {};
+  let callback: ((res: http.IncomingMessage) => void) | undefined;
+  for (const arg of args) {
+    if (typeof arg === "string" || arg instanceof URL) {
+      const url = new URL(arg);
+      options = { ...options, protocol: url.protocol, hostname: url.hostname, port: url.port, path: `${url.pathname}${url.search}` };
+    } else if (typeof arg === "function") {
+      callback = arg as (res: http.IncomingMessage) => void;
+    } else if (arg && typeof arg === "object") {
+      options = { ...options, ...(arg as http.RequestOptions) };
+    }
+  }
+  return callback ? { options, callback } : { options };
+}
+
+function chunkBytes(chunk: unknown, encoding?: unknown): Buffer {
+  if (typeof chunk === "string") return Buffer.from(chunk, (encoding as BufferEncoding) ?? "utf8");
+  if (chunk instanceof Uint8Array) return Buffer.from(chunk);
+  return Buffer.alloc(0);
+}
+
+/** Record mode: the real request, watched. The body chunks and the response
+ * are recorded when the response ends. */
+function recordedRequest(real: RequestFunction, defaultProtocol: string, args: unknown[]): http.ClientRequest {
+  const context = current();
+  if (!context || context.suppressed) return (real as (...a: unknown[]) => http.ClientRequest)(...args);
+  const { options } = requestArguments(args);
+  const request = suppressed(context, () => (real as (...a: unknown[]) => http.ClientRequest)(...args));
+  const sent: Buffer[] = [];
+  const write = request.write.bind(request) as (...a: unknown[]) => boolean;
+  const end = request.end.bind(request) as (...a: unknown[]) => http.ClientRequest;
+  request.write = ((chunk: unknown, encoding?: unknown, cb?: unknown) => {
+    sent.push(chunkBytes(chunk, encoding));
+    return write(chunk, encoding, cb);
+  }) as typeof request.write;
+  request.end = ((chunk?: unknown, encoding?: unknown, cb?: unknown) => {
+    if (chunk && typeof chunk !== "function") sent.push(chunkBytes(chunk, encoding));
+    return end(chunk, encoding, cb);
+  }) as typeof request.end;
+  const callOf = (): Call =>
+    httpCall(request.method, requestUrl(options, defaultProtocol), sortedHeaders(Object.entries(request.getHeaders())), Buffer.concat(sent));
+  request.prependListener("response", (response: http.IncomingMessage) => {
+    const received: Buffer[] = [];
+    const emit = response.emit.bind(response);
+    response.emit = ((event: string, ...rest: unknown[]) => {
+      if (event === "data") received.push(chunkBytes(rest[0]));
+      if (event === "end") {
+        const headers = sortedHeaders(Object.entries(response.headers));
+        const recorded = recordResponse(response.statusCode ?? 0, headers, Buffer.concat(received));
+        guarded(() => native.effect(context.id, JSON.stringify(callOf()), JSON.stringify({ ok: recorded })));
+      }
+      return emit(event, ...rest);
+    }) as typeof response.emit;
+  });
+  request.prependListener("error", (error: Error) => {
+    guarded(() => native.effect(context.id, JSON.stringify(callOf()), JSON.stringify({ error: errorJson(error) })));
+  });
+  return request;
+}
+
+/** Replay mode: a request object that never connects. On end it emits the
+ * recorded response or error. */
+class ReplayRequest extends Writable {
+  private readonly headers = new Map<string, string | string[]>();
+  private readonly sent: Buffer[] = [];
+  method: string;
+  path: string;
+  private readonly options: http.RequestOptions;
+  private readonly defaultProtocol: string;
+  constructor(options: http.RequestOptions, defaultProtocol: string) {
+    super();
+    this.options = options;
+    this.defaultProtocol = defaultProtocol;
+    this.method = (options.method ?? "GET").toUpperCase();
+    this.path = options.path ?? "/";
+    for (const [name, value] of Object.entries(options.headers ?? {})) {
+      if (value !== undefined) this.headers.set(name.toLowerCase(), value as string | string[]);
+    }
+  }
+  setHeader(name: string, value: string | string[]): this {
+    this.headers.set(name.toLowerCase(), value);
+    return this;
+  }
+  getHeader(name: string): string | string[] | undefined {
+    return this.headers.get(name.toLowerCase());
+  }
+  getHeaders(): Record<string, string | string[]> {
+    return Object.fromEntries(this.headers);
+  }
+  hasHeader(name: string): boolean {
+    return this.headers.has(name.toLowerCase());
+  }
+  removeHeader(name: string): void {
+    this.headers.delete(name.toLowerCase());
+  }
+  setTimeout(): this {
+    return this;
+  }
+  setNoDelay(): void {}
+  setSocketKeepAlive(): void {}
+  flushHeaders(): void {}
+  abort(): void {
+    this.destroy();
+  }
+  override _write(chunk: Buffer, _encoding: BufferEncoding, done: (error?: Error | null) => void): void {
+    this.sent.push(Buffer.from(chunk));
+    done();
+  }
+  override _final(done: (error?: Error | null) => void): void {
+    done();
+    const call = httpCall(this.method, requestUrl(this.options, this.defaultProtocol), sortedHeaders(this.headers), Buffer.concat(this.sent));
+    let recorded: Recorded;
+    try {
+      recorded = replayLookup(current(), call).value as Recorded;
+    } catch (error) {
+      const thrown = error instanceof HookError ? errorFromJson(error.recorded) : (error as Error);
+      process.nextTick(() => this.emit("error", thrown));
+      return;
+    }
+    const response = new Readable({ read() {} }) as Readable & Partial<http.IncomingMessage>;
+    Object.assign(response, {
+      statusCode: recorded.status,
+      statusMessage: http.STATUS_CODES[recorded.status] ?? "",
+      headers: Object.fromEntries(recorded.headers),
+      rawHeaders: recorded.headers.flat(),
+      httpVersion: "1.1",
+    });
+    response.push(bodyBytes(recorded.body) ?? Buffer.alloc(0));
+    response.push(null);
+    process.nextTick(() => this.emit("response", response));
+  }
+}
+
+function hookedRequest(real: RequestFunction, defaultProtocol: string): RequestFunction {
+  return ((...args: unknown[]) => {
+    if (currentMode() === "replay" && !current()?.suppressed) {
+      const { options, callback } = requestArguments(args);
+      const request = new ReplayRequest(options, defaultProtocol);
+      if (callback) request.once("response", callback);
+      return request;
+    }
+    if (currentMode() === "record") return recordedRequest(real, defaultProtocol, args);
+    return (real as (...a: unknown[]) => http.ClientRequest)(...args);
+  }) as RequestFunction;
+}
+
+function hookedGet(request: RequestFunction): RequestFunction {
+  return ((...args: unknown[]) => {
+    const made = (request as (...a: unknown[]) => http.ClientRequest)(...args);
+    made.end();
+    return made;
+  });
+}
+
+export function install(): void {
+  const plainRequest = hookedRequest(realHttp.request, "http:");
+  const secureRequest = hookedRequest(realHttps.request, "https:");
+  Object.assign(http, { request: plainRequest, get: hookedGet(plainRequest) });
+  Object.assign(https, { request: secureRequest, get: hookedGet(secureRequest) });
+  syncBuiltinESMExports();
+  globalThis.fetch = hookedFetch;
+}
+
+export { realHttps, realFetch };

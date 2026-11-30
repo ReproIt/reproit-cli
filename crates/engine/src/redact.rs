@@ -29,6 +29,10 @@ const MASK_HEX_CHARS: usize = 32;
 /// Shorter values are not replaced inside other text: a short value such as
 /// `1` or `true` would match unrelated text.
 const MIN_SCRUB_CHARS: usize = 4;
+/// Environment variables that hold no secret and that frameworks branch on.
+/// Replay returns their recorded value, not a mask, so a framework behaves the
+/// same (Express checks `NODE_ENV`).
+pub const PLAIN_ENV: &[&str] = &["NODE_ENV", "RUST_LOG", "TZ"];
 
 /// True when `text` is a mask that this module made.
 pub fn is_masked(text: &str) -> bool {
@@ -57,21 +61,30 @@ pub fn crypto_digest(input: &[u8]) -> String {
 pub struct Redactor {
     key: [u8; 32],
     fields: Vec<JsonPath>,
+    keep_env: Vec<String>,
 }
 
 impl Redactor {
     /// A redactor with a new random key. Masks are stable within a process.
-    pub fn new(fields: Vec<JsonPath>) -> Redactor {
+    pub fn new(fields: Vec<JsonPath>, keep_env: Vec<String>) -> Redactor {
         let mut key = [0_u8; 32];
         // Without OS randomness a fixed key still masks every value. Masks are
         // then guessable by brute force, which is weaker but never unsafe for
         // the app.
         let _ = getrandom::fill(&mut key);
-        Redactor { key, fields }
+        Redactor {
+            key,
+            fields,
+            keep_env,
+        }
     }
 
     pub fn with_key(key: [u8; 32], fields: Vec<JsonPath>) -> Redactor {
-        Redactor { key, fields }
+        Redactor {
+            key,
+            fields,
+            keep_env: Vec::new(),
+        }
     }
 
     /// The mask of `secret`. It keeps the shape of emails and URLs.
@@ -133,7 +146,11 @@ impl Redactor {
                 Call::Database { .. } | Call::Cache { .. } => {
                     self.mask_result_fields(&mut effect.result, secrets);
                 }
-                Call::Env { .. } => mask_env_result(self, &mut effect.result, secrets),
+                Call::Env { name }
+                    if !PLAIN_ENV.contains(&name.as_str()) && !self.keep_env.contains(name) =>
+                {
+                    mask_env_result(self, &mut effect.result, secrets);
+                }
                 _ => {}
             }
         }

@@ -1,0 +1,56 @@
+// A small app for the record-then-replay test. It uses each hook that needs
+// no outside service: the clock, timers, randomness, the environment, and
+// secret crypto, under Express or Fastify.
+import "../../src/register.ts";
+import * as reproit from "../../src/index.ts";
+import express from "express";
+import Fastify from "fastify";
+import jwt from "jsonwebtoken";
+
+async function work(): Promise<Record<string, unknown>> {
+  const started = performance.now();
+  const token = jwt.sign({ sub: "7" }, "fixture-key", { noTimestamp: true });
+  const claims = jwt.verify(token, "fixture-key");
+  const slow = new Promise((resolve) => setTimeout(() => resolve("slow"), 30));
+  const fast = new Promise((resolve) => setTimeout(() => resolve("fast"), 5));
+  return {
+    now: Date.now(),
+    date: new Date().toISOString(),
+    random: Math.random(),
+    id: crypto.randomUUID(),
+    hasSecret: Boolean(process.env.FIXTURE_SECRET),
+    claims,
+    order: await Promise.all([slow, fast]),
+    elapsed: performance.now() - started,
+  };
+}
+
+const port = Number(process.env.PORT ?? "0") || 0;
+// The framework comes from argv: replay returns a mask for every env value.
+if (process.argv[2] === "fastify") {
+  const app = Fastify();
+  await app.register(reproit.fastify);
+  app.get("/work", () => work());
+  app.get("/boom", () => {
+    throw new TypeError("fixture boom");
+  });
+  app.get("/check", () => {
+    reproit.fail("fixture invariant");
+    return { ok: true };
+  });
+  await app.listen({ port, host: "127.0.0.1" });
+} else {
+  const app = express();
+  app.use(reproit.express());
+  app.get("/work", async (_req, res) => {
+    res.json(await work());
+  });
+  app.get("/boom", () => {
+    throw new TypeError("fixture boom");
+  });
+  app.get("/check", (_req, res) => {
+    reproit.fail("fixture invariant");
+    res.json({ ok: true });
+  });
+  app.listen(port, "127.0.0.1");
+}

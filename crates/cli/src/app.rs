@@ -25,6 +25,26 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
 const EXIT_GRACE: Duration = Duration::from_secs(5);
 const LOG_TAIL_LINES: usize = 20;
+/// Environment variables a replayed app keeps: the ones a process needs to
+/// start and to find its tools, none that hold secrets.
+const KEPT_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LANG",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "SystemRoot",
+    "SystemDrive",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PATHEXT",
+    "COMSPEC",
+    "WINDIR",
+    "NODE_OPTIONS",
+];
 
 /// Runs `[app] build` with the shell, if it is set.
 pub fn build(project: &Project) -> Result<(), CliError> {
@@ -132,6 +152,14 @@ fn start(
             wrapped
         }
     };
+    // The app sees only what it needs to start. A hooked read returns the
+    // recorded mask, and an unhooked read finds no real secret.
+    command.env_clear();
+    for name in KEPT_ENV {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
     command
         .current_dir(&project.root)
         .env(ENV_MODE, "replay")

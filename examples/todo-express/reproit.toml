@@ -1,0 +1,17 @@
+[app]
+start = "node src/server.ts"
+port = 8080
+
+[sink]
+kind = "s3"
+url = "s3://captures/todo-express"
+endpoint = "http://minio.reproit.localhost"
+region = "us-east-1"
+
+[compare]
+ignore = []
+
+[redact]
+fields = ["$.email", "$.password", "$.token"]
+# No secret: the AWS SDK sends a different request for another region.
+keep_env = ["S3_REGION"]

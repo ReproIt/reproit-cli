@@ -1,3 +1,4 @@
+import * as reproit from "@reproit/sdk";
 import { enqueueJob, popJob } from "./cache.ts";
 import { findJobTodo } from "./db.ts";
 import { sendMail } from "./mail.ts";
@@ -9,18 +10,14 @@ export type Job = { type: "todo_created"; todo_id: number; user_id: number };
 const POP_TIMEOUT_SECONDS = 1;
 const ERROR_BACKOFF_MS = 1000;
 
+const TODO_CREATED = "todo_created";
+
 export async function enqueueTodoCreated(todoId: number, userId: number): Promise<void> {
   const job: Job = { type: "todo_created", todo_id: todoId, user_id: userId };
-  await enqueueJob(JSON.stringify(job));
+  await enqueueJob(JSON.stringify(reproit.job.envelope(TODO_CREATED, job)));
 }
 
-function parseJob(raw: string): Job | null {
-  let value: unknown;
-  try {
-    value = JSON.parse(raw);
-  } catch {
-    return null;
-  }
+function parseJob(value: unknown): Job | null {
   const job = value as Partial<Job> | null;
   if (job?.type !== "todo_created") return null;
   if (!Number.isSafeInteger(job.todo_id) || !Number.isSafeInteger(job.user_id)) return null;
@@ -33,16 +30,18 @@ async function runTodoCreated(job: Job): Promise<void> {
   await sendMail(todo.email, "New todo", todo.title);
 }
 
+// The worker loop and replay both run jobs through this handler.
+reproit.job.register(TODO_CREATED, async (payload) => {
+  const job = parseJob(payload);
+  if (!job) throw new Error("malformed todo_created job");
+  await runTodoCreated(job);
+});
+
 async function handlePayload(raw: string): Promise<void> {
-  const job = parseJob(raw);
-  if (!job) {
-    console.error("dropped malformed job:", raw);
-    return;
-  }
   try {
-    await runTodoCreated(job);
+    await reproit.job.dispatch(raw);
   } catch (err) {
-    console.error(`job ${job.type} failed:`, err);
+    console.error("job failed:", err);
   }
 }
 
@@ -60,6 +59,7 @@ async function workerLoop(): Promise<void> {
   }
 }
 
+// In replay the loop does not run: the CLI runs each recorded job.
 export function startWorker(): void {
-  void workerLoop();
+  reproit.job.spawnWorker(workerLoop);
 }

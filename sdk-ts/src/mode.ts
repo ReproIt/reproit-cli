@@ -1,0 +1,328 @@
+// The mode is chosen once, at startup, from REPROIT_MODE:
+//
+// - record (the default): hooks call the real system and the engine records
+//   each call. An SDK fault never reaches the app: the capture is dropped.
+// - replay: hooks never call a real system. Each call gets its recorded
+//   result from the CLI. A call with no recording stops the replay.
+// - off: hooks call the real system and nothing else happens.
+//
+// This module also holds the operation context (AsyncLocalStorage), the
+// helpers every hook uses (effect and effectSync), and the assertion hook.
+
+import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { type Call, type ErrorIdentity, type Mode, native, SDK_VERSION } from "./engine.ts";
+
+export interface OpContext {
+  id: string;
+  name: string;
+  seq: number;
+  tasks: number;
+  jobs: number;
+  failure: ErrorIdentity | null;
+  handled: boolean;
+  /** Set inside a live hooked call, so its internal calls are not recorded. */
+  suppressed: boolean;
+}
+
+export const operations = new AsyncLocalStorage<OpContext>();
+
+/** The SDK's own directory: its frames are never the app's. */
+const SDK_ROOT = `${dirname(dirname(fileURLToPath(import.meta.url))).replaceAll("\\", "/")}/`;
+
+let mode: Mode = "off";
+let startup: OpContext | null = null;
+let startupDone = false;
+let nextHttp = 0;
+
+/** Real sources, saved before the hooks replace them. */
+export const real = {
+  dateNow: Date.now,
+  Date,
+  setTimeout: globalThis.setTimeout,
+  clearTimeout: globalThis.clearTimeout,
+  setImmediate: globalThis.setImmediate,
+};
+
+export function newContext(id: string, name: string): OpContext {
+  return { id, name, seq: 0, tasks: 0, jobs: 0, failure: null, handled: false, suppressed: false };
+}
+
+export function init(revision: string): Mode {
+  if (startup) return mode;
+  process.env.REPROIT_NODE_VERSION = process.versions.node;
+  mode = native.init(revision, SDK_VERSION) as Mode;
+  startup = newContext("startup", "startup");
+  if (mode === "record") guarded(() => native.begin("startup", "startup", null, inputJson("startup", {})));
+  return mode;
+}
+
+export function currentMode(): Mode {
+  return mode;
+}
+
+/** The operation of the current async context. Before serving starts, the
+ * startup operation; after that, none outside a request or job. */
+export function current(): OpContext | undefined {
+  return operations.getStore() ?? (startupDone ? undefined : (startup ?? undefined));
+}
+
+export function finishStartup(): void {
+  if (startupDone || !startup) return;
+  startupDone = true;
+  if (mode === "record") {
+    const failure = startup.failure;
+    guarded(() => native.end("startup", outcomeJson(200, failure)));
+  }
+}
+
+export function nextHttpId(): string {
+  const id = `h${nextHttp}`;
+  nextHttp += 1;
+  return id;
+}
+
+/** Runs engine code in record mode. An error is swallowed: the app must not
+ * see an SDK fault. */
+export function guarded(work: () => void): void {
+  try {
+    work();
+  } catch {
+    // The capture is lost; the app is not affected.
+  }
+}
+
+export function inputJson(kind: string, input: unknown): string {
+  return JSON.stringify({ kind, input });
+}
+
+function outcomeJson(status: number, error: ErrorIdentity | null): string {
+  return JSON.stringify({
+    status,
+    headers: [],
+    body: { encoding: "empty" },
+    body_digest: "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    error,
+  });
+}
+
+/** Replay has no recording for a call. The CLI has recorded the divergence. */
+export class DivergedError extends Error {
+  constructor(reason: string) {
+    super(`reproit replay diverged: ${reason}`);
+    this.name = "DivergedError";
+  }
+}
+
+/** A call failed. In replay, `recorded` is the recorded error. */
+export class HookError extends Error {
+  recorded: unknown;
+  constructor(recorded: unknown) {
+    super(typeof recorded === "string" ? recorded : JSON.stringify(recorded));
+    this.recorded = recorded;
+  }
+}
+
+/** Where a hooked call goes. */
+type Path =
+  | { kind: "live" }
+  | { kind: "record"; context: OpContext }
+  | { kind: "replay"; context: OpContext | undefined };
+
+// Library code inside a live hooked call, or inside a driver's own setup
+// (a pool opening a connection), is suppressed: its calls are neither recorded
+// nor replayed, because when and how often it runs is not the app's doing.
+let quietDepth = 0;
+
+/** Runs synchronous driver setup (a pool building a client) with every hook
+ * live and unrecorded. Unlike `suppressed`, nothing carries over to later
+ * callbacks, so the app's own continuations stay recorded. */
+export function quietly<T>(work: () => T): T {
+  quietDepth += 1;
+  try {
+    return work();
+  } finally {
+    quietDepth -= 1;
+  }
+}
+
+/** Runs a driver's connection work (a handshake, a pool opening a client)
+ * with every hook live and unrecorded, including its later async steps. Pass
+ * callbacks through `bindCaller` first, so the app's own continuation runs in
+ * the app's operation again. */
+export function driverWork<T>(work: () => T): T {
+  const context = current();
+  return quietly(() => (context ? operations.run({ ...context, suppressed: true }, work) : work()));
+}
+
+/** Binds every function argument to the current async context. */
+export function bindCaller(args: unknown[]): unknown[] {
+  return args.map((arg) => (typeof arg === "function" ? AsyncResource.bind(arg as (...a: unknown[]) => unknown) : arg));
+}
+
+export function isQuiet(): boolean {
+  return quietDepth > 0;
+}
+
+function pathOf(): Path {
+  const context = current();
+  if (context?.suppressed || quietDepth > 0) return { kind: "live" };
+  if (mode === "replay") return { kind: "replay", context };
+  if (mode === "record" && context) return { kind: "record", context };
+  return { kind: "live" };
+}
+
+/** True for clock, randomness, and timers outside any operation in replay:
+ * those need no recording, so they use the real source. */
+export function outsideOperationInReplay(): boolean {
+  return mode === "replay" && current() === undefined;
+}
+
+/** The recorded position and result of a call in replay. Throws
+ * DivergedError when there is no recording, or HookError for a recorded
+ * failure. */
+export function replayLookup(context: OpContext | undefined, call: Call): { position: number; value: unknown } {
+  if (!context) throw new DivergedError(`${call.kind} call outside any operation`);
+  const seq = context.seq;
+  context.seq += 1;
+  let answer: { position: number; result: { ok?: unknown; error?: unknown } };
+  try {
+    answer = JSON.parse(native.replayEffect(context.id, seq, JSON.stringify(call))) as typeof answer;
+  } catch (error) {
+    throw new DivergedError(String((error as Error).message).replace(/^diverged: /, ""));
+  }
+  if ("ok" in answer.result) return { position: answer.position, value: answer.result.ok };
+  throw new HookError(answer.result.error);
+}
+
+function record(context: OpContext, call: Call, wire: { ok: unknown } | { error: unknown }): void {
+  guarded(() => native.effect(context.id, JSON.stringify(call), JSON.stringify(wire)));
+}
+
+/** Runs `live` with recording suppressed, so a driver's own calls to the
+ * clock, randomness, or timers are not recorded as the app's. */
+export function suppressed<T>(context: OpContext | undefined, live: () => T): T {
+  if (!context) return live();
+  return operations.run({ ...context, suppressed: true }, live);
+}
+
+/**
+ * The one shape of every hook: the record path and the replay path side by
+ * side. `live` returns the value to record and the value for the app. In
+ * replay `fromRecorded` rebuilds the app value from the recording.
+ */
+export async function effect<T>(
+  call: () => Call,
+  live: () => Promise<{ recorded: unknown; value: T }>,
+  fromRecorded: (recorded: unknown) => T,
+  errorOf: (thrown: unknown) => unknown = errorJson,
+): Promise<T> {
+  const path = pathOf();
+  if (path.kind === "replay") return fromRecorded(replayLookup(path.context, call()).value);
+  if (path.kind === "live") return (await live()).value;
+  const built = call();
+  try {
+    const result = await suppressed(path.context, live);
+    record(path.context, built, { ok: result.recorded });
+    return result.value;
+  } catch (thrown) {
+    record(path.context, built, { error: errorOf(thrown) });
+    throw thrown;
+  }
+}
+
+/** `effect` for calls that do not wait. */
+export function effectSync<T>(
+  call: () => Call,
+  live: () => { recorded: unknown; value: T },
+  fromRecorded: (recorded: unknown) => T,
+  errorOf: (thrown: unknown) => unknown = errorJson,
+): T {
+  const path = pathOf();
+  if (path.kind === "replay") return fromRecorded(replayLookup(path.context, call()).value);
+  if (path.kind === "live") return live().value;
+  const built = call();
+  try {
+    const result = suppressed(path.context, live);
+    record(path.context, built, { ok: result.recorded });
+    return result.value;
+  } catch (thrown) {
+    record(path.context, built, { error: errorOf(thrown) });
+    throw thrown;
+  }
+}
+
+/** The JSON form of a thrown error, enough to rebuild it in replay. */
+export function errorJson(thrown: unknown): unknown {
+  if (!(thrown instanceof Error)) return String(thrown);
+  const extra = thrown as Error & { code?: unknown };
+  return { name: thrown.name, message: thrown.message, code: extra.code ?? null };
+}
+
+/** Rebuilds a recorded error with the same name, message, and code. */
+export function errorFromJson(recorded: unknown): Error {
+  if (typeof recorded !== "object" || recorded === null) return new Error(String(recorded));
+  const fields = recorded as { name?: string; message?: string; code?: unknown };
+  const error = new Error(fields.message ?? "error") as Error & { code?: unknown };
+  error.name = fields.name ?? "Error";
+  if (fields.code !== null && fields.code !== undefined) error.code = fields.code;
+  return error;
+}
+
+/** Throws the error a hook must throw in replay. */
+export function rethrow(error: unknown): never {
+  if (error instanceof HookError) throw errorFromJson(error.recorded);
+  throw error;
+}
+
+/** `file:line` of the first stack frame in application code, relative to
+ * the working directory, with `/` separators. */
+export function appFrame(stack: string | undefined): string {
+  const cwd = process.cwd().replaceAll("\\", "/");
+  for (const line of (stack ?? "").split("\n").slice(1)) {
+    const match = /\(?((?:file:\/\/)?[^()\s]+):(\d+):\d+\)?$/.exec(line.trim());
+    if (!match?.[1]) continue;
+    const file = decodeURIComponent(match[1].replace(/^file:\/\//, "")).replaceAll("\\", "/");
+    if (file.includes("/node_modules/") || file.startsWith("node:") || file.startsWith(SDK_ROOT)) continue;
+    const relative = file.startsWith(`${cwd}/`) ? file.slice(cwd.length + 1) : file;
+    return `${relative}:${match[2]}`;
+  }
+  return "";
+}
+
+/** Marks the current operation as failed, for a bug that does not raise an
+ * error. The response does not change. The capture is a failure. */
+export function fail(message: string): void {
+  const context = current();
+  if (!context || context.failure) return;
+  context.failure = {
+    error_type: "assertion",
+    frame: appFrame(new Error().stack),
+    route: context.name,
+    message: message.slice(0, 1000),
+  };
+}
+
+/** The failure of a finished request: an assertion always, a thrown error only
+ * when the response is a 5xx. An error the app turns into a 4xx was handled. */
+export function failureFor(context: OpContext, status: number): ErrorIdentity | null {
+  const failure = context.failure;
+  // The route is known only at the end of a request, after the error.
+  if (failure && (failure.error_type === "assertion" || status >= 500)) return { ...failure, route: context.name };
+  if (status >= 500) return { error_type: `http_${status}`, frame: "", route: context.name, message: "" };
+  return null;
+}
+
+/** Records an error that will fail the operation, if none is recorded yet. */
+export function noteError(context: OpContext, thrown: unknown): void {
+  if (context.failure) return;
+  const error = thrown instanceof Error ? thrown : new Error(String(thrown));
+  context.failure = {
+    error_type: error.name || "Error",
+    frame: appFrame(error.stack),
+    route: context.name,
+    message: error.message.slice(0, 1000),
+  };
+}

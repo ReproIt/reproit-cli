@@ -1,0 +1,135 @@
+// Serving. In record and off mode, the first `listen` ends startup and
+// listens as usual. In replay mode `listen` opens no port: it ends startup,
+// connects to the CLI, and runs each recorded operation in-process. An HTTP
+// operation goes into the server through an in-memory socket pair, and the
+// middleware reports its outcome back here.
+
+import http from "node:http";
+import { duplexPair } from "node:stream";
+
+import { bodyBytes, type Body, makeOutcome, native, type Outcome, SDK_VERSION } from "./engine.ts";
+import { runJob } from "./hooks/task.ts";
+import { realHttp } from "./hooks/http.ts";
+import { currentMode, finishStartup, newContext } from "./mode.ts";
+
+export const OPERATION_HEADER = "x-reproit-operation";
+export const NAME_HEADER = "x-reproit-name";
+
+interface RunOperation {
+  id: string;
+  name: string;
+  parent: string | null;
+  // The record format's Input: `{ kind, input }`.
+  input: {
+    kind: string;
+    input: { method?: string; path?: string; headers?: [string, string][]; body?: Body; message?: unknown };
+  };
+}
+
+interface Replayed {
+  outcome: Outcome;
+  handled: boolean;
+}
+
+const waiting = new Map<string, (replayed: Replayed) => void>();
+
+/** Called by the middleware when a replayed request finishes. */
+export function reportOutcome(id: string, outcome: Outcome, handled: boolean): void {
+  waiting.get(id)?.({ outcome, handled });
+  waiting.delete(id);
+}
+
+/** Without the middleware there is no reported outcome, so the response
+ * itself is the outcome. */
+const OUTCOME_WAIT_MS = 2_000;
+
+async function runHttp(server: http.Server, operation: RunOperation): Promise<Replayed> {
+  const { method = "GET", path = "/", headers = [], body = { encoding: "empty" } } = operation.input.input;
+  const bytes = bodyBytes(body) ?? Buffer.alloc(0);
+  const requestHeaders: Record<string, string> = {};
+  for (const [name, value] of headers) {
+    if (name !== "content-length" && name !== "transfer-encoding") requestHeaders[name] = value;
+  }
+  requestHeaders["content-length"] = String(bytes.length);
+  requestHeaders[OPERATION_HEADER] = operation.id;
+  requestHeaders[NAME_HEADER] = operation.name;
+  const reported = new Promise<Replayed>((resolve) => waiting.set(operation.id, resolve));
+  const [client, serverSide] = duplexPair();
+  server.emit("connection", serverSide);
+  const response = await new Promise<{ status: number; headers: [string, string][]; body: Buffer }>((resolve, reject) => {
+    const request = realHttp.request(
+      { method, path, headers: requestHeaders, createConnection: () => client },
+      (incoming) => {
+        const chunks: Buffer[] = [];
+        incoming.on("data", (chunk: Buffer) => chunks.push(chunk));
+        incoming.on("end", () => {
+          const pairs = Object.entries(incoming.headers).map(([k, v]) => [k, String(v)] as [string, string]);
+          resolve({ status: incoming.statusCode ?? 0, headers: pairs, body: Buffer.concat(chunks) });
+        });
+      },
+    );
+    request.on("error", reject);
+    request.end(bytes);
+  });
+  const fallback = new Promise<Replayed>((resolve) =>
+    setImmediate(() => {
+      const timer = setTimeoutReal(() => {
+        const outcome = makeOutcome(response.status, response.headers, { encoding: "empty" }, null);
+        resolve({ outcome, handled: response.status !== 404 });
+      }, OUTCOME_WAIT_MS);
+      void reported.then(() => clearTimeoutReal(timer));
+    }),
+  );
+  return Promise.race([reported, fallback]);
+}
+
+const setTimeoutReal = globalThis.setTimeout;
+const clearTimeoutReal = globalThis.clearTimeout;
+
+async function runOperation(server: http.Server, operation: RunOperation): Promise<Replayed> {
+  const { kind, input } = operation.input;
+  if (kind === "http") return runHttp(server, operation);
+  if (kind === "job") return runJob(newContext(operation.id, operation.name), operation.name, input.message ?? null);
+  const error = { error_type: "unsupported_operation", frame: "", route: operation.name, message: "" };
+  return { outcome: makeOutcome(500, [], { encoding: "empty" }, error), handled: false };
+}
+
+async function replayLoop(server: http.Server): Promise<void> {
+  native.connectControl(SDK_VERSION);
+  for (;;) {
+    const json = await native.nextOperation();
+    if (json === null) break;
+    const operation = JSON.parse(json) as RunOperation;
+    const { outcome, handled } = await runOperation(server, operation);
+    native.sendOutcome(operation.id, JSON.stringify(outcome), handled);
+  }
+  process.exit(0);
+}
+
+export function install(): void {
+  // Called below with apply, so `this` is the server.
+  // eslint-disable-next-line @typescript-eslint/unbound-method
+  const realListen = http.Server.prototype.listen;
+  let started = false;
+  http.Server.prototype.listen = function listen(this: http.Server, ...args: unknown[]): http.Server {
+    finishStartup();
+    if (currentMode() !== "replay") return realListen.apply(this, args as Parameters<typeof realListen>);
+    if (started) return this;
+    started = true;
+    const callback = args.find((arg) => typeof arg === "function") as (() => void) | undefined;
+    // Frameworks read the address once listening (Fastify logs it). The
+    // server is bound to nothing, so it reports the requested port.
+    const requested = args.find((arg) => typeof arg === "number" || (typeof arg === "object" && arg !== null));
+    const port = typeof requested === "number" ? requested : Number((requested as { port?: unknown } | undefined)?.port ?? 0);
+    this.address = () => ({ address: "127.0.0.1", family: "IPv4", port });
+    process.nextTick(() => {
+      if (callback) callback();
+      this.emit("listening");
+      replayLoop(this).catch((error: unknown) => {
+        console.error("reproit: replay failed:", error);
+        process.exit(70);
+      });
+    });
+    return this;
+  };
+}

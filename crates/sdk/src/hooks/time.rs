@@ -85,6 +85,9 @@ pub async fn sleep(duration: Duration) {
     }
     if let Some(found) = mode::replay_lookup(&call()) {
         match found {
+            // A sleep that never ended when recorded (its future was dropped)
+            // does not end in replay either.
+            Ok((_, value)) if value["fired"] == json!(false) => std::future::pending().await,
             Ok((position, _)) => fire_in_order(position).await,
             Err(error) => fatal(&error),
         }
@@ -92,7 +95,7 @@ pub async fn sleep(duration: Duration) {
     }
     let live = || async {
         tokio::time::sleep(duration).await;
-        Ok(Value::Null)
+        Ok(json!({ "fired": true }))
     };
     if let Err(error) = mode::effect(call, live).await {
         fatal(&error);

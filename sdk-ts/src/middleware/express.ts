@@ -1,0 +1,126 @@
+// Express: the middleware that turns each request into an `http` operation.
+// Put it first: `app.use(reproit.express())`.
+//
+// Record mode begins the operation when the request arrives and ends it when
+// the response finishes, with the request body the parser received and the
+// response body the app sent. Replay mode takes the operation from the
+// request the replay dispatcher sends and reports the outcome back to it.
+
+import type { IncomingMessage, ServerResponse } from "node:http";
+
+import { captureBody, makeOutcome, native, type Outcome } from "../engine.ts";
+import { currentMode, failureFor, guarded, inputJson, newContext, nextHttpId, noteError, type OpContext, operations } from "../mode.ts";
+import { OPERATION_HEADER, NAME_HEADER, reportOutcome } from "../serve.ts";
+
+interface ExpressRequest extends IncomingMessage {
+  route?: { path?: string };
+  baseUrl?: string;
+  originalUrl?: string;
+}
+
+type Next = (error?: unknown) => void;
+
+/** Watches the request stream: every chunk the HTTP parser pushes. */
+function watchBody(request: IncomingMessage): Buffer[] {
+  const chunks: Buffer[] = [];
+  const push = request.push.bind(request);
+  request.push = ((chunk: unknown, encoding?: BufferEncoding) => {
+    if (chunk !== null && chunk !== undefined) chunks.push(Buffer.from(chunk as Uint8Array));
+    return push(chunk, encoding);
+  }) as typeof request.push;
+  return chunks;
+}
+
+/** Watches the response: every chunk the app writes. */
+function watchResponse(response: ServerResponse): Buffer[] {
+  const chunks: Buffer[] = [];
+  const keep = (chunk: unknown, encoding?: unknown): void => {
+    if (typeof chunk === "string") chunks.push(Buffer.from(chunk, (encoding as BufferEncoding) ?? "utf8"));
+    else if (chunk instanceof Uint8Array) chunks.push(Buffer.from(chunk));
+  };
+  const write = response.write.bind(response) as (...a: unknown[]) => boolean;
+  const end = response.end.bind(response) as (...a: unknown[]) => ServerResponse;
+  response.write = ((chunk: unknown, ...rest: unknown[]) => {
+    keep(chunk, rest[0]);
+    return write(chunk, ...rest);
+  }) as typeof response.write;
+  response.end = ((chunk?: unknown, ...rest: unknown[]) => {
+    if (typeof chunk !== "function") keep(chunk, rest[0]);
+    return end(chunk, ...rest);
+  }) as typeof response.end;
+  return chunks;
+}
+
+function routeName(request: ExpressRequest): string {
+  const path = request.route?.path ? `${request.baseUrl ?? ""}${request.route.path}` : (request.originalUrl ?? request.url ?? "/").split("?")[0];
+  return `${request.method ?? "GET"} ${path}`;
+}
+
+function headerPairs(headers: Record<string, unknown>): [string, string][] {
+  return Object.entries(headers)
+    .filter(([, value]) => value !== undefined)
+    .map(([name, value]) => [name.toLowerCase(), Array.isArray(value) ? value.join(", ") : String(value)]);
+}
+
+function outcomeOf(context: OpContext, response: ServerResponse, sent: Buffer[]): Outcome {
+  const headers = headerPairs(response.getHeaders());
+  const contentType = headers.find(([name]) => name === "content-type")?.[1];
+  const body = captureBody(Buffer.concat(sent), contentType);
+  const status = response.statusCode;
+  const error = failureFor(context, status);
+  return makeOutcome(status, headers, body, error);
+}
+
+export function express(): (request: ExpressRequest, response: ServerResponse, next: Next) => void {
+  return function reproit(request, response, next): void {
+    const mode = currentMode();
+    if (mode === "off") return next();
+    const replayed = mode === "replay" ? request.headers[OPERATION_HEADER] : undefined;
+    const id = typeof replayed === "string" ? replayed : nextHttpId();
+    const name = String(request.headers[NAME_HEADER] ?? `${request.method} ${request.url}`);
+    const context = newContext(id, name);
+    const received = mode === "record" ? watchBody(request) : [];
+    const sent = watchResponse(response);
+    if (mode === "record") guarded(() => native.begin(id, name, null, inputJson("http", httpInput(request, []))));
+    response.once("finish", () => {
+      context.handled = request.route !== undefined;
+      if (mode === "record") context.name = routeName(request);
+      const outcome = outcomeOf(context, response, sent);
+      if (mode === "replay") return reportOutcome(id, outcome, context.handled);
+      guarded(() => native.setInput(id, context.name, inputJson("http", httpInput(request, received))));
+      guarded(() => native.end(id, JSON.stringify(outcome)));
+    });
+    operations.run(context, () => next());
+  };
+}
+
+function httpInput(request: ExpressRequest, received: Buffer[]): unknown {
+  const headers = headerPairs(request.headers);
+  const contentType = headers.find(([name]) => name === "content-type")?.[1];
+  return {
+    method: request.method ?? "GET",
+    path: request.originalUrl ?? request.url ?? "/",
+    headers,
+    body: captureBody(Buffer.concat(received), contentType),
+  };
+}
+
+/** Express 5 passes a thrown error to the error handlers through the
+ * router's Layer. Noting it there gives the failure its error type and the
+ * app frame that threw. */
+export function install(require: NodeJS.Require): void {
+  let Layer: { prototype: Record<string, unknown> };
+  try {
+    const router = require.resolve("router", { paths: [require.resolve("express")] });
+    Layer = require(router.replace(/index\.js$/, "lib/layer.js")) as typeof Layer;
+  } catch {
+    return;
+  }
+  const realHandleError = Layer.prototype.handleError as ((...args: unknown[]) => unknown) | undefined;
+  if (!realHandleError) return;
+  Layer.prototype.handleError = function handleError(this: unknown, error: unknown, ...rest: unknown[]): unknown {
+    const context = operations.getStore();
+    if (context) noteError(context, error);
+    return realHandleError.call(this, error, ...rest);
+  };
+}

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/record", "crates/engine", "crates/sdk", "crates/cli", "examples/todo-axum"]
+members = ["crates/record", "crates/engine", "crates/sdk", "crates/cli", "sdk-ts/native", "examples/todo-axum"]
 resolver = "3"
 
 [workspace.package]

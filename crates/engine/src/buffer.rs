@@ -13,7 +13,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use reproit_record::config::JsonPath;
+use std::path::{Path, PathBuf};
+
+use reproit_record::config::{self, Config, JsonPath};
 use reproit_record::encode::to_canonical;
 use reproit_record::limits::{
     CHILD_OPERATIONS, EFFECTS_PER_OPERATION, FRAME_BYTES, PREFIX_BYTES, PREFIX_OPERATIONS,
@@ -26,7 +28,7 @@ use serde_json::Value;
 
 use crate::redact::Redactor;
 use crate::sample::Sampler;
-use crate::sink::Uploader;
+use crate::sink::{Store, Uploader};
 
 /// A fault the SDK fault tests inject through `REPROIT_FAULT`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +56,7 @@ pub struct RecordSettings {
     pub runtime: String,
     pub sdk_version: String,
     pub redact_fields: Vec<JsonPath>,
+    pub keep_env: Vec<String>,
     pub fault: Option<Fault>,
 }
 
@@ -85,8 +88,48 @@ struct Open {
 }
 
 impl Recorder {
+    /// The recorder the SDKs use: `reproit.toml` from `REPROIT_CONFIG` or the
+    /// working directory (defaults when there is none), its sink, and the
+    /// fault switch `REPROIT_FAULT`.
+    pub fn from_environment(
+        revision: &str,
+        runtime: &str,
+        sdk_version: &str,
+    ) -> Result<Recorder, String> {
+        let revision = Revision::try_from(revision.to_owned())?;
+        let config_path = std::env::var("REPROIT_CONFIG")
+            .map_or_else(|_| PathBuf::from(config::FILE_NAME), PathBuf::from);
+        let config = if config_path.exists() {
+            Some(Config::load(&config_path).map_err(|error| error.to_string())?)
+        } else {
+            None
+        };
+        let root = config_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        let store = Store::open(config.as_ref().and_then(|c| c.sink.as_ref()), &root)
+            .map_err(|error| error.to_string())?;
+        let fault = std::env::var("REPROIT_FAULT")
+            .ok()
+            .and_then(|value| Fault::from_env_value(&value));
+        let settings = RecordSettings {
+            revision,
+            runtime: runtime.to_owned(),
+            sdk_version: sdk_version.to_owned(),
+            redact_fields: config
+                .as_ref()
+                .map(|c| c.redact.fields.clone())
+                .unwrap_or_default(),
+            keep_env: config.map(|c| c.redact.keep_env).unwrap_or_default(),
+            fault,
+        };
+        let uploader = Uploader::start(store, fault == Some(Fault::Sink));
+        Ok(Recorder::new(settings, uploader))
+    }
+
     pub fn new(settings: RecordSettings, uploader: Uploader) -> Recorder {
-        let redactor = Redactor::new(settings.redact_fields.clone());
+        let redactor = Redactor::new(settings.redact_fields.clone(), settings.keep_env.clone());
         Recorder {
             settings,
             redactor,
@@ -174,6 +217,22 @@ impl Recorder {
         let (startup, ring) = snapshot?;
         let capture = self.assemble(startup?, ring, operation, incomplete)?;
         self.submit(capture)
+    }
+
+    /// Replaces the name and input of an open operation. A framework that knows
+    /// the route and the request body only at the end of a request uses it.
+    pub fn set_input(&self, operation: &OperationId, name: String, input: Input) {
+        if let Ok(mut state) = self.state.lock()
+            && let Some(open) = state.open.get_mut(operation)
+        {
+            if let Input::Http { body, .. } = &input
+                && body.is_digest_only()
+            {
+                open.incomplete = Some("inbound body above its limit".to_owned());
+            }
+            open.name = name;
+            open.input = input;
+        }
     }
 
     /// Marks an open operation as one that replay cannot reproduce in full.
@@ -353,6 +412,7 @@ mod tests {
             runtime: "test".into(),
             sdk_version: "0".into(),
             redact_fields: vec![JsonPath::try_from("$.email".to_owned()).unwrap()],
+            keep_env: Vec::new(),
             fault: None,
         };
         Recorder::new(

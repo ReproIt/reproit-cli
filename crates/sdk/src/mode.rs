@@ -17,11 +17,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use reproit_engine::buffer::{Fault, RecordSettings, Recorder};
+use reproit_engine::buffer::Recorder;
 use reproit_engine::serve::{ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayClient, ReplayError};
-use reproit_engine::sink::{Store, Uploader};
-use reproit_record::config::Config;
-use reproit_record::{Body, Call, ErrorIdentity, Input, OperationId, Outcome, Revision};
+use reproit_record::{Body, Call, ErrorIdentity, Input, OperationId, Outcome};
 use serde_json::{Value, json};
 
 pub const SDK_NAME: &str = "reproit-rust";
@@ -153,34 +151,8 @@ pub fn mode() -> Mode {
 }
 
 fn record_runtime(revision: &str) -> Result<Runtime, String> {
-    let revision = Revision::try_from(revision.to_owned())?;
-    let config_path = std::env::var("REPROIT_CONFIG").map_or_else(
-        |_| PathBuf::from(reproit_record::config::FILE_NAME),
-        PathBuf::from,
-    );
-    let config = if config_path.exists() {
-        Some(Config::load(&config_path).map_err(|error| error.to_string())?)
-    } else {
-        None
-    };
-    let root = config_path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    let store = Store::open(config.as_ref().and_then(|c| c.sink.as_ref()), &root)
-        .map_err(|error| error.to_string())?;
-    let fault = std::env::var("REPROIT_FAULT")
-        .ok()
-        .and_then(|value| Fault::from_env_value(&value));
-    let settings = RecordSettings {
-        revision,
-        runtime: "rust".into(),
-        sdk_version: SDK_VERSION.into(),
-        redact_fields: config.map(|c| c.redact.fields).unwrap_or_default(),
-        fault,
-    };
-    let uploader = Uploader::start(store, fault == Some(Fault::Sink));
-    Ok(Runtime::Record(Arc::new(Recorder::new(settings, uploader))))
+    let recorder = Recorder::from_environment(revision, "rust", SDK_VERSION)?;
+    Ok(Runtime::Record(Arc::new(recorder)))
 }
 
 /// Replay fails closed: without the CLI socket nothing may run.
