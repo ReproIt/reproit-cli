@@ -726,3 +726,42 @@ for each.
     start, and the source edits for the fixes and API changes. The kept
     checks it leaves in `examples/<app>/reproit/kept/` are replayed on the
     other hosts.
+32. **TypeScript layout.** `sdk-ts/native` is the napi-rs crate that exposes
+    the engine. `src/mode.ts` mirrors Rust's `mode.rs`, and `src/serve.ts`
+    holds the replay dispatcher (Rust has it in `layer.rs`). The database
+    hook is `pg.ts`, named after its driver like Rust's `sqlx.rs`; the other
+    hook files share the Rust names.
+33. **TypeScript scope of the first release.** Hooks: `fetch`, `http`, and
+    `https` (which cover `undici` through `fetch` and the AWS SDK), `pg`,
+    `redis`, `ioredis`, `jsonwebtoken`, `argon2`, and `bcrypt`. Middleware:
+    Express and Fastify. Not yet: `mysql2`, `mongodb`, `jose`, Hono, and Next.js
+    API routes. `reproit init` lists such dependencies as unhooked.
+34. **Driver work is suppressed.** A pool opens connections inside whichever
+    request runs first, and a handshake draws random bytes (SCRAM in `pg`, the
+    client ID in `node-redis`). These calls are not the app's doing, so
+    connection work runs suppressed: its hooked calls are live and
+    unrecorded in both modes. Callbacks are bound to the caller's context,
+    so the app's own continuation is recorded again. In replay, connect
+    does nothing.
+35. **Missing timers and env reads do not diverge.** A timer is recorded
+    when it fires, so a timer with no recording was cleared and never fires
+    in replay. Runtimes and libraries read the environment depending on the
+    terminal (Node.js reads `FORCE_COLOR` when it prints), so an env read
+    with no recording answers "not present". Neither is I/O, and the replay
+    environment holds no secret: the CLI starts the app with only `PATH`,
+    `HOME`, temp, locale, and Windows system variables.
+36. **Env values a library branches on.** A mask changes what a library
+    does with a value: the AWS SDK sends a `LocationConstraint` body for any
+    region but `us-east-1`. `[redact] keep_env` lists variables with no
+    secret that are stored and replayed as they are. `NODE_ENV`, `TZ`, and
+    `RUST_LOG` are always kept.
+37. **A thrown error that becomes a 4xx is not a failure.** Express apps
+    throw errors for 404 responses. A thrown error fails the operation only
+    when the response is a 5xx. An assertion always does. The identity uses
+    the route template known at the end of the request.
+38. **Compare skips `etag`.** Express derives it from the response body, and
+    in record mode the body still holds the unredacted values. The body
+    itself is compared.
+39. **Record-mode cost.** The engine computes call keys and checks the frame
+    limit only for operations it captures, and it estimates the ring buffer
+    size without encoding each operation.

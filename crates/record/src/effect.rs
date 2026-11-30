@@ -201,6 +201,18 @@ impl Effect {
         }
     }
 
+    /// An effect whose call key is computed later. Record mode keeps every
+    /// operation in memory but captures few, so it computes keys only for
+    /// captured operations (redaction recomputes them anyway).
+    pub fn unkeyed(seq: u32, call: Call, result: Value) -> Effect {
+        Effect {
+            seq,
+            call,
+            call_key: String::new(),
+            result,
+        }
+    }
+
     pub fn kind(&self) -> EffectKind {
         self.call.kind()
     }

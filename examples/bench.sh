@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# The record-mode overhead benchmark of the reference scenario. It runs the
+# same load against the app in off mode and in record mode, alternating
+# rounds, and compares the median p99 latency. The target from
+# docs/design.md is at most 5 percent added.
+#
+#   examples/bench.sh todo-axum|todo-express [ROUNDS] [REQUESTS] [CONCURRENCY]
+set -euo pipefail
+
+APP="${1:?usage: bench.sh todo-axum|todo-express [ROUNDS] [REQUESTS] [CONCURRENCY]}"
+ROUNDS="${2:-5}"
+REQUESTS="${3:-4000}"
+CONCURRENCY="${4:-8}"
+TARGET_PERCENT="${TARGET_PERCENT:-5}"
+EXAMPLES="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$EXAMPLES/.." && pwd)"
+DIR="$EXAMPLES/$APP"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/reproit-bench.XXXXXX")"
+PORT="${PORT:-18290}"
+
+fail() { echo "FAIL $*" >&2; exit 1; }
+# shellcheck source=/dev/null
+source "$DIR/acceptance-app.sh"
+trap 'stop_app; rm -rf "${WORK:?}"' EXIT
+
+"$EXAMPLES/services/dev" >/dev/null
+eval "$("$EXAMPLES/services/dev" env)"
+curl -s -o /dev/null --aws-sigv4 "aws:amz:$AWS_REGION:s3" \
+  --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" -X PUT "$S3_ENDPOINT/captures"
+cd "$DIR"
+RELEASE=1 build_app
+
+for round in $(seq 1 "$ROUNDS"); do
+  for mode in off record; do
+    RELEASE=1 start_app "$mode" "$PORT"
+    node "$EXAMPLES/bench.mjs" "http://127.0.0.1:$PORT" "$REQUESTS" "$CONCURRENCY" > "$WORK/$mode-$round.json"
+    stop_app
+    echo "round $round $mode $(cat "$WORK/$mode-$round.json")"
+  done
+done
+
+median_p99() {
+  cat "$WORK/$1"-*.json | jq -s '[.[].p99] | sort | .[(length / 2 | floor)]'
+}
+OFF="$(median_p99 off)"
+RECORD="$(median_p99 record)"
+ADDED="$(jq -n --argjson off "$OFF" --argjson record "$RECORD" '(($record - $off) / $off * 100 * 100 | round) / 100')"
+echo "median p99: off ${OFF} ms, record ${RECORD} ms, added ${ADDED}% (target <= ${TARGET_PERCENT}%)"
+jq -n -e --argjson added "$ADDED" --argjson target "$TARGET_PERCENT" '$added <= $target' >/dev/null \
+  || fail "record mode adds ${ADDED}% to p99 latency"
+echo "bench: record-mode overhead is within the target for $APP"

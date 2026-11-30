@@ -4,12 +4,18 @@
 APP_PID=""
 
 build_app() {
-  (cd "$ROOT" && cargo build -q -p todo-axum)
+  if [ -n "${RELEASE:-}" ]; then
+    (cd "$ROOT" && cargo build -q --release -p todo-axum)
+  else
+    (cd "$ROOT" && cargo build -q -p todo-axum)
+  fi
 }
 
 # start_app MODE PORT: starts the app and waits until it serves.
 start_app() {
-  REPROIT_MODE="$1" PORT="$2" "$ROOT/target/debug/todo-axum" >> "$WORK/app.log" 2>&1 &
+  local profile="debug"
+  [ -n "${RELEASE:-}" ] && profile="release"
+  REPROIT_MODE="$1" PORT="$2" "$ROOT/target/$profile/todo-axum" >> "$WORK/app.log" 2>&1 &
   APP_PID=$!
   for _ in $(seq 1 100); do
     curl -s -o /dev/null "http://127.0.0.1:$2/health" && return 0

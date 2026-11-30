@@ -182,11 +182,7 @@ impl Recorder {
             return;
         }
         let seq = u32::try_from(open.effects.len()).unwrap_or(u32::MAX);
-        let effect = Effect::new(seq, call, result);
-        if to_canonical(&effect).map_or(true, |text| text.len() > FRAME_BYTES / 2) {
-            open.incomplete = Some(format!("effect {seq} is above the replay frame limit"));
-        }
-        open.effects.push(effect);
+        open.effects.push(Effect::unkeyed(seq, call, result));
     }
 
     /// Finishes an operation. Returns the capture ID when it was captured.
@@ -340,7 +336,19 @@ impl Recorder {
     }
 
     fn submit(&self, capture: Capture) -> Option<CaptureId> {
-        let capture = self.redactor.redact(capture);
+        let mut capture = self.redactor.redact(capture);
+        // Replay sends each recorded result in one frame.
+        let oversized = capture
+            .operations()
+            .flat_map(|op| &op.effects)
+            .find(|effect| to_canonical(effect).map_or(true, |text| text.len() > FRAME_BYTES / 2));
+        if let Some(effect) = oversized
+            && capture.replayability == Replayability::Complete
+        {
+            capture.replayability = Replayability::Incomplete {
+                reason: format!("effect {} is above the replay frame limit", effect.seq),
+            };
+        }
         let Ok(bytes) = encode_capture(&capture) else {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return None;
@@ -368,7 +376,7 @@ impl Recorder {
 }
 
 fn push_ring(state: &mut State, operation: Operation) {
-    let size = to_canonical(&operation).map_or(PREFIX_BYTES, |text| text.len());
+    let size = estimated_size(&operation);
     state.ring.push_back((operation, size));
     state.ring_bytes += size;
     while state.ring.len() > PREFIX_OPERATIONS || state.ring_bytes > PREFIX_BYTES {
@@ -376,6 +384,71 @@ fn push_ring(state: &mut State, operation: Operation) {
             Some((_, removed)) => state.ring_bytes -= removed,
             None => break,
         }
+    }
+}
+
+/// The encoded size of an operation, estimated without encoding it: record
+/// mode runs this for every request, and the ring limit needs no precision.
+fn estimated_size(operation: &Operation) -> usize {
+    let input = match &operation.input {
+        Input::Http {
+            path,
+            headers,
+            body,
+            ..
+        } => path.len() + headers_size(headers) + body_size(body),
+        Input::Job { message } => value_size(message),
+        _ => 0,
+    };
+    let effects: usize = operation
+        .effects
+        .iter()
+        .map(|effect| 64 + call_size(&effect.call) + value_size(&effect.result))
+        .sum();
+    let outcome = headers_size(&operation.outcome.headers) + body_size(&operation.outcome.body);
+    256 + operation.name.len() + input + effects + outcome
+}
+
+fn headers_size(headers: &[(String, String)]) -> usize {
+    headers
+        .iter()
+        .map(|(name, value)| name.len() + value.len() + 8)
+        .sum()
+}
+
+fn call_size(call: &Call) -> usize {
+    match call {
+        Call::Http {
+            url, headers, body, ..
+        } => url.len() + headers_size(headers) + body_size(body),
+        Call::Database { sql, params } => sql.len() + params.iter().map(value_size).sum::<usize>(),
+        Call::Cache { command, args } => command.len() + args.iter().map(value_size).sum::<usize>(),
+        _ => 64,
+    }
+}
+
+fn body_size(body: &reproit_record::Body) -> usize {
+    use reproit_record::Body;
+    match body {
+        Body::Empty => 16,
+        Body::Json { value } => value_size(value),
+        Body::Text { text } => text.len(),
+        Body::Base64 { data } => data.len(),
+        Body::Digest { digest, .. } => digest.len(),
+    }
+}
+
+fn value_size(value: &Value) -> usize {
+    match value {
+        Value::String(text) => text.len() + 2,
+        Value::Array(items) => items.iter().map(value_size).sum::<usize>() + 2,
+        Value::Object(map) => {
+            map.iter()
+                .map(|(key, item)| key.len() + 4 + value_size(item))
+                .sum::<usize>()
+                + 2
+        }
+        _ => 8,
     }
 }
 
