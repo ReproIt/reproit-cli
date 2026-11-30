@@ -16,6 +16,13 @@ pub fn map(file: &File) -> std::io::Result<MmapMut> {
     unsafe { MmapMut::map_mut(file) }
 }
 
+/// Maps a journal file for reading.
+pub fn map_read(file: &File) -> std::io::Result<memmap2::Mmap> {
+    // SAFETY: a reader holds the lock of an ended journal, or reads a live
+    // one that its writer only appends to. A torn record is rejected.
+    unsafe { memmap2::Mmap::map(file) }
+}
+
 /// The peak resident memory of this process.
 #[cfg(unix)]
 pub fn peak_bytes() -> Option<u64> {

@@ -50,8 +50,13 @@ cargo build -q -p reproit-cli
 cp -R "$DIR/src" "$WORK/src"
 "$EXAMPLES/services/dev" >/dev/null
 eval "$("$EXAMPLES/services/dev" env)"
-curl -s -o /dev/null --aws-sigv4 "aws:amz:$AWS_REGION:s3" \
-  --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" -X PUT "$S3_ENDPOINT/captures"
+# The proxy answers 502 until it routes to a new MinIO, so retry.
+for _ in $(seq 1 50); do
+  status="$(curl -s -o /dev/null -w "%{http_code}" --aws-sigv4 "aws:amz:$AWS_REGION:s3" \
+    --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" -X PUT "$S3_ENDPOINT/captures")"
+  [ "$status" = 200 ] || [ "$status" = 409 ] && break
+  sleep 0.2
+done
 build_app
 REPROIT_REVISION="$(git rev-parse HEAD)" "${COMPOSE[@]}" build -q "$SERVICE"
 export REPROIT_REVISION
@@ -69,8 +74,12 @@ clear_captures() {
 }
 
 wait_up() {
+  # The proxy can still route to the old container for a moment, so the
+  # app must answer three times in a row.
+  local good=0
   for _ in $(seq 1 300); do
-    curl -s -f -o /dev/null "$URL/health" && return 0
+    if curl -s -f -o /dev/null "$URL/health"; then good=$((good + 1)); else good=0; fi
+    [ "$good" -ge 3 ] && return 0
     sleep 0.2
   done
   fail "$SERVICE did not start"
@@ -83,7 +92,7 @@ wait_stopped() {
     [ "$(docker inspect -f '{{.State.Running}}' "$container")" = "false" ] && return 0
     sleep 0.2
   done
-  fail "$SERVICE did not stop"
+  fail "$SERVICE did not stop: $(docker inspect -f '{{.State.Status}} {{.State.OOMKilled}} {{.State.StartedAt}}' "$container")"
 }
 
 wait_capture() { # route: prints the newest capture ID of the route
@@ -122,7 +131,7 @@ start() { # supervised|unsupervised
 crash_case() {
   "${COMPOSE[@]}" down -v >/dev/null 2>&1
   start "$1"
-  curl -s -m 30 -o /dev/null "$URL/crash/$2" || true
+  curl -s -m 30 -o /dev/null -w "  /crash/$2 answered %{http_code} in %{time_total} s\n" "$URL/crash/$2" || true
   wait_stopped
   if [ "$1" = unsupervised ]; then
     "${COMPOSE[@]}" start "$SERVICE" >/dev/null

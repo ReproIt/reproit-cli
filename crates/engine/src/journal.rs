@@ -625,13 +625,16 @@ pub fn scan(dir: &Path, ended: bool) -> Vec<(PathBuf, Recovered)> {
         if locked != ended {
             continue;
         }
-        let bytes = std::fs::read(&path).unwrap_or_default();
+        // Mapped, not copied: the supervisor reads live journals when the
+        // cgroup is near its memory limit, and a large heap allocation then
+        // can make the kernel kill the supervisor too.
+        let recovered = memory::map_read(&file).ok().map(|map| read(&map));
         if ended {
             // Delete while the lock is held, so no other reader takes it too.
             let _ = std::fs::remove_file(&path);
         }
         drop(file);
-        if let Ok(recovered) = read(&bytes) {
+        if let Some(Ok(recovered)) = recovered {
             found.push((path, recovered));
         }
     }

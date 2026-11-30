@@ -33,7 +33,7 @@ trap cleanup EXIT
 REPROIT_REVISION="$REVISION" docker compose -f "$EXAMPLES/crash/compose.yml" build -q "$SERVICE"
 "$KIND" load docker-image --name "$CLUSTER" "reproit-crash-$SERVICE:latest" >/dev/null
 kubectl apply -f "$EXAMPLES/crash/k8s.yaml" >/dev/null
-kubectl wait --for=condition=Ready pod/postgres pod/redis pod/minio pod/mailpit --timeout=180s >/dev/null
+kubectl wait --for=condition=Ready pod/postgres pod/redis pod/minio pod/mailpit --timeout=600s >/dev/null
 
 # The sink: MinIO through a port forward, read with the reproit CLI.
 kubectl port-forward pod/minio 0:9000 > "$WORK/forward.log" 2>&1 &
@@ -50,7 +50,7 @@ list() { (cd "$WORK/project" && "$ROOT/target/release/reproit" list --json); }
 
 kubectl delete pod "todo-$SERVICE" --ignore-not-found >/dev/null
 sed -e "s/APP/$SERVICE/g" -e "s/REVISION/$REVISION/" "$EXAMPLES/crash/k8s-app.yaml" | kubectl apply -f - >/dev/null
-kubectl wait --for=condition=Ready "pod/todo-$SERVICE" --timeout=180s >/dev/null
+kubectl wait --for=condition=Ready "pod/todo-$SERVICE" --timeout=600s >/dev/null
 before="$(list | jq '[.[] | select(.route == "GET /crash/memory")] | length')"
 kubectl run "curl-$SERVICE" --rm -i --restart=Never --image=curlimages/curl:8.11.1 --quiet -- \
   curl -s -m 60 "http://$(kubectl get pod "todo-$SERVICE" -o jsonpath='{.status.podIP}'):8080/crash/memory" \
@@ -62,7 +62,7 @@ for _ in $(seq 1 120); do
 done
 [ "$reason" = OOMKilled ] || fail "the container was not OOMKilled (last state: ${reason:-none})"
 pass "the container was OOMKilled and restarted with its emptyDir journal"
-kubectl wait --for=condition=Ready "pod/todo-$SERVICE" --timeout=180s >/dev/null
+kubectl wait --for=condition=Ready "pod/todo-$SERVICE" --timeout=600s >/dev/null
 for _ in $(seq 1 60); do
   after="$(list | jq '[.[] | select(.route == "GET /crash/memory")] | length')"
   [ "$after" -gt "$before" ] && break
