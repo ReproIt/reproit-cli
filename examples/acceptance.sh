@@ -53,8 +53,13 @@ cd "$DIR"
 # --- 1. Record against live services -----------------------------------------
 "$EXAMPLES/services/dev" >/dev/null
 eval "$("$EXAMPLES/services/dev" env)"
-curl -s -o /dev/null --aws-sigv4 "aws:amz:$AWS_REGION:s3" \
-  --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" -X PUT "$S3_ENDPOINT/captures"
+# The proxy answers 502 until it routes to a new MinIO, so retry.
+for _ in $(seq 1 50); do
+  status="$(curl -s -o /dev/null -w "%{http_code}" --aws-sigv4 "aws:amz:$AWS_REGION:s3" \
+    --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" -X PUT "$S3_ENDPOINT/captures")"
+  [ "$status" = 200 ] || [ "$status" = 409 ] && break
+  sleep 0.2
+done
 rm -rf reproit/kept .reproit
 "$REPROIT" list --json | jq -r '.[].id' | while read -r id; do "$REPROIT" remove "$id" >/dev/null; done
 build_app
