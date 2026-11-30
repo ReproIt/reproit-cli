@@ -11,6 +11,8 @@ use reproit_record::config::Sink;
 use super::SinkError;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// An unreachable sink fails fast, so a shutdown drain can spool in time.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const LIST_PAGES: usize = 1_000;
 
 /// An S3-compatible bucket. Requests use path-style URLs and `SigV4` header
@@ -168,6 +170,7 @@ impl S3Store {
             .get_or_init(|| {
                 reqwest::blocking::Client::builder()
                     .timeout(REQUEST_TIMEOUT)
+                    .connect_timeout(CONNECT_TIMEOUT)
                     .build()
                     .map_err(|e| e.to_string())
             })

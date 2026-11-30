@@ -26,7 +26,7 @@ mod hooks;
 pub use hooks::task::spawn;
 pub use hooks::{crypto, env, http, rand, redis, sqlx, time};
 pub use layer::{Layer, Service, serve, serve_with_shutdown};
-pub use mode::{Mode, fail, init_with_revision, mode};
+pub use mode::{Mode, fail, init_with_revision, mode, shutdown};
 
 /// Jobs: one queue message per operation.
 pub mod job {

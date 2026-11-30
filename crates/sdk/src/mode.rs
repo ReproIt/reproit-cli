@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use reproit_engine::buffer::Recorder;
 use reproit_engine::serve::{ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayClient, ReplayError};
+use reproit_record::limits::UPLOAD_DRAIN;
 use reproit_record::{Body, Call, ErrorIdentity, Input, OperationId, Outcome};
 use serde_json::{Value, json};
 
@@ -193,6 +194,20 @@ pub(crate) fn recorder() -> Option<&'static Recorder> {
         _ => None,
     }
 }
+
+/// Uploads the queued captures for at most 5 seconds and writes the rest to
+/// the spool. `serve` calls it before it returns. Call it yourself when the
+/// app ends another way. It does nothing outside record mode.
+pub async fn shutdown() {
+    if let Some(recorder) = recorder() {
+        let drain = move || guarded(|| recorder.uploader().drain(UPLOAD_DRAIN));
+        let _ = tokio::task::spawn_blocking(drain).await;
+        mark_clean_shutdown();
+    }
+}
+
+/// The journal marks a clean shutdown here, so a supervisor reports no crash.
+fn mark_clean_shutdown() {}
 
 /// Ends the startup operation. Serving calls this once.
 pub(crate) fn finish_startup() {

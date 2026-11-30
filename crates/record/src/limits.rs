@@ -39,3 +39,7 @@ pub const STALE_COMMITS: u32 = 50;
 pub const ID_CHARS: usize = 128;
 /// Characters in a short text field (route, error type, frame, message).
 pub const TEXT_CHARS: usize = 1_024;
+/// Bytes in the disk spool of captures that failed to upload.
+pub const SPOOL_BYTES: u64 = 64 * 1024 * 1024;
+/// How long shutdown waits for queued uploads before it spools them.
+pub const UPLOAD_DRAIN: Duration = Duration::from_secs(5);

@@ -229,16 +229,19 @@ fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
 }
 
 /// Serves the app. In record and off mode it listens on `addr` with
-/// `axum::serve`. In replay mode it listens on nothing: it runs each recorded
-/// operation the CLI sends and returns when the CLI is done.
+/// `axum::serve`, until `SIGTERM` or Ctrl-C. Then it finishes the open
+/// requests, drains the capture uploads (`shutdown`), and returns. In replay
+/// mode it listens on nothing: it runs each recorded operation the CLI sends
+/// and returns when the CLI is done.
 pub async fn serve(
     addr: impl tokio::net::ToSocketAddrs,
     router: axum::Router,
 ) -> std::io::Result<()> {
-    serve_with_shutdown(addr, router, std::future::pending()).await
+    serve_with_shutdown(addr, router, terminated()).await
 }
 
-/// `serve` with a graceful shutdown signal for record and off mode.
+/// `serve` that stops on the app's own shutdown signal in record and off
+/// mode, then drains the capture uploads.
 pub async fn serve_with_shutdown(
     addr: impl tokio::net::ToSocketAddrs,
     router: axum::Router,
@@ -249,9 +252,37 @@ pub async fn serve_with_shutdown(
         return replay_loop(router).await.map_err(std::io::Error::other);
     }
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, router)
+    let served = axum::serve(listener, router)
         .with_graceful_shutdown(signal)
-        .await
+        .await;
+    mode::shutdown().await;
+    served
+}
+
+/// `SIGTERM` or Ctrl-C. When no handler can be installed the server keeps
+/// running, as it would without the SDK.
+async fn terminated() {
+    let interrupt = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let terminate = async {
+            match signal(SignalKind::terminate()) {
+                Ok(mut stream) => drop(stream.recv().await),
+                Err(_) => std::future::pending::<()>().await,
+            }
+        };
+        tokio::select! {
+            () = interrupt => {}
+            () = terminate => {}
+        }
+    }
+    #[cfg(not(unix))]
+    interrupt.await;
 }
 
 async fn replay_loop(router: axum::Router) -> Result<(), ServeError> {

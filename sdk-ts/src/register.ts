@@ -14,6 +14,7 @@ import * as pg from "./hooks/pg.ts";
 import * as rand from "./hooks/rand.ts";
 import * as redis from "./hooks/redis.ts";
 import * as time from "./hooks/time.ts";
+import { native } from "./engine.ts";
 import * as express from "./middleware/express.ts";
 import { init, noteError, operations } from "./mode.ts";
 import * as serve from "./serve.ts";
@@ -62,8 +63,37 @@ function start(): void {
     const context = operations.getStore();
     if (context) noteError(context, error);
   });
+  if (mode === "record") installShutdown();
   // Last: the hooks above read the environment while they install.
   env.install();
+}
+
+/** Shutdown in record mode. A SIGTERM listener turns off the default exit of
+ * Node.js. So the SDK drains the uploads only when no other SIGTERM listener
+ * exists, and then it raises SIGTERM again with the default action: the
+ * process still ends by SIGTERM. An app with its own listener decides when
+ * to exit, and the SDK only spools the queued captures on exit. */
+function installShutdown(): void {
+  let draining = false;
+  const end = (): void => {
+    process.removeListener("SIGTERM", onTerm);
+    process.kill(process.pid, "SIGTERM");
+  };
+  const onTerm = (): void => {
+    if (process.listenerCount("SIGTERM") > 1) return;
+    // A second SIGTERM ends the process at once.
+    if (draining) return end();
+    draining = true;
+    native.drain().then(end, end);
+  };
+  process.on("SIGTERM", onTerm);
+  process.on("exit", () => {
+    try {
+      native.spoolQueued();
+    } catch {
+      // The captures are lost. The exit is not affected.
+    }
+  });
 }
 
 start();

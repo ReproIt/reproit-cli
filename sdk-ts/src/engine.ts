@@ -20,6 +20,8 @@ interface Native {
   bodyBytes(bodyJson: string): Buffer | null;
   cryptoDigest(bytes: Buffer): string;
   stats(): string;
+  drain(): Promise<number>;
+  spoolQueued(): void;
 }
 
 export const SDK_VERSION = "0.1.0";

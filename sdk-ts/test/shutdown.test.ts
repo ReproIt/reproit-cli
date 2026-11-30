@@ -1,0 +1,140 @@
+// SIGTERM in record mode: the SDK drains the uploads and the process still
+// ends by SIGTERM. An app with its own SIGTERM listener behaves as in off
+// mode. Needs `npm run build:native`.
+import assert from "node:assert/strict";
+import { type ChildProcess, spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { connect, createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+interface Ended {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  /** Milliseconds from SIGTERM to exit. */
+  elapsed: number;
+}
+
+function start(script: string, args: string[], dir: string, env: Record<string, string>): { child: ChildProcess; ready: Promise<void>; output: () => string } {
+  const child = spawn(process.execPath, [join(here, "fixtures", script), ...args], {
+    cwd: dir,
+    env: { ...process.env, REPROIT_REVISION: "abcdef0", REPROIT_JOURNAL_DIR: join(dir, "journal"), ...env },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  let stdout = "";
+  const ready = new Promise<void>((resolve) => {
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString();
+      if (stdout.includes("ready")) resolve();
+    });
+  });
+  return { child, ready, output: () => stdout };
+}
+
+async function terminate(child: ChildProcess, output: () => string): Promise<Ended> {
+  const started = performance.now();
+  const ended = new Promise<Ended>((resolve) => {
+    child.on("exit", (code, signal) => resolve({ code, signal, stdout: output(), elapsed: performance.now() - started }));
+  });
+  child.kill("SIGTERM");
+  return ended;
+}
+
+async function idleRun(mode: string, args: string[]): Promise<Ended> {
+  const dir = mkdtempSync(join(tmpdir(), "reproit-shutdown-"));
+  try {
+    const { child, ready, output } = start("idle.ts", args, dir, { REPROIT_MODE: mode });
+    await ready;
+    return await terminate(child, output);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+void test("without an app listener, the process still ends by SIGTERM", async () => {
+  for (const mode of ["off", "record"]) {
+    const ended = await idleRun(mode, []);
+    assert.deepEqual([ended.code, ended.signal], [null, "SIGTERM"], mode);
+    console.log(`${mode}: ended by SIGTERM in ${ended.elapsed.toFixed(0)} ms`);
+  }
+});
+
+void test("an app SIGTERM listener behaves the same as in off mode", async () => {
+  const off = await idleRun("off", ["handler"]);
+  const record = await idleRun("record", ["handler"]);
+  assert.deepEqual([off.code, off.signal, off.stdout], [7, null, "ready\napp handler\n"]);
+  assert.deepEqual([record.code, record.signal, record.stdout], [off.code, off.signal, off.stdout]);
+  console.log(`app listener: off ${off.elapsed.toFixed(0)} ms, record ${record.elapsed.toFixed(0)} ms`);
+});
+
+async function freePort(): Promise<number> {
+  return new Promise((resolve) => {
+    const server = createServer().listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
+    });
+  });
+}
+
+async function listening(port: number): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const open = await new Promise<boolean>((resolve) => {
+      const socket = connect(port, "127.0.0.1", () => {
+        socket.end();
+        resolve(true);
+      });
+      socket.on("error", () => resolve(false));
+    });
+    if (open) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(`nothing listens on ${port}`);
+}
+
+function spooled(dir: string): string[] {
+  const spool = join(dir, "journal", "spool");
+  return existsSync(spool) ? readdirSync(spool).filter((name) => name.endsWith(".capture")) : [];
+}
+
+void test("SIGTERM with a stopped sink spools the queue, and the next start uploads it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "reproit-shutdown-"));
+  try {
+    // Nothing listens on the sink port, so each upload fails at once.
+    const sinkPort = await freePort();
+    writeFileSync(
+      join(dir, "reproit.toml"),
+      `[app]\nstart = "node app.ts"\n\n[sink]\nkind = "s3"\nurl = "s3://captures/test"\nendpoint = "http://127.0.0.1:${sinkPort}"\n`,
+    );
+    const port = await freePort();
+    const env = { REPROIT_MODE: "record", PORT: String(port), FIXTURE_SECRET: "fixture-secret-value", AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "test" };
+    const { child, output } = start("app.ts", ["express"], dir, env);
+    await listening(port);
+    for (const path of ["/work", "/boom", "/check"]) await fetch(`http://127.0.0.1:${port}${path}`);
+    // The captures reach the uploader over a few event-loop turns.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const ended = await terminate(child, output);
+    console.log(`stopped sink: ended by ${ended.signal} in ${ended.elapsed.toFixed(0)} ms`);
+    assert.equal(ended.signal, "SIGTERM");
+    assert.ok(ended.elapsed < 5_500, `${ended.elapsed} ms`);
+    assert.equal(spooled(dir).length, 3);
+
+    // The sink works again: the local store, with no reproit.toml.
+    rmSync(join(dir, "reproit.toml"));
+    const nextPort = await freePort();
+    const next = start("app.ts", ["express"], dir, { ...env, PORT: String(nextPort) });
+    await listening(nextPort);
+    for (let attempt = 0; attempt < 100 && spooled(dir).length > 0; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    await terminate(next.child, next.output);
+    assert.equal(spooled(dir).length, 0);
+    assert.equal(readdirSync(join(dir, ".reproit", "captures")).length, 3);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
