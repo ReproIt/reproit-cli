@@ -229,10 +229,96 @@ Production containers are short-lived, so captures leave the process at once.
 The SDK sends them to a sink:
 
 - Repro It Cloud, or
-- The user's own object storage (S3-compatible).
+- The user's own storage on any cloud or self-hosted: S3-compatible, Google
+  Cloud Storage, Azure Blob Storage, or a directory (see "Sinks and
+  credentials").
 
-The SDK buffers and retries within fixed limits and then drops. `reproit list`
+The SDK buffers and retries within fixed limits. A capture that still fails to
+upload goes to the disk spool (see "Capture in any deployment"). `reproit list`
 and `debug` read from the configured sink.
+
+## Capture in any deployment
+
+Goal: wherever a person deploys the app, a bug gives a capture that
+`reproit check` reproduces. This includes a bug that kills the process. The
+design depends on no cloud provider and no orchestrator. It uses only a
+process, a writable directory, and on Linux the cgroup v2 files. So it works
+the same on any cloud VM, any container platform (Kubernetes, ECS, Nomad,
+Fly, Render, Cloud Run), and a self-hosted machine under systemd or Docker.
+
+### Journal
+
+- The SDK keeps the in-flight operations and the prefix ring buffer in a
+  memory-mapped journal file, not only in heap memory. The operating system
+  keeps the file contents when the process dies, also after `SIGKILL`, a
+  segfault, or an out-of-memory kill.
+- Each effect is appended to the journal before the hook returns. An operation
+  that finishes is marked done. An operation with no done mark after the
+  process ended is a crash.
+- A fatal error that the process can still see (a Node.js uncaught exception, a
+  Rust panic with `panic = "abort"`) writes its error identity to the journal
+  synchronously before the process exits.
+- Location: `REPROIT_JOURNAL_DIR`, default `.reproit/journal/` in the working
+  directory. The journal is bounded (see "Limits").
+
+### Supervisor
+
+`reproit run -- <command>` starts the app as a child process. It is the
+recommended entry point in a Dockerfile or a systemd unit.
+
+- It passes signals to the child, and it exits with the exit code of the
+  child. Restart policy stays with the platform.
+- When the child exits from a signal, or with a non-zero code without a clean
+  shutdown, the supervisor reads the journal and uploads one `crashed` capture
+  for each unfinished operation. The error identity has the signal or exit
+  code, and the route of the operation.
+- On Linux it reads the cgroup v2 `memory.current` and `memory.max` files.
+  When memory use reaches 90% of the limit, it uploads the unfinished
+  operations at once as `memory_pressure` captures. A Kubernetes OOM kill can
+  stop every process in the container, also the supervisor, so this upload
+  must happen before the kill.
+- Without the supervisor, the SDK reads the journal at startup and uploads
+  the crashes of the previous process. This works when the restart keeps the
+  journal directory: a VM, systemd, or a Kubernetes `emptyDir` volume.
+
+### Spool and shutdown
+
+- A capture that fails to upload after its retries goes to a bounded disk
+  spool in the journal directory. The SDK retries the spool in the background
+  and at the next start. When the spool is full, the oldest capture is
+  deleted and the drop count increases.
+- On `SIGTERM`, the SDK stops new uploads from starting, and drains the upload
+  queue for at most 5 seconds. Then it writes the remaining captures to the
+  spool.
+
+### Sinks and credentials
+
+Repro It has no preferred cloud. Each sink kind uses the standard credentials
+of its platform, so a deployment needs no fixed keys where the platform gives
+an identity.
+
+| `kind` | Covers | Credentials |
+|---|---|---|
+| `s3` | AWS, and S3-compatible stores: MinIO, Ceph, R2, Backblaze B2, Wasabi, DigitalOcean Spaces | The AWS order: environment variables, web identity (EKS), the ECS container endpoint, EC2 IMDSv2, the shared profile. Other stores use the environment variables. |
+| `gcs` | Google Cloud Storage | Application Default Credentials: a key file from `GOOGLE_APPLICATION_CREDENTIALS`, or the metadata server (GCE, GKE, Cloud Run). |
+| `azure` | Azure Blob Storage | A SAS token or account key from the environment, or a managed identity from Azure IMDS (VMs, AKS, Container Apps). |
+| `dir` | Self-hosted: a local disk, NFS, or any mounted volume | The file permissions of the process. |
+
+- The Node.js SDK uploads through the engine, so it uses the same code.
+- The CLI reads captures from the same sink kinds for `list`, `debug`, and
+  `check`.
+- Each kind uses the same object layout (see "Implementation details").
+
+### Replay of a crash
+
+- The capture stores the crash kind: signal, exit code, or out of memory. It
+  also stores the memory limit and the peak memory of the process.
+- Replay runs the crashed operation after its prefix. The result is
+  `still_fails` when replay ends with the same crash kind in the same
+  operation, and `fixed` when the operation completes.
+- Out of memory: replay measures the peak memory of the replayed operation,
+  and fails it when the peak reaches the recorded limit. This works on all
+  three operating systems without a cgroup.
 
 ## Project configuration
 
@@ -387,6 +473,10 @@ All limits are explicit and tested at the boundary. Initial values:
 | Capture file | 8 MiB |
 | Upload buffer per process | 16 captures, 32 MiB |
 | Upload retries per capture | 3 |
+| Journal file per process | 8 MiB |
+| Disk spool per process | 64 MiB |
+| Upload drain on `SIGTERM` | 5 seconds |
+| Memory pressure threshold | 90% of the cgroup limit |
 | Failure captures per error identity | 1 per minute |
 | Kept checks per repository | 10,000 |
 | Minimizer replays per capture | 256 |
@@ -408,6 +498,15 @@ All limits are explicit and tested at the boundary. Initial values:
 - Record mode costs more on Node.js versions before 26. At concurrency 8 the
   Express example adds about 10% p99 on Node.js 26, and far more on Node.js 22
   and 24 (decision 47). Node.js 22 and later are still supported.
+- An out-of-memory crash from a slow leak over many operations does not
+  reproduce from the prefix. The capture shows the memory growth, and replay
+  reports `incomplete`.
+- A crash is lost when the supervisor is not used, the platform kills the
+  whole container before memory pressure is detected, and the restart gets a
+  new filesystem.
+- Serverless functions (AWS Lambda, Vercel functions) are out of scope. They
+  freeze or stop the process after the response, so the upload and the
+  journal are not reliable.
 
 ## Cloud
 
@@ -474,8 +573,11 @@ Redacted values enter the key as their digest.
 
 ### Sink
 
-- An S3-compatible bucket: signed with SigV4, using the `aws-sigv4` crate, with
-  `reqwest`.
+- One `Store` trait with four implementations: `s3` (SigV4 with the
+  `aws-sigv4` crate, credentials from `aws-config`), `gcs` (the JSON API with
+  an OAuth token from Application Default Credentials), `azure` (the Blob REST
+  API with a SAS token, account key, or managed identity), and `dir`. All use
+  `reqwest`. Do not add a full cloud SDK for one call.
 - Layout: `captures/<id>.json` and `triage/<error_identity>.json`, which holds
   priority, assignee, and state.
 - `list` and `triage` read and write the sink, or `.reproit/captures/` when no
@@ -570,6 +672,9 @@ Rules:
 7. Redaction, the upload sink, assertions, and `stale` with `port`.
 8. The TypeScript SDK on the same engine.
 9. The Cloud adapter and `login`, in a later goal with the Cloud API.
+10. Capture in any deployment: the journal, `reproit run`, the spool,
+    shutdown drain, the `s3`, `gcs`, `azure`, and `dir` sinks with their
+    platform credentials, and replay of crashes.
 
 Done when:
 
@@ -579,9 +684,13 @@ Done when:
 - A changed success is reported until it is kept.
 - No redacted field appears in a stored or uploaded capture.
 - An SDK fault in `record` mode never changes an app response.
+- A request that panics, segfaults, gets `SIGKILL`, or runs out of memory
+  gives a capture that replays as `still_fails`, both with and without
+  `reproit run`, in a container with a memory limit.
 - Source size stays within budget, tests excluded: `reproit-record`,
-  `reproit-engine`, and the CLI at most 8,000 lines together. Each SDK at
-  most 4,000 lines.
+  `reproit-engine`, and the CLI at most 9,000 lines together (8,000 before
+  step 10 added the journal and the supervisor). Each SDK at most 4,000
+  lines.
 
 ## Backlog
 
