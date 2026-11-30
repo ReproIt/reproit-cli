@@ -175,14 +175,18 @@ fn replay(dir: &Path, capture: &Capture) -> ReplayEnd {
     {
         control.run(operation, Duration::from_secs(20)).unwrap();
     }
-    let (outcome, handled) = control
+    let ran = control
         .run(&capture.target, Duration::from_secs(20))
         .unwrap();
     control.shutdown();
     let _ = child.wait();
     match server.divergence() {
         Some(reason) => ReplayEnd::Diverged(reason),
-        None => ReplayEnd::Outcome { outcome, handled },
+        None => ReplayEnd::Outcome {
+            outcome: ran.outcome,
+            handled: ran.handled,
+            peak_memory_bytes: ran.peak_memory_bytes,
+        },
     }
 }
 

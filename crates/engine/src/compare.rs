@@ -8,7 +8,7 @@
 
 use reproit_record::config::IgnoreRule;
 use reproit_record::effect::is_secret_header;
-use reproit_record::{Body, Capture, Label, Outcome, Replayability, Verdict};
+use reproit_record::{Body, Capture, Crash, CrashKind, Label, Outcome, Replayability, Verdict};
 use serde::Serialize;
 
 /// Headers that depend on the connection, on the wall clock of the server
@@ -29,7 +29,13 @@ const TRANSPORT_HEADERS: &[&str] = &[
 #[derive(Clone, Debug)]
 pub enum ReplayEnd {
     /// `handled` is false when no route or job handler took the input.
-    Outcome { outcome: Outcome, handled: bool },
+    Outcome {
+        outcome: Outcome,
+        handled: bool,
+        peak_memory_bytes: Option<u64>,
+    },
+    /// The app process ended during the target, as `kind`.
+    Exited { kind: CrashKind, detail: String },
     /// A call had no recording.
     Diverged(String),
     /// The app stopped or timed out before it gave an outcome.
@@ -64,14 +70,30 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
     }
     let actual = match end {
         ReplayEnd::Diverged(reason) => return Comparison::new(Verdict::Diverged, reason),
-        ReplayEnd::Crashed(reason) => {
+        ReplayEnd::Exited { kind, detail } if capture.crash.is_some() => {
+            return crash_verdict(capture.crash.as_ref(), kind, detail);
+        }
+        ReplayEnd::Outcome {
+            peak_memory_bytes: Some(peak),
+            ..
+        } if out_of_memory(capture.crash.as_ref(), *peak) => {
+            let limit = capture.crash.as_ref().and_then(|c| c.memory_limit_bytes);
+            let detail = format!(
+                "peak memory {peak} bytes reached the recorded limit of {} bytes",
+                limit.unwrap_or_default()
+            );
+            return Comparison::new(Verdict::StillFails, detail);
+        }
+        ReplayEnd::Crashed(reason) | ReplayEnd::Exited { detail: reason, .. } => {
             let verdict = match capture.label {
                 Label::Failure => Verdict::DifferentFailure,
                 Label::Success => Verdict::Changed,
             };
             return Comparison::new(verdict, format!("app ended without an outcome: {reason}"));
         }
-        ReplayEnd::Outcome { outcome, handled } => (outcome, *handled),
+        ReplayEnd::Outcome {
+            outcome, handled, ..
+        } => (outcome, *handled),
     };
     let (actual, handled) = actual;
     if let Some(reason) = stale_reason(capture, actual, handled) {
@@ -84,6 +106,38 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
             Some(difference) => Comparison::new(Verdict::Changed, difference),
         },
     }
+}
+
+/// A crash still fails when the replayed app ends the same way. A crash
+/// seen only at the next start (`unknown`) still fails on any crash.
+fn crash_verdict(crash: Option<&Crash>, kind: &CrashKind, detail: &str) -> Comparison {
+    let recorded = crash.map(|crash| &crash.kind);
+    let same = match recorded {
+        Some(CrashKind::Unknown) => true,
+        // Replay has no memory limit, but a host that runs out kills the app.
+        Some(CrashKind::OutOfMemory) => {
+            *kind
+                == (CrashKind::Signal {
+                    name: "SIGKILL".into(),
+                })
+        }
+        other => other == Some(kind),
+    };
+    let verdict = if same {
+        Verdict::StillFails
+    } else {
+        Verdict::DifferentFailure
+    };
+    Comparison::new(verdict, format!("the app ended with {kind:?}: {detail}"))
+}
+
+/// Replay has no cgroup, so an out-of-memory crash still fails when the
+/// peak memory of the replayed app reaches the recorded limit.
+fn out_of_memory(crash: Option<&Crash>, peak: u64) -> bool {
+    crash.is_some_and(|crash| {
+        matches!(crash.kind, CrashKind::OutOfMemory | CrashKind::Unknown)
+            && crash.memory_limit_bytes.is_some_and(|limit| peak >= limit)
+    })
 }
 
 fn compare_failure(capture: &Capture, actual: &Outcome, ignore: &[IgnoreRule]) -> Comparison {
@@ -226,7 +280,11 @@ mod tests {
 
     fn replayed(outcome: Outcome) -> ReplayEnd {
         let handled = outcome.status != 404;
-        ReplayEnd::Outcome { outcome, handled }
+        ReplayEnd::Outcome {
+            outcome,
+            handled,
+            peak_memory_bytes: None,
+        }
     }
 
     fn outcome(status: u16, body: Value) -> Outcome {
@@ -249,6 +307,53 @@ mod tests {
 
     fn verdict(capture: &Capture, actual: Outcome, ignore: &[IgnoreRule]) -> Verdict {
         compare(capture, &replayed(actual), ignore).verdict
+    }
+
+    fn crashed(kind: CrashKind, limit: Option<u64>) -> Capture {
+        let mut capture = failure(500, Some("src/a.rs:1"));
+        capture.crash = Some(Crash {
+            source: reproit_record::CrashSource::Crashed,
+            kind,
+            memory_limit_bytes: limit,
+            peak_memory_bytes: None,
+        });
+        capture
+    }
+
+    fn signal(name: &str) -> CrashKind {
+        CrashKind::Signal { name: name.into() }
+    }
+
+    #[test]
+    fn crash_verdicts() {
+        let exited = |kind: CrashKind| ReplayEnd::Exited {
+            kind,
+            detail: String::new(),
+        };
+        let segv = crashed(signal("SIGSEGV"), None);
+        let still = compare(&segv, &exited(signal("SIGSEGV")), &[]).verdict;
+        assert_eq!(still, Verdict::StillFails);
+        let other = compare(&segv, &exited(signal("SIGABRT")), &[]).verdict;
+        assert_eq!(other, Verdict::DifferentFailure);
+        assert_eq!(verdict(&segv, outcome(200, json!({})), &[]), Verdict::Fixed);
+        let unknown = crashed(CrashKind::Unknown, None);
+        let any = compare(&unknown, &exited(CrashKind::ExitCode { code: 1 }), &[]).verdict;
+        assert_eq!(any, Verdict::StillFails);
+        // Out of memory: the replayed peak at the limit fails, one byte below does not.
+        let oom = crashed(CrashKind::OutOfMemory, Some(1000));
+        let peak = |bytes: u64| ReplayEnd::Outcome {
+            outcome: outcome(200, json!({})),
+            handled: true,
+            peak_memory_bytes: Some(bytes),
+        };
+        assert_eq!(compare(&oom, &peak(1000), &[]).verdict, Verdict::StillFails);
+        assert_eq!(compare(&oom, &peak(999), &[]).verdict, Verdict::Fixed);
+        let killed = compare(&oom, &exited(signal("SIGKILL")), &[]).verdict;
+        assert_eq!(killed, Verdict::StillFails);
+        // A capture with no crash treats an ended app as before.
+        let plain = failure(500, Some("src/a.rs:1"));
+        let ended = compare(&plain, &exited(signal("SIGSEGV")), &[]).verdict;
+        assert_eq!(ended, Verdict::DifferentFailure);
     }
 
     #[test]

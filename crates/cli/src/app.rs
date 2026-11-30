@@ -14,10 +14,11 @@ use std::time::{Duration, Instant};
 use reproit_engine::compare::ReplayEnd;
 use reproit_engine::matcher::Matcher;
 use reproit_engine::serve::{ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayServer, ServeError};
-use reproit_record::{Capture, OperationId, OperationKind};
+use reproit_record::{Capture, CrashKind, OperationId, OperationKind};
 use serde_json::Value;
 
 use crate::config::Project;
+use crate::crash;
 use crate::error::CliError;
 use crate::sandbox;
 
@@ -211,12 +212,21 @@ fn drive(
         }
     }
     let end = match control.run(&capture.target, operation_limit) {
-        Ok((outcome, handled)) => ReplayEnd::Outcome { outcome, handled },
-        Err(error) => crashed(
-            server,
-            &format!("target {}: {error}", capture.target.id),
-            log,
-        ),
+        Ok(ran) => ReplayEnd::Outcome {
+            outcome: ran.outcome,
+            handled: ran.handled,
+            peak_memory_bytes: ran.peak_memory_bytes,
+        },
+        Err(error) => {
+            let reason = format!("target {}: {error}", capture.target.id);
+            match exit_kind(child) {
+                Some(kind) if server.divergence().is_none() => ReplayEnd::Exited {
+                    kind,
+                    detail: format!("{reason}\n--- app log (last lines) ---\n{}", log_tail(log)),
+                },
+                _ => crashed(server, &reason, log),
+            }
+        }
     };
     control.shutdown();
     end
@@ -257,6 +267,18 @@ fn crashed(server: &ReplayServer, reason: &str, log: &Path) -> ReplayEnd {
     } else {
         ReplayEnd::Crashed(format!("{reason}\n--- app log (last lines) ---\n{tail}"))
     }
+}
+
+/// How the app ended, when it ended abnormally within the exit grace time.
+fn exit_kind(child: &mut Child) -> Option<CrashKind> {
+    let deadline = Instant::now() + EXIT_GRACE;
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            return crash::kind_of(status);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    None
 }
 
 fn stop(child: &mut Child) {

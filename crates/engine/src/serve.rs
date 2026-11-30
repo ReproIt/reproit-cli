@@ -64,6 +64,10 @@ pub enum SdkMessage {
         outcome: Outcome,
         /// False when no route or job handler took the input.
         handled: bool,
+        /// The peak memory of the app process when the operation ended. Replay
+        /// of an out-of-memory crash compares it with the recorded limit.
+        #[serde(default)]
+        peak_memory_bytes: Option<u64>,
     },
 }
 
@@ -105,6 +109,14 @@ impl From<&Operation> for RunOperation {
             input: operation.input.clone(),
         }
     }
+}
+
+/// The result of one replayed operation.
+#[derive(Clone, Debug)]
+pub struct Ran {
+    pub outcome: Outcome,
+    pub handled: bool,
+    pub peak_memory_bytes: Option<u64>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -279,11 +291,7 @@ pub struct ControlChannel {
 impl ControlChannel {
     /// Runs one recorded operation and waits for its outcome and whether a
     /// handler took it.
-    pub fn run(
-        &mut self,
-        operation: &Operation,
-        timeout: Duration,
-    ) -> Result<(Outcome, bool), ServeError> {
+    pub fn run(&mut self, operation: &Operation, timeout: Duration) -> Result<Ran, ServeError> {
         self.stream.set_read_timeout(Some(timeout))?;
         let run = CliMessage::Run {
             operation: RunOperation::from(operation),
@@ -295,7 +303,14 @@ impl ControlChannel {
                     operation_id,
                     outcome,
                     handled,
-                }) if operation_id == operation.id => return Ok((outcome, handled)),
+                    peak_memory_bytes,
+                }) if operation_id == operation.id => {
+                    return Ok(Ran {
+                        outcome,
+                        handled,
+                        peak_memory_bytes,
+                    });
+                }
                 Some(_) => {}
                 None => return Err(ServeError::Closed),
             }
@@ -407,6 +422,7 @@ impl ControlClient {
                 operation_id,
                 outcome,
                 handled,
+                peak_memory_bytes: crate::memory::peak_bytes(),
             },
         )
     }
@@ -527,8 +543,9 @@ mod tests {
             assert!(control.next_operation().unwrap().is_none());
         });
         let mut control = server.accept_control(Duration::from_secs(5)).unwrap();
-        let (outcome, _) = control.run(&target, Duration::from_secs(5)).unwrap();
-        assert_eq!(outcome.status, 204);
+        let ran = control.run(&target, Duration::from_secs(5)).unwrap();
+        assert_eq!(ran.outcome.status, 204);
+        assert!(ran.peak_memory_bytes.is_some());
         control.shutdown();
         app.join().unwrap();
         assert!(server.divergence().unwrap().contains("database SELECT 1"));

@@ -6,6 +6,7 @@
 //! with `--json`.
 
 mod config;
+mod crash;
 mod error;
 mod sink;
 

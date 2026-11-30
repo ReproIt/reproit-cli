@@ -68,9 +68,10 @@ pub fn run_helper(args: &[String]) -> ExitCode {
     match run(Path::new(replay_dir), Path::new(project_root), app_argv) {
         Ok(code) => u8::try_from(code).map_or_else(
             |_| {
-                // An NTSTATUS such as 0xC0000135 (a DLL is missing or denied).
+                // An NTSTATUS such as 0xC0000005 (an access violation). The
+                // CLI reads the full code to tell how the app crashed.
                 eprintln!("error: sandbox: the app ended with status {code:#010x}");
-                ExitCode::from(1)
+                std::process::exit(i32::from_ne_bytes(code.to_ne_bytes()))
             },
             ExitCode::from,
         ),
