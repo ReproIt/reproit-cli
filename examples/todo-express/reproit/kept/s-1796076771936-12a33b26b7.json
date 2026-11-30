@@ -1,24 +1,22 @@
 {
-  "captured_at_ms": 1796066564076,
+  "captured_at_ms": 1796076771936,
   "children": [],
   "expected": {
     "body": {
       "encoding": "json",
       "value": {
-        "error": "internal"
+        "created_at": "2026-11-30T22:12:51.875Z",
+        "done": true,
+        "id": 1,
+        "title": "buy milk"
       }
     },
-    "body_digest": "sha256:8acd0d1a380c34d55a6170f3c247776bdc73f79594bc557399aead5bb6e38f9b",
-    "error": {
-      "error_type": "Error",
-      "frame": "src/routes.ts:131",
-      "message": "empty undo list",
-      "route": "POST /todos/undo-archive"
-    },
+    "body_digest": "sha256:b69cdb32fd13efb87cb6cb3c0aa72677713409b346b13687fab6cc7ed6265595",
+    "error": null,
     "headers": [
       [
         "content-length",
-        "20"
+        "79"
       ],
       [
         "content-type",
@@ -26,277 +24,24 @@
       ],
       [
         "etag",
-        "W/\"14-PZ1IdupV6YVjQh16M4blr0ZihAI\""
+        "W/\"4f-x3Rm5b1CgqW63Jvv0bBcPqeB7gc\""
       ],
       [
         "x-powered-by",
         "Express"
       ]
     ],
-    "status": 500
+    "status": 200
   },
-  "id": "f-1796066564076-234e8f089c",
-  "label": "failure",
+  "id": "s-1796076771936-12a33b26b7",
+  "label": "success",
   "ported": null,
-  "prefix": [
-    {
-      "effects": [
-        {
-          "call": {
-            "source": "wall"
-          },
-          "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
-          "kind": "clock",
-          "result": {
-            "ok": 1796066563990
-          },
-          "seq": 0
-        },
-        {
-          "call": {
-            "input_digest": "redacted-36b945a0ed794379296109444afc0c6d",
-            "key_digest": "redacted-36025017259646a7d48de3912fc128d4",
-            "op": "jwt_verify"
-          },
-          "call_key": "sha256:eaebdd6ad9777f387c38ff3cf4db2777d1a070565e19e4552bd0a11c19e1a0d1",
-          "kind": "crypto",
-          "result": {
-            "ok": {
-              "claims": {
-                "exp": 1796070163,
-                "sid": "e8de4f33-7ea0-457b-a9f7-94f83feaad39",
-                "sub": "89"
-              }
-            }
-          },
-          "seq": 1
-        },
-        {
-          "call": {
-            "args": [
-              "session:e8de4f33-7ea0-457b-a9f7-94f83feaad39"
-            ],
-            "command": "GET"
-          },
-          "call_key": "sha256:48f1fe9950a81a8248dc13c5349786b02c57ba6c539d5ef4fcddc07e9f43de71",
-          "kind": "cache",
-          "result": {
-            "ok": "89"
-          },
-          "seq": 2
-        },
-        {
-          "call": {
-            "params": [
-              89,
-              1761
-            ],
-            "sql": "UPDATE todos SET archived = TRUE WHERE id = $2 AND user_id = $1"
-          },
-          "call_key": "sha256:cb921621382babf50516d7a02c8ef744aacb549e9f724379340eb64efa3df09a",
-          "kind": "database",
-          "result": {
-            "ok": {
-              "command": "UPDATE",
-              "fields": [],
-              "rowCount": 1,
-              "rows": []
-            }
-          },
-          "seq": 3
-        }
-      ],
-      "id": "h19",
-      "input": {
-        "body": {
-          "encoding": "empty"
-        },
-        "headers": [
-          [
-            "host",
-            "127.0.0.1:18190"
-          ],
-          [
-            "user-agent",
-            "curl/8.7.1"
-          ],
-          [
-            "accept",
-            "*/*"
-          ],
-          [
-            "authorization",
-            "Bearer redacted-36b945a0ed794379296109444afc0c6d"
-          ]
-        ],
-        "method": "POST",
-        "path": "/todos/1761/archive"
-      },
-      "kind": "http",
-      "name": "POST /todos/:id/archive",
-      "outcome": {
-        "body": {
-          "encoding": "json",
-          "value": {
-            "archived": 1761
-          }
-        },
-        "body_digest": "sha256:8cffb92acce3b2aa51b53d4c41d8690bd8e8c84399ba3bc616b818a1161d5f8f",
-        "error": null,
-        "headers": [
-          [
-            "content-length",
-            "17"
-          ],
-          [
-            "content-type",
-            "application/json; charset=utf-8"
-          ],
-          [
-            "etag",
-            "W/\"11-XZ8GtpdT7/F601f/zmHV44lJCEI\""
-          ],
-          [
-            "x-powered-by",
-            "Express"
-          ]
-        ],
-        "status": 200
-      },
-      "parent": null
-    },
-    {
-      "effects": [
-        {
-          "call": {
-            "source": "wall"
-          },
-          "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
-          "kind": "clock",
-          "result": {
-            "ok": 1796066564044
-          },
-          "seq": 0
-        },
-        {
-          "call": {
-            "input_digest": "redacted-36b945a0ed794379296109444afc0c6d",
-            "key_digest": "redacted-36025017259646a7d48de3912fc128d4",
-            "op": "jwt_verify"
-          },
-          "call_key": "sha256:eaebdd6ad9777f387c38ff3cf4db2777d1a070565e19e4552bd0a11c19e1a0d1",
-          "kind": "crypto",
-          "result": {
-            "ok": {
-              "claims": {
-                "exp": 1796070163,
-                "sid": "e8de4f33-7ea0-457b-a9f7-94f83feaad39",
-                "sub": "89"
-              }
-            }
-          },
-          "seq": 1
-        },
-        {
-          "call": {
-            "args": [
-              "session:e8de4f33-7ea0-457b-a9f7-94f83feaad39"
-            ],
-            "command": "GET"
-          },
-          "call_key": "sha256:48f1fe9950a81a8248dc13c5349786b02c57ba6c539d5ef4fcddc07e9f43de71",
-          "kind": "cache",
-          "result": {
-            "ok": "89"
-          },
-          "seq": 2
-        },
-        {
-          "call": {
-            "params": [
-              89,
-              1761
-            ],
-            "sql": "UPDATE todos SET archived = FALSE WHERE id = $2 AND user_id = $1"
-          },
-          "call_key": "sha256:be16afba7fc6b82ecf2eab4e5ae99545b3335a2922fcc51142507c439e01f128",
-          "kind": "database",
-          "result": {
-            "ok": {
-              "command": "UPDATE",
-              "fields": [],
-              "rowCount": 1,
-              "rows": []
-            }
-          },
-          "seq": 3
-        }
-      ],
-      "id": "h21",
-      "input": {
-        "body": {
-          "encoding": "empty"
-        },
-        "headers": [
-          [
-            "host",
-            "127.0.0.1:18190"
-          ],
-          [
-            "user-agent",
-            "curl/8.7.1"
-          ],
-          [
-            "accept",
-            "*/*"
-          ],
-          [
-            "authorization",
-            "Bearer redacted-36b945a0ed794379296109444afc0c6d"
-          ]
-        ],
-        "method": "POST",
-        "path": "/todos/undo-archive"
-      },
-      "kind": "http",
-      "name": "POST /todos/undo-archive",
-      "outcome": {
-        "body": {
-          "encoding": "json",
-          "value": {
-            "restored": 1761
-          }
-        },
-        "body_digest": "sha256:bca5b599a914af3784da0eadb5043c409b4e695433af976556acc05d70106156",
-        "error": null,
-        "headers": [
-          [
-            "content-length",
-            "17"
-          ],
-          [
-            "content-type",
-            "application/json; charset=utf-8"
-          ],
-          [
-            "etag",
-            "W/\"11-ibJcW649s1LmG6sXEl93luGQg9Y\""
-          ],
-          [
-            "x-powered-by",
-            "Express"
-          ]
-        ],
-        "status": 200
-      },
-      "parent": null
-    }
-  ],
+  "prefix": [],
   "replayability": {
     "state": "complete"
   },
   "request_id": null,
-  "revision": "de195a5cb99b43fe6846c62dadb93c579f582ed0",
+  "revision": "4feb3546412e77e2a7f81cfebce0fff3d95230b1",
   "runtime": "node 26.8.1",
   "sdk_version": "0.1.0",
   "startup": {
@@ -397,10 +142,21 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-51b61973b2db27cb2fa89c816f8417a1"
+            "value": "redacted-45c44702db323ecc1c6090755745916f"
           }
         },
         "seq": 8
+      },
+      {
+        "call": {
+          "name": "EXAMPLE_CRASH_ROUTES"
+        },
+        "call_key": "sha256:80135da47d8a5997dcf763d65bda67d6c48c29cea554f49cf131cfb35abaab18",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 9
       },
       {
         "call": {
@@ -410,10 +166,10 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "postgres://redacted-00a1af2a2bfa03b71eab442ae41a1c23.invalid"
+            "value": "postgres://redacted-e631f6c1a162cc30770dd19f91ce3202.invalid"
           }
         },
-        "seq": 9
+        "seq": 10
       },
       {
         "call": {
@@ -430,7 +186,7 @@
             "rows": []
           }
         },
-        "seq": 10
+        "seq": 11
       },
       {
         "call": {
@@ -440,19 +196,8 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redis://redacted-76fe14e0a45f7ec90027d9c157b2bb79.invalid"
+            "value": "redis://redacted-d5ed7b350fc459b59dd6d93208f31161.invalid"
           }
-        },
-        "seq": 11
-      },
-      {
-        "call": {
-          "bytes": 4
-        },
-        "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
-        "kind": "random",
-        "result": {
-          "ok": "1b87c193"
         },
         "seq": 12
       },
@@ -463,9 +208,20 @@
         "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
         "kind": "random",
         "result": {
-          "ok": "4961c3a0"
+          "ok": "4ccf46d9"
         },
         "seq": 13
+      },
+      {
+        "call": {
+          "bytes": 4
+        },
+        "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
+        "kind": "random",
+        "result": {
+          "ok": "ffa64556"
+        },
+        "seq": 14
       },
       {
         "call": {
@@ -475,10 +231,10 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "http://redacted-f6eeadb854898de69dc49caa86581dc9.invalid"
+            "value": "http://redacted-fa3d134d57237fc2978c307fe9973eb9.invalid"
           }
         },
-        "seq": 14
+        "seq": 15
       },
       {
         "call": {
@@ -491,7 +247,7 @@
             "value": "us-east-1"
           }
         },
-        "seq": 15
+        "seq": 16
       },
       {
         "call": {
@@ -501,10 +257,10 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-c22046fdbbc27340bb3f59e5ba5ed0b1"
+            "value": "redacted-210c2dbff85b9b7809f0620bd8c393b2"
           }
         },
-        "seq": 16
+        "seq": 17
       },
       {
         "call": {
@@ -514,10 +270,10 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e2f3d9d48bbf567f33ff89d303095790"
+            "value": "redacted-6238cdf823564a0d5ba97cc65da86779"
           }
         },
-        "seq": 17
+        "seq": 18
       },
       {
         "call": {
@@ -527,10 +283,10 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-05cff502ebacac1f2647ab933d816df6"
+            "value": "redacted-54d968a9bf2bdec1fe94457f63ce00b7"
           }
         },
-        "seq": 18
+        "seq": 19
       },
       {
         "call": {
@@ -541,7 +297,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 19
+        "seq": 20
       },
       {
         "call": {
@@ -552,7 +308,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 20
+        "seq": 21
       },
       {
         "call": {
@@ -561,26 +317,15 @@
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
         "kind": "clock",
         "result": {
-          "ok": 1796066563264
+          "ok": 1796076771448
         },
-        "seq": 21
+        "seq": 22
       },
       {
         "call": {
           "name": "AWS_PROFILE"
         },
         "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 22
-      },
-      {
-        "call": {
-          "name": "AWS_SHARED_CREDENTIALS_FILE"
-        },
-        "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -589,33 +334,33 @@
       },
       {
         "call": {
+          "name": "AWS_SHARED_CREDENTIALS_FILE"
+        },
+        "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 24
+      },
+      {
+        "call": {
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 24
+        "seq": 25
       },
       {
         "call": {
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 25
-      },
-      {
-        "call": {
-          "name": "HOMEPATH"
-        },
-        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -624,9 +369,9 @@
       },
       {
         "call": {
-          "name": "HOMEDRIVE"
+          "name": "HOMEPATH"
         },
-        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -635,9 +380,9 @@
       },
       {
         "call": {
-          "name": "AWS_CONFIG_FILE"
+          "name": "HOMEDRIVE"
         },
-        "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -646,33 +391,33 @@
       },
       {
         "call": {
+          "name": "AWS_CONFIG_FILE"
+        },
+        "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 29
+      },
+      {
+        "call": {
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 29
+        "seq": 30
       },
       {
         "call": {
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 30
-      },
-      {
-        "call": {
-          "name": "HOMEPATH"
-        },
-        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -681,9 +426,9 @@
       },
       {
         "call": {
-          "name": "HOMEDRIVE"
+          "name": "HOMEPATH"
         },
-        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -692,33 +437,33 @@
       },
       {
         "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 33
+      },
+      {
+        "call": {
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 33
+        "seq": 34
       },
       {
         "call": {
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 34
-      },
-      {
-        "call": {
-          "name": "HOMEPATH"
-        },
-        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -727,9 +472,9 @@
       },
       {
         "call": {
-          "name": "HOMEDRIVE"
+          "name": "HOMEPATH"
         },
-        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -738,9 +483,9 @@
       },
       {
         "call": {
-          "name": "AWS_PROFILE"
+          "name": "HOMEDRIVE"
         },
-        "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -749,9 +494,9 @@
       },
       {
         "call": {
-          "name": "AWS_SHARED_CREDENTIALS_FILE"
+          "name": "AWS_PROFILE"
         },
-        "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -760,33 +505,33 @@
       },
       {
         "call": {
+          "name": "AWS_SHARED_CREDENTIALS_FILE"
+        },
+        "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 39
+      },
+      {
+        "call": {
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 39
+        "seq": 40
       },
       {
         "call": {
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 40
-      },
-      {
-        "call": {
-          "name": "HOMEPATH"
-        },
-        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -795,9 +540,9 @@
       },
       {
         "call": {
-          "name": "HOMEDRIVE"
+          "name": "HOMEPATH"
         },
-        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -806,9 +551,9 @@
       },
       {
         "call": {
-          "name": "AWS_CONFIG_FILE"
+          "name": "HOMEDRIVE"
         },
-        "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -817,33 +562,33 @@
       },
       {
         "call": {
+          "name": "AWS_CONFIG_FILE"
+        },
+        "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 44
+      },
+      {
+        "call": {
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 44
+        "seq": 45
       },
       {
         "call": {
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 45
-      },
-      {
-        "call": {
-          "name": "HOMEPATH"
-        },
-        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -852,9 +597,9 @@
       },
       {
         "call": {
-          "name": "HOMEDRIVE"
+          "name": "HOMEPATH"
         },
-        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -863,33 +608,33 @@
       },
       {
         "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 48
+      },
+      {
+        "call": {
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 48
+        "seq": 49
       },
       {
         "call": {
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 49
-      },
-      {
-        "call": {
-          "name": "HOMEPATH"
-        },
-        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -898,9 +643,9 @@
       },
       {
         "call": {
-          "name": "HOMEDRIVE"
+          "name": "HOMEPATH"
         },
-        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -909,9 +654,9 @@
       },
       {
         "call": {
-          "name": "AWS_PROFILE"
+          "name": "HOMEDRIVE"
         },
-        "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -920,9 +665,9 @@
       },
       {
         "call": {
-          "name": "AWS_SHARED_CREDENTIALS_FILE"
+          "name": "AWS_PROFILE"
         },
-        "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -931,33 +676,33 @@
       },
       {
         "call": {
+          "name": "AWS_SHARED_CREDENTIALS_FILE"
+        },
+        "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 54
+      },
+      {
+        "call": {
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 54
+        "seq": 55
       },
       {
         "call": {
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 55
-      },
-      {
-        "call": {
-          "name": "HOMEPATH"
-        },
-        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -966,9 +711,9 @@
       },
       {
         "call": {
-          "name": "HOMEDRIVE"
+          "name": "HOMEPATH"
         },
-        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -977,9 +722,9 @@
       },
       {
         "call": {
-          "name": "AWS_CONFIG_FILE"
+          "name": "HOMEDRIVE"
         },
-        "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -988,33 +733,33 @@
       },
       {
         "call": {
+          "name": "AWS_CONFIG_FILE"
+        },
+        "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 59
+      },
+      {
+        "call": {
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 59
+        "seq": 60
       },
       {
         "call": {
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 60
-      },
-      {
-        "call": {
-          "name": "HOMEPATH"
-        },
-        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1023,9 +768,9 @@
       },
       {
         "call": {
-          "name": "HOMEDRIVE"
+          "name": "HOMEPATH"
         },
-        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1034,33 +779,33 @@
       },
       {
         "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 63
+      },
+      {
+        "call": {
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 63
+        "seq": 64
       },
       {
         "call": {
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 64
-      },
-      {
-        "call": {
-          "name": "HOMEPATH"
-        },
-        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1069,9 +814,9 @@
       },
       {
         "call": {
-          "name": "HOMEDRIVE"
+          "name": "HOMEPATH"
         },
-        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1080,9 +825,9 @@
       },
       {
         "call": {
-          "name": "AWS_PROFILE"
+          "name": "HOMEDRIVE"
         },
-        "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1091,9 +836,9 @@
       },
       {
         "call": {
-          "name": "AWS_SHARED_CREDENTIALS_FILE"
+          "name": "AWS_PROFILE"
         },
-        "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1102,33 +847,33 @@
       },
       {
         "call": {
+          "name": "AWS_SHARED_CREDENTIALS_FILE"
+        },
+        "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 69
+      },
+      {
+        "call": {
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 69
+        "seq": 70
       },
       {
         "call": {
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 70
-      },
-      {
-        "call": {
-          "name": "HOMEPATH"
-        },
-        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1137,9 +882,9 @@
       },
       {
         "call": {
-          "name": "HOMEDRIVE"
+          "name": "HOMEPATH"
         },
-        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1148,9 +893,9 @@
       },
       {
         "call": {
-          "name": "AWS_CONFIG_FILE"
+          "name": "HOMEDRIVE"
         },
-        "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1159,33 +904,33 @@
       },
       {
         "call": {
+          "name": "AWS_CONFIG_FILE"
+        },
+        "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 74
+      },
+      {
+        "call": {
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 74
+        "seq": 75
       },
       {
         "call": {
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 75
-      },
-      {
-        "call": {
-          "name": "HOMEPATH"
-        },
-        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1194,9 +939,9 @@
       },
       {
         "call": {
-          "name": "HOMEDRIVE"
+          "name": "HOMEPATH"
         },
-        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1205,33 +950,33 @@
       },
       {
         "call": {
+          "name": "HOMEDRIVE"
+        },
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 78
+      },
+      {
+        "call": {
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 78
+        "seq": 79
       },
       {
         "call": {
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 79
-      },
-      {
-        "call": {
-          "name": "HOMEPATH"
-        },
-        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1240,9 +985,9 @@
       },
       {
         "call": {
-          "name": "HOMEDRIVE"
+          "name": "HOMEPATH"
         },
-        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1251,9 +996,9 @@
       },
       {
         "call": {
-          "name": "AWS_PROFILE"
+          "name": "HOMEDRIVE"
         },
-        "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1262,6 +1007,17 @@
       },
       {
         "call": {
+          "name": "AWS_PROFILE"
+        },
+        "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 83
+      },
+      {
+        "call": {
           "name": "AWS_SHARED_CREDENTIALS_FILE"
         },
         "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
@@ -1269,7 +1025,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 83
+        "seq": 84
       },
       {
         "call": {
@@ -1279,10 +1035,10 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 84
+        "seq": 85
       },
       {
         "call": {
@@ -1293,7 +1049,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 85
+        "seq": 86
       },
       {
         "call": {
@@ -1304,7 +1060,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 86
+        "seq": 87
       },
       {
         "call": {
@@ -1315,7 +1071,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 87
+        "seq": 88
       },
       {
         "call": {
@@ -1326,7 +1082,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 88
+        "seq": 89
       },
       {
         "call": {
@@ -1336,27 +1092,16 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 89
+        "seq": 90
       },
       {
         "call": {
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 90
-      },
-      {
-        "call": {
-          "name": "HOMEPATH"
-        },
-        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1365,6 +1110,17 @@
       },
       {
         "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 92
+      },
+      {
+        "call": {
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
@@ -1372,7 +1128,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 92
+        "seq": 93
       },
       {
         "call": {
@@ -1382,10 +1138,10 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 93
+        "seq": 94
       },
       {
         "call": {
@@ -1396,7 +1152,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 94
+        "seq": 95
       },
       {
         "call": {
@@ -1407,7 +1163,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 95
+        "seq": 96
       },
       {
         "call": {
@@ -1418,7 +1174,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 96
+        "seq": 97
       },
       {
         "call": {
@@ -1429,7 +1185,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 97
+        "seq": 98
       },
       {
         "call": {
@@ -1440,7 +1196,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 98
+        "seq": 99
       },
       {
         "call": {
@@ -1450,10 +1206,10 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 99
+        "seq": 100
       },
       {
         "call": {
@@ -1464,7 +1220,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 100
+        "seq": 101
       },
       {
         "call": {
@@ -1475,7 +1231,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 101
+        "seq": 102
       },
       {
         "call": {
@@ -1486,7 +1242,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 102
+        "seq": 103
       },
       {
         "call": {
@@ -1497,7 +1253,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 103
+        "seq": 104
       },
       {
         "call": {
@@ -1507,27 +1263,16 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 104
+        "seq": 105
       },
       {
         "call": {
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 105
-      },
-      {
-        "call": {
-          "name": "HOMEPATH"
-        },
-        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1536,6 +1281,17 @@
       },
       {
         "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 107
+      },
+      {
+        "call": {
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
@@ -1543,7 +1299,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 107
+        "seq": 108
       },
       {
         "call": {
@@ -1553,10 +1309,10 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 108
+        "seq": 109
       },
       {
         "call": {
@@ -1567,7 +1323,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 109
+        "seq": 110
       },
       {
         "call": {
@@ -1578,7 +1334,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 110
+        "seq": 111
       },
       {
         "call": {
@@ -1589,7 +1345,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 111
+        "seq": 112
       },
       {
         "call": {
@@ -1600,7 +1356,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 112
+        "seq": 113
       },
       {
         "call": {
@@ -1611,7 +1367,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 113
+        "seq": 114
       },
       {
         "call": {
@@ -1622,7 +1378,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 114
+        "seq": 115
       },
       {
         "call": {
@@ -1633,7 +1389,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 115
+        "seq": 116
       },
       {
         "call": {
@@ -1643,10 +1399,10 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 116
+        "seq": 117
       },
       {
         "call": {
@@ -1657,7 +1413,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 117
+        "seq": 118
       },
       {
         "call": {
@@ -1668,7 +1424,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 118
+        "seq": 119
       },
       {
         "call": {
@@ -1679,7 +1435,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 119
+        "seq": 120
       },
       {
         "call": {
@@ -1690,7 +1446,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 120
+        "seq": 121
       },
       {
         "call": {
@@ -1700,27 +1456,16 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 121
+        "seq": 122
       },
       {
         "call": {
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 122
-      },
-      {
-        "call": {
-          "name": "HOMEPATH"
-        },
-        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1729,6 +1474,17 @@
       },
       {
         "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 124
+      },
+      {
+        "call": {
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
@@ -1736,7 +1492,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 124
+        "seq": 125
       },
       {
         "call": {
@@ -1746,10 +1502,10 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 125
+        "seq": 126
       },
       {
         "call": {
@@ -1760,7 +1516,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 126
+        "seq": 127
       },
       {
         "call": {
@@ -1771,7 +1527,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 127
+        "seq": 128
       },
       {
         "call": {
@@ -1782,7 +1538,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 128
+        "seq": 129
       },
       {
         "call": {
@@ -1793,7 +1549,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 129
+        "seq": 130
       },
       {
         "call": {
@@ -1804,7 +1560,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 130
+        "seq": 131
       },
       {
         "call": {
@@ -1815,7 +1571,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 131
+        "seq": 132
       },
       {
         "call": {
@@ -1825,10 +1581,10 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 132
+        "seq": 133
       },
       {
         "call": {
@@ -1839,7 +1595,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 133
+        "seq": 134
       },
       {
         "call": {
@@ -1850,7 +1606,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 134
+        "seq": 135
       },
       {
         "call": {
@@ -1861,7 +1617,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 135
+        "seq": 136
       },
       {
         "call": {
@@ -1872,7 +1628,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 136
+        "seq": 137
       },
       {
         "call": {
@@ -1882,27 +1638,16 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 137
+        "seq": 138
       },
       {
         "call": {
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 138
-      },
-      {
-        "call": {
-          "name": "HOMEPATH"
-        },
-        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1911,6 +1656,17 @@
       },
       {
         "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 140
+      },
+      {
+        "call": {
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
@@ -1918,7 +1674,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 140
+        "seq": 141
       },
       {
         "call": {
@@ -1928,10 +1684,10 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 141
+        "seq": 142
       },
       {
         "call": {
@@ -1942,7 +1698,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 142
+        "seq": 143
       },
       {
         "call": {
@@ -1953,7 +1709,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 143
+        "seq": 144
       },
       {
         "call": {
@@ -1964,7 +1720,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 144
+        "seq": 145
       },
       {
         "call": {
@@ -1975,7 +1731,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 145
+        "seq": 146
       },
       {
         "call": {
@@ -1986,7 +1742,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 146
+        "seq": 147
       },
       {
         "call": {
@@ -1997,7 +1753,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 147
+        "seq": 148
       },
       {
         "call": {
@@ -2007,10 +1763,10 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 148
+        "seq": 149
       },
       {
         "call": {
@@ -2021,7 +1777,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 149
+        "seq": 150
       },
       {
         "call": {
@@ -2032,7 +1788,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 150
+        "seq": 151
       },
       {
         "call": {
@@ -2043,7 +1799,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 151
+        "seq": 152
       },
       {
         "call": {
@@ -2054,7 +1810,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 152
+        "seq": 153
       },
       {
         "call": {
@@ -2064,27 +1820,16 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 153
+        "seq": 154
       },
       {
         "call": {
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 154
-      },
-      {
-        "call": {
-          "name": "HOMEPATH"
-        },
-        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2093,6 +1838,17 @@
       },
       {
         "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 156
+      },
+      {
+        "call": {
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
@@ -2100,7 +1856,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 156
+        "seq": 157
       },
       {
         "call": {
@@ -2110,10 +1866,10 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 157
+        "seq": 158
       },
       {
         "call": {
@@ -2124,7 +1880,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 158
+        "seq": 159
       },
       {
         "call": {
@@ -2135,7 +1891,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 159
+        "seq": 160
       },
       {
         "call": {
@@ -2146,7 +1902,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 160
+        "seq": 161
       },
       {
         "call": {
@@ -2157,7 +1913,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 161
+        "seq": 162
       },
       {
         "call": {
@@ -2168,7 +1924,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 162
+        "seq": 163
       },
       {
         "call": {
@@ -2177,9 +1933,9 @@
         "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
         "kind": "random",
         "result": {
-          "ok": "ebb177b5076d92d660dee42b58749d2a"
+          "ok": "6c673ac1e31c005b4cb65ff986af709d"
         },
-        "seq": 163
+        "seq": 164
       },
       {
         "call": {
@@ -2190,7 +1946,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 164
+        "seq": 165
       },
       {
         "call": {
@@ -2201,7 +1957,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 165
+        "seq": 166
       },
       {
         "call": {
@@ -2211,10 +1967,10 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 166
+        "seq": 167
       },
       {
         "call": {
@@ -2225,7 +1981,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 167
+        "seq": 168
       },
       {
         "call": {
@@ -2236,7 +1992,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 168
+        "seq": 169
       },
       {
         "call": {
@@ -2247,7 +2003,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 169
+        "seq": 170
       },
       {
         "call": {
@@ -2258,7 +2014,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 170
+        "seq": 171
       },
       {
         "call": {
@@ -2268,27 +2024,16 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 171
+        "seq": 172
       },
       {
         "call": {
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 172
-      },
-      {
-        "call": {
-          "name": "HOMEPATH"
-        },
-        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2297,6 +2042,17 @@
       },
       {
         "call": {
+          "name": "HOMEPATH"
+        },
+        "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "kind": "env",
+        "result": {
+          "error": "not_present"
+        },
+        "seq": 174
+      },
+      {
+        "call": {
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
@@ -2304,7 +2060,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 174
+        "seq": 175
       },
       {
         "call": {
@@ -2314,10 +2070,10 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-e1f105d01b53af24462c1d79011a8024"
+            "value": "redacted-88e977c3bc4d782d7c51b6768514c339"
           }
         },
-        "seq": 175
+        "seq": 176
       },
       {
         "call": {
@@ -2328,7 +2084,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 176
+        "seq": 177
       },
       {
         "call": {
@@ -2339,7 +2095,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 177
+        "seq": 178
       },
       {
         "call": {
@@ -2349,17 +2105,6 @@
         "kind": "env",
         "result": {
           "error": "not_present"
-        },
-        "seq": 178
-      },
-      {
-        "call": {
-          "source": "wall"
-        },
-        "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
-        "kind": "clock",
-        "result": {
-          "ok": 1796066563271
         },
         "seq": 179
       },
@@ -2370,9 +2115,20 @@
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
         "kind": "clock",
         "result": {
-          "ok": 1796066563271
+          "ok": 1796076771456
         },
         "seq": 180
+      },
+      {
+        "call": {
+          "source": "wall"
+        },
+        "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+        "kind": "clock",
+        "result": {
+          "ok": 1796076771456
+        },
+        "seq": 181
       },
       {
         "call": {
@@ -2382,7 +2138,7 @@
           "headers": [
             [
               "amz-sdk-invocation-id",
-              "ebb177b5-076d-42d6-a0de-e42b58749d2a"
+              "6c673ac1-e31c-405b-8cb6-5ff986af709d"
             ],
             [
               "amz-sdk-request",
@@ -2390,7 +2146,7 @@
             ],
             [
               "authorization",
-              "AWS4-HMAC-SHA256 redacted-6422473570e2695f49c7962b6c042f91"
+              "AWS4-HMAC-SHA256 redacted-5d9b2665792eec1dbdc0e83d55b8ec1a"
             ],
             [
               "content-type",
@@ -2410,7 +2166,7 @@
             ],
             [
               "x-amz-date",
-              "20261130T192243Z"
+              "20261130T221251Z"
             ],
             [
               "x-amz-user-agent",
@@ -2418,15 +2174,14 @@
             ]
           ],
           "method": "PUT",
-          "url": "http://redacted-f6eeadb854898de69dc49caa86581dc9.invalid/redacted-05cff502ebacac1f2647ab933d816df6/"
+          "url": "http://redacted-fa3d134d57237fc2978c307fe9973eb9.invalid/redacted-54d968a9bf2bdec1fe94457f63ce00b7/"
         },
-        "call_key": "sha256:152003d73ee5faecba82156b66e0fb9dc6a2c2aa057ce7bb7120732c2ea10281",
+        "call_key": "sha256:958976cb394133fb6e68df5a307d0124c3053056c4a2fbc4cc1ab8e74b20277f",
         "kind": "http",
         "result": {
           "ok": {
             "body": {
-              "encoding": "text",
-              "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>BucketAlreadyOwnedByYou</Code><Message>Your previous request to create the named bucket succeeded and you already own it.</Message><BucketName>redacted-05cff502ebacac1f2647ab933d816df6</BucketName><Resource>/redacted-05cff502ebacac1f2647ab933d816df6/</Resource><RequestId>18ECE905F99333DF</RequestId><HostId>dd9025bab4ad464b049177c95eb6ebf374d3b3fd1af9251148b658df7ac2e3e8</HostId></Error>"
+              "encoding": "empty"
             },
             "headers": [
               [
@@ -2435,15 +2190,15 @@
               ],
               [
                 "content-length",
-                "381"
-              ],
-              [
-                "content-type",
-                "application/xml"
+                "0"
               ],
               [
                 "date",
-                "Mon, 30 Nov 2026 19:22:43 GMT"
+                "Mon, 30 Nov 2026 22:12:51 GMT"
+              ],
+              [
+                "location",
+                "/redacted-54d968a9bf2bdec1fe94457f63ce00b7"
               ],
               [
                 "server",
@@ -2463,7 +2218,7 @@
               ],
               [
                 "x-amz-request-id",
-                "18ECE905F99333DF"
+                "18ECF24EC0D5E81A"
               ],
               [
                 "x-content-type-options",
@@ -2471,21 +2226,21 @@
               ],
               [
                 "x-ratelimit-limit",
-                "1936"
+                "1890"
               ],
               [
                 "x-ratelimit-remaining",
-                "1936"
+                "1890"
               ],
               [
                 "x-xss-protection",
                 "1; mode=block"
               ]
             ],
-            "status": 409
+            "status": 200
           }
         },
-        "seq": 181
+        "seq": 182
       },
       {
         "call": {
@@ -2494,9 +2249,9 @@
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
         "kind": "clock",
         "result": {
-          "ok": 1796066563290
+          "ok": 1796076771476
         },
-        "seq": 182
+        "seq": 183
       },
       {
         "call": {
@@ -2506,10 +2261,10 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "http://redacted-ed8fca4fba219510e7db3578f59231eb.invalid"
+            "value": "http://redacted-61e900081442e45c3f6e5ed055e6cc51.invalid"
           }
         },
-        "seq": 183
+        "seq": 184
       },
       {
         "call": {
@@ -2519,10 +2274,10 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-36025017259646a7d48de3912fc128d4"
+            "value": "redacted-6d8310b6f2ac0d28707cd316eab9149f"
           }
         },
-        "seq": 184
+        "seq": 185
       },
       {
         "call": {
@@ -2533,7 +2288,7 @@
         "result": {
           "error": "not_present"
         },
-        "seq": 185
+        "seq": 186
       },
       {
         "call": {
@@ -2548,10 +2303,10 @@
         "result": {
           "ok": [
             "jobs",
-            "{\"job\":\"todo_created\",\"id\":\"h9/j0\",\"parent\":\"h9\",\"payload\":{\"type\":\"todo_created\",\"todo_id\":1761,\"user_id\":89}}"
+            "{\"job\":\"todo_created\",\"id\":\"h9/j0\",\"parent\":\"h9\",\"payload\":{\"type\":\"todo_created\",\"todo_id\":1,\"user_id\":1}}"
           ]
         },
-        "seq": 186
+        "seq": 187
       }
     ],
     "id": "startup",
@@ -2578,24 +2333,24 @@
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
         "kind": "clock",
         "result": {
-          "ok": 1796066564068
+          "ok": 1796076771930
         },
         "seq": 0
       },
       {
         "call": {
-          "input_digest": "redacted-36b945a0ed794379296109444afc0c6d",
-          "key_digest": "redacted-36025017259646a7d48de3912fc128d4",
+          "input_digest": "redacted-83418860538ed847270df1bc7d08c1cf",
+          "key_digest": "redacted-6d8310b6f2ac0d28707cd316eab9149f",
           "op": "jwt_verify"
         },
-        "call_key": "sha256:eaebdd6ad9777f387c38ff3cf4db2777d1a070565e19e4552bd0a11c19e1a0d1",
+        "call_key": "sha256:2ceae8adadb05a71f9d9c7afc92db8ef40978e6fea358aa4026697f048bfca25",
         "kind": "crypto",
         "result": {
           "ok": {
             "claims": {
-              "exp": 1796070163,
-              "sid": "e8de4f33-7ea0-457b-a9f7-94f83feaad39",
-              "sub": "89"
+              "exp": 1796080371,
+              "sid": "608c7b87-d213-46cd-87b6-1aba83da8e73",
+              "sub": "1"
             }
           }
         },
@@ -2604,33 +2359,77 @@
       {
         "call": {
           "args": [
-            "session:e8de4f33-7ea0-457b-a9f7-94f83feaad39"
+            "session:608c7b87-d213-46cd-87b6-1aba83da8e73"
           ],
           "command": "GET"
         },
-        "call_key": "sha256:48f1fe9950a81a8248dc13c5349786b02c57ba6c539d5ef4fcddc07e9f43de71",
+        "call_key": "sha256:eec83c5de5da6fbf93fc63facfd0b1f0c1129d6aa670832c6f2c1f19c7da256f",
         "kind": "cache",
         "result": {
-          "ok": "89"
+          "ok": "1"
         },
         "seq": 2
       },
       {
         "call": {
-          "name": "FORCE_COLOR"
+          "params": [
+            1,
+            1,
+            true
+          ],
+          "sql": "UPDATE todos SET done = $3 WHERE id = $2 AND user_id = $1 RETURNING id, user_id, title, done, created_at"
         },
-        "call_key": "sha256:8899505ea28e9e5ddc8305c9c39d82e3bf0622788db60770a59a1cbf965967cf",
-        "kind": "env",
+        "call_key": "sha256:922d9b941a9f5d4e9474365b63ccba088579f5077b617d1ee01b49ad9b3549e1",
+        "kind": "database",
         "result": {
-          "error": "not_present"
+          "ok": {
+            "command": "UPDATE",
+            "fields": [
+              {
+                "dataTypeID": 20,
+                "name": "id"
+              },
+              {
+                "dataTypeID": 20,
+                "name": "user_id"
+              },
+              {
+                "dataTypeID": 25,
+                "name": "title"
+              },
+              {
+                "dataTypeID": 16,
+                "name": "done"
+              },
+              {
+                "dataTypeID": 1184,
+                "name": "created_at"
+              }
+            ],
+            "rowCount": 1,
+            "rows": [
+              {
+                "created_at": {
+                  "$date": "2026-11-30T22:12:51.875Z"
+                },
+                "done": true,
+                "id": "1",
+                "title": "buy milk",
+                "user_id": "1"
+              }
+            ]
+          }
         },
         "seq": 3
       }
     ],
-    "id": "h22",
+    "id": "h11",
     "input": {
       "body": {
-        "encoding": "empty"
+        "encoding": "json",
+        "value": {
+          "done": true
+        }
       },
       "headers": [
         [
@@ -2647,32 +2446,38 @@
         ],
         [
           "authorization",
-          "Bearer redacted-36b945a0ed794379296109444afc0c6d"
+          "Bearer redacted-83418860538ed847270df1bc7d08c1cf"
+        ],
+        [
+          "content-type",
+          "application/json"
+        ],
+        [
+          "content-length",
+          "13"
         ]
       ],
-      "method": "POST",
-      "path": "/todos/undo-archive"
+      "method": "PATCH",
+      "path": "/todos/1"
     },
     "kind": "http",
-    "name": "POST /todos/undo-archive",
+    "name": "PATCH /todos/:id",
     "outcome": {
       "body": {
         "encoding": "json",
         "value": {
-          "error": "internal"
+          "created_at": "2026-11-30T22:12:51.875Z",
+          "done": true,
+          "id": 1,
+          "title": "buy milk"
         }
       },
-      "body_digest": "sha256:8acd0d1a380c34d55a6170f3c247776bdc73f79594bc557399aead5bb6e38f9b",
-      "error": {
-        "error_type": "Error",
-        "frame": "src/routes.ts:131",
-        "message": "empty undo list",
-        "route": "POST /todos/undo-archive"
-      },
+      "body_digest": "sha256:b69cdb32fd13efb87cb6cb3c0aa72677713409b346b13687fab6cc7ed6265595",
+      "error": null,
       "headers": [
         [
           "content-length",
-          "20"
+          "79"
         ],
         [
           "content-type",
@@ -2680,14 +2485,14 @@
         ],
         [
           "etag",
-          "W/\"14-PZ1IdupV6YVjQh16M4blr0ZihAI\""
+          "W/\"4f-x3Rm5b1CgqW63Jvv0bBcPqeB7gc\""
         ],
         [
           "x-powered-by",
           "Express"
         ]
       ],
-      "status": 500
+      "status": 200
     },
     "parent": null
   }
