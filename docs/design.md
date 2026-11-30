@@ -1216,9 +1216,10 @@ for each.
       as PID 1 ignores the `SIGSEGV` that the route sends with `kill`.
     - MinIO images are no longer on Docker Hub, so the kind test uses S3Mock
       behind the same service name.
-    - Kubernetes reports `OOMKilled` only when the main process is the
-      victim. When the kernel kills only the app, `reproit run` exits with
-      137, and the test accepts that.
+    - Kubernetes in kind does not always see the cgroup OOM event, so it can
+      report the reason `Error`. The test runs the app as the main process
+      and requires exit 137 and a kernel log line that the kernel killed the
+      app for memory after the request.
     - The proxy can route to the previous container for a moment, so the
       script waits for three good health checks in a row.
 79. **Gap found: the success corpus is not wired.** "Minimize" asks to keep

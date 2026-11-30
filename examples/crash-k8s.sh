@@ -57,6 +57,7 @@ kubectl delete pod "todo-$SERVICE" --ignore-not-found >/dev/null
 sed -e "s/APP/$SERVICE/g" -e "s/__REVISION__/$REVISION/" -e "s|__COMMAND__|$COMMAND|" "$EXAMPLES/crash/k8s-app.yaml" | kubectl apply -f - >/dev/null
 kubectl wait --for=condition=Ready "pod/todo-$SERVICE" --timeout=600s >/dev/null
 before="$(list | jq '[.[] | select(.route == "GET /crash/memory")] | length')"
+SENT="$(date +%s)"
 kubectl run "curl-$SERVICE" --rm -i --restart=Never --image=curlimages/curl:8.11.1 --quiet -- \
   curl -s -m 60 "http://$(kubectl get pod "todo-$SERVICE" -o jsonpath='{.status.podIP}'):8080/crash/memory" \
   >/dev/null 2>&1 || true
@@ -66,9 +67,13 @@ for _ in $(seq 1 120); do
   [ -n "$reason" ] && break
   sleep 0.5
 done
-[ "$reason" = OOMKilled ] ||
-  fail "the container was not OOMKilled (${reason:-none}, exit ${code:-none})"
-pass "the container was OOMKilled (exit $code) and restarted with its emptyDir journal"
+# Kubernetes in kind does not always see the cgroup OOM event, so the reason
+# can be Error. The kernel log is the proof that the kernel killed the app.
+[ "$code" = 137 ] || fail "the container did not end by SIGKILL (${reason:-none}, exit ${code:-none})"
+KILLED="$(journalctl -k --no-pager --since "@$SENT" |
+  grep -E "Memory cgroup out of memory: Killed process [0-9]+ \((todo-axum|node)" | head -1)"
+[ -n "$KILLED" ] || fail "no kernel out-of-memory kill of the app after the request"
+pass "the kernel killed the app for memory (${KILLED##*: }) and the pod restarted with its emptyDir journal"
 kubectl wait --for=condition=Ready "pod/todo-$SERVICE" --timeout=600s >/dev/null
 for _ in $(seq 1 60); do
   after="$(list | jq '[.[] | select(.route == "GET /crash/memory")] | length')"

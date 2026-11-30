@@ -4,10 +4,9 @@ start = "../../target/debug/todo-axum"
 port = 8080
 
 [sink]
-kind = "s3"
-url = "s3://captures/todo-axum"
-endpoint = "http://minio.reproit.localhost"
-region = "us-east-1"
+kind = "gcs"
+url = "gs://captures/sinks-22762"
+endpoint = "http://gcs.reproit.localhost"
 
 [compare]
 ignore = []
