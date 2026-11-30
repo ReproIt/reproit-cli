@@ -17,6 +17,7 @@ reproit-record.workspace = true
 clap = { version = "4.6.6", features = ["derive"] }
 getrandom = "0.4.3"
 hex.workspace = true
+regex = "1.13.2"
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3.27.0"

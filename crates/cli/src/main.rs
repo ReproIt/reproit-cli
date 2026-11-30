@@ -18,7 +18,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-use crate::commands::{check, init, list};
+use crate::commands::{check, init, keep, list};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -42,6 +42,8 @@ enum Command {
     List(list::Args),
     /// Replay kept checks or captures and compare their outcomes.
     Check(check::Args),
+    /// Keep a capture as a check in reproit/kept/.
+    Keep(keep::Args),
 }
 
 fn main() -> ExitCode {
@@ -54,6 +56,7 @@ fn main() -> ExitCode {
         Command::Init(args) => init::run(args, cli.json),
         Command::List(args) => list::run(args, cli.json),
         Command::Check(args) => check::run(args, cli.json),
+        Command::Keep(args) => keep::run(args, cli.json),
     };
     result.unwrap_or_else(|error| {
         eprintln!("error: {error}");

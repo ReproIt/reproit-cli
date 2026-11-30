@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use reproit_record::{Capture, decode_capture};
+use reproit_record::{Capture, decode_capture, encode_capture};
 
 use crate::config::Project;
 use crate::error::CliError;
@@ -81,6 +81,36 @@ pub fn stored(project: &Project) -> Result<Vec<Capture>, CliError> {
     }
     captures.sort_by_key(|capture| std::cmp::Reverse(capture.captured_at_ms));
     Ok(captures)
+}
+
+/// Writes a kept check atomically.
+pub fn write_kept(project: &Project, capture: &Capture) -> Result<PathBuf, CliError> {
+    let bytes = encode_capture(capture).map_err(|e| CliError::Capture {
+        id: capture.id.to_string(),
+        reason: e.to_string(),
+    })?;
+    let path = project.kept_path(capture.id.as_str());
+    let dir = project.kept_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| CliError::io(&dir.display().to_string(), &e))?;
+    let partial = path.with_extension("partial");
+    let pretty = pretty_json(&bytes);
+    std::fs::write(&partial, pretty)
+        .map_err(|e| CliError::io(&partial.display().to_string(), &e))?;
+    std::fs::rename(&partial, &path).map_err(|e| CliError::io(&path.display().to_string(), &e))?;
+    Ok(path)
+}
+
+/// Kept checks are reviewed in pull requests, so they are stored indented.
+fn pretty_json(canonical: &[u8]) -> Vec<u8> {
+    serde_json::from_slice::<serde_json::Value>(canonical)
+        .and_then(|value| serde_json::to_vec_pretty(&value))
+        .map_or_else(
+            |_| canonical.to_vec(),
+            |mut bytes| {
+                bytes.push(b'\n');
+                bytes
+            },
+        )
 }
 
 fn all_ids(project: &Project) -> Result<Vec<String>, CliError> {
