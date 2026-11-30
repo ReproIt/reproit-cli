@@ -1,0 +1,383 @@
+//! `reproit init`: detects the framework and writes `reproit.toml`. For Rust
+//! it also writes `clippy.toml` (the ban list that makes the compiler enforce
+//! complete capture), `build.rs` (the git revision), and offline `sqlx`
+//! builds. For TypeScript it adds the register import. It lists the
+//! dependencies it knows the SDK does not hook.
+
+use std::io::{BufRead, IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use reproit_record::config::{FILE_NAME, JsonPath};
+
+use crate::error::CliError;
+
+#[derive(clap::Args, Debug)]
+pub struct Args {
+    /// A body field rule to redact, for example `$.email`. Repeat it. Without
+    /// it, init asks, or uses `$.email`, `$.password`, and `$.token`.
+    #[arg(long = "redact")]
+    pub redact: Vec<String>,
+    /// The project directory.
+    #[arg(long, default_value = ".")]
+    pub dir: PathBuf,
+}
+
+const DEFAULT_FIELDS: [&str; 3] = ["$.email", "$.password", "$.token"];
+
+/// A raw call, the crate that must be a dependency for the path to resolve,
+/// and the replacement.
+const RUST_BANS: &[(&str, &str, &str)] = &[
+    ("std::time::SystemTime::now", "std", "reproit::time::now"),
+    (
+        "std::time::Instant::now",
+        "std",
+        "reproit::time::Instant::now",
+    ),
+    ("std::env::var", "std", "reproit::env::var"),
+    ("std::env::var_os", "std", "reproit::env::var"),
+    ("std::thread::sleep", "std", "reproit::time::sleep"),
+    ("chrono::Utc::now", "chrono", "reproit::time::utc"),
+    ("chrono::Local::now", "chrono", "reproit::time::utc"),
+    ("tokio::time::sleep", "tokio", "reproit::time::sleep"),
+    ("tokio::time::timeout", "tokio", "reproit::time::timeout"),
+    ("tokio::time::interval", "tokio", "reproit::time::interval"),
+    (
+        "tokio::time::Instant::now",
+        "tokio",
+        "reproit::time::Instant::now",
+    ),
+    ("tokio::spawn", "tokio", "reproit::spawn"),
+    ("tokio::task::spawn", "tokio", "reproit::spawn"),
+    ("uuid::Uuid::new_v4", "uuid", "reproit::uuid::new_v4"),
+    ("rand::random", "rand", "reproit::rand::u64"),
+    ("rand::rng", "rand", "reproit::rand::fill"),
+    ("rand::thread_rng", "rand", "reproit::rand::fill"),
+    ("getrandom::fill", "getrandom", "reproit::rand::fill"),
+    ("sqlx::query", "sqlx", "reproit::sqlx::query"),
+    ("sqlx::query_as", "sqlx", "reproit::sqlx::query"),
+    ("sqlx::raw_sql", "sqlx", "reproit::sqlx::raw_sql"),
+    (
+        "sqlx::Pool::connect",
+        "sqlx",
+        "reproit::sqlx::PgPool::connect",
+    ),
+    (
+        "sqlx::pool::PoolOptions::connect",
+        "sqlx",
+        "reproit::sqlx::PgPool::connect_with",
+    ),
+    (
+        "redis::Client::open",
+        "redis",
+        "reproit::redis::Client::open",
+    ),
+    ("redis::cmd", "redis", "reproit::redis::cmd"),
+    (
+        "reqwest::Client::execute",
+        "reqwest",
+        "reproit::http::Client::execute",
+    ),
+    (
+        "reqwest::RequestBuilder::send",
+        "reqwest",
+        "reproit::http::RequestBuilder::send",
+    ),
+    ("reqwest::get", "reqwest", "reproit::http::Client"),
+    (
+        "jsonwebtoken::encode",
+        "jsonwebtoken",
+        "reproit::crypto::jwt_encode",
+    ),
+    (
+        "jsonwebtoken::decode",
+        "jsonwebtoken",
+        "reproit::crypto::jwt_decode",
+    ),
+    (
+        "argon2::PasswordHasher::hash_password",
+        "argon2",
+        "reproit::crypto::argon2_hash",
+    ),
+    (
+        "argon2::PasswordVerifier::verify_password",
+        "argon2",
+        "reproit::crypto::argon2_verify",
+    ),
+    ("axum::serve", "axum", "reproit::serve"),
+];
+
+const RUST_BANNED_TYPES: &[(&str, &str, &str)] = &[
+    ("rand::rngs::OsRng", "rand", "reproit::rand::fill"),
+    ("rand::rngs::ThreadRng", "rand", "reproit::rand::fill"),
+];
+
+/// Dependencies that do I/O the SDK does not hook yet.
+const UNHOOKED_RUST: &[&str] = &[
+    "diesel",
+    "sea-orm",
+    "mongodb",
+    "tokio-postgres",
+    "mysql_async",
+    "lapin",
+    "rdkafka",
+    "tonic",
+    "aws-sdk-s3",
+    "aws-config",
+    "hyper",
+    "ureq",
+    "surf",
+    "isahc",
+    "fred",
+];
+const UNHOOKED_NODE: &[&str] = &[
+    "mongoose",
+    "kafkajs",
+    "amqplib",
+    "@grpc/grpc-js",
+    "node-fetch",
+    "axios",
+    "got",
+    "better-sqlite3",
+    "sqlite3",
+    "@prisma/client",
+    "nodemailer",
+];
+
+const BUILD_RS: &str = r#"//! Embeds the git revision, so every capture names the build that made it.
+//! Written by `reproit init`.
+
+use std::process::Command;
+
+fn main() {
+    let revision = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .unwrap_or_default();
+    println!("cargo:rustc-env=REPROIT_REVISION={revision}");
+    println!("cargo:rerun-if-env-changed=GIT_DIR");
+}
+"#;
+
+pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
+    let dir = &args.dir;
+    let fields = redact_fields(&args.redact)?;
+    let mut written = Vec::new();
+    let unhooked = if dir.join("Cargo.toml").is_file() {
+        let manifest = read(&dir.join("Cargo.toml"))?;
+        written.extend(init_rust(dir, &manifest, &fields)?);
+        dependencies_in(&manifest, UNHOOKED_RUST)
+    } else if dir.join("package.json").is_file() {
+        let package = read(&dir.join("package.json"))?;
+        written.extend(init_node(dir, &package, &fields)?);
+        dependencies_in(&package, UNHOOKED_NODE)
+    } else {
+        return Err(CliError::Usage(format!(
+            "{} has no Cargo.toml or package.json",
+            dir.display()
+        )));
+    };
+    written.extend(ignore_local_store(dir)?);
+    if json {
+        let report = serde_json::json!({ "written": written, "unhooked": unhooked });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
+    } else {
+        for path in &written {
+            println!("wrote {path}");
+        }
+        for name in &unhooked {
+            println!(
+                "warning: {name} does I/O that Repro It does not record; replay reports it as diverged"
+            );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn redact_fields(given: &[String]) -> Result<Vec<String>, CliError> {
+    let mut fields = given.to_vec();
+    if fields.is_empty() && std::io::stdin().is_terminal() {
+        print!("Body fields to redact [{}]: ", DEFAULT_FIELDS.join(", "));
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        let _ = std::io::stdin().lock().read_line(&mut line);
+        fields = line
+            .split([',', ' '])
+            .filter(|f| !f.is_empty())
+            .map(str::to_owned)
+            .collect();
+    }
+    if fields.is_empty() {
+        fields = DEFAULT_FIELDS.map(str::to_owned).to_vec();
+    }
+    for field in &fields {
+        JsonPath::try_from(field.clone()).map_err(CliError::Usage)?;
+    }
+    Ok(fields)
+}
+
+fn init_rust(dir: &Path, manifest: &str, fields: &[String]) -> Result<Vec<String>, CliError> {
+    let name = package_name(manifest).unwrap_or_else(|| "app".into());
+    let mut written = Vec::new();
+    let config = format!(
+        "[app]\nbuild = \"cargo build\"\nstart = \"./target/debug/{name}\"\nport = 8080\n\n\
+         [compare]\nignore = []\n\n[redact]\nfields = {}\n",
+        toml_list(fields)
+    );
+    written.extend(write_new(&dir.join(FILE_NAME), &config)?);
+    written.extend(write_new(&dir.join("clippy.toml"), &clippy_toml(manifest))?);
+    written.extend(write_new(&dir.join("build.rs"), BUILD_RS)?);
+    if has_dependency(manifest, "sqlx") {
+        let cargo_config =
+            "[env]\n# Build sqlx query macros without a database.\nSQLX_OFFLINE = \"true\"\n";
+        written.extend(write_new(
+            &dir.join(".cargo").join("config.toml"),
+            cargo_config,
+        )?);
+    }
+    Ok(written)
+}
+
+/// The ban list, limited to crates the app depends on: clippy rejects a path
+/// it cannot resolve.
+pub fn clippy_toml(manifest: &str) -> String {
+    let present = |krate: &str| krate == "std" || has_dependency(manifest, krate);
+    let entry = |(path, _, replacement): &(&str, &str, &str)| {
+        format!(
+            "  {{ path = \"{path}\", reason = \"use {replacement}, so Repro It records it\" }},\n"
+        )
+    };
+    let methods: String = RUST_BANS
+        .iter()
+        .filter(|b| present(b.1))
+        .map(entry)
+        .collect();
+    let types: String = RUST_BANNED_TYPES
+        .iter()
+        .filter(|b| present(b.1))
+        .map(entry)
+        .collect();
+    format!(
+        "# Written by `reproit init`. Every call from outside the process must go\n\
+         # through a Repro It hook, so capture is complete.\n\
+         disallowed-methods = [\n{methods}]\ndisallowed-types = [\n{types}]\n"
+    )
+}
+
+fn init_node(dir: &Path, package: &str, fields: &[String]) -> Result<Vec<String>, CliError> {
+    let value: serde_json::Value =
+        serde_json::from_str(package).map_err(|e| CliError::Usage(format!("package.json: {e}")))?;
+    let entry = value["main"].as_str().unwrap_or("src/server.ts").to_owned();
+    let mut written = Vec::new();
+    let config = format!(
+        "[app]\nstart = \"node {entry}\"\nport = 8080\n\n[compare]\nignore = []\n\n\
+         [redact]\nfields = {}\n",
+        toml_list(fields)
+    );
+    written.extend(write_new(&dir.join(FILE_NAME), &config)?);
+    let entry_path = dir.join(&entry);
+    if entry_path.is_file() {
+        let source = read(&entry_path)?;
+        if !source.contains("@reproit/sdk/register") {
+            let updated = format!("import \"@reproit/sdk/register\";\n{source}");
+            std::fs::write(&entry_path, updated).map_err(|e| CliError::io(&entry, &e))?;
+            written.push(entry);
+        }
+    }
+    Ok(written)
+}
+
+fn ignore_local_store(dir: &Path) -> Result<Vec<String>, CliError> {
+    let path = dir.join(".gitignore");
+    let current = std::fs::read_to_string(&path).unwrap_or_default();
+    if current.lines().any(|line| line.trim() == ".reproit/") {
+        return Ok(Vec::new());
+    }
+    let separator = if current.is_empty() || current.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    std::fs::write(&path, format!("{current}{separator}.reproit/\n"))
+        .map_err(|e| CliError::io(".gitignore", &e))?;
+    Ok(vec![".gitignore".into()])
+}
+
+/// Writes a file only when it does not exist yet, so init never overwrites
+/// the user's work.
+fn write_new(path: &Path, text: &str) -> Result<Option<String>, CliError> {
+    if path.exists() {
+        return Ok(None);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| CliError::io(&parent.display().to_string(), &e))?;
+    }
+    std::fs::write(path, text).map_err(|e| CliError::io(&path.display().to_string(), &e))?;
+    Ok(Some(path.display().to_string()))
+}
+
+fn read(path: &Path) -> Result<String, CliError> {
+    std::fs::read_to_string(path).map_err(|e| CliError::io(&path.display().to_string(), &e))
+}
+
+fn toml_list(items: &[String]) -> String {
+    let quoted: Vec<String> = items.iter().map(|item| format!("\"{item}\"")).collect();
+    format!("[{}]", quoted.join(", "))
+}
+
+fn package_name(manifest: &str) -> Option<String> {
+    manifest
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("name"))
+        .and_then(|rest| rest.split('"').nth(1))
+        .map(str::to_owned)
+}
+
+/// A crate in the manifest's dependency tables, by line prefix. The manifest
+/// is user input, so this only reads names and never fails.
+fn has_dependency(manifest: &str, krate: &str) -> bool {
+    manifest.lines().any(|line| {
+        let line = line.trim();
+        line.strip_prefix(krate).is_some_and(|rest| {
+            rest.trim_start().starts_with('=') || rest.starts_with(".workspace")
+        })
+    })
+}
+
+fn dependencies_in(manifest: &str, names: &[&str]) -> Vec<String> {
+    names
+        .iter()
+        .filter(|name| has_dependency(manifest, name) || manifest.contains(&format!("\"{name}\":")))
+        .map(|name| (*name).to_owned())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clippy_bans_only_present_crates() {
+        let manifest = "[dependencies]\ntokio = \"1\"\nuuid = { version = \"1\" }\n";
+        let toml = clippy_toml(manifest);
+        assert!(toml.contains("tokio::spawn"));
+        assert!(toml.contains("uuid::Uuid::new_v4"));
+        assert!(toml.contains("std::env::var"));
+        assert!(!toml.contains("sqlx::query"));
+    }
+
+    #[test]
+    fn unhooked_dependencies_are_found() {
+        let manifest = "[dependencies]\ndiesel = \"2\"\naxum = \"0.8\"\n";
+        assert_eq!(dependencies_in(manifest, UNHOOKED_RUST), ["diesel"]);
+        let package = r#"{"dependencies": {"mongoose": "8", "express": "5"}}"#;
+        assert_eq!(dependencies_in(package, UNHOOKED_NODE), ["mongoose"]);
+    }
+}

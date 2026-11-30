@@ -18,7 +18,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-use crate::commands::{check, list};
+use crate::commands::{check, init, list};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -36,6 +36,8 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Set up Repro It in a project.
+    Init(init::Args),
     /// List captures in the sink.
     List(list::Args),
     /// Replay kept checks or captures and compare their outcomes.
@@ -49,6 +51,7 @@ fn main() -> ExitCode {
     }
     let cli = Cli::parse();
     let result = match &cli.command {
+        Command::Init(args) => init::run(args, cli.json),
         Command::List(args) => list::run(args, cli.json),
         Command::Check(args) => check::run(args, cli.json),
     };

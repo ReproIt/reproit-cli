@@ -164,7 +164,9 @@ impl Recorder {
                 state.startup = Some(operation);
                 return None;
             }
-            let wanted = self.wanted(&operation);
+            // A task runs inside its parent in replay, so it is never a target. A
+            // failing task shows up as a failure of its parent or as a child.
+            let wanted = operation.kind() != OperationKind::Task && self.wanted(&operation);
             let snapshot = wanted.then(|| (state.startup.clone(), state.ring.clone()));
             push_ring(&mut state, operation.clone());
             (operation, open.incomplete, snapshot)

@@ -675,3 +675,10 @@ for each.
     new call can only be `diverged` (a known limit). So Bug A reads the
     object before it uses the content type, and Bug B reads the flags with
     one query and counts in the app.
+22. **A task is never a capture target.** A spawned task runs inside its
+    parent in replay, and the CLI cannot start it alone. A task stays in the
+    ring buffer and is stored as a child of its parent. A failure in a task
+    is seen through its parent.
+23. **`reproit init` limits the ban list to the app's dependencies.** Clippy
+    rejects a `disallowed-methods` path that it cannot resolve, so init
+    writes only the entries for crates in `Cargo.toml` (and `std`).

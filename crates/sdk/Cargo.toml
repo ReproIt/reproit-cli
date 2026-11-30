@@ -33,7 +33,9 @@ tower = { version = "0.5.3", default-features = false, features = ["util"] }
 uuid = { version = "1.24.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
 tempfile = "3.27.0"
+tower-http = { version = "0.6", features = ["catch-panic"] }
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
 
 [lints]

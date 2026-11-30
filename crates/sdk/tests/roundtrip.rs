@@ -1,0 +1,239 @@
+//! Records real requests in one process, then replays each capture in a new
+//! process through the real replay server. The test binary is also the app:
+//! `app` is an ignored test that runs only when `ROUNDTRIP_APP` is set.
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::routing::get;
+use reproit_engine::compare::{ReplayEnd, compare};
+use reproit_engine::matcher::Matcher;
+use reproit_engine::serve::{ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayServer};
+use reproit_record::{Capture, Label, OperationKind, Verdict, decode_capture};
+use serde_json::{Value, json};
+
+const KEY: &[u8] = b"roundtrip-jwt-key";
+
+async fn work() -> axum::Json<Value> {
+    let wall = reproit::time::now();
+    let started = reproit::time::Instant::now();
+    let random = reproit::rand::u64();
+    let id = reproit::uuid::new_v4();
+    let secret = reproit::env::var("ROUNDTRIP_SECRET").unwrap_or_default();
+    let claims = json!({ "sub": "7", "exp": 4_102_444_800_u64 });
+    let header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256);
+    let token = reproit::crypto::jwt_encode(&header, &claims, KEY).unwrap_or_default();
+    let validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
+    let decoded: Value =
+        reproit::crypto::jwt_decode(&token, KEY, &validation).unwrap_or(Value::Null);
+    let hash = reproit::crypto::argon2_hash("hunter22").unwrap_or_default();
+    let valid = reproit::crypto::argon2_verify("hunter22", &hash).unwrap_or(false);
+    let (first, second) = tokio::join!(
+        async {
+            reproit::time::sleep(Duration::from_millis(30)).await;
+            "slow"
+        },
+        async {
+            reproit::time::sleep(Duration::from_millis(5)).await;
+            "fast"
+        }
+    );
+    let child = reproit::spawn(async { reproit::rand::u64() })
+        .await
+        .unwrap_or_default();
+    let timed = reproit::time::timeout(Duration::from_secs(5), async { 1 })
+        .await
+        .is_ok();
+    axum::Json(json!({
+        "wall": wall.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()).to_string(),
+        "elapsed": started.elapsed().as_nanos().to_string(),
+        "random": random.to_string(),
+        "id": id.to_string(),
+        "has_secret": !secret.is_empty(),
+        "claims": decoded,
+        "valid": valid,
+        "sleeps": [first, second],
+        "child": child.to_string(),
+        "timed": timed,
+    }))
+}
+
+async fn boom() -> &'static str {
+    let _ = reproit::rand::u64();
+    panic!("boom")
+}
+
+async fn check() -> &'static str {
+    reproit::fail("invariant broken");
+    "looks fine"
+}
+
+#[test]
+#[ignore = "the app process of record_then_replay"]
+fn app() {
+    if std::env::var("ROUNDTRIP_APP").is_err() {
+        return;
+    }
+    reproit::init_with_revision("abcdef0");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let router = Router::new()
+            .route("/work", get(work))
+            .route("/boom", get(boom))
+            .route("/check", get(check))
+            .layer(tower_http::catch_panic::CatchPanicLayer::new())
+            .layer(reproit::Layer::new());
+        let port: u16 = std::env::var("ROUNDTRIP_PORT").map_or(0, |port| port.parse().unwrap());
+        reproit::serve(("127.0.0.1", port), router).await.unwrap();
+    });
+}
+
+fn spawn_app(dir: &Path, mode: &[(&str, String)]) -> Child {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--ignored", "--exact", "app", "--nocapture"])
+        .current_dir(dir)
+        .env("ROUNDTRIP_APP", "1")
+        .env("ROUNDTRIP_SECRET", "s3cret-value")
+        .env("REPROIT_CONFIG", dir.join("reproit.toml"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for (name, value) in mode {
+        command.env(name, value);
+    }
+    command.spawn().unwrap()
+}
+
+fn get_status(port: u16, path: &str) -> u16 {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
+            let request = format!("GET {path} HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n");
+            stream.write_all(request.as_bytes()).unwrap();
+            let mut response = String::new();
+            let _ = stream.read_to_string(&mut response);
+            return response[9..12].parse().unwrap();
+        }
+        assert!(Instant::now() < deadline, "app did not listen");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn wait_for_captures(dir: &Path, count: usize) -> Vec<Capture> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let captures: Vec<Capture> = std::fs::read_dir(dir.join(".reproit/captures"))
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+                    .map(|e| decode_capture(&std::fs::read(e.path()).unwrap()).unwrap())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if captures.len() >= count {
+            return captures;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "only {} captures",
+            captures.len()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn replay(dir: &Path, capture: &Capture) -> ReplayEnd {
+    let socket = dir.join(format!("{}.sock", capture.id));
+    let server = ReplayServer::bind(&socket, "token".into(), Matcher::new(capture)).unwrap();
+    let mode = [
+        (ENV_MODE, "replay".to_owned()),
+        (ENV_SOCKET, socket.display().to_string()),
+        (ENV_TOKEN, "token".to_owned()),
+    ];
+    let mut child = spawn_app(dir, &mode);
+    let mut control = server.accept_control(Duration::from_secs(20)).unwrap();
+    for operation in capture
+        .prefix
+        .iter()
+        .filter(|op| op.kind() == OperationKind::Http)
+    {
+        control.run(operation, Duration::from_secs(20)).unwrap();
+    }
+    let (outcome, handled) = control
+        .run(&capture.target, Duration::from_secs(20))
+        .unwrap();
+    control.shutdown();
+    let _ = child.wait();
+    match server.divergence() {
+        Some(reason) => ReplayEnd::Diverged(reason),
+        None => ReplayEnd::Outcome { outcome, handled },
+    }
+}
+
+#[test]
+fn record_then_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("reproit.toml"), "[app]\nstart = \"x\"\n").unwrap();
+    let port = free_port();
+    let mut app = spawn_app(
+        dir.path(),
+        &[
+            (ENV_MODE, "record".into()),
+            ("ROUNDTRIP_PORT", port.to_string()),
+        ],
+    );
+    assert_eq!(get_status(port, "/work"), 200);
+    assert_eq!(get_status(port, "/boom"), 500);
+    assert_eq!(get_status(port, "/check"), 200);
+    let captures = wait_for_captures(dir.path(), 3);
+    let _ = app.kill();
+    let _ = app.wait();
+
+    let text: String = captures
+        .iter()
+        .map(|c| serde_json::to_string(c).unwrap())
+        .collect();
+    assert!(!text.contains("s3cret-value"), "environment value leaked");
+    for capture in &captures {
+        let end = replay(dir.path(), capture);
+        let verdict = compare(capture, &end, &[]).verdict;
+        let expected = match capture.label {
+            Label::Success => Verdict::Same,
+            Label::Failure => Verdict::StillFails,
+        };
+        assert_eq!(
+            verdict, expected,
+            "{} {}: {end:?}",
+            capture.id, capture.target.name
+        );
+    }
+    let work = captures
+        .iter()
+        .find(|c| c.target.name == "GET /work")
+        .unwrap();
+    let kinds: Vec<&str> = work
+        .target
+        .effects
+        .iter()
+        .map(|e| e.kind().as_str())
+        .collect();
+    for kind in ["clock", "random", "env", "crypto", "timer", "spawn"] {
+        assert!(kinds.contains(&kind), "no {kind} effect in {kinds:?}");
+    }
+}
