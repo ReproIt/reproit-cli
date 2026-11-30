@@ -577,3 +577,55 @@ Done when:
 - Source size stays within budget, tests excluded: `reproit-record`,
   `reproit-engine`, and the CLI at most 8,000 lines together. Each SDK at
   most 4,000 lines.
+
+## Decisions log
+
+Gaps and errors found during the clean-room rewrite, and the decision taken
+for each.
+
+1. **Outcome stores headers and body.** The record format lists only
+   `status, body_digest, error`. `[compare] ignore` needs the JSON body and the
+   headers, so `Outcome` also stores `headers` and `body`. `body_digest` stays.
+2. **`Capture` has `children`, `replayability`, `captured_at_ms`, and
+   `ported`.** Child operations need a place in the capture.
+   `replayability` holds `incomplete` and `unsupported` with a reason.
+   `ported` holds the translation that `reproit port` stores.
+3. **`ErrorIdentity` has a `message`.** It is shown to the developer but is
+   not part of the identity, because messages often hold changing values.
+4. **Typed calls.** `Effect.call` is a typed enum per kind. A database
+   connection is `Database { sql: "CONNECT" }`. The `host` header is not in
+   the HTTP call key, because the URL already holds the host.
+5. **`reproit.toml` parser is in `reproit-record` (`config.rs`), not in
+   `cli/config.rs`.** The SDKs read `[redact]` and `[sink]` too, and there
+   must be one parser. `[sink]` adds `endpoint` and `region` for
+   S3-compatible stores such as MinIO.
+6. **`Verdict` is in `reproit-record`.** `[check] block` in the config
+   names verdicts, so the type lives next to the config.
+7. **A `body.rs` module in `reproit-record`.** Bodies appear in inputs,
+   outcomes, and HTTP effects. JSON bodies are parsed so redaction and ignore
+   rules can address fields. JSON digests use canonical form.
+8. **Success budget.** The design gives no value. It is 2 captures per route
+   and status per 60 seconds (`limits::SUCCESS_BUDGET`).
+9. **Redaction masks keep their shape.** A redacted value becomes
+   `redacted-<32 hex>`, an email becomes `redacted-<hex>@redacted.invalid`, and a
+   URL becomes `<scheme>://redacted-<hex>.invalid`. The mask is an HMAC with a
+   random key per process, so emails cannot be found by guessing. Replay never
+   needs the key: the app receives masks and makes the same masked calls. The
+   shape keeps the app's input validation working in replay.
+10. **Scope of redaction.** Secrets from credential headers and `[redact]`
+    fields are replaced everywhere in the capture. Environment values are
+    replaced only inside dependency calls and results, because a short value
+    (a bucket name) can also be a word in a request path. Values shorter than
+    4 characters are only masked where they are found, never searched for in
+    other text. Clock and random results are never changed, because a changed
+    random value breaks the replayed app.
+11. **Crypto inputs.** A crypto call stores the SHA-256 of its input and key.
+    Redaction maps the digest of each secret to its mask, and in replay a
+    masked input is used as its own digest. So the same call key appears in
+    both modes without the real secret.
+12. **Upload code is in the engine (`sink.rs`).** The SDKs upload and the CLI
+    reads, through one S3 implementation. `cli/sink.rs` only opens the store
+    from the config.
+13. **Example backing services.** MinIO and Mailpit are reached by name
+    through the shared edge proxy. Postgres and Redis use a loopback port that
+    Docker chooses, because the apps run on the host in record mode.

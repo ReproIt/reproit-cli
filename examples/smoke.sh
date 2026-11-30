@@ -5,6 +5,10 @@ set -euo pipefail
 BASE="${1:?usage: smoke.sh BASE_URL}"
 EMAIL="smoke-$RANDOM$RANDOM@example.test"
 PASSWORD="correct-horse-battery"
+# Bodies are built outside command substitutions: bash 3.2 (macOS) mis-parses
+# escaped quotes inside "$(...)".
+CREDENTIALS="$(printf '{"email":"%s","password":"%s"}' "$EMAIL" "$PASSWORD")"
+WRONG_PASSWORD="$(printf '{"email":"%s","password":"wrong-password"}' "$EMAIL")"
 
 fail() { echo "smoke: $*" >&2; exit 1; }
 
@@ -28,10 +32,10 @@ expect() {
 
 expect 200 "$(request GET /health)" "health"
 expect 400 "$(request POST /register '{"email":"bad","password":"x"}')" "register validation"
-expect 201 "$(request POST /register "{\"email\":\"$EMAIL\",\"password\":\"$PASSWORD\"}")" "register"
-expect 409 "$(request POST /register "{\"email\":\"$EMAIL\",\"password\":\"$PASSWORD\"}")" "duplicate"
-expect 401 "$(request POST /login "{\"email\":\"$EMAIL\",\"password\":\"wrong-password\"}")" "bad login"
-login="$(request POST /login "{\"email\":\"$EMAIL\",\"password\":\"$PASSWORD\"}")"
+expect 201 "$(request POST /register "$CREDENTIALS")" "register"
+expect 409 "$(request POST /register "$CREDENTIALS")" "duplicate"
+expect 401 "$(request POST /login "$WRONG_PASSWORD")" "bad login"
+login="$(request POST /login "$CREDENTIALS")"
 expect 200 "$login" "login"
 TOKEN="$(jq -r .token <<<"${login#* }")"
 
