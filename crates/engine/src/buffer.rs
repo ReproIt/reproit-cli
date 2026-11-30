@@ -347,31 +347,6 @@ impl Recorder {
         self.submit(capture)
     }
 
-    /// Replaces the name and input of an open operation. A framework that knows
-    /// the route and the request body only at the end of a request uses it.
-    pub fn set_input(&self, operation: &OperationId, name: String, input: Input) {
-        if let Ok(mut state) = self.state.lock()
-            && let Some(open) = state.open.get_mut(operation)
-        {
-            if let Input::Http { body, .. } = &input
-                && body.is_digest_only()
-            {
-                open.incomplete = Some("inbound body above its limit".to_owned());
-                self.journal_write(|| JournalRecord::Incomplete {
-                    id: operation.clone(),
-                    reason: "inbound body above its limit".into(),
-                });
-            }
-            self.journal_write(|| JournalRecord::Input {
-                id: operation.clone(),
-                name: name.clone(),
-                input: serde_json::to_value(&input).unwrap_or_default(),
-            });
-            open.name = name;
-            open.input = input;
-        }
-    }
-
     /// Marks an open operation as one that replay cannot reproduce in full.
     pub fn mark_incomplete(&self, operation: &OperationId, reason: &str) {
         self.journal_write(|| JournalRecord::Incomplete {
