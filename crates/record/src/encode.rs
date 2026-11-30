@@ -257,6 +257,7 @@ pub(crate) mod tests {
             children: vec![],
             expected: Outcome::new(200, vec![], Body::Empty, None),
             ported: None,
+            crash: None,
         }
     }
 

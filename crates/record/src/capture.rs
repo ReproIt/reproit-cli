@@ -115,6 +115,45 @@ pub struct PortChange {
     pub after: Value,
 }
 
+/// How a process ended during an operation. Signal names are portable
+/// (`SIGSEGV`), so a capture from Linux compares with a replay on Windows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CrashKind {
+    Signal {
+        name: String,
+    },
+    ExitCode {
+        code: i32,
+    },
+    OutOfMemory,
+    /// The SDK found the operation unfinished at its next start, with no
+    /// supervisor to see how the process ended.
+    Unknown,
+}
+
+/// Why a crash capture was made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrashSource {
+    /// The process ended during the operation.
+    Crashed,
+    /// The supervisor saw memory use reach the threshold during the operation.
+    MemoryPressure,
+}
+
+/// A target operation that did not finish because its process ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Crash {
+    pub source: CrashSource,
+    pub kind: CrashKind,
+    /// The cgroup memory limit of the process, when it had one.
+    pub memory_limit_bytes: Option<u64>,
+    /// The peak memory use of the process or its cgroup, when it was seen.
+    pub peak_memory_bytes: Option<u64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Capture {
     pub id: CaptureId,
@@ -136,6 +175,9 @@ pub struct Capture {
     pub children: Vec<Operation>,
     pub expected: Outcome,
     pub ported: Option<Ported>,
+    /// Set when the target did not finish because its process ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crash: Option<Crash>,
 }
 
 impl Capture {

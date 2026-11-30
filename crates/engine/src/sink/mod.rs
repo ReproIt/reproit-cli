@@ -164,5 +164,4 @@ mod tests {
         assert!(store.put("../x.json", b"{}").is_err());
         assert!(store.put("captures/../../x.json", b"{}").is_err());
     }
-
 }

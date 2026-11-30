@@ -28,7 +28,10 @@ pub mod encode;
 pub mod config;
 
 pub use body::Body;
-pub use capture::{Capture, CaptureId, Label, PortChange, Ported, Replayability, Revision};
+pub use capture::{
+    Capture, CaptureId, Crash, CrashKind, CrashSource, Label, PortChange, Ported, Replayability,
+    Revision,
+};
 pub use effect::{Call, Effect, EffectKind};
 pub use encode::{DecodeError, decode_capture, digest, encode_capture};
 pub use operation::{Input, Operation, OperationId, OperationKind};

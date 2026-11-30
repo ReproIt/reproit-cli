@@ -135,5 +135,4 @@ mod tests {
         assert!(!uploader.submit("captures/big.json".into(), vec![0; UPLOAD_BYTES + 1]));
         assert_eq!(uploader.dropped(), 1);
     }
-
 }

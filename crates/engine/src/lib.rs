@@ -17,6 +17,7 @@
 //! 9. `minimize`: delta debugging on the prefix and the body.
 
 pub mod buffer;
+pub mod journal;
 pub mod redact;
 pub mod sample;
 pub mod sink;
@@ -81,6 +82,7 @@ pub(crate) mod test_support {
             children: vec![],
             expected: outcome.clone(),
             ported: None,
+            crash: None,
         }
     }
 }

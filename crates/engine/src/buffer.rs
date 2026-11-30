@@ -370,6 +370,7 @@ impl Recorder {
             target,
             children,
             ported: None,
+            crash: None,
         })
     }
 

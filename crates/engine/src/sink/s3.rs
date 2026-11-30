@@ -79,7 +79,12 @@ impl S3Store {
         Self::checked("GET", key, response).map(Some)
     }
 
-    pub(super) fn request(&self, method: &'static str, key: &str, body: &[u8]) -> Result<Vec<u8>, SinkError> {
+    pub(super) fn request(
+        &self,
+        method: &'static str,
+        key: &str,
+        body: &[u8],
+    ) -> Result<Vec<u8>, SinkError> {
         let url = self.object_url(key);
         let response = self.send(method, &url, body, key)?;
         Self::checked(method, key, response)
