@@ -276,16 +276,24 @@ fn run(shared: &Shared, store: &Store, retry: Duration, panic_in_thread: bool) {
 }
 
 fn upload(shared: &Shared, store: &Store, item: &Item) -> bool {
+    retried(
+        || store.put(&item.key, &item.bytes).is_ok(),
+        || shared.lock().phase == Phase::Stopped,
+    )
+}
+
+/// One attempt and at most `UPLOAD_RETRIES` more, with a growing pause.
+fn retried(mut put: impl FnMut() -> bool, stopped: impl Fn() -> bool) -> bool {
     let mut delay = RETRY_BASE;
     for attempt in 0..=UPLOAD_RETRIES {
         if attempt > 0 {
             std::thread::sleep(delay);
             delay *= 2;
-            if shared.lock().phase == Phase::Stopped {
+            if stopped() {
                 return false;
             }
         }
-        if store.put(&item.key, &item.bytes).is_ok() {
+        if put() {
             return true;
         }
     }
@@ -319,6 +327,27 @@ mod tests {
         let root = dir.join("store");
         std::fs::write(&root, b"").unwrap();
         (Store::Local(root.clone()), root)
+    }
+
+    #[test]
+    fn uploads_retry_three_times_and_no_more() {
+        assert_eq!(UPLOAD_RETRIES, 3);
+        let attempts = std::cell::Cell::new(0);
+        let succeed_on = |last: u32| {
+            attempts.set(0);
+            retried(
+                || {
+                    attempts.set(attempts.get() + 1);
+                    attempts.get() == last
+                },
+                || false,
+            )
+        };
+        // The last retry is attempt 4. Attempt 5 never happens.
+        assert!(succeed_on(UPLOAD_RETRIES + 1));
+        assert_eq!(attempts.get(), 4);
+        assert!(!succeed_on(UPLOAD_RETRIES + 2));
+        assert_eq!(attempts.get(), 4);
     }
 
     #[test]

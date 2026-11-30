@@ -158,6 +158,20 @@ mod tests {
     }
 
     #[test]
+    fn ddmin_runs_at_most_the_replay_limit() {
+        use reproit_record::limits::MINIMIZER_REPLAYS;
+        let items: Vec<u32> = (0..1_024).collect();
+        let mut budget = MINIMIZER_REPLAYS;
+        let mut replays = 0;
+        // Nothing can be removed, so ddmin would try far more subsets.
+        ddmin(&items, &mut budget, &mut |subset| {
+            replays += 1;
+            subset.len() == items.len()
+        });
+        assert_eq!((replays, budget), (MINIMIZER_REPLAYS, 0));
+    }
+
+    #[test]
     fn ddmin_stops_at_budget() {
         let items: Vec<u32> = (0..64).collect();
         let mut budget = 3;

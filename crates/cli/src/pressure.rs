@@ -37,6 +37,7 @@ mod tests {
 
     #[test]
     fn pressure_starts_at_exactly_ninety_percent() {
+        assert_eq!(MEMORY_PRESSURE_PERCENT, 90);
         let mut pressure = Pressure::new(1_000);
         assert!(!pressure.observe(899));
         assert!(pressure.observe(900));

@@ -120,7 +120,7 @@ pub fn keep_one(
         });
     }
     let is_new = !matches!(source, Source::Kept(_));
-    if is_new && sink::kept(project)?.len() >= KEPT_CHECKS {
+    if is_new && !room_for_another(sink::kept(project)?.len()) {
         return Err(CliError::Usage(format!(
             "this repository already has {KEPT_CHECKS} kept checks: remove some first"
         )));
@@ -305,9 +305,22 @@ fn allowed(kind: &str, found: &str) -> bool {
             .any(|domain| found.to_ascii_lowercase().ends_with(domain))
 }
 
+/// Whether a repository with `kept` checks may keep one more.
+fn room_for_another(kept: usize) -> bool {
+    kept < KEPT_CHECKS
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_kept_check_limit_holds_at_its_boundary() {
+        assert_eq!(KEPT_CHECKS, 10_000);
+        assert!(room_for_another(KEPT_CHECKS - 1));
+        assert!(!room_for_another(KEPT_CHECKS));
+        assert!(!room_for_another(KEPT_CHECKS + 1));
+    }
 
     fn findings_in(text: &str) -> Vec<String> {
         let mut findings = Vec::new();

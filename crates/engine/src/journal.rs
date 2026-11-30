@@ -967,6 +967,31 @@ mod tests {
     }
 
     #[test]
+    fn the_prefix_holds_at_most_the_prefix_bytes() {
+        assert_eq!(PREFIX_BYTES, 4 * 1024 * 1024);
+        let operation = |index: usize| Operation {
+            id: id(&format!("h{index}")),
+            name: "GET /x".into(),
+            parent: None,
+            input: http_input("GET", "/x", json!({"pad": "x".repeat(100_000)})),
+            effects: vec![],
+            outcome: Outcome::undigested(200, vec![], Body::Empty, None),
+        };
+        let size = serde_json::to_vec(&operation(10)).unwrap().len();
+        let fit = PREFIX_BYTES / size;
+        assert!(fit < PREFIX_OPERATIONS, "the byte limit must bind first");
+        let kept = ring((10..60).map(operation).collect());
+        let total: usize = kept
+            .iter()
+            .map(|op| serde_json::to_vec(op).unwrap().len())
+            .sum();
+        // At the limit: as many as fit. Beyond it: one more does not.
+        assert_eq!(kept.len(), fit);
+        assert!(total <= PREFIX_BYTES && total + size > PREFIX_BYTES);
+        assert_eq!(kept.last().unwrap().id.as_str(), "h59");
+    }
+
+    #[test]
     fn scan_reads_only_ended_journals_and_deletes_them() {
         let dir = tempfile::tempdir().unwrap();
         let journal = sample(dir.path());
