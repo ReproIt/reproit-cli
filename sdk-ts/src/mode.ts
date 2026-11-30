@@ -320,7 +320,9 @@ export function appFrame(stack: string | undefined): string {
   for (const line of (stack ?? "").split("\n").slice(1)) {
     const match = /\(?((?:file:\/\/)?[^()\s]+):(\d+):\d+\)?$/.exec(line.trim());
     if (!match?.[1]) continue;
-    const file = decodeURIComponent(match[1].replace(/^file:\/\//, "")).replaceAll("\\", "/");
+    // A file URL on Windows is file:///C:/..., which fileURLToPath turns into C:\....
+    const location = match[1].startsWith("file:") ? fileURLToPath(match[1]) : match[1];
+    const file = location.replaceAll("\\", "/");
     if (file.includes("/node_modules/") || file.startsWith("node:") || file.startsWith(SDK_ROOT)) continue;
     const relative = file.startsWith(`${cwd}/`) ? file.slice(cwd.length + 1) : file;
     return `${relative}:${match[2]}`;

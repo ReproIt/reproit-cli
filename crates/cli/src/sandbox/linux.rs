@@ -1,7 +1,7 @@
 //! Linux: a seccomp filter that makes every socket other than a Unix socket
 //! fail with `EACCES`, and blocks `io_uring`, which could open sockets
 //! without the `socket` call. A filter needs no privileges and works where
-//! unprivileged user namespaces are disabled (Ubuntu 24.04 AppArmor).
+//! unprivileged user namespaces are disabled (Ubuntu 24.04 with `AppArmor`).
 //!
 //! The CLI starts itself as a helper (`reproit __sandbox`). The helper
 //! applies the filter and then replaces itself with the app, so the app and

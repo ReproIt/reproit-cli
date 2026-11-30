@@ -781,3 +781,13 @@ for each.
     concurrency 8 per round (a mix of list, stats, and update requests by a
     logged-in user, against live services and the S3 sink), and compares the
     median p99. The Node.js addon must be a release build.
+43. **Node.js in the Windows AppContainer.** The helper looks a bare program
+    name up on `PATH` and grants its directory, because a user-wide install
+    (WinGet puts Node.js under `AppData`) is not readable by the container.
+    It starts Node.js with `--preserve-symlinks --preserve-symlinks-main`,
+    because Node.js otherwise calls `lstat` on every parent of the entry
+    script, and the container may not read `C:\`. The SDK must live inside
+    the project (`node_modules`), as a registry install puts it.
+44. **The TypeScript SDK reads the revision only in record mode.** It uses
+    `REPROIT_REVISION`, then `.reproit-revision`, then `git rev-parse HEAD`
+    with a 5-second limit. In replay, git may not run inside the sandbox.

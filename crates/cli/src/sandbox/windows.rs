@@ -1,11 +1,11 @@
-//! Windows: an AppContainer without capabilities. An AppContainer process
+//! Windows: an `AppContainer` without capabilities. An `AppContainer` process
 //! without `internetClient` or `privateNetworkClientServer` has no network,
 //! loopback included. It can reach only files whose ACL grants its SID, so
 //! the helper grants the replay directory (the socket), the project, and the
 //! program's directory.
 //!
 //! The CLI starts itself as a helper (`reproit __sandbox`). The helper starts
-//! the app in the AppContainer inside a job object that kills the app when
+//! the app in the `AppContainer` inside a job object that kills the app when
 //! the helper ends, waits, and exits with the app's exit code.
 
 // Win32 calls have no safe wrapper in the standard library. Each `unsafe`
@@ -48,7 +48,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 const CONTAINER_NAME: &str = "reproit.replay";
-const ALREADY_EXISTS: i32 = 0x8007_00B7_u32 as i32;
+const ALREADY_EXISTS: i32 = 0x8007_00B7_u32.cast_signed();
 
 /// `args`: the replay directory, the project root, `--`, then the app argv.
 pub fn run_helper(args: &[String]) -> ExitCode {
@@ -60,12 +60,12 @@ pub fn run_helper(args: &[String]) -> ExitCode {
         eprintln!("error: sandbox helper: missing directories");
         return ExitCode::from(2);
     };
-    let argv = &args[split + 1..];
-    if argv.is_empty() {
+    let app_argv = &args[split + 1..];
+    if app_argv.is_empty() {
         eprintln!("error: sandbox helper: no program");
         return ExitCode::from(2);
     }
-    match run(Path::new(replay_dir), Path::new(project_root), argv) {
+    match run(Path::new(replay_dir), Path::new(project_root), app_argv) {
         Ok(code) => u8::try_from(code).map_or_else(
             |_| {
                 // An NTSTATUS such as 0xC0000135 (a DLL is missing or denied).
@@ -91,7 +91,8 @@ fn run(replay_dir: &Path, project_root: &Path, argv: &[String]) -> Result<u32, S
     }
     grant_session(&sid)?;
     let job = kill_on_close_job()?;
-    let process = start_in_container(&sid, argv)?;
+    let argv = node_without_realpath(argv);
+    let process = start_in_container(&sid, &argv)?;
     // SAFETY: both handles are valid: `job` from CreateJobObjectW and the
     // process and thread handles from CreateProcessW, which succeeded.
     unsafe {
@@ -104,13 +105,13 @@ fn run(replay_dir: &Path, project_root: &Path, argv: &[String]) -> Result<u32, S
         }
         WaitForSingleObject(process.hProcess, INFINITE);
         let mut code = 1_u32;
-        GetExitCodeProcess(process.hProcess, &mut code);
+        GetExitCodeProcess(process.hProcess, &raw mut code);
         CloseHandle(process.hProcess);
         Ok(code)
     }
 }
 
-/// The AppContainer SID, made once per machine.
+/// The `AppContainer` SID, made once per machine.
 struct ContainerSid(PSID);
 
 impl ContainerSid {
@@ -126,13 +127,13 @@ impl ContainerSid {
                 name.as_ptr(),
                 std::ptr::null(),
                 0,
-                &mut sid,
+                &raw mut sid,
             )
         };
         if created == ALREADY_EXISTS {
             // SAFETY: as above; `sid` receives a SID that FreeSid releases.
             let derived =
-                unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) };
+                unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &raw mut sid) };
             if derived != 0 {
                 return Err(format!(
                     "cannot open the AppContainer profile: {derived:#x}"
@@ -151,10 +152,11 @@ impl ContainerSid {
         // SAFETY: `self.0` is a valid SID; the function allocates `text`,
         // which is read up to its NUL and then freed with LocalFree.
         unsafe {
-            if ConvertSidToStringSidW(self.0, &mut text) == 0 {
+            if ConvertSidToStringSidW(self.0, &raw mut text) == 0 {
                 return Err("cannot convert the AppContainer SID".into());
             }
-            let length = (0..).take_while(|&i| *text.add(i) != 0).count();
+            // A SID string is far shorter than 1,024 characters.
+            let length = (0..1_024).take_while(|&i| *text.add(i) != 0).count();
             let value = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
             LocalFree(text.cast());
             Ok(value)
@@ -174,8 +176,8 @@ impl Drop for ContainerSid {
 
 /// User32 initialization in the app opens the window station and the
 /// desktop. In a session without a console user (SSH, CI services) the
-/// AppContainer has no access to them, and every process fails with
-/// STATUS_DLL_INIT_FAILED. Granting the SID access to both fixes that.
+/// `AppContainer` has no access to them, and every process fails with
+/// `STATUS_DLL_INIT_FAILED`. Granting the SID access to both fixes that.
 fn grant_session(sid: &ContainerSid) -> Result<(), String> {
     // SAFETY: both functions return handles owned by the process and the
     // thread, which must not be closed.
@@ -245,7 +247,7 @@ fn grant_object(handle: HANDLE, sid: PSID) -> Result<(), u32> {
     }
 }
 
-/// Grants the AppContainer SID access to `path` with `icacls`, which also
+/// Grants the `AppContainer` SID access to `path` with `icacls`, which also
 /// applies the rights to files that exist already (the replay socket).
 fn grant(sid: &str, path: &Path, rights: &str) -> Result<(), String> {
     let status = Command::new("icacls")
@@ -263,12 +265,46 @@ fn grant(sid: &str, path: &Path, rights: &str) -> Result<(), String> {
     }
 }
 
-fn program_dir(program: &str) -> Option<std::path::PathBuf> {
-    if !program.contains(['/', '\\']) {
-        return None;
+/// Node.js resolves the real path of the entry script with `lstat` on every
+/// parent directory, and an `AppContainer` may not read `C:\`. With the
+/// symlink flags Node.js keeps the given paths and needs no parent access.
+fn node_without_realpath(argv: &[String]) -> Vec<String> {
+    let mut argv = argv.to_vec();
+    let is_node = Path::new(&argv[0])
+        .file_stem()
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("node"));
+    if is_node {
+        argv.splice(
+            1..1,
+            [
+                "--preserve-symlinks".to_owned(),
+                "--preserve-symlinks-main".to_owned(),
+            ],
+        );
     }
-    let path = Path::new(program);
-    let candidates = [path.to_path_buf(), path.with_extension("exe")];
+    argv
+}
+
+/// The directory of the program. A bare name (`node`) is looked up on `PATH`,
+/// because a user-wide install (`WinGet` puts Node.js under `AppData`) is not
+/// readable by an `AppContainer` until it is granted.
+fn program_dir(program: &str) -> Option<std::path::PathBuf> {
+    let bases: Vec<std::path::PathBuf> = if program.contains(['/', '\\']) {
+        vec![Path::new(program).to_path_buf()]
+    } else {
+        std::env::var_os("PATH")
+            .map(|path| {
+                std::env::split_paths(&path)
+                    .map(|dir| dir.join(program))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let candidates: Vec<std::path::PathBuf> = bases
+        .iter()
+        .flat_map(|base| [base.clone(), base.with_extension("exe")])
+        .filter(|candidate| candidate.is_file())
+        .collect();
     candidates
         .iter()
         .find_map(|candidate| candidate.canonicalize().ok())
@@ -330,7 +366,7 @@ fn start_in_container(sid: &ContainerSid, argv: &[String]) -> Result<PROCESS_INF
     let mut size = 0_usize;
     // SAFETY: the first call only reports the size of a one-attribute list.
     unsafe {
-        InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut size);
+        InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &raw mut size);
     }
     let mut buffer = vec![0_u8; size];
     let list: LPPROC_THREAD_ATTRIBUTE_LIST = buffer.as_mut_ptr().cast();
@@ -338,7 +374,7 @@ fn start_in_container(sid: &ContainerSid, argv: &[String]) -> Result<PROCESS_INF
     // list; `capabilities` outlives CreateProcessW; the standard handles are
     // the helper's own, which it inherited and may pass on.
     unsafe {
-        if InitializeProcThreadAttributeList(list, 1, 0, &mut size) == 0 {
+        if InitializeProcThreadAttributeList(list, 1, 0, &raw mut size) == 0 {
             return Err("cannot initialize the process attributes".into());
         }
         let updated = UpdateProcThreadAttribute(
@@ -369,7 +405,7 @@ fn start_in_container(sid: &ContainerSid, argv: &[String]) -> Result<PROCESS_INF
                 std::ptr::null(),
                 std::ptr::null(),
                 &raw const startup.StartupInfo,
-                &mut process,
+                &raw mut process,
             ) != 0;
         DeleteProcThreadAttributeList(list);
         if !created {

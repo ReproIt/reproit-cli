@@ -22,13 +22,17 @@ import * as serve from "./serve.ts";
  * at build time for containers without git), then `git rev-parse HEAD`. */
 function revision(): string {
   if (process.env.REPROIT_REVISION) return process.env.REPROIT_REVISION;
+  // Only record mode stamps captures. Replay runs in the sandbox, where git
+  // may not work.
+  const mode = process.env.REPROIT_MODE;
+  if (mode === "replay" || mode === "off") return "";
   try {
     return readFileSync(join(process.cwd(), ".reproit-revision"), "utf8").trim();
   } catch {
     // No file: ask git.
   }
   try {
-    return execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 }).trim();
   } catch {
     return "";
   }
