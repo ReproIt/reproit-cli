@@ -1,0 +1,294 @@
+//! One hooked call and its result.
+//!
+//! The call key is the SHA-256 of the canonical JSON of the kind and the
+//! fields that identify the call. Replay finds the recorded result for a live
+//! call by kind and call key. For clock, randomness, timers, and spawns the key
+//! is the kind only, so recorded order decides.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::body::Body;
+use crate::encode::digest_json;
+use crate::operation::OperationId;
+
+/// Headers that hold credentials. They never enter a call key, and redaction
+/// replaces their values.
+pub const SECRET_HEADERS: &[&str] = &[
+    "authorization",
+    "cookie",
+    "set-cookie",
+    "proxy-authorization",
+    "x-api-key",
+    "x-amz-security-token",
+    "x-auth-token",
+    "x-csrf-token",
+];
+
+pub fn is_secret_header(name: &str) -> bool {
+    SECRET_HEADERS
+        .iter()
+        .any(|secret| secret.eq_ignore_ascii_case(name))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectKind {
+    Http,
+    Database,
+    Cache,
+    Clock,
+    Random,
+    Timer,
+    Env,
+    Crypto,
+    Spawn,
+}
+
+impl EffectKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EffectKind::Http => "http",
+            EffectKind::Database => "database",
+            EffectKind::Cache => "cache",
+            EffectKind::Clock => "clock",
+            EffectKind::Random => "random",
+            EffectKind::Timer => "timer",
+            EffectKind::Env => "env",
+            EffectKind::Crypto => "crypto",
+            EffectKind::Spawn => "spawn",
+        }
+    }
+}
+
+/// The content of a hooked call. The serialized form is
+/// `{"kind": "...", "call": {...}}`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "call", rename_all = "snake_case")]
+pub enum Call {
+    Http {
+        method: String,
+        url: String,
+        headers: Vec<(String, String)>,
+        body: Body,
+    },
+    /// `sql` is `CONNECT` for a pool connection.
+    Database {
+        sql: String,
+        params: Vec<Value>,
+    },
+    Cache {
+        command: String,
+        args: Vec<Value>,
+    },
+    /// `source` is `wall` or `monotonic`.
+    Clock {
+        source: String,
+    },
+    Random {
+        bytes: u32,
+    },
+    Timer {
+        delay_ms: u64,
+    },
+    Env {
+        name: String,
+    },
+    /// `op` names the operation, for example `jwt_verify` or `argon2_verify`.
+    Crypto {
+        op: String,
+        input_digest: String,
+        key_digest: String,
+    },
+    Spawn {
+        child: OperationId,
+    },
+}
+
+impl Call {
+    pub fn kind(&self) -> EffectKind {
+        match self {
+            Call::Http { .. } => EffectKind::Http,
+            Call::Database { .. } => EffectKind::Database,
+            Call::Cache { .. } => EffectKind::Cache,
+            Call::Clock { .. } => EffectKind::Clock,
+            Call::Random { .. } => EffectKind::Random,
+            Call::Timer { .. } => EffectKind::Timer,
+            Call::Env { .. } => EffectKind::Env,
+            Call::Crypto { .. } => EffectKind::Crypto,
+            Call::Spawn { .. } => EffectKind::Spawn,
+        }
+    }
+
+    /// The call key from the "Call key" table in `docs/design.md`.
+    pub fn key(&self) -> String {
+        let fields = match self {
+            Call::Http {
+                method,
+                url,
+                headers,
+                body,
+            } => json!({
+                "method": method.to_ascii_uppercase(),
+                "url": sorted_query(url),
+                "headers": key_headers(headers),
+                "body": body.digest(),
+            }),
+            Call::Database { sql, params } => json!({
+                "sql": collapse_whitespace(sql),
+                "params": params,
+            }),
+            Call::Cache { command, args } => json!({
+                "command": command.to_ascii_uppercase(),
+                "args": args,
+            }),
+            Call::Env { name } => json!({ "name": name }),
+            Call::Crypto {
+                op,
+                input_digest,
+                key_digest,
+            } => json!({ "op": op, "input": input_digest, "key": key_digest }),
+            Call::Clock { .. } | Call::Random { .. } | Call::Timer { .. } | Call::Spawn { .. } => {
+                Value::Null
+            }
+        };
+        digest_json(&json!({ "kind": self.kind().as_str(), "fields": fields }))
+    }
+
+    /// A short description for a `diverged` message.
+    pub fn summary(&self) -> String {
+        let text = match self {
+            Call::Http { method, url, .. } => format!("http {method} {url}"),
+            Call::Database { sql, .. } => format!("database {}", collapse_whitespace(sql)),
+            Call::Cache { command, .. } => format!("cache {command}"),
+            Call::Clock { source } => format!("clock {source}"),
+            Call::Random { bytes } => format!("random {bytes} bytes"),
+            Call::Timer { delay_ms } => format!("timer {delay_ms} ms"),
+            Call::Env { name } => format!("env {name}"),
+            Call::Crypto { op, .. } => format!("crypto {op}"),
+            Call::Spawn { child } => format!("spawn {child}"),
+        };
+        text.chars().take(200).collect()
+    }
+}
+
+/// One recorded effect. The serialized form flattens the call:
+/// `{"seq": 0, "kind": "...", "call": {...}, "call_key": "...", "result": ...}`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Effect {
+    /// Position in completion order within the operation.
+    pub seq: u32,
+    #[serde(flatten)]
+    pub call: Call,
+    pub call_key: String,
+    pub result: Value,
+}
+
+impl Effect {
+    pub fn new(seq: u32, call: Call, result: Value) -> Effect {
+        let call_key = call.key();
+        Effect {
+            seq,
+            call,
+            call_key,
+            result,
+        }
+    }
+
+    pub fn kind(&self) -> EffectKind {
+        self.call.kind()
+    }
+}
+
+pub fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn sorted_query(url: &str) -> String {
+    let Some((base, query)) = url.split_once('?') else {
+        return url.to_owned();
+    };
+    let mut pairs: Vec<&str> = query.split('&').filter(|pair| !pair.is_empty()).collect();
+    pairs.sort_unstable();
+    format!("{base}?{}", pairs.join("&"))
+}
+
+fn key_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
+    let mut kept: Vec<(String, String)> = headers
+        .iter()
+        .filter(|(name, _)| !is_secret_header(name))
+        .map(|(name, value)| (name.to_ascii_lowercase(), value.clone()))
+        .collect();
+    kept.sort();
+    kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn database_key_ignores_whitespace_but_not_params() {
+        let first = Call::Database {
+            sql: "SELECT *\n  FROM todos WHERE id = $1".into(),
+            params: vec![json!(1)],
+        };
+        let second = Call::Database {
+            sql: "SELECT * FROM todos WHERE id = $1".into(),
+            params: vec![json!(1)],
+        };
+        let third = Call::Database {
+            sql: "SELECT * FROM todos WHERE id = $1".into(),
+            params: vec![json!(2)],
+        };
+        assert_eq!(first.key(), second.key());
+        assert_ne!(first.key(), third.key());
+    }
+
+    #[test]
+    fn http_key_sorts_query_and_skips_secret_headers() {
+        let call = |url: &str, auth: &str| Call::Http {
+            method: "get".into(),
+            url: url.into(),
+            headers: vec![
+                ("Authorization".into(), auth.into()),
+                ("accept".into(), "*/*".into()),
+            ],
+            body: Body::Empty,
+        };
+        assert_eq!(
+            call("http://s3/a?b=2&a=1", "one").key(),
+            call("http://s3/a?a=1&b=2", "two").key()
+        );
+    }
+
+    #[test]
+    fn ordered_kinds_key_on_kind_only() {
+        let first = Call::Timer { delay_ms: 5 };
+        let second = Call::Timer { delay_ms: 50 };
+        assert_eq!(first.key(), second.key());
+        assert_ne!(
+            first.key(),
+            Call::Clock {
+                source: "wall".into()
+            }
+            .key()
+        );
+    }
+
+    #[test]
+    fn effect_serializes_with_flat_kind() {
+        let effect = Effect::new(
+            0,
+            Call::Env {
+                name: "PORT".into(),
+            },
+            json!({"value": "x"}),
+        );
+        let value = serde_json::to_value(&effect).unwrap();
+        assert_eq!(value["kind"], "env");
+        assert_eq!(value["call"]["name"], "PORT");
+        let back: Effect = serde_json::from_value(value).unwrap();
+        assert_eq!(back, effect);
+    }
+}

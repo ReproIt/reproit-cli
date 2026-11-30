@@ -1,0 +1,579 @@
+# Repro It design
+
+Status: draft for the clean-room rewrite.
+
+## Product
+
+Repro It saves failures and successes to make software more robust. When a web
+server has a bug, a developer or an agent can replay it on their own machine,
+fix it, and prove the fix with real traffic.
+
+## Scope
+
+- Web server backends.
+- Two SDKs: Rust and TypeScript (Node.js). The engine and CLI are Rust.
+- The CLI commands stay the same: `login`, `init`, `list`, `triage`, `debug`,
+  `check`, `keep`, `remove`, `mcp`. One command is added: `port`.
+- Replay runs locally and in CI on macOS, Linux, and Windows, with no
+  database, network, or secrets. Cloud is optional.
+
+First release:
+
+| SDK | Server | Dependencies |
+|---|---|---|
+| Rust | Axum (and other `tower` servers) | `sqlx` Postgres, `redis`, `hyper` clients |
+| TypeScript | Express, Fastify | `pg` (Prisma adapters, Drizzle), `redis`, `ioredis`, `undici`, `http` |
+
+Next.js API routes follow.
+
+Out of scope:
+
+- Browser frontends (React, Svelte). The frontend only sends a request ID
+  header, so a backend capture links to the user session.
+- WebSockets and server-sent events. Replay reports them as `unsupported`.
+- A built-in fuzzer. Use an external fuzzer. The SDK captures the failures it
+  causes.
+- Syscall recording, process snapshots, and CPU feature matching.
+- Native addons and worker threads in Node.js. Replay reports them as
+  `unsupported`.
+- Thread races in Rust. Replay reports a mismatch as `diverged`.
+
+## Reference scenario
+
+All requirements are checked against one app: a todo app with an Axum or
+Express backend, a React frontend, Postgres through an ORM, Redis sessions,
+JWT login, argon2 passwords, email through a job queue, attachments in S3, and
+several containers in production.
+
+## How a bug becomes replayable
+
+A request outcome depends on three things:
+
+1. Inputs from outside the process: the request, dependency responses, clock,
+   randomness, timers, and results of secret-based crypto.
+2. Async completion order.
+3. State: external state (database, cache) and in-memory state from earlier
+   requests.
+
+The SDK records 1 and 2 for each operation. External state comes from the
+recorded dependency responses. In-memory state comes from a replay of the
+startup and of earlier operations. A memory snapshot is not used, because a
+new build cannot load memory from an old build.
+
+## Components
+
+| Component | Language | Job |
+|---|---|---|
+| `reproit-record` | Rust | Record types, canonical encoding, validation, limits |
+| `reproit-engine` | Rust | Capture buffer, redaction, call matching, replay serving, virtual timers, compare, minimize |
+| `reproit-sdk` | Rust | `tower` layer, `hyper` connector, `sqlx` wrapper, clock, randomness, timers, crypto, tasks |
+| `@reproit/sdk` | TypeScript | Global patches and framework middleware. Uses the engine through N-API |
+| `reproit` | Rust | The CLI |
+
+The engine is the one implementation of all rules. The SDKs only hook calls and
+forward them to the engine.
+
+## Modes
+
+| Mode | Set by | On an SDK error |
+|---|---|---|
+| `record` | Production default | Fail open: the app continues and the capture is dropped and counted |
+| `replay` | `reproit check` and `debug` | Fail closed: the replay stops with a clear result |
+| `off` | `REPROIT_MODE=off` | The SDK does nothing |
+
+The SDK must never change application behavior in `record` mode.
+
+## Hooks
+
+### Rust SDK
+
+Rust cannot patch functions globally. The SDK supplies replacements, and a
+`clippy.toml` from `reproit init` bans the raw calls with `disallowed-methods`
+and `disallowed-types`. The compiler then enforces complete capture.
+
+| Source | Banned | Replacement |
+|---|---|---|
+| Inbound HTTP | none | `reproit::Layer` (a `tower` layer) |
+| Outbound HTTP | none | `reproit::hyper::Connector`. It covers `reqwest`, the AWS SDK, and any `hyper` client |
+| Database | `sqlx::Pool::connect` and related | `reproit::sqlx::Pool`. It also covers SeaORM, which uses `sqlx` |
+| Redis | `redis::Client::open` | `reproit::redis::Client` |
+| Clock | `SystemTime::now`, `Instant::now`, `chrono::Utc::now` | `reproit::time` |
+| Randomness | `rand::thread_rng`, `OsRng`, `getrandom`, `Uuid::new_v4` | `reproit::rand`, `reproit::uuid` |
+| Timers | `tokio::time::sleep`, `interval`, `timeout` | `reproit::time::sleep`, and related |
+| Tasks | `tokio::spawn` | `reproit::spawn` |
+| Environment | `std::env::var` | `reproit::env::var` |
+| Secret crypto | `jsonwebtoken::decode`, `argon2` verify | `reproit::crypto` wrappers |
+
+Diesel is synchronous and not `sqlx`, so it needs its own wrapper later.
+
+Build without a database: `sqlx::query!` macros need `cargo sqlx prepare` and
+`SQLX_OFFLINE=true`. `reproit init` sets this up.
+
+### TypeScript SDK
+
+One import, `import "@reproit/sdk/register"`, patches:
+
+- Clock and timers: `Date`, `performance.now`, `setTimeout`, `setInterval`.
+- Randomness: `Math.random`, `crypto.randomUUID`, `crypto.getRandomValues`,
+  `crypto.randomBytes`.
+- Outbound HTTP: `undici` (which backs `fetch`), `http`, and `https`.
+- Drivers: `pg`, `mysql2`, `redis`, `ioredis`, and `mongodb`. These cover
+  Prisma with driver adapters, Drizzle, and Knex.
+- Secret crypto: `jsonwebtoken`, `jose`, `bcrypt`, and `argon2`.
+- Environment: `process.env`.
+
+Middleware for Express, Fastify, and Hono captures inbound requests.
+
+## Dependencies and secrets in replay
+
+A database is the main example. Developer code in Rust:
+
+```rust
+let pool = reproit::sqlx::PgPool::connect(&reproit::env::var("DATABASE_URL")?).await?;
+```
+
+| Step | Record (production) | Replay (sandbox) |
+|---|---|---|
+| `env::var("DATABASE_URL")` | Returns the real value. The capture stores a digest | Returns the digest |
+| `connect` | Opens the real pool. Records `connected` | Opens no socket. Returns a replay pool |
+| Each query | Runs it. Records SQL, parameters, and rows | Matches SQL and parameters. Returns recorded rows |
+| A query with no recording | Not possible | Stops with `diverged: <sql>` |
+
+Secrets used in computation follow the same rule. In replay, JWT verify,
+password verify, and HMAC return the recorded result. The real secret is never
+needed. Signing calls return the recorded output.
+
+Outbound HTTP, Redis, and S3 work the same way through their hooks.
+
+## Operations
+
+An operation is one unit of work with its own capture:
+
+| Kind | Example |
+|---|---|
+| `startup` | Boot: config, environment, migrations, first connections |
+| `http` | One inbound request |
+| `job` | One queue message handled by a worker (email send) |
+| `task` | One spawned task that outlives its request |
+| `cron` | One scheduled run |
+
+A child operation stores the ID of the operation that caused it.
+
+## Record format
+
+```text
+Capture
+  id, label: Failure | Success
+  revision, runtime, sdk_version, request_id
+  startup: Operation
+  prefix: [Operation]           // earlier operations in this process
+  target: Operation             // the operation under test
+  expected: Outcome
+
+Operation
+  kind: Startup | Http | Job | Task | Cron
+  parent: Option<OperationId>
+  input                         // request, message, or schedule
+  effects: [Effect]             // in completion order
+  outcome: Outcome
+
+Effect
+  seq, kind: Http | Database | Cache | Clock | Random | Timer | Env | Crypto | Spawn
+  call_key                      // digest of the call content
+  call, result
+
+Outcome
+  status, body_digest, error: Option<ErrorIdentity>
+```
+
+## Capture
+
+- **Failure:** a 5xx status, a thrown error, an unhandled rejection or panic, a
+  failed job, or a timeout. Every failure is captured, with a rate limit per
+  error identity.
+- **Assertion:** the app calls `reproit::fail("negative balance")` (Rust) or
+  `reproit.fail("negative balance")` (TypeScript) for a bug that does not
+  raise an error. The capture is a failure.
+- **Success:** sampled per route and status, with a fixed budget per interval.
+- **Prefix:** each process keeps a bounded ring buffer of recent operations. A
+  failure capture includes it. So every operation is recorded in memory.
+  Sampling only decides what is uploaded.
+- **Error identity:** the error type, the first stack frame in application
+  code, and the route or job name. Grouping and rate limits use it.
+- **Revision:** the build embeds the git SHA. `reproit init` adds this to the
+  build. A capture without a revision is rejected.
+- **Inbound bodies** are stored in full up to their limit, because replay must
+  send them again. A larger body marks the capture `incomplete`.
+- **Outbound bodies** (an S3 upload) above their limit are stored as a digest
+  only. Matching uses the digest, so the call still replays.
+- **Overhead:** a benchmark of the reference scenario in CI measures the p99
+  latency added by `record` mode. The initial target is at most 5 percent.
+
+## Privacy
+
+- Redaction runs in the engine before data is written or sent.
+- Default rules: a header denylist (`authorization`, `cookie`, `set-cookie`,
+  and others), environment values, and connection strings.
+- `reproit init` asks for body field rules (for example `$.email`). A redacted
+  value becomes a stable digest, so matching still works.
+- `reproit remove` and the sink support deletion of captures on request.
+- Kept checks are committed to git, so `keep` scans them for unredacted
+  emails, tokens, and keys and refuses to write a match. It prints the stored
+  fields for review.
+
+## Upload sink
+
+Production containers are short-lived, so captures leave the process at once.
+The SDK sends them to a sink:
+
+- Repro It Cloud, or
+- The user's own object storage (S3-compatible).
+
+The SDK buffers and retries within fixed limits and then drops. `reproit list`
+and `debug` read from the configured sink.
+
+## Project configuration
+
+`reproit init` detects the framework and writes `reproit.toml`:
+
+```toml
+[app]
+build = "cargo build --release"
+start = "./target/release/todo"
+port = 8080
+
+[sink]
+kind = "s3"
+url = "s3://acme-captures/todo"
+
+[compare]
+ignore = ["$.updated_at", "header:x-request-id"]
+
+[redact]
+fields = ["$.email", "$.password"]
+```
+
+It also writes `clippy.toml` (Rust) or adds the register import (TypeScript),
+and sets up offline `sqlx` builds.
+
+## Replay isolation
+
+Replay runs as a normal process on the developer's machine or CI runner. The
+engine serves all hooked I/O, so isolation only has to stop an unhooked call
+from reaching a real system. There are two layers:
+
+1. **No real secrets.** In replay, every environment value is its recorded
+   digest. An unhooked call has no real host, password, or token.
+2. **No network.** The CLI starts the app in an OS sandbox that allows only
+   the CLI socket:
+
+| Host | Sandbox | Privileges |
+|---|---|---|
+| Linux | User and network namespace | None |
+| macOS | `sandbox-exec` profile that denies outbound network | None |
+| Windows | AppContainer without network capabilities | None |
+
+If the sandbox cannot start, `check` fails with a clear error.
+`--no-sandbox` is allowed for local debugging, and the result is labeled
+`unsandboxed`. CI always uses the sandbox.
+
+Docker is used only when the project start command already uses it. It is
+also the path for an app that builds only on Linux. A microVM is reserved for
+hosted replay.
+
+## Replay
+
+1. `reproit check` runs the build command, then starts the app with
+   `REPROIT_MODE=replay` and a socket to the CLI.
+2. The engine serves the startup operation, then the prefix, then the target.
+3. Each hooked call is matched by `kind` and `call_key`. Ties are resolved by
+   recorded order. In TypeScript, completions are delivered in recorded order.
+4. Timers are virtual. They fire at once, in recorded order.
+5. Schema migrations at startup are no-ops, because the database is replayed.
+6. A call with no recording stops the replay with `diverged: <call>`. The live
+   system is never used.
+7. A child operation (job, task) is replayed with its parent when the capture
+   contains it.
+
+## Compare
+
+| Label | Results |
+|---|---|
+| Failure | `fixed`, `still_fails`, `different_failure`, `diverged`, `incomplete`, `unsupported` |
+| Success | `same`, `changed`, `diverged`, `incomplete`, `unsupported` |
+
+Clock and randomness are replayed, so most output noise is gone. For the rest,
+`[compare] ignore` lists JSON paths and headers.
+
+`keep` on a `changed` success records the new outcome as expected. This is how
+an intended behavior change is accepted.
+
+`keep` on a `fixed` failure also stores the new outcome as expected. The
+failure then becomes a positive check too: a later change that turns it into
+a wrong success is reported as `changed`.
+
+A success baseline records current behavior, not correct behavior. `same`
+means "not changed by accident". A success that was always wrong needs an
+assertion.
+
+## Two sides of a check
+
+| Side | Source | Meaning |
+|---|---|---|
+| Should not happen | Failure captures, assertions | Must stay `fixed` |
+| Should happen | Success captures, fixed failures | Must stay `same` |
+
+A check passes only when both sides pass.
+
+## API changes
+
+After a large API rework, some kept checks no longer apply.
+
+- **`stale` result:** the input is rejected (404, 400, or a validation error),
+  or replay diverges at a call that the rework changed.
+- **Policy:** `[check] block` in `reproit.toml` lists the results that fail
+  the check. The default is `still_fails`, `different_failure`, and `changed`.
+  `stale` is a warning.
+- **Porting:** `reproit port <id>` lets a developer or agent rewrite the
+  input and remap recorded calls to the new API, then replay it. The ported
+  check stores a diff to the original, so the reviewer sees the translation.
+- **Expiry:** a check that stays `stale` for more than 50 commits fails the
+  check until it is ported or removed with `reproit remove <id> --reason`.
+
+## Debugging
+
+Replay is deterministic, so every rerun reaches the same point.
+
+| Tool | Command |
+|---|---|
+| Debugger | `reproit debug <id>` starts replay under `lldb`, `gdb`, or the Windows debugger (Rust), or `node --inspect` (TypeScript) |
+| Reverse debugging | `reproit debug <id> --rr` records the replay with rr. Linux only |
+| Perturbation | `reproit debug <id> --set effect.12.result=...` changes one recorded effect, such as a row, the clock, or an HTTP response |
+| Logging | Add print statements and rerun. Any code change works if the dependency calls stay the same |
+
+## Agent tools
+
+`reproit mcp` exposes the same operations as the CLI: list, get, triage,
+replay with overrides, compare, port, keep, and remove. The CLI also prints
+machine-readable output with `--json`.
+
+## Minimize
+
+- **Prefix:** delta debugging removes earlier operations. A step is kept only
+  if replay gives the same failure.
+- **Input body:** delta debugging on JSON fields, with the same rule. A step
+  that causes `diverged` is rejected.
+- **Success corpus:** keep one capture for each route, status, and effect-kind
+  signature.
+
+## Storage
+
+- Raw captures stay in the sink, or in `.reproit/captures/`, which git ignores.
+- A kept check is the minimized, redacted capture in `reproit/kept/<id>.json`.
+  It is committed, so CI and every developer can run it without an account.
+
+## Limits
+
+All limits are explicit and tested at the boundary. Initial values:
+
+| Limit | Value |
+|---|---|
+| Request or response body | 256 KiB |
+| Effects per operation | 1,024 |
+| Prefix ring buffer per process | 64 operations, 4 MiB |
+| Child operations per capture | 16 |
+| Capture file | 8 MiB |
+| Upload buffer per process | 16 captures, 32 MiB |
+| Upload retries per capture | 3 |
+| Failure captures per error identity | 1 per minute |
+| Kept checks per repository | 10,000 |
+| Minimizer replays per capture | 256 |
+
+## Known limits
+
+- A fix that makes a new dependency call cannot be checked by replay alone. The
+  result is `diverged: <new call>`, so the agent sees the exact change.
+- State older than the ring buffer is not recorded. Replay then reports
+  `different_failure` or `diverged`, never a false `fixed`.
+- Prefix operations that ran at the same time are replayed one after another.
+  A bug that needs that overlap can report `different_failure`.
+- A fix that adds a migration and queries a new column diverges, because no
+  recorded rows have that column.
+- A raw call that bypasses the hooks (a TypeScript library with its own socket
+  code, or Rust code outside the lint) is not recorded. The result is
+  `diverged` or a wrong compare. `reproit init` lists unhooked dependencies it
+  detects.
+
+## Cloud
+
+Cloud is optional and is the paid product. The CLI and SDKs are free.
+
+- Upload sink for captures.
+- Grouping by error identity, priority, and assignment.
+- A pull request bot that posts `check` results.
+
+Replay does not run in Cloud. It runs in the user's CI and on developer
+machines, so Cloud never holds user builds. Hosted replay in a microVM can come
+later for teams without CI capacity.
+
+## Implementation details
+
+### Replay transport
+
+- The CLI and the app talk over a Unix domain socket. A Unix socket works
+  across a Linux network namespace, on macOS, and on Windows 10 1803 and later.
+  TCP loopback does not cross a network namespace.
+- The CLI passes `REPROIT_MODE=replay`, `REPROIT_REPLAY_SOCKET=<path>`,
+  `REPROIT_APP_SOCKET=<path>`, and a one-time `REPROIT_REPLAY_TOKEN`.
+- Frames are a 4-byte big-endian length, then canonical JSON. The maximum frame
+  size is 1 MiB.
+
+| Direction | Message |
+|---|---|
+| SDK to CLI | `hello {token, sdk, version}` |
+| SDK to CLI | `effect {operation_id, seq, kind, call_key, call}` |
+| CLI to SDK | `result {result}` or `diverged {reason}` |
+| SDK to CLI | `outcome {operation_id, outcome}` |
+
+### Inbound requests in replay
+
+The app serves HTTP on `REPROIT_APP_SOCKET`, not on a TCP port. The CLI sends
+each recorded request over that socket. There are no ports and no network.
+
+- Rust: the app calls `reproit::serve(addr, router)` instead of `axum::serve`.
+  It binds TCP in `record` mode and the Unix socket in `replay` mode.
+  `axum::serve` is on the ban list.
+- TypeScript: the SDK patches `server.listen` to use the socket in `replay`
+  mode.
+
+### Operation context
+
+- Rust: a `tokio` task-local holds the current operation. The layer sets it,
+  and `reproit::spawn` carries it into child tasks.
+- TypeScript: `AsyncLocalStorage`.
+
+### Call key
+
+`call_key` is the SHA-256 of the canonical JSON of the kind and these fields:
+
+| Kind | Fields |
+|---|---|
+| Database | SQL text with whitespace collapsed, parameter values |
+| Http | Method, URL with sorted query, sorted headers without the denylist, body digest |
+| Cache | Command and arguments |
+| Crypto | Operation name, input digest, key digest |
+| Env | Variable name |
+| Clock, Random, Timer, Spawn | Kind only. Recorded order decides |
+
+Redacted values enter the key as their digest.
+
+### Sink
+
+- An S3-compatible bucket: signed with SigV4, using the `aws-sigv4` crate, with
+  `reqwest`.
+- Layout: `captures/<id>.json` and `triage/<error_identity>.json`, which holds
+  priority, assignee, and state.
+- `list` and `triage` read and write the sink, or `.reproit/captures/` when no
+  sink is set.
+
+### Cloud and login
+
+The Cloud server lives in the private Cloud repository, so its API is designed
+there. `login` and the Cloud sink adapter are built in a later goal, together
+with that API. The rest of the product works without them.
+
+### TypeScript build
+
+`@reproit/sdk` uses `napi-rs` for the engine binding. Support Node.js 22 and
+later.
+
+## Code layout
+
+The code follows the life of a capture. A reader who opens the files in flow
+order reads the system in the order it runs:
+
+```text
+SDK hook -> engine buffer -> redact -> sample -> sink
+  -> CLI list -> replay (serve, match, timers) -> compare -> minimize -> keep
+```
+
+```text
+crates/
+  record/            what a capture is
+    capture.rs       Capture, label, revision
+    operation.rs     Operation and its kinds
+    effect.rs        Effect, call key
+    outcome.rs       Outcome, error identity
+    limits.rs        every limit in one place
+    encode.rs        canonical encoding and validation
+  engine/            what happens to a capture, in flow order
+    buffer.rs        ring buffer of operations (record mode)
+    redact.rs
+    sample.rs
+    serve.rs         replay socket for the SDK
+    matcher.rs       find the recorded result for a call
+    timers.rs        virtual timers
+    compare.rs
+    minimize.rs
+  cli/
+    commands/        one file per command: init, list, triage, debug,
+                     check, keep, port, remove, login, mcp
+    app.rs           build and start the user app
+    sandbox/         linux.rs, macos.rs, windows.rs
+    sink.rs          read captures from Cloud or object storage
+    config.rs        reproit.toml
+  sdk/               the Rust SDK
+    mode.rs          Record, Replay, Off: chosen once at startup
+    layer.rs         tower layer for inbound requests
+    hooks/           http, sqlx, redis, time, rand, env, crypto, task
+sdk-ts/
+  src/
+    register.ts      the one import
+    engine.ts        N-API binding
+    middleware/      express.ts, fastify.ts
+    hooks/           same names as the Rust hooks
+examples/
+  todo-axum/         reference scenario, also the acceptance tests
+  todo-express/
+```
+
+Rules:
+
+- Each crate's `lib.rs` starts with a short flow description and declares its
+  modules in flow order.
+- One concept per file. No `utils` or `common` modules.
+- Every hook has the same shape: one function per call with the record path
+  and the replay path side by side, so both modes are read together.
+- Rust and TypeScript hooks use the same file names, so a reader can compare
+  them.
+- The acceptance tests in `examples/` walk the full flow, from a request to a
+  kept check. They are the first thing a new reader should run.
+- Files stay at 1,000 lines or fewer, and functions aim for 70 lines or
+  fewer.
+
+## Build order
+
+1. `reproit-record`, `reproit.toml`, and the reference scenario as the
+   acceptance case for Axum and Express.
+2. Rust failure path: `tower` layer, `sqlx`, clock, randomness, env. Then
+   capture, local store, `check`, compare.
+3. The rest of the Rust hooks: `hyper` connector, Redis, timers, crypto, tasks,
+   and the `clippy.toml` ban list.
+4. Success capture, sampling, ignore rules, and `keep` for changed successes.
+5. Prefix replay, child operations, and the minimizer.
+6. Replay isolation on Linux, macOS, and Windows. Debugging and perturbation.
+7. Redaction, the upload sink, assertions, and `stale` with `port`.
+8. The TypeScript SDK on the same engine.
+9. The Cloud adapter and `login`, in a later goal with the Cloud API.
+
+Done when:
+
+- The reference scenario passes locally with no network, database, or
+  secrets, for Axum and Express, on macOS, Linux, and Windows.
+- A failing capture shrinks and still reproduces.
+- A changed success is reported until it is kept.
+- No redacted field appears in a stored or uploaded capture.
+- An SDK fault in `record` mode never changes an app response.
+- Source size stays within budget, tests excluded: `reproit-record`,
+  `reproit-engine`, and the CLI at most 8,000 lines together. Each SDK at
+  most 4,000 lines.

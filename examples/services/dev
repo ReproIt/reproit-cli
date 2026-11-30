@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Start the backing services behind the shared edge proxy.
+#
+#   ./dev          start all services and wait until they are healthy
+#   ./dev env      print the environment for an example app
+#   ./dev down     stop and remove all services and the network
+#   ./dev <args>   pass the arguments to docker compose
+set -euo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
+cd "$DIR"
+FILES=(-f compose.yml -f compose.edge.yml)
+
+port_of() {
+  docker compose "${FILES[@]}" port "$1" "$2" | sed 's/.*://'
+}
+
+case "${1:-up}" in
+  up)
+    "$HOME/.edge/edge" >/dev/null
+    exec docker compose "${FILES[@]}" up -d --wait
+    ;;
+  env)
+    echo "export DATABASE_URL=postgres://todo:todo-dev-password@127.0.0.1:$(port_of postgres 5432)/todo"
+    echo "export REDIS_URL=redis://127.0.0.1:$(port_of redis 6379)"
+    echo "export S3_ENDPOINT=http://minio.reproit.localhost"
+    echo "export S3_BUCKET=attachments"
+    echo "export S3_REGION=us-east-1"
+    echo "export S3_ACCESS_KEY=todo-access"
+    echo "export S3_SECRET_KEY=todo-secret-key"
+    echo "export MAIL_URL=http://mail.reproit.localhost"
+    echo "export JWT_SECRET=todo-jwt-secret-for-local-dev"
+    ;;
+  *)
+    exec docker compose "${FILES[@]}" "$@"
+    ;;
+esac

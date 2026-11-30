@@ -1,0 +1,382 @@
+//! `reproit.toml`: how to build and start the app, where captures go, and the
+//! compare, redaction, and check rules. The CLI and the SDKs read the same
+//! file through this one parser.
+
+use serde::{Deserialize, Serialize};
+
+use crate::outcome::Verdict;
+
+pub const FILE_NAME: &str = "reproit.toml";
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub app: App,
+    pub sink: Option<Sink>,
+    #[serde(default)]
+    pub compare: Compare,
+    #[serde(default)]
+    pub redact: Redact,
+    #[serde(default)]
+    pub check: Check,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct App {
+    /// A shell command. `check` runs it before replay.
+    pub build: Option<String>,
+    /// The start command, split with POSIX shell rules. It must start the app
+    /// directly, so the sandbox and the debugger can wrap it.
+    pub start: String,
+    /// The TCP port in `record` mode. Replay does not use it.
+    pub port: Option<u16>,
+}
+
+impl App {
+    pub fn start_argv(&self) -> Result<Vec<String>, ConfigError> {
+        let argv = shell_split(&self.start)?;
+        if argv.is_empty() {
+            return Err(ConfigError::Invalid("[app] start is empty".into()));
+        }
+        Ok(argv)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SinkKind {
+    S3,
+    Cloud,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sink {
+    pub kind: SinkKind,
+    /// `s3://bucket/prefix` for S3.
+    pub url: String,
+    /// The endpoint of an S3-compatible store, for example `MinIO`.
+    pub endpoint: Option<String>,
+    pub region: Option<String>,
+}
+
+impl Sink {
+    /// The bucket and key prefix of an `s3://` URL.
+    pub fn s3_location(&self) -> Result<(String, String), ConfigError> {
+        let rest = self.url.strip_prefix("s3://").ok_or_else(|| {
+            ConfigError::Invalid(format!("[sink] url {:?} is not s3://", self.url))
+        })?;
+        let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+        if bucket.is_empty() {
+            return Err(ConfigError::Invalid("[sink] url has no bucket".into()));
+        }
+        Ok((bucket.to_owned(), prefix.trim_matches('/').to_owned()))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Compare {
+    #[serde(default)]
+    pub ignore: Vec<IgnoreRule>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Redact {
+    /// JSON paths in request and response bodies.
+    #[serde(default)]
+    pub fields: Vec<JsonPath>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Check {
+    pub block: Vec<Verdict>,
+}
+
+impl Default for Check {
+    fn default() -> Check {
+        Check {
+            block: Verdict::DEFAULT_BLOCK.to_vec(),
+        }
+    }
+}
+
+/// One `[compare] ignore` entry: a JSON path in the response body, or
+/// `header:<name>`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum IgnoreRule {
+    Body(JsonPath),
+    Header(String),
+}
+
+impl TryFrom<String> for IgnoreRule {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.strip_prefix("header:") {
+            Some(name) if !name.is_empty() => Ok(IgnoreRule::Header(name.to_ascii_lowercase())),
+            Some(_) => Err("ignore rule header: has no header name".into()),
+            None => JsonPath::try_from(value).map(IgnoreRule::Body),
+        }
+    }
+}
+
+impl From<IgnoreRule> for String {
+    fn from(value: IgnoreRule) -> String {
+        match value {
+            IgnoreRule::Body(path) => path.text,
+            IgnoreRule::Header(name) => format!("header:{name}"),
+        }
+    }
+}
+
+/// A JSON path subset: `$`, then `.name`, `..name` (any depth), `[n]`, or
+/// `[*]`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct JsonPath {
+    text: String,
+    segments: Vec<Segment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Segment {
+    Field(String),
+    AnyDepth(String),
+    Index(usize),
+    AllItems,
+}
+
+impl JsonPath {
+    pub fn segments(&self) -> &[Segment] {
+        &self.segments
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+}
+
+impl TryFrom<String> for JsonPath {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let segments =
+            parse_path(&text).map_err(|reason| format!("JSON path {text:?}: {reason}"))?;
+        Ok(JsonPath { text, segments })
+    }
+}
+
+impl From<JsonPath> for String {
+    fn from(value: JsonPath) -> String {
+        value.text
+    }
+}
+
+fn parse_path(text: &str) -> Result<Vec<Segment>, String> {
+    let mut rest = text.strip_prefix('$').ok_or("must start with $")?;
+    let mut segments = Vec::new();
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("..") {
+            let (name, tail) = take_name(after)?;
+            segments.push(Segment::AnyDepth(name));
+            rest = tail;
+        } else if let Some(after) = rest.strip_prefix('.') {
+            let (name, tail) = take_name(after)?;
+            segments.push(Segment::Field(name));
+            rest = tail;
+        } else if let Some(after) = rest.strip_prefix('[') {
+            let (inside, tail) = after.split_once(']').ok_or("has an unclosed [")?;
+            segments.push(if inside == "*" {
+                Segment::AllItems
+            } else {
+                Segment::Index(inside.parse().map_err(|_| "has a bad index")?)
+            });
+            rest = tail;
+        } else {
+            return Err(format!("unexpected text {rest:?}"));
+        }
+    }
+    if segments.is_empty() {
+        return Err("selects the whole document".into());
+    }
+    Ok(segments)
+}
+
+fn take_name(text: &str) -> Result<(String, &str), String> {
+    let end = text.find(['.', '[']).unwrap_or(text.len());
+    let name = &text[..end];
+    let valid = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    if name.is_empty() || !name.chars().all(valid) {
+        return Err(format!("bad field name {name:?}"));
+    }
+    Ok((name.to_owned(), &text[end..]))
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("cannot read {path}: {source}")]
+    Read {
+        path: String,
+        source: std::io::Error,
+    },
+    #[error("{path} is not valid: {source}")]
+    Parse {
+        path: String,
+        source: toml::de::Error,
+    },
+    #[error("{0}")]
+    Invalid(String),
+}
+
+impl Config {
+    pub fn parse(text: &str, path: &str) -> Result<Config, ConfigError> {
+        let config: Config = toml::from_str(text).map_err(|source| ConfigError::Parse {
+            path: path.to_owned(),
+            source,
+        })?;
+        config.app.start_argv()?;
+        if let Some(sink) = &config.sink
+            && sink.kind == SinkKind::S3
+        {
+            sink.s3_location()?;
+        }
+        Ok(config)
+    }
+
+    pub fn load(path: &std::path::Path) -> Result<Config, ConfigError> {
+        let display = path.display().to_string();
+        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: display.clone(),
+            source,
+        })?;
+        Config::parse(&text, &display)
+    }
+}
+
+/// Splits a command with POSIX shell quoting: single quotes, double quotes,
+/// and backslash escapes outside single quotes.
+pub fn shell_split(text: &str) -> Result<Vec<String>, ConfigError> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                in_word = true;
+                loop {
+                    match chars.next() {
+                        Some('\'') => break,
+                        Some(inner) => word.push(inner),
+                        None => return Err(ConfigError::Invalid("unclosed ' in command".into())),
+                    }
+                }
+            }
+            '"' => {
+                in_word = true;
+                loop {
+                    match chars.next() {
+                        Some('"') => break,
+                        Some('\\') => word.extend(chars.next()),
+                        Some(inner) => word.push(inner),
+                        None => return Err(ConfigError::Invalid("unclosed \" in command".into())),
+                    }
+                }
+            }
+            '\\' => {
+                in_word = true;
+                word.extend(chars.next());
+            }
+            c if c.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
+            }
+            c => {
+                in_word = true;
+                word.push(c);
+            }
+        }
+    }
+    if in_word {
+        words.push(word);
+    }
+    Ok(words)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXAMPLE: &str = r#"
+[app]
+build = "cargo build --release"
+start = "./target/release/todo"
+port = 8080
+
+[sink]
+kind = "s3"
+url = "s3://acme-captures/todo"
+
+[compare]
+ignore = ["$.updated_at", "header:x-request-id"]
+
+[redact]
+fields = ["$.email", "$.password"]
+"#;
+
+    #[test]
+    fn design_example_parses() {
+        let config = Config::parse(EXAMPLE, "reproit.toml").unwrap();
+        assert_eq!(config.app.start_argv().unwrap(), ["./target/release/todo"]);
+        assert_eq!(
+            config.sink.unwrap().s3_location().unwrap(),
+            ("acme-captures".to_owned(), "todo".to_owned())
+        );
+        assert_eq!(config.compare.ignore.len(), 2);
+        assert_eq!(config.check.block, Verdict::DEFAULT_BLOCK.to_vec());
+        assert_eq!(
+            config.redact.fields[0].segments(),
+            [Segment::Field("email".into())]
+        );
+    }
+
+    #[test]
+    fn unknown_keys_and_bad_paths_are_rejected() {
+        let unknown = "[app]\nstart = \"x\"\nstrat = \"y\"\n";
+        assert!(Config::parse(unknown, "t").is_err());
+        let bad_path = "[app]\nstart = \"x\"\n[redact]\nfields = [\"email\"]\n";
+        assert!(Config::parse(bad_path, "t").is_err());
+        let bad_block = "[app]\nstart = \"x\"\n[check]\nblock = [\"broken\"]\n";
+        assert!(Config::parse(bad_block, "t").is_err());
+    }
+
+    #[test]
+    fn json_paths_parse() {
+        let path = JsonPath::try_from("$.items[*].owner..email".to_owned()).unwrap();
+        assert_eq!(
+            path.segments(),
+            [
+                Segment::Field("items".into()),
+                Segment::AllItems,
+                Segment::Field("owner".into()),
+                Segment::AnyDepth("email".into()),
+            ]
+        );
+        assert!(JsonPath::try_from("$".to_owned()).is_err());
+        assert!(JsonPath::try_from("$.a[x]".to_owned()).is_err());
+    }
+
+    #[test]
+    fn shell_split_handles_quotes() {
+        let argv = shell_split(r#"node "dist/my server.js" --name='a b' c\ d"#).unwrap();
+        assert_eq!(argv, ["node", "dist/my server.js", "--name=a b", "c d"]);
+        assert!(shell_split("node 'open").is_err());
+    }
+}

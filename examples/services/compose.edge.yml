@@ -1,0 +1,20 @@
+# Reach the HTTP services by name through the shared edge proxy:
+#   S3 (MinIO):  http://minio.reproit.localhost
+#   Mail API:    http://mail.reproit.localhost
+services:
+  minio:
+    networks: [edge, default]
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.reproit-minio.rule=Host(`minio.reproit.localhost`)
+      - traefik.http.services.reproit-minio.loadbalancer.server.port=9000
+  mailpit:
+    networks: [edge, default]
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.reproit-mail.rule=Host(`mail.reproit.localhost`)
+      - traefik.http.services.reproit-mail.loadbalancer.server.port=8025
+
+networks:
+  edge:
+    external: true

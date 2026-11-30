@@ -1,5 +1,0 @@
-.DS_Store
-**/target/
-/fuzz/artifacts/
-/fuzz/corpus/
-/fuzz/coverage/
