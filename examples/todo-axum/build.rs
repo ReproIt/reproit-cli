@@ -3,6 +3,8 @@
 
 use std::process::Command;
 
+// The build script runs at build time, not in the app, so it needs no hook.
+#[allow(clippy::disallowed_methods)]
 fn main() {
     // A build without git (a container image) passes the revision in.
     let revision = std::env::var("REPROIT_REVISION").unwrap_or_else(|_| {
