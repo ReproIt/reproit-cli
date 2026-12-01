@@ -1801,3 +1801,20 @@ for each.
     connects to a path as a named pipe, not a Unix socket, and the
     AppContainer has no loopback network, so the app cannot reach the seeded
     servers in the sandbox.
+98. **"The app closed the replay connection" did not reproduce.** The step
+    12 trial reported it for Node.js prefix replay on longer histories, and
+    kept no capture of it. The message means that the app process ended
+    while an operation ran, and the CLI prints the app log tail with it.
+    These all replayed with the expected verdicts: every capture the trial
+    left (Express and Fastify, prefixes of up to 8 operations, on macOS with
+    Node.js 26); full prefixes of 64 operations on Node.js 22 on macOS and on
+    Linux through the seccomp sandbox; mixed histories with JSON bodies,
+    `fetch`, Redis writes, a caught database error, and a route that throws;
+    concurrent requests; a 12 second idle gap that lets driver timers fire;
+    and 19 random histories of 19 to 90 requests on Express and Fastify
+    under Node.js 22 on Linux. Two real defects came up on the way and are
+    fixed: a prefix operation whose code changed hid the target (decision
+    89), and macOS killed the app at startup after a native addon rebuild
+    (decision 92). `sdk-ts/test/prefix.test.ts` is the regression test for
+    both trial reports: it replays a full 64 operation prefix, and a prefix
+    whose code changed.
