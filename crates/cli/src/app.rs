@@ -132,7 +132,7 @@ pub fn replay(
         let _ = child.kill();
         let _ = child.wait();
     }
-    Ok(server.divergence().map_or(end, ReplayEnd::Diverged))
+    Ok(end)
 }
 
 fn start(
@@ -193,7 +193,7 @@ fn drive(
     };
     let mut control = match accept(server, child, startup_limit) {
         Ok(control) => control,
-        Err(reason) => return crashed(server, &reason, log),
+        Err(reason) => return crashed(server, 0, &reason, log),
     };
     let driven = capture.prefix.iter().filter(|operation| {
         matches!(
@@ -201,19 +201,45 @@ fn drive(
             OperationKind::Http | OperationKind::Job | OperationKind::Cron
         )
     });
+    // A prefix operation that diverges ends with the error its call got, and
+    // replay goes on, so a change in an earlier route does not hide the
+    // target. `compare` then keeps only the verdicts that this cannot fake.
+    let mut prefix_divergence = None;
     for operation in driven {
+        let before = server.divergence_count();
         if let Err(error) = control.run(operation, operation_limit) {
-            return crashed(
-                server,
-                &format!("prefix operation {}: {error}", operation.id),
-                log,
+            let reason = format!(
+                "prefix operation {} ({}): {error}",
+                operation.id, operation.name
             );
+            return crashed(server, before, &reason, log);
         }
-        if let Some(divergence) = server.divergence() {
-            return ReplayEnd::Diverged(divergence);
+        if let Some(reason) = server.divergence_since(before) {
+            prefix_divergence
+                .get_or_insert(format!("{} ({}): {reason}", operation.id, operation.name));
         }
     }
-    let end = match control.run(&capture.target, operation_limit) {
+    let end = run_target(server, capture, &mut control, child, log, operation_limit);
+    control.shutdown();
+    match prefix_divergence {
+        Some(reason) => ReplayEnd::AfterPrefixDivergence {
+            reason,
+            end: Box::new(end),
+        },
+        None => end,
+    }
+}
+
+fn run_target(
+    server: &ReplayServer,
+    capture: &Capture,
+    control: &mut ControlChannel,
+    child: &mut Child,
+    log: &Path,
+    limit: Duration,
+) -> ReplayEnd {
+    let before = server.divergence_count();
+    let end = match control.run(&capture.target, limit) {
         Ok(ran) => ReplayEnd::Outcome {
             outcome: ran.outcome,
             handled: ran.handled,
@@ -223,16 +249,18 @@ fn drive(
             let reason = format!("target {}: {error}", capture.target.id);
             let kind = wait_up_to(child, EXIT_GRACE).and_then(crash::kind_of);
             match kind {
-                Some(kind) if server.divergence().is_none() => ReplayEnd::Exited {
+                Some(kind) if server.divergence_since(before).is_none() => ReplayEnd::Exited {
                     kind,
                     detail: format!("{reason}\n--- app log (last lines) ---\n{}", log_tail(log)),
                 },
-                _ => crashed(server, &reason, log),
+                _ => crashed(server, before, &reason, log),
             }
         }
     };
-    control.shutdown();
-    end
+    match server.divergence_since(before) {
+        Some(reason) => ReplayEnd::Diverged(reason),
+        None => end,
+    }
 }
 
 /// Waits for the control channel while checking that the app still runs.
@@ -260,8 +288,10 @@ fn accept(
     }
 }
 
-fn crashed(server: &ReplayServer, reason: &str, log: &Path) -> ReplayEnd {
-    if let Some(divergence) = server.divergence() {
+/// The end of a replay that stopped. A call without a recording since the
+/// `since`-th one is the cause, else the app log tells.
+fn crashed(server: &ReplayServer, since: usize, reason: &str, log: &Path) -> ReplayEnd {
+    if let Some(divergence) = server.divergence_since(since) {
         return ReplayEnd::Diverged(divergence);
     }
     let tail = log_tail(log);

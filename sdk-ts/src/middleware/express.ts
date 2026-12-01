@@ -132,16 +132,32 @@ function httpInput(request: ExpressRequest): unknown {
   };
 }
 
+type Patchable = { prototype: Record<string, unknown> };
+
 /** Express 5 passes a thrown error to the error handlers through the
- * router's Layer. Noting it there gives the failure its error type and the
- * app frame that threw. */
+ * router's Layer, and to its final handler when no layer is left (an error in
+ * the last route). Noting it in both places gives the failure its error type
+ * and the app frame that threw. */
 export function install(require: NodeJS.Require): void {
-  let Layer: { prototype: Record<string, unknown> };
+  let Layer: Patchable;
+  let Router: Patchable;
   try {
     const router = require.resolve("router", { paths: [require.resolve("express")] });
-    Layer = require(router.replace(/index\.js$/, "lib/layer.js")) as typeof Layer;
+    Layer = require(router.replace(/index\.js$/, "lib/layer.js")) as Patchable;
+    Router = require(router) as Patchable;
   } catch {
     return;
+  }
+  const realHandle = Router.prototype.handle as ((...args: unknown[]) => unknown) | undefined;
+  if (realHandle) {
+    Router.prototype.handle = function handle(this: unknown, req: unknown, res: unknown, done: unknown): unknown {
+      if (typeof done !== "function") return realHandle.call(this, req, res, done);
+      return realHandle.call(this, req, res, (error?: unknown) => {
+        const context = error ? operations.getStore() : undefined;
+        if (context) noteError(context, error);
+        return (done as (error?: unknown) => unknown)(error);
+      });
+    };
   }
   const realHandleError = Layer.prototype.handleError as ((...args: unknown[]) => unknown) | undefined;
   if (!realHandleError) return;

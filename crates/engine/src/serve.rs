@@ -162,8 +162,18 @@ pub struct ReplayServer {
 struct Shared {
     token: String,
     matcher: Mutex<Matcher>,
-    divergence: Mutex<Option<String>>,
+    divergences: Mutex<Divergences>,
 }
+
+/// The calls that had no recording, in order. Only the first few reasons are
+/// kept, because an app that catches the error can make many more calls.
+#[derive(Default)]
+struct Divergences {
+    count: usize,
+    reasons: Vec<String>,
+}
+
+const KEPT_DIVERGENCES: usize = 16;
 
 impl ReplayServer {
     pub fn bind(path: &Path, token: String, matcher: Matcher) -> Result<ReplayServer, ServeError> {
@@ -171,7 +181,7 @@ impl ReplayServer {
         let shared = Arc::new(Shared {
             token,
             matcher: Mutex::new(matcher),
-            divergence: Mutex::new(None),
+            divergences: Mutex::new(Divergences::default()),
         });
         let (sender, controls) = channel();
         let accept_shared = Arc::clone(&shared);
@@ -192,7 +202,28 @@ impl ReplayServer {
 
     /// The first call that had no recording, if any.
     pub fn divergence(&self) -> Option<String> {
-        self.shared.divergence.lock().ok()?.clone()
+        self.divergence_since(0)
+    }
+
+    /// How many calls had no recording so far.
+    pub fn divergence_count(&self) -> usize {
+        self.shared.divergences.lock().map_or(0, |d| d.count)
+    }
+
+    /// The first call without a recording after the first `count` ones.
+    pub fn divergence_since(&self, count: usize) -> Option<String> {
+        let divergences = self.shared.divergences.lock().ok()?;
+        if divergences.count <= count {
+            return None;
+        }
+        let kept = divergences
+            .reasons
+            .get(count)
+            .or(divergences.reasons.last());
+        Some(
+            kept.cloned()
+                .unwrap_or_else(|| "a call had no recording".into()),
+        )
     }
 }
 
@@ -233,8 +264,11 @@ fn serve_effects(mut stream: UnixStream, shared: &Shared) {
         let reply = match answer {
             Ok((seq, result)) => CliMessage::Result { id, seq, result },
             Err(reason) => {
-                if let Ok(mut divergence) = shared.divergence.lock() {
-                    divergence.get_or_insert(reason.clone());
+                if let Ok(mut divergences) = shared.divergences.lock() {
+                    divergences.count += 1;
+                    if divergences.reasons.len() < KEPT_DIVERGENCES {
+                        divergences.reasons.push(reason.clone());
+                    }
                 }
                 CliMessage::Diverged { id, reason }
             }

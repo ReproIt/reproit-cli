@@ -41,6 +41,9 @@ pub enum ReplayEnd {
     Diverged(String),
     /// The app stopped or timed out before it gave an outcome.
     Crashed(String),
+    /// A prefix operation diverged and was ended, and replay went on. `end`
+    /// is what the target then did.
+    AfterPrefixDivergence { reason: String, end: Box<ReplayEnd> },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -70,6 +73,9 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
         Replayability::Complete => {}
     }
     let (actual, handled) = match end {
+        ReplayEnd::AfterPrefixDivergence { reason, end } => {
+            return after_prefix_divergence(compare(capture, end, ignore), reason);
+        }
         ReplayEnd::Diverged(reason) => return Comparison::new(Verdict::Diverged, reason),
         ReplayEnd::Exited { kind, detail } if capture.crash.is_some() => {
             return crash_verdict(capture.crash.as_ref(), kind, detail);
@@ -110,6 +116,29 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
             None => Comparison::new(Verdict::Same, "outcome is the same"),
             Some(difference) => Comparison::new(Verdict::Changed, difference),
         },
+    }
+}
+
+/// A prefix operation that diverged ran only up to its new call, so the
+/// state it leaves can differ from the recording. Only a verdict that this
+/// cannot fake stands: the same failure again, or the same success. Any
+/// other verdict could come from the missing state, so it is `diverged`.
+fn after_prefix_divergence(comparison: Comparison, reason: &str) -> Comparison {
+    let note = format!("a prefix operation diverged and was ended: {reason}");
+    match comparison.verdict {
+        Verdict::StillFails | Verdict::Same => {
+            Comparison::new(comparison.verdict, format!("{}\n{note}", comparison.detail))
+        }
+        Verdict::Diverged | Verdict::Stale | Verdict::Incomplete | Verdict::Unsupported => {
+            comparison
+        }
+        other => Comparison::new(
+            Verdict::Diverged,
+            format!(
+                "{note}\nthe target gave {}, which that state can decide",
+                other.as_str()
+            ),
+        ),
     }
 }
 
@@ -451,6 +480,49 @@ mod tests {
         assert_eq!(
             verdict(&capture, outcome(200, json!({})), &[]),
             Verdict::Incomplete
+        );
+    }
+
+    /// Regression: a changed query in an earlier route made every later
+    /// target `diverged` (step 12 trial). Now only verdicts that the ended
+    /// operation cannot fake stand.
+    #[test]
+    fn a_prefix_divergence_keeps_only_verdicts_it_cannot_fake() {
+        let after = |end: ReplayEnd| ReplayEnd::AfterPrefixDivergence {
+            reason: "h3 (POST /orders): database update".into(),
+            end: Box::new(end),
+        };
+        let failing = failure(500, Some("src/a.rs:1"));
+        let same_failure = Outcome::new(500, vec![], Body::Empty, failing.expected.error.clone());
+        let still = compare(&failing, &after(replayed(same_failure)), &[]);
+        assert_eq!(still.verdict, Verdict::StillFails);
+        assert!(still.detail.contains("POST /orders"), "{}", still.detail);
+        let fixed = compare(&failing, &after(replayed(outcome(200, json!({})))), &[]);
+        assert_eq!(fixed.verdict, Verdict::Diverged);
+        assert!(
+            fixed.detail.contains("the target gave fixed"),
+            "{}",
+            fixed.detail
+        );
+        let mut success = failure(200, None);
+        success.label = Label::Success;
+        success.expected = outcome(200, json!({"n": 1}));
+        let same = compare(
+            &success,
+            &after(replayed(outcome(200, json!({"n": 1})))),
+            &[],
+        );
+        assert_eq!(same.verdict, Verdict::Same);
+        let changed = compare(
+            &success,
+            &after(replayed(outcome(200, json!({"n": 2})))),
+            &[],
+        );
+        assert_eq!(changed.verdict, Verdict::Diverged);
+        let target_diverged = after(ReplayEnd::Diverged("cache GET k".into()));
+        assert_eq!(
+            compare(&success, &target_diverged, &[]).detail,
+            "cache GET k"
         );
     }
 
