@@ -1,7 +1,8 @@
 //! Redis. Replaces `redis::Client::open` and `redis::cmd(..).query_async`.
 //!
 //! Each command records its name, its arguments, and its reply as JSON. In
-//! replay the client opens no connection.
+//! replay the client opens no connection. In a seeded replay each command
+//! runs live on the seeded Redis, and the SDK reports it to the CLI.
 
 use std::time::Duration;
 
@@ -34,12 +35,19 @@ pub struct Client {
 }
 
 impl Client {
-    /// Parses the URL. It opens no connection, so it is not an effect.
+    /// Parses the URL. It opens no connection, so it is not an effect. In a
+    /// seeded replay the client goes to the seeded Redis socket, because the
+    /// app's URL is then a mask.
     pub fn open(url: &str) -> Result<Client, Error> {
-        if mode::mode() == mode::Mode::Replay {
-            return Ok(Client { inner: None });
-        }
-        redis::Client::open(url)
+        let opened = match (mode::mode(), mode::seeded()) {
+            (mode::Mode::Replay, None) => return Ok(Client { inner: None }),
+            (mode::Mode::Replay, Some(seeded)) => {
+                let address = redis::ConnectionAddr::Unix(seeded.redis_socket.clone());
+                redis::Client::open(address)
+            }
+            _ => redis::Client::open(url),
+        };
+        opened
             .map(|inner| Client { inner: Some(inner) })
             .map_err(|error| Error {
                 message: error.to_string(),

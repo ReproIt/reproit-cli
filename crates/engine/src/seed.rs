@@ -125,17 +125,9 @@ pub struct Plan {
     seeded: BTreeMap<String, BTreeMap<Vec<String>, Map<String, Value>>>,
 }
 
-const FILTERS: &[&str] = &[
-    "where",
-    "limit",
-    "offset",
-    "fetch",
-    "having",
-    "join",
-    "union",
-    "intersect",
-    "except",
-];
+/// Words that make a query read only part of a table. `where`, `limit`, and
+/// `offset` are judged apart (`is_filtered`).
+const FILTERS: &[&str] = &["fetch", "having", "join", "union", "intersect", "except"];
 const READS: &[&str] = &["select", "update", "delete", "with"];
 const CACHE_READS: &[&str] = &["GET", "MGET", "HGET", "HGETALL"];
 
@@ -150,7 +142,7 @@ impl Recorded {
                 continue;
             };
             match &effect.call {
-                Call::Database { sql, .. } => recorded.database(sql, result),
+                Call::Database { sql, params } => recorded.database(sql, params, result),
                 Call::Cache { command, args } => {
                     recorded.cache(command, args, result, &mut touched);
                 }
@@ -160,7 +152,7 @@ impl Recorded {
         recorded
     }
 
-    fn database(&mut self, sql: &str, result: &Value) {
+    fn database(&mut self, sql: &str, params: &[Value], result: &Value) {
         let origins = result["origins"].as_array().map_or(&[][..], Vec::as_slice);
         if let Some(version) = result["server_version_num"].as_u64() {
             self.major.get_or_insert(version / 10_000);
@@ -170,7 +162,8 @@ impl Recorded {
             return;
         }
         let tables: BTreeSet<&str> = origins.iter().filter_map(|o| o["table"].as_str()).collect();
-        if tables.len() == 1 && !words.iter().any(|w| FILTERS.contains(&w.as_str())) {
+        let rows = result["rows"].as_array().map_or(0, Vec::len);
+        if tables.len() == 1 && !is_filtered(&words, params, rows) {
             self.full.extend(tables.iter().map(|t| (*t).to_owned()));
         }
         let names: Vec<&str> = origins
@@ -556,8 +549,10 @@ fn reply_text(reply: &Value) -> Option<String> {
 }
 
 /// The lowercase words of a SQL text, outside string literals. A quoted
-/// identifier is one word.
+/// identifier is one word, a placeholder keeps its `$`, and `1=1` reads as
+/// `true`.
 fn words(sql: &str) -> Vec<String> {
+    let sql = sql.replace("1=1", " true ").replace("1 = 1", " true ");
     let mut words = Vec::new();
     let mut chars = sql.chars().peekable();
     while let Some(c) = chars.next() {
@@ -566,7 +561,7 @@ fn words(sql: &str) -> Vec<String> {
         } else if c == '"' {
             let word: String = chars.by_ref().take_while(|c| *c != '"').collect();
             words.push(word.to_ascii_lowercase());
-        } else if c.is_alphanumeric() || c == '_' || c == '.' {
+        } else if c.is_alphanumeric() || c == '_' || c == '.' || c == '$' {
             let mut word = c.to_string();
             while let Some(&next) = chars
                 .peek()
@@ -579,6 +574,37 @@ fn words(sql: &str) -> Vec<String> {
         }
     }
     words
+}
+
+/// True when a query can have left out rows of its table. ORMs add filters
+/// that cut nothing (Prisma: `WHERE 1=1 ... OFFSET $1` with 0), so those do
+/// not count, and neither does a `LIMIT` above the rows that came back.
+fn is_filtered(words: &[String], params: &[Value], rows: usize) -> bool {
+    let value = |at: usize| -> Option<usize> {
+        let word = words.get(at + 1)?;
+        match word.strip_prefix('$') {
+            Some(index) => {
+                let param = params.get(index.parse::<usize>().ok()?.checked_sub(1)?)?;
+                key_text(param)?.parse().ok()
+            }
+            None => word.parse().ok(),
+        }
+    };
+    let clause_end = ["order", "limit", "offset", "group", "returning", "for"];
+    words
+        .iter()
+        .enumerate()
+        .any(|(at, word)| match word.as_str() {
+            "where" => {
+                let condition = words[at + 1..]
+                    .iter()
+                    .take_while(|w| !clause_end.contains(&w.as_str()));
+                !condition.into_iter().all(|w| w == "true" || w == "and")
+            }
+            "offset" => value(at) != Some(0),
+            "limit" => value(at).is_none_or(|limit| rows >= limit),
+            other => FILTERS.contains(&other),
+        })
 }
 
 fn names_table(words: &[String], table: &str) -> bool {
@@ -878,6 +904,31 @@ mod tests {
         );
         let full = Recorded::of(&capture(vec![all])).plan(&schema);
         assert_eq!(full.incomplete(&schema, &[sum]), None);
+    }
+
+    #[test]
+    fn filters_that_cut_nothing_still_read_in_full() {
+        let full = |sql: &str, params: Value, rows: usize| {
+            let words = words(sql);
+            !is_filtered(&words, params.as_array().unwrap(), rows)
+        };
+        let prisma = r#"SELECT "public"."items"."id" FROM "public"."items" WHERE 1=1 ORDER BY "public"."items"."id" ASC OFFSET $1"#;
+        assert!(full(prisma, json!(["0"]), 2));
+        assert!(!full(prisma, json!(["5"]), 2));
+        assert!(full("SELECT id FROM items LIMIT $1", json!([10]), 2));
+        assert!(!full("SELECT id FROM items LIMIT $1", json!([2]), 2));
+        assert!(!full("SELECT id FROM items LIMIT 2", json!([]), 2));
+        assert!(!full(
+            r#"SELECT id FROM items WHERE ("id" = $1 AND 1=1)"#,
+            json!([1]),
+            1
+        ));
+        assert!(!full(
+            "SELECT id FROM items i JOIN users u ON u.id = i.id",
+            json!([]),
+            1
+        ));
+        assert!(full("SELECT id, name FROM items ORDER BY id", json!([]), 0));
     }
 
     #[test]

@@ -1742,23 +1742,28 @@ for each.
       `npx prisma migrate deploy`). It runs in the sandbox before the app
       starts, with `DATABASE_URL` set to the seeded database.
     - **Rows.** After the startup, the CLI reads the schema with `psql`
-      (columns, types, `NOT NULL`, defaults, primary keys, sequences) and
-      writes each recorded row: every row of a result with origins, in
-      operation start order and then effect order. A row is keyed by its
-      primary key values. The first recorded value of a row wins, because
+      (columns, types, `NOT NULL`, defaults, primary and unique keys,
+      sequences) and writes each recorded row: every row of a `SELECT`
+      result with origins, in operation start order and then effect order.
+      Rows that a write returned (`RETURNING`) are not seeded: they show the
+      state after an operation that replay runs again. A row is keyed by
+      its primary key values. The first recorded value of a row wins, because
       later reads can show the changes of the operations that replay runs
       again. Writes are upserts (`ON CONFLICT DO UPDATE`), because a startup
       that inserts fixed rows must not hide the recorded state. A column
       that no read returned gets its default, or a typed zero when it is
-      `NOT NULL` with no default. A row without all its primary key columns
-      cannot be placed, so it is skipped. Foreign key checks and triggers
+      `NOT NULL` with no default. The zero fills only a new row: the upsert
+      never replaces a value the startup wrote with it. A row without all
+      its primary key columns cannot be placed, so it is skipped. Foreign key checks and triggers
       are off while seeding (`session_replication_role = replica`). Each
       sequence then starts after the largest seeded key.
-    - **Cache.** The first recorded reply of `GET`, `MGET`, `HGET`, and
-      `HGETALL` for a key is written. A nil reply writes nothing. The
-      remaining TTL comes from a recorded `SET ... EX/PX`, `SETEX`, or
-      `EXPIRE` of the key in the capture, measured to the start of the
-      operation that read it. Without one the key has no TTL.
+    - **Cache.** A key is written when its first recorded command is a
+      read (`GET`, `MGET`, `HGET`, `HGETALL`), with the value that read
+      returned. A nil reply writes nothing. A key whose first command was
+      a write is made again by the replayed write. The capture holds no
+      remaining TTL (a recorded read does not return it), so a seeded key
+      has no TTL. A bug that needs a key to expire during the replay is a
+      known limit.
     - **Runs.** Operations whose spans overlap run at the same time, in
       recorded start order. A capture with overlap runs 20 times
       (`SEEDED_RUNS`), each in a new database and an empty Redis, with a new
@@ -1774,12 +1779,16 @@ for each.
     Postgres cannot say which rows a query would have read in production,
     so the CLI uses these rules on each live database call, named by the
     tables the SQL names:
-    - A table is **known in full** when a recorded query read it with no
-      `WHERE`, `LIMIT`, `OFFSET`, `FETCH`, `HAVING`, `JOIN`, or `UNION`.
+    - A table is **known in full** when a recorded `SELECT` read only it
+      with no filter: no `JOIN`, `UNION`, `FETCH`, or `HAVING`, a `WHERE`
+      that holds only `1=1` (Prisma writes `WHERE 1=1`), an `OFFSET` of 0,
+      and a `LIMIT` above the number of rows that came back. The values of
+      `LIMIT $n` and `OFFSET $n` come from the recorded parameters.
     - A `SELECT`, `UPDATE`, `DELETE`, or `WITH` statement on a table that is
-      not known in full must address seeded rows: one of its parameters must
-      equal the primary key of a seeded row of that table (all columns of a
-      composite key). Else it can miss rows that production has.
+      not known in full must address seeded rows: its parameters must hold
+      every column of a unique key (the primary key or another, such as an
+      email) of a seeded row of that table. Else it can miss rows that
+      production has.
     - A computed column (no origin) over a table that is not known in full
       can differ from production, so it is incomplete too.
     - A result column that holds a default or a typed zero (no recorded read
@@ -1792,3 +1801,50 @@ for each.
     connects to a path as a named pipe, not a Unix socket, and the
     AppContainer has no loopback network, so the app cannot reach the seeded
     servers in the sandbox.
+98. **"The app closed the replay connection" did not reproduce.** The step
+    12 trial reported it for Node.js prefix replay on longer histories, and
+    kept no capture of it. The message means that the app process ended
+    while an operation ran, and the CLI prints the app log tail with it.
+    These all replayed with the expected verdicts: every capture the trial
+    left (Express and Fastify, prefixes of up to 8 operations, on macOS with
+    Node.js 26); full prefixes of 64 operations on Node.js 22 on macOS and on
+    Linux through the seccomp sandbox; mixed histories with JSON bodies,
+    `fetch`, Redis writes, a caught database error, and a route that throws;
+    concurrent requests; a 12 second idle gap that lets driver timers fire;
+    and 19 random histories of 19 to 90 requests on Express and Fastify
+    under Node.js 22 on Linux. Two real defects came up on the way and are
+    fixed: a prefix operation whose code changed hid the target (decision
+    89), and macOS killed the app at startup after a native addon rebuild
+    (decision 92). `sdk-ts/test/prefix.test.ts` is the regression test for
+    both trial reports: it replays a full 64 operation prefix, and a prefix
+    whose code changed.
+99. **Seeded replay in the Rust SDK.** Origins come from the row
+    description of the first row, so a result with no rows (and `execute`
+    and `raw_sql`) has `"origins": []`, which seeds nothing. One catalog query
+    reads each new table OID. A process caches at most 1,024 tables and
+    starts again when the cache is full. The server version is read once per
+    process. A failed catalog read leaves `origins` out, and the CLI treats
+    the result like one from before origins. `CONNECT` is a database or cache
+    call, so it runs live and is reported as seeded. It names no table, so
+    decision 96 ignores it. A call outside any operation runs live and is not
+    reported. The replay dispatcher reads `run` messages on a thread and runs
+    each operation as its own task (`ControlClient::try_clone`). The origins
+    path costs about 2.5 to 3 us of CPU per query (6 columns, release build).
+100. **Seeded replay in the Node.js SDK.** The span clock is
+    `process.hrtime.bigint()` from SDK start. `pg` asks the catalog once for
+    each new table OID, on the app's own connection, as driver work. The
+    cache holds 1,024 tables and never removes one, so a result encoded
+    later still finds its tables. A failed lookup records `origins: null`
+    ("not known", unlike a computed column), and after 8 failures the SDK
+    stops asking. A seeded call sends the record form, `{"ok": ...}` or
+    `{"error": ...}`. In seeded replay `pg` points the client at the seeded
+    socket. node-redis keeps its options in private fields, so the SDK
+    rewrites them in the static `RedisClient.factory` that `createClient`
+    and the client pool call. ioredis rewrites them in `connect`. Redis
+    Cluster, Sentinel, and `pg-native` are not seeded.
+101. **Extra clock reads in seeded replay.** With a live database, drivers
+    and ORMs read the clock a different number of times (Prisma times each
+    query), which is not a change in the app. In seeded replay a clock read
+    with no recording gets the latest recorded value of the same clock in
+    that operation, or its first one. Strict replay still diverges. Random
+    values are never repeated: a new random call still diverges.

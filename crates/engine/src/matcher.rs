@@ -14,6 +14,10 @@ use crate::compare::{json_differences, shown};
 
 pub struct Matcher {
     operations: HashMap<OperationId, Vec<Slot>>,
+    /// Seeded replay: database work runs live, so drivers read the clock a
+    /// different number of times. An extra clock read repeats the latest
+    /// recorded value of that clock in the operation.
+    pub seeded: bool,
 }
 
 struct Slot {
@@ -32,7 +36,10 @@ impl Matcher {
             });
             operations.insert(operation.id.clone(), slots.collect());
         }
-        Matcher { operations }
+        Matcher {
+            operations,
+            seeded: false,
+        }
     }
 
     /// The recorded position and result for `call`, or the divergence reason.
@@ -63,6 +70,16 @@ impl Matcher {
             // it prints). A read with no recording is not I/O, and the replay
             // environment holds no secret, so it answers "not present".
             None if kind == EffectKind::Env => Ok((u32::MAX, json!({ "error": "not_present" }))),
+            None if kind == EffectKind::Clock && self.seeded => {
+                let same = slots.iter().filter(|s| s.effect.call == *call);
+                let latest = same
+                    .clone()
+                    .rfind(|s| s.used)
+                    .or_else(|| same.clone().next());
+                latest
+                    .map(|slot| (u32::MAX, slot.effect.result.clone()))
+                    .ok_or_else(|| call.summary())
+            }
             None => {
                 let nearest = nearest_difference(call, slots.iter().filter(|s| !s.used));
                 Err(format!("{}{nearest}", call.summary()))
@@ -171,6 +188,41 @@ mod tests {
             .answer(&target, &Call::Env { name: "X".into() })
             .unwrap();
         assert_eq!(env.1, json!({ "error": "not_present" }));
+    }
+
+    #[test]
+    fn seeded_replay_repeats_the_latest_clock_value() {
+        let clock = || Call::Clock {
+            source: "monotonic".into(),
+        };
+        let effects = vec![
+            Effect::new(0, clock(), json!({"ok": 1})),
+            Effect::new(1, clock(), json!({"ok": 2})),
+        ];
+        let capture = capture_with(http_input("GET", "/", Value::Null), effects, Value::Null);
+        let target = capture.target.id.clone();
+        let mut strict = Matcher::new(&capture);
+        let _ = (
+            strict.answer(&target, &clock()),
+            strict.answer(&target, &clock()),
+        );
+        assert!(strict.answer(&target, &clock()).is_err());
+        let mut seeded = Matcher::new(&capture);
+        seeded.seeded = true;
+        let extra = seeded.answer(&target, &clock()).unwrap();
+        assert_eq!(extra.1, json!({"ok": 1}));
+        let _ = seeded.answer(&target, &clock());
+        assert_eq!(
+            seeded.answer(&target, &clock()).unwrap().1,
+            json!({"ok": 2})
+        );
+        let wall = Call::Clock {
+            source: "wall".into(),
+        };
+        assert!(
+            seeded.answer(&target, &wall).is_err(),
+            "no recording of that clock"
+        );
     }
 
     #[test]

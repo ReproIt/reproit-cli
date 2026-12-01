@@ -15,7 +15,7 @@ use futures_util::FutureExt as _;
 use http_body_util::BodyExt as _;
 use reproit_engine::serve::{ControlClient, RunOperation, ServeError};
 use reproit_record::limits::BODY_BYTES;
-use reproit_record::{Body, ErrorIdentity, Input, Outcome};
+use reproit_record::{Body, ErrorIdentity, Input, OperationId, Outcome};
 use tower::ServiceExt as _;
 
 use crate::hooks::task;
@@ -285,28 +285,67 @@ async fn terminated() {
     interrupt.await;
 }
 
+/// Runs each operation the CLI starts as its own task, so operations that the
+/// CLI starts before an earlier one ends run at the same time (seeded replay
+/// of a race). Strict replay starts one at a time, so it stays in order.
 async fn replay_loop(router: axum::Router) -> Result<(), ServeError> {
     let (socket, token) = mode::replay_socket()
         .ok_or_else(|| ServeError::Message("replay socket environment is missing".into()))?;
-    let mut control = ControlClient::connect(&socket, &token, mode::SDK_NAME, mode::SDK_VERSION)?;
+    let control = ControlClient::connect(&socket, &token, mode::SDK_NAME, mode::SDK_VERSION)?;
+    let mut outcomes = control.try_clone()?;
+    let mut runs = read_runs(control)?;
+    let mut running = tokio::task::JoinSet::new();
     loop {
-        let (returned, next) = tokio::task::spawn_blocking(move || {
-            let next = control.next_operation();
-            (control, next)
-        })
-        .await
-        .map_err(|error| ServeError::Message(error.to_string()))?;
-        control = returned;
-        let Some(operation) = next? else {
-            return Ok(());
-        };
-        let id = operation.id.clone();
-        let (outcome, handled) = run_operation(&router, operation).await;
-        control.send_outcome(id, outcome, handled)?;
+        tokio::select! {
+            next = runs.recv() => match next {
+                Some(Ok(operation)) => drop(running.spawn(run_operation(router.clone(), operation))),
+                Some(Err(error)) => return Err(error),
+                // The CLI is done. It waits for every outcome it needs first.
+                None => return Ok(()),
+            },
+            Some(done) = running.join_next() => {
+                let (id, outcome, handled) =
+                    done.map_err(|error| ServeError::Message(error.to_string()))?;
+                outcomes.send_outcome(id, outcome, handled)?;
+            }
+        }
     }
 }
 
-async fn run_operation(router: &axum::Router, operation: RunOperation) -> (Outcome, bool) {
+/// The operations the CLI starts at most ahead of the dispatcher. More than a
+/// capture holds, so the reader never waits in practice.
+const RUNS_QUEUED: usize = 256;
+
+/// Reads `run` messages on a thread, because the control client blocks. The
+/// channel closes when the CLI is done or the socket fails.
+fn read_runs(
+    mut control: ControlClient,
+) -> Result<tokio::sync::mpsc::Receiver<Result<RunOperation, ServeError>>, ServeError> {
+    let (sender, receiver) = tokio::sync::mpsc::channel(RUNS_QUEUED);
+    let read = move || {
+        while let Some(next) = control.next_operation().transpose() {
+            let failed = next.is_err();
+            if sender.blocking_send(next).is_err() || failed {
+                return;
+            }
+        }
+    };
+    std::thread::Builder::new()
+        .name("reproit-replay-control".into())
+        .spawn(read)?;
+    Ok(receiver)
+}
+
+async fn run_operation(
+    router: axum::Router,
+    operation: RunOperation,
+) -> (OperationId, Outcome, bool) {
+    let id = operation.id.clone();
+    let (outcome, handled) = run_input(&router, operation).await;
+    (id, outcome, handled)
+}
+
+async fn run_input(router: &axum::Router, operation: RunOperation) -> (Outcome, bool) {
     let context = OpContext::new(operation.id.clone(), operation.name.clone());
     let outcome = match operation.input {
         Input::Http {

@@ -5,7 +5,8 @@
 //!   dropped and counted.
 //! - `replay`: hooks never call a real system. Each call gets its recorded
 //!   result from the CLI over the replay socket. A call with no recording
-//!   stops the replay.
+//!   stops the replay. Seeded replay is the exception: database and cache
+//!   calls run live against the CLI's temporary servers and are reported.
 //! - `off`: hooks call the real system and nothing else happens.
 //!
 //! This module also holds the operation context, the one helper every hook
@@ -18,9 +19,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use reproit_engine::buffer::Recorder;
-use reproit_engine::serve::{ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayClient, ReplayError};
+use reproit_engine::serve::{
+    ENV_MODE, ENV_SEEDED_DATABASE, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS, ENV_SOCKET, ENV_TOKEN,
+    ReplayClient, ReplayError,
+};
 use reproit_record::limits::UPLOAD_DRAIN;
-use reproit_record::{Body, Call, ErrorIdentity, Input, OperationId, Outcome};
+use reproit_record::{Body, Call, EffectKind, ErrorIdentity, Input, OperationId, Outcome};
 use serde_json::{Value, json};
 
 pub const SDK_NAME: &str = "reproit-rust";
@@ -39,7 +43,41 @@ enum Runtime {
     Replay(ReplayClient),
 }
 
+/// The servers of a seeded replay, from the CLI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Seeded {
+    /// The directory of the Postgres socket `.s.PGSQL.5432`.
+    pub(crate) postgres_dir: PathBuf,
+    pub(crate) database: String,
+    pub(crate) redis_socket: PathBuf,
+}
+
+impl Seeded {
+    /// All three values, or none. A partial set is a CLI fault, and replay
+    /// fails closed on it.
+    fn from_values(
+        postgres: Option<String>,
+        database: Option<String>,
+        redis: Option<String>,
+    ) -> Result<Option<Seeded>, String> {
+        let present = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.is_empty());
+        match (present(&postgres), present(&database), present(&redis)) {
+            (false, false, false) => Ok(None),
+            (true, true, true) => Ok(Some(Seeded {
+                postgres_dir: PathBuf::from(postgres.unwrap_or_default()),
+                database: database.unwrap_or_default(),
+                redis_socket: PathBuf::from(redis.unwrap_or_default()),
+            })),
+            _ => Err(format!(
+                "seeded replay needs {ENV_SEEDED_POSTGRES}, {ENV_SEEDED_DATABASE}, and \
+                 {ENV_SEEDED_REDIS} together"
+            )),
+        }
+    }
+}
+
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+static SEEDED: OnceLock<Seeded> = OnceLock::new();
 static STARTUP: OnceLock<Arc<OpContext>> = OnceLock::new();
 static STARTUP_DONE: AtomicBool = AtomicBool::new(false);
 static NEXT_HTTP: AtomicU64 = AtomicU64::new(0);
@@ -162,6 +200,20 @@ fn record_runtime(revision: &str) -> Result<Runtime, String> {
 fn connect_replay() -> Runtime {
     let socket = std::env::var(ENV_SOCKET).unwrap_or_default();
     let token = std::env::var(ENV_TOKEN).unwrap_or_default();
+    let var = |name| std::env::var(name).ok();
+    let seeded = Seeded::from_values(
+        var(ENV_SEEDED_POSTGRES),
+        var(ENV_SEEDED_DATABASE),
+        var(ENV_SEEDED_REDIS),
+    );
+    match seeded {
+        Ok(Some(seeded)) => drop(SEEDED.set(seeded)),
+        Ok(None) => {}
+        Err(reason) => {
+            eprintln!("reproit: {reason}");
+            std::process::exit(70);
+        }
+    }
     match ReplayClient::connect(Path::new(&socket), &token, SDK_NAME, SDK_VERSION) {
         Ok(client) => Runtime::Replay(client),
         Err(error) => {
@@ -169,6 +221,17 @@ fn connect_replay() -> Runtime {
             std::process::exit(70);
         }
     }
+}
+
+/// The seeded servers, in a seeded replay only.
+pub(crate) fn seeded() -> Option<&'static Seeded> {
+    SEEDED.get()
+}
+
+/// True when a call runs live in this replay: a database or cache call in a
+/// seeded replay. Every other call still comes from the recording.
+fn runs_live(seeded: bool, call: &Call) -> bool {
+    seeded && matches!(call.kind(), EffectKind::Database | EffectKind::Cache)
 }
 
 pub(crate) fn replay_socket() -> Option<(PathBuf, String)> {
@@ -253,7 +316,15 @@ where
     Fut: Future<Output = Result<Value, Value>>,
 {
     match (RUNTIME.get(), current()) {
-        (Some(Runtime::Replay(client)), context) => replay(client, context, &call()),
+        (Some(Runtime::Replay(client)), context) => {
+            let call = call();
+            if !runs_live(seeded().is_some(), &call) {
+                return replay(client, context, &call);
+            }
+            let result = live().await;
+            report_seeded(client, context.as_deref(), &call, &result)?;
+            result.map_err(HookError::Failed)
+        }
         (Some(Runtime::Record(recorder)), Some(context)) => {
             let call = call();
             let result = live().await;
@@ -278,16 +349,18 @@ where
 {
     match (RUNTIME.get(), current()) {
         (Some(Runtime::Replay(client)), context) => {
-            replay(client, context, &call()).map(from_recorded)
+            let call = call();
+            if !runs_live(seeded().is_some(), &call) {
+                return replay(client, context, &call).map(from_recorded);
+            }
+            let outcome = live().await;
+            report_seeded(client, context.as_deref(), &call, &recorded_part(&outcome))?;
+            outcome.map(|(_, app)| app).map_err(HookError::Failed)
         }
         (Some(Runtime::Record(recorder)), Some(context)) => {
             let call = call();
             let outcome = live().await;
-            let wire = outcome
-                .as_ref()
-                .map(|(value, _)| value.clone())
-                .map_err(Clone::clone);
-            record(recorder, &context, call, &wire);
+            record(recorder, &context, call, &recorded_part(&outcome));
             outcome.map(|(_, app)| app).map_err(HookError::Failed)
         }
         _ => live().await.map(|(_, app)| app).map_err(HookError::Failed),
@@ -325,12 +398,42 @@ pub(crate) fn outside_operation_in_replay() -> bool {
     matches!(RUNTIME.get(), Some(Runtime::Replay(_))) && current().is_none()
 }
 
-fn record(recorder: &Recorder, context: &OpContext, call: Call, result: &Result<Value, Value>) {
-    let wire = match result {
+fn recorded_part<T>(outcome: &Result<(Value, T), Value>) -> Result<Value, Value> {
+    outcome
+        .as_ref()
+        .map(|(value, _)| value.clone())
+        .map_err(Clone::clone)
+}
+
+/// The stored form of a result, in a capture and in a seeded message.
+fn wire(result: &Result<Value, Value>) -> Value {
+    match result {
         Ok(value) => json!({ "ok": value }),
         Err(error) => json!({ "error": error }),
-    };
+    }
+}
+
+fn record(recorder: &Recorder, context: &OpContext, call: Call, result: &Result<Value, Value>) {
+    let wire = wire(result);
     guarded(|| recorder.effect(&context.id, call, wire));
+}
+
+/// Seeded replay: tells the CLI about a call that ran live. A call outside
+/// any operation (a poll loop after startup) runs live and is not reported,
+/// because no operation can own it. Replay fails closed when the CLI is gone.
+fn report_seeded(
+    client: &ReplayClient,
+    context: Option<&OpContext>,
+    call: &Call,
+    result: &Result<Value, Value>,
+) -> Result<(), HookError> {
+    let Some(context) = context else {
+        return Ok(());
+    };
+    let seq = context.next_seq.fetch_add(1, Ordering::Relaxed);
+    client
+        .seeded(&context.id, seq, call, &wire(result))
+        .map_err(|error| HookError::Diverged(error.to_string()))
 }
 
 fn replay(
@@ -457,4 +560,49 @@ pub(crate) fn diverged(reason: &str) -> ! {
 /// Linux name the same frame.
 fn frame(file: &str, line: u32) -> String {
     format!("{}:{line}", file.replace('\\', "/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seeded_needs_all_three_values() {
+        assert_eq!(Seeded::from_values(None, None, None), Ok(None));
+        assert_eq!(
+            Seeded::from_values(Some(String::new()), None, Some(String::new())),
+            Ok(None)
+        );
+        let seeded = Seeded::from_values(
+            Some("/r/pg".into()),
+            Some("app".into()),
+            Some("/r/redis.sock".into()),
+        );
+        let expected = Seeded {
+            postgres_dir: PathBuf::from("/r/pg"),
+            database: "app".into(),
+            redis_socket: PathBuf::from("/r/redis.sock"),
+        };
+        assert_eq!(seeded, Ok(Some(expected)));
+        assert!(Seeded::from_values(Some("/r/pg".into()), Some("app".into()), None).is_err());
+        assert!(Seeded::from_values(None, None, Some("/r/redis.sock".into())).is_err());
+    }
+
+    #[test]
+    fn only_database_and_cache_calls_run_live_when_seeded() {
+        let database = Call::Database {
+            sql: "SELECT 1".into(),
+            params: Vec::new(),
+        };
+        let cache = Call::Cache {
+            command: "GET".into(),
+            args: vec![json!("k")],
+        };
+        let env = Call::Env { name: "X".into() };
+        assert!(runs_live(true, &database));
+        assert!(runs_live(true, &cache));
+        assert!(!runs_live(true, &env));
+        assert!(!runs_live(false, &database));
+        assert!(!runs_live(false, &cache));
+    }
 }

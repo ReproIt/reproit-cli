@@ -141,6 +141,7 @@ pub fn replay_with(
     let socket = dir.path().join("r.sock");
     let token = random_token();
     let mut matcher = Matcher::new(capture);
+    matcher.seeded = seeding.is_some();
     for item in &options.overrides {
         matcher
             .set_result(&item.operation, item.seq, item.result.clone())
