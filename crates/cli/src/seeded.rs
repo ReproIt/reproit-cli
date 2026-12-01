@@ -44,11 +44,8 @@ pub fn check(
     options: &ReplayOptions,
 ) -> Result<Comparison, CliError> {
     if cfg!(windows) {
-        let detail = "seeded replay does not run on Windows (decision 97)".to_owned();
-        return Ok(Comparison {
-            verdict: Verdict::Unsupported,
-            detail,
-        });
+        let detail = "seeded replay does not run on Windows (decision 97)";
+        return Ok(verdict(Verdict::Unsupported, detail.into()));
     }
     let recorded = Recorded::of(capture);
     let major = recorded.major.unwrap_or(DEFAULT_MAJOR);
@@ -58,14 +55,11 @@ pub fn check(
     let mut passed = 0;
     let mut last = None;
     while passed < runs && started.elapsed() < SEEDED_TIME {
-        let comparison = one_run(project, capture, options, &servers, &recorded, passed)?;
+        let mut comparison = one_run(project, capture, options, &servers, &recorded, passed)?;
         passed += 1;
         if !matches!(comparison.verdict, Verdict::Fixed | Verdict::Same) {
-            let detail = format!("{} (seeded run {passed} of {runs})", comparison.detail);
-            return Ok(Comparison {
-                detail,
-                ..comparison
-            });
+            comparison.detail = format!("{} (seeded run {passed} of {runs})", comparison.detail);
+            return Ok(comparison);
         }
         last = Some(comparison);
     }
@@ -79,16 +73,16 @@ pub fn check(
     Ok(Comparison { detail, ..last })
 }
 
+fn verdict(verdict: Verdict, detail: String) -> Comparison {
+    Comparison { verdict, detail }
+}
+
 /// True when two operations that replay runs overlapped in the recording.
 fn overlaps(capture: &Capture) -> bool {
-    let driven = capture
-        .prefix
-        .iter()
-        .filter(|op| op.kind() != OperationKind::Task);
-    let spans: Vec<_> = driven
-        .chain([&capture.target])
-        .filter_map(|op| op.span)
-        .collect();
+    let prefix = capture.prefix.iter();
+    let driven = prefix.filter(|op| op.kind() != OperationKind::Task);
+    let all = driven.chain([&capture.target]);
+    let spans: Vec<_> = all.filter_map(|op| op.span).collect();
     let mut pairs = spans.iter().enumerate();
     pairs.any(|(i, a)| spans[i + 1..].iter().any(|b| a.overlaps(*b)))
 }
@@ -106,40 +100,31 @@ fn one_run(
     servers.redis("FLUSHALL\n")?;
     if let Some(command) = &project.config.seeded.migrate {
         let mut migrate = app::shell(project, command);
-        output(
-            migrate.env("DATABASE_URL", servers.url(&database)),
-            "",
-            "[seeded] migrate",
-        )?;
+        migrate.env("DATABASE_URL", servers.url(&database));
+        output(&mut migrate, "", "[seeded] migrate")?;
     }
     let run = Run {
         servers,
         recorded,
         database,
-        state: Mutex::new(RunState::default()),
+        state: Mutex::default(),
     };
     let (end, _) = app::replay_with(project, capture, options, Some(&run))?;
-    let state = run.state.into_inner().unwrap_or_default();
-    if let Some(reason) = state.failure {
-        return Err(CliError::Replay(format!("seeded replay: {reason}")));
-    }
-    let comparison = compare(capture, &end, &project.config.compare.ignore);
-    if matches!(comparison.verdict, Verdict::Diverged | Verdict::Unsupported) {
-        return Ok(comparison);
-    }
-    let calls = &state.calls;
-    let incomplete = match &state.schema {
+    let RunState { seeded, calls, .. } = run.state.into_inner().unwrap_or_default();
+    let incomplete = match seeded {
+        Some(Err(reason)) => return Err(CliError::Replay(format!("seeded replay: {reason}"))),
         _ if calls.overflow => Some("the replay made more live calls than the seeded limit".into()),
-        Some(schema) => state.plan.incomplete(schema, &calls.calls),
+        Some(Ok((schema, plan))) => plan.incomplete(&schema, &calls.calls),
         None => None,
     };
-    Ok(match incomplete {
-        Some(detail) => Comparison {
-            verdict: Verdict::Incomplete,
-            detail,
-        },
-        None => comparison,
-    })
+    let comparison = compare(capture, &end, &project.config.compare.ignore);
+    match incomplete {
+        _ if matches!(comparison.verdict, Verdict::Diverged | Verdict::Unsupported) => {
+            Ok(comparison)
+        }
+        Some(detail) => Ok(verdict(Verdict::Incomplete, detail)),
+        None => Ok(comparison),
+    }
 }
 
 /// One seeded run: the relays, then the state it wrote and saw.
@@ -154,10 +139,9 @@ struct Run<'a> {
 struct RunState {
     #[cfg(unix)]
     relays: Vec<relay::Relay>,
-    schema: Option<Schema>,
-    plan: Plan,
+    /// What `seed` wrote, or why it failed.
+    seeded: Option<Result<(Schema, Plan), String>>,
     calls: SeededCalls,
-    failure: Option<String>,
 }
 
 impl Seeding for Run<'_> {
@@ -167,14 +151,11 @@ impl Seeding for Run<'_> {
         let redis = dir.join("redis.sock");
         #[cfg(unix)]
         {
+            let pg_relay =
+                relay::Relay::start(&postgres.join(".s.PGSQL.5432"), &self.servers.postgres);
+            let redis_relay = relay::Relay::start(&redis, &self.servers.redis)?;
             let mut state = self.state.lock().map_err(|_| "seeded state lock")?;
-            let pg_socket = postgres.join(".s.PGSQL.5432");
-            state
-                .relays
-                .push(relay::Relay::start(&pg_socket, &self.servers.postgres)?);
-            state
-                .relays
-                .push(relay::Relay::start(&redis, &self.servers.redis)?);
+            state.relays.extend([pg_relay?, redis_relay]);
         }
         let text = |path: &Path| path.to_string_lossy().into_owned();
         Ok(vec![
@@ -195,17 +176,10 @@ impl Seeding for Run<'_> {
             }
             Ok::<_, CliError>((schema, plan))
         })();
-        let mut state = self.state.lock().map_err(|_| "seeded state lock")?;
-        match seeded {
-            Ok((schema, plan)) => {
-                (state.schema, state.plan) = (Some(schema), plan);
-                Ok(())
-            }
-            Err(error) => {
-                state.failure = Some(error.to_string());
-                Err(error.to_string())
-            }
-        }
+        let seeded = seeded.map_err(|e| e.to_string());
+        let result = seeded.as_ref().map(|_| ()).map_err(Clone::clone);
+        self.state.lock().map_err(|_| "seeded state lock")?.seeded = Some(seeded);
+        result
     }
 
     fn finish(&self, calls: SeededCalls) {
@@ -250,15 +224,12 @@ impl Servers {
             .prefix("reproit-seeded-")
             .tempdir()
             .map_err(|e| CliError::io("temporary directory", &e))?;
-        let tool = ["docker", "podman"]
-            .into_iter()
-            .filter(|_| containers)
-            .find(|tool| {
-                let info = ["info", "--format", "{{.ServerVersion}}"];
-                quiet(Command::new(tool).args(info))
-                    .status()
-                    .is_ok_and(|status| status.success())
-            });
+        let runs = |tool: &&str| {
+            let info = ["info", "--format", "{{.ServerVersion}}"];
+            let status = || quiet(Command::new(tool).args(info)).status();
+            containers && status().is_ok_and(|status| status.success())
+        };
+        let tool = ["docker", "podman"].into_iter().find(runs);
         let servers = match (tool, &seeded.postgres, &seeded.redis) {
             (Some(tool), _, _) => run_containers(tool, major, dir)?,
             (None, Some(bin), Some(redis)) => local(bin, redis, dir)?,
@@ -276,11 +247,8 @@ impl Servers {
         let mut command = Command::new(&self.psql_command[0]);
         command.args(&self.psql_command[1..]);
         command.args(["-U", "reproit", "-d", database, "-X", "-q", "-A", "-t"]);
-        output(
-            command.args(["-v", "ON_ERROR_STOP=1", "-f", "-"]),
-            sql,
-            "psql",
-        )
+        command.args(["-v", "ON_ERROR_STOP=1", "-f", "-"]);
+        output(&mut command, sql, "psql")
     }
 
     fn redis(&self, script: &str) -> Result<(), CliError> {
@@ -307,17 +275,15 @@ impl Servers {
     fn wait_ready(&self) -> Result<(), CliError> {
         let started = Instant::now();
         while started.elapsed() <= READY_TIMEOUT {
-            if self.initialized()
-                && self.psql("postgres", "SELECT 1;").is_ok()
-                && self.redis("PING\n").is_ok()
-            {
+            let redis_ready = || self.redis("PING\n").is_ok();
+            if self.initialized() && self.psql("postgres", "SELECT 1;").is_ok() && redis_ready() {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(200));
         }
-        Err(CliError::Replay(format!(
-            "the seeded Postgres and Redis did not start within {READY_TIMEOUT:?}"
-        )))
+        let reason =
+            format!("the seeded Postgres and Redis did not start within {READY_TIMEOUT:?}");
+        Err(CliError::Replay(reason))
     }
 
     /// The image's first start runs a temporary server, then the real one:
@@ -326,9 +292,7 @@ impl Servers {
         let How::Containers { tool, names } = &self.how else {
             return true;
         };
-        let logs = Command::new(tool)
-            .args(["logs", names[0].as_str()])
-            .output();
+        let logs = Command::new(tool).arg("logs").arg(&names[0]).output();
         logs.is_ok_and(|logs| {
             let text =
                 String::from_utf8_lossy(&logs.stderr) + String::from_utf8_lossy(&logs.stdout);
@@ -403,9 +367,8 @@ fn run_containers(tool: &str, major: u64, dir: tempfile::TempDir) -> Result<Serv
         }
         let (mut query, port) = (Command::new(tool), format!("{port}/tcp"));
         let text = output(query.args(["port", &container, &port]), "", "port")?;
-        Ok(Address::Tcp(
-            text.lines().next().unwrap_or_default().trim().to_owned(),
-        ))
+        let address = text.lines().next().unwrap_or_default().trim().to_owned();
+        Ok(Address::Tcp(address))
     };
     let image = format!("postgres:{major}-alpine");
     let mut postgres = vec![image.as_str()];
@@ -427,48 +390,33 @@ fn local(bin: &Path, redis_server: &Path, dir: tempfile::TempDir) -> Result<Serv
     let data = path.join("data");
     let mut initdb = Command::new(bin.join("initdb"));
     initdb.arg("-D").arg(&data);
-    output(
-        initdb.args(["-U", "reproit", "--auth=trust", "-E", "UTF8", "--no-sync"]),
-        "",
-        "initdb",
-    )?;
+    initdb.args(["-U", "reproit", "--auth=trust", "-E", "UTF8", "--no-sync"]);
+    output(&mut initdb, "", "initdb")?;
     let log = |name: &str| {
-        let file = std::fs::File::create(path.join(name));
-        file.map(Stdio::from)
-            .map_err(|e| CliError::io("seeded server log", &e))
+        let file = std::fs::File::create(path.join(name)).map(Stdio::from);
+        file.map_err(|e| CliError::io("seeded server log", &e))
     };
     let mut postgres = Command::new(bin.join("postgres"));
     postgres.arg("-D").arg(&data).arg("-k").arg(&path);
-    postgres
-        .args(["-c", "listen_addresses="])
-        .args(POSTGRES_FAST.split(' '));
-    postgres
-        .stdout(log("postgres.log")?)
-        .stderr(log("postgres.err")?);
-    let postgres = postgres
-        .spawn()
-        .map_err(|e| CliError::Replay(format!("postgres: {e}")))?;
+    postgres.args(["-c", "listen_addresses="]);
+    postgres.args(POSTGRES_FAST.split(' '));
+    let (out, err) = (log("postgres.log")?, log("postgres.err")?);
+    let postgres = postgres.stdout(out).stderr(err).spawn();
+    let postgres = postgres.map_err(|e| CliError::Replay(format!("postgres: {e}")))?;
     let socket = path.join("redis.sock");
-    let redis_cli = redis_server.with_file_name("redis-cli");
+    let (psql, redis_cli) = (bin.join("psql"), redis_server.with_file_name("redis-cli"));
     let mut servers = Servers {
         how: How::Local(vec![postgres]),
         postgres: Address::Unix(path.join(".s.PGSQL.5432")),
         redis: Address::Unix(socket.clone()),
-        psql_command: argv(&[
-            bin.join("psql").as_os_str(),
-            "-h".as_ref(),
-            path.as_os_str(),
-        ]),
+        psql_command: argv(&[psql.as_os_str(), "-h".as_ref(), path.as_os_str()]),
         redis_command: argv(&[redis_cli.as_os_str(), "-s".as_ref(), socket.as_os_str()]),
         _dir: dir,
     };
     let mut redis = Command::new(redis_server);
-    redis
-        .args(REDIS_ARGS)
-        .args(["--port", "0", "--unixsocket"])
-        .arg(&socket);
+    redis.args(REDIS_ARGS).args(["--port", "0", "--unixsocket"]);
     // An error drops `servers`, which stops Postgres.
-    let redis = quiet(&mut redis).spawn();
+    let redis = quiet(redis.arg(&socket)).spawn();
     let redis = redis.map_err(|e| CliError::Replay(format!("redis-server: {e}")))?;
     if let How::Local(children) = &mut servers.how {
         children.push(redis);
@@ -495,14 +443,11 @@ fn output(command: &mut Command, input: &str, what: &str) -> Result<String, CliE
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| CliError::Replay(format!("cannot run {what}: {e}")))?;
+    let io = |e: std::io::Error| CliError::io(what, &e);
     if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(input.as_bytes())
-            .map_err(|e| CliError::io(what, &e))?;
+        stdin.write_all(input.as_bytes()).map_err(io)?;
     }
-    let output = child
-        .wait_with_output()
-        .map_err(|e| CliError::io(what, &e))?;
+    let output = child.wait_with_output().map_err(io)?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
@@ -527,8 +472,9 @@ fn open_permissions(path: &Path) -> Result<(), CliError> {
 /// needs no network.
 #[cfg(unix)]
 mod relay {
-    use std::io::{self, Read, Write};
+    use std::io::{self, ErrorKind};
     use std::net::{Shutdown, TcpStream};
+    use std::os::fd::OwnedFd;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::Path;
     use std::sync::Arc;
@@ -553,30 +499,25 @@ mod relay {
                 UnixListener::bind(at).map_err(|e| format!("relay {}: {e}", at.display()))?;
             listener.set_nonblocking(true).map_err(|e| e.to_string())?;
             let (stop, to) = (Arc::new(AtomicBool::new(false)), to.clone());
-            let active = Arc::new(AtomicUsize::new(0));
-            let stopped = Arc::clone(&stop);
-            let thread = std::thread::Builder::new()
-                .name("reproit-seeded-relay".into())
-                .spawn(move || {
-                    while !stopped.load(Ordering::Relaxed) {
-                        match listener.accept() {
-                            Ok((client, _)) if active.load(Ordering::Relaxed) < 2 * RELAYED => {
-                                let _ = client.set_nonblocking(false);
-                                pipe(client, &to, &active);
-                            }
-                            Ok(_) => {}
-                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                                std::thread::sleep(Duration::from_millis(5));
-                            }
-                            Err(_) => return,
+            let (active, stopped) = (Arc::new(AtomicUsize::new(0)), Arc::clone(&stop));
+            let thread = std::thread::Builder::new().name("reproit-seeded-relay".into());
+            let thread = thread.spawn(move || {
+                while !stopped.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((client, _)) if active.load(Ordering::Relaxed) < 2 * RELAYED => {
+                            let _ = client.set_nonblocking(false);
+                            let _ = pipe(client, &to, &active);
                         }
+                        Ok(_) => {}
+                        Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => return,
                     }
-                })
-                .map_err(|e| e.to_string())?;
-            Ok(Relay {
-                stop,
-                thread: Some(thread),
-            })
+                }
+            });
+            let thread = Some(thread.map_err(|e| e.to_string())?);
+            Ok(Relay { stop, thread })
         }
     }
 
@@ -589,57 +530,28 @@ mod relay {
         }
     }
 
-    /// A Unix or TCP stream, one end of a relayed connection.
-    trait Stream: Read + Write + Send + Sized + 'static {
-        fn end_writes(&self);
-        fn duplicate(&self) -> io::Result<Self>;
-    }
-
-    impl Stream for UnixStream {
-        fn end_writes(&self) {
-            let _ = self.shutdown(Shutdown::Write);
-        }
-        fn duplicate(&self) -> io::Result<Self> {
-            self.try_clone()
-        }
-    }
-
-    impl Stream for TcpStream {
-        fn end_writes(&self) {
-            let _ = self.shutdown(Shutdown::Write);
-        }
-        fn duplicate(&self) -> io::Result<Self> {
-            self.try_clone()
-        }
-    }
-
-    /// A server that refuses the connection closes the app's side too.
-    fn pipe(client: UnixStream, to: &Address, active: &Arc<AtomicUsize>) {
-        let _ = match to {
-            Address::Unix(path) => UnixStream::connect(path).and_then(|s| join(client, s, active)),
-            Address::Tcp(address) => {
-                TcpStream::connect(address).and_then(|s| join(client, s, active))
-            }
+    /// A server that refuses the connection closes the app's side too. A TCP
+    /// server's socket is held as a `UnixStream`, because the relay only
+    /// reads, writes, and shuts down, which work the same on any socket.
+    fn pipe(client: UnixStream, to: &Address, active: &Arc<AtomicUsize>) -> io::Result<()> {
+        let server = match to {
+            Address::Unix(path) => UnixStream::connect(path)?,
+            Address::Tcp(address) => UnixStream::from(OwnedFd::from(TcpStream::connect(address)?)),
         };
-    }
-
-    fn join<S: Stream>(client: UnixStream, server: S, active: &Arc<AtomicUsize>) -> io::Result<()> {
-        let (client_copy, server_copy) = (client.duplicate()?, server.duplicate()?);
+        let (client_copy, server_copy) = (client.try_clone()?, server.try_clone()?);
         active.fetch_add(2, Ordering::Relaxed);
         copy(client, server_copy, Arc::clone(active));
         copy(server, client_copy, Arc::clone(active));
         Ok(())
     }
 
-    fn copy<R: Stream, W: Stream>(mut from: R, mut to: W, active: Arc<AtomicUsize>) {
-        let spawned = std::thread::Builder::new()
-            .name("reproit-seeded-pipe".into())
-            .spawn(move || {
-                let _ = io::copy(&mut from, &mut to);
-                to.end_writes();
-                active.fetch_sub(1, Ordering::Relaxed);
-            });
-        drop(spawned);
+    fn copy(mut from: UnixStream, mut to: UnixStream, active: Arc<AtomicUsize>) {
+        let pipe = std::thread::Builder::new().name("reproit-seeded-pipe".into());
+        let _ = pipe.spawn(move || {
+            let _ = io::copy(&mut from, &mut to);
+            let _ = to.shutdown(Shutdown::Write);
+            active.fetch_sub(1, Ordering::Relaxed);
+        });
     }
 }
 
