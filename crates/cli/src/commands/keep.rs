@@ -84,6 +84,13 @@ pub fn keep_one(
     let end = app::replay(project, &capture, options)?;
     let comparison = compare(&capture, &end, &project.config.compare.ignore);
     let prefix_before = capture.prefix.len();
+    // A wanted request has only its status as expected. The kept check
+    // compares the whole replayed outcome from now on.
+    if capture.wanted
+        && let ReplayEnd::Outcome { outcome, .. } = &end
+    {
+        (capture.expected, capture.wanted) = (outcome.clone(), false);
+    }
     // The verdict the kept check must hold from now on.
     let holds = match (capture.label, comparison.verdict, &end) {
         (Label::Success, Verdict::Same, _) => Verdict::Same,

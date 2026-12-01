@@ -101,6 +101,11 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
     }
     match capture.label {
         Label::Failure => compare_failure(capture, actual, ignore),
+        // The journal keeps only the status of a wanted request.
+        Label::Success if capture.wanted && capture.expected.status == actual.status => {
+            let detail = "status is the same (a wanted request has no recorded response body)";
+            Comparison::new(Verdict::Same, detail)
+        }
         Label::Success => match difference(&capture.expected, actual, ignore) {
             None => Comparison::new(Verdict::Same, "outcome is the same"),
             Some(difference) => Comparison::new(Verdict::Changed, difference),
@@ -412,6 +417,22 @@ mod tests {
         assert_eq!(
             verdict(&capture, outcome(400, json!({})), &[]),
             Verdict::Stale
+        );
+    }
+
+    #[test]
+    fn a_wanted_success_compares_only_its_status() {
+        let mut capture = capture_with(http_input("GET", "/x", Value::Null), vec![], Value::Null);
+        capture.wanted = true;
+        capture.expected = Outcome::undigested(200, vec![], Body::Empty, None);
+        let replayed_body = outcome(200, json!({"balance": -5}));
+        assert_eq!(verdict(&capture, replayed_body, &[]), Verdict::Same);
+        let result = compare(&capture, &replayed(outcome(201, json!({}))), &[]);
+        assert_eq!(result.verdict, Verdict::Changed);
+        assert!(
+            result.detail.contains("200 became 201"),
+            "{}",
+            result.detail
         );
     }
 

@@ -3,7 +3,8 @@
 //! Flow: `init!` chooses the mode and opens the startup operation. The app
 //! makes every outside call through a hook (`sqlx`, `redis`, `http`, `time`,
 //! `rand`, `env`, `crypto`, `spawn`), and `clippy.toml` from `reproit init`
-//! bans the raw calls. `Layer` turns each request into an operation, and
+//! bans the raw calls. `log::Layer` makes an error-level `tracing` event a
+//! failure. `Layer` turns each request into an operation, and
 //! `serve` ends startup and serves: on TCP in record mode, or the recorded
 //! requests from the CLI in replay mode.
 //!
@@ -24,7 +25,7 @@ mod layer;
 mod hooks;
 
 pub use hooks::task::spawn;
-pub use hooks::{crypto, env, http, rand, redis, sqlx, time};
+pub use hooks::{crypto, env, http, log, rand, redis, sqlx, time};
 pub use layer::{Layer, Service, serve, serve_with_shutdown};
 pub use mode::{Mode, fail, init_with_revision, mode, shutdown};
 

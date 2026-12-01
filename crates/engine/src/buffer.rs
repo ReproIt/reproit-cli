@@ -57,7 +57,9 @@ pub struct Recorder {
     sampler: Mutex<Sampler>,
     state: Mutex<State>,
     uploader: Uploader,
-    journal: Option<Journal>,
+    pub(crate) journal: Option<Journal>,
+    /// The sink that `wanted/` entries are read from and answered in.
+    pub(crate) wanted_store: Option<Store>,
     captures: AtomicU64,
     dropped: AtomicU64,
     next_capture: AtomicU64,
@@ -119,8 +121,9 @@ impl Recorder {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-        let store = Store::open(config.as_ref().and_then(|c| c.sink.as_ref()), &root)
-            .map_err(|error| error.to_string())?;
+        let sink = config.as_ref().and_then(|c| c.sink.as_ref());
+        let store = Store::open(sink, &root).map_err(|error| error.to_string())?;
+        let wanted_store = Store::open(sink, &root).ok();
         let fault = match std::env::var("REPROIT_FAULT").as_deref() {
             Ok("begin") => Some(Fault::Begin),
             Ok("effect") => Some(Fault::Effect),
@@ -139,7 +142,9 @@ impl Recorder {
         };
         let spool = journal::dir().join("spool");
         let uploader = Uploader::start(store, spool, fault == Some(Fault::Sink));
-        Ok(Recorder::new(settings, uploader))
+        let mut recorder = Recorder::new(settings, uploader);
+        recorder.wanted_store = wanted_store;
+        Ok(recorder)
     }
 
     pub fn new(settings: RecordSettings, uploader: Uploader) -> Recorder {
@@ -151,6 +156,7 @@ impl Recorder {
             state: Mutex::new(State::default()),
             uploader,
             journal: None,
+            wanted_store: None,
             captures: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
             next_capture: AtomicU64::new(0),
@@ -359,6 +365,14 @@ impl Recorder {
         self.submit(capture)
     }
 
+    /// Uploads a request that `reproit want` asked for.
+    pub(crate) fn submit_wanted(&self, wanted: journal::Wanted) -> Option<CaptureId> {
+        let (startup, earlier) = (wanted.startup, wanted.earlier);
+        let mut capture = self.assemble(startup, earlier, wanted.target, wanted.incomplete)?;
+        capture.wanted = true;
+        self.submit(capture)
+    }
+
     fn assemble(
         &self,
         startup: Operation,
@@ -556,7 +570,7 @@ pub(crate) fn request_id(input: &Input) -> Option<String> {
         .map(|(_, value)| value.chars().take(128).collect())
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     let elapsed = UNIX_EPOCH.elapsed().unwrap_or_default();
     u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
 }

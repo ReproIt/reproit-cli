@@ -5,6 +5,7 @@
 pub mod crypto;
 pub mod env;
 pub mod http;
+pub mod log;
 pub mod rand;
 pub mod redis;
 pub mod sqlx;

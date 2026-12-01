@@ -72,6 +72,13 @@ async fn check() -> &'static str {
     "looks fine"
 }
 
+/// Catches an error, logs it, and answers 200.
+async fn logged() -> &'static str {
+    let _ = reproit::rand::u64();
+    tracing::error!(code = 7, "lookup failed");
+    "fallback"
+}
+
 #[test]
 #[ignore = "the app process of record_then_replay"]
 fn app() {
@@ -79,6 +86,11 @@ fn app() {
         return;
     }
     reproit::init_with_revision("abcdef0");
+    {
+        use tracing_subscriber::layer::SubscriberExt as _;
+        let subscriber = tracing_subscriber::registry().with(reproit::log::Layer);
+        tracing::subscriber::set_global_default(subscriber).unwrap();
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -88,6 +100,7 @@ fn app() {
             .route("/work", get(work))
             .route("/boom", get(boom))
             .route("/check", get(check))
+            .route("/logged", get(logged))
             .layer(tower_http::catch_panic::CatchPanicLayer::new())
             .layer(reproit::Layer::new());
         let port: u16 = std::env::var("ROUNDTRIP_PORT").map_or(0, |port| port.parse().unwrap());
@@ -205,7 +218,8 @@ fn record_then_replay() {
     assert_eq!(get_status(port, "/work"), 200);
     assert_eq!(get_status(port, "/boom"), 500);
     assert_eq!(get_status(port, "/check"), 200);
-    let captures = wait_for_captures(dir.path(), 3);
+    assert_eq!(get_status(port, "/logged"), 200);
+    let captures = wait_for_captures(dir.path(), 4);
     let _ = app.kill();
     let _ = app.wait();
 
@@ -240,4 +254,43 @@ fn record_then_replay() {
     for kind in ["clock", "random", "env", "crypto", "timer", "spawn"] {
         assert!(kinds.contains(&kind), "no {kind} effect in {kinds:?}");
     }
+    let logged = captures
+        .iter()
+        .find(|c| c.target.name == "GET /logged")
+        .unwrap();
+    let error = logged.target.outcome.error.as_ref().unwrap();
+    assert_eq!(
+        (logged.label, error.error_type.as_str()),
+        (Label::Failure, "error_log")
+    );
+    assert!(
+        error.message.starts_with("lookup failed code=7"),
+        "{}",
+        error.message
+    );
+}
+
+/// With `error_logs = false` an error log is no failure: the request is a
+/// success with a new path, so it is uploaded as a success.
+#[test]
+fn error_logs_off_gives_no_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = "[app]\nstart = \"x\"\n[capture]\nerror_logs = false\n";
+    std::fs::write(dir.path().join("reproit.toml"), config).unwrap();
+    let port = free_port();
+    let record = [
+        (ENV_MODE, "record".into()),
+        ("ROUNDTRIP_PORT", port.to_string()),
+    ];
+    let mut app = spawn_app(dir.path(), &record);
+    assert_eq!(get_status(port, "/logged"), 200);
+    assert_eq!(get_status(port, "/check"), 200);
+    let captures = wait_for_captures(dir.path(), 2);
+    let _ = app.kill();
+    let _ = app.wait();
+    let failures: Vec<&str> = (captures.iter())
+        .filter(|c| c.label == Label::Failure)
+        .map(|c| c.target.name.as_str())
+        .collect();
+    assert_eq!(failures, ["GET /check"]);
 }

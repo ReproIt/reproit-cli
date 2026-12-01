@@ -132,6 +132,8 @@ pub fn init_with_revision(revision: &str) {
     let _ = STARTUP.set(Arc::clone(&startup));
     install_panic_hook();
     if let Some(Runtime::Record(recorder)) = RUNTIME.get() {
+        let recorder: &'static Recorder = recorder;
+        guarded(|| recorder.watch_wanted());
         guarded(|| {
             recorder.begin(
                 startup.id.clone(),
@@ -391,6 +393,22 @@ pub fn fail(message: &str) {
             frame: frame(location.file(), location.line()),
             route: context.name.clone(),
             message: message.chars().take(1_000).collect(),
+        });
+    }
+}
+
+/// An error-level log in app code: the current operation fails, unless
+/// `[capture] error_logs = false`. Replay counts it the same way.
+pub(crate) fn error_log(file: &str, line: u32, message: &str) {
+    if mode() == Mode::Off || !reproit_engine::buffer::capture_rules().error_logs {
+        return;
+    }
+    if let Some(context) = current() {
+        context.set_failure(ErrorIdentity {
+            error_type: "error_log".into(),
+            frame: frame(file, line),
+            route: context.name.clone(),
+            message: message.to_owned(),
         });
     }
 }

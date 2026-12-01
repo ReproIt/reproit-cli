@@ -1,5 +1,6 @@
 //! What happens to a capture, in flow order. Record mode, in the app:
-//! `buffer`, `journal`, `memory`, `redact`, `sample`, and `sink`. Replay,
+//! `buffer`, `journal`, `memory`, `redact`, `sample`, `sink`, and `wanted`
+//! (requests that `reproit want` asks for). Replay,
 //! between the CLI and the app: `serve`, `matcher`, `timers`, `compare`, and
 //! `minimize`. Each module says what it does.
 
@@ -9,6 +10,7 @@ pub mod memory;
 pub mod redact;
 pub mod sample;
 pub mod sink;
+pub mod wanted;
 
 pub mod serve;
 

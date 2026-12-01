@@ -30,12 +30,16 @@ sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "r
 thiserror.workspace = true
 tokio = { version = "1.53.1", features = ["rt", "macros", "net", "time", "sync", "signal"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
+tracing-core = { version = "0.1.36", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std"] }
 uuid = { version = "1.24.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
 tempfile = "3.27.0"
 tower-http = { version = "0.6", features = ["catch-panic"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "registry"] }
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
 
 [lints]
