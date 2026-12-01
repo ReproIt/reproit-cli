@@ -1,7 +1,7 @@
 //! `reproit mcp`: the same operations as the CLI for agents, as a Model
 //! Context Protocol server on stdio (JSON-RPC 2.0, one message per line).
-//! Tools: list, get, triage, replay (with effect overrides), check, port,
-//! keep, and remove. Every tool returns the JSON the CLI prints with
+//! Tools: list, get, triage, diff, replay (with effect overrides), check,
+//! port, keep, and remove. Every tool returns the JSON the CLI prints with
 //! `--json`.
 
 use std::io::{BufRead, Read, Write};
@@ -11,7 +11,7 @@ use reproit_engine::compare::compare;
 use serde_json::{Value, json};
 
 use crate::app::{self, ReplayOptions};
-use crate::commands::{check, debug, keep, list, port, remove, triage};
+use crate::commands::{check, debug, diff, keep, list, port, remove, triage};
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
@@ -33,6 +33,11 @@ const TOOLS: &str = r#"[
      "identity": {"type": "string"}, "priority": {"type": "string"},
      "assign": {"type": "string"},
      "state": {"type": "string", "enum": ["open", "fixed", "ignored"]}}}},
+  {"name": "diff",
+   "description":
+     "Show what separates failures from successes: a failure ID or an error identity.",
+   "inputSchema": {"type": "object", "required": ["target"], "properties": {
+     "target": {"type": "string"}}}},
   {"name": "replay",
    "description":
      "Replay one capture, with optional effect overrides like effect.3.result=<json>.",
@@ -167,6 +172,12 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
                 json!(triage::update(&project, &identity, &args)?)
             }
         },
+        "diff" => {
+            let target = text(&arguments["target"]);
+            let target =
+                target.ok_or_else(|| CliError::Usage("argument target is required".into()));
+            json!(diff::diff(&project, &target?)?)
+        }
         "replay" => {
             let (capture, _) = sink::load(&project, &id()?)?;
             let overrides = strings(&arguments["set"])
@@ -227,7 +238,7 @@ mod tests {
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
         let expected = [
-            "list", "get", "triage", "replay", "check", "port", "keep", "remove",
+            "list", "get", "triage", "diff", "replay", "check", "port", "keep", "remove",
         ];
         assert_eq!(names, expected);
         for tool in tools.as_array().unwrap() {

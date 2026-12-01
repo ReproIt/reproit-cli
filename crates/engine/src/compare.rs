@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 /// Headers that depend on the connection, on the wall clock of the server
 /// framework, or only on the body length. The body is compared anyway, and a
 /// framework can add `content-length` outside the layer that records.
-const TRANSPORT_HEADERS: &[&str] = &[
+pub(crate) const TRANSPORT_HEADERS: &[&str] = &[
     "date",
     "connection",
     "keep-alive",

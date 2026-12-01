@@ -110,9 +110,13 @@ pub fn groups(project: &Project) -> Result<Vec<Group>, CliError> {
     Ok(groups)
 }
 
+/// An error identity is `ErrorIdentity::key()`: 16 hex characters.
+pub fn is_identity(text: &str) -> bool {
+    text.len() == 16 && text.chars().all(|c| c.is_ascii_hexdigit())
+}
+
 pub fn update(project: &Project, identity: &str, args: &Args) -> Result<Triage, CliError> {
-    let valid = identity.len() == 16 && identity.chars().all(|c| c.is_ascii_hexdigit());
-    if !valid {
+    if !is_identity(identity) {
         return Err(CliError::Usage(format!(
             "{identity:?} is not an error identity: see `reproit triage`"
         )));
