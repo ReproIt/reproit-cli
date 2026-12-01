@@ -72,9 +72,10 @@ change_behavior() {
   perl -pi -e 's/  res\.json\(todos\.map\(todoJson\)\);/  res.json(todos.map(todoJson).map((todo) => ({ ...todo, title: todo.title.toUpperCase() })));/' src/routes.ts
 }
 
-# GET /todos also reads the counts: a query the recording does not have.
+# GET /todos also makes a random UUID: a call the recording does not have. It
+# is not a database or cache call, so seeded replay cannot run it either.
 add_call() {
-  perl -pi -e 's/  const todos = await listTodos\(currentUser\(res\)\.id\);/  await todoStats(currentUser(res).id);\n  const todos = await listTodos(currentUser(res).id);/' src/routes.ts
+  perl -pi -e 's/  const todos = await listTodos\(currentUser\(res\)\.id\);/  newUuid();\n  const todos = await listTodos(currentUser(res).id);/' src/routes.ts
 }
 
 # The /todos routes move to /tasks.

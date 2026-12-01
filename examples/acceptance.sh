@@ -13,8 +13,10 @@
 #    each one, and it refuses a capture with an unredacted email.
 # 5. Stop every service. Replay works with no database, network, or secrets:
 #    still_fails before each fix, fixed after it, same for successes.
-# 6. A behavior change is changed until kept. A new dependency call is
-#    diverged. An API rename is stale until ported.
+# 6. A behavior change is changed until kept. A new call that is not a
+#    database or cache call is diverged. (A new database or cache call goes
+#    to seeded replay: see examples/seeded.sh.) An API rename is stale until
+#    ported.
 #
 # The kept checks stay in examples/<app>/reproit/kept/ for replay on other
 # hosts: `reproit check` there gives still_fails for the failures and same
@@ -184,7 +186,7 @@ restore_source
 add_call
 verdicts "$LIST_TODOS" > "$WORK/verdicts"
 expect "$LIST_TODOS" diverged
-pass "a new dependency call is diverged: $(jq -r '.[0].detail' "$WORK/check.json" | cut -c1-80)"
+pass "a new random call is diverged: $(jq -r '.[0].detail' "$WORK/check.json" | cut -c1-80)"
 restore_source
 
 rename_route

@@ -71,9 +71,10 @@ change_behavior() {
   perl -0pi -e 's/    Ok\(Json\(db::list_todos\(&state\.db, user\.user_id\)\.await\?\)\)/    let mut todos = db::list_todos(&state.db, user.user_id).await?;\n    for todo in &mut todos {\n        todo.title = todo.title.to_uppercase();\n    }\n    Ok(Json(todos))/' src/routes.rs
 }
 
-# GET /todos also reads the counts: a query the recording does not have.
+# GET /todos also makes a random UUID: a call the recording does not have. It
+# is not a database or cache call, so seeded replay cannot run it either.
 add_call() {
-  perl -0pi -e 's/    Ok\(Json\(db::list_todos\(&state\.db, user\.user_id\)\.await\?\)\)/    db::todo_counts(&state.db, user.user_id).await?;\n    Ok(Json(db::list_todos(&state.db, user.user_id).await?))/' src/routes.rs
+  perl -0pi -e 's/    Ok\(Json\(db::list_todos\(&state\.db, user\.user_id\)\.await\?\)\)/    let _ = ids::new_uuid();\n    Ok(Json(db::list_todos(&state.db, user.user_id).await?))/' src/routes.rs
 }
 
 # The /todos routes move to /tasks.
