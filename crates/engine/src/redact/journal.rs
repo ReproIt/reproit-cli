@@ -13,6 +13,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 
+use reproit_record::config::JsonPath;
 use reproit_record::effect::SECRET_HEADERS;
 use reproit_record::limits::JOURNAL_SECRETS;
 use reproit_record::{Call, Input, digest};
@@ -41,16 +42,8 @@ impl Redactor {
         let mut secrets = Secrets::default();
         for (_, _, found) in &hits {
             if let Found::Secret(text) = found {
-                let env_only = journaled
-                    .secrets
-                    .get(text)
-                    .is_some_and(|known| known.env_only);
-                let set = if env_only {
-                    &mut secrets.env
-                } else {
-                    &mut secrets.everywhere
-                };
-                set.insert(text.clone());
+                let env_only = journaled.secrets.get(text).is_some_and(|k| k.env_only);
+                secrets.add(text, env_only);
             }
         }
         drop(journaled);
@@ -76,30 +69,23 @@ impl Redactor {
             }
             _ => {}
         }
-        let scrub = {
-            let mut journaled = self.journaled.write().ok()?;
-            journaled.learn(self, &secrets, from_env);
-            secrets.into_scrub(&|text| journaled.mask_and_digest(self, text))
-        };
-        let rewritten = match (&mut record, parsed) {
+        self.journaled.write().ok()?.learn(self, &secrets, from_env);
+        let scrub = secrets.into_scrub(self);
+        match (&mut record, parsed) {
             (Record::Begin { input, .. } | Record::Input { input, .. }, Some(mut parsed)) => {
                 scrub.input(&mut parsed);
                 *input = serde_json::to_value(parsed).ok()?;
-                serde_json::to_vec(&record)
             }
-            (Record::Effect { call, result, .. }, _) => {
-                scrub.effect(call, result);
-                serde_json::to_vec(&record)
-            }
+            (Record::Effect { call, result, .. }, _) => scrub.effect(call, result),
             // An end, fatal, or incomplete record: its error text can hold a
             // secret that a request carried.
             _ => {
                 let mut value: Value = serde_json::from_slice(json).ok()?;
                 scrub_value(&mut value, &scrub.everywhere);
-                serde_json::to_vec(&value)
+                return serde_json::to_vec(&value).ok();
             }
-        };
-        rewritten.ok()
+        }
+        serde_json::to_vec(&record).ok()
     }
 
     /// The scan patterns that changed since the last call, as `+pattern` and
@@ -110,9 +96,10 @@ impl Redactor {
         let Ok(mut journaled) = self.journaled.write() else {
             return Vec::new();
         };
-        match journaled.changes.replace(Vec::new()) {
+        let patterns = &mut journaled.patterns;
+        match patterns.changes.replace(Vec::new()) {
             Some(changes) => changes,
-            None => (journaled.patterns.meaning.keys())
+            None => (patterns.meaning.keys())
                 .map(|pattern| format!("+{pattern}"))
                 .collect(),
         }
@@ -123,7 +110,6 @@ struct Known {
     /// Replaced only inside effects (decision 10).
     env_only: bool,
     mask: String,
-    digest: String,
 }
 
 /// The secrets the journal redaction of this process knows, at most
@@ -136,36 +122,28 @@ pub(super) struct Journaled {
     /// Each secret in the order it was found, and whether it came from the
     /// environment.
     order: VecDeque<(String, bool)>,
-    /// Pattern changes for the Node.js SDK, once it asked for them.
-    changes: Option<Vec<String>>,
     /// A field rule ends in an index or a wildcard, so no key finds it: every
     /// HTTP body is parsed.
     blind_fields: bool,
 }
 
 impl Journaled {
-    pub(super) fn new(redactor_fields: &[reproit_record::config::JsonPath]) -> Journaled {
-        let (buckets, meaning) = (HashMap::new(), HashMap::new());
+    pub(super) fn new(fields: &[JsonPath]) -> Journaled {
         let mut patterns = Patterns {
             starts: vec![0; 1 << (HASH_BITS - 3)],
-            buckets,
-            meaning,
+            ..Patterns::default()
         };
-        let names = redactor_fields.iter().filter_map(|path| path.last_field());
-        for name in names {
-            patterns.insert(json_text(name), Found::Field, None);
+        for name in fields.iter().filter_map(JsonPath::last_field) {
+            patterns.insert(json_text(name), Found::Field);
         }
         for name in SECRET_HEADERS {
-            patterns.insert(json_text(name), Found::Header, None);
+            patterns.insert(json_text(name), Found::Header);
         }
         Journaled {
             patterns,
             secrets: HashMap::new(),
             order: VecDeque::new(),
-            changes: None,
-            blind_fields: redactor_fields
-                .iter()
-                .any(|path| path.last_field().is_none()),
+            blind_fields: fields.iter().any(|path| path.last_field().is_none()),
         }
     }
 
@@ -181,10 +159,7 @@ impl Journaled {
         let Some(at) = find(br#""raw":""#).map(|at| at + 7) else {
             return false;
         };
-        let raw = json[at..]
-            .split(|byte| *byte == b'"')
-            .next()
-            .unwrap_or_default();
+        let raw = json[at..].split(|b| *b == b'"').next().unwrap_or_default();
         let Ok(body) = base64::engine::general_purpose::STANDARD.decode(raw) else {
             return true;
         };
@@ -205,6 +180,11 @@ impl Journaled {
         if effect && (has(br#""kind":"clock""#) || has(br#""kind":"random""#)) {
             return None;
         }
+        let usable = |known: &Known| effect || !known.env_only;
+        let known = |text: &String| {
+            let long = text.chars().count() >= MIN_SCRUB_CHARS;
+            is_masked(text) || (long && self.secrets.get(text).is_some_and(usable))
+        };
         for &(at, pattern, found) in hits {
             let rest = &json[at + pattern.len()..];
             let secrets = match found {
@@ -217,13 +197,6 @@ impl Journaled {
                     let value = simple_string(rest.strip_prefix(b",")?)?;
                     header_secrets(pattern.trim_matches('"'), value)
                 }
-            };
-            let known = |text: &String| {
-                let known = self
-                    .secrets
-                    .get(text)
-                    .filter(|known| effect || !known.env_only);
-                is_masked(text) || (known.is_some() && text.chars().count() >= MIN_SCRUB_CHARS)
             };
             if !secrets.iter().all(known) {
                 return None;
@@ -241,7 +214,7 @@ impl Journaled {
         let (mut out, mut at) = (Vec::new(), 0);
         for (start, len, text) in secrets {
             let known = self.secrets.get(text)?;
-            if start >= at && (effect || !known.env_only) {
+            if start >= at && usable(known) {
                 out.extend_from_slice(&json[at..start]);
                 out.extend_from_slice(known.mask.as_bytes());
                 at = start + len;
@@ -255,11 +228,10 @@ impl Journaled {
     }
 
     fn learn(&mut self, redactor: &Redactor, secrets: &Secrets, from_env: bool) {
-        for text in &secrets.everywhere {
-            self.add(redactor, text, false, from_env);
-        }
-        for text in &secrets.env {
-            self.add(redactor, text, true, true);
+        for (set, env_only) in [(&secrets.everywhere, false), (&secrets.env, true)] {
+            for text in set {
+                self.add(redactor, text, env_only, from_env || env_only);
+            }
         }
     }
 
@@ -273,34 +245,18 @@ impl Journaled {
             let Some((old, _)) = self.order.remove(at) else {
                 break;
             };
-            if let Some(known) = self.secrets.remove(&old) {
-                for pattern in [escaped(&old), Some(known.digest)].into_iter().flatten() {
-                    self.patterns.remove(&pattern, self.changes.as_mut());
-                }
+            self.secrets.remove(&old);
+            for pattern in patterns_of(&old) {
+                self.patterns.remove(&pattern);
             }
         }
-        let (mask, digest) = (redactor.mask(text), digest(text.as_bytes()));
-        for pattern in [escaped(text), Some(digest.clone())].into_iter().flatten() {
+        for pattern in patterns_of(text) {
             let found = Found::Secret(text.to_owned());
-            self.patterns.insert(pattern, found, self.changes.as_mut());
+            self.patterns.insert(pattern, found);
         }
-        self.order.push_back((text.to_owned(), from_env));
-        self.secrets.insert(
-            text.to_owned(),
-            Known {
-                env_only,
-                mask,
-                digest,
-            },
-        );
-    }
-
-    /// The mask and digest of a secret, from the cache when it is known.
-    fn mask_and_digest(&self, redactor: &Redactor, text: &str) -> (String, String) {
-        match self.secrets.get(text) {
-            Some(known) => (known.mask.clone(), known.digest.clone()),
-            None => (redactor.mask(text), digest(text.as_bytes())),
-        }
+        let (text, mask) = (text.to_owned(), redactor.mask(text));
+        self.order.push_back((text.clone(), from_env));
+        self.secrets.insert(text, Known { env_only, mask });
     }
 }
 
@@ -311,13 +267,13 @@ fn simple_string(bytes: &[u8]) -> Option<&str> {
     (rest[end] == b'"').then(|| std::str::from_utf8(&rest[..end]).ok())?
 }
 
-/// A secret as it appears inside a JSON string, when it is long enough to
-/// search for.
-fn escaped(text: &str) -> Option<String> {
-    (text.chars().count() >= MIN_SCRUB_CHARS).then(|| {
-        let quoted = json_text(text);
-        quoted[1..quoted.len() - 1].to_owned()
-    })
+/// The scan patterns of a secret: its text as it appears inside a JSON
+/// string when it is long enough to search for, and its digest.
+fn patterns_of(text: &str) -> impl Iterator<Item = String> {
+    let long = text.chars().count() >= MIN_SCRUB_CHARS;
+    let quoted = json_text(text);
+    let escaped = long.then(|| quoted[1..quoted.len() - 1].to_owned());
+    escaped.into_iter().chain([digest(text.as_bytes())])
 }
 
 /// A string as JSON, with its quotes.
@@ -344,12 +300,15 @@ const HASH_BITS: u32 = 18;
 /// Finds many patterns in one pass: a rolling hash of the last four bytes
 /// selects the few patterns to compare. `src/redact.ts` in the Node.js SDK
 /// does the same over UTF-16 units.
+#[derive(Default)]
 struct Patterns {
     /// One bit for each hash that a pattern starts with. A bitmap stays in
     /// the CPU cache, which a table of counts did not.
     starts: Vec<u8>,
     buckets: HashMap<u32, Vec<String>>,
     meaning: HashMap<String, Found>,
+    /// Pattern changes for the Node.js SDK, once it asked for them.
+    changes: Option<Vec<String>>,
 }
 
 fn roll(hash: u32, byte: u8) -> u32 {
@@ -357,20 +316,20 @@ fn roll(hash: u32, byte: u8) -> u32 {
 }
 
 impl Patterns {
-    fn insert(&mut self, pattern: String, found: Found, changes: Option<&mut Vec<String>>) {
+    fn insert(&mut self, pattern: String, found: Found) {
         if pattern.len() < 4 || self.meaning.contains_key(&pattern) {
             return;
         }
         let hash = pattern.bytes().take(4).fold(0, roll);
         self.starts[(hash >> 3) as usize] |= 1 << (hash & 7);
         self.buckets.entry(hash).or_default().push(pattern.clone());
-        if let Some(changes) = changes {
+        if let Some(changes) = &mut self.changes {
             changes.push(format!("+{pattern}"));
         }
         self.meaning.insert(pattern, found);
     }
 
-    fn remove(&mut self, pattern: &str, changes: Option<&mut Vec<String>>) {
+    fn remove(&mut self, pattern: &str) {
         if self.meaning.remove(pattern).is_none() {
             return;
         }
@@ -381,7 +340,7 @@ impl Patterns {
                 self.starts[(hash >> 3) as usize] &= !(1 << (hash & 7));
             }
         }
-        if let Some(changes) = changes {
+        if let Some(changes) = &mut self.changes {
             changes.push(format!("-{pattern}"));
         }
     }

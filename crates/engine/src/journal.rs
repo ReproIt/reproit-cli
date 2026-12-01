@@ -26,7 +26,6 @@ use serde_json::Value;
 use crate::buffer::{Recorder, request_id};
 use crate::memory;
 
-pub const ENV_DIR: &str = "REPROIT_JOURNAL_DIR";
 /// Journals read in one scan of the directory.
 const SCAN_FILES: usize = 64;
 const MAGIC: &[u8; 8] = b"RPITJNL1";
@@ -50,14 +49,13 @@ pub fn size_for(memory_limit_bytes: Option<u64>, journal_mib: u32) -> usize {
     usize::try_from(bytes).unwrap_or(usize::MAX)
 }
 
-/// The size of each ring half of a journal of `len` bytes.
 pub fn half_bytes(len: usize) -> usize {
     (len - RING_AT) / 2
 }
 
 /// `REPROIT_JOURNAL_DIR`, or `.reproit/journal` in the working directory.
 pub fn dir() -> PathBuf {
-    std::env::var_os(ENV_DIR)
+    std::env::var_os("REPROIT_JOURNAL_DIR")
         .filter(|value| !value.is_empty())
         .map_or_else(|| PathBuf::from(".reproit").join("journal"), PathBuf::from)
 }
@@ -145,7 +143,6 @@ struct Writer {
 }
 
 impl Journal {
-    /// Creates a new journal file of `bytes` in `dir` and locks it.
     pub fn create(dir: &Path, meta: &Meta, bytes: usize) -> std::io::Result<Journal> {
         let mut random = [0_u8; 4];
         let _ = getrandom::fill(&mut random);
@@ -190,9 +187,7 @@ impl Journal {
     }
 
     pub fn half_bytes(&self) -> usize {
-        self.writer
-            .lock()
-            .map_or(0, |writer| half_bytes(writer.map.len()))
+        self.writer.lock().map_or(0, |w| half_bytes(w.map.len()))
     }
 
     pub fn write(&self, record: &Record) {
@@ -274,12 +269,6 @@ fn get_u32(bytes: &[u8], at: usize) -> usize {
         .map_or(0, |raw| u32::from_le_bytes(raw) as usize)
 }
 
-fn private_options() -> OpenOptions {
-    let mut options = OpenOptions::new();
-    options.read(true).write(true);
-    options
-}
-
 /// Creates a new file that only the app user can read: mode 0600 in a 0700
 /// directory on Unix, an owner-only ACL on Windows. The journal and the spool
 /// use it.
@@ -289,8 +278,8 @@ pub(crate) fn create_private(path: &Path) -> std::io::Result<File> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(path.parent().unwrap_or(Path::new(".")))?;
-    let mut options = private_options();
-    options.create_new(true);
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     // The ACL is set through this handle, so it needs `WRITE_DAC`.
@@ -306,7 +295,6 @@ pub(crate) fn create_private(path: &Path) -> std::io::Result<File> {
     Ok(file)
 }
 
-#[derive(Debug)]
 pub struct Recovered {
     pub meta: Meta,
     pub clean: bool,
@@ -319,7 +307,6 @@ pub struct Recovered {
 }
 
 /// An operation with no `end` record. Its outcome is a placeholder.
-#[derive(Debug)]
 pub struct Unfinished {
     pub operation: Operation,
     pub incomplete: Option<String>,
@@ -376,7 +363,6 @@ fn header(bytes: &[u8]) -> Result<Meta, String> {
         .map_err(|e| format!("bad journal metadata: {e}"))
 }
 
-/// A journal file has a size that some configuration gives.
 fn sized(len: u64) -> bool {
     (JOURNAL_MIN_BYTES..=u64::from(JOURNAL_MIB_MAX) << 20).contains(&len)
 }
@@ -498,14 +484,14 @@ impl Replay {
         let placeholder = Outcome::undigested(500, vec![], Body::Empty, None);
         let unfinished = (self.order.iter())
             .filter_map(|id| {
+                let open = self.open.remove(id)?;
                 let (operation, incomplete) =
-                    self.open
-                        .remove(id)?
-                        .operation(id.clone(), placeholder.clone(), None)?;
+                    open.operation(id.clone(), placeholder.clone(), None)?;
+                let fatal = self.fatal.get(&Some(id.clone())).cloned();
                 Some(Unfinished {
                     operation,
                     incomplete,
-                    fatal: self.fatal.get(&Some(id.clone())).cloned(),
+                    fatal,
                 })
             })
             .collect();
@@ -656,7 +642,6 @@ pub fn crash_captures(
         .collect()
 }
 
-/// The last finished operations within the prefix limits.
 fn ring(mut finished: Vec<Operation>) -> Vec<Operation> {
     finished.drain(..finished.len().saturating_sub(PREFIX_OPERATIONS));
     let mut bytes = 0;
@@ -683,13 +668,10 @@ pub fn scan(dir: &Path, ended: bool) -> Vec<(PathBuf, Recovered)> {
         .collect();
     paths.sort();
     paths.truncate(SCAN_FILES);
-    let mut found = Vec::new();
-    for path in paths {
-        let Ok(file) = private_options().open(&path) else {
-            continue;
-        };
+    let read_one = |path: PathBuf| {
+        let file = OpenOptions::new().read(true).write(true).open(&path).ok()?;
         if file.try_lock().is_ok() != ended {
-            continue;
+            return None;
         }
         // Mapped, not copied: near the cgroup memory limit a large heap
         // allocation can make the kernel kill the supervisor too.
@@ -698,11 +680,9 @@ pub fn scan(dir: &Path, ended: bool) -> Vec<(PathBuf, Recovered)> {
             // Deleted while the lock is held, so no other reader takes it too.
             let _ = std::fs::remove_file(&path);
         }
-        if let Some(Ok(recovered)) = recovered {
-            found.push((path, recovered));
-        }
-    }
-    found
+        Some((path, recovered?.ok()?))
+    };
+    paths.into_iter().filter_map(read_one).collect()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -757,9 +737,8 @@ impl CrashReporter {
         for (path, mut recovered) in scan(&self.dir, false) {
             recovered.meta.memory_limit_bytes = memory.limit_bytes;
             let reported = self.reported.entry(path).or_default();
-            recovered
-                .unfinished
-                .retain(|item| reported.insert(item.operation.id.clone()));
+            let unfinished = &mut recovered.unfinished;
+            unfinished.retain(|item| reported.insert(item.operation.id.clone()));
             let (source, kind) = (CrashSource::MemoryPressure, &CrashKind::OutOfMemory);
             let crashes = crash_captures(recovered, source, kind, memory.peak_bytes, &[]);
             queued += self.recorder.submit_crashes(crashes);
