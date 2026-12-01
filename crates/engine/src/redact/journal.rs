@@ -177,11 +177,10 @@ impl Journaled {
         if effect && (has(br#""kind":"clock""#) || has(br#""kind":"random""#)) {
             return None;
         }
-        // Capture redaction masks a database call's parameters, never its
-        // SQL text (an environment value can also be a table name), so the
-        // journal leaves the SQL text as it is too.
+        // Capture redaction never masks SQL text (an environment value can
+        // also be a table name), so the journal does not either.
         let sql = (effect && has(br#""kind":"database""#)).then(|| string_span(json, br#""sql":"#));
-        let in_sql = |at: usize| {
+        let in_sql = |at| {
             sql.flatten()
                 .is_some_and(|(start, end)| (start..end).contains(&at))
         };

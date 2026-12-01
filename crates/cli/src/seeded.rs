@@ -192,11 +192,10 @@ pub enum Address {
 struct Servers {
     /// `docker` or `podman`, with the Postgres and Redis container names.
     containers: Option<(String, [String; 2])>,
-    /// The server processes from the `[seeded]` binaries, and the `pg_ctl`
-    /// command that stops Postgres cleanly. A killed Postgres keeps its
-    /// shared memory, and macOS allows only 32 such segments.
+    /// The `[seeded]` server processes, and `pg_ctl stop`: a killed Postgres
+    /// keeps its shared memory, and macOS allows only 32 segments.
     processes: Vec<Child>,
-    stop_postgres: Option<Vec<OsString>>,
+    stop_postgres: Option<Command>,
     postgres: Address,
     redis: Address,
     /// The `psql` and `redis-cli` command lines that reach the servers.
@@ -294,8 +293,8 @@ impl Servers {
         if let Some((tool, names)) = &self.containers {
             let _ = output(Command::new(tool).args(["rm", "-f"]).args(names), "", "rm");
         }
-        if let Some([program, args @ ..]) = self.stop_postgres.take().as_deref() {
-            let _ = output(Command::new(program).args(args), "", "pg_ctl");
+        if let Some(mut command) = self.stop_postgres.take() {
+            let _ = output(&mut command, "", "pg_ctl");
         }
         let processes = self.processes.drain(..);
         processes
@@ -397,19 +396,13 @@ fn local(bin: &Path, redis_server: &Path, dir: tempfile::TempDir) -> Result<Serv
     let postgres = postgres.stdout(out).stderr(err).spawn();
     let postgres = postgres.map_err(|e| CliError::Replay(format!("postgres: {e}")))?;
     let socket = path.join("redis.sock");
+    let mut stop = Command::new(bin.join("pg_ctl"));
+    stop.args(["stop", "-m", "fast", "-w", "-D"]).arg(&data);
     let (psql, redis_cli) = (bin.join("psql"), redis_server.with_file_name("redis-cli"));
     let mut servers = Servers {
         containers: None,
         processes: vec![postgres],
-        stop_postgres: Some(argv(&[
-            bin.join("pg_ctl").as_os_str(),
-            "stop".as_ref(),
-            "-D".as_ref(),
-            data.as_os_str(),
-            "-m".as_ref(),
-            "fast".as_ref(),
-            "-w".as_ref(),
-        ])),
+        stop_postgres: Some(stop),
         postgres: Address::Unix(path.join(".s.PGSQL.5432")),
         redis: Address::Unix(socket.clone()),
         psql_command: argv(&[psql.as_os_str(), "-h".as_ref(), path.as_os_str()]),

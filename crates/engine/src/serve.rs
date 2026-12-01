@@ -200,11 +200,9 @@ pub const TURN_WAIT: Duration = Duration::from_secs(2);
 /// it happened in production (decision 104).
 #[derive(Default)]
 struct Order {
-    /// Each call as (operation, its position among the operation's state
-    /// calls), in recorded completion order.
+    /// (operation, index among its state calls), in recorded completion order.
     calls: Vec<(OperationId, usize)>,
-    /// Turns each operation asked for. Asking for call `k` means that call
-    /// `k - 1` is done.
+    /// Turns asked per operation. Asking for call `k` means call `k - 1` is done.
     asked: HashMap<OperationId, usize>,
     finished: HashSet<OperationId>,
 }
@@ -221,8 +219,7 @@ impl Order {
     }
 }
 
-/// True for a database or cache call that a seeded replay runs live and in
-/// order. A connect is driver work.
+/// A database or cache call that seeded replay orders. A connect is driver work.
 pub fn is_ordered_state_call(call: &Call) -> bool {
     match call {
         Call::Database { sql, .. } => sql != "CONNECT",
@@ -301,8 +298,7 @@ impl ReplayServer {
         self.shared.divergences.lock().is_ok_and(|d| d.at_state)
     }
 
-    /// Seeded replay: from now on, live state calls of `operations` run in
-    /// their recorded order. A capture without call times keeps no order.
+    /// Seeded replay: live state calls keep their recorded order, if recorded.
     pub fn keep_order(&self, operations: &[&Operation]) {
         let mut calls = Vec::new();
         for operation in operations {
@@ -416,8 +412,7 @@ fn wait_for_turn(shared: &Shared, operation: &OperationId) {
 pub struct ControlChannel(UnixStream);
 
 impl ControlChannel {
-    /// Runs one recorded operation and waits for its outcome and whether a
-    /// handler took it.
+    /// Runs one recorded operation and waits for its outcome.
     pub fn run(&mut self, operation: &Operation, timeout: Duration) -> Result<Ran, ServeError> {
         self.start(operation)?;
         loop {
@@ -567,8 +562,7 @@ impl ControlClient {
         Ok(ControlClient(self.0.try_clone()?))
     }
 
-    /// Ends the channel for every handle, so a thread that waits for the next
-    /// operation returns at once.
+    /// Ends the channel for every handle, which wakes a waiting reader.
     pub fn close(&self) {
         let _ = self.0.shutdown(std::net::Shutdown::Both);
     }
