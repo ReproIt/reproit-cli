@@ -1,73 +1,222 @@
 # Repro It
 
-Repro It saves failures and successes to make software more robust. When a web
-server has a bug, a developer or an agent replays it on their own machine,
-fixes it, and proves the fix with real traffic. Replay needs no database,
-network, or secrets.
+Repro It records the failures of a web server in production and replays them
+on your machine or in CI, so you can fix a bug and prove the fix with the
+real request.
 
-## How it works
+The SDK in your server records each request with every input from outside
+the process: database rows, cache replies, HTTP responses, the clock,
+randomness, and secret crypto results. A failure becomes a redacted capture.
+`reproit check` runs your current code against that capture with no network,
+database, or secrets, and tells you `still_fails` or `fixed`.
 
-1. The SDK in your server records each request with every input from outside
-   the process: database rows, HTTP responses, cache replies, the clock,
-   randomness, and secret crypto results. A failure, and a sample of
-   successes, becomes a redacted capture in your S3 bucket or in
-   `.reproit/`.
-2. `reproit check` replays a capture against your current code in a sandbox
-   with no network. It tells you `still_fails`, `fixed`, `same`, `changed`,
-   `diverged`, or `stale`.
-3. `reproit keep` makes a capture a check in `reproit/kept/`. Commit it, and
-   CI replays it on every change.
+## Install
 
-## Use
+Node.js 22.18 or later. The package carries the engine and the `reproit`
+command, prebuilt for Linux (x64 and arm64, glibc and musl), macOS (x64 and
+arm64), and Windows (x64), so no Rust toolchain is needed. Until the first
+release is on npm, install the packed file:
 
-Rust (Axum):
-
-```rust
-reproit::init!();
-let pool = reproit::sqlx::PgPool::connect(&reproit::env::var("DATABASE_URL")?).await?;
-let app = Router::new().route("/todos", get(list)).layer(reproit::Layer::new());
-reproit::serve(("0.0.0.0", 8080), app).await?;
+```sh
+npm install ./reproit-sdk-0.1.0.tgz
+npx reproit init
 ```
 
-TypeScript (Express or Fastify):
+Rust. The crate is not on crates.io yet:
+
+```toml
+[dependencies]
+reproit = { git = "https://github.com/ReproIt/reproit-cli" }
+```
+
+```sh
+cargo install --git https://github.com/ReproIt/reproit-cli reproit-cli
+reproit init
+```
+
+`reproit init` writes `reproit.toml` with the start command from
+`package.json` or `Cargo.toml`. For Node.js it adds the register import to
+your entry file. For Rust it writes `clippy.toml` and a `build.rs`.
+
+## Node.js (Express or Fastify)
+
+Import the SDK first in your entry file, then add the middleware:
 
 ```ts
 import "@reproit/sdk/register";
 import * as reproit from "@reproit/sdk";
+import Fastify from "fastify";
 
-app.use(reproit.express());
+const app = Fastify();
+await app.register(reproit.fastify);
+// Express: app.use(reproit.express());
 ```
 
-Then:
+The SDK hooks `pg` (also Prisma through `@prisma/adapter-pg`, Drizzle, and
+Knex), `redis`, `ioredis`, `fetch`, `http`, `https`, `jsonwebtoken`,
+`argon2`, `bcrypt`, the clock, timers, randomness, and `process.env`. Prisma
+must use the `pg` driver adapter:
+
+```ts
+import { PrismaPg } from "@prisma/adapter-pg";
+const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }) });
+```
+
+## Rust (Axum)
+
+Every call that leaves the process goes through a `reproit` wrapper.
+`reproit init` writes a `clippy.toml` that bans the raw calls, so
+`cargo clippy` shows each one you missed.
+
+```rust
+use reproit::{redis, sqlx};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    reproit::init!();
+    tracing_subscriber::registry().with(reproit::log::Layer).init();
+    let db = sqlx::PgPool::connect(&reproit::env::var("DATABASE_URL")?).await?;
+    let cache = redis::Client::open(&reproit::env::var("REDIS_URL")?)?.connection().await?;
+    let http = reproit::http::Client::default();
+    let app = Router::new()
+        .route("/items", get(list))
+        .with_state(AppState { db, cache, http })
+        .layer(reproit::Layer::new());
+    reproit::serve("0.0.0.0:8080", app).await?;
+    Ok(())
+}
+
+async fn list(State(state): State<AppState>) -> Result<Json<Vec<Item>>, AppError> {
+    let items = sqlx::query("SELECT id, name, stock FROM items WHERE stock > $1")
+        .bind(0_i64)
+        .fetch_all::<Item>(&state.db)
+        .await?;
+    Ok(Json(items))
+}
+```
+
+| Instead of | Use |
+|---|---|
+| `sqlx::PgPool`, `sqlx::query` | `reproit::sqlx::PgPool`, `reproit::sqlx::query(..).bind(..).fetch_all::<T>(&pool)` (rows decode with `serde`) |
+| `redis::Client` | `reproit::redis::Client`, `reproit::redis::cmd("GET").arg(key).query::<T>(&mut conn)` |
+| `reqwest::Client` | `reproit::http::Client` |
+| `std::env::var` | `reproit::env::var` |
+| `SystemTime::now`, `Instant::now`, `chrono::Utc::now` | `reproit::time::now`, `reproit::time::Instant::now`, `reproit::time::utc` |
+| `tokio::time::sleep`, `interval`, `timeout` | `reproit::time::sleep`, `interval`, `timeout` |
+| `rand`, `Uuid::new_v4` | `reproit::rand::u64`, `reproit::rand::fill`, `reproit::uuid::new_v4` |
+| `tokio::spawn` | `reproit::spawn` |
+| `jsonwebtoken`, `argon2` | `reproit::crypto::jwt_encode`, `jwt_decode`, `argon2_hash`, `argon2_verify` |
+| `axum::serve` | `reproit::serve` |
+
+## The revision
+
+Each capture names the git commit that recorded it. `reproit init` adds a
+`build.rs` (Rust) that embeds it. A Node.js app reads `git rev-parse HEAD`. In
+a container build without `.git`, pass it in:
+
+```dockerfile
+ARG REPROIT_REVISION
+ENV REPROIT_REVISION=$REPROIT_REVISION
+```
 
 ```sh
-reproit init            # reproit.toml, and clippy.toml for Rust
-reproit list            # captures in the sink
-reproit check <id>      # replay and compare
-reproit debug <id>      # replay under a debugger
-reproit keep <id>       # keep it as a check
+docker build --build-arg REPROIT_REVISION=$(git rev-parse HEAD) .
 ```
 
-## Layout
+Without a valid revision the app runs normally, records nothing, and prints
+one warning that names `REPROIT_REVISION`.
 
-| Directory | Contents |
-|---|---|
-| `crates/record` | What a capture is: types, canonical encoding, limits, `reproit.toml` |
-| `crates/engine` | Capture buffer, redaction, sampling, sink, replay socket, matching, compare, minimize |
-| `crates/cli` | The `reproit` command and the replay sandboxes |
-| `crates/sdk` | The Rust SDK |
-| `sdk-ts` | The TypeScript SDK and its N-API binding to the engine |
-| `examples` | The reference scenario in Axum and Express: the acceptance tests |
-| `docs/design.md` | The design and the decisions log |
+## What is captured
 
-## Check
+- A 5xx response, a thrown error, a panic, or a crash.
+- An error-level log inside a request (`console.error`, pino, winston,
+  `tracing::error!`), also when the app answers 200.
+- An assertion. A wrong result with no error is invisible until you state
+  the rule:
+
+  ```ts
+  if (item.stock < 0) reproit.fail("stock went negative");
+  ```
+
+  ```rust
+  if stock < 0 { reproit::fail("stock went negative"); }
+  ```
+
+  The response does not change. The request becomes a failure capture.
+- A success with a new path (route, status, and the shape of its calls).
+- A past request that you ask for: `reproit want <request-id>` finds it by
+  its `x-request-id` header in the running instances.
+
+## Configure
+
+`reproit init` writes `reproit.toml`:
+
+```toml
+[app]
+start = "node server.js"   # from package.json scripts.start or main
+
+[sink]                      # where captures go. Without it: .reproit/captures/
+kind = "s3"                 # s3, gcs, azure, or dir
+url = "s3://acme-captures/api"
+
+[redact]
+fields = ["$.email", "$.password"]
+```
+
+Each sink uses the standard credentials of its platform (the AWS chain, Google
+Application Default Credentials, an Azure SAS token, key, or managed
+identity). Credential headers, environment values, and the `[redact]` fields
+are masked before anything is written to disk or sent.
+
+To keep crashes that kill the process, start the app with the supervisor:
+
+```dockerfile
+CMD ["reproit", "run", "--", "node", "server.js"]
+```
+
+## Fix a bug
+
+```sh
+reproit list                  # captures in the sink (npx reproit with Node.js)
+reproit diff <id>             # what separates this failure from a success
+reproit check <id>            # replay with your current code
+# ... fix the code ...
+reproit check <id>            # fixed
+reproit keep <id>             # commit reproit/kept/<id>.json
+reproit check                 # in CI: every kept check
+```
+
+Replay serves the recorded calls. When your fix changes a database or cache
+call (an atomic update for a race, a cache invalidation), `check` runs
+seeded replay: a temporary Postgres and Redis with the rows the capture read,
+in Docker or Podman. The result is marked `(seeded)`. Requests that ran at the
+same time run at the same time again, 20 times.
+
+Without Docker, name local binaries. An app that does not create its schema
+at startup names its migration command:
+
+```toml
+[seeded]
+postgres = "/usr/lib/postgresql/17/bin"   # initdb, postgres, psql
+redis = "/usr/bin/redis-server"
+migrate = "npx prisma migrate deploy"     # run with DATABASE_URL set
+```
+
+A wrong result with no error: add an assertion, check that the old capture
+gives `still_fails`, fix the code, and check that it gives `fixed`.
+
+`reproit --help` and `reproit <command> --help` list every option. Agents can
+use the same operations through `reproit mcp`. The design and its decisions
+are in [docs/design.md](docs/design.md).
+
+## Develop
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 (cd sdk-ts && npm ci && npm run build:native && npm run typecheck && npm run lint && npm test)
-examples/acceptance.sh todo-axum      # needs Docker
-examples/acceptance.sh todo-express
-examples/bench.sh todo-axum           # record-mode overhead
+examples/acceptance.sh todo-axum      # the reference scenario, needs Docker
+examples/seeded.sh todo-express       # seeded replay of a race and a stale cache
+sdk-ts/scripts/prebuild.sh            # the prebuilt binaries for every platform
 ```
