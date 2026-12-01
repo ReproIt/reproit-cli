@@ -123,7 +123,7 @@ build_win() {
   mkdir -p "$src"
   source_tar | tar -xf - -C "$src"
   on_win "Remove-Item -Recurse -Force $dir\\src -ErrorAction SilentlyContinue; exit 0"
-  on win push "$src" "$dir"
+  on_win push "$src" "$dir"
   on_win "cd $dir\\src; \$env:CARGO_TARGET_DIR=\"$target\"; \$env:CARGO_PROFILE_RELEASE_STRIP='symbols'
     cargo build --release --locked -p reproit-node -p reproit-cli; exit \$LASTEXITCODE"
   mkdir -p "$STAGE/out/win32-x64"

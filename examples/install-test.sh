@@ -27,6 +27,19 @@ fi
 cp "$ROOT/examples/install-test.mjs" "$STAGE/install/"
 echo "package: $(du -k "$STAGE/install/reproit-sdk.tgz" | cut -f1) KiB packed"
 
+# The guest sshd closes some connections before login when other sessions
+# are busy, and `on` then exits with 255. Only that exit is tried again.
+on_win() {
+  local attempt status
+  for attempt in 1 2 3; do
+    status=0
+    on win "$@" || status=$?
+    [ "$status" = 255 ] || return "$status"
+    sleep 20
+  done
+  return 255
+}
+
 failed=0
 for host in "${HOSTS[@]}"; do
   case "$host" in
@@ -46,12 +59,12 @@ for host in "${HOSTS[@]}"; do
       echo "== win"
       # WIN_DIR moves the work directory, as in sdk-ts/scripts/prebuild.sh.
       local_dir="${WIN_DIR:-\$HOME\\agent-work\\reproit-step12-pack}"
-      on win "Remove-Item -Recurse -Force $local_dir\\install -ErrorAction SilentlyContinue; exit 0"
-      on win push "$STAGE/install" "$local_dir" >/dev/null
+      on_win "Remove-Item -Recurse -Force $local_dir\\install -ErrorAction SilentlyContinue; exit 0"
+      on_win push "$STAGE/install" "$local_dir" >/dev/null
       # The app goes inside the work directory: the AppContainer cannot read
       # a project outside it (decision 43). The VM builds Rust, so its Rust
       # toolchain is taken off PATH for the test.
-      on win "cd $local_dir\\install
+      on_win "cd $local_dir\\install
         \$env:PATH = (\$env:PATH -split ';' | Where-Object { \$_ -notmatch 'cargo' }) -join ';'
         if (Get-Command cargo -ErrorAction SilentlyContinue) { exit 3 }
         node install-test.mjs reproit-sdk.tgz $local_dir\\install\\work; \
