@@ -13,7 +13,7 @@ use reproit_record::CaptureId;
 use reproit_record::limits::{WANT_WAIT, WANT_WAIT_MIN};
 use serde::Serialize;
 
-use crate::commands::print_json;
+use crate::commands::{print_json, prune};
 use crate::config::Project;
 use crate::error::CliError;
 
@@ -70,10 +70,9 @@ pub fn want(project: &Project, args: &Args) -> Result<Answer, CliError> {
     let key = wanted::key(request_id).map_err(CliError::Usage)?;
     let wait = wait_time(wait_seconds)?;
     let store = project.store()?;
-    let elapsed = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
     let entry = Entry {
         request_id: request_id.to_owned(),
-        requested_at_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        requested_at_ms: prune::now_ms(),
         capture: None,
     };
     let json = serde_json::to_vec(&entry).unwrap_or_default();

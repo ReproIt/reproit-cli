@@ -53,11 +53,7 @@ pub fn kept(project: &Project) -> Result<Vec<(PathBuf, Capture)>, CliError> {
     let mut checks = Vec::new();
     for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
         if path.extension().is_some_and(|ext| ext == "json") {
-            let id = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default()
-                .to_owned();
+            let id = path.file_stem().unwrap_or_default().to_string_lossy();
             checks.push((path.clone(), read_file(&path, &id)?));
         }
     }
@@ -116,13 +112,17 @@ fn pretty_json(canonical: &[u8]) -> Vec<u8> {
         )
 }
 
+/// The names of the `.json` objects under `prefix`.
+pub fn names(store: &Store, prefix: &str) -> Result<Vec<String>, CliError> {
+    let name = |key: String| Some(key.strip_prefix(prefix)?.strip_suffix(".json")?.to_owned());
+    Ok(store.list(prefix)?.into_iter().filter_map(name).collect())
+}
+
 fn all_ids(project: &Project) -> Result<Vec<String>, CliError> {
     let store = project.store()?;
     let mut ids = Vec::new();
     for prefix in PREFIXES {
-        let keys = store.list(prefix)?.into_iter();
-        let id = |key: String| Some(key.strip_prefix(prefix)?.strip_suffix(".json")?.to_owned());
-        ids.extend(keys.filter_map(id));
+        ids.extend(names(&store, prefix)?);
     }
     ids.extend(
         kept(project)?

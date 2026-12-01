@@ -18,6 +18,7 @@ use serde::Serialize;
 use crate::commands::print_json;
 use crate::config::Project;
 use crate::error::CliError;
+use crate::sink;
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
@@ -38,15 +39,7 @@ pub fn run(_args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let days = (project.config.sink.as_ref())
         .map_or(RETENTION_DAYS, reproit_record::config::Sink::retention_days);
     let store = project.store()?;
-    let triaged: HashSet<String> = (store.list("triage/")?.into_iter())
-        .filter_map(|key| {
-            Some(
-                key.strip_prefix("triage/")?
-                    .strip_suffix(".json")?
-                    .to_owned(),
-            )
-        })
-        .collect();
+    let triaged: HashSet<String> = sink::names(&store, "triage/")?.into_iter().collect();
     let now = now_ms();
     let mut sweep = sweep(
         &store,
@@ -109,7 +102,7 @@ pub fn sweep(
     Ok(sweep)
 }
 
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     let elapsed = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
     u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
 }
