@@ -58,15 +58,15 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         print_json(&report);
         return Ok(ExitCode::SUCCESS);
     }
-    println!(
-        "ported {} ({}) -> {}",
-        report.id, report.verdict, report.path
-    );
-    for change in &report.changes {
-        println!(
-            "  {}: {} -> {}",
-            change.pointer, change.before, change.after
-        );
+    let (id, verdict, path) = (&report.id, report.verdict, &report.path);
+    println!("ported {id} ({verdict}) -> {path}");
+    for PortChange {
+        pointer,
+        before,
+        after,
+    } in &report.changes
+    {
+        println!("  {pointer}: {before} -> {after}");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -108,17 +108,10 @@ pub fn port_one(
     let comparison = compare(&ported, &end, &project.config.compare.ignore);
     let (verdict, detail) = (comparison.verdict, comparison.detail);
     if matches!(verdict, Verdict::Stale | Verdict::Diverged) {
-        return Err(CliError::capture(
-            id,
-            format!("not ported: replay gives {verdict}: {detail}"),
-        ));
-    }
-    let findings = keep::scan(&ported);
-    if !findings.is_empty() {
-        let reason = format!("it holds data that looks secret:\n{}", findings.join("\n"));
+        let reason = format!("not ported: replay gives {verdict}: {detail}");
         return Err(CliError::capture(id, reason));
     }
-    let path = sink::write_kept(project, &ported)?.display().to_string();
+    let path = keep::write(project, &ported)?.display().to_string();
     Ok(PortReport {
         id: ported.id.to_string(),
         verdict,
@@ -199,17 +192,13 @@ fn diff(before: &Value, after: &Value) -> Vec<PortChange> {
 }
 
 fn diff_at(pointer: &str, before: &Value, after: &Value, out: &mut Vec<PortChange>) {
+    const NULL: Value = Value::Null;
     match (before, after) {
         (Value::Object(left), Value::Object(right)) => {
             for key in left.keys().chain(right.keys()).collect::<BTreeSet<_>>() {
                 let child = format!("{pointer}/{}", key.replace('~', "~0").replace('/', "~1"));
                 let (l, r) = (left.get(key), right.get(key));
-                diff_at(
-                    &child,
-                    l.unwrap_or(&Value::Null),
-                    r.unwrap_or(&Value::Null),
-                    out,
-                );
+                diff_at(&child, l.unwrap_or(&NULL), r.unwrap_or(&NULL), out);
             }
         }
         (Value::Array(left), Value::Array(right)) if left.len() == right.len() => {
