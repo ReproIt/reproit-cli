@@ -16,7 +16,8 @@ fix it, and prove the fix with real traffic.
   `check`, `keep`, `remove`, `mcp`. New commands: `port`, `run`, `want`,
   `diff`, and `prune`.
 - Replay runs locally and in CI on macOS, Linux, and Windows, with no
-  database, network, or secrets. Cloud is optional.
+  database, network, or secrets. Cloud is optional. Seeded replay (see
+  "Seeded replay") is the one exception: it uses a temporary local database.
 
 First release:
 
@@ -212,7 +213,9 @@ Outcome
 - **Error identity:** the error type, the first stack frame in application
   code, and the route or job name. Grouping and rate limits use it.
 - **Revision:** the build embeds the git SHA. `reproit init` adds this to the
-  build. A capture without a revision is rejected.
+  build. A capture without a revision is rejected. A missing or invalid
+  revision never stops the app: `record` mode fails open, prints one warning
+  that names `REPROIT_REVISION`, and makes no captures.
 - **Inbound bodies** are stored in full up to their limit, because replay must
   send them again. A larger body marks the capture `incomplete`.
 - **Outbound bodies** (an S3 upload) above their limit are stored as a digest
@@ -430,6 +433,69 @@ assertion.
 
 A check passes only when both sides pass.
 
+## Seeded replay
+
+Strict replay serves only recorded calls. A fix for a logic bug (an atomic
+update for a race, a cache invalidation) changes the database calls, so
+strict replay gives `diverged` and cannot prove the fix. A trial with three
+outside stacks showed this is the normal case for logic bugs, not a rare one.
+Seeded replay runs the fixed code against a real temporary database that
+holds the recorded state.
+
+- **When:** `check` runs seeded replay automatically when strict replay
+  diverges at a database or cache call. `check --seeded` forces it. A
+  divergence at any other call (HTTP, clock, crypto) stays `diverged`.
+- **Database:** a temporary Postgres and Redis of the recorded major
+  version. `check` uses Docker or Podman when available, else the binaries
+  from `[seeded]` in `reproit.toml`. They listen on a Unix socket inside the
+  sandbox directory. The network stays off.
+- **Schema:** the app's migrations run at startup. In seeded replay they are
+  not no-ops.
+- **Rows:** the SDK records, for each column of a query result, the table and
+  column it came from (the Postgres row description gives both). `check`
+  inserts each recorded row once, by primary key, with foreign key checks
+  off. A column that was not read gets its default, or a typed zero value
+  when it is `NOT NULL`. A computed column (`count(*)`) has no table, so it
+  is not seeded.
+- **Cache:** each recorded Redis read is seeded as a key with its value and
+  the remaining TTL.
+- **Other calls:** HTTP, the clock, randomness, the environment, and crypto
+  still come from the recording, matched by call key. A new call of these
+  kinds gives `diverged`.
+- **Concurrency:** operations that overlapped in the recording run at the
+  same time, in recorded start order. Scheduling varies, so a capture with
+  overlap runs 20 times. The result is `fixed` only when every run passes,
+  and `still_fails` when any run fails.
+- **Verdict:** the same labels as strict replay, marked `seeded`, so an agent
+  and CI know the proof used a real database and not the recording. A
+  result that depends on a value that could not be seeded is `incomplete`.
+
+Proving a fix for a wrong result with no error:
+
+1. Add an assertion that detects the bug, for example
+   `reproit::fail("summary is stale")` when the cached summary differs from
+   the database.
+2. Run `check` on the captured request before the fix. It must give
+   `still_fails`. This proves the assertion sees the bug.
+3. Make the fix. `check` must give `fixed`.
+4. Keep the capture. The assertion stays in the code and guards later
+   changes.
+
+## Packaging
+
+- The Rust crate is published as `reproit`, so the name matches
+  `reproit::` in code and in the README.
+- `@reproit/sdk` ships prebuilt native binaries for Linux (x64 and arm64,
+  glibc and musl), macOS (x64 and arm64), and Windows (x64). An install never
+  compiles Rust.
+- `reproit init` reads the start command from `package.json` (`scripts.start`,
+  then `main`) or from `Cargo.toml`. It never guesses a path.
+- The README is the complete guide for a new user: install, the Rust
+  dependency wrappers, the revision in a container build, assertions for
+  business rules, `run`, sinks, and the `check` workflow.
+- `keep` of a success with a known path names the kept check that already
+  covers that path.
+
 ## API changes
 
 After a large API rework, some kept checks no longer apply.
@@ -539,6 +605,9 @@ All limits are explicit and tested at the boundary. Initial values:
 | Failure captures per error identity | 1 per minute |
 | Kept checks per repository | 10,000 |
 | Minimizer replays per capture | 256 |
+| Seeded rows and cache keys per capture | 10,000 |
+| Seeded runs of a capture with overlap | 20 |
+| Seeded replay time per capture | 120 seconds |
 | Success paths remembered per process | 4,096 |
 | Wanted entries read in one check | 64 |
 | Differences listed by `diff` | 20 |
@@ -547,8 +616,15 @@ All limits are explicit and tested at the boundary. Initial values:
 
 ## Known limits
 
-- A fix that makes a new dependency call cannot be checked by replay alone. The
-  result is `diverged: <new call>`, so the agent sees the exact change.
+- A fix that makes a new HTTP or other non-database call cannot be checked by
+  replay. The result is `diverged: <new call>`, so the agent sees the exact
+  change. A new database or cache call goes to seeded replay.
+- Seeded replay knows only the rows the capture read. A fix that reads other
+  rows sees them as missing. Redacted values are seeded as their digests, so
+  logic that depends on a redacted value can give a different result.
+- Seeded replay of a race runs a bounded number of times. A rare
+  interleaving can pass every run, so `fixed (seeded)` for a race is
+  strong evidence, not proof.
 - State older than the ring buffer is not recorded. Replay then reports
   `different_failure` or `diverged`, never a false `fixed`.
 - Prefix operations that ran at the same time are replayed one after another.
@@ -779,6 +855,10 @@ Rules:
     platform credentials, and replay of crashes.
 11. Finding bugs: error logs as failures, success upload by new path, the
     finished-operation ring with `want`, retention with `prune`, and `diff`.
+12. Trial fixes, then seeded replay. First: the Node.js prefix replay bug
+    ("the app closed the replay connection" on longer histories, with a
+    regression test), the revision fail-open rule, and "Packaging". Then
+    column origins in the SDKs, and seeded replay in `check`.
 
 Done when:
 
@@ -794,10 +874,14 @@ Done when:
 - A request the app catches and logs as an error gives a failure capture.
 - `want` returns a past request that no rule flagged, and it replays.
 - `diff` names the field that separates the failures from the successes.
+- A race fixed with an atomic update and a stale cache fixed with an
+  invalidation each go from `still_fails (seeded)` to `fixed (seeded)`.
+- A new user installs and integrates from the README alone, with no source
+  reading.
 - Source size stays within budget, tests excluded: `reproit-record`,
-  `reproit-engine`, and the CLI at most 9,000 lines together (8,000 before
-  step 10 added the journal and the supervisor). Each SDK at most 4,000
-  lines.
+  `reproit-engine`, and the CLI at most 10,500 lines together (8,000 before
+  step 10 added the journal and the supervisor, 9,000 before step 12 added
+  seeded replay). Each SDK at most 4,000 lines.
 
 ## Backlog
 
@@ -1498,8 +1582,7 @@ for each.
     budget of 10,100 lines for the three crates, or a trim step like
     decision 74 before step 12 that keeps every behavior. The Rust SDK is
     2,232 lines and `sdk-ts/src` is 2,618, within 4,000 each.
-88. **Five TypeScript unit tests fail on Windows. Step 11 did not cause
-    them.** On the Windows VM, all new step 11 tests pass (log hooks and
+88. **Five TypeScript unit tests fail on Windows, as at step 10.** On the Windows VM, all new step 11 tests pass (log hooks and
     call shapes), and the kept checks of both examples replay through the
     AppContainer as expected (3 `still_fails` and 7 `same` each). Five
     older tests fail. The test files and the code they exercise are the
@@ -1513,6 +1596,7 @@ for each.
       with no signal listener.
     The examples on Windows also need the SDK installed from `npm pack`,
     because the AppContainer does not follow the `file:` link that npm
-    makes (decision 43). A step 10 run on the VM to show the same failures
-    could not finish: the guest disk was full. These are test harness gaps
-    for a later step, not product failures.
+    makes (decision 43). The step 10 tree (`e35b0b9`) on the same VM fails
+    the same five tests and passes the other five, so step 11 did not cause
+    them. They are test harness gaps for a later step, not product
+    failures.
