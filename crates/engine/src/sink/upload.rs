@@ -73,9 +73,8 @@ impl Uploader {
     }
 
     fn start_with(store: Store, spool: PathBuf, retry: Duration, fault: bool) -> Uploader {
-        let spool = Spool::new(spool);
         let shared = Arc::new(Shared {
-            spool,
+            spool: Spool::new(spool),
             ..Shared::default()
         });
         let worker = Arc::clone(&shared);

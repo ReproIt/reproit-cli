@@ -32,6 +32,8 @@ pub enum SinkError {
 }
 
 const LIST_PAGES: usize = 1_000;
+const NO_CLOUD: &str = "the Cloud sink is not available in this build: use kind = \"s3\", \
+                        \"gcs\", \"azure\", or \"dir\", or no [sink]";
 
 /// Names on one list page, and the token of the next page.
 type Page = (Vec<String>, Option<String>);
@@ -82,11 +84,7 @@ impl Store {
                 prefix,
             } => ("Azure", prefix, azure::open(sink, account, container, env)?),
             SinkLocation::Dir(_) | SinkLocation::Cloud => {
-                return Err(SinkError::Config(
-                    "the Cloud sink is not available in this build: use kind = \"s3\", \"gcs\", \
-                     \"azure\", or \"dir\", or no [sink]"
-                        .into(),
-                ));
+                return Err(SinkError::Config(NO_CLOUD.into()));
             }
         };
         Ok(Store::Remote(RemoteStore(kind, prefix, remote)))
@@ -201,10 +199,9 @@ impl RemoteStore {
 /// the store root or the object prefix.
 fn check_key(key: &str) -> Result<(), SinkError> {
     let safe = |part: &str| !part.is_empty() && part != "." && part != "..";
+    let invalid = || SinkError::Config(format!("invalid store key {key:?}"));
     let valid = key.trim_end_matches('/').split('/').all(safe);
-    valid
-        .then_some(())
-        .ok_or_else(|| SinkError::Config(format!("invalid store key {key:?}")))
+    valid.then_some(()).ok_or_else(invalid)
 }
 
 /// The path of a key that `check_key` accepted.

@@ -248,18 +248,16 @@ impl Recorder {
 
     /// Queues crash captures from a journal. Returns how many were queued.
     pub fn submit_crashes(&self, crashes: Vec<CrashCapture>) -> usize {
-        crashes
-            .into_iter()
-            .filter_map(|crash| {
-                let mut capture =
-                    self.assemble(crash.startup, crash.earlier, crash.target, crash.incomplete)?;
-                capture.revision = Revision::try_from(crash.meta.revision).ok()?;
-                capture.runtime = crash.meta.runtime;
-                capture.sdk_version = crash.meta.sdk_version;
-                capture.crash = Some(crash.crash);
-                self.submit(capture)
-            })
-            .count()
+        let submit = |crash: CrashCapture| {
+            let mut capture =
+                self.assemble(crash.startup, crash.earlier, crash.target, crash.incomplete)?;
+            capture.revision = Revision::try_from(crash.meta.revision).ok()?;
+            capture.runtime = crash.meta.runtime;
+            capture.sdk_version = crash.meta.sdk_version;
+            capture.crash = Some(crash.crash);
+            self.submit(capture)
+        };
+        crashes.into_iter().filter_map(submit).count()
     }
 
     pub fn begin(&self, id: OperationId, name: String, parent: Option<OperationId>, input: Input) {

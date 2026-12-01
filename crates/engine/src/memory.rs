@@ -25,6 +25,7 @@ pub fn map_read(file: &File) -> std::io::Result<memmap2::Mmap> {
 /// process. The ACL is protected, so the directory's entries do not apply.
 #[cfg(windows)]
 pub fn owner_only(file: &File) -> std::io::Result<()> {
+    use std::io::Error;
     use std::os::windows::io::AsRawHandle;
 
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
@@ -35,7 +36,7 @@ pub fn owner_only(file: &File) -> std::io::Result<()> {
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     const FILE_ALL_ACCESS: u32 = 0x001F_01FF;
-    let failed = std::io::Error::last_os_error;
+    let failed = Error::last_os_error;
     // u64 words keep both buffers aligned for the structs Windows writes.
     let (mut user, mut acl) = ([0_u64; 64], [0_u64; 64]);
     let size = u32::try_from(std::mem::size_of_val(&user)).unwrap_or(0);
@@ -46,14 +47,8 @@ pub fn owner_only(file: &File) -> std::io::Result<()> {
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) == 0 {
             return Err(failed());
         }
-        let mut len = 0;
-        let read = GetTokenInformation(
-            token,
-            TokenUser,
-            user.as_mut_ptr().cast(),
-            size,
-            &raw mut len,
-        );
+        let (mut len, buffer) = (0, user.as_mut_ptr().cast());
+        let read = GetTokenInformation(token, TokenUser, buffer, size, &raw mut len);
         CloseHandle(token);
         let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
         let acl = acl.as_mut_ptr().cast::<ACL>();
@@ -65,20 +60,10 @@ pub fn owner_only(file: &File) -> std::io::Result<()> {
         }
         let what = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
         let handle = file.as_raw_handle() as HANDLE;
-        let null = std::ptr::null_mut();
-        match SetSecurityInfo(
-            handle,
-            SE_FILE_OBJECT,
-            what,
-            null,
-            null,
-            acl,
-            std::ptr::null(),
-        ) {
+        let (null, none) = (std::ptr::null_mut(), std::ptr::null());
+        match SetSecurityInfo(handle, SE_FILE_OBJECT, what, null, null, acl, none) {
             0 => Ok(()),
-            code => Err(std::io::Error::from_raw_os_error(
-                i32::try_from(code).unwrap_or(-1),
-            )),
+            code => Err(Error::from_raw_os_error(i32::try_from(code).unwrap_or(-1))),
         }
     }
 }
@@ -137,15 +122,13 @@ impl Cgroup {
         let membership = std::fs::read_to_string("/proc/self/cgroup").ok()?;
         let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
         let dir = group_dir(&membership, &mounts)?;
-        dir.join("memory.current")
-            .is_file()
-            .then_some(Cgroup { dir })
+        let has_memory = dir.join("memory.current").is_file();
+        has_memory.then_some(Cgroup { dir })
     }
 
     pub fn at(dir: &Path) -> Cgroup {
-        Cgroup {
-            dir: dir.to_path_buf(),
-        }
+        let dir = dir.to_path_buf();
+        Cgroup { dir }
     }
 
     /// `memory.max`. None when it is `max` (no limit) or cannot be read.
@@ -165,11 +148,8 @@ impl Cgroup {
     /// The `oom_kill` count in `memory.events`.
     pub fn oom_kills(&self) -> Option<u64> {
         let text = std::fs::read_to_string(self.dir.join("memory.events")).ok()?;
-        text.lines()
-            .find_map(|line| line.strip_prefix("oom_kill "))?
-            .trim()
-            .parse()
-            .ok()
+        let count = text.lines().find_map(|l| l.strip_prefix("oom_kill "))?;
+        count.trim().parse().ok()
     }
 
     fn number(&self, file: &str) -> Option<u64> {
@@ -181,20 +161,18 @@ impl Cgroup {
 /// The group directory: the cgroup2 mount point joined with the group path
 /// relative to the mount root. `/sys/fs/cgroup` when no mount is listed.
 fn group_dir(membership: &str, mounts: &str) -> Option<PathBuf> {
-    let group = membership
-        .lines()
-        .find_map(|line| line.strip_prefix("0::"))?;
-    let (root, mount_point) = mounts
-        .lines()
-        .find_map(|line| {
-            let (fields, rest) = line.split_once(" - ")?;
-            if rest.split(' ').next()? != "cgroup2" {
-                return None;
-            }
-            let mut fields = fields.split(' ').skip(3);
-            Some((fields.next()?, fields.next()?))
-        })
-        .unwrap_or(("/", "/sys/fs/cgroup"));
+    // The mount root and mount point of a cgroup2 line in `mountinfo`.
+    fn cgroup2(line: &str) -> Option<(&str, &str)> {
+        let (fields, rest) = line.split_once(" - ")?;
+        if rest.split(' ').next()? != "cgroup2" {
+            return None;
+        }
+        let mut fields = fields.split(' ').skip(3);
+        Some((fields.next()?, fields.next()?))
+    }
+    let group = membership.lines().find_map(|l| l.strip_prefix("0::"))?;
+    let mount = mounts.lines().find_map(cgroup2);
+    let (root, mount_point) = mount.unwrap_or(("/", "/sys/fs/cgroup"));
     let relative = group.strip_prefix(root).unwrap_or(group);
     Some(Path::new(mount_point).join(relative.trim_start_matches('/')))
 }

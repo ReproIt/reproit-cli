@@ -6,7 +6,7 @@ use hmac::{KeyInit, Mac};
 use reproit_record::config::Sink;
 use reqwest::Method;
 
-use super::http::{self, Cached, Env, Expiring, Response, encode, http_url, xml_values};
+use super::http::{self, Cached, Env, Fetched, Response, encode, http_url, param, xml_values};
 use super::{Opened, Page, Remote};
 
 const API_VERSION: &str = "2021-08-06";
@@ -49,10 +49,8 @@ impl AzureStore {
     /// One request to the container (`name` is `None`) or to a blob.
     fn send(&self, verb: &Method, name: Option<&str>, query: Query, body: &[u8]) -> Response {
         let auth = self.auth.get(|| azure_auth(&self.env))?;
-        let mut path = format!("/{}", self.container);
-        if let Some(name) = name {
-            path = format!("{path}/{}", encode(name, true));
-        }
+        let blob = name.map(|name| format!("/{}", encode(name, true)));
+        let path = format!("/{}{}", self.container, blob.unwrap_or_default());
         let encoded = |(name, value): &(&str, &str)| format!("{name}={}", encode(value, false));
         let mut pairs: Vec<String> = query.iter().map(encoded).collect();
         if let Auth::Sas(sas) = &auth {
@@ -95,19 +93,13 @@ impl AzureStore {
         date: &str,
         put_length: Option<usize>,
     ) -> Result<String, String> {
-        let (length, content_type, blob_type) = match put_length {
-            None => (String::new(), "", ""),
-            Some(0) => (
-                String::new(),
-                "application/json",
-                "x-ms-blob-type:BlockBlob\n",
-            ),
-            Some(n) => (
-                n.to_string(),
-                "application/json",
-                "x-ms-blob-type:BlockBlob\n",
-            ),
+        let (content_type, blob_type) = match put_length {
+            None => ("", ""),
+            Some(_) => ("application/json", "x-ms-blob-type:BlockBlob\n"),
         };
+        // A zero length is signed as an empty string.
+        let length = put_length.filter(|n| *n > 0).map(|n| n.to_string());
+        let length = length.unwrap_or_default();
         // A path-style endpoint (Azurite) has the account in its path too.
         let account_path = self.endpoint.splitn(4, '/').nth(3).unwrap_or_default();
         let mut resource = format!("/{}", self.account);
@@ -115,10 +107,8 @@ impl AzureStore {
             resource = format!("{resource}/{account_path}");
         }
         resource.push_str(path);
-        let query = query
-            .iter()
-            .map(|(name, value)| format!("\n{name}:{value}"));
-        resource.extend(query);
+        let pair = |(name, value): &(&str, &str)| format!("\n{name}:{value}");
+        resource.extend(query.iter().map(pair));
         let to_sign = format!(
             "{verb}\n\n\n{length}\n\n{content_type}\n\n\n\n\n\n\n{blob_type}\
              x-ms-date:{date}\nx-ms-version:{API_VERSION}\n{resource}"
@@ -153,7 +143,7 @@ impl Remote for AzureStore {
 
 /// A SAS token or an account key from the environment, or else a managed
 /// identity token.
-fn azure_auth(env: &Env) -> Result<Expiring<Auth>, String> {
+fn azure_auth(env: &Env) -> Fetched<Auth> {
     if let Some(sas) = env("AZURE_STORAGE_SAS_TOKEN") {
         let sas = sas.trim_start_matches('?').to_owned();
         let valid = |b: u8| b.is_ascii_alphanumeric() || b"%&=-_.~:+/".contains(&b);
@@ -167,8 +157,8 @@ fn azure_auth(env: &Env) -> Result<Expiring<Auth>, String> {
         let key = key.map_err(|_| "AZURE_STORAGE_KEY is not base64")?;
         return Ok((Auth::Key(key), None));
     }
-    let client_id = env("AZURE_CLIENT_ID").map(|id| format!("&client_id={}", encode(&id, false)));
-    let query = format!("resource={RESOURCE}{}", client_id.unwrap_or_default());
+    let client_id = param("client_id", env("AZURE_CLIENT_ID").as_deref());
+    let query = format!("resource={RESOURCE}{client_id}");
     let request = if let (Some(endpoint), Some(header)) =
         (env("IDENTITY_ENDPOINT"), env("IDENTITY_HEADER"))
     {
