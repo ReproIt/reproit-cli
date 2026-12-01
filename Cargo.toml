@@ -12,7 +12,7 @@ version = "0.1.0"
 [workspace.dependencies]
 reproit-record = { path = "crates/record" }
 reproit-engine = { path = "crates/engine" }
-reproit-sdk = { path = "crates/sdk" }
+reproit = { path = "crates/sdk" }
 
 base64 = "0.23.1"
 hex = "0.4.3"

@@ -1,14 +1,11 @@
 [package]
-name = "reproit-sdk"
+name = "reproit"
 description = "The Repro It SDK for Rust web servers: a tower layer and hooks for every input from outside the process."
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 version.workspace = true
-
-[lib]
-name = "reproit"
 
 [dependencies]
 reproit-engine.workspace = true

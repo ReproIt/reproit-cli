@@ -8,7 +8,7 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-reproit-sdk.workspace = true
+reproit.workspace = true
 aws-credential-types = "1"
 aws-sigv4 = "1.4"
 axum = "0.8"
