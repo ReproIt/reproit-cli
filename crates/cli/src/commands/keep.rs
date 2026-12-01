@@ -149,11 +149,8 @@ fn stored_fields(capture: &Capture) -> Vec<String> {
         } = &operation.input
         {
             let names: Vec<&str> = headers.iter().map(|(name, _)| name.as_str()).collect();
-            let id = &operation.id;
-            fields.push(format!(
-                "{id} {method} {path} headers: {}",
-                names.join(", ")
-            ));
+            let (id, names) = (&operation.id, names.join(", "));
+            fields.push(format!("{id} {method} {path} headers: {names}"));
             fields.extend(body_fields(&format!("{id} request"), body));
         }
     }
@@ -248,10 +245,7 @@ fn scan(value: &Value) -> Vec<String> {
     walk(value, "", JSON_POINTER, &mut |pointer, leaf| {
         let Some(text) = leaf.as_str() else { return };
         for (name, pattern) in DETECTORS.iter() {
-            if pattern
-                .find_iter(text)
-                .any(|found| !allowed(name, found.as_str()))
-            {
+            if pattern.find_iter(text).any(|m| !allowed(name, m.as_str())) {
                 findings.push(format!("  {pointer}: {name}"));
             }
         }
@@ -265,10 +259,7 @@ fn allowed(kind: &str, found: &str) -> bool {
         return true;
     }
     let lower = found.to_ascii_lowercase();
-    kind == "email"
-        && RESERVED_DOMAINS
-            .split(' ')
-            .any(|domain| lower.ends_with(domain))
+    kind == "email" && RESERVED_DOMAINS.split(' ').any(|end| lower.ends_with(end))
 }
 
 /// The kept success with the same corpus key (route, status, and effect kinds)

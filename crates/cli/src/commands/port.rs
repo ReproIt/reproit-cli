@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::app::{self, ReplayFlags, ReplayOptions};
-use crate::commands::{keep, print_json};
+use crate::commands::{debug, keep, print_json};
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
@@ -60,12 +60,8 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     }
     let (id, verdict, path) = (&report.id, report.verdict, &report.path);
     println!("ported {id} ({verdict}) -> {path}");
-    for PortChange {
-        pointer,
-        before,
-        after,
-    } in &report.changes
-    {
+    for change in &report.changes {
+        let (pointer, before, after) = (&change.pointer, &change.before, &change.after);
         println!("  {pointer}: {before} -> {after}");
     }
     Ok(ExitCode::SUCCESS)
@@ -93,10 +89,8 @@ pub fn port_one(
         set_pointer(&mut after, setting)?;
     }
     let mut ported = rebuild(&after, id)?;
-    let changes = diff(
-        &before,
-        &serde_json::to_value(&ported).unwrap_or(Value::Null),
-    );
+    let after = serde_json::to_value(&ported).unwrap_or(Value::Null);
+    let changes = diff(&before, &after);
     if changes.is_empty() {
         return Err(CliError::Usage("the port changes nothing".into()));
     }
@@ -125,10 +119,8 @@ pub fn port_one(
 fn rebuild(value: &Value, id: &str) -> Result<Capture, CliError> {
     let mut capture: Capture =
         serde_json::from_value(value.clone()).map_err(|e| CliError::capture(id, e))?;
-    let operations = std::iter::once(&mut capture.startup)
-        .chain(capture.prefix.iter_mut())
-        .chain(std::iter::once(&mut capture.target))
-        .chain(capture.children.iter_mut());
+    let mut operations = vec![&mut capture.startup, &mut capture.target];
+    operations.extend(capture.prefix.iter_mut().chain(&mut capture.children));
     for operation in operations {
         for effect in &mut operation.effects {
             effect.call_key = effect.call.key();
@@ -158,22 +150,14 @@ fn rename_route(capture: &mut Value, rename: &str) -> Result<(), CliError> {
     if let Some(Value::Array(prefix)) = capture.get_mut("prefix") {
         prefix.iter_mut().for_each(rename);
     }
-    if let Some(target) = capture.get_mut("target") {
-        rename(target);
-    }
+    capture.get_mut("target").into_iter().for_each(rename);
     Ok(())
 }
 
 fn set_pointer(capture: &mut Value, setting: &str) -> Result<(), CliError> {
-    let (pointer, json) = setting
-        .split_once('=')
-        .ok_or_else(|| CliError::Usage(format!("--set {setting:?}: expected <pointer>=<json>")))?;
-    let value: Value = serde_json::from_str(json)
-        .map_err(|e| CliError::Usage(format!("--set {setting:?}: the value is not JSON: {e}")))?;
-    let slot = capture
-        .pointer_mut(pointer)
-        .ok_or_else(|| CliError::Usage(format!("--set: {pointer} is not in the capture")))?;
-    *slot = value;
+    let (pointer, value) = debug::split_set(setting, "<pointer>=<json>")?;
+    let missing = || CliError::Usage(format!("--set: {pointer} is not in the capture"));
+    *capture.pointer_mut(pointer).ok_or_else(missing)? = value;
     Ok(())
 }
 

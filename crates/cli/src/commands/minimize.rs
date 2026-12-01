@@ -75,11 +75,8 @@ fn with_prefix(capture: &Capture, removable: &[usize], kept: &[usize]) -> Captur
 }
 
 fn with_body(capture: &Capture, original: &Value, fields: &[String], kept: &[String]) -> Capture {
-    let removed: Vec<String> = fields
-        .iter()
-        .filter(|f| !kept.contains(f))
-        .cloned()
-        .collect();
+    let mut removed = fields.to_vec();
+    removed.retain(|field| !kept.contains(field));
     let mut smaller = capture.clone();
     if let Input::Http { body, .. } = &mut smaller.target.input {
         let value = without_fields(original, &removed);
