@@ -24,7 +24,8 @@ function start(script: string, args: string[], dir: string, env: Record<string, 
   const child = spawn(process.execPath, [join(here, "fixtures", script), ...args], {
     cwd: dir,
     env: { ...process.env, REPROIT_REVISION: "abcdef0", REPROIT_JOURNAL_DIR: join(dir, "journal"), ...env },
-    stdio: ["ignore", "pipe", "inherit"],
+    // The IPC channel lets a test ask the fixture app for a clean exit.
+    stdio: ["ignore", "pipe", "inherit", "ipc"],
   });
   let stdout = "";
   const ready = new Promise<void>((resolve) => {
@@ -36,12 +37,12 @@ function start(script: string, args: string[], dir: string, env: Record<string, 
   return { child, ready, output: () => stdout };
 }
 
-async function terminate(child: ChildProcess, output: () => string): Promise<Ended> {
+async function terminate(child: ChildProcess, output: () => string, stop = (): unknown => child.kill("SIGTERM")): Promise<Ended> {
   const started = performance.now();
   const ended = new Promise<Ended>((resolve) => {
     child.on("exit", (code, signal) => resolve({ code, signal, stdout: output(), elapsed: performance.now() - started }));
   });
-  child.kill("SIGTERM");
+  stop();
   return ended;
 }
 
@@ -67,7 +68,10 @@ void test("without an app listener, the process still ends by SIGTERM", async ()
 void test("an app SIGTERM listener behaves the same as in off mode", async () => {
   const off = await idleRun("off", ["handler"]);
   const record = await idleRun("record", ["handler"]);
-  assert.deepEqual([off.code, off.signal, off.stdout], [7, null, "ready\napp handler\n"]);
+  // On Windows, kill("SIGTERM") is TerminateProcess: no listener runs, in
+  // any mode, and Node.js reports the signal it was asked to send.
+  const want = process.platform === "win32" ? [null, "SIGTERM", "ready\n"] : [7, null, "ready\napp handler\n"];
+  assert.deepEqual([off.code, off.signal, off.stdout], want);
   assert.deepEqual([record.code, record.signal, record.stdout], [off.code, off.signal, off.stdout]);
   console.log(`app listener: off ${off.elapsed.toFixed(0)} ms, record ${record.elapsed.toFixed(0)} ms`);
 });
@@ -101,7 +105,12 @@ function spooled(dir: string): string[] {
   return existsSync(spool) ? readdirSync(spool).filter((name) => name.endsWith(".capture")) : [];
 }
 
-void test("SIGTERM with a stopped sink spools the queue, and the next start uploads it", async () => {
+// On Windows, kill("SIGTERM") is TerminateProcess, so the SDK cannot drain
+// (decision 66 needs a SIGTERM listener). There the first run ends by a
+// clean exit instead, and the exit path spools the queue.
+const cleanExit = process.platform === "win32";
+
+void test("SIGTERM (Windows: a clean exit) with a stopped sink spools the queue, and the next start uploads it", async () => {
   const dir = mkdtempSync(join(tmpdir(), "reproit-shutdown-"));
   try {
     // Nothing listens on the sink port, so each upload fails at once.
@@ -117,9 +126,9 @@ void test("SIGTERM with a stopped sink spools the queue, and the next start uplo
     for (const path of ["/work", "/boom", "/check"]) await fetch(`http://127.0.0.1:${port}${path}`);
     // The captures reach the uploader over a few event-loop turns.
     await new Promise((resolve) => setTimeout(resolve, 200));
-    const ended = await terminate(child, output);
-    console.log(`stopped sink: ended by ${ended.signal} in ${ended.elapsed.toFixed(0)} ms`);
-    assert.equal(ended.signal, "SIGTERM");
+    const ended = await terminate(child, output, cleanExit ? () => child.send("exit") : undefined);
+    console.log(`stopped sink: ended by ${ended.signal ?? `exit ${ended.code}`} in ${ended.elapsed.toFixed(0)} ms`);
+    assert.deepEqual([ended.code, ended.signal], cleanExit ? [0, null] : [null, "SIGTERM"]);
     assert.ok(ended.elapsed < 5_500, `${ended.elapsed} ms`);
     assert.equal(spooled(dir).length, 3);
 

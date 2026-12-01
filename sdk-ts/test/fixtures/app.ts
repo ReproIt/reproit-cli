@@ -25,6 +25,14 @@ async function work(): Promise<Record<string, unknown>> {
   };
 }
 
+// A test that starts the app with an IPC channel can ask for a clean exit.
+// Windows has no SIGTERM that a listener sees, so this is its stop path.
+if (process.send) {
+  process.on("message", (message) => {
+    if (message === "exit") process.exit(0);
+  });
+}
+
 const port = Number(process.env.PORT ?? "0") || 0;
 // The framework comes from argv: replay returns a mask for every env value.
 if (process.argv[2] === "fastify") {
