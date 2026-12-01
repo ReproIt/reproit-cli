@@ -51,7 +51,7 @@ struct Queue {
 /// The store key and the capture.
 type Item = (String, Vec<u8>);
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 enum Phase {
     #[default]
     Open,
@@ -110,30 +110,21 @@ impl Uploader {
     /// the queue to empty, then writes what is left to the spool. Later
     /// captures go to the spool. Returns the number of captures it spooled.
     pub fn drain(&self, limit: Duration) -> usize {
-        let (deadline, shared) = (Instant::now() + limit, &self.0);
+        let (shared, changed) = (&self.0, &self.0.changed);
         let mut queue = shared.lock();
-        if queue.phase == Phase::Open {
-            queue.phase = Phase::Draining;
-        }
-        while !queue.worker_gone
-            && (!queue.items.is_empty() || queue.in_flight.is_some() || queue.spooling)
-        {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            queue = shared.wait(queue, left);
-        }
+        queue.phase = queue.phase.max(Phase::Draining);
+        let busy = |q: &mut Queue| {
+            !q.worker_gone && (!q.items.is_empty() || q.in_flight.is_some() || q.spooling)
+        };
+        let waited = changed.wait_timeout_while(queue, limit, busy);
+        let mut queue = waited.unwrap_or_else(PoisonError::into_inner).0;
         queue.phase = Phase::Stopped;
         let mut rest: Vec<Arc<Item>> = queue.items.drain(..).collect();
         rest.extend(queue.in_flight.take());
         queue.bytes = 0;
-        shared.changed.notify_all();
-        let deadline = Instant::now() + SPOOL_WRITE;
-        while queue.spooling && Instant::now() < deadline {
-            queue = shared.wait(queue, SPOOL_WRITE);
-        }
-        drop(queue);
+        changed.notify_all();
+        let spooling = |q: &mut Queue| q.spooling;
+        drop(changed.wait_timeout_while(queue, SPOOL_WRITE, spooling));
         rest.iter().filter(|item| shared.spool_item(item)).count()
     }
 

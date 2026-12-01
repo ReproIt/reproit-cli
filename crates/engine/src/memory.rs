@@ -120,8 +120,7 @@ impl Cgroup {
         let membership = std::fs::read_to_string("/proc/self/cgroup").ok()?;
         let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
         let dir = group_dir(&membership, &mounts)?;
-        let has_memory = dir.join("memory.current").is_file();
-        has_memory.then_some(Cgroup(dir))
+        dir.join("memory.current").is_file().then_some(Cgroup(dir))
     }
 
     pub fn at(dir: &Path) -> Cgroup {

@@ -80,11 +80,8 @@ fn record_revision(embedded: &str) -> Result<Revision, String> {
         "" => std::env::var("REPROIT_REVISION").unwrap_or_default(),
         embedded => embedded.to_owned(),
     };
-    Revision::try_from(revision).map_err(|error| {
-        format!(
-            "{error}. Set REPROIT_REVISION to the git commit SHA when you build or start the app"
-        )
-    })
+    let hint = "Set REPROIT_REVISION to the git commit SHA when you build or start the app";
+    Revision::try_from(revision).map_err(|error| format!("{error}. {hint}"))
 }
 
 /// Microseconds since the engine first ran in this process: the clock of
@@ -326,8 +323,7 @@ impl Recorder {
             push_ring(&mut state, operation.clone());
             (startup, earlier, operation, incomplete)
         };
-        let capture = self.assemble(startup?, earlier, target, incomplete)?;
-        self.submit(capture)
+        self.submit(self.assemble(startup?, earlier, target, incomplete)?)
     }
 
     /// Marks an open operation as one that replay cannot reproduce in full.
@@ -399,8 +395,7 @@ impl Recorder {
         incomplete: Option<String>,
     ) -> Option<CaptureId> {
         self.inject(Fault::End);
-        let capture = self.assemble(startup, earlier, target, incomplete)?;
-        self.submit(capture)
+        self.submit(self.assemble(startup, earlier, target, incomplete)?)
     }
 
     pub(crate) fn assemble(

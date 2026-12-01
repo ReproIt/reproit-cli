@@ -454,12 +454,11 @@ impl Recovered {
     }
 
     fn finish(&mut self) {
-        let placeholder = Outcome::undigested(500, vec![], Body::Empty, None);
+        let pending = Outcome::undigested(500, vec![], Body::Empty, None);
         self.unfinished = (self.order.iter())
             .filter_map(|id| {
                 let open = self.open.remove(id)?;
-                let (operation, incomplete) =
-                    open.operation(id.clone(), placeholder.clone(), None)?;
+                let (operation, incomplete) = open.operation(id.clone(), pending.clone(), None)?;
                 let fatal = self.fatal.get(&Some(id.clone())).cloned();
                 Some(Unfinished {
                     operation,

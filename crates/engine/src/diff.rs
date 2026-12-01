@@ -66,10 +66,8 @@ pub enum DiffError {
 /// The success of the failure's route whose path (the shapes of its effects)
 /// is closest by edit distance. A tie goes to the newest.
 pub fn closest_success<'a>(failure: &Capture, captures: &'a [Capture]) -> Option<&'a Capture> {
-    let path = |c: &Capture| -> Vec<String> {
-        let effects = c.target.effects.iter();
-        effects.map(|e| e.call.shape()).collect()
-    };
+    let path =
+        |c: &Capture| -> Vec<String> { c.target.effects.iter().map(|e| e.call.shape()).collect() };
     let wanted = path(failure);
     let key = |c: &&Capture| (edit_distance(&wanted, &path(c)), Reverse(c.captured_at_ms));
     let successes = successes(&failure.target.name, captures);

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use reproit_record::encode::to_canonical;
 use reproit_record::limits::{FRAME_BYTES, SEEDED_ROWS};
@@ -410,17 +410,8 @@ fn wait_for_turn(shared: &Shared, operation: &OperationId) {
     let index = order.asked.get(operation).copied().unwrap_or(0);
     order.asked.insert(operation.clone(), index + 1);
     shared.turned.notify_all();
-    let deadline = Instant::now() + TURN_WAIT;
-    while !order.may_run(operation, index) {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return;
-        }
-        order = match shared.turned.wait_timeout(order, left) {
-            Ok((order, _)) => order,
-            Err(_) => return,
-        };
-    }
+    let waiting = |order: &mut Order| !order.may_run(operation, index);
+    let _ = shared.turned.wait_timeout_while(order, TURN_WAIT, waiting);
 }
 
 /// The CLI end of the control channel.

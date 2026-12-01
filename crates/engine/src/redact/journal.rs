@@ -182,10 +182,14 @@ impl Journaled {
             let long = text.chars().count() >= MIN_SCRUB_CHARS;
             is_masked(text) || (long && self.secrets.get(text).is_some_and(usable))
         };
+        let mut spans = Vec::new();
         for &(at, pattern, found) in hits {
             let rest = &json[at + pattern.len()..];
             let secrets = match found {
-                Found::Secret(_) => continue,
+                Found::Secret(text) => {
+                    spans.push((at, pattern.len(), text));
+                    continue;
+                }
                 // A record has no space around a colon. Without a colon the
                 // name is a value, which no rule masks.
                 Found::Field if !rest.starts_with(b":") || rest.starts_with(b":null") => continue,
@@ -199,17 +203,11 @@ impl Journaled {
                 return None;
             }
         }
-        let mut secrets: Vec<_> = (hits.iter())
-            .filter_map(|&(at, pattern, found)| match found {
-                Found::Secret(text) => Some((at, pattern.len(), text)),
-                _ => None,
-            })
-            .collect();
         // Leftmost first, and the longest at one place, so a secret that
         // contains another one is replaced whole.
-        secrets.sort_by_key(|&(start, len, _)| (start, std::cmp::Reverse(len)));
+        spans.sort_by_key(|&(start, len, _)| (start, std::cmp::Reverse(len)));
         let (mut out, mut at) = (Vec::new(), 0);
-        for (start, len, text) in secrets {
+        for (start, len, text) in spans {
             let known = self.secrets.get(text)?;
             if start >= at && usable(known) {
                 out.extend_from_slice(&json[at..start]);
