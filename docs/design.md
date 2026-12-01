@@ -1473,3 +1473,14 @@ for each.
     - The SDK loads pino and winston through the app's `require`, as for
       `pg`. When they are not installed, nothing is patched. The hooks run in
       record and replay mode, so replay counts the same failures.
+87. **Step 11 does not fit the size budget. The owner decides.** Counted as
+    in decision 74, `reproit-record`, `reproit-engine`, and the CLI were
+    8,997 lines before step 11 and are 10,089 after it (record 1,470 to
+    1,556, engine 4,163 to 4,754, CLI 3,364 to 3,779): 1,089 lines over the
+    9,000 budget. The largest parts are `diff` (engine 282, CLI 49),
+    `wanted` (140), `want` (117), `prune` (116), the lifecycle rules in
+    `init` (about 70), and the journal and sampler changes (about 170). No
+    feature, limit, or test was removed to make it fit. The options are a
+    budget of 10,100 lines for the three crates, or a trim step like
+    decision 74 before step 12 that keeps every behavior. The Rust SDK is
+    2,232 lines and `sdk-ts/src` is 2,618, within 4,000 each.
