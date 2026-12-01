@@ -1742,23 +1742,28 @@ for each.
       `npx prisma migrate deploy`). It runs in the sandbox before the app
       starts, with `DATABASE_URL` set to the seeded database.
     - **Rows.** After the startup, the CLI reads the schema with `psql`
-      (columns, types, `NOT NULL`, defaults, primary keys, sequences) and
-      writes each recorded row: every row of a result with origins, in
-      operation start order and then effect order. A row is keyed by its
-      primary key values. The first recorded value of a row wins, because
+      (columns, types, `NOT NULL`, defaults, primary and unique keys,
+      sequences) and writes each recorded row: every row of a `SELECT`
+      result with origins, in operation start order and then effect order.
+      Rows that a write returned (`RETURNING`) are not seeded: they show the
+      state after an operation that replay runs again. A row is keyed by
+      its primary key values. The first recorded value of a row wins, because
       later reads can show the changes of the operations that replay runs
       again. Writes are upserts (`ON CONFLICT DO UPDATE`), because a startup
       that inserts fixed rows must not hide the recorded state. A column
       that no read returned gets its default, or a typed zero when it is
-      `NOT NULL` with no default. A row without all its primary key columns
-      cannot be placed, so it is skipped. Foreign key checks and triggers
+      `NOT NULL` with no default. The zero fills only a new row: the upsert
+      never replaces a value the startup wrote with it. A row without all
+      its primary key columns cannot be placed, so it is skipped. Foreign key checks and triggers
       are off while seeding (`session_replication_role = replica`). Each
       sequence then starts after the largest seeded key.
-    - **Cache.** The first recorded reply of `GET`, `MGET`, `HGET`, and
-      `HGETALL` for a key is written. A nil reply writes nothing. The
-      remaining TTL comes from a recorded `SET ... EX/PX`, `SETEX`, or
-      `EXPIRE` of the key in the capture, measured to the start of the
-      operation that read it. Without one the key has no TTL.
+    - **Cache.** A key is written when its first recorded command is a
+      read (`GET`, `MGET`, `HGET`, `HGETALL`), with the value that read
+      returned. A nil reply writes nothing. A key whose first command was
+      a write is made again by the replayed write. The capture holds no
+      remaining TTL (a recorded read does not return it), so a seeded key
+      has no TTL. A bug that needs a key to expire during the replay is a
+      known limit.
     - **Runs.** Operations whose spans overlap run at the same time, in
       recorded start order. A capture with overlap runs 20 times
       (`SEEDED_RUNS`), each in a new database and an empty Redis, with a new
@@ -1774,12 +1779,16 @@ for each.
     Postgres cannot say which rows a query would have read in production,
     so the CLI uses these rules on each live database call, named by the
     tables the SQL names:
-    - A table is **known in full** when a recorded query read it with no
-      `WHERE`, `LIMIT`, `OFFSET`, `FETCH`, `HAVING`, `JOIN`, or `UNION`.
+    - A table is **known in full** when a recorded `SELECT` read only it
+      with no filter: no `JOIN`, `UNION`, `FETCH`, or `HAVING`, a `WHERE`
+      that holds only `1=1` (Prisma writes `WHERE 1=1`), an `OFFSET` of 0,
+      and a `LIMIT` above the number of rows that came back. The values of
+      `LIMIT $n` and `OFFSET $n` come from the recorded parameters.
     - A `SELECT`, `UPDATE`, `DELETE`, or `WITH` statement on a table that is
-      not known in full must address seeded rows: one of its parameters must
-      equal the primary key of a seeded row of that table (all columns of a
-      composite key). Else it can miss rows that production has.
+      not known in full must address seeded rows: its parameters must hold
+      every column of a unique key (the primary key or another, such as an
+      email) of a seeded row of that table. Else it can miss rows that
+      production has.
     - A computed column (no origin) over a table that is not known in full
       can differ from production, so it is incomplete too.
     - A result column that holds a default or a typed zero (no recorded read
