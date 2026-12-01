@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use reproit_engine::sink::Store;
 use reproit_engine::wanted::{self, Entry};
 use reproit_record::CaptureId;
-use reproit_record::limits::WANT_WAIT;
+use reproit_record::limits::{WANT_WAIT, WANT_WAIT_MIN};
 use serde::Serialize;
 
 use crate::commands::print_json;
@@ -24,7 +24,7 @@ const POLL: Duration = Duration::from_millis(500);
 pub struct Args {
     /// The request ID header value of the request.
     pub request_id: String,
-    /// Seconds to wait for an instance, 1 to 120.
+    /// Seconds to wait for an instance, 10 to 120.
     #[arg(long, default_value_t = WANT_WAIT.as_secs())]
     pub wait: u64,
 }
@@ -87,10 +87,10 @@ pub fn want(project: &Project, request_id: &str, wait_seconds: u64) -> Result<An
 
 fn wait_time(seconds: u64) -> Result<Duration, CliError> {
     let wait = Duration::from_secs(seconds);
-    if wait.is_zero() || wait > WANT_WAIT {
-        let most = WANT_WAIT.as_secs();
+    if wait < WANT_WAIT_MIN || wait > WANT_WAIT {
+        let (least, most) = (WANT_WAIT_MIN.as_secs(), WANT_WAIT.as_secs());
         return Err(CliError::Usage(format!(
-            "--wait must be 1 to {most} seconds"
+            "--wait must be {least} to {most} seconds"
         )));
     }
     Ok(wait)
@@ -122,7 +122,8 @@ mod tests {
     #[test]
     fn the_wait_holds_its_bounds() {
         assert!(wait_time(0).is_err());
-        assert_eq!(wait_time(1).unwrap(), Duration::from_secs(1));
+        assert!(wait_time(WANT_WAIT_MIN.as_secs() - 1).is_err());
+        assert_eq!(wait_time(WANT_WAIT_MIN.as_secs()).unwrap(), WANT_WAIT_MIN);
         assert_eq!(wait_time(WANT_WAIT.as_secs()).unwrap(), WANT_WAIT);
         assert!(wait_time(WANT_WAIT.as_secs() + 1).is_err());
     }

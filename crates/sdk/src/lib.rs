@@ -40,10 +40,12 @@ pub mod uuid {
 }
 
 /// Starts the SDK with the git revision the build embedded. `reproit init`
-/// adds a `build.rs` that sets `REPROIT_REVISION`.
+/// adds a `build.rs` that sets `REPROIT_REVISION`. A build without it still
+/// compiles: record mode then reads `REPROIT_REVISION` at start, and without a
+/// valid revision it stays off and prints one warning.
 #[macro_export]
 macro_rules! init {
     () => {
-        $crate::init_with_revision(env!("REPROIT_REVISION"))
+        $crate::init_with_revision(option_env!("REPROIT_REVISION").unwrap_or(""))
     };
 }

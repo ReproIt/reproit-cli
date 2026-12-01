@@ -221,7 +221,7 @@ want_on() { # KIND URL ENDPOINT
   replayed="$(verdict "$found")"
   [ "$replayed" = same ] || fail "$1: $found replays as $replayed"
   local started=$SECONDS out code=0
-  out="$(cd "$DIR" && "$REPROIT" want --wait 5 "gone-$id")" || code=$?
+  out="$(cd "$DIR" && "$REPROIT" want --wait 10 "gone-$id")" || code=$?
   local waited=$((SECONDS - started))
   stop_all
   [ "$code" = 1 ] && [[ "$out" == "no instance had request gone-$id"* ]] ||

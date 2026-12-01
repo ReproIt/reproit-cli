@@ -73,6 +73,21 @@ struct State {
     ring_bytes: usize,
 }
 
+/// The revision for record mode: the one the build embedded, else
+/// `REPROIT_REVISION` at start. Without a valid one, record mode stays off and
+/// the app runs (the caller prints the reason once).
+fn record_revision(embedded: &str) -> Result<Revision, String> {
+    let revision = match embedded {
+        "" => std::env::var("REPROIT_REVISION").unwrap_or_default(),
+        embedded => embedded.to_owned(),
+    };
+    Revision::try_from(revision).map_err(|error| {
+        format!(
+            "{error}. Set REPROIT_REVISION to the git commit SHA when you build or start the app"
+        )
+    })
+}
+
 impl Recorder {
     /// The recorder the SDKs use: `reproit.toml` from `REPROIT_CONFIG` or the
     /// working directory (defaults when there is none), its sink, and the
@@ -91,7 +106,7 @@ impl Recorder {
         reporter.report_ended(&CrashKind::Unknown, Memory::default());
         let (dir, mut recorder) = (reporter.dir, reporter.recorder);
         let meta = Meta {
-            revision: revision.to_owned(),
+            revision: recorder.settings.revision.as_str().to_owned(),
             runtime: runtime.to_owned(),
             sdk_version: sdk_version.to_owned(),
             pid: std::process::id(),
@@ -110,7 +125,7 @@ impl Recorder {
         runtime: &str,
         sdk_version: &str,
     ) -> Result<Recorder, String> {
-        let revision = Revision::try_from(revision.to_owned())?;
+        let revision = record_revision(revision)?;
         let config_path = config_path();
         let config = if config_path.exists() {
             Some(Config::load(&config_path).map_err(|error| error.to_string())?)
@@ -577,6 +592,18 @@ pub(crate) fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_missing_or_invalid_revision_names_the_variable() {
+        assert_eq!(
+            super::record_revision("abcdef0").unwrap().as_str(),
+            "abcdef0"
+        );
+        for bad in ["0", "ABCDEF0", "not-a-sha"] {
+            let reason = super::record_revision(bad).unwrap_err();
+            assert!(reason.contains("REPROIT_REVISION"), "{reason}");
+        }
+    }
+
     use reproit_record::{Body, ErrorIdentity, decode_capture};
     use serde_json::json;
 

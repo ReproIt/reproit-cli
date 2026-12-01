@@ -52,7 +52,7 @@ const TOOLS: &str = r#"[
      "Ask the running instances for a past request by its request ID, and wait for it.",
    "inputSchema": {"type": "object", "required": ["request_id"], "properties": {
      "request_id": {"type": "string"},
-     "wait": {"type": "integer", "minimum": 1, "maximum": 120}}}},
+     "wait": {"type": "integer", "minimum": 10, "maximum": 120}}}},
   {"name": "port",
    "description": "Translate a check to a reworked API and keep it if replay accepts it.",
    "inputSchema": {"type": "object", "required": ["id"], "properties": {

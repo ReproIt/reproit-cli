@@ -30,6 +30,9 @@ pub const JOURNAL_MIN_BYTES: usize = 8 * 1024 * 1024;
 pub const WANTED_INTERVAL: Duration = Duration::from_secs(30);
 /// How long `reproit want` waits for an instance to upload the request.
 pub const WANT_WAIT: Duration = Duration::from_secs(120);
+/// The shortest `reproit want` wait: a shorter one ends before most instances
+/// look at the sink even once.
+pub const WANT_WAIT_MIN: Duration = Duration::from_secs(10);
 /// Wanted entries a process reads in one check.
 pub const WANTED_ENTRIES: usize = 64;
 /// Days a capture stays in the sink unless a triage item references it.
