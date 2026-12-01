@@ -10,6 +10,7 @@ export type Attachment = { id: number; objectKey: string; contentType: string | 
 export type JobTodo = { email: string; title: string };
 export type Stats = { total: number; done: number };
 export type Coupon = { code: string; discount: number | null };
+export type Item = { id: number; name: string; stock: number };
 
 const MIGRATION = `
 CREATE TABLE IF NOT EXISTS users (
@@ -35,7 +36,19 @@ CREATE TABLE IF NOT EXISTS attachments (
 );
 CREATE TABLE IF NOT EXISTS coupons (code TEXT PRIMARY KEY, discount INTEGER);
 INSERT INTO coupons (code, discount) VALUES ('SAVE10', 10), ('SAVE20', 20), ('LEGACY', NULL), ('SPRING', NULL) ON CONFLICT (code) DO NOTHING;
+CREATE TABLE IF NOT EXISTS items (
+  id BIGSERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  stock INTEGER NOT NULL
+);
+INSERT INTO items (id, name, stock)
+SELECT n, 'item ' || n, 1 FROM generate_series(1, 20) AS n
+ON CONFLICT (id) DO NOTHING;
 `;
+
+// Not atomic with the stock check: two orders can both pass the check and
+// both subtract.
+const TAKE_STOCK = "UPDATE items SET stock = stock - $1 WHERE id = $2 RETURNING stock"; // BUG E
 
 // Postgres returns BIGINT and COUNT as strings. Ids cross the API as numbers.
 function toNumber(value: string | number): number {
@@ -214,4 +227,35 @@ export async function findCoupon(code: string): Promise<Coupon | null> {
     [code],
   );
   return result.rows[0] ?? null;
+}
+
+// Every item. No filter, so a capture of this query holds the whole table.
+export async function listItems(): Promise<Item[]> {
+  const result = await client().query<{ id: string; name: string; stock: number }>(
+    "SELECT id, name, stock FROM items ORDER BY id",
+  );
+  return result.rows.map((row) => ({ id: toNumber(row.id), name: row.name, stock: row.stock }));
+}
+
+export async function findItem(itemId: number): Promise<{ id: number; stock: number } | null> {
+  const result = await client().query<{ id: string; stock: number }>(
+    "SELECT id, stock FROM items WHERE id = $1",
+    [itemId],
+  );
+  const row = result.rows[0];
+  return row ? { id: toNumber(row.id), stock: row.stock } : null;
+}
+
+// The stock after the order, or null when the update matched no row.
+export async function takeStock(itemId: number, quantity: number): Promise<number | null> {
+  const result = await client().query<{ stock: number }>(TAKE_STOCK, [quantity, itemId]);
+  return result.rows[0]?.stock ?? null;
+}
+
+export async function totalStock(): Promise<number> {
+  const result = await client().query<{ total: string | null }>(
+    "SELECT sum(stock) AS total FROM items",
+  );
+  // sum of an empty table is NULL.
+  return toNumber(result.rows[0]?.total ?? 0);
 }

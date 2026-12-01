@@ -3,7 +3,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::auth::{self, AuthUser};
@@ -42,6 +42,17 @@ pub struct CouponRequest {
 #[derive(Deserialize)]
 pub struct Import {
     titles: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct NewOrder {
+    item_id: i64,
+    quantity: i32,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Summary {
+    total_stock: i64,
 }
 
 pub async fn health() -> impl IntoResponse {
@@ -217,6 +228,65 @@ pub async fn stats(
     Ok(Json(
         json!({ "total": counts.total, "done": counts.done, "open": open }),
     ))
+}
+
+pub async fn list_items(
+    State(state): State<AppState>,
+    _user: AuthUser,
+) -> Result<impl IntoResponse, AppError> {
+    Ok(Json(db::list_items(&state.db).await?))
+}
+
+/// The stock check and the update are separate statements, so two orders at
+/// the same time can both pass the check.
+pub async fn create_order(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    Json(body): Json<NewOrder>,
+) -> Result<impl IntoResponse, AppError> {
+    if body.quantity < 1 {
+        return Err(AppError::BadRequest);
+    }
+    let item = db::find_item(&state.db, body.item_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    // INCOMPLETE: examples/seeded.sh adds a read here that no capture made.
+    if item.stock < body.quantity {
+        return Err(AppError::Conflict);
+    }
+    let stock = db::take_stock(&state.db, item.id, body.quantity)
+        .await?
+        .ok_or(AppError::Conflict)?;
+    if stock < 0 {
+        assert::fail("stock went negative");
+    }
+    // BUG F: the cached summary is not deleted, so it goes stale.
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "item_id": item.id, "quantity": body.quantity, "stock": stock })),
+    ))
+}
+
+/// The total stock, cached for a minute.
+pub async fn summary(
+    State(state): State<AppState>,
+    _user: AuthUser,
+) -> Result<impl IntoResponse, AppError> {
+    let mut conn = state.redis.clone();
+    if let Some(cached) = cache::summary(&mut conn).await? {
+        let cached: Summary = serde_json::from_str(&cached)?;
+        // The cache must follow the table. A difference means that a write
+        // did not reach the cache.
+        if db::total_stock(&state.db).await? != cached.total_stock {
+            assert::fail("summary is stale");
+        }
+        return Ok(Json(cached));
+    }
+    let summary = Summary {
+        total_stock: db::total_stock(&state.db).await?,
+    };
+    cache::set_summary(&mut conn, &serde_json::to_string(&summary)?).await?;
+    Ok(Json(summary))
 }
 
 pub async fn upload_attachment(

@@ -77,7 +77,10 @@ pub fn check_one(
         let (end, at_state) = app::replay_with(project, capture, options, None)?;
         let comparison = compare(capture, &end, &project.config.compare.ignore);
         // A changed database or cache call: seeded replay can still decide.
-        if comparison.verdict == Verdict::Diverged && at_state {
+        // This holds for any strict verdict. A changed write in the prefix
+        // (a cache delete) leaves the target reading recorded state that the
+        // current code no longer makes, so even `still_fails` can be wrong.
+        if at_state {
             (seeded::check(project, capture, options)?, true)
         } else {
             (comparison, false)

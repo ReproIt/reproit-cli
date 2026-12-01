@@ -32,9 +32,44 @@ CREATE TABLE IF NOT EXISTS coupons (
 INSERT INTO coupons (code, discount)
 VALUES ('SAVE10', 10), ('SAVE20', 20), ('LEGACY', NULL), ('SPRING', NULL)
 ON CONFLICT (code) DO NOTHING;
+CREATE TABLE IF NOT EXISTS items (
+  id BIGSERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  stock INTEGER NOT NULL
+);
+INSERT INTO items (id, name, stock)
+SELECT n, 'item ' || n, 1 FROM generate_series(1, 20) AS n
+ON CONFLICT (id) DO NOTHING;
 ";
 
 const TODO_FLAGS: &str = "SELECT done, archived FROM todos WHERE user_id = $1";
+// Not atomic with the stock check: two orders can both pass the check and both
+// subtract.
+const TAKE_STOCK: &str = "UPDATE items SET stock = stock - $1 WHERE id = $2 RETURNING stock"; // BUG E
+
+#[derive(Serialize, Deserialize)]
+pub struct Item {
+    pub id: i64,
+    pub name: String,
+    pub stock: i32,
+}
+
+#[derive(Deserialize)]
+pub struct ItemStock {
+    pub id: i64,
+    pub stock: i32,
+}
+
+#[derive(Deserialize)]
+struct Stock {
+    stock: i32,
+}
+
+/// `sum` of an empty table is NULL.
+#[derive(Deserialize)]
+struct Total {
+    total: Option<i64>,
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct Todo {
@@ -265,4 +300,35 @@ pub async fn todo_notice(
     .bind(user_id)
     .fetch_optional(pool)
     .await
+}
+
+/// Every item. No filter, so a capture of this query holds the whole table.
+pub async fn list_items(pool: &PgPool) -> Result<Vec<Item>, Error> {
+    query("SELECT id, name, stock FROM items ORDER BY id")
+        .fetch_all(pool)
+        .await
+}
+
+pub async fn find_item(pool: &PgPool, item_id: i64) -> Result<Option<ItemStock>, Error> {
+    query("SELECT id, stock FROM items WHERE id = $1")
+        .bind(item_id)
+        .fetch_optional(pool)
+        .await
+}
+
+/// The stock after the order. `None` means the update matched no row.
+pub async fn take_stock(pool: &PgPool, item_id: i64, quantity: i32) -> Result<Option<i32>, Error> {
+    let row = query(TAKE_STOCK)
+        .bind(quantity)
+        .bind(item_id)
+        .fetch_optional::<Stock>(pool)
+        .await?;
+    Ok(row.map(|r| r.stock))
+}
+
+pub async fn total_stock(pool: &PgPool) -> Result<i64, Error> {
+    let row = query("SELECT sum(stock) AS total FROM items")
+        .fetch_one::<Total>(pool)
+        .await?;
+    Ok(row.total.unwrap_or(0))
 }

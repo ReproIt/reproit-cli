@@ -49,14 +49,32 @@ fix_c() {
   perl -pi -e 's/UndoPop::Empty => panic!\("undo list is empty"\), \/\/ BUG C/UndoPop::Empty => return Err(AppError::NotFound), \/\/ BUG C/' src/routes.rs
 }
 
+# The edits of examples/seeded.sh. Each fails when its marked line is gone.
+fix_e() {
+  perl -pi -e 's/WHERE id = \$2 RETURNING stock"; \/\/ BUG E/WHERE id = \$2 AND stock >= \$1 RETURNING stock"; \/\/ BUG E/' src/db.rs
+  grep -q 'AND stock >= \$1 RETURNING stock"; // BUG E' src/db.rs
+}
+
+fix_f() {
+  perl -pi -e 's/    \/\/ BUG F: .*/    cache::delete(&mut state.redis.clone(), cache::SUMMARY_KEY).await?; \/\/ BUG F/' src/routes.rs
+  grep -q 'cache::SUMMARY_KEY).await?; // BUG F' src/routes.rs
+}
+
+# The order route also reads a coupon, a table that no capture read.
+incomplete_read() {
+  perl -pi -e 's/    \/\/ INCOMPLETE: .*/    db::find_coupon(&state.db, "SAVE10").await?; \/\/ INCOMPLETE/' src/routes.rs
+  grep -q '"SAVE10").await?; // INCOMPLETE' src/routes.rs
+}
+
 # GET /todos returns titles in upper case.
 change_behavior() {
   perl -0pi -e 's/    Ok\(Json\(db::list_todos\(&state\.db, user\.user_id\)\.await\?\)\)/    let mut todos = db::list_todos(&state.db, user.user_id).await?;\n    for todo in &mut todos {\n        todo.title = todo.title.to_uppercase();\n    }\n    Ok(Json(todos))/' src/routes.rs
 }
 
-# GET /todos also reads the counts: a query the recording does not have.
+# GET /todos also makes a random UUID: a call the recording does not have. It
+# is not a database or cache call, so seeded replay cannot run it either.
 add_call() {
-  perl -0pi -e 's/    Ok\(Json\(db::list_todos\(&state\.db, user\.user_id\)\.await\?\)\)/    db::todo_counts(&state.db, user.user_id).await?;\n    Ok(Json(db::list_todos(&state.db, user.user_id).await?))/' src/routes.rs
+  perl -0pi -e 's/    Ok\(Json\(db::list_todos\(&state\.db, user\.user_id\)\.await\?\)\)/    let _ = ids::new_uuid();\n    Ok(Json(db::list_todos(&state.db, user.user_id).await?))/' src/routes.rs
 }
 
 # The /todos routes move to /tasks.

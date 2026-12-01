@@ -52,6 +52,9 @@ function buildApp(crashRoutes: boolean): express.Express {
   app.post("/todos/undo-archive", requireAuth, routes.undoArchive);
   app.post("/todos/:id/archive", requireAuth, routes.archiveTodo);
   app.get("/stats", requireAuth, routes.stats);
+  app.get("/items", requireAuth, routes.getItems);
+  app.post("/orders", requireAuth, routes.createOrder);
+  app.get("/summary", requireAuth, routes.summary);
   app.get("/todos/:id/attachments/:aid", requireAuth, routes.downloadAttachment);
   app.use(errorHandler);
   return app;

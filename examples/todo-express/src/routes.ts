@@ -3,18 +3,28 @@ import {
   archiveTodo as archiveTodoRow,
   findAttachment,
   findCoupon,
+  findItem,
   findUserByEmail,
   insertAttachment,
   insertTodo,
   insertUser,
+  listItems,
   listTodos,
   setTodoDone,
+  takeStock,
   todoExists,
   todoStats,
+  totalStock,
   type Todo,
   unarchiveTodo,
 } from "./db.ts";
-import { deleteSession, setSession } from "./cache.ts";
+import {
+  deleteSession,
+  deleteSummary,
+  getSummary,
+  setSession,
+  setSummary,
+} from "./cache.ts";
 import { getObject, putObject } from "./storage.ts";
 import { now } from "./clock.ts";
 import { HttpError } from "./errors.ts";
@@ -141,6 +151,47 @@ export async function stats(_req: Request, res: Response): Promise<void> {
   const open = counts.total - counts.done;
   if (open < 0) fail("negative open count");
   res.json({ total: counts.total, done: counts.done, open });
+}
+
+export async function getItems(_req: Request, res: Response): Promise<void> {
+  res.json(await listItems());
+}
+
+// The stock check and the update are separate statements, so two orders at
+// the same time can both pass the check.
+export async function createOrder(req: Request, res: Response): Promise<void> {
+  const { item_id: itemId, quantity } = jsonBody(req);
+  if (typeof itemId !== "number" || !Number.isSafeInteger(itemId)) {
+    throw new HttpError(400, "bad_request");
+  }
+  if (typeof quantity !== "number" || !Number.isSafeInteger(quantity) || quantity < 1) {
+    throw new HttpError(400, "bad_request");
+  }
+  const item = await findItem(itemId);
+  if (!item) throw new HttpError(404, "not_found");
+  // INCOMPLETE: examples/seeded.sh adds a read here that no capture made.
+  if (item.stock < quantity) throw new HttpError(409, "conflict");
+  const stock = await takeStock(item.id, quantity);
+  if (stock === null) throw new HttpError(409, "conflict");
+  if (stock < 0) fail("stock went negative");
+  // BUG F: the cached summary is not deleted, so it goes stale.
+  res.status(201).json({ item_id: item.id, quantity, stock });
+}
+
+// The total stock, cached for a minute.
+export async function summary(_req: Request, res: Response): Promise<void> {
+  const cached = await getSummary();
+  if (cached !== null) {
+    const parsed = JSON.parse(cached) as { total_stock: number };
+    // The cache must follow the table. A difference means that a write did
+    // not reach the cache.
+    if ((await totalStock()) !== parsed.total_stock) fail("summary is stale");
+    res.json(parsed);
+    return;
+  }
+  const fresh = { total_stock: await totalStock() };
+  await setSummary(JSON.stringify(fresh));
+  res.json(fresh);
 }
 
 export async function uploadAttachment(req: Request, res: Response): Promise<void> {
