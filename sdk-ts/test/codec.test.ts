@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { resolve } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 
 import { cryptoDigest, native } from "../src/engine.ts";
 import { decodeValue, encodeValue } from "../src/hooks/pg.ts";
@@ -25,13 +27,17 @@ void test("result dates are stored as milliseconds, parameter dates keep their f
 });
 
 void test("the app frame skips dependencies and runtime frames", () => {
+  // Absolute paths of this platform. On Windows a stack holds C:\ paths and
+  // file:///C:/ URLs, and Node.js rejects a POSIX file URL there.
+  const library = resolve("/srv/app/node_modules/lib/index.js");
+  const handler = resolve("/srv/app/src/routes.ts");
   const stack = [
     "Error: x",
     "    at inner (node:internal/process/task_queues:10:5)",
-    "    at lib (/srv/app/node_modules/lib/index.js:1:1)",
-    "    at handler (file:///srv/app/src/routes.ts:42:7)",
+    `    at lib (${library}:1:1)`,
+    `    at handler (${pathToFileURL(handler).href}:42:7)`,
   ].join("\n");
-  assert.equal(appFrame(stack), "/srv/app/src/routes.ts:42");
+  assert.equal(appFrame(stack), `${handler.replaceAll("\\", "/")}:42`);
 });
 
 void test("the crypto digest matches the engine's for plain values and masks", () => {
