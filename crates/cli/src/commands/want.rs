@@ -13,7 +13,7 @@ use reproit_record::CaptureId;
 use reproit_record::limits::{WANT_WAIT, WANT_WAIT_MIN};
 use serde::Serialize;
 
-use crate::commands::{print_json, prune};
+use crate::commands::{print, prune};
 use crate::config::Project;
 use crate::error::CliError;
 
@@ -44,20 +44,18 @@ pub struct Answer {
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let answer = want(&Project::find()?, args)?;
-    if json {
-        print_json(&answer);
-    }
-    let (id, seconds) = (&answer.request_id, answer.waited_ms / 1000);
-    match &answer.capture {
-        Some(capture) if !json => {
-            println!("request {id}: capture {capture}. Replay it with `reproit check {capture}`.");
+    print(json, &answer, |answer| {
+        let (id, seconds) = (&answer.request_id, answer.waited_ms / 1000);
+        match &answer.capture {
+            Some(capture) => println!(
+                "request {id}: capture {capture}. Replay it with `reproit check {capture}`."
+            ),
+            None => println!(
+                "no instance had request {id} after {seconds} s: it left the journal ring of \
+                 every running instance, or its instance stopped"
+            ),
         }
-        None if !json => println!(
-            "no instance had request {id} after {seconds} s: it left the journal ring of every \
-             running instance, or its instance stopped"
-        ),
-        _ => {}
-    }
+    });
     Ok(ExitCode::from(u8::from(answer.capture.is_none())))
 }
 
@@ -88,11 +86,10 @@ pub fn want(project: &Project, args: &Args) -> Result<Answer, CliError> {
 
 fn wait_time(seconds: u64) -> Result<Duration, CliError> {
     let wait = Duration::from_secs(seconds);
-    if wait < WANT_WAIT_MIN || wait > WANT_WAIT {
+    if !(WANT_WAIT_MIN..=WANT_WAIT).contains(&wait) {
         let (least, most) = (WANT_WAIT_MIN.as_secs(), WANT_WAIT.as_secs());
-        return Err(CliError::Usage(format!(
-            "--wait must be {least} to {most} seconds"
-        )));
+        let message = format!("--wait must be {least} to {most} seconds");
+        return Err(CliError::Usage(message));
     }
     Ok(wait)
 }

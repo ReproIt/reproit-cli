@@ -28,13 +28,12 @@ pub fn load(project: &Project, id: &str) -> Result<(Capture, Source), CliError> 
     }
     let ids = all_ids(project)?;
     let matches: Vec<&String> = ids.iter().filter(|c| c.starts_with(id)).collect();
-    let count = matches.len();
     match matches.as_slice() {
         [only] if only.as_str() != id => load(project, only),
         [] | [_] => Err(not_found(id)),
-        _ => Err(CliError::capture(
+        many => Err(CliError::capture(
             id,
-            format!("prefix matches {count} captures"),
+            format!("prefix matches {} captures", many.len()),
         )),
     }
 }

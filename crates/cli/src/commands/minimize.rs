@@ -7,27 +7,20 @@
 
 use std::collections::HashSet;
 
-use reproit_engine::compare::compare;
 use reproit_engine::minimize::{ddmin, removable_fields, removable_prefix, without_fields};
 use reproit_record::limits::MINIMIZER_REPLAYS;
 use reproit_record::{Body, Capture, Input, OperationId, Verdict};
 use serde_json::Value;
 
-use crate::app::{self, ReplayOptions};
-use crate::config::Project;
+use crate::app::Replay;
 use crate::error::CliError;
 
-pub fn shrink(
-    project: &Project,
-    capture: &Capture,
-    options: &ReplayOptions,
-    holds: Verdict,
-) -> Result<Capture, CliError> {
+pub fn shrink(replay: &Replay, capture: &Capture, holds: Verdict) -> Result<Capture, CliError> {
     let mut budget = MINIMIZER_REPLAYS;
     let mut failure: Option<CliError> = None;
     let mut reproduces = |candidate: &Capture| -> bool {
-        match app::replay(project, candidate, options) {
-            Ok(end) => compare(candidate, &end, &project.config.compare.ignore).verdict == holds,
+        match replay.run(candidate) {
+            Ok((_, comparison)) => comparison.verdict == holds,
             Err(error) => {
                 failure.get_or_insert(error);
                 false

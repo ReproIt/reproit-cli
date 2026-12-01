@@ -10,13 +10,13 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use reproit_engine::compare::compare;
+use reproit_engine::compare::Comparison;
 use reproit_record::{Capture, PortChange, Ported, Verdict, decode_capture};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::app::{self, ReplayFlags, ReplayOptions};
-use crate::commands::{debug, keep, print_json};
+use crate::app::{Replay, ReplayFlags};
+use crate::commands::{debug, keep, print};
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
@@ -52,28 +52,21 @@ pub struct PortReport {
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
-    let options = args.replay.prepare(&project)?;
-    let report = port_one(&project, args, &options)?;
-    if json {
-        print_json(&report);
-        return Ok(ExitCode::SUCCESS);
-    }
-    let (id, verdict, path) = (&report.id, report.verdict, &report.path);
-    println!("ported {id} ({verdict}) -> {path}");
-    for change in &report.changes {
-        let (pointer, before, after) = (&change.pointer, &change.before, &change.after);
-        println!("  {pointer}: {before} -> {after}");
-    }
+    let replay = args.replay.prepare(&project)?;
+    print(json, &port_one(&replay, args)?, |report| {
+        let (id, verdict, path) = (&report.id, report.verdict, &report.path);
+        println!("ported {id} ({verdict}) -> {path}");
+        for change in &report.changes {
+            let (pointer, before, after) = (&change.pointer, &change.before, &change.after);
+            println!("  {pointer}: {before} -> {after}");
+        }
+    });
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn port_one(
-    project: &Project,
-    args: &Args,
-    options: &ReplayOptions,
-) -> Result<PortReport, CliError> {
+pub fn port_one(replay: &Replay, args: &Args) -> Result<PortReport, CliError> {
     let id = &args.id;
-    let (original, _) = sink::load(project, id)?;
+    let (original, _) = sink::load(replay.project, id)?;
     let before = serde_json::to_value(&original).map_err(|e| CliError::capture(id, e))?;
     let mut after = match &args.file {
         Some(path) => {
@@ -98,14 +91,12 @@ pub fn port_one(
         from: original.id.clone(),
         changes: changes.clone(),
     });
-    let end = app::replay(project, &ported, options)?;
-    let comparison = compare(&ported, &end, &project.config.compare.ignore);
-    let (verdict, detail) = (comparison.verdict, comparison.detail);
+    let (_, Comparison { verdict, detail }) = replay.run(&ported)?;
     if matches!(verdict, Verdict::Stale | Verdict::Diverged) {
         let reason = format!("not ported: replay gives {verdict}: {detail}");
         return Err(CliError::capture(id, reason));
     }
-    let path = keep::write(project, &ported)?.display().to_string();
+    let path = keep::write(replay.project, &ported)?.display().to_string();
     Ok(PortReport {
         id: ported.id.to_string(),
         verdict,

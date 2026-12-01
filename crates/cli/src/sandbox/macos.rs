@@ -19,13 +19,10 @@ unsafe extern "C" {
 
 pub fn apply(replay_dir: &Path) -> Result<(), String> {
     // The sandbox matches real paths: /var is a link to /private/var.
-    let dir = replay_dir
-        .canonicalize()
-        .map_err(|e| format!("replay directory: {e}"))?;
-    let dir = dir
-        .to_str()
-        .filter(|text| !text.contains('"') && !text.contains('\\'))
-        .ok_or("replay directory path cannot be quoted")?;
+    let dir = replay_dir.canonicalize();
+    let dir = dir.map_err(|e| format!("replay directory: {e}"))?;
+    let dir = dir.to_str().filter(|text| !text.contains(['"', '\\']));
+    let dir = dir.ok_or("replay directory path cannot be quoted")?;
     let profile = format!(
         "(version 1)\n(allow default)\n(deny network*)\n\
          (allow network* (remote unix-socket (subpath \"{dir}\")))\n\

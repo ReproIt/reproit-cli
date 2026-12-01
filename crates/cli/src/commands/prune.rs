@@ -15,7 +15,7 @@ use reproit_record::limits::RETENTION_DAYS;
 use reproit_record::{ErrorIdentity, Label, decode_capture};
 use serde::Serialize;
 
-use crate::commands::print_json;
+use crate::commands::print;
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
@@ -51,12 +51,10 @@ pub fn run(_args: &Args, json: bool) -> Result<ExitCode, CliError> {
             sweep.deleted.push(key);
         }
     }
-    if json {
-        print_json(&sweep);
-    } else {
+    print(json, &sweep, |sweep| {
         let (moved, deleted, kept) = (sweep.moved.len(), sweep.deleted.len(), sweep.kept);
         println!("deleted {deleted}, kept {kept}, moved {moved} triaged captures ({days} days)");
-    }
+    });
     Ok(ExitCode::SUCCESS)
 }
 

@@ -15,7 +15,7 @@ use std::process::ExitCode;
 use std::sync::LazyLock;
 
 use regex::Regex;
-use reproit_engine::compare::{ReplayEnd, compare};
+use reproit_engine::compare::ReplayEnd;
 use reproit_engine::minimize::corpus_key;
 use reproit_engine::redact::is_masked;
 use reproit_record::limits::KEPT_CHECKS;
@@ -23,8 +23,8 @@ use reproit_record::{Body, Capture, Input, Label, Verdict};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::app::{self, ReplayFlags, ReplayOptions};
-use crate::commands::{minimize, print_json};
+use crate::app::{Replay, ReplayFlags};
+use crate::commands::{minimize, print};
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink::{self, Source};
@@ -53,35 +53,27 @@ pub struct KeepReport {
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
-    let options = args.replay.prepare(&project)?;
+    let replay = args.replay.prepare(&project)?;
     let mut reports = Vec::new();
     for id in &args.ids {
-        let (capture, source) = sink::load(&project, id)?;
-        let report = keep_one(&project, capture, &source, &options, !args.no_minimize)?;
+        let report = keep_one(&replay, id, !args.no_minimize)?;
         if !json {
             print_report(&report);
         }
         reports.push(report);
     }
-    if json {
-        print_json(&reports);
-    }
+    print(json, &reports, |_| {});
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn keep_one(
-    project: &Project,
-    mut capture: Capture,
-    source: &Source,
-    options: &ReplayOptions,
-    shrink: bool,
-) -> Result<KeepReport, CliError> {
+pub fn keep_one(replay: &Replay, id: &str, shrink: bool) -> Result<KeepReport, CliError> {
+    let project = replay.project;
+    let (mut capture, source) = sink::load(project, id)?;
     let is_new = !matches!(source, Source::Kept(_));
     if is_new && let Some(twin) = corpus_twin(&sink::kept(project)?, &capture) {
         return Err(CliError::capture(&capture.id, covered(twin)));
     }
-    let end = app::replay(project, &capture, options)?;
-    let comparison = compare(&capture, &end, &project.config.compare.ignore);
+    let (end, comparison) = replay.run(&capture)?;
     let prefix_before = capture.prefix.len();
     // A wanted request has only its status as expected. The kept check
     // compares the whole replayed outcome from now on.
@@ -108,7 +100,7 @@ pub fn keep_one(
         }
     };
     if shrink {
-        capture = minimize::shrink(project, &capture, options, holds)?;
+        capture = minimize::shrink(replay, &capture, holds)?;
     }
     if is_new && !room_for_another(sink::kept(project)?.len()) {
         return Err(CliError::Usage(format!(
@@ -184,7 +176,6 @@ const JSON_PATH: PathStyle = (".", "[", "]", 5);
 /// `/a/0`, with every item, for the secret scan.
 const JSON_POINTER: PathStyle = ("/", "/", "", usize::MAX);
 
-/// Calls `visit` with each leaf of `value` and its path.
 fn walk(value: &Value, path: &str, style: PathStyle, visit: &mut dyn FnMut(&str, &Value)) {
     let (dot, open, close, max_items) = style;
     match value {

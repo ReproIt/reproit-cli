@@ -15,11 +15,13 @@ pub mod run;
 pub mod triage;
 pub mod want;
 
-/// Prints the `--json` output of a command. Scripts read it, and `mcp`
-/// returns the same values.
-pub fn print_json(value: &impl serde::Serialize) {
-    println!(
-        "{}",
-        serde_json::to_string_pretty(value).unwrap_or_default()
-    );
+/// Prints the output of a command: `value` as JSON with `--json`, else
+/// `text`. Scripts read the JSON, and `mcp` returns the same values.
+pub fn print<T: serde::Serialize>(json: bool, value: &T, text: impl FnOnce(&T)) {
+    if json {
+        let pretty = serde_json::to_string_pretty(value).unwrap_or_default();
+        println!("{pretty}");
+    } else {
+        text(value);
+    }
 }
