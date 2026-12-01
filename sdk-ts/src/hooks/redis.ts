@@ -4,9 +4,10 @@
 //
 // Each command records its name, its arguments, and its reply. In replay no
 // socket is opened: connect does nothing and each command returns the
-// recording.
+// recording. In seeded replay the client connects to the seeded Redis socket
+// and each command runs live.
 
-import { currentMode, driverWork, effect, errorFromJson, HookError, quietly } from "../mode.ts";
+import { currentMode, driverWork, effect, errorFromJson, HookError, quietly, seeded } from "../mode.ts";
 import { decodeValue, encodeValue } from "./pg.ts";
 
 type Method = (...args: unknown[]) => unknown;
@@ -28,6 +29,30 @@ function owner(instance: object, name: string): Record<string, unknown> | undefi
     if (Object.hasOwn(proto, name)) return proto as Record<string, unknown>;
   }
   return undefined;
+}
+
+/** The app's node-redis options with the seeded socket in place of its
+ * server, credentials, database, and TLS. The rest (RESP version, modules,
+ * scripts) stays, because it changes what commands return. */
+function seededOptions(options: unknown, path: string): Record<string, unknown> {
+  const app = { ...((options ?? {}) as Record<string, unknown>) };
+  for (const key of ["url", "username", "password", "credentialsProvider", "database"]) delete app[key];
+  return { ...app, socket: { path } };
+}
+
+/** Seeded replay: node-redis keeps its options in private fields, so the
+ * options are rewritten where every client is made. `createClient`,
+ * `RedisClient.create`, and the client pool all call the static
+ * `RedisClient.factory` at call time. */
+function seedNodeRedis(proto: Record<string, unknown>, path: string): void {
+  type Factory = (config: unknown) => (options: unknown) => unknown;
+  const RedisClient = proto.constructor as { factory?: Factory };
+  const realFactory = RedisClient.factory;
+  if (typeof realFactory !== "function") throw new Error("reproit: node-redis has no RedisClient.factory to seed");
+  RedisClient.factory = function factory(this: unknown, config: unknown) {
+    const make = realFactory.call(this, config);
+    return (options: unknown) => make(seededOptions(options, path));
+  };
 }
 
 function installNodeRedis(require: NodeJS.Require): void {
@@ -55,15 +80,17 @@ function installNodeRedis(require: NodeJS.Require): void {
       decodeValue,
     ).catch(rethrow);
   };
+  const target = seeded();
+  if (target) seedNodeRedis(proto, target.redisPath);
   const connectOwner = owner(probe, "connect");
-  if (connectOwner && currentMode() === "record") {
+  if (connectOwner && (currentMode() === "record" || target)) {
     // The handshake (HELLO, CLIENT SETINFO, timers) is driver work.
     const realConnect = connectOwner.connect as Method;
     connectOwner.connect = function connect(this: unknown, ...args: unknown[]): unknown {
       return driverWork(() => realConnect.apply(this, args));
     };
   }
-  if (currentMode() === "replay") {
+  if (currentMode() === "replay" && !target) {
     if (connectOwner) {
       connectOwner.connect = function connect(this: unknown): Promise<unknown> {
         return Promise.resolve(this);
@@ -116,7 +143,19 @@ function installIoredis(require: NodeJS.Require): void {
     );
     return command.promise;
   };
-  if (currentMode() === "replay") {
+  const target = seeded();
+  if (target) {
+    // ioredis keeps its options public, and its connector reads the same
+    // object when it connects. A Sentinel or Cluster setup is not seeded.
+    const realConnect = proto.connect as Method;
+    proto.connect = function connect(this: { options: Record<string, unknown> }, ...args: unknown[]): unknown {
+      const options = this.options;
+      for (const key of ["host", "port", "tls", "username", "password"]) delete options[key];
+      options.path = target.redisPath;
+      options.db = 0;
+      return driverWork(() => realConnect.apply(this, args));
+    };
+  } else if (currentMode() === "replay") {
     proto.connect = function connect(this: { status?: string }): Promise<void> {
       this.status = "ready";
       return Promise.resolve();

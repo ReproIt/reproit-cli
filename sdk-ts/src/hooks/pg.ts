@@ -2,13 +2,15 @@
 // Prisma's pg adapter, Drizzle, and Knex all call. The Rust SDK's file for
 // the same job is sqlx.rs, named after its driver too.
 //
-// Each query records its SQL, its parameters, and its result. In replay no
-// socket is opened: connect does nothing and query returns the recording.
-// Opening connections is driver work that depends on pool state, not on the
-// app, so it is suppressed and never recorded.
+// Each query records its SQL, its parameters, and its result with the table
+// and column of each field. In replay no socket is opened: connect does
+// nothing and query returns the recording. In seeded replay the client
+// connects to the seeded server and each query runs live. Opening
+// connections is driver work that depends on pool state, not on the app, so
+// it is suppressed and never recorded.
 
 import { Lazy } from "../buffer.ts";
-import { bindCaller, currentMode, driverWork, effect, errorFromJson, HookError } from "../mode.ts";
+import { bindCaller, currentMode, driverWork, effect, errorFromJson, HookError, type Seeded, seeded } from "../mode.ts";
 
 type Query = (...args: unknown[]) => unknown;
 
@@ -90,14 +92,143 @@ function queryArguments(args: unknown[]): { config: QueryConfig; callback?: (err
   return callback ? { config, callback } : { config };
 }
 
-function resultJson(result: unknown): unknown {
-  const value = result as { command?: string; rowCount?: number | null; rows?: unknown[]; fields?: { name: string; dataTypeID: number }[] };
+interface Field {
+  name: string;
+  dataTypeID: number;
+  /** The OID of the table the column comes from, 0 for a computed one. */
+  tableID?: number;
+  /** The attribute number of the column in that table. */
+  columnID?: number;
+}
+
+interface PgResult {
+  command?: string;
+  rowCount?: number | null;
+  rows?: unknown[];
+  fields?: Field[];
+}
+
+/** A table's name (`schema.table` outside `public`) and its column names by
+ * attribute number. */
+interface Table {
+  name: string;
+  columns: Map<number, string>;
+}
+
+/** What the catalog said about the tables of one result. `local` holds the
+ * tables that did not fit in the cache. `failed` means the origins are not
+ * known. */
+interface Catalog {
+  local: Map<number, Table> | null;
+  failed: boolean;
+}
+
+// A table OID is fixed for the life of the table, so each is looked up once
+// per process. Entries are never removed, so a lazily encoded result always
+// finds its tables. Above the bound a table is kept only with its result.
+const TABLES = new Map<number, Table>();
+const TABLES_CACHED = 1_024;
+let serverVersionNum: number | null = null;
+const KNOWN: Catalog = { local: null, failed: false };
+const UNKNOWN: Catalog = { local: null, failed: true };
+// A server whose catalog query keeps failing is not asked again, so the
+// failure does not cost every query a round trip.
+const CATALOG_FAILURES = 8;
+let catalogFailures = 0;
+
+const CATALOG_SQL = `SELECT current_setting('server_version_num') AS version,
+  (SELECT coalesce(json_agg(json_build_object('oid', c.oid::int8, 'schema', n.nspname,
+    'table', c.relname, 'attnum', a.attnum, 'column', a.attname)), '[]'::json)
+   FROM pg_catalog.pg_class c
+   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+   JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+   WHERE c.oid = ANY($1::oid[]) AND a.attnum > 0 AND NOT a.attisdropped) AS columns`;
+
+/** True when a field comes from a table the cache does not hold yet. The
+ * record path runs this on every result, so it is one plain loop. */
+function needsCatalog(fields: Field[]): boolean {
+  if (serverVersionNum === null) return true;
+  for (let index = 0; index < fields.length; index += 1) {
+    const id = fields[index]?.tableID;
+    if (id && !TABLES.has(id)) return true;
+  }
+  return false;
+}
+
+/** Maps the new table OIDs of a result to names with one catalog query on
+ * the same connection. It is driver work: live and not recorded. A failure
+ * leaves the origins unknown and never reaches the app. */
+async function lookUp(client: unknown, realQuery: Query, fields: Field[]): Promise<Catalog> {
+  const oids = [...new Set(fields.map((field) => field.tableID ?? 0).filter((id) => id && !TABLES.has(id)))];
+  let row: { version: string; columns: { oid: number; schema: string; table: string; attnum: number; column: string }[] } | undefined;
+  try {
+    const result = (await driverWork(() => realQuery.call(client, CATALOG_SQL, [oids]))) as { rows: (typeof row)[] };
+    row = result.rows[0];
+  } catch {
+    row = undefined;
+  }
+  if (!row) {
+    catalogFailures += 1;
+    return UNKNOWN;
+  }
+  serverVersionNum = Number(row.version);
+  let local: Map<number, Table> | null = null;
+  const found = new Map<number, Table>();
+  for (const { oid, schema, table, attnum, column } of row.columns) {
+    let entry = found.get(oid);
+    if (!entry) {
+      entry = { name: schema === "public" ? table : `${schema}.${table}`, columns: new Map() };
+      found.set(oid, entry);
+    }
+    entry.columns.set(attnum, column);
+  }
+  for (const [oid, entry] of found) {
+    if (TABLES.size < TABLES_CACHED) TABLES.set(oid, entry);
+    else (local ??= new Map()).set(oid, entry);
+  }
+  return { local, failed: false };
+}
+
+/** One origin per field, in field order: the table and column it came from,
+ * or nulls for a computed field (decision 93). */
+function originsOf(fields: Field[], catalog: Catalog): unknown[] | null {
+  if (catalog.failed) return null;
+  const origins = new Array<unknown>(fields.length);
+  for (let index = 0; index < fields.length; index += 1) {
+    const field = fields[index] as Field;
+    const id = field.tableID ?? 0;
+    const table = id ? (TABLES.get(id) ?? catalog.local?.get(id)) : undefined;
+    const column = table?.columns.get(field.columnID ?? 0);
+    origins[index] =
+      table && column !== undefined ? { name: field.name, table: table.name, column } : { name: field.name, table: null, column: null };
+  }
+  return origins;
+}
+
+function resultJson(result: unknown, catalog: Catalog): unknown {
+  const value = result as PgResult;
+  const fields = value.fields ?? [];
   return {
     command: value.command ?? null,
     rowCount: value.rowCount ?? null,
     rows: encodeValue(value.rows ?? [], true),
-    fields: (value.fields ?? []).map((field) => ({ name: field.name, dataTypeID: field.dataTypeID })),
+    fields: fields.map((field) => ({ name: field.name, dataTypeID: field.dataTypeID })),
+    origins: originsOf(fields, catalog),
+    server_version_num: catalog.failed ? null : serverVersionNum,
   };
+}
+
+/** Runs the app's query, then makes sure the origins of its result are known
+ * before the result can be encoded: the catalog is asked only for a table
+ * OID that is new to this process. */
+async function liveQuery(client: unknown, realQuery: Query, shape: unknown[]): Promise<{ recorded: Lazy; value: unknown }> {
+  const result = await (realQuery.apply(client, shape) as Promise<unknown>);
+  // A multi-statement query gives an array of results, with no fields.
+  const fields = Array.isArray(result) ? [] : ((result as PgResult).fields ?? []);
+  let catalog = KNOWN;
+  if (needsCatalog(fields)) catalog = catalogFailures < CATALOG_FAILURES ? await lookUp(client, realQuery, fields) : UNKNOWN;
+  // Encoded only if the operation is captured.
+  return { recorded: new Lazy(() => resultJson(result, catalog)), value: result };
 }
 
 function resultOf(recorded: unknown): unknown {
@@ -112,13 +243,8 @@ function hookedQuery(realQuery: Query): Query {
     const { config, callback } = parsed;
     const run = effect(
       () => ({ kind: "database", call: { sql: config.text, params: encodeValue(config.values ?? []) } }),
-      async () => {
-        // The app's own argument shape: a config object makes pg copy it.
-        const shape = typeof args[0] === "string" ? [config.text, config.values] : [config];
-        const result = await (realQuery.apply(this, shape) as Promise<unknown>);
-        // Encoded only if the operation is captured.
-        return { recorded: new Lazy(() => resultJson(result)), value: result };
-      },
+      // The app's own argument shape: a config object makes pg copy it.
+      () => liveQuery(this, realQuery, typeof args[0] === "string" ? [config.text, config.values] : [config]),
       resultOf,
     ).catch((error: unknown) => {
       throw error instanceof HookError ? errorFromJson(error.recorded) : error;
@@ -132,13 +258,41 @@ function hookedQuery(realQuery: Query): Query {
   };
 }
 
+interface Endpoint {
+  host?: string;
+  port?: number;
+  user?: string;
+  database?: string;
+  password?: unknown;
+  ssl?: unknown;
+}
+
+/** Seeded replay: points a client at the seeded Postgres socket as user
+ * `reproit` with no password and no TLS, whatever the app configured. In
+ * replay the app's URL is a mask. pg reads these fields only when it
+ * connects, so the client was built with the app's config. */
+function useSeeded(client: Endpoint & { connectionParameters?: Endpoint; connection?: { ssl?: unknown } }, target: Seeded): void {
+  for (const endpoint of [client, client.connectionParameters ?? {}]) {
+    endpoint.host = target.postgresDir;
+    endpoint.port = 5432;
+    endpoint.user = "reproit";
+    endpoint.database = target.database;
+    endpoint.password = null;
+    endpoint.ssl = false;
+  }
+  if (client.connection) client.connection.ssl = false;
+}
+
 /** Connecting is quiet driver work: building a client reads PG* variables,
  * and a pool connects in whichever operation runs first. In replay,
- * connecting does nothing. */
+ * connecting does nothing, and in seeded replay it connects to the seeded
+ * server. */
 function hookedConnect(realConnect: Query): Query {
-  return function connect(this: unknown, ...args: unknown[]): unknown {
+  return function connect(this: Endpoint, ...args: unknown[]): unknown {
     const callback = args.find((arg) => typeof arg === "function") as ((error: unknown) => void) | undefined;
-    if (currentMode() === "replay") {
+    const target = seeded();
+    if (target) useSeeded(this, target);
+    else if (currentMode() === "replay") {
       if (callback) {
         process.nextTick(() => callback(null));
         return undefined;
@@ -170,7 +324,7 @@ export function install(require: NodeJS.Require): void {
   const client = pg.Client.prototype;
   client.query = hookedQuery(client.query as Query);
   client.connect = hookedConnect(client.connect as Query);
-  if (currentMode() === "replay") {
+  if (currentMode() === "replay" && !seeded()) {
     client.end = function end(...args: unknown[]): unknown {
       const callback = args.find((arg) => typeof arg === "function") as (() => void) | undefined;
       if (callback) process.nextTick(callback);

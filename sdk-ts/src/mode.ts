@@ -34,6 +34,8 @@ export interface OpContext {
    * operation goes to the engine in one call. */
   effects: unknown[];
   incomplete: string | null;
+  /** When the operation started, on the span clock (`nowUs`). */
+  startedUs: number;
 }
 
 export const operations = new AsyncLocalStorage<OpContext>();
@@ -46,6 +48,25 @@ let journalWriter: JournalWriter | null = null;
 let startup: OpContext | null = null;
 let startupDone = false;
 let nextHttp = 0;
+
+/** Seeded replay (decision 94): the sockets of the seeded Postgres and
+ * Redis. They are read once at startup, because in replay the env hook
+ * answers every later read from the recording. */
+export interface Seeded {
+  postgresDir: string;
+  database: string;
+  redisPath: string;
+}
+
+let seededTargets: Seeded | null = null;
+
+/** The span clock (decision 93): microseconds on a monotonic clock from SDK
+ * start. */
+const SPAN_BASE = process.hrtime.bigint();
+
+export function nowUs(): number {
+  return Number((process.hrtime.bigint() - SPAN_BASE) / 1000n);
+}
 
 /** Real sources, saved before the hooks replace them. */
 export const real = {
@@ -70,6 +91,7 @@ export function newContext(id: string, name: string, parent: string | null = nul
     parent,
     effects: [],
     incomplete: null,
+    startedUs: nowUs(),
   };
 }
 
@@ -77,6 +99,7 @@ export function init(revision: string): Mode {
   if (startup) return mode;
   process.env.REPROIT_NODE_VERSION = process.versions.node;
   mode = native.init(revision, SDK_VERSION) as Mode;
+  seededTargets = mode === "replay" ? seededFromEnv() : null;
   startup = newContext("startup", "startup");
   if (mode === "record") {
     guarded(() => (journalWriter = openJournal()));
@@ -87,6 +110,19 @@ export function init(revision: string): Mode {
   }
   beginOperation(startup, { kind: "startup", input: {} });
   return mode;
+}
+
+function seededFromEnv(): Seeded | null {
+  const postgresDir = process.env.REPROIT_SEEDED_POSTGRES;
+  const database = process.env.REPROIT_SEEDED_DATABASE;
+  const redisPath = process.env.REPROIT_SEEDED_REDIS;
+  if (!postgresDir || !database || !redisPath) return null;
+  return { postgresDir, database, redisPath };
+}
+
+/** The seeded servers in seeded replay, else null. */
+export function seeded(): Seeded | null {
+  return seededTargets;
 }
 
 /** Record mode: appends one record to the crash journal, before the hook
@@ -103,7 +139,7 @@ function journal(record: object): void {
 /** Record mode: journals the start of an operation, so a crash during it
  * becomes a capture. An HTTP body is journaled as raw base64. */
 export function beginOperation(context: OpContext, input: { kind: string; input: unknown }): void {
-  if (mode === "record") journal({ t: "begin", id: context.id, name: context.name, parent: context.parent, input });
+  if (mode === "record") journal({ t: "begin", id: context.id, name: context.name, parent: context.parent, input, at_us: context.startedUs });
 }
 
 /** Record mode: journals an input that is known only later, such as a
@@ -176,7 +212,8 @@ export function finishOperation(
   request: Buffer = NO_BYTES,
   response: Buffer = NO_BYTES,
 ): void {
-  journal({ t: "end", id: context.id, status: outcome.status, error: outcome.error });
+  const endUs = nowUs();
+  journal({ t: "end", id: context.id, status: outcome.status, error: outcome.error, at_us: endUs });
   if (context.id === "startup") guarded(() => journalWriter?.endStartup());
   const finished = {
     id: context.id,
@@ -186,6 +223,7 @@ export function finishOperation(
     effects: context.effects,
     outcome,
     incomplete: context.incomplete,
+    span: { start_us: context.startedUs, end_us: endUs },
     request,
     response,
   };
@@ -320,7 +358,13 @@ export async function effect<T>(
   errorOf: (thrown: unknown) => unknown = errorJson,
 ): Promise<T> {
   const path = pathOf();
-  if (path.kind === "replay") return fromRecorded(replayLookup(path.context, call()).value);
+  if (path.kind === "replay") {
+    const built = call();
+    if (seededTargets && (built.kind === "database" || built.kind === "cache")) {
+      return seededCall(path.context, built, live, errorOf);
+    }
+    return fromRecorded(replayLookup(path.context, built).value);
+  }
   if (path.kind === "live") return (await live()).value;
   const built = call();
   try {
@@ -330,6 +374,39 @@ export async function effect<T>(
   } catch (thrown) {
     record(path.context, built, { error: errorOf(thrown) });
     throw thrown;
+  }
+}
+
+/** Seeded replay: a database or cache call runs live against the seeded
+ * servers, and the CLI gets the call and its result in the record format.
+ * The app gets the live result. A report that fails ends the call, because
+ * replay fails closed. */
+async function seededCall<T>(
+  context: OpContext | undefined,
+  call: Call,
+  live: () => Promise<{ recorded: unknown; value: T }>,
+  errorOf: (thrown: unknown) => unknown,
+): Promise<T> {
+  if (!context) return (await live()).value;
+  const seq = context.seq;
+  context.seq += 1;
+  let result: { recorded: unknown; value: T };
+  try {
+    result = await suppressed(context, live);
+  } catch (thrown) {
+    reportSeeded(context, seq, call, { error: errorOf(thrown) });
+    throw thrown;
+  }
+  const recorded = result.recorded instanceof Lazy ? result.recorded.value() : result.recorded;
+  reportSeeded(context, seq, call, { ok: recorded });
+  return result.value;
+}
+
+function reportSeeded(context: OpContext, seq: number, call: Call, result: object): void {
+  try {
+    native.seeded(context.id, seq, JSON.stringify(call), JSON.stringify(result));
+  } catch (error) {
+    throw new DivergedError(`seeded ${call.kind} call not reported: ${(error as Error).message}`);
   }
 }
 

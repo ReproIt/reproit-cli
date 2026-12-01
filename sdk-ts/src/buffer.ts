@@ -27,6 +27,8 @@ export interface Finished {
   effects: unknown[];
   outcome: RawOutcome;
   incomplete: string | null;
+  /** When the operation ran, on the span clock of `mode.ts`. */
+  span: { start_us: number; end_us: number };
   /** The bytes of a body made with `deferredBody`. */
   request: Buffer;
   response: Buffer;
@@ -185,5 +187,6 @@ function encode(finished: Finished): unknown {
     effects,
     outcome: { ...finished.outcome, body: inline(finished.outcome.body, finished.response) },
     incomplete: finished.incomplete,
+    span: finished.span,
   };
 }

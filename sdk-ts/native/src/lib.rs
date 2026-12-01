@@ -45,7 +45,11 @@ enum Runtime {
 }
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+/// The control channel, with one handle that waits for the next operation and
+/// one that sends outcomes. Operations run at the same time (decision 94), so
+/// an outcome must not wait for the next `run`.
 static CONTROL: Mutex<Option<ControlClient>> = Mutex::new(None);
+static OUTCOMES: Mutex<Option<ControlClient>> = Mutex::new(None);
 
 fn failure(message: impl Into<String>) -> Error {
     Error::from_reason(message.into())
@@ -338,6 +342,20 @@ pub fn replay_effect(operation: String, seq: u32, call_json: String) -> Result<S
     }
 }
 
+/// Seeded replay: reports a database or cache call that ran live, with its
+/// result in the record format. The CLI does not reply.
+#[napi]
+pub fn seeded(operation: String, seq: u32, call_json: String, result_json: String) -> Result<()> {
+    let Some(Runtime::Replay(client)) = RUNTIME.get() else {
+        return Err(failure("seeded outside replay mode"));
+    };
+    let call: Call = parse("call", &call_json)?;
+    let result: Value = parse("result", &result_json)?;
+    client
+        .seeded(&operation_id(&operation)?, seq, &call, &result)
+        .map_err(|e| failure(e.to_string()))
+}
+
 /// Opens the control channel. Replay calls it once startup is done.
 #[napi]
 pub fn connect_control(version: String) -> Result<()> {
@@ -345,6 +363,8 @@ pub fn connect_control(version: String) -> Result<()> {
     let token = std::env::var(ENV_TOKEN).unwrap_or_default();
     let client = ControlClient::connect(Path::new(&socket), &token, SDK_NAME, &version)
         .map_err(|e| failure(e.to_string()))?;
+    let outcomes = client.try_clone().map_err(|e| failure(e.to_string()))?;
+    *OUTCOMES.lock().map_err(|_| failure("control lock"))? = Some(outcomes);
     *CONTROL.lock().map_err(|_| failure("control lock"))? = Some(client);
     Ok(())
 }
@@ -383,7 +403,7 @@ pub fn next_operation() -> AsyncTask<NextOperation> {
 pub fn send_outcome(operation: String, outcome_json: String, handled: bool) -> Result<()> {
     let raw: RawOutcome = parse("outcome", &outcome_json)?;
     let outcome = Outcome::new(raw.status, raw.headers, raw.body.body()?, raw.error);
-    let mut guard = CONTROL.lock().map_err(|_| failure("control lock"))?;
+    let mut guard = OUTCOMES.lock().map_err(|_| failure("control lock"))?;
     let control = guard
         .as_mut()
         .ok_or_else(|| failure("control channel is not open"))?;
