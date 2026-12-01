@@ -1897,3 +1897,32 @@ for each.
     every run. A fix may change how many calls an operation makes, so a call
     with no recorded position runs at once, and a turn waits at most 2
     seconds (`TURN_WAIT`). A capture without call times keeps no order.
+105. **One npm package carries every native binary.** `@reproit/sdk`
+    carries the engine addon and the `reproit` CLI for linux-x64-gnu,
+    linux-x64-musl, linux-arm64-gnu, linux-arm64-musl, darwin-x64,
+    darwin-arm64, and win32-x64, and `bin/reproit.js` runs the CLI for
+    `npx reproit`. No registry was available to test optional packages per
+    platform. The package is about 50 MB packed and 121 MB unpacked (each
+    CLI 9 to 11 MB, each addon 6.5 to 8 MB). Packages per platform can make
+    the install smaller later. The Rust SDK package is now named `reproit`,
+    as the `reproit::` paths are.
+106. **The SDK finds its binary by platform and C library.**
+    `src/platform.ts` names the platform as `<os>-<arch>`, and on Linux adds
+    `-gnu` or `-musl`: a glibc process reports `glibcVersionRuntime` in
+    `process.report`, and a musl process does not. A missing binary gives one
+    error that names the platform and lists the prebuilt ones.
+    `bin/reproit.js` passes `SIGTERM` on to the CLI, because a container stop
+    sends it only to the first process.
+107. **Each target builds where it builds natively.**
+    `sdk-ts/scripts/prebuild.sh` builds macOS on the Mac, glibc Linux in
+    `rust:1-bookworm` (glibc 2.36 or later, as in `node:22`), musl Linux in
+    `rust:1-alpine` on x64 and arm64 hosts, and Windows on the VM. The musl
+    addon links musl dynamically, because Node.js loads it into a musl
+    process. `examples/install-test.sh` installs the packed SDK in `node:22`
+    and `node:22-alpine` with no Rust, on x64 and arm64, and on Windows, then
+    records a failure and replays it with `npx reproit check`.
+108. **`init` never guesses a start command.** It reads `scripts.start`,
+    then `node <main>`, or the single binary that `cargo build` makes (the
+    one `[[bin]]`, or the package when `src/main.rs` exists). Without one it
+    writes no `start` line and prints what to add. `keep` of a success whose
+    path a kept check covers names that check and tells how to run it.
