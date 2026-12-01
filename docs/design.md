@@ -236,7 +236,8 @@ Outcome
 
 ## Privacy
 
-- Redaction runs in the engine before data is written or sent.
+- Redaction runs in the engine before data is written or sent. This includes
+  the journal and the spool on the server's disk (see "Journal").
 - Default rules: a header denylist (`authorization`, `cookie`, `set-cookie`,
   and others), environment values, and connection strings.
 - `reproit init` asks for body field rules (for example `$.email`). A redacted
@@ -283,6 +284,15 @@ Fly, Render, Cloud Run), and a self-hosted machine under systemd or Docker.
   synchronously before the process exits.
 - Location: `REPROIT_JOURNAL_DIR`, default `.reproit/journal/` in the working
   directory. The journal is bounded (see "Limits").
+- Size: `[capture] journal_mib` sets the size, from 64 MiB to 16 GiB, default
+  256 MiB. A larger journal keeps more history for `want`. At about 10 KB per
+  operation and 100 operations per second, 256 MiB holds about 4 minutes and
+  4 GiB about 1 hour.
+- Privacy: the journal and the spool hold only redacted data. Redaction runs
+  before a record is written, in both SDKs, also when the Node.js SDK writes
+  into the mapping directly. The files are readable only by the app user
+  (mode `0600` on Unix, an owner-only ACL on Windows). After a clean exit with
+  no crash and an empty spool, the journal file is deleted.
 
 ### Supervisor
 
@@ -499,6 +509,35 @@ Proving a fix for a wrong result with no error:
 - `keep` of a success with a known path names the kept check that already
   covers that path.
 
+## Adoption
+
+A team adopts Repro It only when setup is short, the coverage is clear, and
+it can trust what leaves its servers.
+
+- **Rust setup by `init`:** `reproit init` makes the code edits that the Rust
+  SDK needs: `sqlx`, `redis`, and `reqwest` types to their `reproit::`
+  wrappers, `std::env::var` to `reproit::env::var`, `tokio::spawn` to
+  `reproit::spawn`, `axum::serve` to `reproit::serve`, the layer, and
+  `clippy.toml`. It finds each call from the spans that the clippy ban list
+  reports, so the edits are complete by the same rule that CI enforces. It
+  prints the diff and applies it only after confirmation. `--dry-run` only
+  prints.
+- **TypeScript setup by `init`:** it adds the `register` import and the
+  middleware for the detected framework.
+- **Coverage check:** `reproit init --check` reads the lockfile and lists
+  each dependency as hooked, hooked but outside the tested versions, or not
+  hooked. It exits non-zero when a dependency that does I/O is not hooked, so
+  CI can enforce coverage.
+- **Tested versions:** CI tests each hooked library at its oldest supported
+  and newest version. The README table of supported libraries comes from that
+  CI matrix.
+- **Library drift:** when a Node.js library changes so that a patch cannot
+  attach, the SDK does not patch it, logs one warning, and marks captures
+  that use it `incomplete`. It never changes app behavior.
+- **What leaves your server:** the README has a section that lists exactly
+  what is stored on disk, what is uploaded, where it goes, how it is
+  redacted, and how to delete it.
+
 ## API changes
 
 After a large API rework, some kept checks no longer apply.
@@ -598,7 +637,7 @@ All limits are explicit and tested at the boundary. Initial values:
 | Capture file | 8 MiB |
 | Upload buffer per process | 16 captures, 32 MiB |
 | Upload retries per capture | 3 |
-| Journal file per process, with the ring of finished operations | 256 MiB |
+| Journal file per process, with the ring of finished operations | 256 MiB default, 64 MiB to 16 GiB with `[capture] journal_mib` |
 | Wanted check interval | 30 seconds |
 | `want` wait | 2 minutes |
 | Capture retention in the sink | 30 days |
@@ -636,8 +675,8 @@ All limits are explicit and tested at the boundary. Initial values:
   recorded rows have that column.
 - A raw call that bypasses the hooks (a TypeScript library with its own socket
   code, or Rust code outside the lint) is not recorded. The result is
-  `diverged` or a wrong compare. `reproit init` lists unhooked dependencies it
-  detects.
+  `diverged` or a wrong compare. `reproit init` lists unhooked dependencies and
+  unsupported library versions it detects (see "Adoption").
 - Record mode costs more on Node.js versions before 26. At concurrency 8 the
   Express example adds about 10% p99 on Node.js 26, and far more on Node.js 22
   and 24 (decision 47). Node.js 22 and later are still supported.
@@ -648,8 +687,8 @@ All limits are explicit and tested at the boundary. Initial values:
   whole container before memory pressure is detected, and the restart gets a
   new filesystem.
 - `want` finds a request only while its instance runs and the request is
-  still in the ring. On a busy instance the ring holds minutes of traffic, not
-  days.
+  still in the ring. With the default size, a busy instance holds minutes of
+  traffic, not days. `[capture] journal_mib` trades disk for history.
 - Serverless functions (AWS Lambda, Vercel functions) are out of scope. They
   freeze or stop the process after the response, so the upload and the
   journal are not reliable.
@@ -861,7 +900,9 @@ Rules:
 12. Trial fixes, then seeded replay. First: the Node.js prefix replay bug
     ("the app closed the replay connection" on longer histories, with a
     regression test), the revision fail-open rule, and "Packaging". Then
-    column origins in the SDKs, and seeded replay in `check`.
+    column origins in the SDKs, and seeded replay in `check`. Also the
+    journal privacy rules and `journal_mib` in "Journal".
+13. Adoption, as specified in "Adoption".
 
 Done when:
 
@@ -881,6 +922,11 @@ Done when:
   invalidation each go from `still_fails (seeded)` to `fixed (seeded)`.
 - A new user installs and integrates from the README alone, with no source
   reading.
+- No secret or redacted field appears in the journal or the spool on disk.
+- `reproit init` makes an existing Axum app record correctly with no manual
+  code edits, and the clippy ban list then reports no bypass.
+- An independent adoption trial (a team lead deciding whether to adopt) ends
+  with no blocker.
 - Source size stays within budget, tests excluded: `reproit-record`,
   `reproit-engine`, and the CLI at most 11,500 lines together. History: 8,000
   through step 9, 9,000 after the journal and supervisor (step 10), 10,100
@@ -1612,3 +1658,137 @@ for each.
     the same five tests and passes the other five, so step 11 did not cause
     them. They are test harness gaps for a later step, not product
     failures.
+89. **A prefix operation that diverges no longer hides the target.** The
+    step 12 trial changed the SQL of `POST /orders`, and then every older
+    capture whose prefix held that route was `diverged`, also for an
+    unrelated target. Now the call without a recording gets the divergence
+    error as before, so that operation ends, and replay goes on with the next
+    operation and the target. The divergence counter of the replay server
+    tells which operation diverged. A divergence in the target is still
+    `diverged`. Otherwise compare runs as usual and then keeps only the
+    verdicts that the ended operation cannot fake: `still_fails` (the bug
+    happens with the current code) and `same`. Any other verdict (`fixed`,
+    `changed`, `different_failure`) becomes `diverged`, with the prefix
+    reason and the verdict the target gave, because the state of the ended
+    operation can decide it. A divergence at a database or cache call goes
+    to seeded replay (decision 95), which runs the changed call for real.
+90. **Revision fail-open in both SDKs.** `reproit::init!()` now uses
+    `option_env!`, so a build without the build script still compiles. The
+    engine takes the embedded revision, else `REPROIT_REVISION` at start
+    (one rule for both SDKs). Without a valid one, record mode stays off,
+    the app runs, and the SDK prints one line that names `REPROIT_REVISION`
+    and says to set it to the commit SHA at build or start.
+91. **Express errors that reach the final handler.** Express 5 gives a thrown
+    error to the router's later layers, and to its final handler when no
+    layer is left. The SDK noted it only in a later layer, so an error in the
+    last route was `http_500` with no type or frame. The SDK now also wraps
+    the final callback of `Router.prototype.handle`, once per request. The
+    regression test checks the error type and message.
+92. **`diff` and `want`.** With no stored success of the route, `diff` says
+    how to get one: find the request ID of a good request in the logs and run
+    `reproit want <request-id>`. `want --wait` takes 10 to 120 seconds
+    (`WANT_WAIT_MIN`): a shorter wait ends before most instances read the
+    sink once. The native addon copy deletes the old file first, because
+    macOS kills a process (`SIGKILL`) that loads a signed library that was
+    overwritten in place.
+93. **Seeded replay: what the recording adds.**
+    - **Column origins.** A database result gets `origins`, one entry for
+      each result column in column order: `{"name", "table", "column"}`, with
+      `table` and `column` null for a computed column. A table outside the
+      `public` schema is `schema.table`. The SDKs read the table OID and
+      column number from the Postgres row description (`sqlx`:
+      `PgColumn::relation_id` and `relation_attribute_no`, `pg`: `tableID`
+      and `columnID`) and map them to names with one catalog query for each
+      new table OID, cached for the process. That query is driver work: live
+      and not recorded. A result also gets `server_version_num` (from the
+      same catalog work, once per process), so seeded replay can start the
+      recorded major version. Replay never runs the catalog query.
+    - **Spans.** `Operation.span` holds `start_us` and `end_us`, microseconds
+      on a monotonic clock from the start of the recording process. The
+      journal `begin` and `end` records carry `at_us`, so crash and wanted
+      captures have spans too. Older captures have no span, and their
+      operations never overlap.
+94. **Seeded replay: the SDK side.** The CLI starts the app in replay mode
+    with `REPROIT_SEEDED_POSTGRES` (the directory of the Postgres socket
+    `.s.PGSQL.5432`), `REPROIT_SEEDED_DATABASE`, and `REPROIT_SEEDED_REDIS`
+    (the Redis socket path). With them set:
+    - A database or cache connect opens a real connection to these sockets as
+      user `reproit` with no password, whatever URL the app gives (in replay
+      it is a mask). Driver work runs live.
+    - Each database and cache call runs live, and the SDK sends the call and
+      its result in the record format (with `origins`) as `seeded` on the
+      effects channel, with no reply. The app gets the live result.
+    - Every other call (HTTP, clock, randomness, environment, crypto,
+      timers) replays from the recording as in strict replay.
+    - Migrations at startup run live, so the schema exists.
+    - The SDK runs operations that the CLI starts before an earlier one ends
+      at the same time (`ControlChannel::start` and `next_outcome`).
+95. **Seeded replay: the CLI side.**
+    - **When.** `check` runs strict replay first. When a call to the
+      database or the cache had no recording (in the prefix or the target),
+      it runs seeded replay. `check --seeded` runs it at once.
+    - **Servers.** With Docker or Podman, `postgres:<major>-alpine` (the
+      recorded major, else 17) and `redis:7-alpine` in containers that the
+      CLI removes at the end. Else the `[seeded]` binaries: `postgres`, the
+      directory with `initdb`, `postgres`, and `psql`, and `redis`, the
+      `redis-server` program. They listen on Unix sockets in a private
+      directory. Docker Desktop on macOS cannot share a Unix socket with the
+      host, so there the containers publish a port on `127.0.0.1` only.
+    - **The app sees only sockets.** The CLI relays the app's connections
+      from sockets in the replay directory to the servers, so the app needs
+      no network in any case, and the sandbox stays as it is.
+    - **Schema.** The app's migrations run at startup. `[seeded] migrate` is
+      a command for apps that create the schema another way (Prisma:
+      `npx prisma migrate deploy`). It runs in the sandbox before the app
+      starts, with `DATABASE_URL` set to the seeded database.
+    - **Rows.** After the startup, the CLI reads the schema with `psql`
+      (columns, types, `NOT NULL`, defaults, primary keys, sequences) and
+      writes each recorded row: every row of a result with origins, in
+      operation start order and then effect order. A row is keyed by its
+      primary key values. The first recorded value of a row wins, because
+      later reads can show the changes of the operations that replay runs
+      again. Writes are upserts (`ON CONFLICT DO UPDATE`), because a startup
+      that inserts fixed rows must not hide the recorded state. A column
+      that no read returned gets its default, or a typed zero when it is
+      `NOT NULL` with no default. A row without all its primary key columns
+      cannot be placed, so it is skipped. Foreign key checks and triggers
+      are off while seeding (`session_replication_role = replica`). Each
+      sequence then starts after the largest seeded key.
+    - **Cache.** The first recorded reply of `GET`, `MGET`, `HGET`, and
+      `HGETALL` for a key is written. A nil reply writes nothing. The
+      remaining TTL comes from a recorded `SET ... EX/PX`, `SETEX`, or
+      `EXPIRE` of the key in the capture, measured to the start of the
+      operation that read it. Without one the key has no TTL.
+    - **Runs.** Operations whose spans overlap run at the same time, in
+      recorded start order. A capture with overlap runs 20 times
+      (`SEEDED_RUNS`), each in a new database and an empty Redis, with a new
+      app process. The verdict is `still_fails` when any run fails, `fixed`
+      only when every run passes, and `diverged` or `incomplete` when any run
+      gives that. All runs of one capture together have 120 seconds
+      (`SEEDED_TIME`). Rows and keys above 10,000 (`SEEDED_ROWS`) make the
+      result `incomplete`.
+    - **Verdict.** The same labels, with `seeded: true` in JSON and
+      `(seeded)` in text.
+96. **Seeded replay: when the result is `incomplete`.** The design says a
+    result that depends on a value that could not be seeded is incomplete.
+    Postgres cannot say which rows a query would have read in production,
+    so the CLI uses these rules on each live database call, named by the
+    tables the SQL names:
+    - A table is **known in full** when a recorded query read it with no
+      `WHERE`, `LIMIT`, `OFFSET`, `FETCH`, `HAVING`, `JOIN`, or `UNION`.
+    - A `SELECT`, `UPDATE`, `DELETE`, or `WITH` statement on a table that is
+      not known in full must address seeded rows: one of its parameters must
+      equal the primary key of a seeded row of that table (all columns of a
+      composite key). Else it can miss rows that production has.
+    - A computed column (no origin) over a table that is not known in full
+      can differ from production, so it is incomplete too.
+    - A result column that holds a default or a typed zero (no recorded read
+      gave its value) is incomplete.
+    - An `INSERT` is not checked: it reads no existing rows, except through
+      a unique key, which is a known limit.
+    The rules can be wrong when a parameter equals a seeded key by chance.
+    They never turn a missing row into `fixed`.
+97. **Seeded replay on Windows is `unsupported`.** Node.js on Windows
+    connects to a path as a named pipe, not a Unix socket, and the
+    AppContainer has no loopback network, so the app cannot reach the seeded
+    servers in the sandbox.
