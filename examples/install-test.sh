@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# The install test of @reproit/sdk: a Node.js user with no Rust toolchain
+# installs the packed SDK, records a failing request, and replays it with
+# `npx reproit check`. It runs examples/install-test.mjs in clean node:22 and
+# node:22-alpine containers on strix (x64) and dgx (arm64), and with the
+# Node.js of the Windows VM. Hosts are reached with `on`.
+#
+# Usage: examples/install-test.sh [strix] [dgx] [win]   (default: all)
+# Build the prebuilt binaries first: sdk-ts/scripts/prebuild.sh
+# Set TARBALL to test a packed SDK instead of packing sdk-ts.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+WORK="agent-work/reproit-step12-pack/install"
+STAGE="$(mktemp -d)"
+trap 'rm -rf "${STAGE:?}"' EXIT
+HOSTS=("$@")
+[ ${#HOSTS[@]} -gt 0 ] || HOSTS=(strix dgx win)
+
+mkdir -p "$STAGE/install"
+if [ -n "${TARBALL:-}" ]; then
+  cp "$TARBALL" "$STAGE/install/reproit-sdk.tgz"
+else
+  (cd "$ROOT/sdk-ts" && npm pack --silent --pack-destination "$STAGE" >/dev/null)
+  mv "$STAGE"/reproit-sdk-*.tgz "$STAGE/install/reproit-sdk.tgz"
+fi
+cp "$ROOT/examples/install-test.mjs" "$STAGE/install/"
+echo "package: $(du -k "$STAGE/install/reproit-sdk.tgz" | cut -f1) KiB packed"
+
+failed=0
+for host in "${HOSTS[@]}"; do
+  case "$host" in
+    strix | dgx)
+      on "$host" "rm -rf ~/${WORK:?} && mkdir -p ~/$WORK"
+      on "$host" push "$STAGE/install" "~/$(dirname "$WORK")" >/dev/null
+      for image in node:22 node:22-alpine; do
+        echo "== $host $image"
+        # :z relabels the directory for SELinux hosts. The image has Node.js
+        # and npm, and the test stops if it finds a Rust toolchain.
+        on "$host" "docker run --rm --pull always -v ~/$WORK:/test:ro,z $image \
+          sh -c '! command -v cargo && ! command -v rustc && node /test/install-test.mjs /test/reproit-sdk.tgz /tmp/work'" \
+          || failed=1
+      done
+      ;;
+    win)
+      echo "== win"
+      local_dir="\$HOME\\agent-work\\reproit-step12-pack"
+      on win "Remove-Item -Recurse -Force $local_dir\\install -ErrorAction SilentlyContinue; exit 0"
+      on win push "$STAGE/install" "$local_dir" >/dev/null
+      # The app goes inside the work directory: the AppContainer cannot read
+      # a project outside it (decision 43). The VM builds Rust, so its Rust
+      # toolchain is taken off PATH for the test.
+      on win "cd $local_dir\\install
+        \$env:PATH = (\$env:PATH -split ';' | Where-Object { \$_ -notmatch 'cargo' }) -join ';'
+        if (Get-Command cargo -ErrorAction SilentlyContinue) { exit 3 }
+        node install-test.mjs reproit-sdk.tgz $local_dir\\install\\work; \
+        exit \$LASTEXITCODE" || failed=1
+      ;;
+    *) echo "install-test: unknown host $host" >&2; exit 2 ;;
+  esac
+done
+[ "$failed" = 0 ] && echo "install-test: all passed" || { echo "install-test: FAILED" >&2; exit 1; }
