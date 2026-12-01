@@ -94,14 +94,22 @@ async function runOperation(server: http.Server, operation: RunOperation): Promi
   return { outcome: { status: 500, headers: [], body: EMPTY_BODY, error }, handled: false };
 }
 
+/** Runs each operation the CLI starts without waiting for the earlier ones,
+ * and sends each outcome when it finishes (decision 94). Strict replay
+ * starts one at a time, so it still runs them in order. */
 async function replayLoop(server: http.Server): Promise<void> {
   native.connectControl(SDK_VERSION);
+  const fail = (error: unknown): void => {
+    console.error("reproit: replay failed:", error);
+    process.exit(70);
+  };
   for (;;) {
     const json = await native.nextOperation();
     if (json === null) break;
     const operation = JSON.parse(json) as RunOperation;
-    const { outcome, handled } = await runOperation(server, operation);
-    native.sendOutcome(operation.id, JSON.stringify(outcome), handled);
+    runOperation(server, operation).then(({ outcome, handled }) => {
+      native.sendOutcome(operation.id, JSON.stringify(outcome), handled);
+    }, fail).catch(fail);
   }
   process.exit(0);
 }

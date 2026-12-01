@@ -516,6 +516,15 @@ impl ControlClient {
         })
     }
 
+    /// A second handle on the same channel. The SDK waits for the next
+    /// operation on one handle and sends outcomes on the other, so an
+    /// operation can finish while the SDK waits for the next one.
+    pub fn try_clone(&self) -> Result<ControlClient, ServeError> {
+        Ok(ControlClient {
+            stream: self.stream.try_clone()?,
+        })
+    }
+
     /// The next operation to run, or `None` when the CLI is done.
     pub fn next_operation(&mut self) -> Result<Option<RunOperation>, ServeError> {
         match read_frame::<CliMessage>(&mut self.stream)? {
