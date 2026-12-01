@@ -120,6 +120,20 @@ expect() {
   fi
 }
 
+# keep_fixed ID: keep decides with seeded replay too, so a fix that changes a
+# database or cache call can become a kept check (step 12 trial). The kept
+# file is removed again: the script leaves no new kept check.
+keep_fixed() {
+  local kept="$DIR/reproit/kept/$1.json" out
+  out="$(cd "$DIR" && "$REPROIT" keep --json "$1" 2>&1)" || true
+  if [ -f "$kept" ] && jq -e '.expected.status < 500' "$kept" >/dev/null; then
+    expect "the kept check of the fix" "$1" fixed true
+  else
+    fail_step "keep of the fixed $1: $(tail -2 <<<"$out")"
+  fi
+  rm -f "${kept:?}"
+}
+
 # use_servers containers|local: the servers that the next checks start.
 use_servers() {
   cp "$WORK/reproit.toml" "$DIR/reproit.toml"
@@ -153,6 +167,7 @@ checks() {
   expect "stale summary after the BUG E edit" "$STALE" still_fails true
   (cd "$DIR" && fix_f) || fail_step "the BUG F edit did not apply"
   expect "stale summary after the BUG F edit" "$STALE" fixed true
+  keep_fixed "$STALE"
   (cd "$DIR" && incomplete_read) || fail_step "the INCOMPLETE edit did not apply"
   expect "race with a read of an unseeded row" "$RACE" incomplete true
   (cd "$DIR" && restore_source)
