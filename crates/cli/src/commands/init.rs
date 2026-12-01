@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use reproit_record::config::{Config, FILE_NAME, JsonPath, Sink, SinkLocation};
 use serde_json::{Value, json};
 
-use crate::commands::print_json;
+use crate::commands::print;
 use crate::error::CliError;
 
 #[derive(clap::Args, Debug)]
@@ -122,28 +122,27 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     }
     let config = Config::load(&dir.join(FILE_NAME)).ok();
     let rule = config.and_then(|config| config.sink.as_ref().and_then(lifecycle));
-    if json {
-        print_json(&json!({
-            "written": written, "start": start, "notes": notes, "unhooked": unhooked,
-            "lifecycle": rule.map(|(rule, apply)| json!({ "rule": rule, "apply": apply })),
-        }));
-        return Ok(ExitCode::SUCCESS);
-    }
-    if let Some((rule, apply)) = rule {
-        let rule = serde_json::to_string_pretty(&rule).unwrap_or_default();
-        println!(
-            "Lifecycle rule for the sink bucket. Save it as reproit-lifecycle.json:\n{rule}\n\
-             Apply it with: {apply}\nThis replaces the rules the bucket has. Merge them first. \
-             The rule does not cover triaged/, so captures of a triaged failure stay."
-        );
-    }
-    let why = "does I/O that Repro It does not record. Replay reports it as diverged";
-    let wrote = written.iter().map(|path| format!("wrote {path}"));
-    let notes = notes.iter().map(ToString::to_string);
-    let warnings = unhooked.iter().map(|name| format!("warning: {name} {why}"));
-    for line in wrote.chain(notes).chain(warnings) {
-        println!("{line}");
-    }
+    let report = json!({
+        "written": written, "start": start, "notes": notes, "unhooked": unhooked,
+        "lifecycle": rule.as_ref().map(|(rule, apply)| json!({ "rule": rule, "apply": apply })),
+    });
+    print(json, &report, |_| {
+        if let Some((rule, apply)) = rule {
+            let rule = serde_json::to_string_pretty(&rule).unwrap_or_default();
+            println!(
+                "Lifecycle rule for the sink bucket. Save it as reproit-lifecycle.json:\n{rule}\n\
+                 Apply it with: {apply}\nThis replaces the rules the bucket has. Merge them \
+                 first. The rule does not cover triaged/, so captures of a triaged failure stay."
+            );
+        }
+        let why = "does I/O that Repro It does not record. Replay reports it as diverged";
+        let wrote = written.iter().map(|path| format!("wrote {path}"));
+        let notes = notes.iter().map(ToString::to_string);
+        let warnings = unhooked.iter().map(|name| format!("warning: {name} {why}"));
+        for line in wrote.chain(notes).chain(warnings) {
+            println!("{line}");
+        }
+    });
     Ok(ExitCode::SUCCESS)
 }
 

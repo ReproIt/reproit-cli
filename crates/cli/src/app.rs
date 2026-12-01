@@ -11,10 +11,10 @@ use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use reproit_engine::compare::ReplayEnd;
+use reproit_engine::compare::{Comparison, ReplayEnd, compare};
 use reproit_engine::matcher::Matcher;
 use reproit_engine::serve::{
-    ControlChannel, ENV_MODE, ENV_SOCKET, ENV_TOKEN, Ran, ReplayServer, SeededCalls, ServeError,
+    ControlChannel, ENV_MODE, ENV_SOCKET, ENV_TOKEN, Ran, ReplayServer, ServeError,
 };
 use reproit_record::{Capture, Operation, OperationId, OperationKind};
 use serde_json::Value;
@@ -23,6 +23,7 @@ use crate::config::Project;
 use crate::crash;
 use crate::error::CliError;
 use crate::sandbox;
+use crate::seeded::Run;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
@@ -44,13 +45,18 @@ pub struct ReplayFlags {
 }
 
 impl ReplayFlags {
-    pub fn prepare(&self, project: &Project) -> Result<ReplayOptions, CliError> {
+    pub fn prepare<'a>(&self, project: &'a Project) -> Result<Replay<'a>, CliError> {
         if !self.no_build {
             build(project)?;
         }
-        Ok(ReplayOptions {
+        Ok(Replay {
+            project,
             sandbox: !self.no_sandbox,
-            ..ReplayOptions::default()
+            wrapper: Vec::new(),
+            launcher: Vec::new(),
+            program_args: Vec::new(),
+            overrides: Vec::new(),
+            interactive: false,
         })
     }
 }
@@ -61,11 +67,10 @@ pub fn build(project: &Project) -> Result<(), CliError> {
     };
     let status = shell(project, build).stdout(Stdio::null()).status();
     let status = status.map_err(|e| CliError::Build(format!("cannot run {build:?}: {e}")))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(CliError::Build(format!("{build:?} exited with {status}")))
+    if !status.success() {
+        return Err(CliError::Build(format!("{build:?} exited with {status}")));
     }
+    Ok(())
 }
 
 /// A shell command from `reproit.toml`, run in the project root.
@@ -94,8 +99,9 @@ pub struct Override {
     pub result: Value,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct ReplayOptions {
+/// How to replay captures of a project, after its build.
+pub struct Replay<'a> {
+    pub project: &'a Project,
     pub sandbox: bool,
     /// The debugger command that starts the sandboxed app, for `reproit debug`.
     pub wrapper: Vec<String>,
@@ -108,133 +114,115 @@ pub struct ReplayOptions {
     pub interactive: bool,
 }
 
-/// Seeded replay (decisions 94 and 95): what a replay needs besides the
-/// recording.
-pub trait Seeding {
-    /// Starts the relays to the servers in the replay directory, and gives
-    /// the app's seeded environment.
-    fn prepare(&self, dir: &Path) -> Result<Vec<(&'static str, String)>, String>;
-    /// Writes the recorded state, after the app's startup made the schema.
-    fn seed(&self) -> Result<(), String>;
-    /// Takes the live calls of the replay when it ends.
-    fn finish(&self, calls: SeededCalls);
-}
-
-pub fn replay(
-    project: &Project,
-    capture: &Capture,
-    options: &ReplayOptions,
-) -> Result<ReplayEnd, CliError> {
-    Ok(replay_with(project, capture, options, None)?.0)
-}
-
-/// A replay, and whether a database or cache call had no recording, which
-/// seeded replay can still check. With `seeding`, the replay is seeded.
-pub fn replay_with(
-    project: &Project,
-    capture: &Capture,
-    options: &ReplayOptions,
-    seeding: Option<&dyn Seeding>,
-) -> Result<(ReplayEnd, bool), CliError> {
-    let dir = tempfile::Builder::new().prefix("reproit-").tempdir();
-    let dir = dir.map_err(|e| CliError::io("temporary directory", &e))?;
-    let token = random_token();
-    let mut matcher = Matcher::new(capture);
-    matcher.seeded = seeding.is_some();
-    for item in &options.overrides {
-        matcher
-            .set_result(&item.operation, item.seq, item.result.clone())
-            .map_err(CliError::Usage)?;
+impl Replay<'_> {
+    /// A strict replay, and its outcome compared with the expected one.
+    pub fn run(&self, capture: &Capture) -> Result<(ReplayEnd, Comparison), CliError> {
+        let (end, comparison, _) = self.run_with(capture, None)?;
+        Ok((end, comparison))
     }
-    let server = ReplayServer::bind(&dir.path().join("r.sock"), token.clone(), matcher)
-        .map_err(|e| CliError::Replay(e.to_string()))?;
-    let seeded_env = match seeding {
-        Some(seeding) => seeding.prepare(dir.path()).map_err(CliError::Replay)?,
-        None => Vec::new(),
-    };
-    let mut child = start(project, options, dir.path(), &token, &seeded_env)?;
-    let end = drive(&server, capture, options, &mut child, dir.path(), seeding);
-    if wait_up_to(&mut child, EXIT_GRACE).is_none() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    if let Some(seeding) = seeding {
-        seeding.finish(server.seeded_calls());
-    }
-    Ok((end, server.diverged_at_state()))
-}
 
-/// Starts the app with the replay socket `r.sock` and the log `app.log` in
-/// `dir`.
-fn start(
-    project: &Project,
-    options: &ReplayOptions,
-    dir: &Path,
-    token: &str,
-    seeded_env: &[(&str, String)],
-) -> Result<Child, CliError> {
-    let mut argv = project.start_argv()?;
-    argv.splice(1..1, options.program_args.iter().cloned());
-    argv.splice(0..0, options.launcher.iter().cloned());
-    let sandboxed = sandbox::command(&argv, dir, &project.root, options.sandbox)?;
-    // The debugger runs outside the sandbox and starts the sandboxed app.
-    let mut command = match options.wrapper.split_first() {
-        None => sandboxed,
-        Some((debugger, debugger_args)) => {
-            let mut wrapped = Command::new(debugger);
-            wrapped.args(debugger_args).arg(sandboxed.get_program());
-            wrapped.args(sandboxed.get_args());
-            wrapped
+    /// A replay, its comparison, and whether a database or cache call had no
+    /// recording, which seeded replay can still check. With `seeding`, the
+    /// replay is seeded.
+    pub fn run_with(
+        &self,
+        capture: &Capture,
+        seeding: Option<&Run>,
+    ) -> Result<(ReplayEnd, Comparison, bool), CliError> {
+        let dir = tempfile::Builder::new().prefix("reproit-").tempdir();
+        let dir = dir.map_err(|e| CliError::io("temporary directory", &e))?;
+        let token = random_token();
+        let mut matcher = Matcher::new(capture);
+        matcher.seeded = seeding.is_some();
+        for item in &self.overrides {
+            let set = matcher.set_result(&item.operation, item.seq, item.result.clone());
+            set.map_err(CliError::Usage)?;
         }
-    };
-    // The app sees only what it needs to start. A hooked read returns the
-    // recorded mask, and an unhooked read finds no real secret.
-    let kept_env = KEPT_ENV.split_whitespace();
-    let kept_env = kept_env.filter_map(|name| Some((name, std::env::var_os(name)?)));
-    command
-        .env_clear()
-        .envs(kept_env)
-        .current_dir(&project.root)
-        .env(ENV_MODE, "replay")
-        .env(ENV_SOCKET, dir.join("r.sock"))
-        .env(ENV_TOKEN, token)
-        .envs(seeded_env.iter().map(|(name, value)| (*name, value)))
-        .env_remove("REPROIT_FAULT");
-    if !options.interactive {
-        let file = File::create(dir.join("app.log")).map_err(|e| CliError::io("app log", &e))?;
-        let copy = file.try_clone().map_err(|e| CliError::io("app log", &e))?;
-        command.stdin(Stdio::null()).stdout(file).stderr(copy);
+        let server = ReplayServer::bind(&dir.path().join("r.sock"), token.clone(), matcher)
+            .map_err(|e| CliError::Replay(e.to_string()))?;
+        let seeded_env = match seeding {
+            Some(seeding) => seeding.prepare(dir.path()).map_err(CliError::Replay)?,
+            None => Vec::new(),
+        };
+        let mut child = self.start(dir.path(), &token, &seeded_env)?;
+        let end = self.drive(&server, capture, &mut child, dir.path(), seeding);
+        if wait_up_to(&mut child, EXIT_GRACE).is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(seeding) = seeding {
+            seeding.finish(server.seeded_calls());
+        }
+        let comparison = compare(capture, &end, &self.project.config.compare.ignore);
+        Ok((end, comparison, server.diverged_at_state()))
     }
-    command
-        .spawn()
-        .map_err(|e| CliError::Replay(format!("cannot start {:?}: {e}", argv.join(" "))))
-}
 
-/// Waits for the app's startup, then runs the operations.
-fn drive(
-    server: &ReplayServer,
-    capture: &Capture,
-    options: &ReplayOptions,
-    child: &mut Child,
-    dir: &Path,
-    seeding: Option<&dyn Seeding>,
-) -> ReplayEnd {
-    let log = &dir.join("app.log");
-    let (startup_limit, operation_limit) = if options.interactive {
-        (Duration::from_hours(24), Duration::from_hours(24))
-    } else {
-        (STARTUP_TIMEOUT, OPERATION_TIMEOUT)
-    };
-    let mut control = match accept(server, child, startup_limit) {
-        Ok(control) => control,
-        Err(reason) => return crashed(server, 0, &reason, log),
-    };
-    let end = match seeding {
-        None => drive_strict(server, capture, &mut control, child, log, operation_limit),
-        Some(seeding) => drive_seeded(server, capture, &mut control, log, seeding),
-    };
-    control.shutdown();
-    end
+    /// Starts the app with the replay socket `r.sock` and the log `app.log`
+    /// in `dir`.
+    fn start(&self, dir: &Path, token: &str, seeded: &[(&str, String)]) -> Result<Child, CliError> {
+        let mut argv = self.project.start_argv()?;
+        argv.splice(1..1, self.program_args.iter().cloned());
+        argv.splice(0..0, self.launcher.iter().cloned());
+        let sandboxed = sandbox::command(&argv, dir, &self.project.root, self.sandbox)?;
+        // The debugger runs outside the sandbox and starts the sandboxed app.
+        let mut command = match self.wrapper.split_first() {
+            None => sandboxed,
+            Some((debugger, debugger_args)) => {
+                let mut wrapped = Command::new(debugger);
+                wrapped.args(debugger_args).arg(sandboxed.get_program());
+                wrapped.args(sandboxed.get_args());
+                wrapped
+            }
+        };
+        // The app sees only what it needs to start. A hooked read returns the
+        // recorded mask, and an unhooked read finds no real secret.
+        let kept_env = KEPT_ENV.split_whitespace();
+        let kept_env = kept_env.filter_map(|name| Some((name, std::env::var_os(name)?)));
+        command
+            .env_clear()
+            .envs(kept_env)
+            .current_dir(&self.project.root)
+            .env(ENV_MODE, "replay")
+            .env(ENV_SOCKET, dir.join("r.sock"))
+            .env(ENV_TOKEN, token)
+            .envs(seeded.iter().map(|(name, value)| (*name, value)))
+            .env_remove("REPROIT_FAULT");
+        if !self.interactive {
+            let file =
+                File::create(dir.join("app.log")).map_err(|e| CliError::io("app log", &e))?;
+            let copy = file.try_clone().map_err(|e| CliError::io("app log", &e))?;
+            command.stdin(Stdio::null()).stdout(file).stderr(copy);
+        }
+        let spawned = command.spawn();
+        spawned.map_err(|e| CliError::Replay(format!("cannot start {:?}: {e}", argv.join(" "))))
+    }
+
+    /// Waits for the app's startup, then runs the operations.
+    fn drive(
+        &self,
+        server: &ReplayServer,
+        capture: &Capture,
+        child: &mut Child,
+        dir: &Path,
+        seeding: Option<&Run>,
+    ) -> ReplayEnd {
+        let log = &dir.join("app.log");
+        let (startup_limit, operation_limit) = if self.interactive {
+            (Duration::from_hours(24), Duration::from_hours(24))
+        } else {
+            (STARTUP_TIMEOUT, OPERATION_TIMEOUT)
+        };
+        let mut control = match accept(server, child, startup_limit) {
+            Ok(control) => control,
+            Err(reason) => return crashed(server, 0, &reason, log),
+        };
+        let end = match seeding {
+            None => drive_strict(server, capture, &mut control, child, log, operation_limit),
+            Some(seeding) => drive_seeded(server, capture, &mut control, log, seeding),
+        };
+        control.shutdown();
+        end
+    }
 }
 
 fn drive_strict(
@@ -276,10 +264,8 @@ fn drive_strict(
             }
         }
     };
-    let end = match server.divergence_since(before) {
-        Some(reason) => ReplayEnd::Diverged(reason),
-        None => end,
-    };
+    let diverged = server.divergence_since(before);
+    let end = diverged.map_or(end, ReplayEnd::Diverged);
     match prefix_divergence {
         Some(reason) => ReplayEnd::AfterPrefixDivergence {
             reason,
@@ -297,7 +283,7 @@ fn drive_seeded(
     capture: &Capture,
     control: &mut ControlChannel,
     log: &Path,
-    seeding: &dyn Seeding,
+    seeding: &Run,
 ) -> ReplayEnd {
     if let Err(reason) = seeding.seed() {
         return ReplayEnd::Crashed(format!("seeding the database failed: {reason}"));
@@ -347,7 +333,7 @@ fn outcome(ran: Ran) -> ReplayEnd {
 }
 
 /// The prefix operations the CLI runs. A task runs inside its parent.
-fn driven(capture: &Capture) -> impl Iterator<Item = &Operation> {
+pub fn driven(capture: &Capture) -> impl Iterator<Item = &Operation> {
     capture.prefix.iter().filter(|operation| {
         matches!(
             operation.kind(),
@@ -384,10 +370,11 @@ fn accept(
 /// The end of a replay that stopped. A call without a recording since the
 /// `since`-th one is the cause, else the app log tells.
 fn crashed(server: &ReplayServer, since: usize, reason: &str, log: &Path) -> ReplayEnd {
-    match server.divergence_since(since) {
-        Some(divergence) => ReplayEnd::Diverged(divergence),
-        None => ReplayEnd::Crashed(with_log(reason, log)),
-    }
+    let diverged = server.divergence_since(since);
+    diverged.map_or_else(
+        || ReplayEnd::Crashed(with_log(reason, log)),
+        ReplayEnd::Diverged,
+    )
 }
 
 /// `reason`, then the last lines of the app log when it has any.

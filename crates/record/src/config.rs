@@ -3,7 +3,7 @@
 //! file through this one parser.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::limits::{
     JOURNAL_MIB, JOURNAL_MIB_MAX, JOURNAL_MIB_MIN, RETENTION_DAYS, RETENTION_DAYS_MAX,
@@ -45,13 +45,11 @@ pub struct Seeded {
 
 /// `[capture]`: which operations count as failures.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct CaptureRules {
     /// An error-level log inside an operation is a failure.
-    #[serde(default = "enabled")]
     pub error_logs: bool,
     /// The crash journal size in MiB, `JOURNAL_MIB_MIN` to `JOURNAL_MIB_MAX`.
-    #[serde(default = "journal_mib")]
     pub journal_mib: u32,
 }
 
@@ -62,14 +60,6 @@ impl Default for CaptureRules {
             journal_mib: JOURNAL_MIB,
         }
     }
-}
-
-fn enabled() -> bool {
-    true
-}
-
-fn journal_mib() -> u32 {
-    JOURNAL_MIB
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -177,10 +167,8 @@ impl Sink {
 
     /// The `N - 1` names after `scheme`, then the prefix as the last item.
     fn names<const N: usize>(&self, scheme: &str) -> Result<[String; N], ConfigError> {
-        let rest = self
-            .url
-            .strip_prefix(scheme)
-            .ok_or_else(|| self.invalid(&format!("expected {scheme}")))?;
+        let rest = self.url.strip_prefix(scheme);
+        let rest = rest.ok_or_else(|| self.invalid(&format!("expected {scheme}")))?;
         let mut parts = [""; N];
         for (part, text) in parts.iter_mut().zip(rest.splitn(N, '/')) {
             *part = text;
@@ -203,10 +191,8 @@ impl Sink {
 /// A bucket, account, container, or prefix segment: ASCII letters, digits,
 /// `-`, `_`, and `.`, but not `.` or `..`.
 fn valid_name(name: &str) -> bool {
-    !matches!(name, "" | "." | "..")
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    let valid = |b: u8| b.is_ascii_alphanumeric() || b"-_.".contains(&b);
+    !matches!(name, "" | "." | "..") && name.bytes().all(valid)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
@@ -317,7 +303,9 @@ impl JsonPath {
             (Segment::Field(name), Value::Object(map)) => {
                 map.remove(name);
             }
-            (Segment::AnyDepth(name), value) => remove_any_depth(value, name),
+            (Segment::AnyDepth(name), value) => holders(value, name, &mut |map| {
+                map.remove(name);
+            }),
             (Segment::Index(index), Value::Array(items)) if *index < items.len() => {
                 items.remove(*index);
             }
@@ -343,7 +331,8 @@ fn visit_segments(value: &mut Value, segments: &[Segment], visit: &mut dyn FnMut
             None
         }
         (Segment::AnyDepth(name), value) => {
-            visit_any_depth(value, name, rest, visit);
+            let mut found = |map: &mut Map<_, _>| visit_segments(&mut map[name], rest, visit);
+            holders(value, name, &mut found);
             None
         }
         _ => None,
@@ -353,43 +342,22 @@ fn visit_segments(value: &mut Value, segments: &[Segment], visit: &mut dyn FnMut
     }
 }
 
-/// Visits each value under the key `name` at any depth, but not below a match.
-fn visit_any_depth(
-    value: &mut Value,
-    name: &str,
-    rest: &[Segment],
-    visit: &mut dyn FnMut(&mut Value),
-) {
-    match value {
+/// Calls `found` with each object that holds the key `name`, at any depth,
+/// but not below a match. `found` may index the object by `name`.
+fn holders(value: &mut Value, name: &str, found: &mut dyn FnMut(&mut Map<String, Value>)) {
+    let children = match value {
         Value::Object(map) => {
-            for (key, child) in map.iter_mut() {
-                if key == name {
-                    visit_segments(child, rest, visit);
-                } else {
-                    visit_any_depth(child, name, rest, visit);
-                }
+            if map.contains_key(name) {
+                found(map);
             }
+            let others = map.iter_mut().filter(|(key, _)| *key != name);
+            others.map(|(_, child)| child).collect()
         }
-        Value::Array(items) => {
-            for child in items {
-                visit_any_depth(child, name, rest, visit);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn remove_any_depth(value: &mut Value, name: &str) {
-    match value {
-        Value::Object(map) => {
-            map.remove(name);
-            map.values_mut()
-                .for_each(|child| remove_any_depth(child, name));
-        }
-        Value::Array(items) => items
-            .iter_mut()
-            .for_each(|child| remove_any_depth(child, name)),
-        _ => {}
+        Value::Array(items) => items.iter_mut().collect(),
+        _ => Vec::new(),
+    };
+    for child in children {
+        holders(child, name, found);
     }
 }
 
@@ -419,13 +387,11 @@ fn parse_path(text: &str) -> Result<Vec<Segment>, String> {
             take_name(after, Segment::Field)?
         } else if let Some(after) = rest.strip_prefix('[') {
             let (inside, tail) = after.split_once(']').ok_or("has an unclosed [")?;
-            match inside {
-                "*" => (Segment::AllItems, tail),
-                index => (
-                    Segment::Index(index.parse().map_err(|_| "has a bad index")?),
-                    tail,
-                ),
-            }
+            let segment = match inside {
+                "*" => Segment::AllItems,
+                index => Segment::Index(index.parse().map_err(|_| "has a bad index")?),
+            };
+            (segment, tail)
         } else {
             return Err(format!("unexpected text {rest:?}"));
         };
@@ -683,6 +649,16 @@ fields = ["$.email", "$.password"]
         assert_eq!(value["items"][0]["owner"], serde_json::json!({}));
         path("$.email").remove(&mut value);
         assert!(value.get("email").is_none());
+        let mut nested = serde_json::json!({
+            "a": {"email": {"email": 1}, "b": [{"email": 2}, {"c": 3}]},
+            "email": 4,
+        });
+        let mut seen = Vec::new();
+        path("$..email").visit_mut(&mut nested, &mut |found| seen.push(found.clone()));
+        // A match is visited, but not the same key below it.
+        assert_eq!(seen.len(), 3);
+        path("$..email").remove(&mut nested);
+        assert_eq!(nested, serde_json::json!({"a": {"b": [{}, {"c": 3}]}}));
     }
 
     #[test]

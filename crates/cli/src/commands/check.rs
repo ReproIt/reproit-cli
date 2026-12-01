@@ -5,13 +5,12 @@
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
-use reproit_engine::compare::compare;
 use reproit_record::limits::STALE_COMMITS;
 use reproit_record::{Capture, Label, Verdict};
 use serde::Serialize;
 
-use crate::app::{self, ReplayFlags, ReplayOptions};
-use crate::commands::print_json;
+use crate::app::{Replay, ReplayFlags};
+use crate::commands::print;
 use crate::config::Project;
 use crate::error::CliError;
 use crate::seeded;
@@ -48,50 +47,47 @@ pub struct CheckResult {
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
     let captures = selected(&project, &args.ids)?;
-    let options = args.replay.prepare(&project)?;
+    let replay = args.replay.prepare(&project)?;
     let mut results = Vec::new();
     for (capture, source) in &captures {
-        let result = check_one(&project, capture, source, &options, args.seeded)?;
+        let result = check_one(&replay, capture, source, args.seeded)?;
         if !json {
             print_result(&result);
         }
         results.push(result);
     }
     let failed = results.iter().filter(|result| result.blocks).count();
-    if json {
-        print_json(&results);
-    } else {
-        println!("{} checked, {failed} failed", results.len());
-    }
+    print(json, &results, |all| {
+        println!("{} checked, {failed} failed", all.len());
+    });
     Ok(ExitCode::from(u8::from(failed > 0)))
 }
 
 pub fn check_one(
-    project: &Project,
+    replay: &Replay,
     capture: &Capture,
     source: &Source,
-    options: &ReplayOptions,
     force_seeded: bool,
 ) -> Result<CheckResult, CliError> {
     let mut strict = None;
     if !force_seeded {
-        let (end, at_state) = app::replay_with(project, capture, options, None)?;
+        let (_, comparison, at_state) = replay.run_with(capture, None)?;
         // A changed database or cache call: seeded replay decides, for any
         // strict verdict. A changed write in the prefix (a cache delete) leaves
         // the target reading recorded state that the current code no longer
         // makes, so even `still_fails` can be wrong.
-        strict = (!at_state).then(|| compare(capture, &end, &project.config.compare.ignore));
+        strict = (!at_state).then_some(comparison);
     }
     let seeded = strict.is_none();
-    let comparison = strict.map_or_else(|| seeded::check(project, capture, options), Ok)?;
+    let comparison = strict.map_or_else(|| seeded::check(replay, capture), Ok)?;
     Ok(CheckResult {
         id: capture.id.to_string(),
         label: capture.label,
         route: capture.target.name.clone(),
-        blocks: blocks(project, comparison.verdict, source),
+        blocks: blocks(replay.project, comparison.verdict, source),
         verdict: comparison.verdict,
         detail: comparison.detail,
-        sandboxed: options.sandbox,
+        sandboxed: replay.sandbox,
         seeded,
     })
 }
@@ -117,9 +113,8 @@ fn commits_since_change(root: &Path, path: &Path) -> Option<u32> {
     };
     let file = path.to_str()?;
     let last = git(&["log", "-1", "--format=%H", "--", file]).filter(|sha| !sha.is_empty())?;
-    git(&["rev-list", "--count", &format!("{last}..HEAD")])?
-        .parse()
-        .ok()
+    let count = git(&["rev-list", "--count", &format!("{last}..HEAD")])?;
+    count.parse().ok()
 }
 
 pub fn selected(project: &Project, ids: &[String]) -> Result<Vec<(Capture, Source)>, CliError> {
@@ -145,7 +140,6 @@ fn print_result(result: &CheckResult) {
     }
 }
 
-/// The suffix for a result that ran without the network sandbox.
 pub fn sandbox_label(sandboxed: bool) -> &'static str {
     if sandboxed { "" } else { " (unsandboxed)" }
 }

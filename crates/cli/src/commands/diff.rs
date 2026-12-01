@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use reproit_engine::diff::{Diff, DiffError, diff_failure, diff_identity};
 use reproit_record::CaptureId;
 
-use crate::commands::{print_json, triage};
+use crate::commands::{print, triage};
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
@@ -19,21 +19,18 @@ pub struct Args {
 }
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
-    let diff = diff(&Project::find()?, args)?;
-    if json {
-        print_json(&diff);
-        return Ok(ExitCode::SUCCESS);
-    }
-    println!("failures:  {}", diff.failures.join(", "));
-    println!("successes: {}", diff.successes.join(", "));
-    for difference in &diff.differences {
-        println!("  {difference}");
-    }
-    match (diff.differences.len(), diff.omitted) {
-        (0, _) => println!("no field separates the failures from the successes"),
-        (_, 0) => {}
-        (_, omitted) => println!("  {omitted} more differences are not shown"),
-    }
+    print(json, &diff(&Project::find()?, args)?, |diff| {
+        println!("failures:  {}", diff.failures.join(", "));
+        println!("successes: {}", diff.successes.join(", "));
+        for difference in &diff.differences {
+            println!("  {difference}");
+        }
+        match (diff.differences.len(), diff.omitted) {
+            (0, _) => println!("no field separates the failures from the successes"),
+            (_, 0) => {}
+            (_, omitted) => println!("  {omitted} more differences are not shown"),
+        }
+    });
     Ok(ExitCode::SUCCESS)
 }
 

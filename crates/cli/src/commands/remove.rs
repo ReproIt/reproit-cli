@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use serde::Serialize;
 
-use crate::commands::print_json;
+use crate::commands::print;
 use crate::config::Project;
 use crate::error::CliError;
 
@@ -27,18 +27,15 @@ pub struct RemoveReport {
 }
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
-    let report = remove_one(&Project::find()?, args)?;
-    if json {
-        print_json(&report);
-        return Ok(ExitCode::SUCCESS);
-    }
-    if report.kept {
-        let reason = report.reason.as_deref().unwrap_or("");
-        println!("removed kept check {} ({reason})", report.id);
-    }
-    if report.capture {
-        println!("removed capture {} from the sink", report.id);
-    }
+    print(json, &remove_one(&Project::find()?, args)?, |report| {
+        if report.kept {
+            let reason = report.reason.as_deref().unwrap_or("");
+            println!("removed kept check {} ({reason})", report.id);
+        }
+        if report.capture {
+            println!("removed capture {} from the sink", report.id);
+        }
+    });
     Ok(ExitCode::SUCCESS)
 }
 
@@ -48,9 +45,8 @@ pub fn remove_one(project: &Project, args: &Args) -> Result<RemoveReport, CliErr
     let kept_path = project.kept_path(id);
     let kept = kept_path.is_file();
     if kept && reason.is_none_or(|r| r.trim().is_empty()) {
-        return Err(CliError::Usage(format!(
-            "{id} is a kept check: give --reason"
-        )));
+        let message = format!("{id} is a kept check: give --reason");
+        return Err(CliError::Usage(message));
     }
     let store = project.store()?;
     let key = crate::sink::stored_key(&store, id)?.map(|(key, _)| key);

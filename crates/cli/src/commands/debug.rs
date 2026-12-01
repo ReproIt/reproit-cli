@@ -14,12 +14,12 @@
 
 use std::process::ExitCode;
 
-use reproit_engine::compare::compare;
+use reproit_engine::compare::Comparison;
 use reproit_record::{OperationId, config::shell_split};
 use serde_json::Value;
 
 use crate::app::{self, Override, ReplayFlags};
-use crate::commands::{check, print_json};
+use crate::commands::{check, print};
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
@@ -46,37 +46,34 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let target = &capture.target.id;
     let overrides = args.set.iter().map(|text| parse_override(text, target));
     let overrides = overrides.collect::<Result<Vec<_>, _>>()?;
-    let mut options = args.replay.prepare(&project)?;
+    let mut replay = args.replay.prepare(&project)?;
     let is_node = app::is_node(&project.start_argv()?[0]);
-    options.sandbox &= !is_node;
-    options.overrides = overrides;
-    options.interactive = true;
+    replay.sandbox &= !is_node;
+    replay.overrides = overrides;
+    replay.interactive = true;
     if args.rr {
         if !cfg!(target_os = "linux") {
             return Err(CliError::Usage("--rr needs Linux".into()));
         }
         // rr runs inside the sandbox, so the trace starts at the app itself.
-        options.launcher = vec!["rr".into(), "record".into()];
+        replay.launcher = vec!["rr".into(), "record".into()];
     } else if is_node && !args.no_debugger {
-        options.program_args = vec!["--inspect=127.0.0.1:9229".into()];
+        replay.program_args = vec!["--inspect=127.0.0.1:9229".into()];
     } else if !args.no_debugger {
-        options.wrapper = debugger()?;
+        replay.wrapper = debugger()?;
     }
-    let end = app::replay(&project, &capture, &options)?;
-    let comparison = compare(&capture, &end, &project.config.compare.ignore);
-    let (id, verdict, detail) = (&capture.id, comparison.verdict, comparison.detail);
-    let sandboxed = options.sandbox;
-    if json {
-        print_json(&serde_json::json!({
-            "id": id, "verdict": verdict, "detail": detail, "sandboxed": sandboxed,
-        }));
-        return Ok(ExitCode::SUCCESS);
-    }
-    let label = check::sandbox_label(sandboxed);
-    println!("{id} {verdict}{label}: {detail}");
-    if args.rr {
-        println!("debug the recording with `rr replay`");
-    }
+    let (_, Comparison { verdict, detail }) = replay.run(&capture)?;
+    let (id, sandboxed) = (&capture.id, replay.sandbox);
+    let report = serde_json::json!({
+        "id": id, "verdict": verdict, "detail": detail, "sandboxed": sandboxed,
+    });
+    print(json, &report, |_| {
+        let label = check::sandbox_label(sandboxed);
+        println!("{id} {verdict}{label}: {detail}");
+        if args.rr {
+            println!("debug the recording with `rr replay`");
+        }
+    });
     Ok(ExitCode::SUCCESS)
 }
 

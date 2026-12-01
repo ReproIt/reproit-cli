@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use reproit_record::{Capture, Label};
 use serde::Serialize;
 
-use crate::commands::print_json;
+use crate::commands::print;
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
@@ -52,16 +52,13 @@ pub fn rows(project: &Project, args: &Args) -> Result<Vec<Row>, CliError> {
 }
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
-    let rows = rows(&Project::find()?, args)?;
-    if json {
-        print_json(&rows);
-        return Ok(ExitCode::SUCCESS);
-    }
-    for row in &rows {
-        let (id, label, status, route) = (&row.id, row.label.as_str(), row.status, &row.route);
-        let error = row.error.as_deref().unwrap_or("");
-        println!("{id:<34} {label:<8} {status:>3} {route:<34} {error}");
-    }
-    println!("{} captures", rows.len());
+    print(json, &rows(&Project::find()?, args)?, |rows| {
+        for row in rows {
+            let (id, label, status, route) = (&row.id, row.label.as_str(), row.status, &row.route);
+            let error = row.error.as_deref().unwrap_or("");
+            println!("{id:<34} {label:<8} {status:>3} {route:<34} {error}");
+        }
+        println!("{} captures", rows.len());
+    });
     Ok(ExitCode::SUCCESS)
 }

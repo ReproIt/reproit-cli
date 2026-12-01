@@ -180,8 +180,7 @@ impl Call {
             Call::Clock { source } => format!("clock {source}"),
             Call::Random { bytes } => format!("random {bytes} bytes"),
             Call::Timer { delay_ms } => format!("timer {delay_ms} ms"),
-            Call::Env { name } => format!("env {name}"),
-            Call::Crypto { op, .. } => format!("crypto {op}"),
+            Call::Env { .. } | Call::Crypto { .. } => self.shape(),
             Call::Spawn { child } => format!("spawn {child}"),
         };
         text.chars().take(400).collect()

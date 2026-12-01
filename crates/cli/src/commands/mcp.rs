@@ -7,12 +7,11 @@
 use std::io::{BufRead, Read, Write};
 use std::process::ExitCode;
 
-use reproit_engine::compare::compare;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::app::{self, ReplayOptions};
+use crate::app::ReplayFlags;
 use crate::commands::{check, debug, diff, keep, list, port, remove, triage, want};
 use crate::config::Project;
 use crate::error::CliError;
@@ -113,11 +112,8 @@ fn handle(request: &Value) -> Option<Value> {
             json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
         }
         _ => {
-            return Some(error_reply(
-                &id,
-                -32601,
-                &format!("unknown method {method}"),
-            ));
+            let message = format!("unknown method {method}");
+            return Some(error_reply(&id, -32601, &message));
         }
     };
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
@@ -155,14 +151,13 @@ fn parse<T: DeserializeOwned>(arguments: &Value) -> Result<T, CliError> {
 
 fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
     let project = &Project::find()?;
-    let mut options = ReplayOptions {
-        sandbox: true,
-        ..ReplayOptions::default()
+    // Each tool that replays builds the app first, like the CLI without flags.
+    let replays = matches!(name, "replay" | "check" | "port" | "keep");
+    let flags = ReplayFlags {
+        no_build: !replays,
+        ..ReplayFlags::default()
     };
-    // Each tool that replays builds the app first, like the CLI without --no-build.
-    if matches!(name, "replay" | "check" | "port" | "keep") {
-        app::build(project)?;
-    }
+    let mut replay = flags.prepare(project)?;
     let value = match name {
         "list" => json!(list::rows(project, &parse(arguments)?)?),
         "get" => json!(sink::load(project, &parse::<Capture>(arguments)?.id)?.0),
@@ -179,24 +174,23 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
             let (capture, _) = sink::load(project, &id)?;
             let target = &capture.target.id;
             let overrides = set.iter().map(|text| debug::parse_override(text, target));
-            options.overrides = overrides.collect::<Result<_, _>>()?;
-            let end = app::replay(project, &capture, &options)?;
-            json!(compare(&capture, &end, &project.config.compare.ignore))
+            replay.overrides = overrides.collect::<Result<_, _>>()?;
+            json!(replay.run(&capture)?.1)
         }
         "check" => {
             let args: check::Args = parse(arguments)?;
             let selected = check::selected(project, &args.ids)?.into_iter();
-            let checked = selected.map(|(capture, source)| {
-                check::check_one(project, &capture, &source, &options, args.seeded)
-            });
+            let checked = selected
+                .map(|(capture, source)| check::check_one(&replay, &capture, &source, args.seeded));
             json!(checked.collect::<Result<Vec<_>, _>>()?)
         }
         "want" => json!(want::want(project, &parse(arguments)?)?),
-        "port" => json!(port::port_one(project, &parse(arguments)?, &options)?),
-        "keep" => {
-            let (capture, source) = sink::load(project, &parse::<Capture>(arguments)?.id)?;
-            json!(keep::keep_one(project, capture, &source, &options, true)?)
-        }
+        "port" => json!(port::port_one(&replay, &parse(arguments)?)?),
+        "keep" => json!(keep::keep_one(
+            &replay,
+            &parse::<Capture>(arguments)?.id,
+            true
+        )?),
         "remove" => json!(remove::remove_one(project, &parse(arguments)?)?),
         other => return Err(CliError::Usage(format!("unknown tool {other}"))),
     };

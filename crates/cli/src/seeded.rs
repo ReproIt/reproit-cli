@@ -12,21 +12,22 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use reproit_engine::compare::{Comparison, compare};
+use reproit_engine::compare::Comparison;
 use reproit_engine::seed::{Plan, Recorded, SCHEMA_QUERY, Schema};
 use reproit_engine::serve::{
     ENV_SEEDED_DATABASE, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS, SeededCalls,
 };
 use reproit_record::limits::{SEEDED_RUNS, SEEDED_TIME};
-use reproit_record::{Capture, OperationKind, Verdict, config};
+use reproit_record::{Capture, Verdict, config};
 
-use crate::app::{self, ReplayOptions, Seeding};
-use crate::config::Project;
+use crate::app::{self, Replay};
 use crate::error::CliError;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -37,25 +38,19 @@ const POSTGRES_FAST: &str = "-c fsync=off -c synchronous_commit=off -c full_page
 /// `redis-server` without persistence.
 const REDIS_ARGS: [&str; 4] = ["--save", "", "--appendonly", "no"];
 
-/// The verdict of seeded replay for one capture.
-pub fn check(
-    project: &Project,
-    capture: &Capture,
-    options: &ReplayOptions,
-) -> Result<Comparison, CliError> {
+pub fn check(replay: &Replay, capture: &Capture) -> Result<Comparison, CliError> {
     if cfg!(windows) {
         let detail = "seeded replay does not run on Windows (decision 97)";
         return Ok(verdict(Verdict::Unsupported, detail.into()));
     }
     let recorded = Recorded::of(capture);
     let major = recorded.major.unwrap_or(DEFAULT_MAJOR);
-    let servers = Servers::start(&project.config.seeded, major, true)?;
+    let servers = Servers::start(&replay.project.config.seeded, major, true)?;
     let runs = if overlaps(capture) { SEEDED_RUNS } else { 1 };
     let started = Instant::now();
-    let mut passed = 0;
-    let mut last = None;
+    let (mut passed, mut last) = (0, None);
     while passed < runs && started.elapsed() < SEEDED_TIME {
-        let mut comparison = one_run(project, capture, options, &servers, &recorded, passed)?;
+        let mut comparison = one_run(replay, capture, &servers, &recorded, passed)?;
         passed += 1;
         if !matches!(comparison.verdict, Verdict::Fixed | Verdict::Same) {
             comparison.detail = format!("{} (seeded run {passed} of {runs})", comparison.detail);
@@ -79,18 +74,15 @@ fn verdict(verdict: Verdict, detail: String) -> Comparison {
 
 /// True when two operations that replay runs overlapped in the recording.
 fn overlaps(capture: &Capture) -> bool {
-    let prefix = capture.prefix.iter();
-    let driven = prefix.filter(|op| op.kind() != OperationKind::Task);
-    let all = driven.chain([&capture.target]);
+    let all = app::driven(capture).chain([&capture.target]);
     let spans: Vec<_> = all.filter_map(|op| op.span).collect();
     let mut pairs = spans.iter().enumerate();
     pairs.any(|(i, a)| spans[i + 1..].iter().any(|b| a.overlaps(*b)))
 }
 
 fn one_run(
-    project: &Project,
+    replay: &Replay,
     capture: &Capture,
-    options: &ReplayOptions,
     servers: &Servers,
     recorded: &Recorded,
     index: usize,
@@ -98,8 +90,8 @@ fn one_run(
     let database = format!("run{index}");
     servers.psql("postgres", &format!("CREATE DATABASE {database};"))?;
     servers.redis("FLUSHALL\n")?;
-    if let Some(command) = &project.config.seeded.migrate {
-        let mut migrate = app::shell(project, command);
+    if let Some(command) = &replay.project.config.seeded.migrate {
+        let mut migrate = app::shell(replay.project, command);
         migrate.env("DATABASE_URL", servers.url(&database));
         output(&mut migrate, "", "[seeded] migrate")?;
     }
@@ -109,7 +101,7 @@ fn one_run(
         database,
         state: Mutex::default(),
     };
-    let (end, _) = app::replay_with(project, capture, options, Some(&run))?;
+    let (_, comparison, _) = replay.run_with(capture, Some(&run))?;
     let RunState { seeded, calls, .. } = run.state.into_inner().unwrap_or_default();
     let incomplete = match seeded {
         Some(Err(reason)) => return Err(CliError::Replay(format!("seeded replay: {reason}"))),
@@ -117,18 +109,16 @@ fn one_run(
         Some(Ok((schema, plan))) => plan.incomplete(&schema, &calls.calls),
         None => None,
     };
-    let comparison = compare(capture, &end, &project.config.compare.ignore);
-    match incomplete {
-        _ if matches!(comparison.verdict, Verdict::Diverged | Verdict::Unsupported) => {
-            Ok(comparison)
-        }
+    let decided = matches!(comparison.verdict, Verdict::Diverged | Verdict::Unsupported);
+    match incomplete.filter(|_| !decided) {
         Some(detail) => Ok(verdict(Verdict::Incomplete, detail)),
         None => Ok(comparison),
     }
 }
 
-/// One seeded run: the relays, then the state it wrote and saw.
-struct Run<'a> {
+/// One seeded run (decisions 94 and 95): what a replay needs besides the
+/// recording. The relays, then the state it wrote and saw.
+pub struct Run<'a> {
     servers: &'a Servers,
     recorded: &'a Recorded,
     database: String,
@@ -144,8 +134,10 @@ struct RunState {
     calls: SeededCalls,
 }
 
-impl Seeding for Run<'_> {
-    fn prepare(&self, dir: &Path) -> Result<Vec<(&'static str, String)>, String> {
+impl Run<'_> {
+    /// Starts the relays to the servers in the replay directory, and gives
+    /// the app's seeded environment.
+    pub fn prepare(&self, dir: &Path) -> Result<Vec<(&'static str, String)>, String> {
         let postgres = dir.join("pg");
         std::fs::create_dir(&postgres).map_err(|e| e.to_string())?;
         let redis = dir.join("redis.sock");
@@ -165,24 +157,26 @@ impl Seeding for Run<'_> {
         ])
     }
 
-    fn seed(&self) -> Result<(), String> {
-        let seeded = (|| {
-            let schema = Schema::parse(&self.servers.psql(&self.database, SCHEMA_QUERY)?)
-                .map_err(CliError::Replay)?;
+    /// Writes the recorded state, after the app's startup made the schema.
+    pub fn seed(&self) -> Result<(), String> {
+        let psql = |sql: &str| self.servers.psql(&self.database, sql);
+        let seeded = psql(SCHEMA_QUERY).and_then(|text| {
+            let schema = Schema::parse(&text).map_err(CliError::Replay)?;
             let plan = self.recorded.plan(&schema);
-            self.servers.psql(&self.database, &plan.sql)?;
+            psql(&plan.sql)?;
             if !plan.redis.is_empty() {
                 self.servers.redis(&plan.redis)?;
             }
-            Ok::<_, CliError>((schema, plan))
-        })();
+            Ok((schema, plan))
+        });
         let seeded = seeded.map_err(|e| e.to_string());
         let result = seeded.as_ref().map(|_| ()).map_err(Clone::clone);
         self.state.lock().map_err(|_| "seeded state lock")?.seeded = Some(seeded);
         result
     }
 
-    fn finish(&self, calls: SeededCalls) {
+    /// Takes the live calls of the replay when it ends.
+    pub fn finish(&self, calls: SeededCalls) {
         if let Ok(mut state) = self.state.lock() {
             state.calls = calls;
             #[cfg(unix)]
@@ -220,10 +214,8 @@ impl Servers {
     /// Containers when `containers` allows them and Docker or Podman runs,
     /// else the `[seeded]` binaries.
     fn start(seeded: &config::Seeded, major: u64, containers: bool) -> Result<Servers, CliError> {
-        let dir = tempfile::Builder::new()
-            .prefix("reproit-seeded-")
-            .tempdir()
-            .map_err(|e| CliError::io("temporary directory", &e))?;
+        let dir = tempfile::Builder::new().prefix("reproit-seeded-").tempdir();
+        let dir = dir.map_err(|e| CliError::io("temporary directory", &e))?;
         let runs = |tool: &&str| {
             let info = ["info", "--format", "{{.ServerVersion}}"];
             let status = || quiet(Command::new(tool).args(info)).status();
@@ -353,7 +345,11 @@ fn run_containers(tool: &str, major: u64, dir: tempfile::TempDir) -> Result<Serv
         command.args("-e POSTGRES_USER=reproit -e POSTGRES_HOST_AUTH_METHOD=trust".split(' '));
         let (mount, file) = socket.rsplit_once('/').unwrap_or_default();
         if linux {
-            open_permissions(&sockets)?;
+            // The container's server runs as another user, so it must create
+            // its socket in the mounted directory.
+            #[cfg(unix)]
+            std::fs::set_permissions(&sockets, std::fs::Permissions::from_mode(0o777))
+                .map_err(|e| CliError::io("seeded socket directory", &e))?;
             // `z` relabels the directory for SELinux hosts, so the container may
             // create its socket there. Other hosts ignore it.
             let volume = format!("{}:{mount}:z", sockets.display());
@@ -453,19 +449,6 @@ fn output(command: &mut Command, input: &str, what: &str) -> Result<String, CliE
     }
     let error = String::from_utf8_lossy(&output.stderr);
     Err(CliError::Replay(format!("{what} failed: {}", error.trim())))
-}
-
-/// The container's server runs as another user, so it must create its
-/// socket in the mounted directory.
-fn open_permissions(path: &Path) -> Result<(), CliError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o777))
-            .map_err(|e| CliError::io("seeded socket directory", &e))?;
-    }
-    let _ = path;
-    Ok(())
 }
 
 /// Copies bytes between the app's Unix socket and a server, so the app

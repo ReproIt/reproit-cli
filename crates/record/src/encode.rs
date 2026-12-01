@@ -63,11 +63,9 @@ fn scalar_json<T: Serialize + ?Sized>(value: &T) -> String {
 }
 
 fn check_size(size: usize) -> Result<(), DecodeError> {
-    if size > CAPTURE_BYTES {
-        return Err(DecodeError::TooLarge {
-            size,
-            limit: CAPTURE_BYTES,
-        });
+    let limit = CAPTURE_BYTES;
+    if size > limit {
+        return Err(DecodeError::TooLarge { size, limit });
     }
     Ok(())
 }
@@ -89,81 +87,70 @@ pub fn decode_capture(bytes: &[u8]) -> Result<Capture, DecodeError> {
 
 /// Checks every rule that the types alone cannot hold.
 pub fn validate(capture: &Capture) -> Result<(), DecodeError> {
-    let invalid = |message: String| Err(DecodeError::Invalid(message));
+    validate_capture(capture).map_err(DecodeError::Invalid)
+}
+
+fn validate_capture(capture: &Capture) -> Result<(), String> {
     if capture.startup.kind() != OperationKind::Startup {
-        return invalid("startup operation must have kind startup".into());
+        return Err("startup operation must have kind startup".into());
     }
-    if capture.prefix.len() > PREFIX_OPERATIONS {
-        return invalid(format!(
-            "prefix has {} operations, above the limit of {PREFIX_OPERATIONS}",
-            capture.prefix.len()
-        ));
-    }
-    if capture.children.len() > CHILD_OPERATIONS {
-        return invalid(format!(
-            "capture has {} child operations, above the limit of {CHILD_OPERATIONS}",
-            capture.children.len()
-        ));
-    }
+    let (prefix, children) = (capture.prefix.len(), capture.children.len());
+    at_most("prefix", prefix, "operations", PREFIX_OPERATIONS)?;
+    at_most("capture", children, "child operations", CHILD_OPERATIONS)?;
     let mut seen = std::collections::HashSet::new();
     for operation in capture.operations() {
         if !seen.insert(&operation.id) {
-            return invalid(format!("operation id {} is not unique", operation.id));
+            return Err(format!("operation id {} is not unique", operation.id));
         }
-        validate_operation(operation).map_err(DecodeError::Invalid)?;
+        validate_operation(operation)?;
     }
     for child in &capture.children {
         let Some(parent) = &child.parent else {
-            return invalid(format!("child operation {} has no parent", child.id));
+            return Err(format!("child operation {} has no parent", child.id));
         };
         if !seen.contains(parent) {
-            return invalid(format!(
-                "child operation {} has unknown parent {parent}",
-                child.id
-            ));
+            let id = &child.id;
+            return Err(format!("child operation {id} has unknown parent {parent}"));
         }
     }
     if let Input::Http { body, .. } = &capture.target.input
         && body.is_digest_only()
         && capture.replayability == Replayability::Complete
     {
-        return invalid("target body is stored as a digest only, so capture is incomplete".into());
+        return Err("target body is stored as a digest only, so capture is incomplete".into());
     }
     Ok(())
 }
 
+fn at_most(what: &str, count: usize, items: &str, limit: usize) -> Result<(), String> {
+    let message = format!("{what} has {count} {items}, above the limit of {limit}");
+    if count > limit { Err(message) } else { Ok(()) }
+}
+
 fn validate_operation(operation: &Operation) -> Result<(), String> {
-    let id = &operation.id;
+    let what = format!("operation {}", operation.id);
     if operation.name.chars().count() > TEXT_CHARS {
-        return Err(format!("operation {id} name is too long"));
+        return Err(format!("{what} name is too long"));
     }
     let effects = operation.effects.len();
-    if effects > EFFECTS_PER_OPERATION {
-        return Err(format!(
-            "operation {id} has {effects} effects, above the limit of {EFFECTS_PER_OPERATION}"
-        ));
-    }
+    at_most(&what, effects, "effects", EFFECTS_PER_OPERATION)?;
     for (index, effect) in operation.effects.iter().enumerate() {
-        if effect.seq as usize != index {
-            return Err(format!(
-                "operation {id} effect {index} has seq {}",
-                effect.seq
-            ));
+        let seq = effect.seq;
+        if seq as usize != index {
+            return Err(format!("{what} effect {index} has seq {seq}"));
         }
         if effect.call_key != effect.call.key() {
-            return Err(format!(
-                "operation {id} effect {index} has a wrong call key"
-            ));
+            return Err(format!("{what} effect {index} has a wrong call key"));
         }
     }
     if let Input::Http { body, .. } = &operation.input
         && !body.is_digest_only()
         && body.size() > BODY_BYTES as u64
     {
-        return Err(format!("operation {id} body is above its limit"));
+        return Err(format!("{what} body is above its limit"));
     }
     if operation.outcome.body_digest != operation.outcome.body.digest() {
-        return Err(format!("operation {id} outcome has a wrong body digest"));
+        return Err(format!("{what} outcome has a wrong body digest"));
     }
     Ok(())
 }

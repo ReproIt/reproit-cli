@@ -49,21 +49,20 @@ const CONTAINER_NAME: &str = "reproit.replay";
 const ALREADY_EXISTS: i32 = 0x8007_00B7_u32.cast_signed();
 
 pub fn run_helper(replay_dir: &Path, project_root: &Path, argv: &[String]) -> ExitCode {
-    match run(replay_dir, project_root, argv) {
-        Ok(code) => u8::try_from(code).map_or_else(
-            |_| {
-                // An NTSTATUS such as 0xC0000005 (an access violation). The
-                // CLI reads the full code to tell how the app crashed.
-                eprintln!("error: sandbox: the app ended with status {code:#010x}");
-                std::process::exit(i32::from_ne_bytes(code.to_ne_bytes()))
-            },
-            ExitCode::from,
-        ),
+    let code = match run(replay_dir, project_root, argv) {
+        Ok(code) => code,
         Err(reason) => {
             eprintln!("error: sandbox: {reason}");
-            ExitCode::from(126)
+            return ExitCode::from(126);
         }
+    };
+    if let Ok(small) = u8::try_from(code) {
+        return ExitCode::from(small);
     }
+    // An NTSTATUS such as 0xC0000005 (an access violation). The CLI reads the
+    // full code to tell how the app crashed.
+    eprintln!("error: sandbox: the app ended with status {code:#010x}");
+    std::process::exit(i32::from_ne_bytes(code.to_ne_bytes()))
 }
 
 fn run(replay_dir: &Path, project_root: &Path, argv: &[String]) -> Result<u32, String> {
@@ -116,9 +115,8 @@ impl ContainerSid {
             (created, "create")
         };
         if status != 0 {
-            return Err(format!(
-                "cannot {verb} the AppContainer profile: {status:#x}"
-            ));
+            let message = format!("cannot {verb} the AppContainer profile: {status:#x}");
+            return Err(message);
         }
         Ok(ContainerSid(sid))
     }
@@ -236,10 +234,8 @@ fn grant(sid: &str, path: &Path, rights: &str) -> Result<(), String> {
 fn node_without_realpath(argv: &[String]) -> Vec<String> {
     let mut argv = argv.to_vec();
     if app::is_node(&argv[0]) {
-        argv.splice(
-            1..1,
-            ["--preserve-symlinks", "--preserve-symlinks-main"].map(String::from),
-        );
+        let flags = ["--preserve-symlinks", "--preserve-symlinks-main"].map(String::from);
+        argv.splice(1..1, flags);
     }
     argv
 }
@@ -252,9 +248,8 @@ fn program_dir(program: &str) -> Option<PathBuf> {
         vec![PathBuf::from(program)]
     } else {
         let path = std::env::var_os("PATH")?;
-        std::env::split_paths(&path)
-            .map(|dir| dir.join(program))
-            .collect()
+        let dirs = std::env::split_paths(&path);
+        dirs.map(|dir| dir.join(program)).collect()
     };
     let found = bases
         .iter()

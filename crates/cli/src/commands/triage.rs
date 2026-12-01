@@ -9,7 +9,7 @@ use reproit_engine::sink::Store;
 use reproit_record::{Capture, ErrorIdentity, Label};
 use serde::{Deserialize, Serialize};
 
-use crate::commands::{print_json, prune};
+use crate::commands::{print, prune};
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
@@ -49,26 +49,19 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
     if let Some(identity) = &args.identity {
         let triage = update(&project, identity, args)?;
-        if json {
-            print_json(&triage);
-        } else {
-            println!("{identity}: {triage:?}");
+        print(json, &triage, |triage| println!("{identity}: {triage:?}"));
+        return Ok(ExitCode::SUCCESS);
+    }
+    print(json, &groups(&project)?, |groups| {
+        for group in groups {
+            let state = group.triage.state.as_deref().unwrap_or("open");
+            let priority = group.triage.priority.as_deref().unwrap_or("-");
+            let assignee = group.triage.assignee.as_deref().unwrap_or("-");
+            let (id, count, route, error) =
+                (&group.identity, group.count, &group.route, &group.error);
+            println!("{id} {count:>3}x {state:<7} {priority:<4} {assignee:<12} {route} {error}");
         }
-        return Ok(ExitCode::SUCCESS);
-    }
-    let groups = groups(&project)?;
-    if json {
-        print_json(&groups);
-        return Ok(ExitCode::SUCCESS);
-    }
-    for group in &groups {
-        let state = group.triage.state.as_deref().unwrap_or("open");
-        let priority = group.triage.priority.as_deref().unwrap_or("-");
-        let assignee = group.triage.assignee.as_deref().unwrap_or("-");
-        let (identity, count, route, error) =
-            (&group.identity, group.count, &group.route, &group.error);
-        println!("{identity} {count:>3}x {state:<7} {priority:<4} {assignee:<12} {route} {error}");
-    }
+    });
     Ok(ExitCode::SUCCESS)
 }
 
@@ -108,9 +101,8 @@ pub fn is_identity(text: &str) -> bool {
 
 pub fn update(project: &Project, identity: &str, args: &Args) -> Result<Triage, CliError> {
     if !is_identity(identity) {
-        return Err(CliError::Usage(format!(
-            "{identity:?} is not an error identity: see `reproit triage`"
-        )));
+        let message = format!("{identity:?} is not an error identity: see `reproit triage`");
+        return Err(CliError::Usage(message));
     }
     let store = project.store()?;
     let mut triage = read(&store, identity)?;
@@ -127,10 +119,8 @@ pub fn update(project: &Project, identity: &str, args: &Args) -> Result<Triage, 
 
 fn read(store: &Store, identity: &str) -> Result<Triage, CliError> {
     let key = format!("triage/{identity}.json");
-    match store.get(&key)? {
-        Some(bytes) => {
-            serde_json::from_slice(&bytes).map_err(|e| CliError::Sink(format!("{key}: {e}")))
-        }
-        None => Ok(Triage::default()),
-    }
+    let Some(bytes) = store.get(&key)? else {
+        return Ok(Triage::default());
+    };
+    serde_json::from_slice(&bytes).map_err(|e| CliError::Sink(format!("{key}: {e}")))
 }
