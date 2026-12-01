@@ -15,11 +15,11 @@
 use std::process::ExitCode;
 
 use reproit_engine::compare::compare;
-use reproit_record::OperationId;
+use reproit_record::{OperationId, config::shell_split};
 use serde_json::Value;
 
 use crate::app::{self, Override, ReplayFlags};
-use crate::commands::print_json;
+use crate::commands::{check, print_json};
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
@@ -47,8 +47,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let overrides = args.set.iter().map(|text| parse_override(text, target));
     let overrides = overrides.collect::<Result<Vec<_>, _>>()?;
     let mut options = args.replay.prepare(&project)?;
-    let start = project.start_argv()?;
-    let is_node = app::is_node(&start[0]);
+    let is_node = app::is_node(&project.start_argv()?[0]);
     options.sandbox &= !is_node;
     options.overrides = overrides;
     options.interactive = true;
@@ -65,26 +64,18 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     }
     let end = app::replay(&project, &capture, &options)?;
     let comparison = compare(&capture, &end, &project.config.compare.ignore);
+    let (id, verdict, detail) = (&capture.id, comparison.verdict, comparison.detail);
+    let sandboxed = options.sandbox;
     if json {
         print_json(&serde_json::json!({
-            "id": capture.id,
-            "verdict": comparison.verdict,
-            "detail": comparison.detail,
-            "sandboxed": options.sandbox,
+            "id": id, "verdict": verdict, "detail": detail, "sandboxed": sandboxed,
         }));
-    } else {
-        let label = if options.sandbox {
-            ""
-        } else {
-            " (unsandboxed)"
-        };
-        println!(
-            "{} {}{label}: {}",
-            capture.id, comparison.verdict, comparison.detail
-        );
-        if args.rr {
-            println!("debug the recording with `rr replay`");
-        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let label = check::sandbox_label(sandboxed);
+    println!("{id} {verdict}{label}: {detail}");
+    if args.rr {
+        println!("debug the recording with `rr replay`");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -92,8 +83,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
 /// The debugger command that takes the program and its arguments next.
 fn debugger() -> Result<Vec<String>, CliError> {
     if let Ok(custom) = std::env::var("REPROIT_DEBUGGER") {
-        return reproit_record::config::shell_split(&custom)
-            .map_err(|e| CliError::Usage(e.to_string()));
+        return shell_split(&custom).map_err(|e| CliError::Usage(e.to_string()));
     }
     let wrapper: [&str; 2] = if cfg!(target_os = "macos") {
         ["lldb", "--"]
@@ -108,33 +98,34 @@ fn debugger() -> Result<Vec<String>, CliError> {
 
 /// `effect.<seq>.result=<json>`, or `<operation>.effect.<seq>.result=<json>`.
 pub fn parse_override(text: &str, target: &OperationId) -> Result<Override, CliError> {
-    let usage = || {
-        CliError::Usage(format!(
-            "--set {text:?}: expected effect.<seq>.result=<json>"
-        ))
-    };
-    let (path, json) = text.split_once('=').ok_or_else(usage)?;
+    const FORM: &str = "effect.<seq>.result=<json>";
+    let (path, result) = split_set(text, FORM)?;
     let (operation, rest) = match path.rsplit_once(".effect.") {
-        Some((operation, rest)) => (
-            OperationId::try_from(operation.to_owned()).map_err(CliError::Usage)?,
-            rest,
-        ),
-        None => (
-            target.clone(),
-            path.strip_prefix("effect.").ok_or_else(usage)?,
-        ),
+        Some((operation, rest)) => (OperationId::try_from(operation.to_owned()), Some(rest)),
+        None => (Ok(target.clone()), path.strip_prefix("effect.")),
     };
-    let seq = rest
-        .strip_suffix(".result")
-        .and_then(|seq| seq.parse::<u32>().ok())
-        .ok_or_else(usage)?;
-    let result: Value = serde_json::from_str(json)
-        .map_err(|e| CliError::Usage(format!("--set {text:?}: the value is not JSON: {e}")))?;
+    let operation = operation.map_err(CliError::Usage)?;
+    let seq = rest.and_then(|rest| rest.strip_suffix(".result")?.parse::<u32>().ok());
+    let seq = seq.ok_or_else(|| set_error(text, &format!("expected {FORM}")))?;
     Ok(Override {
         operation,
         seq,
         result,
     })
+}
+
+fn set_error(text: &str, why: &str) -> CliError {
+    CliError::Usage(format!("--set {text:?}: {why}"))
+}
+
+/// Splits a `--set` value at `=` and reads the JSON after it. `form` is the
+/// expected shape, for the error. `debug` and `port` share it.
+pub fn split_set<'a>(text: &'a str, form: &str) -> Result<(&'a str, Value), CliError> {
+    let shape = || set_error(text, &format!("expected {form}"));
+    let (path, json) = text.split_once('=').ok_or_else(shape)?;
+    let value = serde_json::from_str(json);
+    let value = value.map_err(|e| set_error(text, &format!("the value is not JSON: {e}")))?;
+    Ok((path, value))
 }
 
 #[cfg(test)]

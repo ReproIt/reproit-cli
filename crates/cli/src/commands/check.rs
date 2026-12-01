@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
-use reproit_engine::compare::{Comparison, compare};
+use reproit_engine::compare::compare;
 use reproit_record::limits::STALE_COMMITS;
 use reproit_record::{Capture, Label, Verdict};
 use serde::Serialize;
@@ -17,7 +17,8 @@ use crate::error::CliError;
 use crate::seeded;
 use crate::sink::{self, Source};
 
-#[derive(clap::Args, Debug)]
+#[derive(clap::Args, Debug, Default, serde::Deserialize)]
+#[serde(default)]
 pub struct Args {
     /// Capture or kept check IDs. Without IDs, every kept check runs.
     pub ids: Vec<String>,
@@ -27,6 +28,7 @@ pub struct Args {
     #[arg(long)]
     pub seeded: bool,
     #[command(flatten)]
+    #[serde(skip)]
     pub replay: ReplayFlags,
 }
 
@@ -71,57 +73,47 @@ pub fn check_one(
     options: &ReplayOptions,
     force_seeded: bool,
 ) -> Result<CheckResult, CliError> {
-    let (comparison, seeded) = if force_seeded {
-        (seeded::check(project, capture, options)?, true)
-    } else {
+    let mut strict = None;
+    if !force_seeded {
         let (end, at_state) = app::replay_with(project, capture, options, None)?;
-        let comparison = compare(capture, &end, &project.config.compare.ignore);
-        // A changed database or cache call: seeded replay can still decide.
-        // This holds for any strict verdict. A changed write in the prefix
-        // (a cache delete) leaves the target reading recorded state that the
-        // current code no longer makes, so even `still_fails` can be wrong.
-        if at_state {
-            (seeded::check(project, capture, options)?, true)
-        } else {
-            (comparison, false)
-        }
-    };
-    let blocks = blocks(project, &comparison, source);
+        // A changed database or cache call: seeded replay decides, for any
+        // strict verdict. A changed write in the prefix (a cache delete) leaves
+        // the target reading recorded state that the current code no longer
+        // makes, so even `still_fails` can be wrong.
+        strict = (!at_state).then(|| compare(capture, &end, &project.config.compare.ignore));
+    }
+    let seeded = strict.is_none();
+    let comparison = strict.map_or_else(|| seeded::check(project, capture, options), Ok)?;
     Ok(CheckResult {
         id: capture.id.to_string(),
         label: capture.label,
         route: capture.target.name.clone(),
+        blocks: blocks(project, comparison.verdict, source),
         verdict: comparison.verdict,
         detail: comparison.detail,
         sandboxed: options.sandbox,
         seeded,
-        blocks,
     })
 }
 
-fn blocks(project: &Project, comparison: &Comparison, source: &Source) -> bool {
-    if project.config.check.block.contains(&comparison.verdict) {
+fn blocks(project: &Project, verdict: Verdict, source: &Source) -> bool {
+    if project.config.check.block.contains(&verdict) {
         return true;
     }
-    match (comparison.verdict, source) {
-        (Verdict::Stale, Source::Kept(path)) => {
-            commits_since_change(&project.root, path).is_some_and(|commits| commits > STALE_COMMITS)
-        }
-        _ => false,
-    }
+    let kept = match source {
+        Source::Kept(path) if verdict == Verdict::Stale => path,
+        _ => return false,
+    };
+    commits_since_change(&project.root, kept).is_some_and(|commits| commits > STALE_COMMITS)
 }
 
 /// Commits since the kept file last changed. A check that stays stale this
 /// long must be ported or removed.
 fn commits_since_change(root: &Path, path: &Path) -> Option<u32> {
     let git = |args: &[&str]| {
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(root)
-            .output()
-            .ok()?;
-        let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        output.status.success().then_some(text)
+        let output = Command::new("git").args(args).current_dir(root).output();
+        let output = output.ok().filter(|output| output.status.success())?;
+        Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     };
     let file = path.to_str()?;
     let last = git(&["log", "-1", "--format=%H", "--", file]).filter(|sha| !sha.is_empty())?;
@@ -132,28 +124,28 @@ fn commits_since_change(root: &Path, path: &Path) -> Option<u32> {
 
 pub fn selected(project: &Project, ids: &[String]) -> Result<Vec<(Capture, Source)>, CliError> {
     if ids.is_empty() {
-        let kept = sink::kept(project)?.into_iter();
-        return Ok(kept
-            .map(|(path, capture)| (capture, Source::Kept(path)))
-            .collect());
+        let checks = sink::kept(project)?.into_iter();
+        let kept = |(path, capture)| (capture, Source::Kept(path));
+        return Ok(checks.map(kept).collect());
     }
     ids.iter().map(|id| sink::load(project, id)).collect()
 }
 
 fn print_result(result: &CheckResult) {
     let mark = if result.blocks { "FAIL" } else { "ok" };
-    let sandbox = if result.sandboxed {
-        ""
-    } else {
-        " (unsandboxed)"
-    };
+    let sandbox = sandbox_label(result.sandboxed);
     let seeded = if result.seeded { " (seeded)" } else { "" };
     let verdict = format!("{}{seeded}", result.verdict.as_str());
     let (id, route) = (&result.id, &result.route);
     println!("{mark:<4} {verdict:<18} {id:<34} {route}{sandbox}");
-    if !result.detail.is_empty() && result.verdict != Verdict::Same {
+    if result.verdict != Verdict::Same {
         for line in result.detail.lines() {
             println!("       {line}");
         }
     }
+}
+
+/// The suffix for a result that ran without the network sandbox.
+pub fn sandbox_label(sandboxed: bool) -> &'static str {
+    if sandboxed { "" } else { " (unsandboxed)" }
 }

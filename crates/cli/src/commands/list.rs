@@ -10,7 +10,7 @@ use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
 
-#[derive(clap::Args, Debug)]
+#[derive(clap::Args, Debug, serde::Deserialize)]
 pub struct Args {
     /// Only failures or only successes.
     #[arg(long, value_parser = ["failure", "success"])]
@@ -45,27 +45,20 @@ impl Row {
     }
 }
 
-fn label_name(label: Label) -> &'static str {
-    match label {
-        Label::Failure => "failure",
-        Label::Success => "success",
-    }
-}
-
-pub fn rows(project: &Project, label: Option<&str>) -> Result<Vec<Row>, CliError> {
-    let captures = sink::stored(project)?;
-    let wanted = |c: &&Capture| label.is_none_or(|l| l.eq_ignore_ascii_case(label_name(c.label)));
+pub fn rows(project: &Project, args: &Args) -> Result<Vec<Row>, CliError> {
+    let (captures, label) = (sink::stored(project)?, args.label.as_deref());
+    let wanted = |c: &&Capture| label.is_none_or(|l| l.eq_ignore_ascii_case(c.label.as_str()));
     Ok(captures.iter().filter(wanted).map(Row::of).collect())
 }
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
-    let rows = rows(&Project::find()?, args.label.as_deref())?;
+    let rows = rows(&Project::find()?, args)?;
     if json {
         print_json(&rows);
         return Ok(ExitCode::SUCCESS);
     }
     for row in &rows {
-        let (id, label, status, route) = (&row.id, label_name(row.label), row.status, &row.route);
+        let (id, label, status, route) = (&row.id, row.label.as_str(), row.status, &row.route);
         let error = row.error.as_deref().unwrap_or("");
         println!("{id:<34} {label:<8} {status:>3} {route:<34} {error}");
     }

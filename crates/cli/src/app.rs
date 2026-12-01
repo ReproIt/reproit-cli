@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 use reproit_engine::compare::ReplayEnd;
 use reproit_engine::matcher::Matcher;
 use reproit_engine::serve::{
-    ControlChannel, ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayServer, SeededCalls, ServeError,
+    ControlChannel, ENV_MODE, ENV_SOCKET, ENV_TOKEN, Ran, ReplayServer, SeededCalls, ServeError,
 };
-use reproit_record::{Capture, Operation, OperationId, OperationKind, Span};
+use reproit_record::{Capture, Operation, OperationId, OperationKind};
 use serde_json::Value;
 
 use crate::config::Project;
@@ -59,17 +59,8 @@ pub fn build(project: &Project) -> Result<(), CliError> {
     let Some(build) = &project.config.app.build else {
         return Ok(());
     };
-    let (shell, flag) = if cfg!(windows) {
-        ("cmd", "/C")
-    } else {
-        ("sh", "-c")
-    };
-    let status = Command::new(shell)
-        .args([flag, build])
-        .current_dir(&project.root)
-        .stdout(Stdio::null())
-        .status()
-        .map_err(|e| CliError::Build(format!("cannot run {build:?}: {e}")))?;
+    let status = shell(project, build).stdout(Stdio::null()).status();
+    let status = status.map_err(|e| CliError::Build(format!("cannot run {build:?}: {e}")))?;
     if status.success() {
         Ok(())
     } else {
@@ -77,11 +68,22 @@ pub fn build(project: &Project) -> Result<(), CliError> {
     }
 }
 
+/// A shell command from `reproit.toml`, run in the project root.
+pub fn shell(project: &Project, command: &str) -> Command {
+    let (shell, flag) = if cfg!(windows) {
+        ("cmd", "/C")
+    } else {
+        ("sh", "-c")
+    };
+    let mut shell = Command::new(shell);
+    shell.args([flag, command]).current_dir(&project.root);
+    shell
+}
+
 /// Whether the program is Node.js. Windows names are not case sensitive.
 pub fn is_node(program: &str) -> bool {
-    Path::new(program)
-        .file_stem()
-        .is_some_and(|stem| stem.eq_ignore_ascii_case("node"))
+    let stem = Path::new(program).file_stem();
+    stem.is_some_and(|stem| stem.eq_ignore_ascii_case("node"))
 }
 
 /// One perturbation: `effect.<seq>.result=<json>` on an operation.
@@ -134,11 +136,8 @@ pub fn replay_with(
     options: &ReplayOptions,
     seeding: Option<&dyn Seeding>,
 ) -> Result<(ReplayEnd, bool), CliError> {
-    let dir = tempfile::Builder::new()
-        .prefix("reproit-")
-        .tempdir()
-        .map_err(|e| CliError::io("temporary directory", &e))?;
-    let socket = dir.path().join("r.sock");
+    let dir = tempfile::Builder::new().prefix("reproit-").tempdir();
+    let dir = dir.map_err(|e| CliError::io("temporary directory", &e))?;
     let token = random_token();
     let mut matcher = Matcher::new(capture);
     matcher.seeded = seeding.is_some();
@@ -147,23 +146,14 @@ pub fn replay_with(
             .set_result(&item.operation, item.seq, item.result.clone())
             .map_err(CliError::Usage)?;
     }
-    let server = ReplayServer::bind(&socket, token.clone(), matcher)
+    let server = ReplayServer::bind(&dir.path().join("r.sock"), token.clone(), matcher)
         .map_err(|e| CliError::Replay(e.to_string()))?;
-    let log_path = dir.path().join("app.log");
     let seeded_env = match seeding {
         Some(seeding) => seeding.prepare(dir.path()).map_err(CliError::Replay)?,
         None => Vec::new(),
     };
-    let paths = Paths {
-        dir: dir.path(),
-        socket: &socket,
-        log: &log_path,
-    };
-    let mut child = start(project, options, &paths, &token, &seeded_env)?;
-    let end = match seeding {
-        None => drive(&server, capture, options, &mut child, &log_path),
-        Some(seeding) => drive_seeded(&server, capture, &mut child, &log_path, seeding),
-    };
+    let mut child = start(project, options, dir.path(), &token, &seeded_env)?;
+    let end = drive(&server, capture, options, &mut child, dir.path(), seeding);
     if wait_up_to(&mut child, EXIT_GRACE).is_none() {
         let _ = child.kill();
         let _ = child.wait();
@@ -174,20 +164,15 @@ pub fn replay_with(
     Ok((end, server.diverged_at_state()))
 }
 
-struct Paths<'a> {
-    dir: &'a Path,
-    socket: &'a Path,
-    log: &'a Path,
-}
-
+/// Starts the app with the replay socket `r.sock` and the log `app.log` in
+/// `dir`.
 fn start(
     project: &Project,
     options: &ReplayOptions,
-    paths: &Paths,
+    dir: &Path,
     token: &str,
     seeded_env: &[(&str, String)],
 ) -> Result<Child, CliError> {
-    let Paths { dir, socket, log } = *paths;
     let mut argv = project.start_argv()?;
     argv.splice(1..1, options.program_args.iter().cloned());
     argv.splice(0..0, options.launcher.iter().cloned());
@@ -211,12 +196,12 @@ fn start(
         .envs(kept_env)
         .current_dir(&project.root)
         .env(ENV_MODE, "replay")
-        .env(ENV_SOCKET, socket)
+        .env(ENV_SOCKET, dir.join("r.sock"))
         .env(ENV_TOKEN, token)
         .envs(seeded_env.iter().map(|(name, value)| (*name, value)))
         .env_remove("REPROIT_FAULT");
     if !options.interactive {
-        let file = File::create(log).map_err(|e| CliError::io("app log", &e))?;
+        let file = File::create(dir.join("app.log")).map_err(|e| CliError::io("app log", &e))?;
         let copy = file.try_clone().map_err(|e| CliError::io("app log", &e))?;
         command.stdin(Stdio::null()).stdout(file).stderr(copy);
     }
@@ -225,13 +210,16 @@ fn start(
         .map_err(|e| CliError::Replay(format!("cannot start {:?}: {e}", argv.join(" "))))
 }
 
+/// Waits for the app's startup, then runs the operations.
 fn drive(
     server: &ReplayServer,
     capture: &Capture,
     options: &ReplayOptions,
     child: &mut Child,
-    log: &Path,
+    dir: &Path,
+    seeding: Option<&dyn Seeding>,
 ) -> ReplayEnd {
+    let log = &dir.join("app.log");
     let (startup_limit, operation_limit) = if options.interactive {
         (Duration::from_hours(24), Duration::from_hours(24))
     } else {
@@ -241,37 +229,15 @@ fn drive(
         Ok(control) => control,
         Err(reason) => return crashed(server, 0, &reason, log),
     };
-    let driven = driven(capture);
-    // A prefix operation that diverges ends with the error its call got, and
-    // replay goes on, so a change in an earlier route does not hide the
-    // target. `compare` then keeps only the verdicts that this cannot fake.
-    let mut prefix_divergence = None;
-    for operation in driven {
-        let before = server.divergence_count();
-        if let Err(error) = control.run(operation, operation_limit) {
-            let reason = format!(
-                "prefix operation {} ({}): {error}",
-                operation.id, operation.name
-            );
-            return crashed(server, before, &reason, log);
-        }
-        if let Some(reason) = server.divergence_since(before) {
-            prefix_divergence
-                .get_or_insert(format!("{} ({}): {reason}", operation.id, operation.name));
-        }
-    }
-    let end = run_target(server, capture, &mut control, child, log, operation_limit);
+    let end = match seeding {
+        None => drive_strict(server, capture, &mut control, child, log, operation_limit),
+        Some(seeding) => drive_seeded(server, capture, &mut control, log, seeding),
+    };
     control.shutdown();
-    match prefix_divergence {
-        Some(reason) => ReplayEnd::AfterPrefixDivergence {
-            reason,
-            end: Box::new(end),
-        },
-        None => end,
-    }
+    end
 }
 
-fn run_target(
+fn drive_strict(
     server: &ReplayServer,
     capture: &Capture,
     control: &mut ControlChannel,
@@ -279,27 +245,46 @@ fn run_target(
     log: &Path,
     limit: Duration,
 ) -> ReplayEnd {
+    // A prefix operation that diverges ends with the error its call got, and
+    // replay goes on, so a change in an earlier route does not hide the
+    // target. `compare` then keeps only the verdicts that this cannot fake.
+    let mut prefix_divergence = None;
+    for operation in driven(capture) {
+        let before = server.divergence_count();
+        let named = format!("{} ({})", operation.id, operation.name);
+        if let Err(error) = control.run(operation, limit) {
+            let reason = format!("prefix operation {named}: {error}");
+            return crashed(server, before, &reason, log);
+        }
+        if let Some(reason) = server.divergence_since(before) {
+            prefix_divergence.get_or_insert(format!("{named}: {reason}"));
+        }
+    }
     let before = server.divergence_count();
     let end = match control.run(&capture.target, limit) {
-        Ok(ran) => ReplayEnd::Outcome {
-            outcome: ran.outcome,
-            handled: ran.handled,
-            peak_memory_bytes: ran.peak_memory_bytes,
-        },
+        Ok(ran) => outcome(ran),
         Err(error) => {
             let reason = format!("target {}: {error}", capture.target.id);
-            let kind = wait_up_to(child, EXIT_GRACE).and_then(crash::kind_of);
+            let status = wait_up_to(child, EXIT_GRACE);
+            let kind = status.and_then(|status| crash::kind_of(status.into(), false));
             match kind {
                 Some(kind) if server.divergence_since(before).is_none() => ReplayEnd::Exited {
                     kind,
-                    detail: format!("{reason}\n--- app log (last lines) ---\n{}", log_tail(log)),
+                    detail: with_log(&reason, log),
                 },
                 _ => crashed(server, before, &reason, log),
             }
         }
     };
-    match server.divergence_since(before) {
+    let end = match server.divergence_since(before) {
         Some(reason) => ReplayEnd::Diverged(reason),
+        None => end,
+    };
+    match prefix_divergence {
+        Some(reason) => ReplayEnd::AfterPrefixDivergence {
+            reason,
+            end: Box::new(end),
+        },
         None => end,
     }
 }
@@ -310,62 +295,54 @@ fn run_target(
 fn drive_seeded(
     server: &ReplayServer,
     capture: &Capture,
-    child: &mut Child,
+    control: &mut ControlChannel,
     log: &Path,
     seeding: &dyn Seeding,
 ) -> ReplayEnd {
-    let mut control = match accept(server, child, STARTUP_TIMEOUT) {
-        Ok(control) => control,
-        Err(reason) => return crashed(server, 0, &reason, log),
-    };
     if let Err(reason) = seeding.seed() {
-        control.shutdown();
         return ReplayEnd::Crashed(format!("seeding the database failed: {reason}"));
     }
     let mut operations: Vec<&Operation> = driven(capture).chain([&capture.target]).collect();
     operations.sort_by_key(|operation| operation.span.map(|span| span.start_us));
     server.keep_order(&operations);
-    let mut running: Vec<(&OperationId, Option<Span>)> = Vec::new();
-    let mut target = None;
-    let mut wait_one = |running: &mut Vec<(&OperationId, Option<Span>)>,
-                        control: &mut ControlChannel|
-     -> Result<(), ServeError> {
-        let (id, ran) = control.next_outcome(OPERATION_TIMEOUT)?;
-        server.finished(&id);
-        running.retain(|(running_id, _)| **running_id != id);
-        if id == capture.target.id {
-            target = Some(ran);
+    let mut running: Vec<&Operation> = Vec::new();
+    let (mut target, mut result) = (None, Ok(()));
+    // Before the next operation starts, the running ones that do not overlap
+    // it end. After the last, all of them end.
+    for next in operations.into_iter().map(Some).chain([None]) {
+        let overlaps = |op: &&Operation| {
+            let spans = next.and_then(|next| op.span.zip(next.span));
+            spans.is_some_and(|(a, b)| a.overlaps(b))
+        };
+        while result.is_ok() && !running.is_empty() && !running.iter().any(overlaps) {
+            result = control.next_outcome(OPERATION_TIMEOUT).map(|(id, ran)| {
+                server.finished(&id);
+                running.retain(|op| op.id != id);
+                if id == capture.target.id {
+                    target = Some(ran);
+                }
+            });
         }
-        Ok(())
-    };
-    let mut result = Ok(());
-    for operation in &operations {
-        let overlaps =
-            |span: Option<Span>| span.zip(operation.span).is_some_and(|(a, b)| a.overlaps(b));
-        while result.is_ok()
-            && !running.is_empty()
-            && !running.iter().any(|(_, span)| overlaps(*span))
-        {
-            result = wait_one(&mut running, &mut control);
+        if let Some(next) = next {
+            result = result.and_then(|()| control.start(next));
+            running.push(next);
         }
-        result = result.and_then(|()| control.start(operation));
-        running.push((&operation.id, operation.span));
     }
-    while result.is_ok() && !running.is_empty() {
-        result = wait_one(&mut running, &mut control);
-    }
-    control.shutdown();
     if let Some(reason) = server.divergence() {
         return ReplayEnd::Diverged(reason);
     }
     match (result, target) {
-        (Ok(()), Some(ran)) => ReplayEnd::Outcome {
-            outcome: ran.outcome,
-            handled: ran.handled,
-            peak_memory_bytes: ran.peak_memory_bytes,
-        },
+        (Ok(()), Some(ran)) => outcome(ran),
         (Err(error), _) => crashed(server, 0, &format!("seeded replay: {error}"), log),
         (Ok(()), None) => crashed(server, 0, "seeded replay: the target gave no outcome", log),
+    }
+}
+
+fn outcome(ran: Ran) -> ReplayEnd {
+    ReplayEnd::Outcome {
+        outcome: ran.outcome,
+        handled: ran.handled,
+        peak_memory_bytes: ran.peak_memory_bytes,
     }
 }
 
@@ -407,15 +384,23 @@ fn accept(
 /// The end of a replay that stopped. A call without a recording since the
 /// `since`-th one is the cause, else the app log tells.
 fn crashed(server: &ReplayServer, since: usize, reason: &str, log: &Path) -> ReplayEnd {
-    if let Some(divergence) = server.divergence_since(since) {
-        return ReplayEnd::Diverged(divergence);
+    match server.divergence_since(since) {
+        Some(divergence) => ReplayEnd::Diverged(divergence),
+        None => ReplayEnd::Crashed(with_log(reason, log)),
     }
-    let tail = log_tail(log);
+}
+
+/// `reason`, then the last lines of the app log when it has any.
+fn with_log(reason: &str, log: &Path) -> String {
+    let Ok(file) = File::open(log) else {
+        return reason.to_owned();
+    };
+    let lines: Vec<String> = BufReader::new(file).lines().map_while(Result::ok).collect();
+    let tail = lines[lines.len().saturating_sub(LOG_TAIL_LINES)..].join("\n");
     if tail.is_empty() {
-        ReplayEnd::Crashed(reason.to_owned())
-    } else {
-        ReplayEnd::Crashed(format!("{reason}\n--- app log (last lines) ---\n{tail}"))
+        return reason.to_owned();
     }
+    format!("{reason}\n--- app log (last lines) ---\n{tail}")
 }
 
 fn wait_up_to(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
@@ -429,15 +414,8 @@ fn wait_up_to(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
     None
 }
 
-fn log_tail(path: &Path) -> String {
-    let Ok(file) = File::open(path) else {
-        return String::new();
-    };
-    let lines: Vec<String> = BufReader::new(file).lines().map_while(Result::ok).collect();
-    lines[lines.len().saturating_sub(LOG_TAIL_LINES)..].join("\n")
-}
-
-fn random_token() -> String {
+/// 32 random hex characters.
+pub fn random_token() -> String {
     let mut bytes = [0_u8; 16];
     // Without OS randomness the token is predictable, but the socket lives in
     // a private temporary directory, so only this user can reach it.

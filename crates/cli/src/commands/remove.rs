@@ -10,7 +10,7 @@ use crate::commands::print_json;
 use crate::config::Project;
 use crate::error::CliError;
 
-#[derive(clap::Args, Debug)]
+#[derive(clap::Args, Debug, serde::Deserialize)]
 pub struct Args {
     pub id: String,
     /// Why a kept check goes. Required for a kept check.
@@ -27,7 +27,7 @@ pub struct RemoveReport {
 }
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
-    let report = remove_one(&Project::find()?, &args.id, args.reason.as_deref())?;
+    let report = remove_one(&Project::find()?, args)?;
     if json {
         print_json(&report);
         return Ok(ExitCode::SUCCESS);
@@ -42,11 +42,8 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn remove_one(
-    project: &Project,
-    id: &str,
-    reason: Option<&str>,
-) -> Result<RemoveReport, CliError> {
+pub fn remove_one(project: &Project, args: &Args) -> Result<RemoveReport, CliError> {
+    let (id, reason) = (args.id.as_str(), args.reason.as_deref());
     reproit_record::CaptureId::try_from(id.to_owned()).map_err(CliError::Usage)?;
     let kept_path = project.kept_path(id);
     let kept = kept_path.is_file();
@@ -59,10 +56,7 @@ pub fn remove_one(
     let key = crate::sink::stored_key(&store, id)?.map(|(key, _)| key);
     let stored = key.is_some();
     if !kept && !stored {
-        return Err(CliError::capture(
-            id,
-            "not found in reproit/kept/ or the sink",
-        ));
+        return Err(crate::sink::not_found(id));
     }
     if kept {
         std::fs::remove_file(&kept_path).map_err(|e| CliError::io(kept_path.display(), &e))?;

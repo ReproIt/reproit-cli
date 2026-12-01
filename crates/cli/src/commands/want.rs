@@ -13,20 +13,25 @@ use reproit_record::CaptureId;
 use reproit_record::limits::{WANT_WAIT, WANT_WAIT_MIN};
 use serde::Serialize;
 
-use crate::commands::print_json;
+use crate::commands::{print_json, prune};
 use crate::config::Project;
 use crate::error::CliError;
 
 /// How often `want` reads the entry while it waits.
 const POLL: Duration = Duration::from_millis(500);
 
-#[derive(clap::Args, Debug)]
+#[derive(clap::Args, Debug, serde::Deserialize)]
 pub struct Args {
     /// The request ID header value of the request.
     pub request_id: String,
     /// Seconds to wait for an instance, 10 to 120.
     #[arg(long, default_value_t = WANT_WAIT.as_secs())]
+    #[serde(default = "wait_default")]
     pub wait: u64,
+}
+
+fn wait_default() -> u64 {
+    WANT_WAIT.as_secs()
 }
 
 #[derive(Debug, Serialize)]
@@ -38,7 +43,7 @@ pub struct Answer {
 }
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
-    let answer = want(&Project::find()?, &args.request_id, args.wait)?;
+    let answer = want(&Project::find()?, args)?;
     if json {
         print_json(&answer);
     }
@@ -53,21 +58,17 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         ),
         _ => {}
     }
-    Ok(if answer.capture.is_some() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(1)
-    })
+    Ok(ExitCode::from(u8::from(answer.capture.is_none())))
 }
 
-pub fn want(project: &Project, request_id: &str, wait_seconds: u64) -> Result<Answer, CliError> {
+pub fn want(project: &Project, args: &Args) -> Result<Answer, CliError> {
+    let (request_id, wait_seconds) = (args.request_id.as_str(), args.wait);
     let key = wanted::key(request_id).map_err(CliError::Usage)?;
     let wait = wait_time(wait_seconds)?;
     let store = project.store()?;
-    let elapsed = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
     let entry = Entry {
         request_id: request_id.to_owned(),
-        requested_at_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        requested_at_ms: prune::now_ms(),
         capture: None,
     };
     let json = serde_json::to_vec(&entry).unwrap_or_default();
@@ -99,9 +100,8 @@ fn wait_time(seconds: u64) -> Result<Duration, CliError> {
 /// The capture that answers the entry, once it is in the sink.
 fn answered(store: &Store, key: &str, deadline: Instant) -> Result<Option<CaptureId>, CliError> {
     loop {
-        let entry = store
-            .get(key)?
-            .and_then(|bytes| serde_json::from_slice::<Entry>(&bytes).ok());
+        let bytes = store.get(key)?;
+        let entry = bytes.and_then(|bytes| serde_json::from_slice::<Entry>(&bytes).ok());
         if let Some(capture) = entry.and_then(|entry| entry.capture)
             && store.get(&format!("captures/{capture}.json"))?.is_some()
         {

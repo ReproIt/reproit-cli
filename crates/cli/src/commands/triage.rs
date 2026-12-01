@@ -14,7 +14,7 @@ use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
 
-#[derive(clap::Args, Debug, Default)]
+#[derive(clap::Args, Debug, Default, Deserialize)]
 pub struct Args {
     /// The error identity to update. Without it, triage lists the groups.
     pub identity: Option<String>,
@@ -76,21 +76,16 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
 pub fn groups(project: &Project) -> Result<Vec<Group>, CliError> {
     let store = project.store()?;
     // Captures come newest first, so the first one of each group is the latest.
-    let mut by_identity: BTreeMap<String, (ErrorIdentity, Vec<Capture>)> = BTreeMap::new();
-    for capture in sink::stored(project)? {
-        if capture.label != Label::Failure {
-            continue;
-        }
+    let mut found: BTreeMap<String, (ErrorIdentity, Vec<Capture>)> = BTreeMap::new();
+    let stored = sink::stored(project)?;
+    for capture in stored.into_iter().filter(|c| c.label == Label::Failure) {
         if let Some(error) = capture.target.outcome.error.clone() {
-            by_identity
-                .entry(error.key())
-                .or_insert_with(|| (error, Vec::new()))
-                .1
-                .push(capture);
+            let group = found.entry(error.key()).or_insert((error, Vec::new()));
+            group.1.push(capture);
         }
     }
     let mut groups = Vec::new();
-    for (identity, (error, captures)) in by_identity {
+    for (identity, (error, captures)) in found {
         let latest = &captures[0];
         groups.push(Group {
             error: format!("{} at {}: {}", error.error_type, error.frame, error.message),
@@ -102,11 +97,7 @@ pub fn groups(project: &Project) -> Result<Vec<Group>, CliError> {
             identity,
         });
     }
-    groups.sort_by(|a, b| {
-        b.count
-            .cmp(&a.count)
-            .then(b.latest_at_ms.cmp(&a.latest_at_ms))
-    });
+    groups.sort_by_key(|group| std::cmp::Reverse((group.count, group.latest_at_ms)));
     Ok(groups)
 }
 
@@ -123,15 +114,9 @@ pub fn update(project: &Project, identity: &str, args: &Args) -> Result<Triage, 
     }
     let store = project.store()?;
     let mut triage = read(&store, identity)?;
-    for (slot, given) in [
-        (&mut triage.priority, &args.priority),
-        (&mut triage.assignee, &args.assign),
-        (&mut triage.state, &args.state),
-    ] {
-        if given.is_some() {
-            slot.clone_from(given);
-        }
-    }
+    triage.priority = args.priority.clone().or(triage.priority);
+    triage.assignee = args.assign.clone().or(triage.assignee);
+    triage.state = args.state.clone().or(triage.state);
     let bytes = serde_json::to_vec_pretty(&triage).unwrap_or_default();
     store.put(&format!("triage/{identity}.json"), &bytes)?;
     // The item references the group's captures, so no retention rule may

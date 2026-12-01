@@ -12,12 +12,13 @@ use std::process::ExitCode;
 use reproit_engine::sink::Store;
 use reproit_engine::wanted::{self, Entry};
 use reproit_record::limits::RETENTION_DAYS;
-use reproit_record::{Label, decode_capture};
+use reproit_record::{ErrorIdentity, Label, decode_capture};
 use serde::Serialize;
 
 use crate::commands::print_json;
 use crate::config::Project;
 use crate::error::CliError;
+use crate::sink;
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
@@ -38,25 +39,13 @@ pub fn run(_args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let days = (project.config.sink.as_ref())
         .map_or(RETENTION_DAYS, reproit_record::config::Sink::retention_days);
     let store = project.store()?;
-    let triaged: HashSet<String> = (store.list("triage/")?.into_iter())
-        .filter_map(|key| {
-            Some(
-                key.strip_prefix("triage/")?
-                    .strip_suffix(".json")?
-                    .to_owned(),
-            )
-        })
-        .collect();
+    let triaged: HashSet<String> = sink::names(&store, "triage/")?.into_iter().collect();
     let now = now_ms();
-    let mut sweep = sweep(
-        &store,
-        &triaged,
-        Some(now.saturating_sub(u64::from(days) * DAY_MS)),
-    )?;
+    let cutoff_ms = now.saturating_sub(u64::from(days) * DAY_MS);
+    let mut sweep = sweep(&store, &triaged, Some(cutoff_ms))?;
     for key in store.list("wanted/")? {
-        let entry = store
-            .get(&key)?
-            .and_then(|bytes| serde_json::from_slice::<Entry>(&bytes).ok());
+        let bytes = store.get(&key)?;
+        let entry = bytes.and_then(|bytes| serde_json::from_slice::<Entry>(&bytes).ok());
         if entry.is_none_or(|entry| wanted::expired(&entry, now)) {
             store.delete(&key)?;
             sweep.deleted.push(key);
@@ -88,12 +77,8 @@ pub fn sweep(
             sweep.kept += 1;
             continue;
         };
-        let identity = capture
-            .target
-            .outcome
-            .error
-            .as_ref()
-            .map(reproit_record::ErrorIdentity::key);
+        let error = capture.target.outcome.error.as_ref();
+        let identity = error.map(ErrorIdentity::key);
         if capture.label == Label::Failure && identity.is_some_and(|key| triaged.contains(&key)) {
             // Written before the delete, so a failure in between loses nothing.
             store.put(&format!("triaged/{}.json", capture.id), &bytes)?;
@@ -109,7 +94,7 @@ pub fn sweep(
     Ok(sweep)
 }
 
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     let elapsed = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
     u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
 }

@@ -3,20 +3,19 @@
 //! unfinished operations become crash captures. On Linux it also watches the
 //! cgroup memory and reports pressure before an out-of-memory kill.
 
-use std::panic::AssertUnwindSafe;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::{Command, ExitCode};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use reproit_engine::journal::{self, CrashReporter, Memory};
 use reproit_engine::memory::Cgroup;
-use reproit_record::CrashKind;
 use reproit_record::limits::UPLOAD_DRAIN;
 
-use crate::crash;
+use crate::crash::{self, Ending};
 use crate::error::CliError;
 use crate::pressure::Pressure;
-use crate::supervise::{self, Ending};
+use crate::supervise;
 
 /// Each read of `memory.current` makes the kernel flush per-CPU counters,
 /// about 150 us of CPU on a 20-core host. Every 50 ms costs about 0.35%
@@ -42,15 +41,13 @@ pub fn run(args: &Args) -> Result<ExitCode, CliError> {
     let group = Cgroup::of_self();
     let oom_kills_before = group.as_ref().and_then(Cgroup::oom_kills);
     let limit_bytes = group.as_ref().and_then(Cgroup::limit_bytes);
-    let endings = match supervise::spawn(Command::new(program).args(program_args)) {
-        Ok(endings) => endings,
-        Err(error) => {
-            eprintln!("error: cannot start {program}: {error}");
-            // The shell convention: 127 when the program is not found, else 126.
-            let found = error.kind() != std::io::ErrorKind::NotFound;
-            std::process::exit(if found { 126 } else { 127 });
-        }
-    };
+    let spawned = supervise::spawn(Command::new(program).args(program_args));
+    let endings = spawned.unwrap_or_else(|error| {
+        eprintln!("error: cannot start {program}: {error}");
+        // The shell convention: 127 when the program is not found, else 126.
+        let found = error.kind() != std::io::ErrorKind::NotFound;
+        std::process::exit(if found { 126 } else { 127 });
+    });
     let mut pressure = limit_bytes.map(Pressure::new);
     let ending = match (&group, &mut pressure) {
         (Some(group), Some(pressure)) => watch(&endings, group, pressure, |memory| {
@@ -65,14 +62,12 @@ pub fn run(args: &Args) -> Result<ExitCode, CliError> {
     };
     let oom_kills_after = group.as_ref().and_then(Cgroup::oom_kills);
     let out_of_memory = oom_kills_before.is_some() && oom_kills_after > oom_kills_before;
-    if let Some(kind) = crash_kind(ending, out_of_memory) {
+    if let Some(kind) = crash::kind_of(ending, out_of_memory) {
         guard(&mut reporter, |r| r.report_ended(&kind, memory));
     }
-    if let Some(reporter) = reporter {
-        let finished = std::panic::catch_unwind(AssertUnwindSafe(|| reporter.finish(UPLOAD_DRAIN)));
-        if finished.is_err() {
-            warn("crash report upload failed");
-        }
+    let finished = reporter.map(|r| catch_unwind(AssertUnwindSafe(|| r.finish(UPLOAD_DRAIN))));
+    if matches!(finished, Some(Err(_))) {
+        warn("crash report upload failed");
     }
     std::process::exit(exit_code(ending));
 }
@@ -91,10 +86,8 @@ fn watch(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => panic!("the wait thread ended without a result"),
         }
-        let Some(current) = group.current_bytes() else {
-            continue;
-        };
-        if pressure.observe(current) {
+        let current = group.current_bytes();
+        if current.is_some_and(|bytes| pressure.observe(bytes)) {
             on_pressure(Memory {
                 limit_bytes: group.limit_bytes(),
                 peak_bytes: Some(pressure.peak_bytes),
@@ -107,7 +100,7 @@ fn watch(
 /// never stop the child or change the exit code.
 fn guard<T>(reporter: &mut Option<CrashReporter>, call: impl FnOnce(&mut CrashReporter) -> T) {
     let Some(active) = reporter else { return };
-    if std::panic::catch_unwind(AssertUnwindSafe(|| call(active))).is_err() {
+    if catch_unwind(AssertUnwindSafe(|| call(active))).is_err() {
         warn("crash reports are off after a reporter failure");
         *reporter = None;
     }
@@ -126,28 +119,11 @@ fn exit_code(ending: Ending) -> i32 {
     }
 }
 
-fn crash_kind(ending: Ending, out_of_memory: bool) -> Option<CrashKind> {
-    if ending == Ending::Code(0) {
-        return None;
-    }
-    if out_of_memory {
-        return Some(CrashKind::OutOfMemory);
-    }
-    Some(match ending {
-        #[cfg(unix)]
-        Ending::Signal(signal) => CrashKind::Signal {
-            name: crash::signal_name(signal),
-        },
-        #[cfg(windows)]
-        Ending::Code(code) => crash::windows_kind(code.cast_unsigned()),
-        #[cfg(unix)]
-        Ending::Code(code) => CrashKind::ExitCode { code },
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crash::kind_of as crash_kind;
+    use reproit_record::CrashKind;
 
     #[cfg(unix)]
     fn signal(name: &str) -> CrashKind {

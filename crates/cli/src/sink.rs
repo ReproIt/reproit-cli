@@ -26,21 +26,21 @@ pub fn load(project: &Project, id: &str) -> Result<(Capture, Source), CliError> 
     if let Some((_, bytes)) = stored_key(&project.store()?, id)? {
         return Ok((decode(&bytes, id)?, Source::Store));
     }
-    let matches: Vec<String> = all_ids(project)?
-        .into_iter()
-        .filter(|candidate| candidate.starts_with(id))
-        .collect();
+    let ids = all_ids(project)?;
+    let matches: Vec<&String> = ids.iter().filter(|c| c.starts_with(id)).collect();
+    let count = matches.len();
     match matches.as_slice() {
-        [only] if only != id => load(project, only),
-        [] | [_] => Err(CliError::capture(
+        [only] if only.as_str() != id => load(project, only),
+        [] | [_] => Err(not_found(id)),
+        _ => Err(CliError::capture(
             id,
-            "not found in reproit/kept/ or the sink",
-        )),
-        many => Err(CliError::capture(
-            id,
-            format!("prefix matches {} captures", many.len()),
+            format!("prefix matches {count} captures"),
         )),
     }
+}
+
+pub fn not_found(id: &str) -> CliError {
+    CliError::capture(id, "not found in reproit/kept/ or the sink")
 }
 
 pub fn kept(project: &Project) -> Result<Vec<(PathBuf, Capture)>, CliError> {
@@ -53,11 +53,7 @@ pub fn kept(project: &Project) -> Result<Vec<(PathBuf, Capture)>, CliError> {
     let mut checks = Vec::new();
     for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
         if path.extension().is_some_and(|ext| ext == "json") {
-            let id = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default()
-                .to_owned();
+            let id = path.file_stem().unwrap_or_default().to_string_lossy();
             checks.push((path.clone(), read_file(&path, &id)?));
         }
     }
@@ -108,27 +104,28 @@ pub fn write_kept(project: &Project, capture: &Capture) -> Result<PathBuf, CliEr
 
 /// Kept checks are reviewed in pull requests, so they are stored indented.
 fn pretty_json(canonical: &[u8]) -> Vec<u8> {
-    serde_json::from_slice::<serde_json::Value>(canonical)
-        .and_then(|value| serde_json::to_vec_pretty(&value))
-        .map_or_else(
-            |_| canonical.to_vec(),
-            |bytes| [bytes, b"\n".to_vec()].concat(),
-        )
+    let value = serde_json::from_slice::<serde_json::Value>(canonical);
+    let pretty = value.and_then(|value| serde_json::to_vec_pretty(&value));
+    pretty.map_or_else(
+        |_| canonical.to_vec(),
+        |bytes| [bytes, b"\n".to_vec()].concat(),
+    )
+}
+
+/// The names of the `.json` objects under `prefix`.
+pub fn names(store: &Store, prefix: &str) -> Result<Vec<String>, CliError> {
+    let name = |key: String| Some(key.strip_prefix(prefix)?.strip_suffix(".json")?.to_owned());
+    Ok(store.list(prefix)?.into_iter().filter_map(name).collect())
 }
 
 fn all_ids(project: &Project) -> Result<Vec<String>, CliError> {
     let store = project.store()?;
     let mut ids = Vec::new();
     for prefix in PREFIXES {
-        let keys = store.list(prefix)?.into_iter();
-        let id = |key: String| Some(key.strip_prefix(prefix)?.strip_suffix(".json")?.to_owned());
-        ids.extend(keys.filter_map(id));
+        ids.extend(names(&store, prefix)?);
     }
-    ids.extend(
-        kept(project)?
-            .into_iter()
-            .map(|(_, capture)| capture.id.to_string()),
-    );
+    let kept = kept(project)?;
+    ids.extend(kept.iter().map(|(_, capture)| capture.id.to_string()));
     ids.sort();
     ids.dedup();
     Ok(ids)

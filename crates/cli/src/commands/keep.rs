@@ -110,20 +110,12 @@ pub fn keep_one(
     if shrink {
         capture = minimize::shrink(project, &capture, options, holds)?;
     }
-    let findings = scan(&capture);
-    if !findings.is_empty() {
-        let reason = format!(
-            "not kept: it holds data that looks secret. Add [redact] rules and record again:\n{}",
-            findings.join("\n")
-        );
-        return Err(CliError::capture(&capture.id, reason));
-    }
     if is_new && !room_for_another(sink::kept(project)?.len()) {
         return Err(CliError::Usage(format!(
             "this repository already has {KEPT_CHECKS} kept checks: remove some first"
         )));
     }
-    let path = sink::write_kept(project, &capture)?;
+    let path = write(project, &capture)?;
     Ok(KeepReport {
         id: capture.id.to_string(),
         verdict: comparison.verdict,
@@ -157,11 +149,8 @@ fn stored_fields(capture: &Capture) -> Vec<String> {
         } = &operation.input
         {
             let names: Vec<&str> = headers.iter().map(|(name, _)| name.as_str()).collect();
-            let id = &operation.id;
-            fields.push(format!(
-                "{id} {method} {path} headers: {}",
-                names.join(", ")
-            ));
+            let (id, names) = (&operation.id, names.join(", "));
+            fields.push(format!("{id} {method} {path} headers: {names}"));
             fields.extend(body_fields(&format!("{id} request"), body));
         }
     }
@@ -233,36 +222,35 @@ static DETECTORS: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
 
 /// Domains reserved for examples and tests (RFC 2606, RFC 6761). An address
 /// there cannot belong to a person.
-const RESERVED_DOMAINS: [&str; 7] = [
-    ".test",
-    ".example",
-    ".invalid",
-    ".localhost",
-    "example.com",
-    "example.net",
-    "example.org",
-];
+const RESERVED_DOMAINS: &str =
+    ".test .example .invalid .localhost example.com example.net example.org";
 
-/// Every string in the capture that looks secret, as `pointer: kind`.
-pub fn scan(capture: &Capture) -> Vec<String> {
-    let value = serde_json::to_value(capture).unwrap_or(Value::Null);
-    let mut findings = Vec::new();
-    scan_value(&value, "", &mut findings);
-    findings
+/// Writes a kept check. Kept checks are committed to git, so a capture that
+/// holds data that looks secret is refused.
+pub fn write(project: &Project, capture: &Capture) -> Result<PathBuf, CliError> {
+    let findings = scan(&serde_json::to_value(capture).unwrap_or(Value::Null));
+    if findings.is_empty() {
+        return sink::write_kept(project, capture);
+    }
+    let reason = format!(
+        "not kept: it holds data that looks secret. Add [redact] rules and record again:\n{}",
+        findings.join("\n")
+    );
+    Err(CliError::capture(&capture.id, reason))
 }
 
-fn scan_value(value: &Value, pointer: &str, findings: &mut Vec<String>) {
-    walk(value, pointer, JSON_POINTER, &mut |pointer, leaf| {
+/// Every string in `value` that looks secret, as `pointer: kind`.
+fn scan(value: &Value) -> Vec<String> {
+    let mut findings = Vec::new();
+    walk(value, "", JSON_POINTER, &mut |pointer, leaf| {
         let Some(text) = leaf.as_str() else { return };
         for (name, pattern) in DETECTORS.iter() {
-            if pattern
-                .find_iter(text)
-                .any(|found| !allowed(name, found.as_str()))
-            {
+            if pattern.find_iter(text).any(|m| !allowed(name, m.as_str())) {
                 findings.push(format!("  {pointer}: {name}"));
             }
         }
     });
+    findings
 }
 
 fn allowed(kind: &str, found: &str) -> bool {
@@ -271,10 +259,7 @@ fn allowed(kind: &str, found: &str) -> bool {
         return true;
     }
     let lower = found.to_ascii_lowercase();
-    kind == "email"
-        && RESERVED_DOMAINS
-            .iter()
-            .any(|domain| lower.ends_with(domain))
+    kind == "email" && RESERVED_DOMAINS.split(' ').any(|end| lower.ends_with(end))
 }
 
 /// The kept success with the same corpus key (route, status, and effect kinds)
@@ -362,9 +347,7 @@ mod tests {
     }
 
     fn findings_in(text: &str) -> Vec<String> {
-        let mut findings = Vec::new();
-        scan_value(&Value::String(text.to_owned()), "", &mut findings);
-        findings
+        scan(&Value::String(text.to_owned()))
     }
 
     #[test]

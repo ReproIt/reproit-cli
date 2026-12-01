@@ -12,16 +12,17 @@ use std::process::ExitCode;
 
 use reproit_engine::compare::compare;
 use reproit_record::{Capture, PortChange, Ported, Verdict, decode_capture};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::app::{self, ReplayFlags, ReplayOptions};
-use crate::commands::{keep, print_json};
+use crate::commands::{debug, keep, print_json};
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
 
-#[derive(clap::Args, Debug, Default)]
+#[derive(clap::Args, Debug, Default, Deserialize)]
+#[serde(default)]
 pub struct Args {
     pub id: String,
     /// Rename a path prefix in every recorded request: `/todos=/tasks`.
@@ -33,8 +34,10 @@ pub struct Args {
     pub set: Vec<String>,
     /// The whole edited capture as a JSON file.
     #[arg(long)]
+    #[serde(skip)]
     pub file: Option<PathBuf>,
     #[command(flatten)]
+    #[serde(skip)]
     pub replay: ReplayFlags,
 }
 
@@ -55,15 +58,11 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         print_json(&report);
         return Ok(ExitCode::SUCCESS);
     }
-    println!(
-        "ported {} ({}) -> {}",
-        report.id, report.verdict, report.path
-    );
+    let (id, verdict, path) = (&report.id, report.verdict, &report.path);
+    println!("ported {id} ({verdict}) -> {path}");
     for change in &report.changes {
-        println!(
-            "  {}: {} -> {}",
-            change.pointer, change.before, change.after
-        );
+        let (pointer, before, after) = (&change.pointer, &change.before, &change.after);
+        println!("  {pointer}: {before} -> {after}");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -90,10 +89,8 @@ pub fn port_one(
         set_pointer(&mut after, setting)?;
     }
     let mut ported = rebuild(&after, id)?;
-    let changes = diff(
-        &before,
-        &serde_json::to_value(&ported).unwrap_or(Value::Null),
-    );
+    let after = serde_json::to_value(&ported).unwrap_or(Value::Null);
+    let changes = diff(&before, &after);
     if changes.is_empty() {
         return Err(CliError::Usage("the port changes nothing".into()));
     }
@@ -105,17 +102,10 @@ pub fn port_one(
     let comparison = compare(&ported, &end, &project.config.compare.ignore);
     let (verdict, detail) = (comparison.verdict, comparison.detail);
     if matches!(verdict, Verdict::Stale | Verdict::Diverged) {
-        return Err(CliError::capture(
-            id,
-            format!("not ported: replay gives {verdict}: {detail}"),
-        ));
-    }
-    let findings = keep::scan(&ported);
-    if !findings.is_empty() {
-        let reason = format!("it holds data that looks secret:\n{}", findings.join("\n"));
+        let reason = format!("not ported: replay gives {verdict}: {detail}");
         return Err(CliError::capture(id, reason));
     }
-    let path = sink::write_kept(project, &ported)?.display().to_string();
+    let path = keep::write(project, &ported)?.display().to_string();
     Ok(PortReport {
         id: ported.id.to_string(),
         verdict,
@@ -129,10 +119,8 @@ pub fn port_one(
 fn rebuild(value: &Value, id: &str) -> Result<Capture, CliError> {
     let mut capture: Capture =
         serde_json::from_value(value.clone()).map_err(|e| CliError::capture(id, e))?;
-    let operations = std::iter::once(&mut capture.startup)
-        .chain(capture.prefix.iter_mut())
-        .chain(std::iter::once(&mut capture.target))
-        .chain(capture.children.iter_mut());
+    let mut operations = vec![&mut capture.startup, &mut capture.target];
+    operations.extend(capture.prefix.iter_mut().chain(&mut capture.children));
     for operation in operations {
         for effect in &mut operation.effects {
             effect.call_key = effect.call.key();
@@ -162,22 +150,14 @@ fn rename_route(capture: &mut Value, rename: &str) -> Result<(), CliError> {
     if let Some(Value::Array(prefix)) = capture.get_mut("prefix") {
         prefix.iter_mut().for_each(rename);
     }
-    if let Some(target) = capture.get_mut("target") {
-        rename(target);
-    }
+    capture.get_mut("target").into_iter().for_each(rename);
     Ok(())
 }
 
 fn set_pointer(capture: &mut Value, setting: &str) -> Result<(), CliError> {
-    let (pointer, json) = setting
-        .split_once('=')
-        .ok_or_else(|| CliError::Usage(format!("--set {setting:?}: expected <pointer>=<json>")))?;
-    let value: Value = serde_json::from_str(json)
-        .map_err(|e| CliError::Usage(format!("--set {setting:?}: the value is not JSON: {e}")))?;
-    let slot = capture
-        .pointer_mut(pointer)
-        .ok_or_else(|| CliError::Usage(format!("--set: {pointer} is not in the capture")))?;
-    *slot = value;
+    let (pointer, value) = debug::split_set(setting, "<pointer>=<json>")?;
+    let missing = || CliError::Usage(format!("--set: {pointer} is not in the capture"));
+    *capture.pointer_mut(pointer).ok_or_else(missing)? = value;
     Ok(())
 }
 
@@ -196,17 +176,13 @@ fn diff(before: &Value, after: &Value) -> Vec<PortChange> {
 }
 
 fn diff_at(pointer: &str, before: &Value, after: &Value, out: &mut Vec<PortChange>) {
+    const NULL: Value = Value::Null;
     match (before, after) {
         (Value::Object(left), Value::Object(right)) => {
             for key in left.keys().chain(right.keys()).collect::<BTreeSet<_>>() {
                 let child = format!("{pointer}/{}", key.replace('~', "~0").replace('/', "~1"));
                 let (l, r) = (left.get(key), right.get(key));
-                diff_at(
-                    &child,
-                    l.unwrap_or(&Value::Null),
-                    r.unwrap_or(&Value::Null),
-                    out,
-                );
+                diff_at(&child, l.unwrap_or(&NULL), r.unwrap_or(&NULL), out);
             }
         }
         (Value::Array(left), Value::Array(right)) if left.len() == right.len() => {

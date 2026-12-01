@@ -1,12 +1,9 @@
-//! Windows: an `AppContainer` without capabilities. An `AppContainer` process
-//! without `internetClient` or `privateNetworkClientServer` has no network,
-//! loopback included. It can reach only files whose ACL grants its SID, so
-//! the helper grants the replay directory (the socket), the project, and the
-//! program's directory.
-//!
-//! The helper starts the app in the `AppContainer` inside a job object that
-//! kills the app when the helper ends, waits, and exits with the app's exit
-//! code.
+//! Windows: an `AppContainer` without `internetClient` or
+//! `privateNetworkClientServer` has no network, loopback included. It can
+//! reach only files whose ACL grants its SID, so the helper grants the replay
+//! directory (the socket), the project, and the program's directory. The app
+//! runs in a job object that kills it when the helper ends. The helper waits
+//! and exits with the app's exit code.
 
 // Win32 calls have no safe wrapper in the standard library. Each `unsafe`
 // block below states the invariant it relies on.
@@ -104,31 +101,24 @@ struct ContainerSid(PSID);
 
 impl ContainerSid {
     fn open() -> Result<ContainerSid, String> {
-        let name = wide(CONTAINER_NAME);
-        let mut sid: PSID = std::ptr::null_mut();
-        // SAFETY: the name strings are NUL-terminated and live for the call.
+        let wide_name = wide(CONTAINER_NAME);
+        let (name, mut sid): (_, PSID) = (wide_name.as_ptr(), std::ptr::null_mut());
+        // SAFETY: the name string is NUL-terminated and lives for the call.
         // No capabilities are passed, so the count is 0 with a null array.
         let created = unsafe {
-            CreateAppContainerProfile(
-                name.as_ptr(),
-                name.as_ptr(),
-                name.as_ptr(),
-                std::ptr::null(),
-                0,
-                &raw mut sid,
-            )
+            CreateAppContainerProfile(name, name, name, std::ptr::null(), 0, &raw mut sid)
         };
         let (status, verb) = if created == ALREADY_EXISTS {
             // SAFETY: as above. `sid` receives a SID that FreeSid releases.
-            let derived =
-                unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &raw mut sid) };
+            let derived = unsafe { DeriveAppContainerSidFromAppContainerName(name, &raw mut sid) };
             (derived, "open")
         } else {
             (created, "create")
         };
         if status != 0 {
-            let reason = format!("cannot {verb} the AppContainer profile: {status:#x}");
-            return Err(reason);
+            return Err(format!(
+                "cannot {verb} the AppContainer profile: {status:#x}"
+            ));
         }
         Ok(ContainerSid(sid))
     }
@@ -154,9 +144,7 @@ impl Drop for ContainerSid {
     fn drop(&mut self) {
         // SAFETY: the SID came from one of the AppContainer functions above,
         // which document FreeSid as its release function.
-        unsafe {
-            FreeSid(self.0);
-        }
+        unsafe { FreeSid(self.0) };
     }
 }
 
@@ -232,19 +220,14 @@ fn grant_object(handle: HANDLE, sid: PSID) -> Result<(), u32> {
 fn grant(sid: &str, path: &Path, rights: &str) -> Result<(), String> {
     let status = Command::new("icacls")
         .arg(path)
-        .args([
-            "/grant".to_owned(),
-            format!("*{sid}:{rights}"),
-            "/Q".to_owned(),
-        ])
+        .args(["/grant", &format!("*{sid}:{rights}"), "/Q"])
         .stdout(std::process::Stdio::null())
         .status()
         .map_err(|e| format!("cannot run icacls: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("icacls cannot grant access to {}", path.display()))
+    if !status.success() {
+        return Err(format!("icacls cannot grant access to {}", path.display()));
     }
+    Ok(())
 }
 
 /// Node.js resolves the real path of the entry script with `lstat` on every
@@ -268,9 +251,8 @@ fn program_dir(program: &str) -> Option<PathBuf> {
     let bases: Vec<PathBuf> = if program.contains(['/', '\\']) {
         vec![PathBuf::from(program)]
     } else {
-        let path = std::env::var_os("PATH");
-        path.iter()
-            .flat_map(std::env::split_paths)
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path)
             .map(|dir| dir.join(program))
             .collect()
     };
@@ -288,9 +270,7 @@ impl Drop for Job {
     fn drop(&mut self) {
         // SAFETY: the handle came from CreateJobObjectW. Closing the last
         // handle kills the app, which is the intent when the helper ends.
-        unsafe {
-            CloseHandle(self.0);
-        }
+        unsafe { CloseHandle(self.0) };
     }
 }
 
@@ -303,19 +283,18 @@ pub(crate) fn kill_on_close_job() -> Result<Job, String> {
     let job = Job(handle);
     // SAFETY: the structure is plain data, zero is a valid start value, and
     // the size passed matches the structure.
-    unsafe {
+    let set = unsafe {
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let size = u32::try_from(std::mem::size_of_val(&limits)).unwrap_or(0);
-        let set = SetInformationJobObject(
+        SetInformationJobObject(
             job.0,
             JobObjectExtendedLimitInformation,
             (&raw const limits).cast(),
-            size,
-        );
-        if set == 0 {
-            return Err("cannot configure the job object".into());
-        }
+            u32::try_from(std::mem::size_of_val(&limits)).unwrap_or(0),
+        )
+    };
+    if set == 0 {
+        return Err("cannot configure the job object".into());
     }
     Ok(job)
 }
@@ -323,17 +302,14 @@ pub(crate) fn kill_on_close_job() -> Result<Job, String> {
 fn start_in_container(sid: &ContainerSid, argv: &[String]) -> Result<PROCESS_INFORMATION, String> {
     let quoted: Vec<String> = argv.iter().map(|arg| quote(arg)).collect();
     let mut command_line = wide(&quoted.join(" "));
+    // No capabilities: the zero count with a null array is the default.
     let mut capabilities = SECURITY_CAPABILITIES {
         AppContainerSid: sid.0,
-        Capabilities: std::ptr::null_mut(),
-        CapabilityCount: 0,
-        Reserved: 0,
+        ..Default::default()
     };
     let mut size = 0_usize;
     // SAFETY: the first call only reports the size of a one-attribute list.
-    unsafe {
-        InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &raw mut size);
-    }
+    unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &raw mut size) };
     let mut buffer = vec![0_u8; size];
     let list: LPPROC_THREAD_ATTRIBUTE_LIST = buffer.as_mut_ptr().cast();
     // SAFETY: `buffer` has the size the first call reported and outlives the
@@ -375,11 +351,8 @@ fn start_in_container(sid: &ContainerSid, argv: &[String]) -> Result<PROCESS_INF
             ) != 0;
         DeleteProcThreadAttributeList(list);
         if !created {
-            return Err(format!(
-                "cannot start {}: {}",
-                argv[0],
-                std::io::Error::last_os_error()
-            ));
+            let error = std::io::Error::last_os_error();
+            return Err(format!("cannot start {}: {error}", argv[0]));
         }
         Ok(process)
     }
