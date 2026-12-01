@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::limits::{RETENTION_DAYS, RETENTION_DAYS_MAX};
 use crate::outcome::Verdict;
 
 pub const FILE_NAME: &str = "reproit.toml";
@@ -20,6 +21,27 @@ pub struct Config {
     pub redact: Redact,
     #[serde(default)]
     pub check: Check,
+    #[serde(default)]
+    pub capture: CaptureRules,
+}
+
+/// `[capture]`: which operations count as failures.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureRules {
+    /// An error-level log inside an operation is a failure.
+    #[serde(default = "enabled")]
+    pub error_logs: bool,
+}
+
+impl Default for CaptureRules {
+    fn default() -> CaptureRules {
+        CaptureRules { error_logs: true }
+    }
+}
+
+fn enabled() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -64,6 +86,8 @@ pub struct Sink {
     /// `MinIO`.
     pub endpoint: Option<String>,
     pub region: Option<String>,
+    /// Days a capture stays, unless a triage item references it.
+    pub retention_days: Option<u32>,
 }
 
 /// Where a sink keeps its objects. The names are checked, so they are safe
@@ -89,6 +113,10 @@ pub enum SinkLocation {
 }
 
 impl Sink {
+    pub fn retention_days(&self) -> u32 {
+        self.retention_days.unwrap_or(RETENTION_DAYS)
+    }
+
     pub fn location(&self) -> Result<SinkLocation, ConfigError> {
         Ok(match self.kind {
             SinkKind::S3 => self
@@ -417,6 +445,10 @@ impl Config {
         config.app.start_argv()?;
         if let Some(sink) = &config.sink {
             sink.location()?;
+            if !(1..=RETENTION_DAYS_MAX).contains(&sink.retention_days()) {
+                let reason = format!("[sink] retention_days must be 1 to {RETENTION_DAYS_MAX}");
+                return Err(ConfigError::Invalid(reason));
+            }
         }
         Ok(config)
     }
@@ -512,12 +544,31 @@ fields = ["$.email", "$.password"]
     }
 
     #[test]
+    fn retention_days_holds_at_its_bounds_and_error_logs_default_on() {
+        let parse = |extra: &str| {
+            let text =
+                format!("[app]\nstart = \"x\"\n[sink]\nkind = \"dir\"\nurl = \"c\"\n{extra}");
+            Config::parse(&text, "t")
+        };
+        let default = parse("").unwrap();
+        assert_eq!(default.sink.unwrap().retention_days(), RETENTION_DAYS);
+        assert!(default.capture.error_logs);
+        assert!(parse("retention_days = 1").is_ok());
+        assert!(parse(&format!("retention_days = {RETENTION_DAYS_MAX}")).is_ok());
+        assert!(parse("retention_days = 0").is_err());
+        assert!(parse(&format!("retention_days = {}", RETENTION_DAYS_MAX + 1)).is_err());
+        let off = Config::parse("[app]\nstart = \"x\"\n[capture]\nerror_logs = false\n", "t");
+        assert!(!off.unwrap().capture.error_logs);
+    }
+
+    #[test]
     fn sink_urls_parse_and_bad_ones_are_rejected() {
         let sink = |kind, url: &str| Sink {
             kind,
             url: url.into(),
             endpoint: None,
             region: None,
+            retention_days: None,
         };
         let azure = sink(SinkKind::Azure, "azure://acct/caps/a/b/");
         let expected = SinkLocation::Azure {

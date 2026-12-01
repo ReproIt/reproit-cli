@@ -2196,6 +2196,7 @@ dependencies = [
  "http",
  "httpdate",
  "libc",
+ "memchr",
  "memmap2",
  "rand_core 0.6.4",
  "reproit-record",

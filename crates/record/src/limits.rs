@@ -21,8 +21,24 @@ pub const UPLOAD_CAPTURES: usize = 16;
 pub const UPLOAD_BYTES: usize = 32 * 1024 * 1024;
 /// Upload attempts after the first one fails.
 pub const UPLOAD_RETRIES: u32 = 3;
-/// The crash journal file of one process.
-pub const JOURNAL_BYTES: usize = 8 * 1024 * 1024;
+/// The crash journal file of one process, with the ring of finished
+/// operations. A cgroup memory limit makes it smaller (see `journal`).
+pub const JOURNAL_BYTES: usize = 256 * 1024 * 1024;
+/// The smallest journal file.
+pub const JOURNAL_MIN_BYTES: usize = 8 * 1024 * 1024;
+/// How often a process looks for wanted requests in the sink.
+pub const WANTED_INTERVAL: Duration = Duration::from_secs(30);
+/// How long `reproit want` waits for an instance to upload the request.
+pub const WANT_WAIT: Duration = Duration::from_secs(120);
+/// Wanted entries a process reads in one check.
+pub const WANTED_ENTRIES: usize = 64;
+/// Days a capture stays in the sink unless a triage item references it.
+pub const RETENTION_DAYS: u32 = 30;
+/// The largest `[sink] retention_days`.
+pub const RETENTION_DAYS_MAX: u32 = 3_650;
+/// Success paths a process remembers as uploaded. When full, it forgets
+/// them all, which can only allow an extra upload.
+pub const SUCCESS_PATHS: usize = 4_096;
 /// One failure capture per error identity in this interval.
 pub const FAILURE_INTERVAL: Duration = Duration::from_secs(60);
 /// Successes uploaded per route and status in one sampling interval.

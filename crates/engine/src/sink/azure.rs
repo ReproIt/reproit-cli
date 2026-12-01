@@ -202,6 +202,7 @@ mod tests {
             url: "azure://acct/caps/prefix".into(),
             endpoint: Some(stub.url.clone()),
             region: None,
+            retention_days: None,
         };
         Store::remote(&sink, sink.location().unwrap(), stub::env(env)).unwrap()
     }

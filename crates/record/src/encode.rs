@@ -221,6 +221,7 @@ pub(crate) mod tests {
             expected: Outcome::new(200, vec![], Body::Empty, None),
             ported: None,
             crash: None,
+            wanted: false,
         }
     }
 

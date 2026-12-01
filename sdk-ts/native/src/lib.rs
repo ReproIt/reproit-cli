@@ -223,7 +223,12 @@ static RECORDING_PENDING: AtomicUsize = AtomicUsize::new(0);
 /// Whether a finished operation is captured. It uses the sampling budget, so
 /// the SDK asks once per operation and encodes only what is captured.
 #[napi]
-pub fn should_capture(name: String, status: u32, error_json: Option<String>) -> bool {
+pub fn should_capture(
+    name: String,
+    status: u32,
+    error_json: Option<String>,
+    shapes: String,
+) -> bool {
     let Some(recorder) = recorder() else {
         return false;
     };
@@ -231,7 +236,7 @@ pub fn should_capture(name: String, status: u32, error_json: Option<String>) -> 
     let status = u16::try_from(status).unwrap_or(u16::MAX);
     let mut wanted = false;
     guarded(|| {
-        wanted = recorder.wants(&name, status, error.as_ref());
+        wanted = recorder.wants(&name, status, error.as_ref(), || shapes);
         Ok(())
     });
     wanted
@@ -428,7 +433,8 @@ pub fn journal_layout() -> String {
         "state_at": journal::STATE_AT, "active_at": journal::ACTIVE_AT,
         "lossy_at": journal::LOSSY_AT, "header_bytes": journal::HEADER_BYTES,
         "startup_bytes": journal::STARTUP_BYTES, "ring_at": journal::RING_AT,
-        "half_bytes": journal::HALF_BYTES, "clean": journal::CLEAN,
+        "half_bytes": recorder().and_then(Recorder::journal).map_or(0, Journal::half_bytes),
+        "clean": journal::CLEAN,
     })
     .to_string()
 }

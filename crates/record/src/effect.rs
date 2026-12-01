@@ -139,6 +139,34 @@ impl Call {
         digest_json(&json!({ "kind": self.kind().as_str(), "fields": fields }))
     }
 
+    /// The call without its values: SQL without parameters, a URL without
+    /// its query and with each path segment that holds a digit as `*`, a
+    /// cache command without arguments. The path of an operation is the
+    /// sequence of its shapes, and `diff` aligns effects by shape.
+    pub fn shape(&self) -> String {
+        match self {
+            Call::Http { method, url, .. } => {
+                let url = url.split(['?', '#']).next().unwrap_or_default();
+                let host_end = url.find("://").map_or(0, |at| {
+                    let rest = &url[at + 3..];
+                    at + 3 + rest.find('/').unwrap_or(rest.len())
+                });
+                let (origin, path) = url.split_at(host_end);
+                let digit = |part: &str| part.bytes().any(|b| b.is_ascii_digit());
+                let parts: Vec<&str> = (path.split('/'))
+                    .map(|part| if digit(part) { "*" } else { part })
+                    .collect();
+                let method = method.to_ascii_uppercase();
+                format!("http {method} {origin}{}", parts.join("/"))
+            }
+            Call::Database { sql, .. } => format!("database {}", collapse_whitespace(sql)),
+            Call::Cache { command, .. } => format!("cache {}", command.to_ascii_uppercase()),
+            Call::Env { name } => format!("env {name}"),
+            Call::Crypto { op, .. } => format!("crypto {op}"),
+            other => other.kind().as_str().to_owned(),
+        }
+    }
+
     /// A short description for a `diverged` message.
     pub fn summary(&self) -> String {
         let text = match self {
@@ -228,6 +256,33 @@ fn key_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shape_drops_values() {
+        let query = |id: i64| Call::Database {
+            sql: "SELECT *\n FROM todos WHERE id = $1".into(),
+            params: vec![json!(id)],
+        };
+        assert_eq!(query(1).shape(), query(2).shape());
+        assert_eq!(
+            query(1).shape(),
+            "database SELECT * FROM todos WHERE id = $1"
+        );
+        let get = |url: &str| Call::Http {
+            method: "get".into(),
+            url: url.into(),
+            headers: vec![],
+            body: Body::Empty,
+        };
+        let shape = get("http://s3.test/b/todos/12/a1b2?x=1").shape();
+        assert_eq!(shape, "http GET http://s3.test/b/todos/*/*");
+        assert_eq!(get("http://s3.test/b/todos/7/c3").shape(), shape);
+        let cache = Call::Cache {
+            command: "get".into(),
+            args: vec![json!("session:1")],
+        };
+        assert_eq!(cache.shape(), "cache GET");
+    }
 
     #[test]
     fn database_key_ignores_whitespace_but_not_params() {

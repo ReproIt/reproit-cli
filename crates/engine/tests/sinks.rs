@@ -31,6 +31,7 @@ fn sink(kind: SinkKind, url: String, endpoint: Option<String>) -> Sink {
         url,
         endpoint,
         region: None,
+        retention_days: None,
     }
 }
 

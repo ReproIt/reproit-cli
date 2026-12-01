@@ -5,7 +5,7 @@
 //! layout, the lock, and why the journal holds unredacted data are in
 //! `docs/design.md`, decisions 48 to 51.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use memmap2::MmapMut;
 use reproit_record::limits::{
-    BODY_BYTES, JOURNAL_BYTES, PREFIX_BYTES, PREFIX_OPERATIONS, UPLOAD_CAPTURES,
+    BODY_BYTES, JOURNAL_BYTES, JOURNAL_MIN_BYTES, PREFIX_BYTES, PREFIX_OPERATIONS, UPLOAD_CAPTURES,
 };
 use reproit_record::{
     Body, Call, Crash, CrashKind, CrashSource, Effect, ErrorIdentity, Input, Operation,
@@ -22,7 +22,7 @@ use reproit_record::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::buffer::Recorder;
+use crate::buffer::{Recorder, request_id};
 use crate::memory;
 
 pub const ENV_DIR: &str = "REPROIT_JOURNAL_DIR";
@@ -36,8 +36,23 @@ const META_AT: usize = 64;
 pub const HEADER_BYTES: usize = 4096;
 pub const STARTUP_BYTES: usize = 1024 * 1024;
 pub const RING_AT: usize = HEADER_BYTES + STARTUP_BYTES;
-pub const HALF_BYTES: usize = (JOURNAL_BYTES - RING_AT) / 2;
 pub const CLEAN: usize = 1;
+
+/// The journal size: `JOURNAL_BYTES`, or an eighth of the cgroup memory
+/// limit when that is smaller, and at least `JOURNAL_MIN_BYTES`. Written
+/// pages count as cgroup memory until the kernel drops them, so a full
+/// journal must not bring the container near its limit (decision 84).
+pub fn size_for(memory_limit_bytes: Option<u64>) -> usize {
+    let eighth = memory_limit_bytes.map(|limit| usize::try_from(limit / 8).unwrap_or(usize::MAX));
+    eighth
+        .unwrap_or(JOURNAL_BYTES)
+        .clamp(JOURNAL_MIN_BYTES, JOURNAL_BYTES)
+}
+
+/// The size of each ring half of a journal of `len` bytes.
+pub fn half_bytes(len: usize) -> usize {
+    (len - RING_AT) / 2
+}
 
 /// `REPROIT_JOURNAL_DIR`, or `.reproit/journal` in the working directory.
 pub fn dir() -> PathBuf {
@@ -108,7 +123,11 @@ fn to_json(value: &(impl Serialize + ?Sized)) -> Option<String> {
     serde_json::to_string(value).ok()
 }
 
-pub struct Journal(Mutex<Writer>);
+pub struct Journal {
+    writer: Mutex<Writer>,
+    /// Holds the lock until the process ends.
+    file: File,
+}
 
 struct Writer {
     map: MmapMut,
@@ -116,8 +135,6 @@ struct Writer {
     area: (usize, usize),
     position: usize,
     half: Option<usize>,
-    /// Holds the lock until the process ends.
-    _file: File,
 }
 
 impl Journal {
@@ -134,7 +151,7 @@ impl Journal {
         let path = dir.join(format!("{started}-{pid}-{random}.journal"));
         let file = private_options().create_new(true).open(path)?;
         file.try_lock().map_err(std::io::Error::other)?;
-        file.set_len(JOURNAL_BYTES as u64)?;
+        file.set_len(size_for(meta.memory_limit_bytes) as u64)?;
         let mut map = memory::map(&file)?;
         let meta = serde_json::to_vec(meta).map_err(std::io::Error::other)?;
         let Some(slot) = map.get_mut(META_AT + 4..META_AT + 4 + meta.len()) else {
@@ -149,9 +166,23 @@ impl Journal {
             area,
             position: area.0,
             half: None,
-            _file: file,
         };
-        Ok(Journal(Mutex::new(writer)))
+        Ok(Journal {
+            writer: Mutex::new(writer),
+            file,
+        })
+    }
+
+    /// A read-only view of this journal, through the handle that holds the
+    /// lock (on Windows the lock blocks reads through other handles).
+    pub fn view(&self) -> std::io::Result<memmap2::Mmap> {
+        memory::map_read(&self.file)
+    }
+
+    pub fn half_bytes(&self) -> usize {
+        self.writer
+            .lock()
+            .map_or(0, |writer| half_bytes(writer.map.len()))
     }
 
     pub fn write(&self, record: &Record) {
@@ -163,14 +194,14 @@ impl Journal {
     /// Appends one record that is already JSON. A record that does not fit
     /// is dropped, and the journal is marked lossy.
     pub fn write_json(&self, json: &[u8]) {
-        if let Ok(mut writer) = self.0.lock() {
+        if let Ok(mut writer) = self.writer.lock() {
             writer.append(json);
         }
     }
 
     /// The startup operation ended: later records go to the ring.
     pub fn end_startup(&self) {
-        if let Ok(mut writer) = self.0.lock()
+        if let Ok(mut writer) = self.writer.lock()
             && writer.half.is_none()
         {
             writer.start_half(0);
@@ -179,7 +210,7 @@ impl Journal {
 
     /// The process ends with no unfinished work to report.
     pub fn mark_clean(&self) {
-        if let Ok(mut writer) = self.0.lock() {
+        if let Ok(mut writer) = self.writer.lock() {
             put_u32(&mut writer.map, STATE_AT, CLEAN);
             let _ = writer.map.flush_async();
         }
@@ -189,7 +220,7 @@ impl Journal {
     /// there itself with this layout, because an addon call per record costs
     /// more than the record (decision 82). It stays valid while `self` lives.
     pub fn memory(&self) -> Option<(*mut u8, usize)> {
-        let mut writer = self.0.lock().ok()?;
+        let mut writer = self.writer.lock().ok()?;
         Some((writer.map.as_mut_ptr(), writer.map.len()))
     }
 }
@@ -199,7 +230,7 @@ impl Writer {
         let needed = 4 + json.len();
         if self.position + needed > self.area.1 {
             match self.half {
-                Some(half) if needed <= HALF_BYTES => self.start_half(1 - half),
+                Some(half) if needed <= half_bytes(self.map.len()) => self.start_half(1 - half),
                 _ => return put_u32(&mut self.map, LOSSY_AT, 1),
             }
         }
@@ -213,10 +244,11 @@ impl Writer {
     }
 
     fn start_half(&mut self, half: usize) {
-        let start = RING_AT + half * HALF_BYTES;
+        let size = half_bytes(self.map.len());
+        let start = RING_AT + half * size;
         put_u32(&mut self.map, start, 0);
         put_u32(&mut self.map, ACTIVE_AT, half);
-        (self.area, self.position, self.half) = ((start, start + HALF_BYTES), start, Some(half));
+        (self.area, self.position, self.half) = ((start, start + size), start, Some(half));
     }
 }
 
@@ -246,7 +278,8 @@ pub struct Recovered {
     pub clean: bool,
     pub lossy: bool,
     pub startup: Option<Operation>,
-    /// Finished operations in the order they ended, startup excluded.
+    /// The last finished operations in the order they ended, startup
+    /// excluded, at most `PREFIX_OPERATIONS`.
     pub finished: Vec<Operation>,
     pub unfinished: Vec<Unfinished>,
 }
@@ -260,34 +293,54 @@ pub struct Unfinished {
 }
 
 /// Reads a journal file's bytes. Records after the first damaged one in an
-/// area are ignored.
+/// area are ignored. A clean journal is not read further.
 pub fn read(bytes: &[u8]) -> Result<Recovered, String> {
-    if bytes.len() != JOURNAL_BYTES || &bytes[..MAGIC.len()] != MAGIC {
+    let meta = header(bytes)?;
+    let flag = |at| get_u32(bytes, at);
+    let (clean, lossy) = (flag(STATE_AT) == CLEAN, flag(LOSSY_AT) != 0);
+    let mut state = Replay::default();
+    if !clean {
+        state.read(bytes);
+    }
+    Ok(state.finish(meta, clean, lossy))
+}
+
+/// A finished request that `reproit want` asked for, and what ran before it.
+pub struct Wanted {
+    pub startup: Operation,
+    pub earlier: Vec<Operation>,
+    pub target: Operation,
+    pub incomplete: Option<String>,
+}
+
+/// The finished operation with this request ID, while the journal still
+/// holds it. The bytes are searched before any record is parsed.
+pub fn find_request(bytes: &[u8], request_id: &str) -> Option<Wanted> {
+    header(bytes).ok()?;
+    memchr::memmem::find(bytes, request_id.as_bytes())?;
+    let mut state = Replay {
+        want: Some(request_id.to_owned()),
+        ..Replay::default()
+    };
+    state.read(bytes);
+    let (target, earlier, incomplete) = state.found?;
+    let lossy = (get_u32(bytes, LOSSY_AT) != 0).then(|| "the journal was above its limit".into());
+    Some(Wanted {
+        startup: state.startup?,
+        earlier: ring(earlier),
+        target,
+        incomplete: incomplete.or(lossy),
+    })
+}
+
+fn header(bytes: &[u8]) -> Result<Meta, String> {
+    let sized = (JOURNAL_MIN_BYTES..=JOURNAL_BYTES).contains(&bytes.len());
+    if !sized || &bytes[..MAGIC.len()] != MAGIC {
         return Err("not a journal file".into());
     }
     let meta_len = get_u32(bytes, META_AT).min(HEADER_BYTES - META_AT - 4);
-    let meta: Meta = serde_json::from_slice(&bytes[META_AT + 4..META_AT + 4 + meta_len])
-        .map_err(|e| format!("bad journal metadata: {e}"))?;
-    let active = get_u32(bytes, ACTIVE_AT).min(1);
-    let half = |index: usize| (RING_AT + index * HALF_BYTES, HALF_BYTES);
-    let startup = (HEADER_BYTES, STARTUP_BYTES);
-    let mut state = Replay::default();
-    for (start, size) in [startup, half(1 - active), half(active)] {
-        let mut at = start;
-        loop {
-            let length = get_u32(bytes, at);
-            let json = bytes
-                .get(at + 4..at + 4 + length)
-                .filter(|_| length > 0 && at + 4 + length <= start + size);
-            match json.map(serde_json::from_slice::<Record>) {
-                Some(Ok(record)) => state.apply(record),
-                _ => break,
-            }
-            at += 4 + length;
-        }
-    }
-    let flag = |at| get_u32(bytes, at);
-    Ok(state.finish(meta, flag(STATE_AT) == CLEAN, flag(LOSSY_AT) != 0))
+    serde_json::from_slice(&bytes[META_AT + 4..META_AT + 4 + meta_len])
+        .map_err(|e| format!("bad journal metadata: {e}"))
 }
 
 #[derive(Default)]
@@ -295,8 +348,14 @@ struct Replay {
     open: HashMap<OperationId, Open>,
     order: Vec<OperationId>,
     startup: Option<Operation>,
-    finished: Vec<Operation>,
+    /// The last `PREFIX_OPERATIONS` finished operations, so a full journal
+    /// is read in bounded memory.
+    finished: VecDeque<Operation>,
     fatal: HashMap<Option<OperationId>, ErrorIdentity>,
+    /// The request ID to stop at, and what was found: the operation, the
+    /// operations that ended before it, and why it is incomplete.
+    want: Option<String>,
+    found: Option<(Operation, Vec<Operation>, Option<String>)>,
 }
 
 /// An operation with no `end` record yet, in the journal or in the buffer.
@@ -309,6 +368,30 @@ pub(crate) struct Open {
 }
 
 impl Replay {
+    /// Applies the records of the startup area, then the older ring half,
+    /// then the active one, until a wanted request is found.
+    fn read(&mut self, bytes: &[u8]) {
+        let (active, half) = (get_u32(bytes, ACTIVE_AT).min(1), half_bytes(bytes.len()));
+        let ring_half = |index: usize| (RING_AT + index * half, half);
+        for (start, size) in [
+            (HEADER_BYTES, STARTUP_BYTES),
+            ring_half(1 - active),
+            ring_half(active),
+        ] {
+            let mut at = start;
+            while self.found.is_none() {
+                let length = get_u32(bytes, at);
+                let json = (bytes.get(at + 4..at + 4 + length))
+                    .filter(|_| length > 0 && at + 4 + length <= start + size);
+                match json.map(serde_json::from_slice::<Record>) {
+                    Some(Ok(record)) => self.apply(record),
+                    _ => break,
+                }
+                at += 4 + length;
+            }
+        }
+    }
+
     fn apply(&mut self, record: Record) {
         match record {
             Record::Begin {
@@ -339,13 +422,21 @@ impl Replay {
             }
             Record::End { id, status, error } => {
                 let outcome = Outcome::undigested(status, vec![], Body::Empty, error);
-                match self
-                    .open
-                    .remove(&id)
-                    .and_then(|open| open.operation(id, outcome))
-                {
+                let ended = (self.open.remove(&id)).and_then(|open| open.operation(id, outcome));
+                match ended {
                     Some((op, _)) if op.kind() == OperationKind::Startup => self.startup = Some(op),
-                    Some((op, _)) => self.finished.push(op),
+                    Some((op, incomplete)) => {
+                        let want = self.want.as_deref();
+                        if want.is_some() && want == request_id(&op.input).as_deref() {
+                            let earlier = self.finished.iter().cloned().collect();
+                            self.found = Some((op, earlier, incomplete));
+                            return;
+                        }
+                        if self.finished.len() == PREFIX_OPERATIONS {
+                            self.finished.pop_front();
+                        }
+                        self.finished.push_back(op);
+                    }
                     None => {}
                 }
             }
@@ -375,7 +466,7 @@ impl Replay {
             clean,
             lossy,
             startup: self.startup,
-            finished: self.finished,
+            finished: self.finished.into(),
             unfinished,
         }
     }
@@ -809,19 +900,48 @@ mod tests {
         while get_u32(&bytes, position) != 0 {
             position += 4 + get_u32(&bytes, position);
         }
-        put_u32(&mut bytes, position, HALF_BYTES);
+        let half = half_bytes(bytes.len());
+        put_u32(&mut bytes, position, half);
         assert_eq!(read(&bytes).unwrap().unfinished.len(), 2);
     }
 
     #[test]
+    fn the_journal_size_holds_at_and_beyond_its_bounds() {
+        assert_eq!(JOURNAL_BYTES, 256 * 1024 * 1024);
+        assert_eq!(size_for(None), JOURNAL_BYTES);
+        assert_eq!(size_for(Some(8 * JOURNAL_BYTES as u64)), JOURNAL_BYTES);
+        assert_eq!(size_for(Some(8 * JOURNAL_BYTES as u64 + 8)), JOURNAL_BYTES);
+        assert_eq!(
+            size_for(Some(8 * JOURNAL_MIN_BYTES as u64)),
+            JOURNAL_MIN_BYTES
+        );
+        assert_eq!(
+            size_for(Some(8 * JOURNAL_MIN_BYTES as u64 - 8)),
+            JOURNAL_MIN_BYTES
+        );
+        assert_eq!(size_for(Some(256 << 20)), 32 << 20);
+        let journal = |len: usize| {
+            let mut bytes = vec![0; len];
+            bytes[..MAGIC.len()].copy_from_slice(MAGIC);
+            put_u32(&mut bytes, META_AT, 2);
+            bytes[META_AT + 4..META_AT + 6].copy_from_slice(b"{}");
+            header(&bytes).map_err(|error| error.contains("not a journal"))
+        };
+        // The metadata is not valid, so a size that passes gives Err(false).
+        assert_eq!(journal(JOURNAL_MIN_BYTES), Err(false));
+        assert_eq!(journal(JOURNAL_MIN_BYTES - 1), Err(true));
+        assert_eq!(journal(JOURNAL_BYTES), Err(false));
+        assert_eq!(journal(JOURNAL_BYTES + 1), Err(true));
+    }
+
+    #[test]
     fn the_journal_limit_holds_at_and_beyond_its_boundary() {
-        assert_eq!(JOURNAL_BYTES, 8 * 1024 * 1024);
         let dir = tempfile::tempdir().unwrap();
         let journal = Journal::create(dir.path(), &meta()).unwrap();
-        assert_eq!(
-            std::fs::metadata(only_file(dir.path())).unwrap().len(),
-            JOURNAL_BYTES as u64
-        );
+        let length = std::fs::metadata(only_file(dir.path())).unwrap().len();
+        assert_eq!(length, size_for(meta().memory_limit_bytes) as u64);
+        let half = journal.half_bytes();
+        assert_eq!(half, half_bytes(32 << 20));
         // The startup area takes a record that fills it exactly.
         journal.write_json(&vec![b' '; STARTUP_BYTES - 4]);
         let bytes = contents(&only_file(dir.path()));
@@ -836,14 +956,11 @@ mod tests {
         // In the ring, a record of a whole half fits, and one byte more does not.
         let journal = Journal::create(&dir.path().join("b"), &meta()).unwrap();
         journal.end_startup();
-        journal.write_json(&vec![b' '; HALF_BYTES - 4]);
-        journal.write_json(&vec![b' '; HALF_BYTES - 3]);
+        journal.write_json(&vec![b' '; half - 4]);
+        journal.write_json(&vec![b' '; half - 3]);
         let path = only_file(&dir.path().join("b"));
         let bytes = contents(&path);
-        assert_eq!(
-            get_u32(&bytes, HEADER_BYTES + STARTUP_BYTES),
-            HALF_BYTES - 4
-        );
+        assert_eq!(get_u32(&bytes, HEADER_BYTES + STARTUP_BYTES), half - 4);
         assert_eq!(get_u32(&bytes, LOSSY_AT), 1);
     }
 
@@ -851,22 +968,39 @@ mod tests {
     fn the_ring_keeps_the_older_half_and_drops_older_records() {
         let dir = tempfile::tempdir().unwrap();
         let journal = sample(dir.path());
-        let input = http_input("GET", "/x", json!({"pad": "x".repeat(100_000)}));
-        let mut index = 2;
+        let pad = "x".repeat(100_000);
+        let request = |index: usize| {
+            let mut input = http_input("GET", "/x", json!({"pad": pad}));
+            if let Input::Http { headers, .. } = &mut input {
+                headers.push(("x-request-id".into(), format!("req-{index}-end")));
+            }
+            input
+        };
         // Fill well past two halves: the first operations are overwritten.
-        while index < 200 {
+        let count = 2 + 3 * journal.half_bytes() / 100_000;
+        for index in 2..count {
             let operation = id(&format!("h{index}"));
-            begin(&journal, &operation, &input);
+            begin(&journal, &operation, &request(index));
             end(&journal, &operation);
-            index += 1;
         }
-        let recovered = read(&contents(&only_file(dir.path()))).unwrap();
+        let bytes = contents(&only_file(dir.path()));
+        let recovered = read(&bytes).unwrap();
         assert!(recovered.startup.is_some(), "startup is never overwritten");
-        let first = recovered.finished.first().unwrap().id.as_str().to_owned();
-        assert_ne!(first, "h0");
-        assert_eq!(recovered.finished.last().unwrap().id.as_str(), "h199");
-        assert!(recovered.finished.len() > HALF_BYTES / 100_500);
+        assert_eq!(recovered.finished.len(), PREFIX_OPERATIONS);
+        let last = format!("h{}", count - 1);
+        assert_eq!(recovered.finished.last().unwrap().id.as_str(), last);
         assert!(!recovered.lossy);
+        // A request in the ring is found with what ran before it. One that
+        // left the ring is not.
+        let wanted = find_request(&bytes, &format!("req-{}-end", count - 2)).unwrap();
+        assert_eq!(wanted.target.id.as_str(), format!("h{}", count - 2));
+        assert_eq!(
+            wanted.earlier.last().unwrap().id.as_str(),
+            format!("h{}", count - 3)
+        );
+        assert_eq!(wanted.startup.id.as_str(), "startup");
+        assert!(find_request(&bytes, "req-2-end").is_none());
+        assert!(find_request(&bytes, "req-unknown").is_none());
     }
 
     #[test]

@@ -10,11 +10,11 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, UNIX_EPOCH};
 
-use reproit_record::config::{self, Config, JsonPath};
+use reproit_record::config::{self, CaptureRules, Config, JsonPath};
 use reproit_record::encode::to_canonical;
 use reproit_record::limits::{
     CHILD_OPERATIONS, EFFECTS_PER_OPERATION, FRAME_BYTES, PREFIX_BYTES, PREFIX_OPERATIONS,
@@ -30,7 +30,7 @@ use crate::journal::{
 };
 use crate::memory::Cgroup;
 use crate::redact::Redactor;
-use crate::sample::Sampler;
+use crate::sample::{Sampler, path_digest};
 use crate::sink::{Store, Uploader};
 
 /// A fault the SDK fault tests inject through `REPROIT_FAULT`.
@@ -109,8 +109,7 @@ impl Recorder {
         sdk_version: &str,
     ) -> Result<Recorder, String> {
         let revision = Revision::try_from(revision.to_owned())?;
-        let config_path = std::env::var("REPROIT_CONFIG")
-            .map_or_else(|_| PathBuf::from(config::FILE_NAME), PathBuf::from);
+        let config_path = config_path();
         let config = if config_path.exists() {
             Some(Config::load(&config_path).map_err(|error| error.to_string())?)
         } else {
@@ -268,7 +267,7 @@ impl Recorder {
             // failing task shows up as a failure of its parent or as a child.
             let (status, error) = (operation.outcome.status, operation.outcome.error.as_ref());
             if operation.kind() == OperationKind::Task
-                || !self.wants(&operation.name, status, error)
+                || !self.wants(&operation.name, status, error, || shapes(&operation))
             {
                 push_ring(&mut state, operation);
                 return None;
@@ -321,18 +320,28 @@ impl Recorder {
 
     /// Whether a finished operation with this route, status, and failure is
     /// captured. It counts against the sampling budget, so ask once per
-    /// operation. The Node.js SDK asks first and encodes only what is captured.
-    pub fn wants(&self, name: &str, status: u16, error: Option<&ErrorIdentity>) -> bool {
-        let Ok(mut sampler) = self.sampler.lock() else {
-            return false;
-        };
+    /// operation. `shapes` gives the call shapes of a success, one per line.
+    /// The Node.js SDK asks first and encodes only what is captured.
+    pub fn wants(
+        &self,
+        name: &str,
+        status: u16,
+        error: Option<&ErrorIdentity>,
+        shapes: impl FnOnce() -> String,
+    ) -> bool {
         let now = Instant::now();
         if status >= 500 || error.is_some() {
             let key = error.map_or_else(|| format!("{name}:{status}"), ErrorIdentity::key);
-            sampler.allow_failure(&key, now)
-        } else {
-            sampler.allow_success(name, status, now)
+            return self
+                .sampler
+                .lock()
+                .is_ok_and(|mut s| s.allow_failure(&key, now));
         }
+        let path = path_digest(name, status, &shapes());
+        let mut sampler = self.sampler.lock();
+        sampler
+            .as_mut()
+            .is_ok_and(|s| s.allow_success(name, status, path, now))
     }
 
     /// Captures `target` with the startup operation and the earlier operations
@@ -399,6 +408,7 @@ impl Recorder {
             children,
             ported: None,
             crash: None,
+            wanted: false,
         })
     }
 
@@ -436,6 +446,30 @@ impl Recorder {
         let text = format!("{tag}-{}-{counter}{}", now_ms(), hex::encode(random));
         CaptureId::try_from(text).ok()
     }
+}
+
+/// The call shapes of an operation, one per line: its success path.
+pub fn shapes(operation: &Operation) -> String {
+    let shapes: Vec<String> = operation.effects.iter().map(|e| e.call.shape()).collect();
+    shapes.join("\n")
+}
+
+/// `REPROIT_CONFIG`, or `reproit.toml` in the working directory.
+fn config_path() -> PathBuf {
+    std::env::var("REPROIT_CONFIG").map_or_else(|_| PathBuf::from(config::FILE_NAME), PathBuf::from)
+}
+
+/// `[capture]` from `reproit.toml`, read once. Both modes use it, so replay
+/// counts the same failures as record mode. No file, or a file that is not
+/// valid, gives the defaults.
+pub fn capture_rules() -> &'static CaptureRules {
+    static RULES: OnceLock<CaptureRules> = OnceLock::new();
+    RULES.get_or_init(|| {
+        let path = config_path();
+        (path.exists().then(|| Config::load(&path).ok()).flatten())
+            .map(|config| config.capture)
+            .unwrap_or_default()
+    })
 }
 
 fn push_ring(state: &mut State, operation: Operation) {
@@ -512,7 +546,7 @@ fn value_size(value: &Value) -> usize {
     }
 }
 
-fn request_id(input: &Input) -> Option<String> {
+pub(crate) fn request_id(input: &Input) -> Option<String> {
     let Input::Http { headers, .. } = input else {
         return None;
     };

@@ -71,6 +71,7 @@ pub(crate) mod test_support {
             expected: outcome.clone(),
             ported: None,
             crash: None,
+            wanted: false,
         }
     }
 }

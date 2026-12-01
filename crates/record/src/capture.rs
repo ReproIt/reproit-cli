@@ -139,6 +139,10 @@ pub struct Capture {
     /// Set when the target did not finish because its process ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crash: Option<Crash>,
+    /// Set for a request that `reproit want` asked for. Its expected
+    /// outcome comes from the journal and holds the status only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wanted: bool,
 }
 
 impl Capture {
