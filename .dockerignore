@@ -4,3 +4,4 @@ target
 **/.reproit
 sdk-ts/dist
 sdk-ts/native/*.node
+sdk-ts/native/reproit-*

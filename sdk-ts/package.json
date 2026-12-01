@@ -19,15 +19,19 @@
   },
   "files": [
     "dist",
-    "native/*.node"
+    "bin",
+    "native/*.node",
+    "native/reproit-*"
   ],
   "scripts": {
-    "build:native": "cargo build -p reproit-node && node scripts/copy-native.mjs",
+    "build:native": "cargo build -p reproit-node -p reproit-cli && node scripts/copy-native.mjs",
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src test",
     "test": "node --test --test-concurrency=1 test/*.test.ts",
-    "build:native:release": "cargo build --release -p reproit-node && REPROIT_NATIVE_PROFILE=release node scripts/copy-native.mjs"
+    "build:native:release": "cargo build --release -p reproit-node -p reproit-cli && REPROIT_NATIVE_PROFILE=release node scripts/copy-native.mjs",
+    "prebuilds": "scripts/prebuild.sh",
+    "prepack": "npm run build"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
@@ -42,5 +46,8 @@
     "typescript": "5.9",
     "typescript-eslint": "^8.74.0",
     "winston": "^3.19.0"
+  },
+  "bin": {
+    "reproit": "bin/reproit.js"
   }
 }
