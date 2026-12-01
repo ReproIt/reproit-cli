@@ -223,11 +223,14 @@ Outcome
 - **Overhead:** a benchmark of the reference scenario in CI measures the p99
   latency added by `record` mode. The initial target is at most 5 percent for
   the Rust SDK and at most 10 percent for the Node.js SDK, at concurrency 8
-  (decision 47). This p99 gate is the only overhead requirement.
-- **CPU cost:** each step also reports the process CPU per request in
-  `record` mode, because it is steadier than p99. It is a record, not a gate.
-  A step that adds more than 25 us of CPU per request in either SDK states
-  the reason in the decisions log. The crash journal adds about 19 us
+  (decision 47). The Rust p99 gate must pass. The Node.js p99 result is
+  reported, and Express is a known gap against it (decisions 47 and 84),
+  because its run-to-run swing is larger than the target.
+- **CPU cost:** each step reports the process CPU per request that `record`
+  mode adds over `off` mode, in both SDKs, because it is steadier than p99.
+  This is the regression gate: a step must not add more than 25 us per
+  request over the previous step, unless the decisions log gives the reason
+  and the owner accepts it. The crash journal adds about 19 us
   (Axum) and 14 us (Express). That cost is accepted, because it is the price
   of a capture that survives a crash (decision 83).
 
@@ -879,9 +882,11 @@ Done when:
 - A new user installs and integrates from the README alone, with no source
   reading.
 - Source size stays within budget, tests excluded: `reproit-record`,
-  `reproit-engine`, and the CLI at most 10,500 lines together (8,000 before
-  step 10 added the journal and the supervisor, 9,000 before step 12 added
-  seeded replay). Each SDK at most 4,000 lines.
+  `reproit-engine`, and the CLI at most 11,500 lines together. History: 8,000
+  through step 9, 9,000 after the journal and supervisor (step 10), 10,100
+  after step 11 (10,089 measured, decision 87). Step 12 ends with a
+  trim pass that keeps every behavior and removes duplication. Each SDK at
+  most 4,000 lines.
 
 ## Backlog
 
@@ -1523,6 +1528,9 @@ for each.
       needs a decision. The Express p99 moves between runs by more than the
       differences above. It stays the known gap of decision 47, which does not
       meet 10% reliably, and Axum passes its 5% gate.
+    - **Closed.** The owner accepted this result: the Express p99 is a known
+      gap that is reported and not gated, and step 11 passes the CPU gate of
+      "Capture" (at most 25 us per request over the previous step).
 85. **How `diff` finds the field.** A capture becomes a list of fields, each
     with one JSON value: the input (method, path, body fields, and headers)
     and then the effects of the target. Credential, transport, and request
@@ -1581,10 +1589,10 @@ for each.
     9,000 budget. The largest parts are `diff` (engine 282, CLI 49),
     `wanted` (140), `want` (117), `prune` (116), the lifecycle rules in
     `init` (about 70), and the journal and sampler changes (about 170). No
-    feature, limit, or test was removed to make it fit. The options are a
-    budget of 10,100 lines for the three crates, or a trim step like
-    decision 74 before step 12 that keeps every behavior. The Rust SDK is
+    feature, limit, or test was removed to make it fit. The Rust SDK is
     2,232 lines and `sdk-ts/src` is 2,618, within 4,000 each.
+    **Closed.** The owner set the budget to 10,100 lines after step 11, and
+    to 11,500 for step 12, which ends with a trim pass (see "Build order").
 88. **Five TypeScript unit tests fail on Windows, as at step 10.** On the
     Windows VM, all new step 11 tests pass (log hooks and call shapes), and
     the kept checks of both examples replay through the AppContainer as
