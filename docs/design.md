@@ -1236,7 +1236,7 @@ for each.
     reader that can lock a journal knows that its process ended. It reads the
     journal and deletes it while it holds the lock, so two readers never
     report the same crash. A scan reads at most 64 journals.
-50. **The journal holds unredacted data.** Redaction replaces a secret in
+50. **The journal holds unredacted data.** (Replaced in step 12 by decision 109: the journal and the spool hold only redacted data.) Redaction replaces a secret in
     every part of a capture, so it needs the whole capture. The journal is
     like the process memory: private to the user, never uploaded, and deleted
     after it is read. Each capture made from it is redacted before it is
@@ -1926,3 +1926,43 @@ for each.
     one `[[bin]]`, or the package when `src/main.rs` exists). Without one it
     writes no `start` line and prints what to add. `keep` of a success whose
     path a kept check covers names that check and tells how to run it.
+109. **The journal and the spool hold only redacted data.** The engine
+    redacts each journal record before it is written, in both SDKs, with the
+    masks of the capture redaction of the same process. Records come in
+    causal order, so a secret is known before a later record holds it. A
+    crash or wanted capture made from the journal is redacted again before
+    upload, and masking a mask changes nothing. Spool files hold redacted
+    captures (decision 62).
+110. **Streaming journal redaction.** Each process keeps the secrets it has
+    seen (credential header values, `[redact] fields` values, environment
+    values, URL passwords), at most 4,096 (`JOURNAL_SECRETS`). When full,
+    the oldest request secret goes first and environment secrets last. One
+    scan finds known secrets of 4 characters or more, their SHA-256 digests
+    (crypto calls store them), the `"field"` keys, and the secret header
+    names, with a rolling hash of the last four bytes and a 32 KiB bitmap.
+    With no hit, the record is written as it is. Known secrets are replaced
+    in the bytes. Anything else (an environment read, a raw body with a
+    pattern, an HTTP body when a field rule has no key, a rule value not yet
+    known) is parsed and redacted with the capture rules. Clock, randomness,
+    timer, and spawn effects are not scanned. Known limits: a secret that
+    appears before the record that reveals it, a secret forgotten after the
+    cap, and a secret shorter than 4 characters outside a rule's place stay
+    in the journal.
+111. **The Node.js journal scan.** JavaScript keeps no rules. It sends to
+    `redactRecord` every begin, input, environment, and HTTP record, every
+    record longer than 256 UTF-16 units (there the native call costs less
+    than a JavaScript scan), and any other record where its scan of the
+    engine's patterns hits. The engine returns the record, `=` for no change,
+    or nothing, with the pattern changes since its last answer.
+112. **Private files, deletion, and `journal_mib`.** Journal and spool files
+    use mode 0600 in a 0700 directory on Unix, and a protected ACL with one
+    entry for the process user on Windows. After Rust `serve` or
+    `shutdown()`, or a Node.js exit with code 0, the SDK spools the queued
+    captures, marks the journal clean, and deletes it when no operation is
+    unfinished, no fatal error was journaled, and the spool is empty. A
+    Node.js `SIGTERM` drain only marks it clean. `[capture] journal_mib`
+    takes 64 to 16,384. The size is the smaller of it and an eighth of the
+    cgroup limit, and at least 8 MiB, and readers accept 8 MiB to 16 GiB.
+    Measured against `369f477` (4 rounds of 4,000 requests at concurrency 8,
+    alternated blocks, loaded Mac): journal redaction adds about 17 us
+    (Axum) and 14 us (Express) of CPU per request.
