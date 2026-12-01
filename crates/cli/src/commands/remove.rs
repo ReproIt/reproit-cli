@@ -27,7 +27,8 @@ pub struct RemoveReport {
 }
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
-    print(json, &remove_one(&Project::find()?, args)?, |report| {
+    let report = remove_one(&Project::find()?, args)?;
+    Ok(print(json, &report, |report| {
         if report.kept {
             let reason = report.reason.as_deref().unwrap_or("");
             println!("removed kept check {} ({reason})", report.id);
@@ -35,8 +36,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         if report.capture {
             println!("removed capture {} from the sink", report.id);
         }
-    });
-    Ok(ExitCode::SUCCESS)
+    }))
 }
 
 pub fn remove_one(project: &Project, args: &Args) -> Result<RemoveReport, CliError> {

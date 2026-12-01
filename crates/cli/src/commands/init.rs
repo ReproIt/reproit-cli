@@ -126,7 +126,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         "written": written, "start": start, "notes": notes, "unhooked": unhooked,
         "lifecycle": rule.as_ref().map(|(rule, apply)| json!({ "rule": rule, "apply": apply })),
     });
-    print(json, &report, |_| {
+    Ok(print(json, &report, |_| {
         if let Some((rule, apply)) = rule {
             let rule = serde_json::to_string_pretty(&rule).unwrap_or_default();
             println!(
@@ -142,8 +142,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         for line in wrote.chain(notes).chain(warnings) {
             println!("{line}");
         }
-    });
-    Ok(ExitCode::SUCCESS)
+    }))
 }
 
 /// The bucket rule that deletes `captures/` objects after the retention
@@ -151,28 +150,20 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
 /// `reproit prune`.
 pub fn lifecycle(sink: &Sink) -> Option<(Value, String)> {
     let days = sink.retention_days();
-    let under = |prefix: &str| {
-        format!("{prefix}/captures/")
-            .trim_start_matches('/')
-            .to_owned()
-    };
+    let under = |p: &str| format!("{p}/captures/").trim_start_matches('/').to_owned();
     let file = "reproit-lifecycle.json";
     match sink.location().ok()? {
         SinkLocation::S3 { bucket, prefix } => Some((
-            json!({ "Rules": [{
-                "ID": "reproit-captures", "Status": "Enabled",
-                "Filter": { "Prefix": under(&prefix) }, "Expiration": { "Days": days },
-            }] }),
+            json!({ "Rules": [{ "ID": "reproit-captures", "Status": "Enabled",
+                "Filter": { "Prefix": under(&prefix) }, "Expiration": { "Days": days } }] }),
             format!(
                 "aws s3api put-bucket-lifecycle-configuration --bucket {bucket} \
                  --lifecycle-configuration file://{file}"
             ),
         )),
         SinkLocation::Gcs { bucket, prefix } => Some((
-            json!({ "rule": [{
-                "action": { "type": "Delete" },
-                "condition": { "age": days, "matchesPrefix": [under(&prefix)] },
-            }] }),
+            json!({ "rule": [{ "action": { "type": "Delete" },
+                "condition": { "age": days, "matchesPrefix": [under(&prefix)] } }] }),
             format!("gcloud storage buckets update gs://{bucket} --lifecycle-file={file}"),
         )),
         SinkLocation::Azure {
@@ -184,10 +175,8 @@ pub fn lifecycle(sink: &Sink) -> Option<(Value, String)> {
                 "enabled": true, "name": "reproit-captures", "type": "Lifecycle",
                 "definition": {
                     "actions": { "baseBlob": { "delete": { "daysAfterModificationGreaterThan": days } } },
-                    "filters": {
-                        "blobTypes": ["blockBlob"],
-                        "prefixMatch": [format!("{container}/{}", under(&prefix))],
-                    },
+                    "filters": { "blobTypes": ["blockBlob"],
+                        "prefixMatch": [format!("{container}/{}", under(&prefix))] },
                 },
             }] }),
             format!(

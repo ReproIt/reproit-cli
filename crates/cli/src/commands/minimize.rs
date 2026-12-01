@@ -18,13 +18,11 @@ use crate::error::CliError;
 pub fn shrink(replay: &Replay, capture: &Capture, holds: Verdict) -> Result<Capture, CliError> {
     let mut budget = MINIMIZER_REPLAYS;
     let mut failure: Option<CliError> = None;
-    let mut reproduces = |candidate: &Capture| -> bool {
-        match replay.run(candidate) {
-            Ok((_, comparison)) => comparison.verdict == holds,
-            Err(error) => {
-                failure.get_or_insert(error);
-                false
-            }
+    let mut reproduces = |candidate: &Capture| match replay.run(candidate, None) {
+        Ok((_, comparison, _)) => comparison.verdict == holds,
+        Err(error) => {
+            failure.get_or_insert(error);
+            false
         }
     };
     let indices = removable_prefix(capture);
@@ -44,10 +42,7 @@ pub fn shrink(replay: &Replay, capture: &Capture, holds: Verdict) -> Result<Capt
         });
         smaller = with_body(&smaller, &original, &fields, &kept_fields);
     }
-    if let Some(error) = failure {
-        return Err(error);
-    }
-    Ok(smaller)
+    failure.map_or(Ok(smaller), Err)
 }
 
 /// The capture with only the prefix operations in `kept` (indices into the

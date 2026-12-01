@@ -114,11 +114,8 @@ impl ContainerSid {
         } else {
             (created, "create")
         };
-        if status != 0 {
-            let message = format!("cannot {verb} the AppContainer profile: {status:#x}");
-            return Err(message);
-        }
-        Ok(ContainerSid(sid))
+        let failed = || format!("cannot {verb} the AppContainer profile: {status:#x}");
+        (status == 0).then(|| ContainerSid(sid)).ok_or_else(failed)
     }
 
     fn to_text(&self) -> Result<String, String> {
@@ -216,16 +213,12 @@ fn grant_object(handle: HANDLE, sid: PSID) -> Result<(), u32> {
 /// Grants the `AppContainer` SID access to `path` with `icacls`, which also
 /// applies the rights to files that exist already (the replay socket).
 fn grant(sid: &str, path: &Path, rights: &str) -> Result<(), String> {
-    let status = Command::new("icacls")
-        .arg(path)
-        .args(["/grant", &format!("*{sid}:{rights}"), "/Q"])
-        .stdout(std::process::Stdio::null())
-        .status()
-        .map_err(|e| format!("cannot run icacls: {e}"))?;
-    if !status.success() {
-        return Err(format!("icacls cannot grant access to {}", path.display()));
-    }
-    Ok(())
+    let (mut icacls, grant) = (Command::new("icacls"), format!("*{sid}:{rights}"));
+    icacls.arg(path).args(["/grant", &grant, "/Q"]);
+    let status = icacls.stdout(std::process::Stdio::null()).status();
+    let status = status.map_err(|e| format!("cannot run icacls: {e}"))?;
+    let failed = || format!("icacls cannot grant access to {}", path.display());
+    status.success().then_some(()).ok_or_else(failed)
 }
 
 /// Node.js resolves the real path of the entry script with `lstat` on every

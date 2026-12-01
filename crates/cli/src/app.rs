@@ -6,7 +6,6 @@
 //! reads the target's outcome.
 
 use std::fs::File;
-use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -45,9 +44,14 @@ pub struct ReplayFlags {
 }
 
 impl ReplayFlags {
+    /// Runs `[app] build` unless `--no-build`, and gives the replay settings.
     pub fn prepare<'a>(&self, project: &'a Project) -> Result<Replay<'a>, CliError> {
-        if !self.no_build {
-            build(project)?;
+        if let Some(build) = project.config.app.build.as_ref().filter(|_| !self.no_build) {
+            let ran = shell(project, build).stdout(Stdio::null()).status();
+            let status = ran.map_err(|e| CliError::Build(format!("cannot run {build:?}: {e}")))?;
+            if !status.success() {
+                return Err(CliError::Build(format!("{build:?} exited with {status}")));
+            }
         }
         Ok(Replay {
             project,
@@ -61,26 +65,10 @@ impl ReplayFlags {
     }
 }
 
-pub fn build(project: &Project) -> Result<(), CliError> {
-    let Some(build) = &project.config.app.build else {
-        return Ok(());
-    };
-    let status = shell(project, build).stdout(Stdio::null()).status();
-    let status = status.map_err(|e| CliError::Build(format!("cannot run {build:?}: {e}")))?;
-    if !status.success() {
-        return Err(CliError::Build(format!("{build:?} exited with {status}")));
-    }
-    Ok(())
-}
-
 /// A shell command from `reproit.toml`, run in the project root.
 pub fn shell(project: &Project, command: &str) -> Command {
-    let (shell, flag) = if cfg!(windows) {
-        ("cmd", "/C")
-    } else {
-        ("sh", "-c")
-    };
-    let mut shell = Command::new(shell);
+    let flag = if cfg!(windows) { "/C" } else { "-c" };
+    let mut shell = Command::new(if cfg!(windows) { "cmd" } else { "sh" });
     shell.args([flag, command]).current_dir(&project.root);
     shell
 }
@@ -115,19 +103,13 @@ pub struct Replay<'a> {
 }
 
 impl Replay<'_> {
-    /// A strict replay, and its outcome compared with the expected one.
-    pub fn run(&self, capture: &Capture) -> Result<(ReplayEnd, Comparison), CliError> {
-        let (end, comparison, _) = self.run_with(capture, None)?;
-        Ok((end, comparison))
-    }
-
     /// A replay, its comparison, and whether a database or cache call had no
     /// recording, which seeded replay can still check. With `seeding`, the
-    /// replay is seeded.
-    pub fn run_with(
+    /// replay is seeded, else strict.
+    pub fn run(
         &self,
         capture: &Capture,
-        seeding: Option<&Run>,
+        mut seeding: Option<&mut Run>,
     ) -> Result<(ReplayEnd, Comparison, bool), CliError> {
         let dir = tempfile::Builder::new().prefix("reproit-").tempdir();
         let dir = dir.map_err(|e| CliError::io("temporary directory", &e))?;
@@ -140,12 +122,26 @@ impl Replay<'_> {
         }
         let server = ReplayServer::bind(&dir.path().join("r.sock"), token.clone(), matcher)
             .map_err(|e| CliError::Replay(e.to_string()))?;
-        let seeded_env = match seeding {
+        let seeded_env = match &mut seeding {
             Some(seeding) => seeding.prepare(dir.path()).map_err(CliError::Replay)?,
             None => Vec::new(),
         };
         let mut child = self.start(dir.path(), &token, &seeded_env)?;
-        let end = self.drive(&server, capture, &mut child, dir.path(), seeding);
+        let log = &dir.path().join("app.log");
+        let day = Duration::from_hours(24);
+        let limit = |normal: Duration| if self.interactive { day } else { normal };
+        let end = match accept(&server, &mut child, limit(STARTUP_TIMEOUT)) {
+            Err(reason) => crashed(&server, 0, &reason, log),
+            Ok(mut control) => {
+                let limit = limit(OPERATION_TIMEOUT);
+                let end = match &mut seeding {
+                    None => drive_strict(&server, capture, &mut control, &mut child, log, limit),
+                    Some(seeding) => drive_seeded(&server, capture, &mut control, log, seeding),
+                };
+                control.shutdown();
+                end
+            }
+        };
         if wait_up_to(&mut child, EXIT_GRACE).is_none() {
             let _ = child.kill();
             let _ = child.wait();
@@ -195,33 +191,6 @@ impl Replay<'_> {
         }
         let spawned = command.spawn();
         spawned.map_err(|e| CliError::Replay(format!("cannot start {:?}: {e}", argv.join(" "))))
-    }
-
-    /// Waits for the app's startup, then runs the operations.
-    fn drive(
-        &self,
-        server: &ReplayServer,
-        capture: &Capture,
-        child: &mut Child,
-        dir: &Path,
-        seeding: Option<&Run>,
-    ) -> ReplayEnd {
-        let log = &dir.join("app.log");
-        let (startup_limit, operation_limit) = if self.interactive {
-            (Duration::from_hours(24), Duration::from_hours(24))
-        } else {
-            (STARTUP_TIMEOUT, OPERATION_TIMEOUT)
-        };
-        let mut control = match accept(server, child, startup_limit) {
-            Ok(control) => control,
-            Err(reason) => return crashed(server, 0, &reason, log),
-        };
-        let end = match seeding {
-            None => drive_strict(server, capture, &mut control, child, log, operation_limit),
-            Some(seeding) => drive_seeded(server, capture, &mut control, log, seeding),
-        };
-        control.shutdown();
-        end
     }
 }
 
@@ -283,7 +252,7 @@ fn drive_seeded(
     capture: &Capture,
     control: &mut ControlChannel,
     log: &Path,
-    seeding: &Run,
+    seeding: &mut Run,
 ) -> ReplayEnd {
     if let Err(reason) = seeding.seed() {
         return ReplayEnd::Crashed(format!("seeding the database failed: {reason}"));
@@ -370,19 +339,16 @@ fn accept(
 /// The end of a replay that stopped. A call without a recording since the
 /// `since`-th one is the cause, else the app log tells.
 fn crashed(server: &ReplayServer, since: usize, reason: &str, log: &Path) -> ReplayEnd {
+    let crashed = || ReplayEnd::Crashed(with_log(reason, log));
     let diverged = server.divergence_since(since);
-    diverged.map_or_else(
-        || ReplayEnd::Crashed(with_log(reason, log)),
-        ReplayEnd::Diverged,
-    )
+    diverged.map_or_else(crashed, ReplayEnd::Diverged)
 }
 
 /// `reason`, then the last lines of the app log when it has any.
 fn with_log(reason: &str, log: &Path) -> String {
-    let Ok(file) = File::open(log) else {
-        return reason.to_owned();
-    };
-    let lines: Vec<String> = BufReader::new(file).lines().map_while(Result::ok).collect();
+    let text = std::fs::read(log).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    let lines: Vec<&str> = text.lines().collect();
     let tail = lines[lines.len().saturating_sub(LOG_TAIL_LINES)..].join("\n");
     if tail.is_empty() {
         return reason.to_owned();

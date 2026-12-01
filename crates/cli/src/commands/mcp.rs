@@ -21,48 +21,41 @@ const PROTOCOL_VERSION: &str = "2025-06-18";
 /// One request line. A larger line is rejected.
 const LINE_BYTES: usize = 1024 * 1024;
 
-/// The tools and their input schemas, as `tools/list` returns them.
+/// The tools as `tools/list` returns them, in a short form: `schema` is the
+/// input schema of type object, `ID` is the schema of an ID, `STR` of a
+/// string, and `STRS` of a string array.
 const TOOLS: &str = r#"[
   {"name": "list", "description": "List captures in the sink, newest first.",
-   "inputSchema": {"type": "object", "required": [], "properties": {
+   "schema": {"required": [], "properties": {
      "label": {"type": "string", "enum": ["failure", "success"]}}}},
   {"name": "get", "description": "Read one capture or kept check.",
-   "inputSchema": {"type": "object", "required": ["id"], "properties": {"id": "ID"}}},
+   "schema": {"required": ["id"], "properties": {"id": "ID"}}},
   {"name": "triage",
    "description": "List failure groups, or set priority, assignee, or state of one group.",
-   "inputSchema": {"type": "object", "required": [], "properties": {
-     "identity": {"type": "string"}, "priority": {"type": "string"},
-     "assign": {"type": "string"},
-     "state": {"type": "string", "enum": ["open", "fixed", "ignored"]}}}},
+   "schema": {"required": [], "properties": {"identity": "STR", "priority": "STR",
+     "assign": "STR", "state": {"type": "string", "enum": ["open", "fixed", "ignored"]}}}},
   {"name": "diff",
    "description":
      "Show what separates failures from successes: a failure ID or an error identity.",
-   "inputSchema": {"type": "object", "required": ["target"], "properties": {
-     "target": {"type": "string"}}}},
+   "schema": {"required": ["target"], "properties": {"target": "STR"}}},
   {"name": "replay",
    "description":
      "Replay one capture, with optional effect overrides like effect.3.result=<json>.",
-   "inputSchema": {"type": "object", "required": ["id"], "properties": {
-     "id": "ID", "set": {"type": "array", "items": {"type": "string"}}}}},
+   "schema": {"required": ["id"], "properties": {"id": "ID", "set": "STRS"}}},
   {"name": "check", "description": "Replay kept checks (or the given IDs) and compare outcomes.",
-   "inputSchema": {"type": "object", "required": [], "properties": {
-     "ids": {"type": "array", "items": {"type": "string"}}}}},
+   "schema": {"required": [], "properties": {"ids": "STRS"}}},
   {"name": "want",
    "description":
      "Ask the running instances for a past request by its request ID, and wait for it.",
-   "inputSchema": {"type": "object", "required": ["request_id"], "properties": {
-     "request_id": {"type": "string"},
+   "schema": {"required": ["request_id"], "properties": {"request_id": "STR",
      "wait": {"type": "integer", "minimum": 10, "maximum": 120}}}},
   {"name": "port",
    "description": "Translate a check to a reworked API and keep it if replay accepts it.",
-   "inputSchema": {"type": "object", "required": ["id"], "properties": {
-     "id": "ID", "routes": {"type": "array", "items": {"type": "string"}},
-     "set": {"type": "array", "items": {"type": "string"}}}}},
+   "schema": {"required": ["id"], "properties": {"id": "ID", "routes": "STRS", "set": "STRS"}}},
   {"name": "keep", "description": "Keep a capture as a check in reproit/kept/.",
-   "inputSchema": {"type": "object", "required": ["id"], "properties": {"id": "ID"}}},
+   "schema": {"required": ["id"], "properties": {"id": "ID"}}},
   {"name": "remove", "description": "Remove a kept check (needs a reason) or a raw capture.",
-   "inputSchema": {"type": "object", "required": ["id"], "properties": {
-     "id": "ID", "reason": {"type": "string"}}}}
+   "schema": {"required": ["id"], "properties": {"id": "ID", "reason": "STR"}}}
 ]"#;
 
 pub fn run() -> Result<ExitCode, CliError> {
@@ -123,16 +116,15 @@ fn error_reply(id: &Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
-/// `TOOLS`, with each `"ID"` placeholder replaced by the schema of an ID.
+/// `TOOLS` with its short forms written out.
 fn tools() -> Value {
-    let mut tools: Value = serde_json::from_str(TOOLS).expect("TOOLS is valid JSON");
-    let id = json!({ "type": "string", "description": "Capture or kept check ID" });
-    for tool in tools.as_array_mut().into_iter().flatten() {
-        if let Some(slot) = tool.pointer_mut("/inputSchema/properties/id") {
-            *slot = id.clone();
-        }
-    }
-    tools
+    let id = r#"{"type": "string", "description": "Capture or kept check ID"}"#;
+    let text = TOOLS
+        .replace(r#""schema": {"#, r#""inputSchema": {"type": "object", "#)
+        .replace(r#""ID""#, id)
+        .replace(r#""STRS""#, r#"{"type": "array", "items": "STR"}"#)
+        .replace(r#""STR""#, r#"{"type": "string"}"#);
+    serde_json::from_str(&text).expect("TOOLS is valid JSON")
 }
 
 /// The arguments of `get`, `replay`, and `keep`.
@@ -158,9 +150,10 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
         ..ReplayFlags::default()
     };
     let mut replay = flags.prepare(project)?;
+    let id = || parse::<Capture>(arguments).map(|capture| capture.id);
     let value = match name {
         "list" => json!(list::rows(project, &parse(arguments)?)?),
-        "get" => json!(sink::load(project, &parse::<Capture>(arguments)?.id)?.0),
+        "get" => json!(sink::load(project, &id()?)?.0),
         "triage" => {
             let args: triage::Args = parse(arguments)?;
             match &args.identity {
@@ -172,10 +165,8 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
         "replay" => {
             let Capture { id, set } = parse(arguments)?;
             let (capture, _) = sink::load(project, &id)?;
-            let target = &capture.target.id;
-            let overrides = set.iter().map(|text| debug::parse_override(text, target));
-            replay.overrides = overrides.collect::<Result<_, _>>()?;
-            json!(replay.run(&capture)?.1)
+            replay.overrides = debug::parse_overrides(&set, &capture.target.id)?;
+            json!(replay.run(&capture, None)?.1)
         }
         "check" => {
             let args: check::Args = parse(arguments)?;
@@ -186,11 +177,7 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
         }
         "want" => json!(want::want(project, &parse(arguments)?)?),
         "port" => json!(port::port_one(&replay, &parse(arguments)?)?),
-        "keep" => json!(keep::keep_one(
-            &replay,
-            &parse::<Capture>(arguments)?.id,
-            true
-        )?),
+        "keep" => json!(keep::keep_one(&replay, &id()?, true)?),
         "remove" => json!(remove::remove_one(project, &parse(arguments)?)?),
         other => return Err(CliError::Usage(format!("unknown tool {other}"))),
     };

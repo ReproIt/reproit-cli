@@ -54,16 +54,13 @@ pub struct KeepReport {
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
     let replay = args.replay.prepare(&project)?;
+    // Text shows each report as soon as it is ready, JSON all at the end.
+    let show: fn(&KeepReport) = if json { |_| {} } else { print_report };
     let mut reports = Vec::new();
     for id in &args.ids {
-        let report = keep_one(&replay, id, !args.no_minimize)?;
-        if !json {
-            print_report(&report);
-        }
-        reports.push(report);
+        reports.push(keep_one(&replay, id, !args.no_minimize).inspect(show)?);
     }
-    print(json, &reports, |_| {});
-    Ok(ExitCode::SUCCESS)
+    Ok(print(json, &reports, |_| {}))
 }
 
 pub fn keep_one(replay: &Replay, id: &str, shrink: bool) -> Result<KeepReport, CliError> {
@@ -73,7 +70,7 @@ pub fn keep_one(replay: &Replay, id: &str, shrink: bool) -> Result<KeepReport, C
     if is_new && let Some(twin) = corpus_twin(&sink::kept(project)?, &capture) {
         return Err(CliError::capture(&capture.id, covered(twin)));
     }
-    let (end, comparison) = replay.run(&capture)?;
+    let (end, comparison, _) = replay.run(&capture, None)?;
     let prefix_before = capture.prefix.len();
     // A wanted request has only its status as expected. The kept check
     // compares the whole replayed outcome from now on.
@@ -157,11 +154,8 @@ fn body_fields(label: &str, body: &Body) -> Vec<String> {
     let mut fields = Vec::new();
     walk(value, "$", JSON_PATH, &mut |path, leaf| {
         let text = leaf.as_str().map_or(leaf.to_string(), str::to_owned);
-        let shown = if is_masked(&text) {
-            "(redacted)"
-        } else {
-            &text
-        };
+        let masked = is_masked(&text);
+        let shown = if masked { "(redacted)" } else { &text };
         let shown: String = shown.chars().take(60).collect();
         fields.push(format!("{label} {path} = {shown}"));
     });
@@ -246,11 +240,9 @@ fn scan(value: &Value) -> Vec<String> {
 
 fn allowed(kind: &str, found: &str) -> bool {
     let token = found.split_whitespace().last().unwrap_or(found);
-    if is_masked(token) || found.contains("redacted-") {
-        return true;
-    }
     let lower = found.to_ascii_lowercase();
-    kind == "email" && RESERVED_DOMAINS.split(' ').any(|end| lower.ends_with(end))
+    let reserved = kind == "email" && RESERVED_DOMAINS.split(' ').any(|end| lower.ends_with(end));
+    is_masked(token) || found.contains("redacted-") || reserved
 }
 
 /// The kept success with the same corpus key (route, status, and effect kinds)
