@@ -428,6 +428,16 @@ pub fn next_operation() -> AsyncTask<NextOperation> {
     AsyncTask::new(NextOperation)
 }
 
+/// Replay: ends the control channel when the app exits. The worker thread
+/// that waits for the next operation then returns, and Node.js, which waits
+/// for its worker threads at exit, can end.
+#[napi]
+pub fn close_control() {
+    if let Ok(Some(control)) = OUTCOMES.lock().as_deref() {
+        control.close();
+    }
+}
+
 #[napi]
 pub fn send_outcome(operation: String, outcome_json: String, handled: bool) -> Result<()> {
     let raw: RawOutcome = parse("outcome", &outcome_json)?;

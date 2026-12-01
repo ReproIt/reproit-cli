@@ -567,6 +567,12 @@ impl ControlClient {
         Ok(ControlClient(self.0.try_clone()?))
     }
 
+    /// Ends the channel for every handle, so a thread that waits for the next
+    /// operation returns at once.
+    pub fn close(&self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Both);
+    }
+
     /// The next operation to run, or `None` when the CLI is done.
     pub fn next_operation(&mut self) -> Result<Option<RunOperation>, ServeError> {
         match read_frame::<CliMessage>(&mut self.0)? {

@@ -25,6 +25,7 @@ interface Native {
   stats(): string;
   journalBuffer(): Buffer | null;
   seededTurn(operation: string): Promise<void>;
+  closeControl(): void;
   journalLayout(): string;
   drain(): Promise<number>;
   spoolQueued(): void;

@@ -99,6 +99,9 @@ async function runOperation(server: http.Server, operation: RunOperation): Promi
  * starts one at a time, so it still runs them in order. */
 async function replayLoop(server: http.Server): Promise<void> {
   native.connectControl(SDK_VERSION);
+  // An uncaught error ends the app while a worker thread still waits for the
+  // next operation, and Node.js waits for that thread at exit.
+  process.once("exit", () => native.closeControl());
   const fail = (error: unknown): void => {
     console.error("reproit: replay failed:", error);
     process.exit(70);

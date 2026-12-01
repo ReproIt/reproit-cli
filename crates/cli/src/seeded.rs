@@ -192,8 +192,11 @@ pub enum Address {
 struct Servers {
     /// `docker` or `podman`, with the Postgres and Redis container names.
     containers: Option<(String, [String; 2])>,
-    /// The server processes from the `[seeded]` binaries.
+    /// The server processes from the `[seeded]` binaries, and the `pg_ctl`
+    /// command that stops Postgres cleanly. A killed Postgres keeps its
+    /// shared memory, and macOS allows only 32 such segments.
     processes: Vec<Child>,
+    stop_postgres: Option<Vec<OsString>>,
     postgres: Address,
     redis: Address,
     /// The `psql` and `redis-cli` command lines that reach the servers.
@@ -285,15 +288,25 @@ impl Servers {
     }
 }
 
-impl Drop for Servers {
-    fn drop(&mut self) {
+impl Servers {
+    /// Stops the servers and gives how each local process ended.
+    fn stop(&mut self) -> Vec<std::process::ExitStatus> {
         if let Some((tool, names)) = &self.containers {
             let _ = output(Command::new(tool).args(["rm", "-f"]).args(names), "", "rm");
         }
-        for process in &mut self.processes {
-            let _ = process.kill();
-            let _ = process.wait();
+        if let Some([program, args @ ..]) = self.stop_postgres.take().as_deref() {
+            let _ = output(Command::new(program).args(args), "", "pg_ctl");
         }
+        let processes = self.processes.drain(..);
+        processes
+            .filter_map(|mut process| (process.kill(), process.wait()).1.ok())
+            .collect()
+    }
+}
+
+impl Drop for Servers {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -315,6 +328,7 @@ fn run_containers(tool: &str, major: u64, dir: tempfile::TempDir) -> Result<Serv
         psql_command: exec(&names[0], "psql"),
         redis_command,
         containers: Some((tool.to_owned(), names)),
+        stop_postgres: None,
         processes: Vec::new(),
         postgres: Address::Unix(PathBuf::new()),
         redis: Address::Unix(PathBuf::new()),
@@ -387,6 +401,15 @@ fn local(bin: &Path, redis_server: &Path, dir: tempfile::TempDir) -> Result<Serv
     let mut servers = Servers {
         containers: None,
         processes: vec![postgres],
+        stop_postgres: Some(argv(&[
+            bin.join("pg_ctl").as_os_str(),
+            "stop".as_ref(),
+            "-D".as_ref(),
+            data.as_os_str(),
+            "-m".as_ref(),
+            "fast".as_ref(),
+            "-w".as_ref(),
+        ])),
         postgres: Address::Unix(path.join(".s.PGSQL.5432")),
         redis: Address::Unix(socket.clone()),
         psql_command: argv(&[psql.as_os_str(), "-h".as_ref(), path.as_os_str()]),
@@ -632,6 +655,10 @@ mod tests {
             redis: Some(redis.into()),
             migrate: None,
         };
-        seeds_and_relays(&Servers::start(&seeded, DEFAULT_MAJOR, false).unwrap());
+        let mut servers = Servers::start(&seeded, DEFAULT_MAJOR, false).unwrap();
+        seeds_and_relays(&servers);
+        // A clean stop, not a kill, so Postgres frees its shared memory.
+        let ended = servers.stop();
+        assert!(ended[0].success(), "postgres ended with {}", ended[0]);
     }
 }

@@ -177,6 +177,14 @@ impl Journaled {
         if effect && (has(br#""kind":"clock""#) || has(br#""kind":"random""#)) {
             return None;
         }
+        // Capture redaction masks a database call's parameters, never its
+        // SQL text (an environment value can also be a table name), so the
+        // journal leaves the SQL text as it is too.
+        let sql = (effect && has(br#""kind":"database""#)).then(|| string_span(json, br#""sql":"#));
+        let in_sql = |at: usize| {
+            sql.flatten()
+                .is_some_and(|(start, end)| (start..end).contains(&at))
+        };
         let usable = |known: &Known| effect || !known.env_only;
         let known = |text: &String| {
             let long = text.chars().count() >= MIN_SCRUB_CHARS;
@@ -186,6 +194,7 @@ impl Journaled {
         for &(at, pattern, found) in hits {
             let rest = &json[at + pattern.len()..];
             let secrets = match found {
+                Found::Secret(_) if in_sql(at) => continue,
                 Found::Secret(text) => {
                     spans.push((at, pattern.len(), text));
                     continue;
@@ -254,6 +263,19 @@ impl Journaled {
 }
 
 /// The text of a JSON string that starts `bytes`, when it has no escapes.
+/// The byte range of the JSON string value after `key`, escapes included.
+fn string_span(json: &[u8], key: &[u8]) -> Option<(usize, usize)> {
+    let start = memchr::memmem::find(json, key)? + key.len() + 1;
+    let mut at = start;
+    while let Some(next) = memchr::memchr2(b'"', b'\\', json.get(at..)?) {
+        match json[at + next] {
+            b'\\' => at += next + 2,
+            _ => return Some((start, at + next)),
+        }
+    }
+    None
+}
+
 fn simple_string(bytes: &[u8]) -> Option<&str> {
     let rest = bytes.strip_prefix(b"\"")?;
     let end = memchr::memchr2(b'"', b'\\', rest)?;
@@ -377,6 +399,36 @@ mod tests {
         let mut record = json!({"t": "effect", "id": "h1", "call": {"kind": kind}});
         (record["call"]["call"], record["result"]) = (call, result);
         record.to_string()
+    }
+
+    /// Regression (step 12 crash test): an environment value that is also a
+    /// table name (`S3_BUCKET=attachments`) is masked in parameters but not
+    /// in SQL text, as in capture redaction, so a journal capture replays.
+    #[test]
+    fn sql_text_keeps_an_environment_value() {
+        let redactor = redactor();
+        let env = effect(
+            "env",
+            json!({"name": "S3_BUCKET"}),
+            json!({"ok": {"value": "attachments"}}),
+        );
+        redactor.journal(env.as_bytes(), true).unwrap();
+        let sql = "CREATE TABLE IF NOT EXISTS attachments (id bigint)";
+        let query = effect(
+            "database",
+            json!({"sql": sql, "params": ["attachments"]}),
+            json!({"ok": {"rows": []}}),
+        );
+        for force in [false, true] {
+            let out: Value =
+                serde_json::from_slice(&redactor.journal(query.as_bytes(), force).unwrap())
+                    .unwrap();
+            assert_eq!(out["call"]["call"]["sql"], sql, "force {force}");
+            assert!(
+                crate::redact::is_masked(out["call"]["call"]["params"][0].as_str().unwrap()),
+                "force {force}"
+            );
+        }
     }
 
     /// Records in the order an SDK journals them, with the request body as
