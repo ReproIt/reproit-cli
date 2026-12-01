@@ -772,7 +772,8 @@ mod relay {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use serde_json::{Value, json};
 
