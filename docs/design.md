@@ -1506,20 +1506,23 @@ for each.
       line of the event, and the message is the message field and then each
       other field. `[capture]` is read once by `capture_rules()`, in record
       and replay mode, so replay counts the same failures.
-    - **Overhead.** `examples/bench.sh` now also prints the median process
-      CPU per request of each mode (from `ps`). Step 10 (`e35b0b9`) and step
-      11 ran one after the other on the same Mac, which other work loaded
-      (load average about 27), with the default 10 rounds of 4,000 requests
-      at concurrency 8. p99 added by record mode: Axum +5.32% (step 10) and
-      -1.33% (step 11), Express +5.72% and +9.01%. So step 11 passes the
-      decision 47 gate (5% and 10%). CPU per request, off and then record:
-      Axum 335 and 425 us (step 10), 357 and 442 us (step 11). Express 445
-      and 552 us, 425 and 547 us. The cost of record mode over off mode went
-      from 90 to 85 us for Axum and from 107 to 122 us for Express. Off mode
-      alone moved by 20 us between the runs, so step 11 adds no cost that
-      this machine can measure, and less than the 25 us that needs a
-      decision. The only new work per request is the call shapes of a
-      success.
+    - **Overhead.** `examples/bench.sh` now also prints the median process CPU
+      per request of each mode (from `ps`). Step 10 (`e35b0b9`) and step 11
+      ran in alternating blocks of 2 rounds, 10 rounds each, 4,000 requests at
+      concurrency 8, on the same Mac, which other work loaded (load average
+      about 25). p99 added by record mode: Axum +9.9% (step 10) and +2.9%
+      (step 11), Express +6.4% and +11.3%. An earlier 10-round run gave
+      Express +5.7% and +9.0%. CPU of record mode over off mode: Axum 85 and
+      92 us, Express 110 and 127 us. To find the cause of the Express figure,
+      two direct measures followed. The call shapes of a success cost 0.16 us
+      per request. Over 8,000 requests per run, alternating, Express in record
+      mode used 389 and 406 us of CPU per request at step 10, and 406 and 394
+      us at step 11, with 0.41 and 0.37 against 0.47 and 0.43 page faults per
+      request (the larger journal ring touches new pages). So step 11 adds no
+      CPU cost that this machine can measure, and less than the 25 us that
+      needs a decision. The Express p99 moves between runs by more than the
+      differences above. It stays the known gap of decision 47, which does not
+      meet 10% reliably, and Axum passes its 5% gate.
 85. **How `diff` finds the field.** A capture becomes a list of fields, each
     with one JSON value: the input (method, path, body fields, and headers)
     and then the effects of the target. Credential, transport, and request
