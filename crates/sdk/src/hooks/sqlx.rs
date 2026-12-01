@@ -3,16 +3,24 @@
 //!
 //! Each query records its SQL, its parameters, and its rows as JSON. The app
 //! gets typed rows through `serde` from that JSON in every mode, so record
-//! and replay run the same code. In replay no socket is opened.
+//! and replay run the same code. In replay no socket is opened. In a seeded
+//! replay the pool goes to the seeded Postgres, and each query runs live.
+//!
+//! A result also gets the origin of each column (`origins`) and the server
+//! version (`server_version_num`), so seeded replay can put the recorded rows
+//! back into the right tables.
+
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 use chrono::{DateTime, Utc};
 use reproit_record::Call;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
-use sqlx::postgres::{PgArguments, PgPoolOptions, PgRow};
+use sqlx::postgres::{PgArguments, PgColumn, PgConnectOptions, PgPoolOptions, PgRow};
 use sqlx::{Column, Row, TypeInfo};
 
-use crate::mode::{self, HookError};
+use crate::mode::{self, HookError, Seeded};
 
 /// A Postgres pool. In replay it has no connection.
 #[derive(Clone, Debug)]
@@ -74,13 +82,28 @@ impl PgPool {
         };
         let mut pool = None;
         let live = || async {
-            let connected = options.connect(url).await.map_err(|e| error_json(&e))?;
-            pool = Some(connected);
+            // In a seeded replay the app's URL is a mask: the pool goes to the
+            // seeded server whatever it says.
+            let connected = match mode::seeded() {
+                Some(seeded) => options.connect_with(seeded_options(seeded)).await,
+                None => options.connect(url).await,
+            };
+            pool = Some(connected.map_err(|e| error_json(&e))?);
             Ok(json!({ "connected": true }))
         };
         mode::effect(call, live).await.map_err(Error::from_hook)?;
         Ok(PgPool { inner: pool })
     }
+}
+
+/// `postgres://reproit@localhost:5432/<database>?host=<dir>`, built from
+/// parts so a path with spaces needs no escaping.
+fn seeded_options(seeded: &Seeded) -> PgConnectOptions {
+    PgConnectOptions::new_without_pgpass()
+        .socket(&seeded.postgres_dir)
+        .port(5432)
+        .username("reproit")
+        .database(&seeded.database)
 }
 
 /// A query parameter. Its JSON form enters the call key.
@@ -217,25 +240,35 @@ impl Query {
             let Some(inner) = &pool.inner else {
                 return Err(json!({ "code": null, "message": "pool has no connection" }));
             };
-            if self.raw {
-                let done = sqlx::raw_sql(&self.sql)
-                    .execute(inner)
-                    .await
-                    .map_err(|e| error_json(&e))?;
-                return Ok(json!({ "rows": [], "rows_affected": done.rows_affected() }));
-            }
-            let mut query = sqlx::query(&self.sql);
-            for param in self.params.iter().cloned() {
-                query = param.bind(query);
-            }
-            if want_rows {
-                let rows = query.fetch_all(inner).await.map_err(|e| error_json(&e))?;
-                let rows: Vec<Value> = rows.iter().map(row_json).collect::<Result<_, _>>()?;
-                Ok(json!({ "rows": rows, "rows_affected": rows.len() }))
+            let (mut result, rows) = if self.raw {
+                let done = sqlx::raw_sql(&self.sql).execute(inner).await;
+                let done = done.map_err(|e| error_json(&e))?;
+                (
+                    json!({ "rows": [], "rows_affected": done.rows_affected() }),
+                    Vec::new(),
+                )
             } else {
-                let done = query.execute(inner).await.map_err(|e| error_json(&e))?;
-                Ok(json!({ "rows": [], "rows_affected": done.rows_affected() }))
-            }
+                let mut query = sqlx::query(&self.sql);
+                for param in self.params.iter().cloned() {
+                    query = param.bind(query);
+                }
+                if want_rows {
+                    let rows = query.fetch_all(inner).await.map_err(|e| error_json(&e))?;
+                    let json: Vec<Value> = rows.iter().map(row_json).collect::<Result<_, _>>()?;
+                    (json!({ "rows": json, "rows_affected": rows.len() }), rows)
+                } else {
+                    let done = query.execute(inner).await.map_err(|e| error_json(&e))?;
+                    (
+                        json!({ "rows": [], "rows_affected": done.rows_affected() }),
+                        Vec::new(),
+                    )
+                }
+            };
+            // sqlx gives the row description only with a row, so a result
+            // with no rows has no origins to name.
+            let columns = rows.first().map_or(&[][..], Row::columns);
+            add_origins(inner, columns, &mut result).await;
+            Ok(result)
         };
         mode::effect(call, live).await.map_err(Error::from_hook)
     }
@@ -246,6 +279,146 @@ fn decode_row<T: DeserializeOwned>(row: Value) -> Result<T, Error> {
         code: None,
         message: format!("row does not fit the target type: {error}"),
     })
+}
+
+/// Adds `server_version_num` and `origins` to a live result. Off mode skips
+/// it. When the catalog cannot be read, the key is left out, so the result
+/// reads like one from before origins, and the app never sees the error.
+async fn add_origins(pool: &sqlx::PgPool, columns: &[PgColumn], result: &mut Value) {
+    if mode::mode() == mode::Mode::Off {
+        return;
+    }
+    let version = CATALOG.version(pool).await;
+    let origins = CATALOG.origins(pool, columns).await;
+    if let Value::Object(object) = result {
+        if let Some(version) = version {
+            object.insert("server_version_num".into(), json!(version));
+        }
+        if let Some(origins) = origins {
+            object.insert("origins".into(), Value::Array(origins));
+        }
+    }
+}
+
+/// The tables a process has seen, by OID. When full it starts again.
+const TABLES_CACHED: usize = 1_024;
+
+const CATALOG_SQL: &str = "SELECT c.oid::int8, n.nspname::text, c.relname::text, a.attnum, \
+    a.attname::text FROM pg_catalog.pg_class c \
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+    JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid \
+    WHERE c.oid = ANY($1::int8[]::oid[]) AND a.attnum > 0 AND NOT a.attisdropped";
+
+/// Table and column names by OID and column number, read live with one
+/// catalog query for each new table. This is driver work: it uses the pool
+/// directly, so it is never recorded or replayed.
+#[derive(Default)]
+struct Catalog {
+    tables: Mutex<HashMap<u32, Table>>,
+    version: OnceLock<i64>,
+}
+
+#[derive(Debug, Default)]
+struct Table {
+    /// `table`, or `schema.table` outside `public`.
+    name: String,
+    columns: HashMap<i16, String>,
+}
+
+static CATALOG: LazyLock<Catalog> = LazyLock::new(Catalog::default);
+
+/// One result column: its name, and its table OID and column number when it
+/// comes straight from a table.
+type ColumnSource<'a> = (&'a str, Option<u32>, Option<i16>);
+
+impl Catalog {
+    async fn version(&self, pool: &sqlx::PgPool) -> Option<i64> {
+        if let Some(version) = self.version.get() {
+            return Some(*version);
+        }
+        let sql = "SELECT current_setting('server_version_num')::int8";
+        let version: i64 = sqlx::query_scalar(sql).fetch_one(pool).await.ok()?;
+        Some(*self.version.get_or_init(|| version))
+    }
+
+    async fn origins(&self, pool: &sqlx::PgPool, columns: &[PgColumn]) -> Option<Vec<Value>> {
+        let sources: Vec<ColumnSource<'_>> = columns
+            .iter()
+            .map(|c| {
+                (
+                    c.name(),
+                    c.relation_id().map(|oid| oid.0),
+                    c.relation_attribute_no(),
+                )
+            })
+            .collect();
+        let missing: Vec<i64> = {
+            let tables = self.tables.lock().ok()?;
+            let mut missing: Vec<i64> = sources
+                .iter()
+                .filter_map(|(_, oid, _)| oid.filter(|oid| *oid != 0 && !tables.contains_key(oid)))
+                .map(i64::from)
+                .collect();
+            missing.sort_unstable();
+            missing.dedup();
+            missing
+        };
+        if !missing.is_empty() {
+            let rows: Vec<(i64, String, String, i16, String)> = sqlx::query_as(CATALOG_SQL)
+                .bind(missing)
+                .fetch_all(pool)
+                .await
+                .ok()?;
+            self.insert(rows);
+        }
+        origins_of(&sources, &*self.tables.lock().ok()?)
+    }
+
+    fn insert(&self, rows: Vec<(i64, String, String, i16, String)>) {
+        let mut loaded: HashMap<u32, Table> = HashMap::new();
+        for (oid, schema, table, number, column) in rows {
+            let Ok(oid) = u32::try_from(oid) else {
+                continue;
+            };
+            let entry = loaded.entry(oid).or_insert_with(|| Table {
+                name: table_name(&schema, &table),
+                columns: HashMap::new(),
+            });
+            entry.columns.insert(number, column);
+        }
+        if let Ok(mut tables) = self.tables.lock() {
+            if tables.len() + loaded.len() > TABLES_CACHED {
+                tables.clear();
+            }
+            tables.extend(loaded);
+        }
+    }
+}
+
+fn table_name(schema: &str, table: &str) -> String {
+    if schema == "public" {
+        table.to_owned()
+    } else {
+        format!("{schema}.{table}")
+    }
+}
+
+/// One `{name, table, column}` per column, in column order. A computed column
+/// has a null table and column. `None` when a table is not in the catalog
+/// (dropped since), because a wrong origin would seed the wrong table.
+fn origins_of(sources: &[ColumnSource<'_>], tables: &HashMap<u32, Table>) -> Option<Vec<Value>> {
+    sources
+        .iter()
+        .map(|&(name, oid, number)| {
+            let origin = (oid.filter(|oid| *oid != 0), number.filter(|n| *n > 0));
+            let (Some(oid), Some(number)) = origin else {
+                return Some(json!({ "name": name, "table": null, "column": null }));
+            };
+            let table = tables.get(&oid)?;
+            let column = table.columns.get(&number)?;
+            Some(json!({ "name": name, "table": table.name, "column": column }))
+        })
+        .collect()
 }
 
 /// One row as a JSON object, by column type.
@@ -289,4 +462,83 @@ fn column_json(row: &PgRow, index: usize, type_name: &str) -> Result<Value, Stri
         }
         other => return Err(format!("type {other} is not supported")),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn catalog_row(oid: i64, schema: &str, table: &str, number: i16, column: &str) -> CatalogRow {
+        (oid, schema.into(), table.into(), number, column.into())
+    }
+
+    type CatalogRow = (i64, String, String, i16, String);
+
+    fn catalog() -> Catalog {
+        let catalog = Catalog::default();
+        catalog.insert(vec![
+            catalog_row(16_384, "public", "todos", 1, "id"),
+            catalog_row(16_384, "public", "todos", 2, "title"),
+            catalog_row(16_390, "public", "owners", 1, "id"),
+            catalog_row(16_390, "public", "owners", 3, "name"),
+            catalog_row(16_400, "audit", "events", 2, "note"),
+        ]);
+        catalog
+    }
+
+    #[test]
+    fn origins_follow_column_order_and_name_schemas() {
+        let catalog = catalog();
+        let tables = catalog.tables.lock().unwrap();
+        // A join that returns two `id` columns: the JSON row keeps one, the
+        // origins keep both, in column order.
+        let sources = [
+            ("id", Some(16_384), Some(1)),
+            ("title", Some(16_384), Some(2)),
+            ("id", Some(16_390), Some(1)),
+            ("name", Some(16_390), Some(3)),
+            ("note", Some(16_400), Some(2)),
+            ("n", None, None),
+            ("zero", Some(0), Some(0)),
+        ];
+        let origins = origins_of(&sources, &tables).unwrap();
+        assert_eq!(
+            Value::Array(origins),
+            json!([
+                {"name": "id", "table": "todos", "column": "id"},
+                {"name": "title", "table": "todos", "column": "title"},
+                {"name": "id", "table": "owners", "column": "id"},
+                {"name": "name", "table": "owners", "column": "name"},
+                {"name": "note", "table": "audit.events", "column": "note"},
+                {"name": "n", "table": null, "column": null},
+                {"name": "zero", "table": null, "column": null},
+            ])
+        );
+    }
+
+    #[test]
+    fn an_unknown_table_or_column_gives_no_origins() {
+        let catalog = catalog();
+        let tables = catalog.tables.lock().unwrap();
+        assert_eq!(origins_of(&[("x", Some(99), Some(1))], &tables), None);
+        assert_eq!(origins_of(&[("x", Some(16_384), Some(9))], &tables), None);
+        assert_eq!(origins_of(&[], &tables), Some(Vec::new()));
+    }
+
+    #[test]
+    fn the_table_cache_is_bounded() {
+        let catalog = Catalog::default();
+        let rows = |from: i64, count: i64| -> Vec<CatalogRow> {
+            (from..from + count)
+                .map(|oid| catalog_row(oid, "public", "t", 1, "c"))
+                .collect()
+        };
+        catalog.insert(rows(1, i64::try_from(TABLES_CACHED).unwrap()));
+        assert_eq!(catalog.tables.lock().unwrap().len(), TABLES_CACHED);
+        // One more table does not fit: the cache starts again with it.
+        catalog.insert(rows(5_000, 1));
+        let tables = catalog.tables.lock().unwrap();
+        assert_eq!(tables.len(), 1);
+        assert!(tables.contains_key(&5_000));
+    }
 }
