@@ -1,35 +1,34 @@
 {
-  "captured_at_ms": 1796076711595,
+  "captured_at_ms": 1796139887685,
   "children": [],
   "expected": {
     "body": {
-      "encoding": "text",
-      "text": "Service panicked"
+      "encoding": "json",
+      "value": {
+        "done": 1,
+        "open": 0,
+        "total": 1
+      }
     },
-    "body_digest": "sha256:f89c21322ecb2f1e02f23ec3bc2ea1d9e5d72b213cea5d68746b23e82a8318a2",
-    "error": {
-      "error_type": "panic",
-      "frame": "examples/todo-axum/src/routes.rs:193",
-      "message": "called `Option::unwrap()` on a `None` value",
-      "route": "GET /todos/{id}/attachments/{aid}"
-    },
+    "body_digest": "sha256:e8ae2892240aeaeb8354d5a14b7b863e9cb72eb203db0ee04a9c8991e39899c6",
+    "error": null,
     "headers": [
       [
         "content-type",
-        "text/plain; charset=utf-8"
+        "application/json"
       ]
     ],
-    "status": 500
+    "status": 200
   },
-  "id": "f-1796076711595-172aebe8c3",
-  "label": "failure",
+  "id": "s-1796139887685-16e5311b2d",
+  "label": "success",
   "ported": null,
   "prefix": [],
   "replayability": {
     "state": "complete"
   },
   "request_id": null,
-  "revision": "4feb3546412e77e2a7f81cfebce0fff3d95230b1",
+  "revision": "afcea57f8446739374f663c69c0a675386b36ab9",
   "runtime": "rust",
   "sdk_version": "0.1.0",
   "startup": {
@@ -42,7 +41,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-c968723c6f1ed75b7075c4e77ed4a97b"
+            "value": "redacted-3efb7127732a28101350e9c2202e4dbf"
           }
         },
         "seq": 0
@@ -55,7 +54,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "postgres://redacted-57ea871f956490762ea0d5e2c97ffbc4.invalid"
+            "value": "postgres://redacted-a9f859a37f5f1547ab8793ab99b960a5.invalid"
           }
         },
         "seq": 1
@@ -68,7 +67,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redis://redacted-027e42152607be80f834e89fce413ef1.invalid"
+            "value": "redis://redacted-5278f815131ff41946fe13c51d8621ea.invalid"
           }
         },
         "seq": 2
@@ -81,7 +80,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "http://redacted-b791b3eb5edca7e9e9374be34679d2cc.invalid"
+            "value": "http://redacted-8feb2b76519b37ed2fa4d00dc596965e.invalid"
           }
         },
         "seq": 3
@@ -94,7 +93,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-b67d7b55dd41c871c18ecdf89a5d921b"
+            "value": "redacted-7c9ac77a8b970a924cdc5fd99d6f73e3"
           }
         },
         "seq": 4
@@ -120,7 +119,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-6e76fb9899bbab63825776160c36d34d"
+            "value": "redacted-625af0aa0847543e74ff7ec2d3209644"
           }
         },
         "seq": 6
@@ -133,7 +132,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-c683a190067513e29c53e53230abb33e"
+            "value": "redacted-ef076a90cbb51f88901b17a94008456a"
           }
         },
         "seq": 7
@@ -146,7 +145,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "http://redacted-776a01ac7833e6f3db55d6307442a5ca.invalid"
+            "value": "http://redacted-e74ff2a6b106b6cb8826dc81ac5cc309.invalid"
           }
         },
         "seq": 8
@@ -159,7 +158,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-30d8951b082c09204270ffb4de5f49c5"
+            "value": "redacted-ff975b83bd1fd9601aa38702e652b45f"
           }
         },
         "seq": 9
@@ -192,9 +191,9 @@
       {
         "call": {
           "params": [],
-          "sql": "\nCREATE TABLE IF NOT EXISTS users (\n  id BIGSERIAL PRIMARY KEY,\n  email TEXT NOT NULL UNIQUE,\n  password_hash TEXT NOT NULL,\n  created_at TIMESTAMPTZ NOT NULL\n);\nCREATE TABLE IF NOT EXISTS todos (\n  id BIGSERIAL PRIMARY KEY,\n  user_id BIGINT NOT NULL REFERENCES users(id),\n  title TEXT NOT NULL,\n  done BOOLEAN NOT NULL DEFAULT FALSE,\n  archived BOOLEAN NOT NULL DEFAULT FALSE,\n  created_at TIMESTAMPTZ NOT NULL\n);\nCREATE TABLE IF NOT EXISTS attachments (\n  id BIGSERIAL PRIMARY KEY,\n  todo_id BIGINT NOT NULL REFERENCES todos(id),\n  object_key TEXT NOT NULL,\n  content_type TEXT,\n  size BIGINT NOT NULL\n);\n"
+          "sql": "\nCREATE TABLE IF NOT EXISTS users (\n  id BIGSERIAL PRIMARY KEY,\n  email TEXT NOT NULL UNIQUE,\n  password_hash TEXT NOT NULL,\n  created_at TIMESTAMPTZ NOT NULL\n);\nCREATE TABLE IF NOT EXISTS todos (\n  id BIGSERIAL PRIMARY KEY,\n  user_id BIGINT NOT NULL REFERENCES users(id),\n  title TEXT NOT NULL,\n  done BOOLEAN NOT NULL DEFAULT FALSE,\n  archived BOOLEAN NOT NULL DEFAULT FALSE,\n  created_at TIMESTAMPTZ NOT NULL\n);\nCREATE TABLE IF NOT EXISTS attachments (\n  id BIGSERIAL PRIMARY KEY,\n  todo_id BIGINT NOT NULL REFERENCES todos(id),\n  object_key TEXT NOT NULL,\n  content_type TEXT,\n  size BIGINT NOT NULL\n);\nCREATE TABLE IF NOT EXISTS coupons (\n  code TEXT PRIMARY KEY,\n  discount INTEGER\n);\nINSERT INTO coupons (code, discount)\nVALUES ('SAVE10', 10), ('SAVE20', 20), ('LEGACY', NULL), ('SPRING', NULL)\nON CONFLICT (code) DO NOTHING;\n"
         },
-        "call_key": "sha256:bb0c70b1c7a060229ae15b84eb38f2b804a5622d18774ecc676a6b418d2fe308",
+        "call_key": "sha256:bf35fc1fde5599389df221c1adaefa837aad7512ceb1274c8440c93e2580eccf",
         "kind": "database",
         "result": {
           "ok": {
@@ -235,7 +234,7 @@
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
         "kind": "clock",
         "result": {
-          "ok": 1796076709851235000
+          "ok": 1796139885960468000
         },
         "seq": 15
       },
@@ -247,7 +246,7 @@
           "headers": [
             [
               "authorization",
-              "AWS4-HMAC-SHA256 redacted-8e988c5b67569a8ed417b98ad97a57f4"
+              "AWS4-HMAC-SHA256 redacted-60d2ad9112be3f4a5e40efe5f977e69e"
             ],
             [
               "x-amz-content-sha256",
@@ -255,19 +254,19 @@
             ],
             [
               "x-amz-date",
-              "20261130T221149Z"
+              "20261201T154445Z"
             ]
           ],
           "method": "PUT",
-          "url": "http://redacted-b791b3eb5edca7e9e9374be34679d2cc.invalid/redacted-b67d7b55dd41c871c18ecdf89a5d921b"
+          "url": "http://redacted-8feb2b76519b37ed2fa4d00dc596965e.invalid/redacted-7c9ac77a8b970a924cdc5fd99d6f73e3"
         },
-        "call_key": "sha256:b509a156b04a7057b234cd068d0a97d63a98b012739bfd8bae0143138abc2e88",
+        "call_key": "sha256:abfd75d86fa9e3ba410d681314025fd7c7a1ab745ab89acca76fc0230bce0fe2",
         "kind": "http",
         "result": {
           "ok": {
             "body": {
               "encoding": "text",
-              "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>BucketAlreadyOwnedByYou</Code><Message>Your previous request to create the named bucket succeeded and you already own it.</Message><BucketName>redacted-b67d7b55dd41c871c18ecdf89a5d921b</BucketName><Resource>/redacted-b67d7b55dd41c871c18ecdf89a5d921b</Resource><RequestId>18ECF24068475A10</RequestId><HostId>dd9025bab4ad464b049177c95eb6ebf374d3b3fd1af9251148b658df7ac2e3e8</HostId></Error>"
+              "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>BucketAlreadyOwnedByYou</Code><Message>Your previous request to create the named bucket succeeded and you already own it.</Message><BucketName>redacted-7c9ac77a8b970a924cdc5fd99d6f73e3</BucketName><Resource>/redacted-7c9ac77a8b970a924cdc5fd99d6f73e3</Resource><RequestId>18ED2BB5BDD0ABF3</RequestId><HostId>dd9025bab4ad464b049177c95eb6ebf374d3b3fd1af9251148b658df7ac2e3e8</HostId></Error>"
             },
             "headers": [
               [
@@ -284,7 +283,7 @@
               ],
               [
                 "date",
-                "Mon, 30 Nov 2026 22:11:49 GMT"
+                "Tue, 01 Dec 2026 15:44:45 GMT"
               ],
               [
                 "server",
@@ -308,7 +307,7 @@
               ],
               [
                 "x-amz-request-id",
-                "18ECF24068475A10"
+                "18ED2BB5BDD0ABF3"
               ],
               [
                 "x-content-type-options",
@@ -316,11 +315,11 @@
               ],
               [
                 "x-ratelimit-limit",
-                "1868"
+                "1853"
               ],
               [
                 "x-ratelimit-remaining",
-                "1868"
+                "1853"
               ],
               [
                 "x-xss-protection",
@@ -352,18 +351,18 @@
     "effects": [
       {
         "call": {
-          "input_digest": "redacted-8186209a3b62f6d6641bcc9fb03cb997",
-          "key_digest": "redacted-30d8951b082c09204270ffb4de5f49c5",
+          "input_digest": "redacted-30d9112fbd642b99015e09857138090a",
+          "key_digest": "redacted-ff975b83bd1fd9601aa38702e652b45f",
           "op": "jwt_verify"
         },
-        "call_key": "sha256:5cc2e5d3583aec3550a53a8b74845d1bbf133e99cd8e235277325c2f66a9a462",
+        "call_key": "sha256:06776dda8f705b9e05787e3a112393198be5a2e18e214ac793bc46aca1fe30a9",
         "kind": "crypto",
         "result": {
           "ok": {
             "claims": {
-              "exp": 1796080311,
-              "sid": "434addc9-6c08-407e-b5bd-b33fefeb1003",
-              "sub": "502"
+              "exp": 1796143487,
+              "sid": "aee3d32a-347d-4bc0-91b2-15e98a652fd6",
+              "sub": "247"
             }
           }
         },
@@ -376,162 +375,48 @@
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
         "kind": "clock",
         "result": {
-          "ok": 1796076711590227000
+          "ok": 1796139887681795000
         },
         "seq": 1
       },
       {
         "call": {
           "args": [
-            "session:434addc9-6c08-407e-b5bd-b33fefeb1003"
+            "session:aee3d32a-347d-4bc0-91b2-15e98a652fd6"
           ],
           "command": "GET"
         },
-        "call_key": "sha256:a14ff5569ae7cbd35281732974d0a3570aa657f9d53c0c12bc40e3afab51398e",
+        "call_key": "sha256:d4f68f1f8578f8510156f9f3acc9a36663d7be6387f55114e1db6587c4f688be",
         "kind": "cache",
         "result": {
-          "ok": "502"
+          "ok": "247"
         },
         "seq": 2
       },
       {
         "call": {
           "params": [
-            2,
-            9887,
-            502
+            247
           ],
-          "sql": "SELECT a.object_key, a.content_type FROM attachments a JOIN todos t ON t.id = a.todo_id WHERE a.id = $1 AND a.todo_id = $2 AND t.user_id = $3"
+          "sql": "SELECT done, archived FROM todos WHERE user_id = $1"
         },
-        "call_key": "sha256:45096cc75bfdf0e64858de25f81d82dceac3ebec618d3f6b00ebd795d043c18f",
+        "call_key": "sha256:e82a8f37c7c9d4af9542a74314143870bc910b45cfb3291fbc0ce52540c612f6",
         "kind": "database",
         "result": {
           "ok": {
             "rows": [
               {
-                "content_type": null,
-                "object_key": "todos/9887/5e76a9a5-9a89-4dbc-b2ac-93cdee2e7139"
+                "archived": false,
+                "done": true
               }
             ],
             "rows_affected": 1
           }
         },
         "seq": 3
-      },
-      {
-        "call": {
-          "source": "wall"
-        },
-        "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
-        "kind": "clock",
-        "result": {
-          "ok": 1796076711591994000
-        },
-        "seq": 4
-      },
-      {
-        "call": {
-          "body": {
-            "encoding": "empty"
-          },
-          "headers": [
-            [
-              "authorization",
-              "AWS4-HMAC-SHA256 redacted-596cf103d643ec4dd7364d6ad894cd8e"
-            ],
-            [
-              "x-amz-content-sha256",
-              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-            ],
-            [
-              "x-amz-date",
-              "20261130T221151Z"
-            ]
-          ],
-          "method": "GET",
-          "url": "http://redacted-b791b3eb5edca7e9e9374be34679d2cc.invalid/redacted-b67d7b55dd41c871c18ecdf89a5d921b/todos/9887/5e76a9a5-9a89-4dbc-b2ac-93cdee2e7139"
-        },
-        "call_key": "sha256:51ad3c3a6e8c5c19b588c78dc77eda53d15d58223832db71bccd676c6fd8f761",
-        "kind": "http",
-        "result": {
-          "ok": {
-            "body": {
-              "encoding": "text",
-              "text": "no type"
-            },
-            "headers": [
-              [
-                "accept-ranges",
-                "bytes"
-              ],
-              [
-                "content-length",
-                "7"
-              ],
-              [
-                "content-type",
-                "binary/octet-stream"
-              ],
-              [
-                "date",
-                "Mon, 30 Nov 2026 22:11:51 GMT"
-              ],
-              [
-                "etag",
-                "\"8830f700e77679c362f5f9f6a5552646\""
-              ],
-              [
-                "last-modified",
-                "Mon, 30 Nov 2026 22:11:51 GMT"
-              ],
-              [
-                "server",
-                "MinIO"
-              ],
-              [
-                "strict-transport-security",
-                "max-age=31536000; includeSubDomains"
-              ],
-              [
-                "vary",
-                "Accept-Encoding"
-              ],
-              [
-                "vary",
-                "Origin"
-              ],
-              [
-                "x-amz-id-2",
-                "dd9025bab4ad464b049177c95eb6ebf374d3b3fd1af9251148b658df7ac2e3e8"
-              ],
-              [
-                "x-amz-request-id",
-                "18ECF240CFD58541"
-              ],
-              [
-                "x-content-type-options",
-                "nosniff"
-              ],
-              [
-                "x-ratelimit-limit",
-                "1868"
-              ],
-              [
-                "x-ratelimit-remaining",
-                "1868"
-              ],
-              [
-                "x-xss-protection",
-                "1; mode=block"
-              ]
-            ],
-            "status": 200
-          }
-        },
-        "seq": 5
       }
     ],
-    "id": "h16",
+    "id": "h17",
     "input": {
       "body": {
         "encoding": "empty"
@@ -551,33 +436,32 @@
         ],
         [
           "authorization",
-          "Bearer redacted-8186209a3b62f6d6641bcc9fb03cb997"
+          "Bearer redacted-30d9112fbd642b99015e09857138090a"
         ]
       ],
       "method": "GET",
-      "path": "/todos/9887/attachments/2"
+      "path": "/stats"
     },
     "kind": "http",
-    "name": "GET /todos/{id}/attachments/{aid}",
+    "name": "GET /stats",
     "outcome": {
       "body": {
-        "encoding": "text",
-        "text": "Service panicked"
+        "encoding": "json",
+        "value": {
+          "done": 1,
+          "open": 0,
+          "total": 1
+        }
       },
-      "body_digest": "sha256:f89c21322ecb2f1e02f23ec3bc2ea1d9e5d72b213cea5d68746b23e82a8318a2",
-      "error": {
-        "error_type": "panic",
-        "frame": "examples/todo-axum/src/routes.rs:193",
-        "message": "called `Option::unwrap()` on a `None` value",
-        "route": "GET /todos/{id}/attachments/{aid}"
-      },
+      "body_digest": "sha256:e8ae2892240aeaeb8354d5a14b7b863e9cb72eb203db0ee04a9c8991e39899c6",
+      "error": null,
       "headers": [
         [
           "content-type",
-          "text/plain; charset=utf-8"
+          "application/json"
         ]
       ],
-      "status": 500
+      "status": 200
     },
     "parent": null
   }

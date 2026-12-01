@@ -1,14 +1,14 @@
 {
-  "captured_at_ms": 1796076711265,
+  "captured_at_ms": 1796139886034,
   "children": [],
   "expected": {
     "body": {
       "encoding": "json",
       "value": {
-        "token": "redacted-8186209a3b62f6d6641bcc9fb03cb997"
+        "ok": true
       }
     },
-    "body_digest": "sha256:811f4b17db4b42af1e25a5b5dcf96a86a7b151d2b79e5e5fca0fa716f9e3ab3b",
+    "body_digest": "sha256:4062edaf750fb8074e7e83e0c9028c94e32468a8b6f1614774328ef045150f93",
     "error": null,
     "headers": [
       [
@@ -18,7 +18,7 @@
     ],
     "status": 200
   },
-  "id": "s-1796076711265-64d3bcc1c",
+  "id": "s-1796139886034-0cfc67e2d",
   "label": "success",
   "ported": null,
   "prefix": [],
@@ -26,7 +26,7 @@
     "state": "complete"
   },
   "request_id": null,
-  "revision": "4feb3546412e77e2a7f81cfebce0fff3d95230b1",
+  "revision": "afcea57f8446739374f663c69c0a675386b36ab9",
   "runtime": "rust",
   "sdk_version": "0.1.0",
   "startup": {
@@ -39,7 +39,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-c968723c6f1ed75b7075c4e77ed4a97b"
+            "value": "redacted-3efb7127732a28101350e9c2202e4dbf"
           }
         },
         "seq": 0
@@ -52,7 +52,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "postgres://redacted-57ea871f956490762ea0d5e2c97ffbc4.invalid"
+            "value": "postgres://redacted-a9f859a37f5f1547ab8793ab99b960a5.invalid"
           }
         },
         "seq": 1
@@ -65,7 +65,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redis://redacted-027e42152607be80f834e89fce413ef1.invalid"
+            "value": "redis://redacted-5278f815131ff41946fe13c51d8621ea.invalid"
           }
         },
         "seq": 2
@@ -78,7 +78,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "http://redacted-b791b3eb5edca7e9e9374be34679d2cc.invalid"
+            "value": "http://redacted-8feb2b76519b37ed2fa4d00dc596965e.invalid"
           }
         },
         "seq": 3
@@ -91,7 +91,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-b67d7b55dd41c871c18ecdf89a5d921b"
+            "value": "redacted-7c9ac77a8b970a924cdc5fd99d6f73e3"
           }
         },
         "seq": 4
@@ -117,7 +117,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-6e76fb9899bbab63825776160c36d34d"
+            "value": "redacted-625af0aa0847543e74ff7ec2d3209644"
           }
         },
         "seq": 6
@@ -130,7 +130,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-c683a190067513e29c53e53230abb33e"
+            "value": "redacted-ef076a90cbb51f88901b17a94008456a"
           }
         },
         "seq": 7
@@ -143,7 +143,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "http://redacted-776a01ac7833e6f3db55d6307442a5ca.invalid"
+            "value": "http://redacted-e74ff2a6b106b6cb8826dc81ac5cc309.invalid"
           }
         },
         "seq": 8
@@ -156,7 +156,7 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-30d8951b082c09204270ffb4de5f49c5"
+            "value": "redacted-ff975b83bd1fd9601aa38702e652b45f"
           }
         },
         "seq": 9
@@ -189,9 +189,9 @@
       {
         "call": {
           "params": [],
-          "sql": "\nCREATE TABLE IF NOT EXISTS users (\n  id BIGSERIAL PRIMARY KEY,\n  email TEXT NOT NULL UNIQUE,\n  password_hash TEXT NOT NULL,\n  created_at TIMESTAMPTZ NOT NULL\n);\nCREATE TABLE IF NOT EXISTS todos (\n  id BIGSERIAL PRIMARY KEY,\n  user_id BIGINT NOT NULL REFERENCES users(id),\n  title TEXT NOT NULL,\n  done BOOLEAN NOT NULL DEFAULT FALSE,\n  archived BOOLEAN NOT NULL DEFAULT FALSE,\n  created_at TIMESTAMPTZ NOT NULL\n);\nCREATE TABLE IF NOT EXISTS attachments (\n  id BIGSERIAL PRIMARY KEY,\n  todo_id BIGINT NOT NULL REFERENCES todos(id),\n  object_key TEXT NOT NULL,\n  content_type TEXT,\n  size BIGINT NOT NULL\n);\n"
+          "sql": "\nCREATE TABLE IF NOT EXISTS users (\n  id BIGSERIAL PRIMARY KEY,\n  email TEXT NOT NULL UNIQUE,\n  password_hash TEXT NOT NULL,\n  created_at TIMESTAMPTZ NOT NULL\n);\nCREATE TABLE IF NOT EXISTS todos (\n  id BIGSERIAL PRIMARY KEY,\n  user_id BIGINT NOT NULL REFERENCES users(id),\n  title TEXT NOT NULL,\n  done BOOLEAN NOT NULL DEFAULT FALSE,\n  archived BOOLEAN NOT NULL DEFAULT FALSE,\n  created_at TIMESTAMPTZ NOT NULL\n);\nCREATE TABLE IF NOT EXISTS attachments (\n  id BIGSERIAL PRIMARY KEY,\n  todo_id BIGINT NOT NULL REFERENCES todos(id),\n  object_key TEXT NOT NULL,\n  content_type TEXT,\n  size BIGINT NOT NULL\n);\nCREATE TABLE IF NOT EXISTS coupons (\n  code TEXT PRIMARY KEY,\n  discount INTEGER\n);\nINSERT INTO coupons (code, discount)\nVALUES ('SAVE10', 10), ('SAVE20', 20), ('LEGACY', NULL), ('SPRING', NULL)\nON CONFLICT (code) DO NOTHING;\n"
         },
-        "call_key": "sha256:bb0c70b1c7a060229ae15b84eb38f2b804a5622d18774ecc676a6b418d2fe308",
+        "call_key": "sha256:bf35fc1fde5599389df221c1adaefa837aad7512ceb1274c8440c93e2580eccf",
         "kind": "database",
         "result": {
           "ok": {
@@ -232,7 +232,7 @@
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
         "kind": "clock",
         "result": {
-          "ok": 1796076709851235000
+          "ok": 1796139885960468000
         },
         "seq": 15
       },
@@ -244,7 +244,7 @@
           "headers": [
             [
               "authorization",
-              "AWS4-HMAC-SHA256 redacted-8e988c5b67569a8ed417b98ad97a57f4"
+              "AWS4-HMAC-SHA256 redacted-60d2ad9112be3f4a5e40efe5f977e69e"
             ],
             [
               "x-amz-content-sha256",
@@ -252,19 +252,19 @@
             ],
             [
               "x-amz-date",
-              "20261130T221149Z"
+              "20261201T154445Z"
             ]
           ],
           "method": "PUT",
-          "url": "http://redacted-b791b3eb5edca7e9e9374be34679d2cc.invalid/redacted-b67d7b55dd41c871c18ecdf89a5d921b"
+          "url": "http://redacted-8feb2b76519b37ed2fa4d00dc596965e.invalid/redacted-7c9ac77a8b970a924cdc5fd99d6f73e3"
         },
-        "call_key": "sha256:b509a156b04a7057b234cd068d0a97d63a98b012739bfd8bae0143138abc2e88",
+        "call_key": "sha256:abfd75d86fa9e3ba410d681314025fd7c7a1ab745ab89acca76fc0230bce0fe2",
         "kind": "http",
         "result": {
           "ok": {
             "body": {
               "encoding": "text",
-              "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>BucketAlreadyOwnedByYou</Code><Message>Your previous request to create the named bucket succeeded and you already own it.</Message><BucketName>redacted-b67d7b55dd41c871c18ecdf89a5d921b</BucketName><Resource>/redacted-b67d7b55dd41c871c18ecdf89a5d921b</Resource><RequestId>18ECF24068475A10</RequestId><HostId>dd9025bab4ad464b049177c95eb6ebf374d3b3fd1af9251148b658df7ac2e3e8</HostId></Error>"
+              "text": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>BucketAlreadyOwnedByYou</Code><Message>Your previous request to create the named bucket succeeded and you already own it.</Message><BucketName>redacted-7c9ac77a8b970a924cdc5fd99d6f73e3</BucketName><Resource>/redacted-7c9ac77a8b970a924cdc5fd99d6f73e3</Resource><RequestId>18ED2BB5BDD0ABF3</RequestId><HostId>dd9025bab4ad464b049177c95eb6ebf374d3b3fd1af9251148b658df7ac2e3e8</HostId></Error>"
             },
             "headers": [
               [
@@ -281,7 +281,7 @@
               ],
               [
                 "date",
-                "Mon, 30 Nov 2026 22:11:49 GMT"
+                "Tue, 01 Dec 2026 15:44:45 GMT"
               ],
               [
                 "server",
@@ -305,7 +305,7 @@
               ],
               [
                 "x-amz-request-id",
-                "18ECF24068475A10"
+                "18ED2BB5BDD0ABF3"
               ],
               [
                 "x-content-type-options",
@@ -313,11 +313,11 @@
               ],
               [
                 "x-ratelimit-limit",
-                "1868"
+                "1853"
               ],
               [
                 "x-ratelimit-remaining",
-                "1868"
+                "1853"
               ],
               [
                 "x-xss-protection",
@@ -346,107 +346,11 @@
     "parent": null
   },
   "target": {
-    "effects": [
-      {
-        "call": {
-          "params": [
-            "redacted-8762f0439babc46c15658ae09c5fc63f@redacted.invalid"
-          ],
-          "sql": "SELECT id, password_hash FROM users WHERE email = $1"
-        },
-        "call_key": "sha256:6382462710728fc3d8fc65f6ab3bd5c3ed61fc714d2f72891be86991ba5fc993",
-        "kind": "database",
-        "result": {
-          "ok": {
-            "rows": [
-              {
-                "id": 502,
-                "password_hash": "$argon2id$v=19$m=19456,t=2,p=1$jLZK0Oqss2xJ6HW6Lfp6bQ$rywwgoXIm3fjPyNu4u740OcOf2Z6r6HdXkow5IUorI8"
-              }
-            ],
-            "rows_affected": 1
-          }
-        },
-        "seq": 0
-      },
-      {
-        "call": {
-          "input_digest": "redacted-bc110a478fd4ca1273f567a21d578b11",
-          "key_digest": "sha256:1487231ce4d3e01aed4491cd169c7e94a54da8849c4079d8e36f7f13d7b899d8",
-          "op": "argon2_verify"
-        },
-        "call_key": "sha256:a9c1ea819a8e81f2b3cd72c927f94d2a4093db643c1990fc98efaecc47541b23",
-        "kind": "crypto",
-        "result": {
-          "ok": {
-            "valid": true
-          }
-        },
-        "seq": 1
-      },
-      {
-        "call": {
-          "bytes": 16
-        },
-        "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
-        "kind": "random",
-        "result": {
-          "ok": "434addc96c08607e35bdb33fefeb1003"
-        },
-        "seq": 2
-      },
-      {
-        "call": {
-          "args": [
-            "session:434addc9-6c08-407e-b5bd-b33fefeb1003",
-            502,
-            "EX",
-            3600
-          ],
-          "command": "SET"
-        },
-        "call_key": "sha256:e0581874f037ad62f52991dd0aad042cc3ff38b5f454656c101b17f26506b727",
-        "kind": "cache",
-        "result": {
-          "ok": "OK"
-        },
-        "seq": 3
-      },
-      {
-        "call": {
-          "source": "wall"
-        },
-        "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
-        "kind": "clock",
-        "result": {
-          "ok": 1796076711265273000
-        },
-        "seq": 4
-      },
-      {
-        "call": {
-          "input_digest": "sha256:a3fd330f5f116ce52ff880e68cb6a64d4c1ea441d8bd3a16b79e26fabef0cd05",
-          "key_digest": "redacted-30d8951b082c09204270ffb4de5f49c5",
-          "op": "jwt_sign"
-        },
-        "call_key": "sha256:3cbc2e91484aa0032f9dc9ee8f9a0b69cfd3a4bd8e38dd076a29be94553dc836",
-        "kind": "crypto",
-        "result": {
-          "ok": {
-            "output": "redacted-8186209a3b62f6d6641bcc9fb03cb997"
-          }
-        },
-        "seq": 5
-      }
-    ],
-    "id": "h6",
+    "effects": [],
+    "id": "h0",
     "input": {
       "body": {
-        "encoding": "json",
-        "value": {
-          "email": "redacted-8762f0439babc46c15658ae09c5fc63f@redacted.invalid",
-          "password": "redacted-bc110a478fd4ca1273f567a21d578b11"
-        }
+        "encoding": "empty"
       },
       "headers": [
         [
@@ -460,29 +364,21 @@
         [
           "accept",
           "*/*"
-        ],
-        [
-          "content-type",
-          "application/json"
-        ],
-        [
-          "content-length",
-          "76"
         ]
       ],
-      "method": "POST",
-      "path": "/login"
+      "method": "GET",
+      "path": "/health"
     },
     "kind": "http",
-    "name": "POST /login",
+    "name": "GET /health",
     "outcome": {
       "body": {
         "encoding": "json",
         "value": {
-          "token": "redacted-8186209a3b62f6d6641bcc9fb03cb997"
+          "ok": true
         }
       },
-      "body_digest": "sha256:811f4b17db4b42af1e25a5b5dcf96a86a7b151d2b79e5e5fca0fa716f9e3ab3b",
+      "body_digest": "sha256:4062edaf750fb8074e7e83e0c9028c94e32468a8b6f1614774328ef045150f93",
       "error": null,
       "headers": [
         [
