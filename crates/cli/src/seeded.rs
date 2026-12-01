@@ -432,7 +432,9 @@ fn run_containers(tool: &str, major: u64, dir: tempfile::TempDir) -> Result<Serv
         ]);
         if linux {
             open_permissions(&sockets)?;
-            let volume = format!("{}:{mount}", sockets.display());
+            // `z` relabels the directory for SELinux hosts, so the container may
+            // create its socket there. Other hosts ignore it.
+            let volume = format!("{}:{mount}:z", sockets.display());
             command.args(["--network", "none", "-v", volume.as_str()]);
         } else {
             command.args(["-p", &format!("127.0.0.1::{port}")]);
@@ -852,12 +854,14 @@ mod tests {
                     "SELECT count(*) FROM items",
                 ]));
             assert_eq!(count, "3");
-            let session = run(Command::new("redis-cli")
-                .arg("-s")
-                .arg(dir.path().join("redis.sock"))
-                .args(["GET", "session:1"]));
-            assert_eq!(session, "7");
         }
+        // Redis takes inline commands, so this check needs no client program.
+        let socket = dir.path().join("redis.sock");
+        let mut redis = std::os::unix::net::UnixStream::connect(socket).unwrap();
+        redis.write_all(b"GET session:1\r\n").unwrap();
+        let mut reply = [0_u8; 7];
+        std::io::Read::read_exact(&mut redis, &mut reply).unwrap();
+        assert_eq!(&reply, b"$1\r\n7\r\n");
     }
 
     #[test]
