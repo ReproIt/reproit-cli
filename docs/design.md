@@ -1848,3 +1848,19 @@ for each.
     with no recording gets the latest recorded value of the same clock in
     that operation, or its first one. Strict replay still diverges. Random
     values are never repeated: a new random call still diverges.
+102. **The five Windows TypeScript failures of decision 88 are fixed
+    (step 12).** They were test harness gaps, not product failures. The
+    suite passes on the Windows VM, macOS, and Linux.
+    - The app frame test builds its paths with `resolve` and its URL with
+      `pathToFileURL`, so every OS gets an absolute path.
+    - The Express and Fastify round trips copy the SDK, the fixture app, and
+      the packages it needs into the temporary project, so the AppContainer
+      reads only the project (decision 43) and the real sandboxed replay runs
+      on Windows. A fresh copy starts in up to 16 s on the VM, so the test
+      waits up to 60 s.
+    - On Windows, `kill("SIGTERM")` is `TerminateProcess`: no listener runs
+      and the SDK cannot drain. On Windows the product guarantees only the
+      exit path of decision 66: a clean exit spools the queued captures and
+      the next start uploads them. The app listener test expects an end by
+      `SIGTERM` with no handler output there, and the stopped sink test ends
+      its first run with a clean exit over IPC. Unix keeps `SIGTERM`.
