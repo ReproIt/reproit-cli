@@ -260,24 +260,6 @@ fn drive_strict(
             prefix_divergence.get_or_insert(format!("{named}: {reason}"));
         }
     }
-    let end = run_target(server, capture, control, child, log, limit);
-    match prefix_divergence {
-        Some(reason) => ReplayEnd::AfterPrefixDivergence {
-            reason,
-            end: Box::new(end),
-        },
-        None => end,
-    }
-}
-
-fn run_target(
-    server: &ReplayServer,
-    capture: &Capture,
-    control: &mut ControlChannel,
-    child: &mut Child,
-    log: &Path,
-    limit: Duration,
-) -> ReplayEnd {
     let before = server.divergence_count();
     let end = match control.run(&capture.target, limit) {
         Ok(ran) => outcome(ran),
@@ -293,8 +275,15 @@ fn run_target(
             }
         }
     };
-    match server.divergence_since(before) {
+    let end = match server.divergence_since(before) {
         Some(reason) => ReplayEnd::Diverged(reason),
+        None => end,
+    };
+    match prefix_divergence {
+        Some(reason) => ReplayEnd::AfterPrefixDivergence {
+            reason,
+            end: Box::new(end),
+        },
         None => end,
     }
 }
