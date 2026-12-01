@@ -715,6 +715,8 @@ Done when:
 
 ## Backlog
 
+- Write Node.js journal records from native code, and measure them against
+  the baseline pairs of decision 81.
 - Move the per-call bookkeeping of the Node.js record path into native code,
   and measure it against the decision 47 baseline (Express +10.2% p99, about
   500 us, at concurrency 8 on Node.js 26).
@@ -1238,3 +1240,14 @@ for each.
     dev-dependency already in the lock file through `jsonwebtoken`), and
     aws-lc still verifies the signature. Report it upstream if it appears in
     production.
+81. **The journal costs Express about 2 to 4 points of p99.** Decision 52
+    writes each Node.js record before the hook returns, with one addon call.
+    Measured on the M1 Ultra with `examples/bench.sh todo-express` (10
+    rounds, concurrency 8), alternating the decision 47 commit `7ece407`
+    and step 10 in three pairs on the same machine and load: the baseline
+    gave +10.36%, +8.72%, and +9.18% (median +9.18%), and step 10 gave
+    +14.25%, +11.62%, and +10.95% (median +11.62%). Step 10 was slower in
+    every pair, by about 85 to 175 us. The criterion fixed before the run
+    was a median no more than 3 points above the baseline, which holds.
+    Axum is not affected (+0.1% to +2.7% on quiet runs). The backlog has
+    the follow-up: write Node.js journal records from native code.
