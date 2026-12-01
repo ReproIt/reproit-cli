@@ -2,6 +2,8 @@ use reproit::redis::{Connection, Error, cmd};
 
 pub const SESSION_TTL_SECS: i64 = 3600;
 const JOB_QUEUE: &str = "jobs";
+pub const SUMMARY_KEY: &str = "summary";
+const SUMMARY_TTL_SECS: i64 = 60;
 // The worker blocks on BRPOP, so it gets its own connection. A blocking
 // command on a shared multiplexed connection would stall every request.
 const BRPOP_TIMEOUT_SECS: i64 = 1;
@@ -32,7 +34,26 @@ pub async fn session_user(
 }
 
 pub async fn delete_session(conn: &mut Connection, session_id: &str) -> Result<(), Error> {
-    cmd("DEL").arg(session_key(session_id)).execute(conn).await
+    delete(conn, &session_key(session_id)).await
+}
+
+pub async fn delete(conn: &mut Connection, key: &str) -> Result<(), Error> {
+    cmd("DEL").arg(key).execute(conn).await
+}
+
+/// The cached stock summary as JSON. `None` is a miss.
+pub async fn summary(conn: &mut Connection) -> Result<Option<String>, Error> {
+    cmd("GET").arg(SUMMARY_KEY).query(conn).await
+}
+
+pub async fn set_summary(conn: &mut Connection, json: &str) -> Result<(), Error> {
+    cmd("SET")
+        .arg(SUMMARY_KEY)
+        .arg(json)
+        .arg("EX")
+        .arg(SUMMARY_TTL_SECS)
+        .execute(conn)
+        .await
 }
 
 pub async fn enqueue_job(conn: &mut Connection, payload: &str) -> Result<(), Error> {

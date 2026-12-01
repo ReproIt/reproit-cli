@@ -50,6 +50,23 @@ fix_c() {
   perl -pi -e 's/throw new Error\("empty undo list"\); \/\/ BUG C/throw new HttpError(404, "not_found"); \/\/ BUG C/' src/routes.ts
 }
 
+# The edits of examples/seeded.sh. Each fails when its marked line is gone.
+fix_e() {
+  perl -pi -e 's/WHERE id = \$2 RETURNING stock"; \/\/ BUG E/WHERE id = \$2 AND stock >= \$1 RETURNING stock"; \/\/ BUG E/' src/db.ts
+  grep -q 'AND stock >= \$1 RETURNING stock"; // BUG E' src/db.ts
+}
+
+fix_f() {
+  perl -pi -e 's/  \/\/ BUG F: .*/  await deleteSummary(); \/\/ BUG F/' src/routes.ts
+  grep -q 'await deleteSummary(); // BUG F' src/routes.ts
+}
+
+# The order route also reads a coupon, a table that no capture read.
+incomplete_read() {
+  perl -pi -e 's/  \/\/ INCOMPLETE: .*/  await findCoupon("SAVE10"); \/\/ INCOMPLETE/' src/routes.ts
+  grep -q 'await findCoupon("SAVE10"); // INCOMPLETE' src/routes.ts
+}
+
 # GET /todos returns titles in upper case.
 change_behavior() {
   perl -pi -e 's/  res\.json\(todos\.map\(todoJson\)\);/  res.json(todos.map(todoJson).map((todo) => ({ ...todo, title: todo.title.toUpperCase() })));/' src/routes.ts

@@ -87,6 +87,9 @@ fn router(state: AppState, crash_routes: bool) -> Router {
         .route("/todos/undo-archive", post(routes::undo_archive))
         .route("/todos/import", post(routes::import_todos))
         .route("/coupons/apply", post(routes::apply_coupon))
+        .route("/items", get(routes::list_items))
+        .route("/orders", post(routes::create_order))
+        .route("/summary", get(routes::summary))
         .route("/todos/{id}", patch(routes::set_done))
         .route("/todos/{id}/archive", post(routes::archive))
         .route(

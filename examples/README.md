@@ -16,8 +16,8 @@ eval "$(examples/services/dev env)"
 
 | Service | Use |
 |---|---|
-| Postgres | Users, todos, attachments |
-| Redis | Sessions and the job queue |
+| Postgres | Users, todos, attachments, coupons, items |
+| Redis | Sessions, the job queue, and the stock summary |
 | MinIO | Attachment bodies (S3 API, SigV4 header signing) |
 | Mailpit | Email, through its HTTP API |
 
@@ -65,6 +65,14 @@ eval "$(examples/services/dev env)"
    INSERT INTO coupons (code, discount)
    VALUES ('SAVE10', 10), ('SAVE20', 20), ('LEGACY', NULL), ('SPRING', NULL)
    ON CONFLICT (code) DO NOTHING;
+   CREATE TABLE IF NOT EXISTS items (
+     id BIGSERIAL PRIMARY KEY,
+     name TEXT NOT NULL,
+     stock INTEGER NOT NULL
+   );
+   INSERT INTO items (id, name, stock)
+   SELECT n, 'item ' || n, 1 FROM generate_series(1, 20) AS n
+   ON CONFLICT (id) DO NOTHING;
    ```
 
 2. Connect to Redis.
@@ -95,6 +103,9 @@ response is `401 {"error":"unauthorized"}`.
 | `GET /todos/:id/attachments/:aid` | Bug A, below. Find the row, S3 `GET` the object, then set the content type. `200` with the bytes and the stored content type |
 | `POST /todos/import` `{titles}` | `400` for more than 100 titles. Each title is trimmed. An empty title or one longer than 200 characters is a validation error: the route catches it, logs it at error level (`// ERROR LOG`), and skips it. Insert each valid title with `created_at` = now, with no job. `200 {"imported","skipped"}` |
 | `POST /coupons/apply` `{code,amount,email}` | Bug D, below. No login. `400` for a negative or missing amount. `SELECT code, discount FROM coupons WHERE code = $1`, `404` if not found. `price = amount - amount * discount / 100` in integers. The email is the receipt address and is not used yet. `200 {"code","price"}` |
+| `GET /items` | All items: `SELECT id, name, stock FROM items ORDER BY id`. No `WHERE`, so a capture holds the whole table. `200 [{"id","name","stock"}]` |
+| `POST /orders` `{item_id,quantity}` | Bug E, below. `400` if `quantity` is less than 1. `SELECT id, stock FROM items WHERE id = $1`, `404` if not found, `409` if the stock is less than `quantity`. Then `UPDATE items SET stock = stock - $1 WHERE id = $2 RETURNING stock`, `409` if it returns no row. `201 {"item_id","quantity","stock"}` |
+| `GET /summary` | Bug F, below. Redis `GET summary`. On a miss: `SELECT sum(stock) AS total FROM items`, then `SET summary <json> EX 60`. On a hit: the same `SELECT`, then the assertion `fail("summary is stale")` when the total differs from the cached one. `200 {"total_stock"}`, the cached value on a hit |
 
 ## Job worker
 
@@ -110,10 +121,13 @@ A non-2xx mail response is a job failure.
 
 ## Planted bugs
 
-Each bug has one fix. The acceptance script applies each fix as a source
-edit, so the fix lines are marked with a `BUG A`, `BUG B`, or `BUG C`
-comment. Bug D has a `BUG D` comment and no fix in a script. No fix adds a dependency call, so replay can prove each fix: a fix
-that makes a new call can only be reported as `diverged`.
+Each bug has one fix. The acceptance scripts apply each fix as a source
+edit, so the fix lines are marked with a `BUG A` to `BUG F` comment. Bug D
+has a `BUG D` comment and no fix in a script. The fixes of bugs A to C add
+no dependency call, so strict replay can prove them: there, a fix that makes
+a new call can only be reported as `diverged`. The fixes of bugs E and F
+change the database and cache calls, so `examples/seeded.sh` proves them
+with seeded replay.
 
 - **Bug A (server error).** The download route assumes `content_type` is set.
   An attachment uploaded without a `Content-Type` header makes the route fail
@@ -132,3 +146,19 @@ that makes a new call can only be reported as `diverged`.
   a 500 (Rust: `expect` panics, TypeScript: a thrown `TypeError`). It has no
   fix in the acceptance script: `examples/finding-bugs.sh` shows that
   `reproit diff` names the `discount` field.
+- **Bug E (a race).** The order route reads the stock, checks it, and then
+  subtracts in a second statement. The read is awaited before the update, so
+  two orders at the same time for an item with stock 1 both pass the check,
+  and the stock becomes -1. When the update returns a negative stock, the app
+  calls the assertion `fail("stock went negative")` and still answers 201.
+  Fix: make the update atomic,
+  `UPDATE items SET stock = stock - $1 WHERE id = $2 AND stock >= $1 RETURNING stock`.
+  It returns no row when the stock is too low, and the route answers 409.
+- **Bug F (a stale cache).** A successful order does not delete the cached
+  summary, so the next `GET /summary` answers an old total, and the
+  assertion `fail("summary is stale")` sees it. Fix: Redis `DEL summary`
+  after a successful order.
+
+A third marked edit, `INCOMPLETE`, is not a fix. `examples/seeded.sh` uses
+it to make the order route also read a coupon. No capture of the script read
+the `coupons` table, so seeded replay of the race must give `incomplete`.
