@@ -198,6 +198,10 @@ pub struct Effect {
     pub call: Call,
     pub call_key: String,
     pub result: Value,
+    /// When the call finished, on the clock of `Span`. Seeded replay runs the
+    /// database and cache calls of overlapping operations in this order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_us: Option<u64>,
 }
 
 impl Effect {
@@ -216,6 +220,7 @@ impl Effect {
             call,
             call_key: String::new(),
             result,
+            at_us: None,
         }
     }
 

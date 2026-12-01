@@ -24,6 +24,7 @@ interface Native {
   cryptoDigest(bytes: Buffer): string;
   stats(): string;
   journalBuffer(): Buffer | null;
+  seededTurn(operation: string): Promise<void>;
   journalLayout(): string;
   drain(): Promise<number>;
   spoolQueued(): void;

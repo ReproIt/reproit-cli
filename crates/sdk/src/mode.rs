@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use reproit_engine::buffer::Recorder;
 use reproit_engine::serve::{
     ENV_MODE, ENV_SEEDED_DATABASE, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS, ENV_SOCKET, ENV_TOKEN,
-    ReplayClient, ReplayError,
+    ReplayClient, ReplayError, is_ordered_state_call,
 };
 use reproit_record::limits::UPLOAD_DRAIN;
 use reproit_record::{Body, Call, EffectKind, ErrorIdentity, Input, OperationId, Outcome};
@@ -321,6 +321,7 @@ where
             if !runs_live(seeded().is_some(), &call) {
                 return replay(client, context, &call);
             }
+            wait_turn(client, context.as_deref(), &call).await?;
             let result = live().await;
             report_seeded(client, context.as_deref(), &call, &result)?;
             result.map_err(HookError::Failed)
@@ -353,6 +354,7 @@ where
             if !runs_live(seeded().is_some(), &call) {
                 return replay(client, context, &call).map(from_recorded);
             }
+            wait_turn(client, context.as_deref(), &call).await?;
             let outcome = live().await;
             report_seeded(client, context.as_deref(), &call, &recorded_part(&outcome))?;
             outcome.map(|(_, app)| app).map_err(HookError::Failed)
@@ -416,6 +418,26 @@ fn wire(result: &Result<Value, Value>) -> Value {
 fn record(recorder: &Recorder, context: &OpContext, call: Call, result: &Result<Value, Value>) {
     let wire = wire(result);
     guarded(|| recorder.effect(&context.id, call, wire));
+}
+
+/// Seeded replay: waits until the CLI lets this database or cache call run,
+/// in the recorded order of the overlapping operations (decision 104). The
+/// wait blocks, so it runs on a blocking thread.
+async fn wait_turn(
+    client: &'static ReplayClient,
+    context: Option<&OpContext>,
+    call: &Call,
+) -> Result<(), HookError> {
+    let Some(context) = context.filter(|_| is_ordered_state_call(call)) else {
+        return Ok(());
+    };
+    let operation = context.id.clone();
+    let turn = tokio::task::spawn_blocking(move || client.turn(&operation)).await;
+    match turn {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => Err(HookError::Diverged(error.to_string())),
+        Err(error) => Err(HookError::Diverged(error.to_string())),
+    }
 }
 
 /// Seeded replay: tells the CLI about a call that ran live. A call outside

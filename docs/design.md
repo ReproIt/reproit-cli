@@ -1864,3 +1864,36 @@ for each.
       the next start uploads them. The app listener test expects an end by
       `SIGTERM` with no handler output there, and the stopped sink test ends
       its first run with a clean exit over IPC. Unix keeps `SIGTERM`.
+103. **Seeded acceptance test, and seeded replay after any strict verdict.**
+    Both examples have items with stock, `POST /orders`, and a cached
+    `GET /summary` (see `examples/README.md`). Bug E is a race: an order
+    reads the stock and subtracts in a second statement, and the fix is an
+    atomic update. Bug F is a stale cache: an order does not delete the
+    summary, and the fix is `DEL summary`. Assertions catch both.
+    `examples/seeded.sh <app> [containers|local|both]` records them and
+    checks `still_fails (seeded)` before each fix, `fixed (seeded)` after it,
+    and `incomplete` for a read of a table that no capture read (`coupons`:
+    `GET /items` reads `items` in full, so a missing item is known). The user
+    logs in from another app process, because a login reads `users` by
+    email and a seeded row from another read may lack it. The new-call step
+    of `examples/acceptance.sh` now makes a random UUID, since a new database
+    call goes to seeded replay. `check` first ran seeded replay only when the
+    strict verdict was `diverged`. A fix in a prefix operation (a cache
+    delete) ends that operation, and the target then reads recorded state
+    that the current code no longer makes, so strict replay gave a false
+    `still_fails`. Now `check` runs seeded replay whenever a database or
+    cache call had no recording, whatever the strict verdict.
+104. **Seeded replay keeps the recorded order of state calls.** Running
+    overlapping operations at the same time was not enough: in Express the
+    race came back in only 3 or 4 runs of 20, so 20 runs could all pass and
+    give a false `fixed`. Each effect now records `at_us`, when the call
+    finished, on the span clock. In seeded replay, before each live database
+    or cache call (not a connect), the SDK asks the CLI for its turn on a
+    short connection of its own, so a waiting call blocks no other
+    operation. The CLI lets the `k`-th state call of an operation run when
+    every state call recorded before it in the other driven operations is
+    done: that operation asked for its next turn or ended. So a read and a
+    write of two orders happen in the recorded order, and a race repeats in
+    every run. A fix may change how many calls an operation makes, so a call
+    with no recorded position runs at once, and a turn waits at most 2
+    seconds (`TURN_WAIT`). A capture without call times keeps no order.

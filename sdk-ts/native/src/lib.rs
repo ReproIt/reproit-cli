@@ -200,13 +200,15 @@ fn operation_of(finished: Finished, request: &[u8], response: &[u8]) -> Result<O
         .enumerate()
         .map(|(seq, mut value)| {
             let result = value.get_mut("result").map_or(Value::Null, Value::take);
+            let at_us = value.get_mut("at_us").and_then(|at| at.take().as_u64());
+            if let Some(fields) = value.as_object_mut() {
+                fields.remove("at_us");
+            }
             let call: Call =
                 serde_json::from_value(value).map_err(|e| failure(format!("bad call: {e}")))?;
-            Ok(Effect::unkeyed(
-                u32::try_from(seq).unwrap_or(u32::MAX),
-                call,
-                result,
-            ))
+            let mut effect = Effect::unkeyed(u32::try_from(seq).unwrap_or(u32::MAX), call, result);
+            effect.at_us = at_us;
+            Ok(effect)
         })
         .collect::<Result<Vec<_>>>()?;
     let outcome = finished.outcome;
@@ -354,6 +356,32 @@ pub fn seeded(operation: String, seq: u32, call_json: String, result_json: Strin
     client
         .seeded(&operation_id(&operation)?, seq, &call, &result)
         .map_err(|e| failure(e.to_string()))
+}
+
+pub struct Turn(OperationId);
+
+impl Task for Turn {
+    type Output = ();
+    type JsValue = ();
+
+    /// Waits on a worker thread, so other operations go on meanwhile.
+    fn compute(&mut self) -> Result<()> {
+        let Some(Runtime::Replay(client)) = RUNTIME.get() else {
+            return Err(failure("turn outside replay mode"));
+        };
+        client.turn(&self.0).map_err(|e| failure(e.to_string()))
+    }
+
+    fn resolve(&mut self, _env: Env, (): ()) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Seeded replay: resolves when the next database or cache call of the
+/// operation may run, in the recorded order (decision 104).
+#[napi]
+pub fn seeded_turn(operation: String) -> Result<AsyncTask<Turn>> {
+    Ok(AsyncTask::new(Turn(operation_id(&operation)?)))
 }
 
 /// Opens the control channel. Replay calls it once startup is done.

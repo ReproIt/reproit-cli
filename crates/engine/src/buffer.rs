@@ -271,7 +271,7 @@ impl Recorder {
         if let (Some(journal), Some(json)) = (&self.journal, &json) {
             journal.write_json(json.as_bytes());
         }
-        open.push(call, result);
+        open.push(call, result, Some(elapsed_us()));
     }
 
     /// Finishes an operation and keeps it in the ring buffer. Captures it when

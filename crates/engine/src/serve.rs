@@ -9,11 +9,12 @@
 //! A frame is a 4-byte big-endian length, then canonical JSON. A frame is at
 //! most `FRAME_BYTES`.
 
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use reproit_record::encode::to_canonical;
@@ -66,6 +67,9 @@ pub enum SdkMessage {
         call_key: String,
         call: Call,
     },
+    /// Seeded replay: asks to run the next database or cache call of the
+    /// operation. The CLI answers `go` in the recorded order.
+    Turn { operation_id: OperationId },
     /// Seeded replay: a database or cache call that ran live, and its result
     /// in the record format (a database result with `origins`). No reply.
     Seeded {
@@ -104,6 +108,7 @@ pub enum CliMessage {
         operation: RunOperation,
     },
     Shutdown,
+    Go,
 }
 
 /// The part of a recorded operation that the SDK needs to run it.
@@ -179,6 +184,58 @@ struct Shared {
     matcher: Mutex<Matcher>,
     divergences: Mutex<Divergences>,
     seeded: Mutex<SeededCalls>,
+    order: Mutex<Order>,
+    turned: Condvar,
+}
+
+/// How long a live call waits for its turn. A fix can change how many calls
+/// an operation makes, so a turn that never comes must not stop the replay.
+pub const TURN_WAIT: Duration = Duration::from_secs(2);
+
+/// Seeded replay: the recorded order of the database and cache calls of the
+/// operations that replay drives. A live call waits until the calls recorded
+/// before it in other operations are done, so a race happens again the way
+/// it happened in production (decision 104).
+#[derive(Default)]
+struct Order {
+    /// Each call as (operation, its position among the operation's state
+    /// calls), in recorded completion order.
+    calls: Vec<(OperationId, usize)>,
+    position: HashMap<(OperationId, usize), usize>,
+    /// Turns each operation asked for. Asking for call `k` means that call
+    /// `k - 1` is done.
+    asked: HashMap<OperationId, usize>,
+    finished: HashSet<OperationId>,
+}
+
+impl Order {
+    fn done(&self, operation: &OperationId, index: usize) -> bool {
+        self.finished.contains(operation)
+            || self
+                .asked
+                .get(operation)
+                .is_some_and(|asked| *asked >= index + 2)
+    }
+
+    fn may_run(&self, operation: &OperationId, index: usize) -> bool {
+        let Some(&at) = self.position.get(&(operation.clone(), index)) else {
+            return true;
+        };
+        let earlier = self.calls[..at]
+            .iter()
+            .filter(|(other, _)| other != operation);
+        earlier.into_iter().all(|(other, j)| self.done(other, *j))
+    }
+}
+
+/// True for a database or cache call that a seeded replay runs live and in
+/// order. A connect is driver work.
+pub fn is_ordered_state_call(call: &Call) -> bool {
+    match call {
+        Call::Database { sql, .. } => sql != "CONNECT",
+        Call::Cache { command, .. } => command != "CONNECT",
+        _ => false,
+    }
 }
 
 /// The live calls of a seeded replay, in arrival order. At most
@@ -218,6 +275,8 @@ impl ReplayServer {
             matcher: Mutex::new(matcher),
             divergences: Mutex::new(Divergences::default()),
             seeded: Mutex::new(SeededCalls::default()),
+            order: Mutex::new(Order::default()),
+            turned: Condvar::new(),
         });
         let (sender, controls) = channel();
         let accept_shared = Arc::clone(&shared);
@@ -244,6 +303,43 @@ impl ReplayServer {
     /// How many calls had no recording so far.
     pub fn divergence_count(&self) -> usize {
         self.shared.divergences.lock().map_or(0, |d| d.count)
+    }
+
+    /// Seeded replay: from now on, live state calls of `operations` run in
+    /// their recorded order. A capture without call times keeps no order.
+    pub fn keep_order(&self, operations: &[&Operation]) {
+        let mut calls = Vec::new();
+        for operation in operations {
+            let state = operation
+                .effects
+                .iter()
+                .filter(|e| is_ordered_state_call(&e.call));
+            for (index, effect) in state.enumerate() {
+                let Some(at) = effect.at_us else { return };
+                calls.push((at, operation.id.clone(), index));
+            }
+        }
+        calls.sort_by_key(|(at, ..)| *at);
+        if let Ok(mut order) = self.shared.order.lock() {
+            order.calls = calls
+                .into_iter()
+                .map(|(_, id, index)| (id, index))
+                .collect();
+            let positions = order
+                .calls
+                .iter()
+                .enumerate()
+                .map(|(at, key)| (key.clone(), at));
+            order.position = positions.collect();
+        }
+    }
+
+    /// Seeded replay: an operation ended, so its turns are all done.
+    pub fn finished(&self, operation: &OperationId) {
+        if let Ok(mut order) = self.shared.order.lock() {
+            order.finished.insert(operation.clone());
+        }
+        self.shared.turned.notify_all();
     }
 
     /// True when a database or cache call had no recording.
@@ -308,6 +404,13 @@ fn serve_effects(mut stream: UnixStream, shared: &Shared) {
                 call,
                 ..
             })) => (id, operation_id, call),
+            Ok(Some(SdkMessage::Turn { operation_id })) => {
+                wait_for_turn(shared, &operation_id);
+                if write_frame(&mut stream, &CliMessage::Go).is_err() {
+                    return;
+                }
+                continue;
+            }
             Ok(Some(SdkMessage::Seeded {
                 operation_id,
                 seq,
@@ -352,6 +455,26 @@ fn serve_effects(mut stream: UnixStream, shared: &Shared) {
         if write_frame(&mut stream, &reply).is_err() {
             return;
         }
+    }
+}
+
+fn wait_for_turn(shared: &Shared, operation: &OperationId) {
+    let Ok(mut order) = shared.order.lock() else {
+        return;
+    };
+    let index = order.asked.get(operation).copied().unwrap_or(0);
+    order.asked.insert(operation.clone(), index + 1);
+    shared.turned.notify_all();
+    let deadline = std::time::Instant::now() + TURN_WAIT;
+    while !order.may_run(operation, index) {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        order = match shared.turned.wait_timeout(order, left) {
+            Ok((order, _)) => order,
+            Err(_) => return,
+        };
     }
 }
 
@@ -429,6 +552,8 @@ pub enum ReplayError {
 pub struct ReplayClient {
     stream: Mutex<UnixStream>,
     next_id: AtomicU64,
+    /// Where and how to connect again, for `turn`.
+    hello: (PathBuf, String, String, String),
 }
 
 impl ReplayClient {
@@ -439,10 +564,29 @@ impl ReplayClient {
         version: &str,
     ) -> Result<ReplayClient, ServeError> {
         let stream = connect(path, token, sdk, version, Channel::Effects)?;
+        let hello = (path.to_owned(), token.into(), sdk.into(), version.into());
         Ok(ReplayClient {
             stream: Mutex::new(stream),
             next_id: AtomicU64::new(0),
+            hello,
         })
+    }
+
+    /// Seeded replay: waits until the next database or cache call of
+    /// `operation` may run. It blocks, so it uses its own connection, and
+    /// other operations go on meanwhile.
+    pub fn turn(&self, operation: &OperationId) -> Result<(), ServeError> {
+        let (path, token, sdk, version) = &self.hello;
+        let mut stream = connect(path, token, sdk, version, Channel::Effects)?;
+        let ask = SdkMessage::Turn {
+            operation_id: operation.clone(),
+        };
+        write_frame(&mut stream, &ask)?;
+        match read_frame::<CliMessage>(&mut stream)? {
+            Some(CliMessage::Go) => Ok(()),
+            Some(other) => Err(ServeError::Message(format!("unexpected reply {other:?}"))),
+            None => Err(ServeError::Closed),
+        }
     }
 
     /// Seeded replay: reports a database or cache call that ran live.
@@ -670,6 +814,71 @@ mod tests {
         app.join().unwrap();
         assert!(server.divergence().unwrap().contains("database SELECT 1"));
         assert!(server.diverged_at_state());
+    }
+
+    /// A and B read, then write, as in a recorded race: A read (1), B read
+    /// (2), A write (3), B write (4). B's read must wait for A's read, and
+    /// A's write for B's read.
+    #[test]
+    fn live_state_calls_keep_their_recorded_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replay.sock");
+        let call = Call::Database {
+            sql: "SELECT 1".into(),
+            params: vec![],
+        };
+        let operation = |id: &str, times: &[u64]| {
+            let mut capture =
+                capture_with(http_input("GET", "/", Value::Null), vec![], Value::Null);
+            capture.target.id = OperationId::try_from(id.to_owned()).unwrap();
+            for (seq, &at) in times.iter().enumerate() {
+                let mut effect = reproit_record::Effect::new(
+                    u32::try_from(seq).unwrap(),
+                    call.clone(),
+                    json!({"ok": 1}),
+                );
+                effect.at_us = Some(at);
+                capture.target.effects.push(effect);
+            }
+            capture.target
+        };
+        let (a, b, c) = (
+            operation("ha", &[1, 3]),
+            operation("hb", &[2, 4]),
+            operation("hc", &[5]),
+        );
+        let capture = capture_with(http_input("GET", "/", Value::Null), vec![], Value::Null);
+        let server = ReplayServer::bind(&path, "t".into(), Matcher::new(&capture)).unwrap();
+        server.keep_order(&[&a, &b, &c]);
+        let client = Arc::new(ReplayClient::connect(&path, "t", "test", "0").unwrap());
+        let (sent, events) = channel();
+        let run = |id: OperationId, turns: usize| {
+            let (client, sent) = (Arc::clone(&client), sent.clone());
+            std::thread::spawn(move || {
+                for turn in 0..turns {
+                    client.turn(&id).unwrap();
+                    sent.send(format!("{id}{turn}")).unwrap();
+                }
+            })
+        };
+        let second = run(b.id.clone(), 1);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(events.try_recv().is_err(), "B's read waits for A's read");
+        let first = run(a.id.clone(), 2);
+        first.join().unwrap();
+        second.join().unwrap();
+        let order: Vec<String> = events.try_iter().collect();
+        assert_eq!(order.iter().position(|e| e == "hb0"), Some(1), "{order:?}");
+        // Once A ends, B's write comes at once.
+        server.finished(&a.id);
+        let started = std::time::Instant::now();
+        client.turn(&b.id).unwrap();
+        assert!(started.elapsed() < TURN_WAIT);
+        // B's write is not known to be done (B neither asks again nor ends),
+        // so C waits, but only up to the limit.
+        let started = std::time::Instant::now();
+        client.turn(&c.id).unwrap();
+        assert!(started.elapsed() >= TURN_WAIT);
     }
 
     #[test]

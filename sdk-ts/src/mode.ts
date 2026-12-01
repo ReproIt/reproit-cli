@@ -189,7 +189,7 @@ export function recordEffect(context: OpContext, call: Call, result: unknown): v
     markIncomplete(context, `more than ${EFFECTS_PER_OPERATION} effects`);
     return;
   }
-  context.effects.push({ kind: call.kind, call: call.call, result });
+  context.effects.push({ kind: call.kind, call: call.call, result, at_us: nowUs() });
   const wire = result as { ok?: unknown };
   const journaled = wire.ok instanceof Lazy ? { ok: wire.ok.value() } : result;
   journal({ t: "effect", id: context.id, call, result: journaled });
@@ -390,6 +390,13 @@ async function seededCall<T>(
   if (!context) return (await live()).value;
   const seq = context.seq;
   context.seq += 1;
+  if (isOrdered(call)) {
+    try {
+      await native.seededTurn(context.id);
+    } catch (error) {
+      throw new DivergedError(`seeded ${call.kind} call has no turn: ${(error as Error).message}`);
+    }
+  }
   let result: { recorded: unknown; value: T };
   try {
     result = await suppressed(context, live);
@@ -400,6 +407,12 @@ async function seededCall<T>(
   const recorded = result.recorded instanceof Lazy ? result.recorded.value() : result.recorded;
   reportSeeded(context, seq, call, { ok: recorded });
   return result.value;
+}
+
+/** A connect is driver work, so it keeps no recorded order. */
+function isOrdered(call: Call): boolean {
+  const body = call.call as { sql?: unknown; command?: unknown };
+  return body.sql !== "CONNECT" && body.command !== "CONNECT";
 }
 
 function reportSeeded(context: OpContext, seq: number, call: Call, result: object): void {

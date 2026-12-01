@@ -421,7 +421,7 @@ impl Replay {
             }
             Record::Effect { id, call, result } => {
                 if let Some(open) = self.open.get_mut(&id) {
-                    open.push(call, result);
+                    open.push(call, result, None);
                 }
             }
             Record::Incomplete { id, reason } => {
@@ -500,9 +500,11 @@ impl Open {
     }
 
     /// Adds one finished call. Its position in completion order is its `seq`.
-    pub(crate) fn push(&mut self, call: Call, result: Value) {
+    pub(crate) fn push(&mut self, call: Call, result: Value, at_us: Option<u64>) {
         let seq = u32::try_from(self.effects.len()).unwrap_or(u32::MAX);
-        self.effects.push(Effect::unkeyed(seq, call, result));
+        let mut effect = Effect::unkeyed(seq, call, result);
+        effect.at_us = at_us;
+        self.effects.push(effect);
     }
 
     /// The finished operation, and why replay cannot reproduce it in full.

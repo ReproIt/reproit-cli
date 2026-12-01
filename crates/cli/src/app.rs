@@ -324,12 +324,14 @@ fn drive_seeded(
     }
     let mut operations: Vec<&Operation> = driven(capture).chain([&capture.target]).collect();
     operations.sort_by_key(|operation| operation.span.map(|span| span.start_us));
+    server.keep_order(&operations);
     let mut running: Vec<(&OperationId, Option<Span>)> = Vec::new();
     let mut target = None;
     let mut wait_one = |running: &mut Vec<(&OperationId, Option<Span>)>,
                         control: &mut ControlChannel|
      -> Result<(), ServeError> {
         let (id, ran) = control.next_outcome(OPERATION_TIMEOUT)?;
+        server.finished(&id);
         running.retain(|(running_id, _)| **running_id != id);
         if id == capture.target.id {
             target = Some(ran);
