@@ -21,10 +21,11 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use napi::bindgen_prelude::{AsyncTask, Buffer};
+use napi::bindgen_prelude::{AsyncTask, Buffer, BufferSlice};
 use napi::{Env, Error, Result, Task};
 use napi_derive::napi;
 use reproit_engine::buffer::Recorder;
+use reproit_engine::journal::{self, Journal};
 use reproit_engine::redact::crypto_digest as engine_crypto_digest;
 use reproit_engine::serve::{
     ControlClient, ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayClient, ReplayError,
@@ -403,38 +404,33 @@ pub fn stats() -> String {
     }
 }
 
-/// Appends one journal record, already JSON. The SDK writes each record
-/// before the hook returns, so a crash keeps it.
+/// The crash journal as a Buffer over its memory map, or null without one.
+/// The SDK writes each record into it before the hook returns, with no addon
+/// call per record (decision 82). Call it once: the map lives as long as the
+/// process.
 #[napi]
-pub fn journal_write(json: String) {
-    if let Some(journal) = recorder().and_then(Recorder::journal) {
-        guarded(|| {
-            journal.write_json(json.as_bytes());
-            Ok(())
-        });
-    }
+pub fn journal_buffer(env: &Env) -> Result<Option<BufferSlice<'_>>> {
+    let Some((data, len)) = recorder()
+        .and_then(Recorder::journal)
+        .and_then(Journal::memory)
+    else {
+        return Ok(None);
+    };
+    // SAFETY: the map belongs to the recorder in a static, so it outlives the
+    // Buffer, and only the SDK's journal writer writes records into it.
+    unsafe { BufferSlice::from_external(env, data, len, (), |_, ()| {}) }.map(Some)
 }
 
-/// The startup operation ended: later journal records go to the ring.
+/// The journal layout the SDK's writer follows, as JSON.
 #[napi]
-pub fn journal_end_startup() {
-    if let Some(journal) = recorder().and_then(Recorder::journal) {
-        guarded(|| {
-            journal.end_startup();
-            Ok(())
-        });
-    }
-}
-
-/// The process exits cleanly: its journal holds no crash.
-#[napi]
-pub fn journal_mark_clean() {
-    if let Some(recorder) = recorder() {
-        guarded(|| {
-            recorder.mark_clean();
-            Ok(())
-        });
-    }
+pub fn journal_layout() -> String {
+    json!({
+        "state_at": journal::STATE_AT, "active_at": journal::ACTIVE_AT,
+        "lossy_at": journal::LOSSY_AT, "header_bytes": journal::HEADER_BYTES,
+        "startup_bytes": journal::STARTUP_BYTES, "ring_at": journal::RING_AT,
+        "half_bytes": journal::HALF_BYTES, "clean": journal::CLEAN,
+    })
+    .to_string()
 }
 
 pub struct Drain;

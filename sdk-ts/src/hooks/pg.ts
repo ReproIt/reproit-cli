@@ -32,7 +32,9 @@ export function encodeValue(value: unknown): unknown {
     default:
       return value;
   }
-  if (value instanceof Date) return { $date: value.toISOString() };
+  // Milliseconds, not an ISO string: the journal encodes every query result
+  // (decision 52), and `toISOString` cost most of that (decision 82).
+  if (value instanceof Date) return { $date_ms: value.getTime() };
   if (Buffer.isBuffer(value)) return { $bytes: value.toString("base64") };
   if (Array.isArray(value)) {
     const items = new Array<unknown>(value.length);
@@ -50,6 +52,8 @@ export function decodeValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(decodeValue);
   if (value && typeof value === "object") {
     const tagged = value as Record<string, unknown>;
+    if (typeof tagged.$date_ms === "number") return new Date(tagged.$date_ms);
+    // Captures made before dates were stored as milliseconds.
     if (typeof tagged.$date === "string") return new Date(tagged.$date);
     if (typeof tagged.$bytes === "string") return Buffer.from(tagged.$bytes, "base64");
     if (typeof tagged.$bigint === "string") return BigInt(tagged.$bigint);

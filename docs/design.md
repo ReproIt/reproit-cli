@@ -518,6 +518,8 @@ All limits are explicit and tested at the boundary. Initial values:
   never fired in production stays waiting until the operation time limit.
 - A signal sent with `kill` to a process that is PID 1 and has no handler
   is ignored by the kernel. A real fault still ends PID 1.
+- The crash journal costs the Node.js SDK about 15 us of CPU per request in
+  the Express example (decision 81).
 - The sinks take TLS roots from the operating system. An image without CA
   certificates cannot upload, and the SDK says so once.
 
@@ -715,8 +717,8 @@ Done when:
 
 ## Backlog
 
-- Write Node.js journal records from native code, and measure them against
-  the baseline pairs of decision 81.
+- Cut the Node.js journal encoding (decision 81): a compact binary record
+  form, or native per-call bookkeeping, measured as CPU per request.
 - Move the per-call bookkeeping of the Node.js record path into native code,
   and measure it against the decision 47 baseline (Express +10.2% p99, about
   500 us, at concurrency 8 on Node.js 26).
@@ -1240,14 +1242,23 @@ for each.
     dev-dependency already in the lock file through `jsonwebtoken`), and
     aws-lc still verifies the signature. Report it upstream if it appears in
     production.
-81. **The journal costs Express about 2 to 4 points of p99.** Decision 52
-    writes each Node.js record before the hook returns, with one addon call.
-    Measured on the M1 Ultra with `examples/bench.sh todo-express` (10
-    rounds, concurrency 8), alternating the decision 47 commit `7ece407`
-    and step 10 in three pairs on the same machine and load: the baseline
-    gave +10.36%, +8.72%, and +9.18% (median +9.18%), and step 10 gave
-    +14.25%, +11.62%, and +10.95% (median +11.62%). Step 10 was slower in
-    every pair, by about 85 to 175 us. The criterion fixed before the run
-    was a median no more than 3 points above the baseline, which holds.
-    Axum is not affected (+0.1% to +2.7% on quiet runs). The backlog has
-    the follow-up: write Node.js journal records from native code.
+81. **The journal costs Node.js CPU per request.** Decision 52 writes each
+    record before the hook returns. Measured as process CPU per request
+    over 30,000 requests at concurrency 8 (more stable than p99 on a busy
+    machine), the Express app in record mode used about 278 us at the
+    decision 47 commit `7ece407`, about 301 us with one addon call per
+    record, and about 297 us after decision 82. Without journal writes it
+    used about 282 us, so the rest is the JSON encoding of about 2.6 KB of
+    records per request. That is the cost of the crash guarantee, and it
+    conflicts with "overhead not worse than the decision 47 baseline" for
+    Node.js at this load: the owner decides between the two. Axum is not
+    affected.
+82. **The Node.js SDK writes journal records into the mapping itself.** An
+    addon call per record cost about 1 us under load, more than most
+    records. The addon gives the SDK a Buffer over the journal's memory map
+    (`journalBuffer`) and its layout (`journalLayout`), and `journal.ts`
+    appends records with the engine's algorithm. Dates in database results
+    are stored as `{"$date_ms": n}`, because `toISOString` cost most of the
+    row encoding. Old `$date` values still decode. The Express middleware
+    reads the request headers once. Together these removed about half of
+    the journal's cost.

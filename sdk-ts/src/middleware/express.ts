@@ -92,7 +92,8 @@ export function express(): (request: ExpressRequest, response: ServerResponse, n
     const name = String(request.headers[NAME_HEADER] ?? `${request.method} ${request.url}`);
     const context = newContext(id, name);
     const received = mode === "record" ? watchBody(request) : [];
-    if (mode === "record") journalBegin(context, request, received);
+    // Headers are read once, for the journal and for the finished operation.
+    const begun = mode === "record" ? journalBegin(context, request, received) : null;
     const sent = watchResponse(response);
     response.once("finish", () => {
       context.handled = request.route !== undefined;
@@ -100,7 +101,7 @@ export function express(): (request: ExpressRequest, response: ServerResponse, n
       const sentBytes = Buffer.concat(sent);
       const outcome = outcomeOf(context, response, sentBytes, mode === "replay");
       if (mode === "replay") return reportOutcome(id, outcome, context.handled);
-      const input = { kind: "http", input: httpInput(request) };
+      const input = { kind: "http", input: begun ?? httpInput(request) };
       finishOperation(context, input, outcome, Buffer.concat(received), sentBytes);
     });
     operations.run(context, () => next());
@@ -109,7 +110,7 @@ export function express(): (request: ExpressRequest, response: ServerResponse, n
 
 /** Journals the request when it arrives, and again with its body once the
  * body is read, so a crash in the handler keeps the input. */
-function journalBegin(context: OpContext, request: ExpressRequest, received: Buffer[]): void {
+function journalBegin(context: OpContext, request: ExpressRequest, received: Buffer[]): unknown {
   const input = httpInput(request) as { body: { raw: string | null } };
   beginOperation(context, { kind: "http", input: { ...input, body: { ...input.body, raw: "" } } });
   request.once("end", () => {
@@ -117,6 +118,7 @@ function journalBegin(context: OpContext, request: ExpressRequest, received: Buf
     const body = { ...input.body, raw: Buffer.concat(received).toString("base64") };
     journalInput(context, { kind: "http", input: { ...input, body } });
   });
+  return input;
 }
 
 function httpInput(request: ExpressRequest): unknown {

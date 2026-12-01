@@ -14,6 +14,13 @@ void test("values with dates, bytes, and big integers round-trip", () => {
   assert.deepEqual(decoded.list, [1, null]);
 });
 
+void test("dates are stored as milliseconds, and old ISO dates still decode", () => {
+  const at = new Date("2026-01-02T03:04:05.006Z");
+  assert.deepEqual(encodeValue(at), { $date_ms: at.getTime() });
+  const legacy = decodeValue({ $date: "2026-01-02T03:04:05.006Z" }) as Date;
+  assert.equal(legacy.getTime(), at.getTime());
+});
+
 void test("the app frame skips dependencies and runtime frames", () => {
   const stack = [
     "Error: x",

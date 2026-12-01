@@ -14,6 +14,7 @@ import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { finish, Lazy } from "./buffer.ts";
+import { type JournalWriter, openJournal } from "./journal.ts";
 import { type Call, EMPTY_BODY, type ErrorIdentity, type Mode, native, type RawOutcome, SDK_VERSION } from "./engine.ts";
 
 export interface OpContext {
@@ -39,6 +40,7 @@ export const operations = new AsyncLocalStorage<OpContext>();
 const SDK_ROOT = `${dirname(dirname(fileURLToPath(import.meta.url))).replaceAll("\\", "/")}/`;
 
 let mode: Mode = "off";
+let journalWriter: JournalWriter | null = null;
 let startup: OpContext | null = null;
 let startupDone = false;
 let nextHttp = 0;
@@ -73,20 +75,26 @@ export function init(revision: string): Mode {
   process.env.REPROIT_NODE_VERSION = process.versions.node;
   mode = native.init(revision, SDK_VERSION) as Mode;
   startup = newContext("startup", "startup");
-  beginOperation(startup, { kind: "startup", input: {} });
   if (mode === "record") {
+    guarded(() => (journalWriter = openJournal()));
     // A process that exits with code 0 ended cleanly: its journal holds no crash.
     process.once("exit", (code) => {
-      if (code === 0) guarded(() => native.journalMarkClean());
+      if (code === 0) guarded(() => journalWriter?.markClean());
     });
   }
+  beginOperation(startup, { kind: "startup", input: {} });
   return mode;
 }
 
 /** Record mode: appends one record to the crash journal, before the hook
  * returns, so a crash keeps it. */
 function journal(record: object): void {
-  guarded(() => native.journalWrite(JSON.stringify(record)));
+  if (!journalWriter) return;
+  try {
+    journalWriter.append(JSON.stringify(record));
+  } catch {
+    // The record is lost; the app is not affected.
+  }
 }
 
 /** Record mode: journals the start of an operation, so a crash during it
@@ -166,7 +174,7 @@ export function finishOperation(
   response: Buffer = NO_BYTES,
 ): void {
   journal({ t: "end", id: context.id, status: outcome.status, error: outcome.error });
-  if (context.id === "startup") guarded(() => native.journalEndStartup());
+  if (context.id === "startup") guarded(() => journalWriter?.endStartup());
   const finished = {
     id: context.id,
     name: context.name,

@@ -29,15 +29,15 @@ pub const ENV_DIR: &str = "REPROIT_JOURNAL_DIR";
 /// Journals read in one scan of the directory.
 const SCAN_FILES: usize = 64;
 const MAGIC: &[u8; 8] = b"RPITJNL1";
-const STATE_AT: usize = 8;
-const ACTIVE_AT: usize = 12;
-const LOSSY_AT: usize = 16;
+pub const STATE_AT: usize = 8;
+pub const ACTIVE_AT: usize = 12;
+pub const LOSSY_AT: usize = 16;
 const META_AT: usize = 64;
-const HEADER_BYTES: usize = 4096;
-const STARTUP_BYTES: usize = 1024 * 1024;
-const RING_AT: usize = HEADER_BYTES + STARTUP_BYTES;
-const HALF_BYTES: usize = (JOURNAL_BYTES - RING_AT) / 2;
-const CLEAN: usize = 1;
+pub const HEADER_BYTES: usize = 4096;
+pub const STARTUP_BYTES: usize = 1024 * 1024;
+pub const RING_AT: usize = HEADER_BYTES + STARTUP_BYTES;
+pub const HALF_BYTES: usize = (JOURNAL_BYTES - RING_AT) / 2;
+pub const CLEAN: usize = 1;
 
 /// `REPROIT_JOURNAL_DIR`, or `.reproit/journal` in the working directory.
 pub fn dir() -> PathBuf {
@@ -169,6 +169,14 @@ impl Journal {
             put_u32(&mut writer.map, STATE_AT, CLEAN);
             let _ = writer.map.flush_async();
         }
+    }
+
+    /// The address and size of the mapping. The Node.js SDK writes its records
+    /// there itself with this layout, because an addon call per record costs
+    /// more than the record (decision 82). It stays valid while `self` lives.
+    pub fn memory(&self) -> Option<(*mut u8, usize)> {
+        let mut writer = self.0.lock().ok()?;
+        Some((writer.map.as_mut_ptr(), writer.map.len()))
     }
 }
 

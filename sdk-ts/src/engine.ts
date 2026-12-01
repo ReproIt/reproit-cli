@@ -20,9 +20,8 @@ interface Native {
   bodyBytes(bodyJson: string): Buffer | null;
   cryptoDigest(bytes: Buffer): string;
   stats(): string;
-  journalWrite(json: string): void;
-  journalEndStartup(): void;
-  journalMarkClean(): void;
+  journalBuffer(): Buffer | null;
+  journalLayout(): string;
   drain(): Promise<number>;
   spoolQueued(): void;
 }
