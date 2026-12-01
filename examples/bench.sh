@@ -54,7 +54,7 @@ for round in $(seq 1 "$ROUNDS"); do
     node "$EXAMPLES/bench.mjs" "http://127.0.0.1:$PORT" "$REQUESTS" "$CONCURRENCY" "$RATE" > "$WORK/$mode-$round.load"
     used="$(( $(cpu_ms "$APP_PID") - before ))"
     stop_app
-    jq --argjson cpu "$(( used * 1000 / REQUESTS ))" '. + {cpu_us: $cpu}' "$WORK/$mode-$round.load" \
+    jq -c --argjson cpu "$(( used * 1000 / REQUESTS ))" '. + {cpu_us: $cpu}' "$WORK/$mode-$round.load" \
       > "$WORK/$mode-$round.json"
     echo "round $round $mode $(cat "$WORK/$mode-$round.json")"
   done
