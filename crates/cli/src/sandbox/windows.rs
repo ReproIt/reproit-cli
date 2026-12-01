@@ -101,31 +101,24 @@ struct ContainerSid(PSID);
 
 impl ContainerSid {
     fn open() -> Result<ContainerSid, String> {
-        let name = wide(CONTAINER_NAME);
-        let mut sid: PSID = std::ptr::null_mut();
-        // SAFETY: the name strings are NUL-terminated and live for the call.
+        let wide_name = wide(CONTAINER_NAME);
+        let (name, mut sid): (_, PSID) = (wide_name.as_ptr(), std::ptr::null_mut());
+        // SAFETY: the name string is NUL-terminated and lives for the call.
         // No capabilities are passed, so the count is 0 with a null array.
         let created = unsafe {
-            CreateAppContainerProfile(
-                name.as_ptr(),
-                name.as_ptr(),
-                name.as_ptr(),
-                std::ptr::null(),
-                0,
-                &raw mut sid,
-            )
+            CreateAppContainerProfile(name, name, name, std::ptr::null(), 0, &raw mut sid)
         };
         let (status, verb) = if created == ALREADY_EXISTS {
             // SAFETY: as above. `sid` receives a SID that FreeSid releases.
-            let derived =
-                unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &raw mut sid) };
+            let derived = unsafe { DeriveAppContainerSidFromAppContainerName(name, &raw mut sid) };
             (derived, "open")
         } else {
             (created, "create")
         };
         if status != 0 {
-            let reason = format!("cannot {verb} the AppContainer profile: {status:#x}");
-            return Err(reason);
+            return Err(format!(
+                "cannot {verb} the AppContainer profile: {status:#x}"
+            ));
         }
         Ok(ContainerSid(sid))
     }
