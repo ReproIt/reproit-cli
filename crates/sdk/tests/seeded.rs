@@ -1,0 +1,488 @@
+//! Column origins and seeded replay against a real Postgres and Redis in
+//! Docker. Records requests in one process, then replays in a seeded process
+//! through the real replay server. The test binary is also the app: `app` is
+//! an ignored test that runs only when `SEEDED_APP` is set.
+//!
+//! The app reaches the servers only through Unix sockets in a temporary
+//! directory, as in a seeded replay. Docker Desktop on macOS cannot share a
+//! Unix socket with the host, so the test relays each socket to a port that
+//! the container publishes on `127.0.0.1`. Without Docker the test is skipped.
+#![cfg(unix)]
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::os::unix::net::UnixListener;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::routing::get;
+use reproit_engine::matcher::Matcher;
+use reproit_engine::serve::{
+    ENV_MODE, ENV_SEEDED_DATABASE, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS, ENV_SOCKET, ENV_TOKEN,
+    ReplayServer,
+};
+use reproit_record::{Call, Capture, Input, Operation, OperationId, decode_capture};
+use serde_json::{Value, json};
+
+const MIGRATION: &str = "
+    CREATE TABLE IF NOT EXISTS owners (id int8 PRIMARY KEY, name text NOT NULL);
+    CREATE TABLE IF NOT EXISTS todos (id int8 PRIMARY KEY, title text NOT NULL,
+        owner int8 REFERENCES owners (id));
+    CREATE SCHEMA IF NOT EXISTS audit;
+    CREATE TABLE IF NOT EXISTS audit.events (id int8 PRIMARY KEY, note text);
+    INSERT INTO owners VALUES (1, 'ada') ON CONFLICT DO NOTHING;
+    INSERT INTO todos VALUES (1, 'write', 1), (2, 'test', 1) ON CONFLICT DO NOTHING;
+    INSERT INTO audit.events VALUES (1, 'created') ON CONFLICT DO NOTHING;";
+
+const LIST_SQL: &str = "SELECT id, title FROM todos ORDER BY id";
+const JOIN_SQL: &str =
+    "SELECT t.id, t.title, o.id, o.name FROM todos t JOIN owners o ON o.id = t.owner ORDER BY t.id";
+
+#[derive(Clone)]
+struct State {
+    pool: reproit::sqlx::PgPool,
+    redis: reproit::redis::Connection,
+}
+
+async fn rows(state: &State, sql: &str) -> Value {
+    let rows: Vec<Value> = reproit::sqlx::query(sql)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap();
+    json!(rows)
+}
+
+async fn list(axum::extract::State(state): axum::extract::State<State>) -> axum::Json<Value> {
+    axum::Json(rows(&state, LIST_SQL).await)
+}
+
+async fn count(axum::extract::State(state): axum::extract::State<State>) -> axum::Json<Value> {
+    axum::Json(rows(&state, "SELECT count(*) AS n FROM todos").await)
+}
+
+async fn join(axum::extract::State(state): axum::extract::State<State>) -> axum::Json<Value> {
+    let joined = rows(&state, JOIN_SQL).await;
+    let events = rows(&state, "SELECT note FROM audit.events").await;
+    axum::Json(json!([joined, events]))
+}
+
+async fn cache(axum::extract::State(mut state): axum::extract::State<State>) -> String {
+    let set = reproit::redis::cmd("SET").arg("seeded:key").arg("v1");
+    set.execute(&mut state.redis).await.unwrap();
+    let get = reproit::redis::cmd("GET").arg("seeded:key");
+    get.query::<String>(&mut state.redis).await.unwrap()
+}
+
+/// Two `/wait` operations meet at the barrier only when they run at the same
+/// time. One that runs alone gives up after 5 seconds.
+async fn wait(axum::extract::State(state): axum::extract::State<State>) -> &'static str {
+    static BARRIER: LazyLock<tokio::sync::Barrier> = LazyLock::new(|| tokio::sync::Barrier::new(2));
+    rows(&state, "SELECT 1 AS one").await;
+    match tokio::time::timeout(Duration::from_secs(5), BARRIER.wait()).await {
+        Ok(_) => "met",
+        Err(_) => "alone",
+    }
+}
+
+#[test]
+#[ignore = "the app process of origins_then_seeded_replay"]
+fn app() {
+    if std::env::var("SEEDED_APP").is_err() {
+        return;
+    }
+    reproit::init_with_revision("abcdef0");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let url = reproit::env::var("DATABASE_URL").unwrap();
+        let pool = reproit::sqlx::PgPool::connect(&url).await.unwrap();
+        reproit::sqlx::raw_sql(MIGRATION)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let redis = reproit::redis::Client::open(&reproit::env::var("REDIS_URL").unwrap()).unwrap();
+        let redis = redis.connection().await.unwrap();
+        let router = Router::new()
+            .route("/list", get(list))
+            .route("/count", get(count))
+            .route("/join", get(join))
+            .route("/cache", get(cache))
+            .route("/wait", get(wait))
+            .with_state(State { pool, redis })
+            .layer(reproit::Layer::new());
+        let port: u16 = std::env::var("SEEDED_PORT").map_or(0, |port| port.parse().unwrap());
+        reproit::serve(("127.0.0.1", port), router).await.unwrap();
+    });
+}
+
+/// A container that is removed when the test ends.
+struct Container(String);
+
+impl Container {
+    fn start(args: &[&str]) -> Container {
+        let output = Command::new("docker")
+            .args(["run", "--rm", "-d"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "docker run: {output:?}");
+        Container(String::from_utf8(output.stdout).unwrap().trim().to_owned())
+    }
+
+    /// The host port that Docker chose for `port`.
+    fn port(&self, port: &str) -> u16 {
+        let output = Command::new("docker")
+            .args(["port", &self.0, port])
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let first = text.lines().next().unwrap_or_default();
+        first.rsplit(':').next().unwrap().parse().unwrap()
+    }
+
+    fn exec(&self, command: &[&str]) -> bool {
+        Command::new("docker")
+            .args(["exec", &self.0])
+            .args(command)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    fn wait_until(&self, command: &[&str]) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !self.exec(command) {
+            assert!(Instant::now() < deadline, "{command:?} never succeeded");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
+impl Drop for Container {
+    fn drop(&mut self) {
+        let _ = Command::new("docker")
+            .args(["rm", "-f", &self.0])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+fn docker_available() -> bool {
+    Command::new("docker")
+        .arg("info")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Relays each connection to `socket` to the TCP `port` on loopback.
+fn relay(socket: &Path, port: u16) {
+    let listener = UnixListener::bind(socket).unwrap();
+    std::thread::spawn(move || {
+        for client in listener.incoming().filter_map(Result::ok) {
+            let Ok(server) = TcpStream::connect(("127.0.0.1", port)) else {
+                continue;
+            };
+            let (mut client_read, mut server_write) =
+                (client.try_clone().unwrap(), server.try_clone().unwrap());
+            let (mut server_read, mut client_write) = (server, client);
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut client_read, &mut server_write);
+                let _ = server_write.shutdown(std::net::Shutdown::Write);
+            });
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut server_read, &mut client_write);
+                let _ = client_write.shutdown(std::net::Shutdown::Write);
+            });
+        }
+    });
+}
+
+fn spawn_app(dir: &Path, env: &[(&str, String)]) -> Child {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--ignored", "--exact", "app", "--nocapture"])
+        .current_dir(dir)
+        .env("SEEDED_APP", "1")
+        .env("REPROIT_CONFIG", dir.join("reproit.toml"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit());
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    command.spawn().unwrap()
+}
+
+fn get_status(port: u16, path: &str) -> u16 {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
+            let request = format!("GET {path} HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n");
+            stream.write_all(request.as_bytes()).unwrap();
+            let mut response = String::new();
+            let _ = stream.read_to_string(&mut response);
+            return response[9..12].parse().unwrap();
+        }
+        assert!(Instant::now() < deadline, "app did not listen");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn free_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+fn wait_for_captures(dir: &Path, count: usize) -> Vec<Capture> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let captures: Vec<Capture> = std::fs::read_dir(dir.join(".reproit/captures"))
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+                    .map(|e| decode_capture(&std::fs::read(e.path()).unwrap()).unwrap())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if captures.len() >= count {
+            return captures;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "only {} captures",
+            captures.len()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The recorded result of the database call whose SQL is `sql`.
+fn recorded<'a>(captures: &'a [Capture], route: &str, sql: &str) -> &'a Value {
+    let capture = captures.iter().find(|c| c.target.name == route).unwrap();
+    let effect = capture
+        .target
+        .effects
+        .iter()
+        .find(|e| matches!(&e.call, Call::Database { sql: text, .. } if text == sql));
+    &effect
+        .unwrap_or_else(|| panic!("no {sql} in {route}"))
+        .result["ok"]
+}
+
+fn check_origins(captures: &[Capture]) {
+    let list = recorded(captures, "GET /list", LIST_SQL);
+    assert_eq!(
+        list["origins"],
+        json!([
+            {"name": "id", "table": "todos", "column": "id"},
+            {"name": "title", "table": "todos", "column": "title"},
+        ])
+    );
+    let version = list["server_version_num"].as_i64().unwrap();
+    assert!((170_000..180_000).contains(&version), "{version}");
+    // The rows stay plain JSON objects, as before origins.
+    assert_eq!(list["rows"][0], json!({"id": 1, "title": "write"}));
+    let count = recorded(captures, "GET /count", "SELECT count(*) AS n FROM todos");
+    assert_eq!(
+        count["origins"],
+        json!([{"name": "n", "table": null, "column": null}])
+    );
+    let joined = recorded(captures, "GET /join", JOIN_SQL);
+    assert_eq!(
+        joined["origins"],
+        json!([
+            {"name": "id", "table": "todos", "column": "id"},
+            {"name": "title", "table": "todos", "column": "title"},
+            {"name": "id", "table": "owners", "column": "id"},
+            {"name": "name", "table": "owners", "column": "name"},
+        ])
+    );
+    let events = recorded(captures, "GET /join", "SELECT note FROM audit.events");
+    assert_eq!(
+        events["origins"],
+        json!([{"name": "note", "table": "audit.events", "column": "note"}])
+    );
+}
+
+fn operation(base: &Operation, id: &str, path: &str) -> Operation {
+    let mut operation = base.clone();
+    operation.id = OperationId::try_from(id.to_owned()).unwrap();
+    operation.name = format!("GET {path}");
+    if let Input::Http { path: input, .. } = &mut operation.input {
+        path.clone_into(input);
+    }
+    operation
+}
+
+fn body_text(operation: &reproit_record::Outcome) -> String {
+    serde_json::to_string(&operation.body).unwrap()
+}
+
+/// Waits until the server has a seeded call that `matches`.
+fn seeded_call(server: &ReplayServer, matches: impl Fn(&Call) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let calls = server.seeded_calls().calls;
+        if let Some(call) = calls.iter().find(|c| matches(&c.call)) {
+            return call.result.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no such seeded call in {calls:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn origins_then_seeded_replay() {
+    if !docker_available() {
+        eprintln!("SKIPPED origins_then_seeded_replay: Docker is not available");
+        return;
+    }
+    let postgres = Container::start(&[
+        "-e",
+        "POSTGRES_USER=reproit",
+        "-e",
+        "POSTGRES_DB=seeded",
+        "-e",
+        "POSTGRES_HOST_AUTH_METHOD=trust",
+        "-p",
+        "127.0.0.1::5432",
+        "postgres:17-alpine",
+    ]);
+    let redis = Container::start(&["-p", "127.0.0.1::6379", "redis:7-alpine"]);
+    // The image's first start runs a server on its socket only, so a TCP
+    // check waits for the real one.
+    postgres.wait_until(&[
+        "pg_isready",
+        "-h",
+        "127.0.0.1",
+        "-U",
+        "reproit",
+        "-d",
+        "seeded",
+    ]);
+    redis.wait_until(&["redis-cli", "ping"]);
+    let (pg_port, redis_port) = (postgres.port("5432/tcp"), redis.port("6379/tcp"));
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("reproit.toml"), "[app]\nstart = \"x\"\n").unwrap();
+    let captures = record(dir.path(), pg_port, redis_port);
+    check_origins(&captures);
+
+    // A row that only the live database has.
+    assert!(postgres.exec(&[
+        "psql",
+        "-U",
+        "reproit",
+        "-d",
+        "seeded",
+        "-c",
+        "INSERT INTO todos VALUES (3, 'live', 1)",
+    ]));
+    let sockets = dir.path().join("pg");
+    std::fs::create_dir(&sockets).unwrap();
+    relay(&sockets.join(".s.PGSQL.5432"), pg_port);
+    let redis_socket = dir.path().join("redis.sock");
+    relay(&redis_socket, redis_port);
+    let list = captures
+        .iter()
+        .find(|c| c.target.name == "GET /list")
+        .unwrap();
+    seeded_replay(dir.path(), list, &sockets, &redis_socket);
+}
+
+fn record(dir: &Path, pg_port: u16, redis_port: u16) -> Vec<Capture> {
+    let port = free_port();
+    let mut app = spawn_app(
+        dir,
+        &[
+            (ENV_MODE, "record".into()),
+            ("SEEDED_PORT", port.to_string()),
+            (
+                "DATABASE_URL",
+                format!("postgres://reproit@127.0.0.1:{pg_port}/seeded"),
+            ),
+            ("REDIS_URL", format!("redis://127.0.0.1:{redis_port}")),
+        ],
+    );
+    for path in ["/list", "/count", "/join", "/cache"] {
+        assert_eq!(get_status(port, path), 200, "{path}");
+    }
+    let captures = wait_for_captures(dir, 4);
+    let _ = app.kill();
+    let _ = app.wait();
+    captures
+}
+
+/// Replays `/list` in a seeded process, then `/cache`, then two `/wait`
+/// operations started together.
+fn seeded_replay(dir: &Path, list: &Capture, sockets: &Path, redis_socket: &Path) {
+    let socket = dir.join("replay.sock");
+    let server = ReplayServer::bind(&socket, "token".into(), Matcher::new(list)).unwrap();
+    let mut app = spawn_app(
+        dir,
+        &[
+            (ENV_MODE, "replay".into()),
+            (ENV_SOCKET, socket.display().to_string()),
+            (ENV_TOKEN, "token".into()),
+            (ENV_SEEDED_POSTGRES, sockets.display().to_string()),
+            (ENV_SEEDED_DATABASE, "seeded".into()),
+            (ENV_SEEDED_REDIS, redis_socket.display().to_string()),
+        ],
+    );
+    let mut control = server.accept_control(Duration::from_secs(30)).unwrap();
+    let ran = control.run(&list.target, Duration::from_secs(20)).unwrap();
+    assert!(
+        body_text(&ran.outcome).contains("live"),
+        "{:?}",
+        ran.outcome
+    );
+    let live = seeded_call(
+        &server,
+        |call| matches!(call, Call::Database { sql, .. } if sql == LIST_SQL),
+    );
+    assert_eq!(live["ok"]["rows"][2], json!({"id": 3, "title": "live"}));
+    assert_eq!(live["ok"]["origins"][1]["table"], json!("todos"));
+    // Migrations ran live at startup too.
+    seeded_call(
+        &server,
+        |call| matches!(call, Call::Database { sql, .. } if sql == MIGRATION),
+    );
+
+    let cache = operation(&list.target, "h900", "/cache");
+    let ran = control.run(&cache, Duration::from_secs(20)).unwrap();
+    assert!(body_text(&ran.outcome).contains("v1"), "{:?}", ran.outcome);
+    let reply = seeded_call(
+        &server,
+        |call| matches!(call, Call::Cache { command, .. } if command == "GET"),
+    );
+    assert_eq!(reply, json!({"ok": "v1"}));
+
+    // Two operations started together meet at the barrier. Run one after
+    // the other, the first would give up alone after 5 seconds.
+    let first = operation(&list.target, "h901", "/wait");
+    let second = operation(&list.target, "h902", "/wait");
+    control.start(&first).unwrap();
+    control.start(&second).unwrap();
+    for _ in 0..2 {
+        let (id, ran) = control.next_outcome(Duration::from_secs(20)).unwrap();
+        assert!(
+            body_text(&ran.outcome).contains("met"),
+            "{id}: {:?}",
+            ran.outcome
+        );
+    }
+    assert_eq!(server.divergence(), None);
+    control.shutdown();
+    let _ = app.wait();
+}
