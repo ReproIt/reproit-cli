@@ -1818,3 +1818,33 @@ for each.
     (decision 92). `sdk-ts/test/prefix.test.ts` is the regression test for
     both trial reports: it replays a full 64 operation prefix, and a prefix
     whose code changed.
+99. **Seeded replay in the Rust SDK.** Origins come from the row
+    description of the first row, so a result with no rows (and `execute`
+    and `raw_sql`) has `"origins": []`, which seeds nothing. One catalog query
+    reads each new table OID. A process caches at most 1,024 tables and
+    starts again when the cache is full. The server version is read once per
+    process. A failed catalog read leaves `origins` out, and the CLI treats
+    the result like one from before origins. `CONNECT` is a database or cache
+    call, so it runs live and is reported as seeded. It names no table, so
+    decision 96 ignores it. A call outside any operation runs live and is not
+    reported. The replay dispatcher reads `run` messages on a thread and runs
+    each operation as its own task (`ControlClient::try_clone`). The origins
+    path costs about 2.5 to 3 us of CPU per query (6 columns, release build).
+100. **Seeded replay in the Node.js SDK.** The span clock is
+    `process.hrtime.bigint()` from SDK start. `pg` asks the catalog once for
+    each new table OID, on the app's own connection, as driver work. The
+    cache holds 1,024 tables and never removes one, so a result encoded
+    later still finds its tables. A failed lookup records `origins: null`
+    ("not known", unlike a computed column), and after 8 failures the SDK
+    stops asking. A seeded call sends the record form, `{"ok": ...}` or
+    `{"error": ...}`. In seeded replay `pg` points the client at the seeded
+    socket. node-redis keeps its options in private fields, so the SDK
+    rewrites them in the static `RedisClient.factory` that `createClient`
+    and the client pool call. ioredis rewrites them in `connect`. Redis
+    Cluster, Sentinel, and `pg-native` are not seeded.
+101. **Extra clock reads in seeded replay.** With a live database, drivers
+    and ORMs read the clock a different number of times (Prisma times each
+    query), which is not a change in the app. In seeded replay a clock read
+    with no recording gets the latest recorded value of the same clock in
+    that operation, or its first one. Strict replay still diverges. Random
+    values are never repeated: a new random call still diverges.
