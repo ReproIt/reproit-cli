@@ -13,6 +13,8 @@ use crate::state::{AppState, UndoPop};
 use crate::{assert, cache, clock, db, ids};
 
 const MIN_PASSWORD_CHARS: usize = 8;
+const IMPORT_TITLES: usize = 100;
+const TITLE_CHARS: usize = 200;
 
 #[derive(Deserialize)]
 pub struct Credentials {
@@ -28,6 +30,18 @@ pub struct NewTodo {
 #[derive(Deserialize)]
 pub struct SetDone {
     done: bool,
+}
+
+/// The body also has the receipt `email`, which a later version mails.
+#[derive(Deserialize)]
+pub struct CouponRequest {
+    code: String,
+    amount: i64,
+}
+
+#[derive(Deserialize)]
+pub struct Import {
+    titles: Vec<String>,
 }
 
 pub async fn health() -> impl IntoResponse {
@@ -140,6 +154,55 @@ pub async fn undo_archive(
         return Err(AppError::NotFound);
     }
     Ok(Json(json!({ "restored": todo_id })))
+}
+
+pub async fn apply_coupon(
+    State(state): State<AppState>,
+    Json(body): Json<CouponRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    if body.amount < 0 {
+        return Err(AppError::BadRequest);
+    }
+    let coupon = db::find_coupon(&state.db, &body.code)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let discount = coupon.discount.expect("a coupon has a discount"); // BUG D
+    let price = body.amount - body.amount * discount / 100;
+    Ok(Json(json!({ "code": coupon.code, "price": price })))
+}
+
+/// Imports the valid titles. A bad title is logged and skipped, and the
+/// request still succeeds.
+pub async fn import_todos(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(body): Json<Import>,
+) -> Result<impl IntoResponse, AppError> {
+    if body.titles.len() > IMPORT_TITLES {
+        return Err(AppError::BadRequest);
+    }
+    let (mut imported, mut skipped) = (0, 0);
+    for title in &body.titles {
+        match valid_title(title) {
+            Ok(title) => {
+                db::insert_todo(&state.db, user.user_id, title, clock::now()).await?;
+                imported += 1;
+            }
+            Err(error) => {
+                tracing::error!(?error, "import skipped a todo"); // ERROR LOG
+                skipped += 1;
+            }
+        }
+    }
+    Ok(Json(json!({ "imported": imported, "skipped": skipped })))
+}
+
+fn valid_title(title: &str) -> Result<&str, AppError> {
+    let title = title.trim();
+    if title.is_empty() || title.chars().count() > TITLE_CHARS {
+        return Err(AppError::BadRequest);
+    }
+    Ok(title)
 }
 
 pub async fn stats(

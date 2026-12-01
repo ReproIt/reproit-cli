@@ -25,6 +25,13 @@ CREATE TABLE IF NOT EXISTS attachments (
   content_type TEXT,
   size BIGINT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS coupons (
+  code TEXT PRIMARY KEY,
+  discount INTEGER
+);
+INSERT INTO coupons (code, discount)
+VALUES ('SAVE10', 10), ('SAVE20', 20), ('LEGACY', NULL), ('SPRING', NULL)
+ON CONFLICT (code) DO NOTHING;
 ";
 
 const TODO_FLAGS: &str = "SELECT done, archived FROM todos WHERE user_id = $1";
@@ -47,6 +54,13 @@ pub struct User {
 pub struct Attachment {
     pub object_key: String,
     pub content_type: Option<String>,
+}
+
+/// Old coupons have no discount: the column allows NULL.
+#[derive(Deserialize)]
+pub struct Coupon {
+    pub code: String,
+    pub discount: Option<i64>,
 }
 
 pub struct Counts {
@@ -103,6 +117,13 @@ pub async fn insert_user(
     .fetch_optional::<Id>(pool)
     .await?;
     Ok(row.map(|r| r.id))
+}
+
+pub async fn find_coupon(pool: &PgPool, code: &str) -> Result<Option<Coupon>, Error> {
+    query("SELECT code, discount FROM coupons WHERE code = $1")
+        .bind(code)
+        .fetch_optional(pool)
+        .await
 }
 
 pub async fn find_user_by_email(pool: &PgPool, email: &str) -> Result<Option<User>, Error> {

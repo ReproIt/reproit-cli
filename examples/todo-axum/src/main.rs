@@ -21,6 +21,8 @@ use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, patch, post};
 use tower_http::catch_panic::CatchPanicLayer;
+use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::util::SubscriberInitExt as _;
 
 use crate::mail::Mailer;
 use crate::state::AppState;
@@ -83,6 +85,8 @@ fn router(state: AppState, crash_routes: bool) -> Router {
         .route("/stats", get(routes::stats))
         .route("/todos", get(routes::list_todos).post(routes::create_todo))
         .route("/todos/undo-archive", post(routes::undo_archive))
+        .route("/todos/import", post(routes::import_todos))
+        .route("/coupons/apply", post(routes::apply_coupon))
         .route("/todos/{id}", patch(routes::set_done))
         .route("/todos/{id}/archive", post(routes::archive))
         .route(
@@ -103,6 +107,11 @@ fn router(state: AppState, crash_routes: bool) -> Router {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     reproit::init!();
+    // Error-level logs of a request are failures too.
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer())
+        .with(reproit::log::Layer)
+        .init();
     let cfg = Config::from_env()?;
     let crash_routes = env_var("EXAMPLE_CRASH_ROUTES").is_ok();
     let pool = db::connect(&cfg.database_url).await?;
