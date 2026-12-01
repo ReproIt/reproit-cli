@@ -8,9 +8,11 @@ pub mod list;
 pub mod mcp;
 pub mod minimize;
 pub mod port;
+pub mod prune;
 pub mod remove;
 pub mod run;
 pub mod triage;
+pub mod want;
 
 /// Prints the `--json` output of a command. Scripts read it, and `mcp`
 /// returns the same values.

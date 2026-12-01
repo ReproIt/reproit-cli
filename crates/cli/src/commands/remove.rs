@@ -56,8 +56,8 @@ pub fn remove_one(
         )));
     }
     let store = project.store()?;
-    let key = format!("captures/{id}.json");
-    let stored = store.get(&key)?.is_some();
+    let key = crate::sink::stored_key(&store, id)?.map(|(key, _)| key);
+    let stored = key.is_some();
     if !kept && !stored {
         return Err(CliError::capture(
             id,
@@ -67,7 +67,7 @@ pub fn remove_one(
     if kept {
         std::fs::remove_file(&kept_path).map_err(|e| CliError::io(kept_path.display(), &e))?;
     }
-    if stored {
+    if let Some(key) = key {
         store.delete(&key)?;
     }
     Ok(RemoveReport {

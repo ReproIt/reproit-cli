@@ -21,7 +21,9 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-use crate::commands::{check, debug, init, keep, list, mcp, port, remove, run, triage};
+use crate::commands::{
+    check, debug, init, keep, list, mcp, port, prune, remove, run, triage, want,
+};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -58,6 +60,10 @@ enum Command {
     /// Run the app as a child and report its crashes. Use it as the entry
     /// point in a Dockerfile or a systemd unit.
     Run(run::Args),
+    /// Ask the running instances for a past request by its request ID.
+    Want(want::Args),
+    /// Delete expired captures from the sink.
+    Prune(prune::Args),
     /// Serve the CLI operations to agents over MCP on stdio.
     Mcp,
 }
@@ -78,6 +84,8 @@ fn main() -> ExitCode {
         Command::Remove(args) => remove::run(args, cli.json),
         Command::Triage(args) => triage::run(args, cli.json),
         Command::Run(args) => run::run(args),
+        Command::Want(args) => want::run(args, cli.json),
+        Command::Prune(args) => prune::run(args, cli.json),
         Command::Mcp => mcp::run(),
     };
     result.unwrap_or_else(|error| {

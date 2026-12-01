@@ -1,0 +1,151 @@
+//! `reproit want <request-id>`: asks the running instances for a past
+//! request that no rule flagged, by the request ID the app logs. It writes
+//! `wanted/<request-id>.json` to the sink and waits, at most 2 minutes, for
+//! an instance whose journal still holds the request to upload it (see
+//! `reproit_engine::wanted`). Then it deletes the entry.
+
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use reproit_engine::sink::Store;
+use reproit_engine::wanted::{self, Entry};
+use reproit_record::CaptureId;
+use reproit_record::limits::WANT_WAIT;
+use serde::Serialize;
+
+use crate::commands::print_json;
+use crate::config::Project;
+use crate::error::CliError;
+
+/// How often `want` reads the entry while it waits.
+const POLL: Duration = Duration::from_millis(500);
+
+#[derive(clap::Args, Debug)]
+pub struct Args {
+    /// The request ID header value of the request.
+    pub request_id: String,
+    /// Seconds to wait for an instance, 1 to 120.
+    #[arg(long, default_value_t = WANT_WAIT.as_secs())]
+    pub wait: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Answer {
+    pub request_id: String,
+    /// The capture, or none when no instance had the request.
+    pub capture: Option<CaptureId>,
+    pub waited_ms: u64,
+}
+
+pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
+    let answer = want(&Project::find()?, &args.request_id, args.wait)?;
+    if json {
+        print_json(&answer);
+    }
+    let (id, seconds) = (&answer.request_id, answer.waited_ms / 1000);
+    match &answer.capture {
+        Some(capture) if !json => {
+            println!("request {id}: capture {capture}. Replay it with `reproit check {capture}`.");
+        }
+        None if !json => println!(
+            "no instance had request {id} after {seconds} s: it left the journal ring of every \
+             running instance, or its instance stopped"
+        ),
+        _ => {}
+    }
+    Ok(if answer.capture.is_some() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
+}
+
+pub fn want(project: &Project, request_id: &str, wait_seconds: u64) -> Result<Answer, CliError> {
+    let key = wanted::key(request_id).map_err(CliError::Usage)?;
+    let wait = wait_time(wait_seconds)?;
+    let store = project.store()?;
+    let elapsed = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+    let entry = Entry {
+        request_id: request_id.to_owned(),
+        requested_at_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        capture: None,
+    };
+    let json = serde_json::to_vec(&entry).unwrap_or_default();
+    store.put(&key, &json)?;
+    let started = Instant::now();
+    let found = answered(&store, &key, started + wait);
+    // The entry goes in every case, so instances stop looking.
+    let deleted = store.delete(&key);
+    let capture = found?;
+    deleted?;
+    Ok(Answer {
+        request_id: request_id.to_owned(),
+        capture,
+        waited_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+    })
+}
+
+fn wait_time(seconds: u64) -> Result<Duration, CliError> {
+    let wait = Duration::from_secs(seconds);
+    if wait.is_zero() || wait > WANT_WAIT {
+        let most = WANT_WAIT.as_secs();
+        return Err(CliError::Usage(format!(
+            "--wait must be 1 to {most} seconds"
+        )));
+    }
+    Ok(wait)
+}
+
+/// The capture that answers the entry, once it is in the sink.
+fn answered(store: &Store, key: &str, deadline: Instant) -> Result<Option<CaptureId>, CliError> {
+    loop {
+        let entry = store
+            .get(key)?
+            .and_then(|bytes| serde_json::from_slice::<Entry>(&bytes).ok());
+        if let Some(capture) = entry.and_then(|entry| entry.capture)
+            && store.get(&format!("captures/{capture}.json"))?.is_some()
+        {
+            return Ok(Some(capture));
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        std::thread::sleep(POLL.min(left));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_wait_holds_its_bounds() {
+        assert!(wait_time(0).is_err());
+        assert_eq!(wait_time(1).unwrap(), Duration::from_secs(1));
+        assert_eq!(wait_time(WANT_WAIT.as_secs()).unwrap(), WANT_WAIT);
+        assert!(wait_time(WANT_WAIT.as_secs() + 1).is_err());
+    }
+
+    #[test]
+    fn an_answer_counts_only_when_its_capture_is_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::Local(dir.path().to_path_buf());
+        let key = wanted::key("req-1").unwrap();
+        let answer = Entry {
+            request_id: "req-1".into(),
+            requested_at_ms: 1,
+            capture: Some(CaptureId::try_from("s-1".to_owned()).unwrap()),
+        };
+        store
+            .put(&key, &serde_json::to_vec(&answer).unwrap())
+            .unwrap();
+        let started = Instant::now();
+        let soon = started + Duration::from_millis(600);
+        assert_eq!(answered(&store, &key, soon).unwrap(), None);
+        assert!(started.elapsed() >= Duration::from_millis(600));
+        store.put("captures/s-1.json", b"{}").unwrap();
+        let found = answered(&store, &key, Instant::now() + Duration::from_secs(1)).unwrap();
+        assert_eq!(found.unwrap().as_str(), "s-1");
+    }
+}

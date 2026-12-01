@@ -1,17 +1,18 @@
 //! `reproit mcp`: the same operations as the CLI for agents, as a Model
 //! Context Protocol server on stdio (JSON-RPC 2.0, one message per line).
-//! Tools: list, get, triage, replay (with effect overrides), check, port,
-//! keep, and remove. Every tool returns the JSON the CLI prints with
+//! Tools: list, get, triage, replay (with effect overrides), check, want,
+//! port, keep, and remove. Every tool returns the JSON the CLI prints with
 //! `--json`.
 
 use std::io::{BufRead, Read, Write};
 use std::process::ExitCode;
 
 use reproit_engine::compare::compare;
+use reproit_record::limits::WANT_WAIT;
 use serde_json::{Value, json};
 
 use crate::app::{self, ReplayOptions};
-use crate::commands::{check, debug, keep, list, port, remove, triage};
+use crate::commands::{check, debug, keep, list, port, remove, triage, want};
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
@@ -41,6 +42,12 @@ const TOOLS: &str = r#"[
   {"name": "check", "description": "Replay kept checks (or the given IDs) and compare outcomes.",
    "inputSchema": {"type": "object", "required": [], "properties": {
      "ids": {"type": "array", "items": {"type": "string"}}}}},
+  {"name": "want",
+   "description":
+     "Ask the running instances for a past request by its request ID, and wait for it.",
+   "inputSchema": {"type": "object", "required": ["request_id"], "properties": {
+     "request_id": {"type": "string"},
+     "wait": {"type": "integer", "minimum": 1, "maximum": 120}}}},
   {"name": "port",
    "description": "Translate a check to a reworked API and keep it if replay accepts it.",
    "inputSchema": {"type": "object", "required": ["id"], "properties": {
@@ -189,6 +196,11 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
                 .collect::<Result<Vec<_>, _>>()?;
             json!(results)
         }
+        "want" => {
+            let request_id = text(&arguments["request_id"]).unwrap_or_default();
+            let wait = arguments["wait"].as_u64().unwrap_or(WANT_WAIT.as_secs());
+            json!(want::want(&project, &request_id, wait)?)
+        }
         "port" => {
             let routes = strings(&arguments["routes"]);
             let set = strings(&arguments["set"]);
@@ -227,7 +239,7 @@ mod tests {
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
         let expected = [
-            "list", "get", "triage", "replay", "check", "port", "keep", "remove",
+            "list", "get", "triage", "replay", "check", "want", "port", "keep", "remove",
         ];
         assert_eq!(names, expected);
         for tool in tools.as_array().unwrap() {

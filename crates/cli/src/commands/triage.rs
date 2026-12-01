@@ -2,14 +2,14 @@
 //! and an option, it sets the group's priority, assignee, or state in
 //! `triage/<identity>.json` in the sink.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::process::ExitCode;
 
 use reproit_engine::sink::Store;
 use reproit_record::{Capture, ErrorIdentity, Label};
 use serde::{Deserialize, Serialize};
 
-use crate::commands::print_json;
+use crate::commands::{print_json, prune};
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
@@ -130,6 +130,9 @@ pub fn update(project: &Project, identity: &str, args: &Args) -> Result<Triage, 
     }
     let bytes = serde_json::to_vec_pretty(&triage).unwrap_or_default();
     store.put(&format!("triage/{identity}.json"), &bytes)?;
+    // The item references the group's captures, so no retention rule may
+    // expire them.
+    prune::sweep(&store, &HashSet::from([identity.to_owned()]), None)?;
     Ok(triage)
 }
 

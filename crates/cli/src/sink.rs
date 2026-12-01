@@ -1,8 +1,11 @@
 //! Reads captures: kept checks from `reproit/kept/`, and raw captures from
-//! the configured sink or `.reproit/captures/`.
+//! the configured sink or `.reproit/`. A raw capture is under `captures/`,
+//! or under `triaged/` when a triage item references it, because the bucket
+//! lifecycle rule expires only `captures/` (see `prune`).
 
 use std::path::{Path, PathBuf};
 
+use reproit_engine::sink::Store;
 use reproit_record::{Capture, decode_capture, encode_capture};
 
 use crate::config::Project;
@@ -20,7 +23,7 @@ pub fn load(project: &Project, id: &str) -> Result<(Capture, Source), CliError> 
     if kept.is_file() {
         return Ok((read_file(&kept, id)?, Source::Kept(kept)));
     }
-    if let Some(bytes) = project.store()?.get(&format!("captures/{id}.json"))? {
+    if let Some((_, bytes)) = stored_key(&project.store()?, id)? {
         return Ok((decode(&bytes, id)?, Source::Store));
     }
     let matches: Vec<String> = all_ids(project)?
@@ -62,12 +65,28 @@ pub fn kept(project: &Project) -> Result<Vec<(PathBuf, Capture)>, CliError> {
     Ok(checks)
 }
 
+/// Where raw captures are stored.
+pub const PREFIXES: [&str; 2] = ["captures/", "triaged/"];
+
+/// The key and bytes of a raw capture.
+pub fn stored_key(store: &Store, id: &str) -> Result<Option<(String, Vec<u8>)>, CliError> {
+    for prefix in PREFIXES {
+        let key = format!("{prefix}{id}.json");
+        if let Some(bytes) = store.get(&key)? {
+            return Ok(Some((key, bytes)));
+        }
+    }
+    Ok(None)
+}
+
 pub fn stored(project: &Project) -> Result<Vec<Capture>, CliError> {
     let store = project.store()?;
     let mut captures = Vec::new();
-    for key in store.list("captures/")? {
-        if let Some(bytes) = store.get(&key)? {
-            captures.push(decode(&bytes, &key)?);
+    for prefix in PREFIXES {
+        for key in store.list(prefix)? {
+            if let Some(bytes) = store.get(&key)? {
+                captures.push(decode(&bytes, &key)?);
+            }
         }
     }
     captures.sort_by_key(|capture| std::cmp::Reverse(capture.captured_at_ms));
@@ -98,18 +117,13 @@ fn pretty_json(canonical: &[u8]) -> Vec<u8> {
 }
 
 fn all_ids(project: &Project) -> Result<Vec<String>, CliError> {
-    let stored = project
-        .store()?
-        .list("captures/")?
-        .into_iter()
-        .filter_map(|key| {
-            Some(
-                key.strip_prefix("captures/")?
-                    .strip_suffix(".json")?
-                    .to_owned(),
-            )
-        });
-    let mut ids: Vec<String> = stored.collect();
+    let store = project.store()?;
+    let mut ids = Vec::new();
+    for prefix in PREFIXES {
+        let keys = store.list(prefix)?.into_iter();
+        let id = |key: String| Some(key.strip_prefix(prefix)?.strip_suffix(".json")?.to_owned());
+        ids.extend(keys.filter_map(id));
+    }
     ids.extend(
         kept(project)?
             .into_iter()

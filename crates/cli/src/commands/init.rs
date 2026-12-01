@@ -2,13 +2,15 @@
 //! it also writes `clippy.toml` (the ban list that makes the compiler enforce
 //! complete capture), `build.rs` (the git revision), and offline `sqlx`
 //! builds. For TypeScript it adds the register import. It lists the
-//! dependencies it knows the SDK does not hook.
+//! dependencies it knows the SDK does not hook. For an `s3`, `gcs`, or
+//! `azure` sink it prints the bucket lifecycle rule that expires captures.
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use reproit_record::config::{FILE_NAME, JsonPath};
+use reproit_record::config::{Config, FILE_NAME, JsonPath, Sink, SinkLocation};
+use serde_json::{Value, json};
 
 use crate::commands::print_json;
 use crate::error::CliError;
@@ -115,9 +117,22 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         return Err(CliError::Usage(reason));
     };
     written.extend(ignore_local_store(dir)?);
+    let sink = Config::load(&dir.join(FILE_NAME))
+        .ok()
+        .and_then(|config| config.sink);
+    let rule = sink.as_ref().and_then(lifecycle);
     if json {
-        print_json(&serde_json::json!({ "written": written, "unhooked": unhooked }));
+        let lifecycle = rule.map(|(rule, apply)| json!({ "rule": rule, "apply": apply }));
+        print_json(&json!({ "written": written, "unhooked": unhooked, "lifecycle": lifecycle }));
         return Ok(ExitCode::SUCCESS);
+    }
+    if let Some((rule, apply)) = rule {
+        let rule = serde_json::to_string_pretty(&rule).unwrap_or_default();
+        println!(
+            "Lifecycle rule for the sink bucket. Save it as reproit-lifecycle.json:\n{rule}\n\
+             Apply it with: {apply}\nThis replaces the rules the bucket has. Merge them first. \
+             The rule does not cover triaged/, so captures of a triaged failure stay."
+        );
     }
     for path in &written {
         println!("wrote {path}");
@@ -128,6 +143,59 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         );
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The bucket rule that deletes `captures/` objects after the retention
+/// days, and the command that applies it. `None` for `dir`, which uses
+/// `reproit prune`.
+pub fn lifecycle(sink: &Sink) -> Option<(Value, String)> {
+    let days = sink.retention_days();
+    let under = |prefix: &str| {
+        format!("{prefix}/captures/")
+            .trim_start_matches('/')
+            .to_owned()
+    };
+    let file = "reproit-lifecycle.json";
+    match sink.location().ok()? {
+        SinkLocation::S3 { bucket, prefix } => Some((
+            json!({ "Rules": [{
+                "ID": "reproit-captures", "Status": "Enabled",
+                "Filter": { "Prefix": under(&prefix) }, "Expiration": { "Days": days },
+            }] }),
+            format!(
+                "aws s3api put-bucket-lifecycle-configuration --bucket {bucket} \
+                 --lifecycle-configuration file://{file}"
+            ),
+        )),
+        SinkLocation::Gcs { bucket, prefix } => Some((
+            json!({ "rule": [{
+                "action": { "type": "Delete" },
+                "condition": { "age": days, "matchesPrefix": [under(&prefix)] },
+            }] }),
+            format!("gcloud storage buckets update gs://{bucket} --lifecycle-file={file}"),
+        )),
+        SinkLocation::Azure {
+            account,
+            container,
+            prefix,
+        } => Some((
+            json!({ "rules": [{
+                "enabled": true, "name": "reproit-captures", "type": "Lifecycle",
+                "definition": {
+                    "actions": { "baseBlob": { "delete": { "daysAfterModificationGreaterThan": days } } },
+                    "filters": {
+                        "blobTypes": ["blockBlob"],
+                        "prefixMatch": [format!("{container}/{}", under(&prefix))],
+                    },
+                },
+            }] }),
+            format!(
+                "az storage account management-policy create --account-name {account} \
+                 --resource-group <group> --policy @{file}"
+            ),
+        )),
+        SinkLocation::Dir(_) | SinkLocation::Cloud => None,
+    }
 }
 
 fn redact_fields(given: &[String]) -> Result<Vec<String>, CliError> {
@@ -292,6 +360,29 @@ fn dependencies_in(manifest: &str, names: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lifecycle_rules_expire_only_captures_after_the_retention_days() {
+        let sink = |text: &str| -> Sink {
+            let config = Config::parse(&format!("[app]\nstart = \"x\"\n[sink]\n{text}"), "t");
+            config.unwrap().sink.unwrap()
+        };
+        let (s3, apply) = lifecycle(&sink("kind = \"s3\"\nurl = \"s3://caps/todo\"")).unwrap();
+        assert_eq!(s3["Rules"][0]["Filter"]["Prefix"], "todo/captures/");
+        assert_eq!(s3["Rules"][0]["Expiration"]["Days"], 30);
+        assert!(apply.contains("--bucket caps"));
+        let gcs = sink("kind = \"gcs\"\nurl = \"gs://caps\"\nretention_days = 7");
+        let (gcs, _) = lifecycle(&gcs).unwrap();
+        assert_eq!(
+            gcs["rule"][0]["condition"],
+            json!({"age": 7, "matchesPrefix": ["captures/"]})
+        );
+        let (azure, _) =
+            lifecycle(&sink("kind = \"azure\"\nurl = \"azure://acct/caps/p\"")).unwrap();
+        let filters = &azure["rules"][0]["definition"]["filters"];
+        assert_eq!(filters["prefixMatch"], json!(["caps/p/captures/"]));
+        assert!(lifecycle(&sink("kind = \"dir\"\nurl = \"caps\"")).is_none());
+    }
 
     #[test]
     fn every_ban_has_a_path_a_crate_and_a_replacement() {
