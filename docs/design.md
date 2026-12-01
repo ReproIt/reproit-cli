@@ -1422,6 +1422,20 @@ for each.
       line of the event, and the message is the message field and then each
       other field. `[capture]` is read once by `capture_rules()`, in record
       and replay mode, so replay counts the same failures.
+    - **Overhead.** `examples/bench.sh` now also prints the median process
+      CPU per request of each mode (from `ps`). Step 10 (`e35b0b9`) and step
+      11 ran one after the other on the same Mac, which other work loaded
+      (load average about 27), with the default 10 rounds of 4,000 requests
+      at concurrency 8. p99 added by record mode: Axum +5.32% (step 10) and
+      -1.33% (step 11), Express +5.72% and +9.01%. So step 11 passes the
+      decision 47 gate (5% and 10%). CPU per request, off and then record:
+      Axum 335 and 425 us (step 10), 357 and 442 us (step 11). Express 445
+      and 552 us, 425 and 547 us. The cost of record mode over off mode went
+      from 90 to 85 us for Axum and from 107 to 122 us for Express. Off mode
+      alone moved by 20 us between the runs, so step 11 adds no cost that
+      this machine can measure, and less than the 25 us that needs a
+      decision. The only new work per request is the call shapes of a
+      success.
 85. **How `diff` finds the field.** A capture becomes a list of fields, each
     with one JSON value: the input (method, path, body fields, and headers)
     and then the effects of the target. Credential, transport, and request
