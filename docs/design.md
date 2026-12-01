@@ -1966,3 +1966,20 @@ for each.
     Measured against `369f477` (4 rounds of 4,000 requests at concurrency 8,
     alternated blocks, loaded Mac): journal redaction adds about 17 us
     (Axum) and 14 us (Express) of CPU per request.
+113. **The step 12 trim pass.** Step 12 brought the three crates to 12,348
+    counted lines (decision 74 rule). Two trim rounds, each on disjoint
+    files, brought them to 11,462: record 1,580, engine 5,801, CLI 4,081.
+    The Rust SDK is 2,581 lines and `sdk-ts/src` 3,059. The trims merged
+    near copies (one row walk and one key helper in `seed.rs`, one journal
+    read state, crash and wanted captures made by the recorder, one argument
+    path for MCP and the commands, one `print` for command output, one
+    `Replay` value for the replay and compare flow), removed one-use types
+    and comments that restated code, and changed no rustfmt setting. No
+    feature, limit, error meaning, or test was removed. Small behavior
+    differences, all reviewed: some error texts are worded differently (MCP
+    argument errors, the `port` secret refusal now uses the `keep` text),
+    `REPROIT_FAULT` names are lowercase only, the unseeded-column check skips
+    a column whose name two result columns share (as the row seeding does),
+    and the CLI sends the app a shutdown message after a prefix operation
+    fails. One type is weaker than before: the seeded servers hold their
+    containers and their processes as two fields instead of one enum.
