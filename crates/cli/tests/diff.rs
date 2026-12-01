@@ -3,22 +3,44 @@
 
 use std::path::Path;
 use std::process::{Command, Output};
+use std::sync::LazyLock;
 
 use serde_json::Value;
 
-const FAILURE: &str = "f-1796076711728-21bd3b8ba0";
-const SUCCESS: &str = "s-1796076711628-1884fe3df7";
-const NO_SUCCESS: &str = "f-1796076711803-236791680f";
+/// The kept checks are recorded again by each acceptance run, so they are
+/// found by route and label, not by ID: `[failure, success, no_success]`.
+static IDS: LazyLock<[String; 3]> = LazyLock::new(|| {
+    let mut found: [Option<String>; 3] = Default::default();
+    for entry in std::fs::read_dir(kept()).unwrap() {
+        let capture: Value =
+            serde_json::from_slice(&std::fs::read(entry.unwrap().path()).unwrap()).unwrap();
+        let slot = match (
+            capture["label"].as_str(),
+            capture["target"]["name"].as_str(),
+        ) {
+            (Some("failure"), Some("GET /stats")) => 0,
+            (Some("success"), Some("GET /stats")) => 1,
+            (Some("failure"), Some("POST /todos/undo-archive")) => 2,
+            _ => continue,
+        };
+        found[slot] = capture["id"].as_str().map(str::to_owned);
+    }
+    found.map(|id| id.expect("a kept check of the example is missing"))
+});
+
+fn kept() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/todo-axum/reproit/kept")
+}
 const ARCHIVED: &str = "effect database SELECT done, archived FROM todos WHERE user_id = $1: \
                         $.ok.rows[0].archived";
 
 fn project() -> tempfile::TempDir {
-    let kept = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/todo-axum/reproit/kept");
+    let kept = kept();
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("reproit.toml"), "[app]\nstart = \"true\"\n").unwrap();
     let captures = dir.path().join(".reproit/captures");
     std::fs::create_dir_all(&captures).unwrap();
-    for id in [FAILURE, SUCCESS, NO_SUCCESS] {
+    for id in IDS.iter() {
         let name = format!("{id}.json");
         std::fs::copy(kept.join(&name), captures.join(&name)).unwrap();
     }
@@ -45,9 +67,9 @@ fn json(output: &Output) -> Value {
 #[test]
 fn a_failure_prefix_diffs_against_the_success_of_its_route() {
     let project = project();
-    let diff = json(&diff(&project, &FAILURE[..16]));
-    assert_eq!(diff["failures"], serde_json::json!([FAILURE]));
-    assert_eq!(diff["successes"], serde_json::json!([SUCCESS]));
+    let diff = json(&diff(&project, &IDS[0][..16]));
+    assert_eq!(diff["failures"], serde_json::json!([IDS[0]]));
+    assert_eq!(diff["successes"], serde_json::json!([IDS[1]]));
     let differences = diff["differences"].as_array().unwrap();
     let archived = differences.iter().find(|d| d["field"] == ARCHIVED).unwrap();
     assert_eq!(
@@ -62,7 +84,7 @@ fn an_error_identity_diffs_all_its_failures() {
     let bytes = std::fs::read(
         project
             .path()
-            .join(format!(".reproit/captures/{FAILURE}.json")),
+            .join(format!(".reproit/captures/{}.json", IDS[0])),
     );
     let capture = reproit_record::decode_capture(&bytes.unwrap()).unwrap();
     let identity = capture.target.outcome.error.unwrap().key();
@@ -76,7 +98,7 @@ fn bad_targets_are_clear_errors() {
     let project = project();
     for (target, message) in [
         (
-            NO_SUCCESS,
+            IDS[2].as_str(),
             "no stored success of route POST /todos/undo-archive",
         ),
         ("../x", "invalid capture id"),
