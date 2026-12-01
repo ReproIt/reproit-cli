@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use libc::{SIGALRM, SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2, SIGWINCH};
 
-use super::Ending;
+use crate::crash::Ending;
 
 /// Stop and control requests that the child must see. Fault signals
 /// (`SIGSEGV`) belong to the process that caused them, and `SIGKILL` and
@@ -42,9 +42,7 @@ fn forwarded_set() -> libc::sigset_t {
 pub fn prepare() {
     let set = forwarded_set();
     // SAFETY: `set` is initialized and the old mask is not requested.
-    unsafe {
-        libc::pthread_sigmask(libc::SIG_BLOCK, &raw const set, std::ptr::null_mut());
-    }
+    unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &raw const set, std::ptr::null_mut()) };
 }
 
 /// Starts the child. The receiver gets its ending once.
@@ -68,9 +66,7 @@ pub fn spawn(command: &mut Command) -> io::Result<Receiver<Ending>> {
     std::thread::spawn(move || forward(pid, &forward_alive));
     let (sender, receiver) = mpsc::channel();
     let reap_orphans = cfg!(target_os = "linux") && std::process::id() == 1;
-    std::thread::spawn(move || {
-        let _ = sender.send(wait(pid, &alive, reap_orphans));
-    });
+    std::thread::spawn(move || sender.send(wait(pid, &alive, reap_orphans)));
     Ok(receiver)
 }
 
@@ -84,9 +80,7 @@ fn forward(pid: libc::pid_t, alive: &Mutex<bool>) {
         }
         if *alive.lock().unwrap_or_else(PoisonError::into_inner) {
             // SAFETY: the lock keeps the child unreaped, so `pid` is the child.
-            unsafe {
-                libc::kill(pid, signal);
-            }
+            unsafe { libc::kill(pid, signal) };
         }
     }
 }
@@ -103,10 +97,7 @@ fn wait(pid: libc::pid_t, alive: &Mutex<bool>, reap_orphans: bool) -> Ending {
             break;
         }
     }
-    let status = ExitStatus::from_raw(status);
-    status
-        .signal()
-        .map_or_else(|| Ending::Code(status.code().unwrap_or(1)), Ending::Signal)
+    Ending::from(ExitStatus::from_raw(status))
 }
 
 /// Returns when the child has ended, and leaves it a zombie. As PID 1 it
@@ -135,8 +126,6 @@ fn wait_without_reaping(pid: libc::pid_t, reap_orphans: bool) {
             return;
         }
         // SAFETY: `ended` is an ended child of this process.
-        unsafe {
-            libc::waitpid(ended, std::ptr::null_mut(), 0);
-        }
+        unsafe { libc::waitpid(ended, std::ptr::null_mut(), 0) };
     }
 }

@@ -6,26 +6,43 @@ use std::process::ExitStatus;
 
 use reproit_record::CrashKind;
 
-pub fn kind_of(status: ExitStatus) -> Option<CrashKind> {
-    if status.success() {
-        return None;
-    }
+/// How a process ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// The exit code. On Windows it is the full 32-bit value.
+    Code(i32),
+    /// The Unix signal number that killed the process.
     #[cfg(unix)]
-    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
-        return Some(CrashKind::Signal {
-            name: signal_name(signal),
-        });
+    Signal(i32),
+}
+
+impl From<ExitStatus> for Ending {
+    fn from(status: ExitStatus) -> Ending {
+        #[cfg(unix)]
+        if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+            return Ending::Signal(signal);
+        }
+        Ending::Code(status.code().unwrap_or(1))
     }
-    let code = status.code()?;
-    Some(if cfg!(windows) {
-        windows_kind(code.cast_unsigned())
-    } else {
-        CrashKind::ExitCode { code }
+}
+
+/// `None` for exit code 0. A cgroup out-of-memory kill replaces the code or
+/// the signal, but never exit code 0.
+pub fn kind_of(ending: Ending, out_of_memory: bool) -> Option<CrashKind> {
+    Some(match ending {
+        Ending::Code(0) => return None,
+        _ if out_of_memory => CrashKind::OutOfMemory,
+        #[cfg(unix)]
+        Ending::Signal(signal) => CrashKind::Signal {
+            name: signal_name(signal),
+        },
+        Ending::Code(code) if cfg!(windows) => windows_kind(code.cast_unsigned()),
+        Ending::Code(code) => CrashKind::ExitCode { code },
     })
 }
 
 #[cfg(unix)]
-pub fn signal_name(signal: i32) -> String {
+fn signal_name(signal: i32) -> String {
     macro_rules! named {
         ($($name:ident),*) => { [$((libc::$name, stringify!($name))),*] };
     }
@@ -33,16 +50,15 @@ pub fn signal_name(signal: i32) -> String {
         SIGHUP, SIGINT, SIGQUIT, SIGILL, SIGTRAP, SIGABRT, SIGBUS, SIGFPE, SIGKILL, SIGUSR1,
         SIGSEGV, SIGUSR2, SIGPIPE, SIGALRM, SIGTERM, SIGXCPU, SIGXFSZ, SIGSYS
     ];
-    names
-        .iter()
-        .find(|(number, _)| *number == signal)
-        .map_or_else(|| format!("SIG{signal}"), |(_, name)| (*name).to_owned())
+    let found = names.iter().find(|(number, _)| *number == signal);
+    found.map_or_else(|| format!("SIG{signal}"), |(_, name)| (*name).to_owned())
 }
 
 /// Windows crash codes get the name of the Unix signal with the same
 /// meaning, so a capture compares the same on every host.
-pub fn windows_kind(code: u32) -> CrashKind {
-    let name = match code {
+fn windows_kind(raw: u32) -> CrashKind {
+    let code = raw.cast_signed();
+    let name = match raw {
         0xC000_0005 | 0xC000_00FD => "SIGSEGV",
         0xC000_0006 => "SIGBUS",
         0xC000_001D | 0xC000_0096 => "SIGILL",
@@ -50,11 +66,7 @@ pub fn windows_kind(code: u32) -> CrashKind {
         0xC000_0409 | 0xC000_0602 | 3 => "SIGABRT",
         0xC000_013A => "SIGINT",
         0xC000_0017 => return CrashKind::OutOfMemory,
-        _ => {
-            return CrashKind::ExitCode {
-                code: code.cast_signed(),
-            };
-        }
+        _ => return CrashKind::ExitCode { code },
     };
     CrashKind::Signal { name: name.into() }
 }
@@ -76,12 +88,10 @@ mod tests {
                 .status()
                 .unwrap()
         };
-        assert_eq!(kind_of(status("kill -SEGV $$")), Some(signal("SIGSEGV")));
-        assert_eq!(
-            kind_of(status("exit 3")),
-            Some(CrashKind::ExitCode { code: 3 })
-        );
-        assert_eq!(kind_of(status("exit 0")), None);
+        let kind = |script: &str| kind_of(status(script).into(), false);
+        assert_eq!(kind("kill -SEGV $$"), Some(signal("SIGSEGV")));
+        assert_eq!(kind("exit 3"), Some(CrashKind::ExitCode { code: 3 }));
+        assert_eq!(kind("exit 0"), None);
         assert_eq!(signal_name(libc::SIGABRT), "SIGABRT");
         assert_eq!(signal_name(libc::SIGBUS), "SIGBUS");
         assert_eq!(signal_name(64), "SIG64");

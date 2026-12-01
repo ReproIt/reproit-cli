@@ -265,7 +265,8 @@ fn drive_strict(
         Ok(ran) => outcome(ran),
         Err(error) => {
             let reason = format!("target {}: {error}", capture.target.id);
-            let kind = wait_up_to(child, EXIT_GRACE).and_then(crash::kind_of);
+            let status = wait_up_to(child, EXIT_GRACE);
+            let kind = status.and_then(|status| crash::kind_of(status.into(), false));
             match kind {
                 Some(kind) if server.divergence_since(before).is_none() => ReplayEnd::Exited {
                     kind,
