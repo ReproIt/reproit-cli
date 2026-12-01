@@ -32,7 +32,7 @@ use reproit_engine::serve::{
     ControlClient, ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayClient, ReplayError,
 };
 use reproit_record::limits::{
-    BODY_BYTES, EFFECTS_PER_OPERATION, PREFIX_BYTES, PREFIX_OPERATIONS, UPLOAD_DRAIN,
+    BODY_BYTES, CAPTURE_WAIT, EFFECTS_PER_OPERATION, PREFIX_BYTES, PREFIX_OPERATIONS, UPLOAD_DRAIN,
 };
 use reproit_record::{Body, Call, Effect, ErrorIdentity, Operation, OperationId, Outcome};
 use serde_json::{Value, json};
@@ -327,6 +327,7 @@ pub fn limits() -> String {
         "prefix_operations": PREFIX_OPERATIONS,
         "prefix_bytes": PREFIX_BYTES,
         "effects_per_operation": EFFECTS_PER_OPERATION,
+        "capture_wait_ms": u64::try_from(CAPTURE_WAIT.as_millis()).unwrap_or(u64::MAX),
     })
     .to_string()
 }

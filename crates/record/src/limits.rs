@@ -11,6 +11,8 @@ pub const EFFECTS_PER_OPERATION: usize = 1_024;
 pub const PREFIX_OPERATIONS: usize = 64;
 /// Encoded bytes in the prefix ring buffer of one process.
 pub const PREFIX_BYTES: usize = 4 * 1024 * 1024;
+/// How long a capture waits for the operations that overlapped its target.
+pub const CAPTURE_WAIT: Duration = Duration::from_secs(5);
 /// Child operations (jobs, tasks) in one capture.
 pub const CHILD_OPERATIONS: usize = 16;
 /// One encoded capture file.

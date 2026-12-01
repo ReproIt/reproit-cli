@@ -15,9 +15,10 @@ import * as pg from "./hooks/pg.ts";
 import * as rand from "./hooks/rand.ts";
 import * as redis from "./hooks/redis.ts";
 import * as time from "./hooks/time.ts";
+import { settleAll } from "./buffer.ts";
 import { native } from "./engine.ts";
 import * as express from "./middleware/express.ts";
-import { init, journalFatal, noteError, operations } from "./mode.ts";
+import { guarded, init, journalFatal, noteError, operations } from "./mode.ts";
 import * as serve from "./serve.ts";
 
 /** The git revision: `REPROIT_REVISION`, then `.reproit-revision` (written
@@ -88,6 +89,8 @@ function installShutdown(): void {
     // A second SIGTERM ends the process at once.
     if (draining) return end();
     draining = true;
+    // Captures that wait for overlapping operations go before the drain.
+    guarded(settleAll);
     native.drain().then(end, end);
   };
   process.on("SIGTERM", onTerm);

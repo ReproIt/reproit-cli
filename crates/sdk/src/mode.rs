@@ -172,6 +172,7 @@ pub fn init_with_revision(revision: &str) {
     if let Some(Runtime::Record(recorder)) = RUNTIME.get() {
         let recorder: &'static Recorder = recorder;
         guarded(|| recorder.watch_wanted());
+        guarded(|| recorder.watch_captures());
         guarded(|| {
             recorder.begin(
                 startup.id.clone(),
@@ -265,7 +266,11 @@ pub(crate) fn recorder() -> Option<&'static Recorder> {
 /// app ends another way. It does nothing outside record mode.
 pub async fn shutdown() {
     if let Some(recorder) = recorder() {
-        let drain = move || guarded(|| recorder.uploader().drain(UPLOAD_DRAIN));
+        let drain = move || {
+            // A capture that still waits for overlapping operations goes now.
+            guarded(|| recorder.settle_captures(true));
+            guarded(|| recorder.uploader().drain(UPLOAD_DRAIN))
+        };
         let _ = tokio::task::spawn_blocking(drain).await;
         // A shutdown is not a crash: the journal must not report its
         // unfinished operations. With none and an empty spool it is deleted.
