@@ -199,9 +199,7 @@ impl Journaled {
                     header_secrets(pattern.trim_matches('"'), value)
                 }
             };
-            if !secrets.iter().all(known) {
-                return None;
-            }
+            secrets.iter().all(known).then_some(())?;
         }
         // Leftmost first, and the longest at one place, so a secret that
         // contains another one is replaced whole.

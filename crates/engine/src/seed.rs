@@ -247,10 +247,8 @@ impl Plan {
     /// Why the live calls of a seeded replay can depend on state the capture
     /// never read (decision 96), if they can.
     pub fn incomplete(&self, schema: &Schema, calls: &[SeededCall]) -> Option<String> {
-        if self.incomplete.is_some() {
-            return self.incomplete.clone();
-        }
-        calls.iter().find_map(|c| self.call_incomplete(schema, c))
+        let found = || calls.iter().find_map(|c| self.call_incomplete(schema, c));
+        self.incomplete.clone().or_else(found)
     }
 
     fn call_incomplete(&self, schema: &Schema, seeded: &SeededCall) -> Option<String> {

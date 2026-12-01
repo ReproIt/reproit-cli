@@ -622,9 +622,7 @@ pub fn scan(dir: &Path, ended: bool) -> Vec<(PathBuf, Recovered)> {
     paths.truncate(SCAN_FILES);
     let read_one = |path: PathBuf| {
         let file = OpenOptions::new().read(true).write(true).open(&path).ok()?;
-        if file.try_lock().is_ok() != ended {
-            return None;
-        }
+        (file.try_lock().is_ok() == ended).then_some(())?;
         // Mapped, not copied: near the cgroup memory limit a large heap
         // allocation can make the kernel kill the supervisor too.
         let recovered = memory::map_read(&file).ok().map(|map| read(&map));

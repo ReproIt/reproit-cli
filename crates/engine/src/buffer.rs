@@ -458,9 +458,7 @@ impl Recorder {
             return None;
         };
         let key = format!("captures/{}.json", capture.id);
-        if !self.uploader.submit(key, bytes) {
-            return None;
-        }
+        self.uploader.submit(key, bytes).then_some(())?;
         self.captures.fetch_add(1, Ordering::Relaxed);
         Some(capture.id)
     }
@@ -675,6 +673,17 @@ mod tests {
         assert_eq!(capture.prefix.len(), 3);
         assert_eq!(capture.startup.id.as_str(), "startup");
         assert!(!String::from_utf8(bytes).unwrap().contains("a@b.io"));
+    }
+
+    #[test]
+    fn fault_names_parse_in_lowercase_only() {
+        let parse = |name: &str| serde_json::from_value::<Fault>(json!(name)).ok();
+        assert_eq!(parse("begin"), Some(Fault::Begin));
+        assert_eq!(parse("effect"), Some(Fault::Effect));
+        assert_eq!(parse("end"), Some(Fault::End));
+        assert_eq!(parse("sink"), Some(Fault::Sink));
+        assert_eq!(parse("Begin"), None);
+        assert_eq!(parse("other"), None);
     }
 
     #[test]

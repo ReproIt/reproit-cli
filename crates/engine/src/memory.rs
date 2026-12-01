@@ -160,9 +160,7 @@ fn group_dir(membership: &str, mounts: &str) -> Option<PathBuf> {
     // The mount root and mount point of a cgroup2 line in `mountinfo`.
     fn cgroup2(line: &str) -> Option<(&str, &str)> {
         let (fields, rest) = line.split_once(" - ")?;
-        if rest.split(' ').next()? != "cgroup2" {
-            return None;
-        }
+        (rest.split(' ').next()? == "cgroup2").then_some(())?;
         let mut fields = fields.split(' ').skip(3);
         Some((fields.next()?, fields.next()?))
     }

@@ -202,9 +202,7 @@ fn describe_failure(outcome: &Outcome) -> String {
 /// ordinary outcome, because a fix can return it.
 fn stale_reason(capture: &Capture, actual: &Outcome, handled: bool) -> Option<String> {
     let recorded = capture.target.outcome.status;
-    if actual.status == recorded {
-        return None;
-    }
+    (actual.status != recorded).then_some(())?;
     let route_gone = !handled && matches!(actual.status, 404 | 405);
     let rejected =
         matches!(actual.status, 400 | 422) && capture.label == Label::Success && recorded < 400;
