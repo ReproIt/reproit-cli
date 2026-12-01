@@ -103,17 +103,14 @@ fn main() {
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let dir = &args.dir;
     let fields = redact_fields(&args.redact)?;
-    let (mut written, mut notes) = (Vec::new(), Vec::new());
-    let (start, unhooked) = if dir.join("Cargo.toml").is_file() {
+    let ((start, mut written, mut notes), unhooked) = if dir.join("Cargo.toml").is_file() {
         let manifest = read(&dir.join("Cargo.toml"))?;
-        let start = rust_start(dir, &manifest)?;
-        written.extend(init_rust(dir, &manifest, start.as_deref(), &fields)?);
-        (start, dependencies_in(&manifest, UNHOOKED_RUST))
+        let unhooked = dependencies_in(&manifest, UNHOOKED_RUST);
+        (init_rust(dir, &manifest, &fields)?, unhooked)
     } else if dir.join("package.json").is_file() {
         let package = read(&dir.join("package.json"))?;
-        let (start, files) = init_node(dir, &package, &fields, &mut notes)?;
-        written.extend(files);
-        (start, dependencies_in(&package, UNHOOKED_NODE))
+        let unhooked = dependencies_in(&package, UNHOOKED_NODE);
+        (init_node(dir, &package, &fields)?, unhooked)
     } else {
         let reason = format!("{} has no Cargo.toml or package.json", dir.display());
         return Err(CliError::Usage(reason));
@@ -123,15 +120,12 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     if start.is_none() && written.iter().any(|path| path.ends_with(FILE_NAME)) {
         notes.push(NO_START);
     }
-    let sink = Config::load(&dir.join(FILE_NAME))
-        .ok()
-        .and_then(|config| config.sink);
-    let rule = sink.as_ref().and_then(lifecycle);
+    let config = Config::load(&dir.join(FILE_NAME)).ok();
+    let rule = config.and_then(|config| config.sink.as_ref().and_then(lifecycle));
     if json {
-        let lifecycle = rule.map(|(rule, apply)| json!({ "rule": rule, "apply": apply }));
         print_json(&json!({
             "written": written, "start": start, "notes": notes, "unhooked": unhooked,
-            "lifecycle": lifecycle,
+            "lifecycle": rule.map(|(rule, apply)| json!({ "rule": rule, "apply": apply })),
         }));
         return Ok(ExitCode::SUCCESS);
     }
@@ -143,16 +137,12 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
              The rule does not cover triaged/, so captures of a triaged failure stay."
         );
     }
-    for path in &written {
-        println!("wrote {path}");
-    }
-    for note in &notes {
-        println!("{note}");
-    }
-    for name in &unhooked {
-        println!(
-            "warning: {name} does I/O that Repro It does not record. Replay reports it as diverged"
-        );
+    let why = "does I/O that Repro It does not record. Replay reports it as diverged";
+    let wrote = written.iter().map(|path| format!("wrote {path}"));
+    let notes = notes.iter().map(ToString::to_string);
+    let warnings = unhooked.iter().map(|name| format!("warning: {name} {why}"));
+    for line in wrote.chain(notes).chain(warnings) {
+        println!("{line}");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -281,28 +271,26 @@ fn node_entry(dir: &Path, package: &Value, start: Option<&str>) -> Option<String
         matches!(extension, Some("js" | "mjs" | "cjs" | "ts" | "mts" | "cts"))
     });
     let mut candidates = package["main"].as_str().into_iter().chain(script_files);
-    candidates
-        .find(|file| dir.join(file).is_file())
-        .map(str::to_owned)
+    let entry = candidates.find(|file| dir.join(file).is_file());
+    entry.map(str::to_owned)
 }
 
-fn init_rust(
-    dir: &Path,
-    manifest: &str,
-    start: Option<&str>,
-    fields: &[String],
-) -> Result<Vec<String>, CliError> {
-    let config = config_text(Some("cargo build"), start, fields);
+/// The start command, the files written, and notes for the user.
+type Init = (Option<String>, Vec<String>, Vec<&'static str>);
+
+fn init_rust(dir: &Path, manifest: &str, fields: &[String]) -> Result<Init, CliError> {
+    let start = rust_start(dir, manifest)?;
+    let config = config_text(Some("cargo build"), start.as_deref(), fields);
     let mut written = Vec::from_iter(write_new(&dir.join(FILE_NAME), &config)?);
     written.extend(write_new(&dir.join("clippy.toml"), &clippy_toml(manifest))?);
     written.extend(write_new(&dir.join("build.rs"), BUILD_RS)?);
     if has_dependency(manifest, "sqlx") {
-        let cargo_config =
-            "[env]\n# Build sqlx query macros without a database.\nSQLX_OFFLINE = \"true\"\n";
+        let cargo_config = "[env]\n# Build sqlx query macros without a database.\n\
+                            SQLX_OFFLINE = \"true\"\n";
         let path = dir.join(".cargo").join("config.toml");
         written.extend(write_new(&path, cargo_config)?);
     }
-    Ok(written)
+    Ok((start, written, Vec::new()))
 }
 
 /// The rows of a ban table as [path, crate, replacement].
@@ -330,23 +318,15 @@ pub fn clippy_toml(manifest: &str) -> String {
     )
 }
 
-/// The start command and the files written.
-type NodeInit = (Option<String>, Vec<String>);
-
-fn init_node(
-    dir: &Path,
-    package: &str,
-    fields: &[String],
-    notes: &mut Vec<&str>,
-) -> Result<NodeInit, CliError> {
+fn init_node(dir: &Path, package: &str, fields: &[String]) -> Result<Init, CliError> {
     let value: Value =
         serde_json::from_str(package).map_err(|e| CliError::Usage(format!("package.json: {e}")))?;
     let start = node_start(&value);
     let config = config_text(None, start.as_deref(), fields);
     let mut written = Vec::from_iter(write_new(&dir.join(FILE_NAME), &config)?);
     let Some(entry) = node_entry(dir, &value, start.as_deref()) else {
-        notes.push("add import \"@reproit/sdk/register\" as the first line of your entry file");
-        return Ok((start, written));
+        let note = "add import \"@reproit/sdk/register\" as the first line of your entry file";
+        return Ok((start, written, vec![note]));
     };
     let entry_path = dir.join(&entry);
     let source = read(&entry_path)?;
@@ -355,7 +335,7 @@ fn init_node(
         std::fs::write(&entry_path, updated).map_err(|e| CliError::io(&entry, &e))?;
         written.push(entry);
     }
-    Ok((start, written))
+    Ok((start, written, Vec::new()))
 }
 
 fn ignore_local_store(dir: &Path) -> Result<Vec<String>, CliError> {
@@ -364,13 +344,10 @@ fn ignore_local_store(dir: &Path) -> Result<Vec<String>, CliError> {
     if current.lines().any(|line| line.trim() == ".reproit/") {
         return Ok(Vec::new());
     }
-    let separator = if current.is_empty() || current.ends_with('\n') {
-        ""
-    } else {
-        "\n"
-    };
-    std::fs::write(&path, format!("{current}{separator}.reproit/\n"))
-        .map_err(|e| CliError::io(".gitignore", &e))?;
+    let open_line = !current.is_empty() && !current.ends_with('\n');
+    let separator = if open_line { "\n" } else { "" };
+    let text = format!("{current}{separator}.reproit/\n");
+    std::fs::write(&path, text).map_err(|e| CliError::io(".gitignore", &e))?;
     Ok(vec![".gitignore".into()])
 }
 
@@ -394,11 +371,10 @@ fn read(path: &Path) -> Result<String, CliError> {
 /// A crate in the manifest's dependency tables, by line prefix. The manifest
 /// is user input, so this only reads names and never fails.
 fn has_dependency(manifest: &str, krate: &str) -> bool {
-    manifest.lines().any(|line| {
-        line.trim().strip_prefix(krate).is_some_and(|rest| {
-            rest.trim_start().starts_with('=') || rest.starts_with(".workspace")
-        })
-    })
+    let declares =
+        |rest: &str| rest.trim_start().starts_with('=') || rest.starts_with(".workspace");
+    let mut lines = manifest.lines();
+    lines.any(|line| line.trim().strip_prefix(krate).is_some_and(declares))
 }
 
 /// The names in the space-separated `names` that the manifest depends on.
