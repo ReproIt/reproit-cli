@@ -6,6 +6,9 @@
 #   examples/bench.sh todo-axum|todo-express [ROUNDS] [REQUESTS] [CONCURRENCY] [RATE]
 #
 # With RATE (requests per second) the load is open-loop; see bench.mjs.
+# It also prints the median process CPU per request of each mode, which is
+# steadier than p99 (see "CPU cost" in docs/design.md). The CPU time comes
+# from `ps`, which macOS gives to 10 ms.
 set -euo pipefail
 
 APP="${1:?usage: bench.sh todo-axum|todo-express [ROUNDS] [REQUESTS] [CONCURRENCY]}"
@@ -38,23 +41,35 @@ curl -s -o /dev/null --aws-sigv4 "aws:amz:$AWS_REGION:s3" \
 cd "$DIR"
 RELEASE=1 build_app
 
+# The CPU time of a process in milliseconds, from `ps` ([[dd-]hh:]mm:ss.cc).
+cpu_ms() {
+  ps -o time= -p "$1" | tr -- '-' ':' |
+    awk -F: '{ s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; printf "%d", s * 1000 }'
+}
+
 for round in $(seq 1 "$ROUNDS"); do
   for mode in off record; do
     RELEASE=1 start_app "$mode" "$PORT"
-    node "$EXAMPLES/bench.mjs" "http://127.0.0.1:$PORT" "$REQUESTS" "$CONCURRENCY" "$RATE" > "$WORK/$mode-$round.json"
+    before="$(cpu_ms "$APP_PID")"
+    node "$EXAMPLES/bench.mjs" "http://127.0.0.1:$PORT" "$REQUESTS" "$CONCURRENCY" "$RATE" > "$WORK/$mode-$round.load"
+    used="$(( $(cpu_ms "$APP_PID") - before ))"
     stop_app
+    jq --argjson cpu "$(( used * 1000 / REQUESTS ))" '. + {cpu_us: $cpu}' "$WORK/$mode-$round.load" \
+      > "$WORK/$mode-$round.json"
     echo "round $round $mode $(cat "$WORK/$mode-$round.json")"
   done
 done
 
-median_p99() {
-  cat "$WORK/$1"-*.json | jq -s '[.[].p99] | sort | .[(length / 2 | floor)]'
+median() { # MODE FIELD
+  cat "$WORK/$1"-*.json | jq -s --arg f "$2" '[.[][$f]] | sort | .[(length / 2 | floor)]'
 }
+median_p99() { median "$1" p99; }
 OFF="$(median_p99 off)"
 RECORD="$(median_p99 record)"
 ADDED="$(jq -n --argjson off "$OFF" --argjson record "$RECORD" '(($record - $off) / $off * 100 * 100 | round) / 100')"
 ADDED_US="$(jq -n --argjson off "$OFF" --argjson record "$RECORD" '($record - $off) * 1000 | round')"
 echo "median p99: off ${OFF} ms, record ${RECORD} ms, added ${ADDED}% (${ADDED_US} us; target <= ${TARGET_PERCENT}%)"
+echo "median CPU per request: off $(median off cpu_us) us, record $(median record cpu_us) us"
 jq -n -e --argjson added "$ADDED" --argjson target "$TARGET_PERCENT" '$added <= $target' >/dev/null \
   || fail "record mode adds ${ADDED}% to p99 latency"
 echo "bench: record-mode overhead is within the target for $APP"

@@ -539,6 +539,11 @@ All limits are explicit and tested at the boundary. Initial values:
 | Failure captures per error identity | 1 per minute |
 | Kept checks per repository | 10,000 |
 | Minimizer replays per capture | 256 |
+| Success paths remembered per process | 4,096 |
+| Wanted entries read in one check | 64 |
+| Differences listed by `diff` | 20 |
+| Fields `diff` reads from one capture | 4,096 |
+| Captures `diff` compares, on each side | 256 |
 
 ## Known limits
 
@@ -582,6 +587,14 @@ All limits are explicit and tested at the boundary. Initial values:
   is ignored by the kernel. A real fault still ends PID 1.
 - The crash journal costs about 19 us (Axum) and 14 us (Express) of CPU per
   request in the examples (decision 81).
+- A wanted request has no recorded response body, because the journal keeps
+  only the status and error of a finished operation. Its replay compares
+  the status only, until it is kept (decision 84).
+- A failure of a triaged error identity that arrives after the triage item
+  stays under `captures/` until `prune` or `triage` moves it, so a bucket
+  lifecycle rule can expire it first (decision 84).
+- An error log counts only from the app's own code. A library that logs an
+  error it handles does not fail the operation (decisions 84 and 86).
 - The sinks take TLS roots from the operating system. An image without CA
   certificates cannot upload, and the SDK says so once.
 
@@ -697,7 +710,8 @@ crates/
     journal.rs       crash journal, and crash captures from it
     memory.rs        journal mapping, peak memory, cgroup v2 files
     redact.rs
-    sample.rs
+    sample.rs        failures, and successes by new path
+    wanted.rs        answer `reproit want` from the journal ring
     serve.rs         replay socket for the SDK
     matcher.rs       find the recorded result for a call
     timers.rs        virtual timers
@@ -706,7 +720,8 @@ crates/
     minimize.rs
   cli/
     commands/        one file per command: init, list, triage, diff,
-                     debug, check, keep, port, remove, login, mcp
+                     want, prune, debug, check, keep, port, remove,
+                     login, mcp
     app.rs           build and start the user app
     sandbox/         linux.rs, macos.rs, windows.rs
     sink.rs          read captures from Cloud or object storage
@@ -718,7 +733,8 @@ crates/
   sdk/               the Rust SDK
     mode.rs          Record, Replay, Off: chosen once at startup
     layer.rs         tower layer for inbound requests
-    hooks/           http, sqlx, redis, time, rand, env, crypto, task
+    hooks/           http, sqlx, redis, time, rand, env, crypto, task,
+                     log (error logs as failures)
 sdk-ts/
   src/
     register.ts      the one import
@@ -1342,6 +1358,70 @@ for each.
     gate (median of 10 interleaved runs). The CPU per request is reported
     for each step (see "Capture"). The backlog item to cut the encoding
     cost stays open.
+84. **Step 11: the choices the design leaves open.**
+    - **Journal size.** The journal is 256 MiB, or an eighth of the cgroup
+      memory limit when that is smaller, and at least 8 MiB
+      (`journal::size_for`). Written journal pages count as cgroup memory
+      until the kernel drops them, so a 256 MiB journal under a 256 MiB
+      limit would reach the pressure threshold with no leak. A reader takes
+      the size from the file length. It keeps only the last 64 finished
+      operations in memory, so a full journal is read in bounded memory, and
+      it does not parse a clean journal.
+    - **Wanted entries.** `wanted/<request-id>.json` holds the request ID,
+      the request time, and the capture ID when an instance answers. A
+      request ID has 1 to 128 letters, digits, `-`, `_`, or `.`, so it is a
+      safe key and has the same text in the journal JSON. An instance first
+      searches the raw journal bytes for the ID and parses records only on a
+      match. It reads at most 64 entries in one check. A request that it
+      does not find is checked again, because it can still be running. An
+      entry older than two `want` waits is ignored, and `prune` deletes it.
+      `want` deletes its entry when it ends. `want --wait` takes 1 to 120
+      seconds. `REPROIT_WANTED_INTERVAL_MS` (100 ms to 30 s) makes the check
+      interval shorter for tests. The engine runs the check on its own
+      thread for both SDKs, through a read-only view of the journal mapping.
+      The acceptance test uses an unknown request ID for "no instance had
+      it". The journal unit test shows that a request that left the ring is
+      not found.
+    - **A wanted capture.** The journal keeps only the status and error of
+      a finished operation (decision 51). So a wanted capture has `wanted:
+      true`, and its expected outcome holds the status only. Compare gives
+      `same` when the status is the same. `keep` stores the replayed outcome
+      as expected and clears `wanted`, so the kept check compares the whole
+      outcome.
+    - **Success path.** The path is the route, the status, and the shapes
+      of the calls (`Call::shape`): SQL without parameters, a URL without
+      its query and with each path segment that holds a digit as `*`, and a
+      cache command without arguments. A process remembers 4,096 paths and
+      forgets them all when full. Paths are per process: there is no shared
+      state between instances, so each process uploads each path once. The
+      budget of 2 per route and status per 60 seconds still applies, and a
+      path that the budget refuses is not remembered.
+    - **Retention.** A triage item references the captures of its error
+      identity. A bucket lifecycle rule cannot read triage items, so
+      `reproit triage <identity>` with an option moves the failures of that
+      identity from `captures/` to `triaged/`, and the rule covers only
+      `captures/`. `prune` moves the failures of triaged identities that
+      arrived later, deletes the other captures older than the retention
+      days (by `captured_at_ms`), and deletes expired wanted entries.
+      `list`, `debug`, `check`, `keep`, and `remove` read both prefixes.
+      `[sink] retention_days` takes 1 to 3,650.
+    - **Lifecycle rules.** `init` prints the rule as JSON for the provider
+      CLI: `aws s3api put-bucket-lifecycle-configuration`, `gcloud storage
+      buckets update --lifecycle-file`, and `az storage account
+      management-policy create`. Each one replaces the rules of the bucket,
+      and `init` says so. The test applies the S3 rule to MinIO with the AWS
+      CLI. fake-gcs-server and Azurite keep no lifecycle rules, so the test
+      compares the GCS rule with the rule that `google-cloud-storage` sends,
+      and the Azure rule with the `ManagementPolicySchema` that
+      `azure-mgmt-storage` builds.
+    - **Rust error logs.** Rust cannot patch the global `tracing`
+      subscriber, so the app adds `reproit::log::Layer` to its own
+      subscriber. Only an event from the app's own source counts: cargo
+      gives a relative path to workspace crates and an absolute path to
+      dependencies. The error type is `error_log`, the frame is the file and
+      line of the event, and the message is the message field and then each
+      other field. `[capture]` is read once by `capture_rules()`, in record
+      and replay mode, so replay counts the same failures.
 85. **How `diff` finds the field.** A capture becomes a list of fields, each
     with one JSON value: the input (method, path, body fields, and headers)
     and then the effects of the target. Credential, transport, and request

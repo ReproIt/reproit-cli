@@ -58,6 +58,13 @@ eval "$(examples/services/dev env)"
      content_type TEXT,
      size BIGINT NOT NULL
    );
+   CREATE TABLE IF NOT EXISTS coupons (
+     code TEXT PRIMARY KEY,
+     discount INTEGER
+   );
+   INSERT INTO coupons (code, discount)
+   VALUES ('SAVE10', 10), ('SAVE20', 20), ('LEGACY', NULL), ('SPRING', NULL)
+   ON CONFLICT (code) DO NOTHING;
    ```
 
 2. Connect to Redis.
@@ -67,7 +74,7 @@ eval "$(examples/services/dev env)"
 ## Routes
 
 All bodies are JSON unless stated. Timestamps are RFC 3339 strings in UTC.
-Every route except `/health`, `/register`, and `/login` needs
+Every route except `/health`, `/register`, `/login`, and `/coupons/apply` needs
 `Authorization: Bearer <token>`. Without a valid token and a live session the
 response is `401 {"error":"unauthorized"}`.
 
@@ -86,6 +93,8 @@ response is `401 {"error":"unauthorized"}`.
 | `GET /stats` | Bug B, below. Read the `done` and `archived` columns of all the user's todos with one query, then count in the app: `total` = not archived, `done`, `open = total - done`. `200 {"total","done","open"}` |
 | `POST /todos/:id/attachments` | Raw body, up to 1 MiB. Object key `todos/<todo_id>/<uuid v4>`. S3 `PUT`. Insert the row with `content_type` from the request header, or NULL when the header is absent. `201 {"id","size"}` |
 | `GET /todos/:id/attachments/:aid` | Bug A, below. Find the row, S3 `GET` the object, then set the content type. `200` with the bytes and the stored content type |
+| `POST /todos/import` `{titles}` | `400` for more than 100 titles. Each title is trimmed. An empty title or one longer than 200 characters is a validation error: the route catches it, logs it at error level (`// ERROR LOG`), and skips it. Insert each valid title with `created_at` = now, with no job. `200 {"imported","skipped"}` |
+| `POST /coupons/apply` `{code,amount,email}` | Bug D, below. No login. `400` for a negative or missing amount. `SELECT code, discount FROM coupons WHERE code = $1`, `404` if not found. `price = amount - amount * discount / 100` in integers. The email is the receipt address and is not used yet. `200 {"code","price"}` |
 
 ## Job worker
 
@@ -103,7 +112,7 @@ A non-2xx mail response is a job failure.
 
 Each bug has one fix. The acceptance script applies each fix as a source
 edit, so the fix lines are marked with a `BUG A`, `BUG B`, or `BUG C`
-comment. No fix adds a dependency call, so replay can prove each fix: a fix
+comment. Bug D has a `BUG D` comment and no fix in a script. No fix adds a dependency call, so replay can prove each fix: a fix
 that makes a new call can only be reported as `diverged`.
 
 - **Bug A (server error).** The download route assumes `content_type` is set.
@@ -118,3 +127,8 @@ that makes a new call can only be reported as `diverged`.
   user has no undo list. When the list exists but is empty (after an archive
   and one undo), the pop fails with a 500. Fix: return 404 for an empty list
   too.
+- **Bug D (a value from the database).** Old coupons (`LEGACY`, `SPRING`)
+  have a NULL discount. The coupon route assumes a number, so it fails with
+  a 500 (Rust: `expect` panics, TypeScript: a thrown `TypeError`). It has no
+  fix in the acceptance script: `examples/finding-bugs.sh` shows that
+  `reproit diff` names the `discount` field.

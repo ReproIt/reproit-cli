@@ -68,6 +68,11 @@ export EMAIL="acceptance-$RANDOM@example.test" PASSWORD="acceptance-password-1"
 LEAK_ADDRESS="alice.leak@mailbox.org"
 start_app record "$PORT"
 BUG_A_STATUS=500 BUG_C_STATUS=500 /bin/bash "$EXAMPLES/smoke.sh" "http://127.0.0.1:$PORT" >/dev/null
+sleep 2
+stop_app
+# A process uploads each success path once, so the request with the leak
+# runs in a new process, where its path is new again.
+start_app record "$PORT"
 TOKEN="$(curl -s -H 'Content-Type: application/json' \
   --data "$(printf '{"email":"%s","password":"%s"}' "$EMAIL" "$PASSWORD")" \
   "http://127.0.0.1:$PORT/login" | jq -r .token)"
