@@ -63,14 +63,11 @@ impl Comparison {
 
 /// The verdict for one replay of `capture`.
 pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Comparison {
-    match &capture.replayability {
-        Replayability::Incomplete { reason } => {
-            return Comparison::new(Verdict::Incomplete, reason);
-        }
-        Replayability::Unsupported { reason } => {
-            return Comparison::new(Verdict::Unsupported, reason);
-        }
-        Replayability::Complete => {}
+    if let Replayability::Incomplete { reason } = &capture.replayability {
+        return Comparison::new(Verdict::Incomplete, reason);
+    }
+    if let Replayability::Unsupported { reason } = &capture.replayability {
+        return Comparison::new(Verdict::Unsupported, reason);
     }
     let (actual, handled) = match end {
         ReplayEnd::AfterPrefixDivergence { reason, end } => {
@@ -228,26 +225,20 @@ pub fn difference(expected: &Outcome, actual: &Outcome, ignore: &[IgnoreRule]) -
     if before != after {
         return Some(format!("status {before} became {after}"));
     }
+    let compared = |name: &String| {
+        let ignored = ignore.contains(&IgnoreRule::Header(name.clone()));
+        !is_secret_header(name) && !TRANSPORT_HEADERS.contains(&name.as_str()) && !ignored
+    };
     let headers = |outcome: &Outcome| -> Vec<(String, String)> {
-        outcome
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !is_secret_header(name)
-                    && !TRANSPORT_HEADERS.contains(&name.as_str())
-                    && !ignore.contains(&IgnoreRule::Header(name.clone()))
-            })
-            .cloned()
-            .collect()
+        let pairs = outcome.headers.iter().filter(|(name, _)| compared(name));
+        pairs.cloned().collect()
     };
     let (before, after) = (headers(expected), headers(actual));
     if before != after {
-        let changed = before
-            .iter()
-            .chain(&after)
-            .find(|pair| !before.contains(pair) || !after.contains(pair))
-            .map_or_else(String::new, |(name, _)| name.clone());
-        return Some(format!("header {changed} changed"));
+        let mut both = before.iter().chain(&after);
+        let changed = both.find(|pair| !before.contains(pair) || !after.contains(pair));
+        let name = changed.map_or("", |(name, _)| name.as_str());
+        return Some(format!("header {name} changed"));
     }
     match (&expected.body, &actual.body) {
         (Body::Json { value: before }, Body::Json { value: after }) => {
@@ -260,14 +251,12 @@ pub fn difference(expected: &Outcome, actual: &Outcome, ignore: &[IgnoreRule]) -
             }
             let mut differences = Vec::new();
             json_differences("$", Some(&before), Some(&after), &mut differences);
-            differences
-                .into_iter()
-                .next()
-                .map(|(path, left, right)| match (left, right) {
-                    (None, _) => format!("{path} was added"),
-                    (_, None) => format!("{path} was removed"),
-                    _ => format!("{path}: {} became {}", shown(left, 80), shown(right, 80)),
-                })
+            let (path, left, right) = differences.into_iter().next()?;
+            Some(match (left, right) {
+                (None, _) => format!("{path} was added"),
+                (_, None) => format!("{path} was removed"),
+                _ => format!("{path}: {} became {}", shown(left, 80), shown(right, 80)),
+            })
         }
         (before, after) => (before.digest() != after.digest()).then(|| "body changed".to_owned()),
     }

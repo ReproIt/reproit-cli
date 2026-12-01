@@ -72,9 +72,8 @@ pub fn closest_success<'a>(failure: &Capture, captures: &'a [Capture]) -> Option
     };
     let wanted = path(failure);
     let key = |c: &&Capture| (edit_distance(&wanted, &path(c)), Reverse(c.captured_at_ms));
-    successes(&failure.target.name, captures)
-        .into_iter()
-        .min_by_key(key)
+    let successes = successes(&failure.target.name, captures);
+    successes.into_iter().min_by_key(key)
 }
 
 /// One failure against the closest success of its route: input first, then
@@ -113,9 +112,8 @@ pub fn diff_identity(identity: &str, captures: &[Capture]) -> Result<Diff, DiffE
         c.label == Label::Failure && error.is_some_and(|e| e.key() == identity)
     };
     let failures = newest(captures, has_identity);
-    let first = *failures
-        .first()
-        .ok_or(DiffError::NoFailure(identity.into()))?;
+    let first = failures.first();
+    let first = first.ok_or(DiffError::NoFailure(identity.into()))?;
     let route = &first.target.name;
     let successes = successes(route, captures);
     if successes.is_empty() {
@@ -132,20 +130,17 @@ pub fn diff_identity(identity: &str, captures: &[Capture]) -> Result<Diff, DiffE
             .map(|map| map.get(field.as_str()).copied())
             .collect();
         if others.iter().all(at) && !seen.contains(&Some(value)) {
-            let (rank, newest) = (
-                rank(false, field, value, &seen),
-                seen.iter().flatten().next(),
-            );
-            found.push((rank, difference(field, Some(value), newest.copied())));
+            let newest = seen.iter().flatten().next().copied();
+            let rank = rank(false, field, value, &seen);
+            found.push((rank, difference(field, Some(value), newest)));
         }
     }
     Ok(finish(&failures, &successes, found))
 }
 
 fn successes<'a>(route: &str, captures: &'a [Capture]) -> Vec<&'a Capture> {
-    newest(captures, |c| {
-        c.label == Label::Success && c.target.name == route
-    })
+    let of_route = |c: &&Capture| c.label == Label::Success && c.target.name == route;
+    newest(captures, of_route)
 }
 
 /// `captures` come newest first, as the sink lists them.
@@ -222,16 +217,11 @@ fn leaves(capture: &Capture) -> Vec<Leaf> {
             n => format!("effect#{n} {shape}"),
         };
         walk(&group, &json!("present"), &mut out);
-        let call = serde_json::to_value(&effect.call).unwrap_or_default();
-        if !matches!(
-            effect.kind(),
-            EffectKind::Clock | EffectKind::Random | EffectKind::Spawn
-        ) {
-            walk(
-                &format!("{group}: call"),
-                &plain(call["call"].clone()),
-                &mut out,
-            );
+        let varies = [EffectKind::Clock, EffectKind::Random, EffectKind::Spawn];
+        if !varies.contains(&effect.kind()) {
+            let call = serde_json::to_value(&effect.call).unwrap_or_default();
+            let call = plain(call["call"].clone());
+            walk(&format!("{group}: call"), &call, &mut out);
             walk(&format!("{group}: $"), &effect.result, &mut out);
         }
     }

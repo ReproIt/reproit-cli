@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reproit_record::encode::to_canonical;
 use reproit_record::limits::{FRAME_BYTES, SEEDED_ROWS};
@@ -69,25 +69,12 @@ pub enum SdkMessage {
     },
     /// Seeded replay: asks to run the next database or cache call of the
     /// operation. The CLI answers `go` in the recorded order.
-    Turn { operation_id: OperationId },
-    /// Seeded replay: a database or cache call that ran live, and its result
-    /// in the record format (a database result with `origins`). No reply.
-    Seeded {
+    Turn {
         operation_id: OperationId,
-        seq: u32,
-        call: Call,
-        result: Value,
     },
-    Outcome {
-        operation_id: OperationId,
-        outcome: Outcome,
-        /// False when no route or job handler took the input.
-        handled: bool,
-        /// The peak memory of the app process when the operation ended. Replay
-        /// of an out-of-memory crash compares it with the recorded limit.
-        #[serde(default)]
-        peak_memory_bytes: Option<u64>,
-    },
+    /// Seeded replay: a call that ran live. No reply.
+    Seeded(SeededCall),
+    Outcome(Ran),
 }
 
 /// Messages from the CLI to the SDK.
@@ -120,11 +107,27 @@ pub struct RunOperation {
     pub input: Input,
 }
 
-#[derive(Clone, Debug)]
+/// How an operation ended in the app.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ran {
+    pub operation_id: OperationId,
     pub outcome: Outcome,
+    /// False when no route or job handler took the input.
     pub handled: bool,
+    /// The peak memory of the app process when the operation ended. Replay
+    /// of an out-of-memory crash compares it with the recorded limit.
+    #[serde(default)]
     pub peak_memory_bytes: Option<u64>,
+}
+
+/// Seeded replay: a database or cache call that ran live, and its result in
+/// the record format (a database result with `origins`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SeededCall {
+    pub operation_id: OperationId,
+    pub seq: u32,
+    pub call: Call,
+    pub result: Value,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -143,10 +146,10 @@ pub enum ServeError {
 
 pub fn write_frame<T: Serialize>(stream: &mut impl Write, message: &T) -> Result<(), ServeError> {
     let text = to_canonical(message).map_err(|error| ServeError::Message(error.to_string()))?;
-    if text.len() > FRAME_BYTES {
-        return Err(ServeError::FrameTooLarge(text.len()));
-    }
-    let length = u32::try_from(text.len()).map_err(|_| ServeError::FrameTooLarge(text.len()))?;
+    let length = u32::try_from(text.len())
+        .ok()
+        .filter(|_| text.len() <= FRAME_BYTES);
+    let length = length.ok_or(ServeError::FrameTooLarge(text.len()))?;
     let mut frame = Vec::with_capacity(4 + text.len());
     frame.extend_from_slice(&length.to_be_bytes());
     frame.extend_from_slice(text.as_bytes());
@@ -201,7 +204,6 @@ struct Order {
     /// Each call as (operation, its position among the operation's state
     /// calls), in recorded completion order.
     calls: Vec<(OperationId, usize)>,
-    position: HashMap<(OperationId, usize), usize>,
     /// Turns each operation asked for. Asking for call `k` means that call
     /// `k - 1` is done.
     asked: HashMap<OperationId, usize>,
@@ -209,22 +211,14 @@ struct Order {
 }
 
 impl Order {
-    fn done(&self, operation: &OperationId, index: usize) -> bool {
-        self.finished.contains(operation)
-            || self
-                .asked
-                .get(operation)
-                .is_some_and(|asked| *asked >= index + 2)
-    }
-
     fn may_run(&self, operation: &OperationId, index: usize) -> bool {
-        let Some(&at) = self.position.get(&(operation.clone(), index)) else {
-            return true;
-        };
-        let earlier = self.calls[..at]
-            .iter()
-            .filter(|(other, _)| other != operation);
-        earlier.into_iter().all(|(other, j)| self.done(other, *j))
+        let this = (operation.clone(), index);
+        let at = self.calls.iter().position(|c| *c == this).unwrap_or(0);
+        let mut others = self.calls[..at].iter().filter(|(id, _)| id != operation);
+        others.all(|(other, j)| {
+            let asked = self.asked.get(other).is_some_and(|asked| *asked >= j + 2);
+            asked || self.finished.contains(other)
+        })
     }
 }
 
@@ -246,14 +240,6 @@ pub struct SeededCalls {
     pub overflow: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct SeededCall {
-    pub operation_id: OperationId,
-    pub seq: u32,
-    pub call: Call,
-    pub result: Value,
-}
-
 /// The calls that had no recording, in order. Only the first few reasons are
 /// kept, because an app that catches the error can make many more calls.
 #[derive(Default)]
@@ -273,25 +259,22 @@ impl ReplayServer {
         let shared = Arc::new(Shared {
             token,
             matcher: Mutex::new(matcher),
-            divergences: Mutex::new(Divergences::default()),
-            seeded: Mutex::new(SeededCalls::default()),
-            order: Mutex::new(Order::default()),
+            divergences: Mutex::default(),
+            seeded: Mutex::default(),
+            order: Mutex::default(),
             turned: Condvar::new(),
         });
         let (sender, controls) = channel();
         let accept_shared = Arc::clone(&shared);
-        std::thread::Builder::new()
-            .name("reproit-replay-accept".into())
-            .spawn(move || accept_loop(&listener, &accept_shared, &sender))?;
+        let thread = std::thread::Builder::new().name("reproit-replay-accept".into());
+        thread.spawn(move || accept_loop(&listener, &accept_shared, &sender))?;
         Ok(ReplayServer { shared, controls })
     }
 
     /// Waits until the app finished startup and opened its control channel.
     pub fn accept_control(&self, timeout: Duration) -> Result<ControlChannel, ServeError> {
-        let stream = self
-            .controls
-            .recv_timeout(timeout)
-            .map_err(|_| ServeError::NoConnection(timeout))?;
+        let stream = self.controls.recv_timeout(timeout);
+        let stream = stream.map_err(|_| ServeError::NoConnection(timeout))?;
         Ok(ControlChannel { stream })
     }
 
@@ -305,32 +288,38 @@ impl ReplayServer {
         self.shared.divergences.lock().map_or(0, |d| d.count)
     }
 
+    /// The first call without a recording after the first `count` ones.
+    pub fn divergence_since(&self, count: usize) -> Option<String> {
+        let divergences = self.shared.divergences.lock().ok()?;
+        if divergences.count <= count {
+            return None;
+        }
+        let reasons = &divergences.reasons;
+        let kept = reasons.get(count).or(reasons.last()).cloned();
+        Some(kept.unwrap_or_else(|| "a call had no recording".into()))
+    }
+
+    /// True when a database or cache call had no recording.
+    pub fn diverged_at_state(&self) -> bool {
+        self.shared.divergences.lock().is_ok_and(|d| d.at_state)
+    }
+
     /// Seeded replay: from now on, live state calls of `operations` run in
     /// their recorded order. A capture without call times keeps no order.
     pub fn keep_order(&self, operations: &[&Operation]) {
         let mut calls = Vec::new();
         for operation in operations {
-            let state = operation
-                .effects
-                .iter()
-                .filter(|e| is_ordered_state_call(&e.call));
+            let effects = operation.effects.iter();
+            let state = effects.filter(|e| is_ordered_state_call(&e.call));
             for (index, effect) in state.enumerate() {
                 let Some(at) = effect.at_us else { return };
                 calls.push((at, operation.id.clone(), index));
             }
         }
         calls.sort_by_key(|(at, ..)| *at);
+        let calls = calls.into_iter().map(|(_, id, index)| (id, index));
         if let Ok(mut order) = self.shared.order.lock() {
-            order.calls = calls
-                .into_iter()
-                .map(|(_, id, index)| (id, index))
-                .collect();
-            let positions = order
-                .calls
-                .iter()
-                .enumerate()
-                .map(|(at, key)| (key.clone(), at));
-            order.position = positions.collect();
+            order.calls = calls.collect();
         }
     }
 
@@ -342,34 +331,10 @@ impl ReplayServer {
         self.shared.turned.notify_all();
     }
 
-    /// True when a database or cache call had no recording.
-    pub fn diverged_at_state(&self) -> bool {
-        self.shared.divergences.lock().is_ok_and(|d| d.at_state)
-    }
-
     /// The live calls of a seeded replay so far.
     pub fn seeded_calls(&self) -> SeededCalls {
-        self.shared
-            .seeded
-            .lock()
-            .map(|s| s.clone())
-            .unwrap_or_default()
-    }
-
-    /// The first call without a recording after the first `count` ones.
-    pub fn divergence_since(&self, count: usize) -> Option<String> {
-        let divergences = self.shared.divergences.lock().ok()?;
-        if divergences.count <= count {
-            return None;
-        }
-        let kept = divergences
-            .reasons
-            .get(count)
-            .or(divergences.reasons.last());
-        Some(
-            kept.cloned()
-                .unwrap_or_else(|| "a call had no recording".into()),
-        )
+        let seeded = self.shared.seeded.lock();
+        seeded.map(|s| s.clone()).unwrap_or_default()
     }
 }
 
@@ -383,10 +348,8 @@ fn accept_loop(listener: &UnixListener, shared: &Arc<Shared>, controls: &Sender<
             Channel::Control => controls.send(stream).is_ok(),
             Channel::Effects => {
                 let shared = Arc::clone(shared);
-                std::thread::Builder::new()
-                    .name("reproit-replay-effects".into())
-                    .spawn(move || serve_effects(stream, &shared))
-                    .is_ok()
+                let thread = std::thread::Builder::new().name("reproit-replay-effects".into());
+                thread.spawn(move || serve_effects(stream, &shared)).is_ok()
             }
         };
         if !running {
@@ -397,34 +360,20 @@ fn accept_loop(listener: &UnixListener, shared: &Arc<Shared>, controls: &Sender<
 
 fn serve_effects(mut stream: UnixStream, shared: &Shared) {
     loop {
-        let (id, operation_id, call) = match read_frame::<SdkMessage>(&mut stream) {
+        let reply = match read_frame::<SdkMessage>(&mut stream) {
             Ok(Some(SdkMessage::Effect {
                 id,
                 operation_id,
                 call,
                 ..
-            })) => (id, operation_id, call),
+            })) => answer(shared, id, &operation_id, &call),
             Ok(Some(SdkMessage::Turn { operation_id })) => {
                 wait_for_turn(shared, &operation_id);
-                if write_frame(&mut stream, &CliMessage::Go).is_err() {
-                    return;
-                }
-                continue;
+                CliMessage::Go
             }
-            Ok(Some(SdkMessage::Seeded {
-                operation_id,
-                seq,
-                call,
-                result,
-            })) => {
+            Ok(Some(SdkMessage::Seeded(call))) => {
                 if let Ok(mut seeded) = shared.seeded.lock() {
                     if seeded.calls.len() < SEEDED_ROWS {
-                        let call = SeededCall {
-                            operation_id,
-                            seq,
-                            call,
-                            result,
-                        };
                         seeded.calls.push(call);
                     } else {
                         seeded.overflow = true;
@@ -434,28 +383,30 @@ fn serve_effects(mut stream: UnixStream, shared: &Shared) {
             }
             _ => return,
         };
-        let at_state = matches!(call.kind(), EffectKind::Database | EffectKind::Cache);
-        let answer = match shared.matcher.lock() {
-            Ok(mut matcher) => matcher.answer(&operation_id, &call),
-            Err(_) => Err("replay matcher failed".to_owned()),
-        };
-        let reply = match answer {
-            Ok((seq, result)) => CliMessage::Result { id, seq, result },
-            Err(reason) => {
-                if let Ok(mut divergences) = shared.divergences.lock() {
-                    divergences.count += 1;
-                    divergences.at_state |= at_state;
-                    if divergences.reasons.len() < KEPT_DIVERGENCES {
-                        divergences.reasons.push(reason.clone());
-                    }
-                }
-                CliMessage::Diverged { id, reason }
-            }
-        };
         if write_frame(&mut stream, &reply).is_err() {
             return;
         }
     }
+}
+
+/// The recorded result of a call, or its divergence, which is counted.
+fn answer(shared: &Shared, id: u64, operation: &OperationId, call: &Call) -> CliMessage {
+    let answer = match shared.matcher.lock() {
+        Ok(mut matcher) => matcher.answer(operation, call),
+        Err(_) => Err("replay matcher failed".to_owned()),
+    };
+    let reason = match answer {
+        Ok((seq, result)) => return CliMessage::Result { id, seq, result },
+        Err(reason) => reason,
+    };
+    if let Ok(mut divergences) = shared.divergences.lock() {
+        divergences.count += 1;
+        divergences.at_state |= matches!(call.kind(), EffectKind::Database | EffectKind::Cache);
+        if divergences.reasons.len() < KEPT_DIVERGENCES {
+            divergences.reasons.push(reason.clone());
+        }
+    }
+    CliMessage::Diverged { id, reason }
 }
 
 fn wait_for_turn(shared: &Shared, operation: &OperationId) {
@@ -465,9 +416,9 @@ fn wait_for_turn(shared: &Shared, operation: &OperationId) {
     let index = order.asked.get(operation).copied().unwrap_or(0);
     order.asked.insert(operation.clone(), index + 1);
     shared.turned.notify_all();
-    let deadline = std::time::Instant::now() + TURN_WAIT;
+    let deadline = Instant::now() + TURN_WAIT;
     while !order.may_run(operation, index) {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return;
         }
@@ -499,15 +450,13 @@ impl ControlChannel {
     /// Starts one recorded operation without waiting. The SDK runs started
     /// operations at the same time, so seeded replay can repeat a race.
     pub fn start(&mut self, operation: &Operation) -> Result<(), ServeError> {
-        let run = CliMessage::Run {
-            operation: RunOperation {
-                id: operation.id.clone(),
-                name: operation.name.clone(),
-                parent: operation.parent.clone(),
-                input: operation.input.clone(),
-            },
+        let operation = RunOperation {
+            id: operation.id.clone(),
+            name: operation.name.clone(),
+            parent: operation.parent.clone(),
+            input: operation.input.clone(),
         };
-        write_frame(&mut self.stream, &run)
+        write_frame(&mut self.stream, &CliMessage::Run { operation })
     }
 
     /// The next outcome of a started operation, in the order they finish.
@@ -515,19 +464,7 @@ impl ControlChannel {
         self.stream.set_read_timeout(Some(timeout))?;
         loop {
             match read_frame::<SdkMessage>(&mut self.stream)? {
-                Some(SdkMessage::Outcome {
-                    operation_id,
-                    outcome,
-                    handled,
-                    peak_memory_bytes,
-                }) => {
-                    let ran = Ran {
-                        outcome,
-                        handled,
-                        peak_memory_bytes,
-                    };
-                    return Ok((operation_id, ran));
-                }
+                Some(SdkMessage::Outcome(ran)) => return Ok((ran.operation_id.clone(), ran)),
                 Some(_) => {}
                 None => return Err(ServeError::Closed),
             }
@@ -557,12 +494,7 @@ pub struct ReplayClient {
 }
 
 impl ReplayClient {
-    pub fn connect(
-        path: &Path,
-        token: &str,
-        sdk: &str,
-        version: &str,
-    ) -> Result<ReplayClient, ServeError> {
+    pub fn connect(path: &Path, token: &str, sdk: &str, version: &str) -> Result<Self, ServeError> {
         let stream = connect(path, token, sdk, version, Channel::Effects)?;
         let hello = (path.to_owned(), token.into(), sdk.into(), version.into());
         Ok(ReplayClient {
@@ -578,10 +510,8 @@ impl ReplayClient {
     pub fn turn(&self, operation: &OperationId) -> Result<(), ServeError> {
         let (path, token, sdk, version) = &self.hello;
         let mut stream = connect(path, token, sdk, version, Channel::Effects)?;
-        let ask = SdkMessage::Turn {
-            operation_id: operation.clone(),
-        };
-        write_frame(&mut stream, &ask)?;
+        let operation_id = operation.clone();
+        write_frame(&mut stream, &SdkMessage::Turn { operation_id })?;
         match read_frame::<CliMessage>(&mut stream)? {
             Some(CliMessage::Go) => Ok(()),
             Some(other) => Err(ServeError::Message(format!("unexpected reply {other:?}"))),
@@ -597,17 +527,13 @@ impl ReplayClient {
         call: &Call,
         result: &Value,
     ) -> Result<(), ServeError> {
-        let message = SdkMessage::Seeded {
+        let message = SdkMessage::Seeded(SeededCall {
             operation_id: operation.clone(),
             seq,
             call: call.clone(),
             result: result.clone(),
-        };
-        let mut stream = self
-            .stream
-            .lock()
-            .map_err(|_| ServeError::Message("replay client lock poisoned".into()))?;
-        write_frame(&mut *stream, &message)
+        });
+        write_frame(&mut *self.lock()?, &message)
     }
 
     /// The recorded result of `call` and its recorded position.
@@ -625,10 +551,7 @@ impl ReplayClient {
             call_key: call.key(),
             call: call.clone(),
         };
-        let mut stream = self
-            .stream
-            .lock()
-            .map_err(|_| ServeError::Message("replay client lock poisoned".into()))?;
+        let mut stream = self.lock()?;
         write_frame(&mut *stream, &message)?;
         match read_frame::<CliMessage>(&mut *stream)? {
             Some(CliMessage::Result {
@@ -641,6 +564,11 @@ impl ReplayClient {
             None => Err(ServeError::Closed.into()),
         }
     }
+
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, UnixStream>, ServeError> {
+        let poisoned = |_| ServeError::Message("replay client lock poisoned".into());
+        self.stream.lock().map_err(poisoned)
+    }
 }
 
 /// The SDK side of the control channel.
@@ -649,15 +577,9 @@ pub struct ControlClient {
 }
 
 impl ControlClient {
-    pub fn connect(
-        path: &Path,
-        token: &str,
-        sdk: &str,
-        version: &str,
-    ) -> Result<ControlClient, ServeError> {
-        Ok(ControlClient {
-            stream: connect(path, token, sdk, version, Channel::Control)?,
-        })
+    pub fn connect(path: &Path, token: &str, sdk: &str, version: &str) -> Result<Self, ServeError> {
+        let stream = connect(path, token, sdk, version, Channel::Control)?;
+        Ok(ControlClient { stream })
     }
 
     /// A second handle on the same channel, so the SDK can send outcomes
@@ -682,13 +604,14 @@ impl ControlClient {
         outcome: Outcome,
         handled: bool,
     ) -> Result<(), ServeError> {
-        let message = SdkMessage::Outcome {
+        let peak_memory_bytes = crate::memory::peak_bytes();
+        let ran = Ran {
             operation_id,
             outcome,
             handled,
-            peak_memory_bytes: crate::memory::peak_bytes(),
+            peak_memory_bytes,
         };
-        write_frame(&mut self.stream, &message)
+        write_frame(&mut self.stream, &SdkMessage::Outcome(ran))
     }
 }
 

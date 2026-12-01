@@ -112,10 +112,8 @@ impl Recorder {
                 remember(remembered, key);
                 continue;
             }
-            let found = journal
-                .view()
-                .ok()
-                .and_then(|view| journal::find_request(&view, &entry.request_id));
+            let view = journal.view().ok();
+            let found = view.and_then(|view| journal::find_request(&view, &entry.request_id));
             let Some(id) = found.and_then(|wanted| self.submit_wanted(wanted)) else {
                 continue;
             };
