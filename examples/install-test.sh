@@ -44,7 +44,8 @@ for host in "${HOSTS[@]}"; do
       ;;
     win)
       echo "== win"
-      local_dir="\$HOME\\agent-work\\reproit-step12-pack"
+      # WIN_DIR moves the work directory, as in sdk-ts/scripts/prebuild.sh.
+      local_dir="${WIN_DIR:-\$HOME\\agent-work\\reproit-step12-pack}"
       on win "Remove-Item -Recurse -Force $local_dir\\install -ErrorAction SilentlyContinue; exit 0"
       on win push "$STAGE/install" "$local_dir" >/dev/null
       # The app goes inside the work directory: the AppContainer cannot read

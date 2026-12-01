@@ -15,7 +15,7 @@
 #
 # Usage: sdk-ts/scripts/prebuild.sh [mac] [strix] [dgx] [win]   (default: all)
 # Remote hosts are reached with `on`. Their files go in
-# ~/agent-work/reproit-step12-pack/.
+# ~/agent-work/reproit-step12-pack/ (on Windows, WIN_DIR can move it).
 set -euo pipefail
 
 SDK="$(cd "$(dirname "$0")/.." && pwd)"
@@ -117,9 +117,9 @@ fetch_win() {
 }
 
 build_win() {
-  local src="$STAGE/win/src" dir="\$HOME\\agent-work\\reproit-step12-pack"
-  # WIN_TARGET_DIR moves the build output, for example to a drive with more room.
-  local target="${WIN_TARGET_DIR:-$dir\\target}"
+  # WIN_DIR moves the work directory, for example to a drive with more room.
+  local src="$STAGE/win/src" dir="${WIN_DIR:-\$HOME\\agent-work\\reproit-step12-pack}"
+  local target="$dir\\target"
   mkdir -p "$src"
   source_tar | tar -xf - -C "$src"
   on_win "Remove-Item -Recurse -Force $dir\\src -ErrorAction SilentlyContinue; exit 0"
@@ -142,21 +142,25 @@ for host in "${HOSTS[@]}"; do
   esac
   pids+=("$!:$host")
 done
+# The files of each host that finished are placed, so a failed host can be
+# built again alone.
 failed=0
-for entry in "${pids[@]}"; do
-  if wait "${entry%%:*}"; then
-    echo "prebuild: ${entry##*:} done"
-  else
-    echo "prebuild: ${entry##*:} failed:" >&2
-    tail -n 40 "$STAGE/${entry##*:}.log" >&2
-    failed=1
-  fi
-done
-[ "$failed" = 0 ] || exit 1
-
 mkdir -p "$NATIVE"
-for key in "$STAGE"/out/*; do
-  key="$(basename "$key")"
-  if [ "$key" = win32-x64 ]; then place "$key" .exe; else place "$key"; fi
+for entry in "${pids[@]}"; do
+  host="${entry##*:}"
+  if ! wait "${entry%%:*}"; then
+    echo "prebuild: $host failed:" >&2
+    tail -n 40 "$STAGE/$host.log" >&2
+    failed=1
+    continue
+  fi
+  case "$host" in
+    mac) place darwin-arm64; place darwin-x64 ;;
+    strix) place linux-x64-gnu; place linux-x64-musl ;;
+    dgx) place linux-arm64-gnu; place linux-arm64-musl ;;
+    win) place win32-x64 .exe ;;
+  esac
+  echo "prebuild: $host done"
 done
 ls -l "$NATIVE"
+exit "$failed"
