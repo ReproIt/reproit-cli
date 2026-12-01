@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use reproit_record::{Call, Capture, Effect, EffectKind, OperationId};
+use reproit_record::{Call, Capture, Effect, EffectKind, Operation, OperationId};
 use serde_json::{Value, json};
 
 use crate::compare::{json_differences, shown};
@@ -27,15 +27,15 @@ struct Slot {
 
 impl Matcher {
     pub fn new(capture: &Capture) -> Matcher {
-        let mut operations = HashMap::new();
-        for operation in capture.operations() {
+        let slots = |operation: &Operation| {
             let effects = operation.effects.iter().cloned();
             let slots = effects.map(|effect| Slot {
                 effect,
                 used: false,
             });
-            operations.insert(operation.id.clone(), slots.collect());
-        }
+            (operation.id.clone(), slots.collect())
+        };
+        let operations = capture.operations().map(slots).collect();
         Matcher {
             operations,
             seeded: false,
@@ -72,13 +72,9 @@ impl Matcher {
             None if kind == EffectKind::Env => Ok((u32::MAX, json!({ "error": "not_present" }))),
             None if kind == EffectKind::Clock && self.seeded => {
                 let same = slots.iter().filter(|s| s.effect.call == *call);
-                let latest = same
-                    .clone()
-                    .rfind(|s| s.used)
-                    .or_else(|| same.clone().next());
-                latest
-                    .map(|slot| (u32::MAX, slot.effect.result.clone()))
-                    .ok_or_else(|| call.summary())
+                let latest = same.clone().rfind(|s| s.used).or(same.clone().next());
+                let latest = latest.ok_or_else(|| call.summary())?;
+                Ok((u32::MAX, latest.effect.result.clone()))
             }
             None => {
                 let nearest = nearest_difference(call, slots.iter().filter(|s| !s.used));
@@ -115,17 +111,12 @@ fn nearest_difference<'a>(call: &Call, unused: impl Iterator<Item = &'a Slot>) -
         json_differences("", Some(&recorded), Some(&live), &mut differences);
         // A missing field and null are the same call.
         differences.retain(|(_, l, r)| l.unwrap_or(&Value::Null) != r.unwrap_or(&Value::Null));
-        if best
+        let fewer = best
             .as_ref()
-            .is_none_or(|(count, _)| differences.len() < *count)
-            && let Some((path, l, r)) = differences.first()
-        {
-            let first = format!(
-                "{path}: recorded {}, now {}",
-                shown(*l, 120),
-                shown(*r, 120)
-            );
-            best = Some((differences.len(), first));
+            .is_none_or(|(count, _)| differences.len() < *count);
+        if fewer && let Some((path, l, r)) = differences.first() {
+            let (l, r) = (shown(*l, 120), shown(*r, 120));
+            best = Some((differences.len(), format!("{path}: recorded {l}, now {r}")));
         }
     }
     best.map_or_else(String::new, |(_, first)| {

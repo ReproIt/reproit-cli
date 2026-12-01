@@ -84,19 +84,13 @@ impl Schema {
         Ok(Schema { tables })
     }
 
-    fn key_of(&self, table: &str) -> &[String] {
-        let table = self.tables.get(table);
-        table
-            .and_then(|t| t.primary_key.as_deref())
-            .unwrap_or_default()
+    /// The primary key of a row of `table`, or `None` when the table has no
+    /// primary key or the row lacks a key column.
+    fn row_key(&self, table: &str, row: &Map<String, Value>) -> Option<Vec<String>> {
+        let columns = self.tables.get(table)?.primary_key.as_deref()?;
+        let key: Option<Vec<String>> = columns.iter().map(|c| key_text(row.get(c)?)).collect();
+        key.filter(|key| !key.is_empty())
     }
-}
-
-/// One value of a cache key, as a read returned it.
-#[derive(Clone, Debug, PartialEq)]
-enum Cached {
-    Text(String),
-    Hash(Vec<(String, String)>),
 }
 
 /// The state a capture read, in recorded order.
@@ -106,7 +100,10 @@ pub struct Recorded {
     rows: Vec<(String, Map<String, Value>)>,
     /// Tables that a query read with no filter.
     full: BTreeSet<String>,
-    keys: Vec<(String, Cached)>,
+    /// One `redis-cli` line for each cache key whose first command was a read.
+    writes: Vec<String>,
+    /// Every cache key a command used so far.
+    touched: BTreeSet<String>,
     /// The recorded Postgres major version.
     pub major: Option<u64>,
 }
@@ -136,16 +133,13 @@ impl Recorded {
         let mut operations: Vec<&Operation> = capture.operations().collect();
         operations.sort_by_key(|operation| operation.span.map(|span| span.start_us));
         let mut recorded = Recorded::default();
-        let mut touched = BTreeSet::new();
         for effect in operations.iter().flat_map(|operation| &operation.effects) {
             let Some(result) = effect.result.get("ok") else {
                 continue;
             };
             match &effect.call {
                 Call::Database { sql, params } => recorded.database(sql, params, result),
-                Call::Cache { command, args } => {
-                    recorded.cache(command, args, result, &mut touched);
-                }
+                Call::Cache { command, args } => recorded.cache(command, args, result),
                 _ => {}
             }
         }
@@ -153,92 +147,51 @@ impl Recorded {
     }
 
     fn database(&mut self, sql: &str, params: &[Value], result: &Value) {
-        let origins = result["origins"].as_array().map_or(&[][..], Vec::as_slice);
         if let Some(version) = result["server_version_num"].as_u64() {
             self.major.get_or_insert(version / 10_000);
         }
+        let (origins, rows) = (items(&result["origins"]), items(&result["rows"]));
         let words = words(sql);
         if words.first().map(String::as_str) != Some("select") || origins.is_empty() {
             return;
         }
         let tables: BTreeSet<&str> = origins.iter().filter_map(|o| o["table"].as_str()).collect();
-        let rows = result["rows"].as_array().map_or(0, Vec::len);
-        if tables.len() == 1 && !is_filtered(&words, params, rows) {
+        if tables.len() == 1 && !is_filtered(&words, params, rows.len()) {
             self.full.extend(tables.iter().map(|t| (*t).to_owned()));
         }
-        let names: Vec<&str> = origins
-            .iter()
-            .map(|o| o["name"].as_str().unwrap_or(""))
-            .collect();
-        let empty = Vec::new();
-        for row in result["rows"].as_array().unwrap_or(&empty) {
-            let mut by_table: BTreeMap<&str, Map<String, Value>> = BTreeMap::new();
-            for (index, origin) in origins.iter().enumerate() {
-                let (Some(table), Some(column)) =
-                    (origin["table"].as_str(), origin["column"].as_str())
-                else {
-                    continue;
-                };
-                // An object row keeps one value per name, so a name that two
-                // columns share has no reliable value.
-                let value = match row {
-                    Value::Array(items) => items.get(index),
-                    _ if names.iter().filter(|n| **n == names[index]).count() > 1 => None,
-                    _ => row.get(names[index]),
-                };
-                if let Some(value) = value {
-                    let columns = by_table.entry(table).or_default();
-                    columns.insert(column.to_owned(), seed_value(value));
-                }
-            }
-            let rows = by_table
-                .into_iter()
-                .map(|(t, columns)| (t.to_owned(), columns));
-            self.rows.extend(rows);
+        for row in rows {
+            self.rows.extend(row_columns(origins, row));
         }
     }
 
-    fn cache(
-        &mut self,
-        command: &str,
-        args: &[Value],
-        reply: &Value,
-        touched: &mut BTreeSet<String>,
-    ) {
+    fn cache(&mut self, command: &str, args: &[Value], reply: &Value) {
         let command = command.to_ascii_uppercase();
         let texts: Vec<String> = args.iter().map(text_of).collect();
-        let keys: Vec<&String> = match command.as_str() {
-            "MGET" => texts.iter().collect(),
-            _ => texts.first().into_iter().collect(),
+        let keys = if command == "MGET" { texts.len() } else { 1 };
+        // The Redis write of what the read returned for key `index`.
+        let write = |index: usize| -> Option<(&str, Vec<String>)> {
+            Some(match command.as_str() {
+                "MGET" => ("SET", vec![reply_text(&reply[index])?]),
+                "HGET" => ("HSET", vec![texts.get(1)?.clone(), reply_text(reply)?]),
+                "HGETALL" => {
+                    let fields = reply.as_object().filter(|m| !m.is_empty())?;
+                    let pairs = fields.iter().flat_map(|(f, v)| [f.clone(), text_of(v)]);
+                    ("HSET", pairs.collect())
+                }
+                _ => ("SET", vec![reply_text(reply)?]),
+            })
         };
-        let mut found = Vec::new();
-        for (index, key) in keys.iter().enumerate() {
+        for (index, key) in texts.iter().take(keys).enumerate() {
             // A key that a recorded write made first is made again by replay.
-            if !touched.insert((*key).clone()) || !CACHE_READS.contains(&command.as_str()) {
+            if !self.touched.insert(key.clone()) || !CACHE_READS.contains(&command.as_str()) {
                 continue;
             }
-            let value = match command.as_str() {
-                "MGET" => reply
-                    .get(index)
-                    .filter(|v| !v.is_null())
-                    .map(|v| Cached::Text(text_of(v))),
-                "HGET" => texts
-                    .get(1)
-                    .zip(reply_text(reply))
-                    .map(|(f, v)| Cached::Hash(vec![(f.clone(), v)])),
-                "HGETALL" => reply.as_object().filter(|m| !m.is_empty()).map(|fields| {
-                    Cached::Hash(
-                        fields
-                            .iter()
-                            .map(|(f, v)| (f.clone(), text_of(v)))
-                            .collect(),
-                    )
-                }),
-                _ => reply_text(reply).map(Cached::Text),
-            };
-            found.extend(value.map(|v| ((*key).clone(), v)));
+            if let Some((verb, values)) = write(index) {
+                let words = [verb.to_owned(), key.clone()].into_iter().chain(values);
+                let quoted: Vec<String> = words.map(|word| redis_quote(&word)).collect();
+                self.writes.push(quoted.join(" ") + "\n");
+            }
         }
-        self.keys.extend(found);
     }
 
     /// The SQL and Redis commands that write the recorded state into a
@@ -248,68 +201,44 @@ impl Recorded {
             full: self.full.clone(),
             ..Plan::default()
         };
-        let mut rows: BTreeMap<&str, BTreeMap<Vec<String>, Map<String, Value>>> = BTreeMap::new();
         for (table, columns) in &self.rows {
-            let key_columns = schema.key_of(table);
-            let key: Option<Vec<String>> = (!key_columns.is_empty())
-                .then(|| {
-                    key_columns
-                        .iter()
-                        .map(|c| columns.get(c).and_then(key_text))
-                        .collect()
-                })
-                .flatten();
-            let Some(key) = key else { continue };
-            let row = rows.entry(table).or_default().entry(key).or_default();
+            let Some(key) = schema.row_key(table, columns) else {
+                continue;
+            };
+            let row = plan.seeded.entry(table.clone()).or_default();
+            let row = row.entry(key).or_default();
             for (column, value) in columns {
                 row.entry(column.clone()).or_insert_with(|| value.clone());
             }
         }
-        let count = rows.values().map(BTreeMap::len).sum::<usize>() + self.keys.len();
+        let rows: usize = plan.seeded.values().map(BTreeMap::len).sum();
+        let count = rows + self.writes.len();
         if count > SEEDED_ROWS {
             plan.incomplete = Some(format!(
                 "the capture read {count} rows and cache keys, above the seeded limit of {SEEDED_ROWS}"
             ));
             return plan;
         }
-        plan.sql
-            .push_str("BEGIN;\nSET LOCAL session_replication_role = replica;\n");
-        for (table, table_rows) in &rows {
-            let Some(definition) = schema.tables.get(*table) else {
-                continue;
-            };
-            for (key, columns) in table_rows {
+        plan.sql = String::from("BEGIN;\nSET LOCAL session_replication_role = replica;\n");
+        for (table, rows) in &plan.seeded {
+            let definition = &schema.tables[table];
+            for columns in rows.values() {
                 match insert(definition, columns) {
                     Ok(statement) => plan.sql.push_str(&statement),
                     Err(reason) => plan.incomplete = Some(reason),
                 }
-                let seeded = plan.seeded.entry((*table).to_owned()).or_default();
-                seeded.insert(key.clone(), columns.clone());
             }
             for sequence in definition.sequences.as_deref().unwrap_or_default() {
+                let (name, column) = (literal(&sequence.sequence), ident(&sequence.column));
+                let target = table_ident(table);
                 let _ = writeln!(
                     plan.sql,
-                    "SELECT setval({}, max({})) FROM {} HAVING max({}) IS NOT NULL;",
-                    literal(&sequence.sequence),
-                    ident(&sequence.column),
-                    table_ident(table),
-                    ident(&sequence.column),
+                    "SELECT setval({name}, max({column})) FROM {target} HAVING max({column}) IS NOT NULL;"
                 );
             }
         }
         plan.sql.push_str("COMMIT;\n");
-        for (key, value) in &self.keys {
-            let line = match value {
-                Cached::Text(text) => vec!["SET", key, text],
-                Cached::Hash(fields) => std::iter::once("HSET")
-                    .chain(std::iter::once(key.as_str()))
-                    .chain(fields.iter().flat_map(|(f, v)| [f.as_str(), v.as_str()]))
-                    .collect(),
-            };
-            let quoted: Vec<String> = line.iter().map(|word| redis_quote(word)).collect();
-            plan.redis.push_str(&quoted.join(" "));
-            plan.redis.push('\n');
-        }
+        plan.redis = self.writes.concat();
         plan
     }
 }
@@ -318,12 +247,10 @@ impl Plan {
     /// Why the live calls of a seeded replay can depend on state the capture
     /// never read (decision 96), if they can.
     pub fn incomplete(&self, schema: &Schema, calls: &[SeededCall]) -> Option<String> {
-        if let Some(reason) = &self.incomplete {
-            return Some(reason.clone());
+        if self.incomplete.is_some() {
+            return self.incomplete.clone();
         }
-        calls
-            .iter()
-            .find_map(|call| self.call_incomplete(schema, call))
+        calls.iter().find_map(|c| self.call_incomplete(schema, c))
     }
 
     fn call_incomplete(&self, schema: &Schema, seeded: &SeededCall) -> Option<String> {
@@ -336,8 +263,9 @@ impl Plan {
         }
         let summary = seeded.call.summary();
         let params: BTreeSet<String> = params.iter().filter_map(key_text).collect();
+        let is_param = |value: &Value| key_text(value).is_some_and(|p| params.contains(&p));
         let result = seeded.result.get("ok").unwrap_or(&Value::Null);
-        let origins = result["origins"].as_array().map_or(&[][..], Vec::as_slice);
+        let origins = items(&result["origins"]);
         let computed = origins.iter().any(|o| o["table"].is_null());
         for table in schema.tables.keys().filter(|t| names_table(&words, t)) {
             if self.full.contains(table) {
@@ -348,21 +276,11 @@ impl Plan {
                     "{summary}: a computed column over {table}, whose rows the capture read only in part"
                 ));
             }
-            let unique = schema.tables[table]
-                .unique_keys
-                .as_deref()
-                .unwrap_or_default();
-            let rows = self
-                .seeded
-                .get(table)
-                .into_iter()
-                .flat_map(BTreeMap::values);
-            let addressed = rows.into_iter().any(|row| {
-                unique.iter().any(|key| {
-                    let part = |column: &String| row.get(column).and_then(key_text);
-                    key.iter()
-                        .all(|column| part(column).is_some_and(|p| params.contains(&p)))
-                })
+            let unique = &schema.tables[table].unique_keys;
+            let rows = self.seeded.get(table).map(BTreeMap::values);
+            let addressed = rows.into_iter().flatten().any(|row| {
+                let mut keys = unique.iter().flatten();
+                keys.any(|key| key.iter().all(|c| row.get(c).is_some_and(is_param)))
             });
             if !addressed {
                 return Some(format!(
@@ -371,60 +289,51 @@ impl Plan {
                 ));
             }
         }
-        self.unseeded_column(schema, origins, result, &summary)
+        // A result value from a seeded row that the capture never read holds
+        // a default or a typed zero.
+        let rows = items(&result["rows"]).iter();
+        let mut by_table = rows.flat_map(|row| row_columns(origins, row));
+        by_table.find_map(|(table, columns)| {
+            let key = schema.row_key(&table, &columns)?;
+            let seeded = self.seeded.get(&table)?.get(&key)?;
+            let column = columns.keys().find(|c| !seeded.contains_key(*c))?;
+            Some(format!(
+                "{summary}: {table}.{column} of a seeded row was never read, so it holds a default"
+            ))
+        })
     }
+}
 
-    /// A result value from a seeded row that the capture never read: it holds
-    /// a default or a typed zero.
-    fn unseeded_column(
-        &self,
-        schema: &Schema,
-        origins: &[Value],
-        result: &Value,
-        summary: &str,
-    ) -> Option<String> {
-        let names: Vec<&str> = origins
-            .iter()
-            .map(|o| o["name"].as_str().unwrap_or(""))
-            .collect();
-        let empty = Vec::new();
-        for row in result["rows"].as_array().unwrap_or(&empty) {
-            let value_of = |index: usize| match row {
-                Value::Array(items) => items.get(index),
-                _ => row.get(names[index]),
-            };
-            for (index, origin) in origins.iter().enumerate() {
-                let (Some(table), Some(column)) =
-                    (origin["table"].as_str(), origin["column"].as_str())
-                else {
-                    continue;
-                };
-                let Some(rows) = self.seeded.get(table) else {
-                    continue;
-                };
-                let key: Option<Vec<String>> = schema
-                    .key_of(table)
-                    .iter()
-                    .map(|key_column| {
-                        let at = origins.iter().position(|o| {
-                            o["table"].as_str() == Some(table)
-                                && o["column"].as_str() == Some(key_column)
-                        })?;
-                        value_of(at).and_then(key_text)
-                    })
-                    .collect();
-                let columns = key.as_ref().and_then(|key| rows.get(key));
-                if columns.is_some_and(|columns| !columns.contains_key(column))
-                    && value_of(index).is_some()
-                {
-                    return Some(format!(
-                        "{summary}: {table}.{column} of a seeded row was never read, so it holds a default"
-                    ));
-                }
-            }
+fn items(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+
+/// The values of one result row by the table and column each came from, in
+/// the form Postgres reads.
+fn row_columns(origins: &[Value], row: &Value) -> BTreeMap<String, Map<String, Value>> {
+    let names: Vec<&str> = origins
+        .iter()
+        .map(|o| o["name"].as_str().unwrap_or(""))
+        .collect();
+    let mut by_table: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
+    for (index, origin) in origins.iter().enumerate() {
+        let (Some(table), Some(column)) = (origin["table"].as_str(), origin["column"].as_str())
+        else {
+            continue;
+        };
+        // An object row keeps one value per name, so a name that two columns
+        // share has no reliable value.
+        let value = match row {
+            Value::Array(items) => items.get(index),
+            _ if names.iter().filter(|n| **n == names[index]).count() > 1 => None,
+            _ => row.get(names[index]),
+        };
+        if let Some(value) = value {
+            let columns = by_table.entry(table.to_owned()).or_default();
+            columns.insert(column.to_owned(), seed_value(value));
         }
-        None
     }
+    by_table
 }
 
 /// The `INSERT` of one seeded row: recorded columns, then a typed zero for
@@ -470,36 +379,24 @@ fn insert(table: &Table, recorded: &Map<String, Value>) -> Result<String, String
 /// The typed zero of a column type, or `None` for a type with no obvious one.
 fn zero(column: &Column) -> Option<Value> {
     let kind = column.type_name.as_str();
-    if let Some(label) = &column.enum_first {
-        return Some(json!(label));
-    }
     let starts = |prefixes: &[&str]| prefixes.iter().any(|p| kind.starts_with(p));
-    Some(if kind.ends_with("[]") {
-        json!([])
-    } else if starts(&[
+    let numbers = [
         "smallint", "integer", "bigint", "numeric", "real", "double", "money",
-    ]) {
-        json!(0)
-    } else if starts(&["text", "character", "citext", "name"]) {
-        json!("")
-    } else if kind == "boolean" {
-        json!(false)
-    } else if kind == "date" {
-        json!("1970-01-01")
-    } else if starts(&["timestamp"]) {
-        json!("1970-01-01 00:00:00+00")
-    } else if starts(&["time"]) {
-        json!("00:00:00")
-    } else if kind == "interval" {
-        json!("0")
-    } else if kind == "uuid" {
-        json!("00000000-0000-0000-0000-000000000000")
-    } else if kind == "json" || kind == "jsonb" {
-        json!({})
-    } else if kind == "bytea" {
-        json!("\\x")
-    } else {
-        return None;
+    ];
+    Some(match kind {
+        _ if column.enum_first.is_some() => json!(column.enum_first),
+        _ if kind.ends_with("[]") => json!([]),
+        _ if starts(&numbers) => json!(0),
+        _ if starts(&["text", "character", "citext", "name"]) => json!(""),
+        "boolean" => json!(false),
+        "date" => json!("1970-01-01"),
+        _ if starts(&["timestamp"]) => json!("1970-01-01 00:00:00+00"),
+        _ if starts(&["time"]) => json!("00:00:00"),
+        "interval" => json!("0"),
+        "uuid" => json!("00000000-0000-0000-0000-000000000000"),
+        "json" | "jsonb" => json!({}),
+        "bytea" => json!("\\x"),
+        _ => return None,
     })
 }
 
@@ -509,18 +406,14 @@ fn seed_value(value: &Value) -> Value {
     if let Some(ms) = value.get("$date_ms").and_then(Value::as_i64) {
         return json!(iso_from_ms(ms));
     }
-    if let Some(text) = ["$date", "$bigint"]
-        .iter()
-        .find_map(|tag| value.get(*tag)?.as_str())
-    {
+    let tagged = |tag: &str| value.get(tag).and_then(Value::as_str);
+    if let Some(text) = tagged("$date").or_else(|| tagged("$bigint")) {
         return json!(text);
     }
-    if let Some(data) = value.get("$bytes").and_then(Value::as_str) {
+    if let Some(data) = tagged("$bytes") {
         use base64::Engine as _;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .unwrap_or_default();
-        return json!(format!("\\x{}", hex::encode(bytes)));
+        let bytes = base64::engine::general_purpose::STANDARD.decode(data);
+        return json!(format!("\\x{}", hex::encode(bytes.unwrap_or_default())));
     }
     value.clone()
 }
@@ -555,18 +448,16 @@ fn words(sql: &str) -> Vec<String> {
     let sql = sql.replace("1=1", " true ").replace("1 = 1", " true ");
     let mut words = Vec::new();
     let mut chars = sql.chars().peekable();
+    let in_word = |c: &char| c.is_alphanumeric() || *c == '_' || *c == '.';
     while let Some(c) = chars.next() {
         if c == '\'' {
             while chars.next().is_some_and(|c| c != '\'') {}
         } else if c == '"' {
             let word: String = chars.by_ref().take_while(|c| *c != '"').collect();
             words.push(word.to_ascii_lowercase());
-        } else if c.is_alphanumeric() || c == '_' || c == '.' || c == '$' {
+        } else if in_word(&c) || c == '$' {
             let mut word = c.to_string();
-            while let Some(&next) = chars
-                .peek()
-                .filter(|n| n.is_alphanumeric() || **n == '_' || **n == '.')
-            {
+            while let Some(&next) = chars.peek().filter(|n| in_word(n)) {
                 word.push(next);
                 chars.next();
             }
@@ -591,20 +482,18 @@ fn is_filtered(words: &[String], params: &[Value], rows: usize) -> bool {
         }
     };
     let clause_end = ["order", "limit", "offset", "group", "returning", "for"];
-    words
-        .iter()
-        .enumerate()
-        .any(|(at, word)| match word.as_str() {
-            "where" => {
-                let condition = words[at + 1..]
-                    .iter()
-                    .take_while(|w| !clause_end.contains(&w.as_str()));
-                !condition.into_iter().all(|w| w == "true" || w == "and")
-            }
-            "offset" => value(at) != Some(0),
-            "limit" => value(at).is_none_or(|limit| rows >= limit),
-            other => FILTERS.contains(&other),
-        })
+    let mut indexed = words.iter().enumerate();
+    indexed.any(|(at, word)| match word.as_str() {
+        "where" => {
+            let condition = words[at + 1..]
+                .iter()
+                .take_while(|w| !clause_end.contains(&w.as_str()));
+            !condition.into_iter().all(|w| w == "true" || w == "and")
+        }
+        "offset" => value(at) != Some(0),
+        "limit" => value(at).is_none_or(|limit| rows >= limit),
+        other => FILTERS.contains(&other),
+    })
 }
 
 fn names_table(words: &[String], table: &str) -> bool {
@@ -632,16 +521,11 @@ fn literal(text: &str) -> String {
 fn redis_quote(text: &str) -> String {
     let mut quoted = String::from("\"");
     for byte in text.bytes() {
-        match byte {
-            b'"' | b'\\' => {
-                quoted.push('\\');
-                quoted.push(char::from(byte));
-            }
-            0x20..=0x7e => quoted.push(char::from(byte)),
-            _ => {
-                let _ = write!(quoted, "\\x{byte:02x}");
-            }
-        }
+        let _ = match byte {
+            b'"' | b'\\' => write!(quoted, "\\{}", char::from(byte)),
+            0x20..=0x7e => write!(quoted, "{}", char::from(byte)),
+            _ => write!(quoted, "\\x{byte:02x}"),
+        };
     }
     quoted.push('"');
     quoted
@@ -660,12 +544,8 @@ fn iso_from_ms(ms: i64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    let (h, m, s, milli) = (
-        ms_of_day / 3_600_000,
-        ms_of_day / 60_000 % 60,
-        ms_of_day / 1_000 % 60,
-        ms_of_day % 1_000,
-    );
+    let (secs, milli) = (ms_of_day / 1_000, ms_of_day % 1_000);
+    let (h, m, s) = (secs / 3_600, secs / 60 % 60, secs % 60);
     format!("{year:04}-{month:02}-{day:02}T{h:02}:{m:02}:{s:02}.{milli:03}Z")
 }
 

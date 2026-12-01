@@ -98,13 +98,8 @@ pub fn without_fields(value: &Value, pointers: &[String]) -> Value {
 pub fn corpus_key(capture: &Capture) -> String {
     let target = &capture.target;
     let kinds: BTreeSet<&str> = target.effects.iter().map(|e| e.kind().as_str()).collect();
-    let kinds: Vec<&str> = kinds.into_iter().collect();
-    format!(
-        "{}|{}|{}",
-        target.name,
-        target.outcome.status,
-        kinds.join(",")
-    )
+    let kinds = kinds.into_iter().collect::<Vec<_>>().join(",");
+    format!("{}|{}|{kinds}", target.name, target.outcome.status)
 }
 
 /// Prefix operations that the minimizer may remove. Jobs whose parent stays
