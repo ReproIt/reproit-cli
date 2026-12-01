@@ -73,10 +73,8 @@ pub fn run() -> Result<ExitCode, CliError> {
     loop {
         line.clear();
         let mut limited = stdin.lock().take(LINE_BYTES as u64 + 1);
-        let read = limited
-            .read_line(&mut line)
-            .map_err(|e| CliError::io("stdin", &e))?;
-        if read == 0 {
+        let read = limited.read_line(&mut line);
+        if read.map_err(|e| CliError::io("stdin", &e))? == 0 {
             return Ok(ExitCode::SUCCESS);
         }
         let reply = if line.len() > LINE_BYTES {
@@ -88,9 +86,8 @@ pub fn run() -> Result<ExitCode, CliError> {
             }
         };
         if let Some(reply) = reply {
-            writeln!(stdout, "{reply}")
-                .and_then(|()| stdout.flush())
-                .map_err(|e| CliError::io("stdout", &e))?;
+            let written = writeln!(stdout, "{reply}").and_then(|()| stdout.flush());
+            written.map_err(|e| CliError::io("stdout", &e))?;
         }
     }
 }

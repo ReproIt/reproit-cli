@@ -76,20 +76,16 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
 pub fn groups(project: &Project) -> Result<Vec<Group>, CliError> {
     let store = project.store()?;
     // Captures come newest first, so the first one of each group is the latest.
-    let mut by_identity: BTreeMap<String, (ErrorIdentity, Vec<Capture>)> = BTreeMap::new();
-    let failures = sink::stored(project)?
-        .into_iter()
-        .filter(|c| c.label == Label::Failure);
-    for capture in failures {
+    let mut found: BTreeMap<String, (ErrorIdentity, Vec<Capture>)> = BTreeMap::new();
+    let stored = sink::stored(project)?;
+    for capture in stored.into_iter().filter(|c| c.label == Label::Failure) {
         if let Some(error) = capture.target.outcome.error.clone() {
-            let group = by_identity
-                .entry(error.key())
-                .or_insert_with(|| (error, Vec::new()));
+            let group = found.entry(error.key()).or_insert((error, Vec::new()));
             group.1.push(capture);
         }
     }
     let mut groups = Vec::new();
-    for (identity, (error, captures)) in by_identity {
+    for (identity, (error, captures)) in found {
         let latest = &captures[0];
         groups.push(Group {
             error: format!("{} at {}: {}", error.error_type, error.frame, error.message),

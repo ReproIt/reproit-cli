@@ -82,9 +82,8 @@ pub fn shell(project: &Project, command: &str) -> Command {
 
 /// Whether the program is Node.js. Windows names are not case sensitive.
 pub fn is_node(program: &str) -> bool {
-    Path::new(program)
-        .file_stem()
-        .is_some_and(|stem| stem.eq_ignore_ascii_case("node"))
+    let stem = Path::new(program).file_stem();
+    stem.is_some_and(|stem| stem.eq_ignore_ascii_case("node"))
 }
 
 /// One perturbation: `effect.<seq>.result=<json>` on an operation.
@@ -137,10 +136,8 @@ pub fn replay_with(
     options: &ReplayOptions,
     seeding: Option<&dyn Seeding>,
 ) -> Result<(ReplayEnd, bool), CliError> {
-    let dir = tempfile::Builder::new()
-        .prefix("reproit-")
-        .tempdir()
-        .map_err(|e| CliError::io("temporary directory", &e))?;
+    let dir = tempfile::Builder::new().prefix("reproit-").tempdir();
+    let dir = dir.map_err(|e| CliError::io("temporary directory", &e))?;
     let token = random_token();
     let mut matcher = Matcher::new(capture);
     matcher.seeded = seeding.is_some();
@@ -256,12 +253,8 @@ fn drive_strict(
         let before = server.divergence_count();
         let named = format!("{} ({})", operation.id, operation.name);
         if let Err(error) = control.run(operation, limit) {
-            return crashed(
-                server,
-                before,
-                &format!("prefix operation {named}: {error}"),
-                log,
-            );
+            let reason = format!("prefix operation {named}: {error}");
+            return crashed(server, before, &reason, log);
         }
         if let Some(reason) = server.divergence_since(before) {
             prefix_divergence.get_or_insert(format!("{named}: {reason}"));

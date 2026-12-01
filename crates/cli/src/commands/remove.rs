@@ -56,10 +56,7 @@ pub fn remove_one(project: &Project, args: &Args) -> Result<RemoveReport, CliErr
     let key = crate::sink::stored_key(&store, id)?.map(|(key, _)| key);
     let stored = key.is_some();
     if !kept && !stored {
-        return Err(CliError::capture(
-            id,
-            "not found in reproit/kept/ or the sink",
-        ));
+        return Err(crate::sink::not_found(id));
     }
     if kept {
         std::fs::remove_file(&kept_path).map_err(|e| CliError::io(kept_path.display(), &e))?;

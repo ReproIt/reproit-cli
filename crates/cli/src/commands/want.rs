@@ -58,11 +58,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         ),
         _ => {}
     }
-    Ok(if answer.capture.is_some() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(1)
-    })
+    Ok(ExitCode::from(u8::from(answer.capture.is_none())))
 }
 
 pub fn want(project: &Project, args: &Args) -> Result<Answer, CliError> {
@@ -104,9 +100,8 @@ fn wait_time(seconds: u64) -> Result<Duration, CliError> {
 /// The capture that answers the entry, once it is in the sink.
 fn answered(store: &Store, key: &str, deadline: Instant) -> Result<Option<CaptureId>, CliError> {
     loop {
-        let entry = store
-            .get(key)?
-            .and_then(|bytes| serde_json::from_slice::<Entry>(&bytes).ok());
+        let bytes = store.get(key)?;
+        let entry = bytes.and_then(|bytes| serde_json::from_slice::<Entry>(&bytes).ok());
         if let Some(capture) = entry.and_then(|entry| entry.capture)
             && store.get(&format!("captures/{capture}.json"))?.is_some()
         {
