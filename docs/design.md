@@ -1227,3 +1227,15 @@ for each.
     `minimize::corpus_key` computes that key, but no command uses it, so
     `keep` keeps every success it is given. This is from an earlier step and
     is in the backlog.
+80. **aws-lc key generation can abort on Windows under parallel tests.** In
+    about one run in three on Windows, the engine test process ended with
+    `0xC0000409`. A debugger stack showed aws-lc 0.47 (the newest release)
+    calling `abort()` while it set up its entropy source for
+    `RsaKeyPair::generate` in a test, with other tests running in parallel.
+    Production never generates RSA keys: it signs with the service account
+    key. A stress test of 16 threads that first use aws-lc randomness, and of
+    16 threads that sign with RSA at the same time, passed 30 of 30 runs on
+    Windows. So the test now makes its key with the pure Rust `rsa` crate (a
+    dev-dependency already in the lock file through `jsonwebtoken`), and
+    aws-lc still verifies the signature. Report it upstream if it appears in
+    production.

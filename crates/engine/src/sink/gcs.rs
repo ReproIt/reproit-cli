@@ -154,12 +154,11 @@ mod tests {
     use super::*;
     use crate::sink::Store;
     use crate::sink::http::stub::{self, Stub};
-    use aws_lc_rs::encoding::AsDer;
-    use aws_lc_rs::rsa::KeySize;
     use aws_lc_rs::signature::{
         KeyPair, RSA_PKCS1_2048_8192_SHA256, RsaKeyPair, UnparsedPublicKey,
     };
     use reproit_record::config::SinkKind;
+    use rsa::pkcs8::EncodePrivateKey as _;
 
     fn store(stub: &Stub, env: &[(&str, &str)]) -> Store {
         let sink = Sink {
@@ -200,10 +199,14 @@ mod tests {
 
     #[test]
     fn service_account_key_signs_a_jwt() {
-        let pair = RsaKeyPair::generate(KeySize::Rsa2048).unwrap();
+        // Made with the pure Rust `rsa` crate: aws-lc key generation can abort
+        // on Windows when tests run in parallel (decision 80).
+        let key = rsa::RsaPrivateKey::new(&mut rand_core::OsRng, 2048).unwrap();
+        let der = key.to_pkcs8_der().unwrap();
+        let pair = RsaKeyPair::from_pkcs8(der.as_bytes()).unwrap();
         let pem = format!(
             "-----BEGIN TEST RSA KEY-----\n{}\n-----END TEST RSA KEY-----\n",
-            STANDARD.encode(pair.as_der().unwrap().as_ref())
+            STANDARD.encode(der.as_bytes())
         );
         let stub = stub::serve(|line| {
             let token = r#"{"access_token":"sa-token","expires_in":3599}"#;
