@@ -52,13 +52,12 @@ pub fn rows(project: &Project, args: &Args) -> Result<Vec<Row>, CliError> {
 }
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
-    print(json, &rows(&Project::find()?, args)?, |rows| {
+    Ok(print(json, &rows(&Project::find()?, args)?, |rows| {
         for row in rows {
             let (id, label, status, route) = (&row.id, row.label.as_str(), row.status, &row.route);
             let error = row.error.as_deref().unwrap_or("");
             println!("{id:<34} {label:<8} {status:>3} {route:<34} {error}");
         }
         println!("{} captures", rows.len());
-    });
-    Ok(ExitCode::SUCCESS)
+    }))
 }

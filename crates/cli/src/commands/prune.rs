@@ -51,11 +51,10 @@ pub fn run(_args: &Args, json: bool) -> Result<ExitCode, CliError> {
             sweep.deleted.push(key);
         }
     }
-    print(json, &sweep, |sweep| {
+    Ok(print(json, &sweep, |sweep| {
         let (moved, deleted, kept) = (sweep.moved.len(), sweep.deleted.len(), sweep.kept);
         println!("deleted {deleted}, kept {kept}, moved {moved} triaged captures ({days} days)");
-    });
-    Ok(ExitCode::SUCCESS)
+    }))
 }
 
 /// Moves each failure under `captures/` whose error identity is in

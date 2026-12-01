@@ -49,10 +49,9 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
     if let Some(identity) = &args.identity {
         let triage = update(&project, identity, args)?;
-        print(json, &triage, |triage| println!("{identity}: {triage:?}"));
-        return Ok(ExitCode::SUCCESS);
+        return Ok(print(json, &triage, |t| println!("{identity}: {t:?}")));
     }
-    print(json, &groups(&project)?, |groups| {
+    Ok(print(json, &groups(&project)?, |groups| {
         for group in groups {
             let state = group.triage.state.as_deref().unwrap_or("open");
             let priority = group.triage.priority.as_deref().unwrap_or("-");
@@ -61,8 +60,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
                 (&group.identity, group.count, &group.route, &group.error);
             println!("{id} {count:>3}x {state:<7} {priority:<4} {assignee:<12} {route} {error}");
         }
-    });
-    Ok(ExitCode::SUCCESS)
+    }))
 }
 
 /// Failure groups, the largest first.

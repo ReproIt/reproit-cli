@@ -19,7 +19,7 @@ pub struct Args {
 }
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
-    print(json, &diff(&Project::find()?, args)?, |diff| {
+    Ok(print(json, &diff(&Project::find()?, args)?, |diff| {
         println!("failures:  {}", diff.failures.join(", "));
         println!("successes: {}", diff.successes.join(", "));
         for difference in &diff.differences {
@@ -30,8 +30,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
             (_, 0) => {}
             (_, omitted) => println!("  {omitted} more differences are not shown"),
         }
-    });
-    Ok(ExitCode::SUCCESS)
+    }))
 }
 
 pub fn diff(project: &Project, args: &Args) -> Result<Diff, CliError> {

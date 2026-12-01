@@ -48,16 +48,14 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
     let captures = selected(&project, &args.ids)?;
     let replay = args.replay.prepare(&project)?;
+    // Text shows each result as soon as it is ready, JSON all at the end.
+    let show: fn(&CheckResult) = if json { |_| {} } else { print_result };
     let mut results = Vec::new();
     for (capture, source) in &captures {
-        let result = check_one(&replay, capture, source, args.seeded)?;
-        if !json {
-            print_result(&result);
-        }
-        results.push(result);
+        results.push(check_one(&replay, capture, source, args.seeded).inspect(show)?);
     }
     let failed = results.iter().filter(|result| result.blocks).count();
-    print(json, &results, |all| {
+    let _ = print(json, &results, |all| {
         println!("{} checked, {failed} failed", all.len());
     });
     Ok(ExitCode::from(u8::from(failed > 0)))
@@ -69,17 +67,16 @@ pub fn check_one(
     source: &Source,
     force_seeded: bool,
 ) -> Result<CheckResult, CliError> {
-    let mut strict = None;
-    if !force_seeded {
-        let (_, comparison, at_state) = replay.run_with(capture, None)?;
-        // A changed database or cache call: seeded replay decides, for any
-        // strict verdict. A changed write in the prefix (a cache delete) leaves
-        // the target reading recorded state that the current code no longer
-        // makes, so even `still_fails` can be wrong.
-        strict = (!at_state).then_some(comparison);
-    }
-    let seeded = strict.is_none();
-    let comparison = strict.map_or_else(|| seeded::check(replay, capture), Ok)?;
+    let strict = || replay.run(capture, None);
+    let strict = (!force_seeded).then(strict).transpose()?;
+    // A changed database or cache call: seeded replay decides, for any strict
+    // verdict. A changed write in the prefix (a cache delete) leaves the
+    // target reading recorded state that the current code no longer makes,
+    // so even `still_fails` can be wrong.
+    let (comparison, seeded) = match strict {
+        Some((_, comparison, false)) => (comparison, false),
+        _ => (seeded::check(replay, capture)?, true),
+    };
     Ok(CheckResult {
         id: capture.id.to_string(),
         label: capture.label,
@@ -93,14 +90,9 @@ pub fn check_one(
 }
 
 fn blocks(project: &Project, verdict: Verdict, source: &Source) -> bool {
-    if project.config.check.block.contains(&verdict) {
-        return true;
-    }
-    let kept = match source {
-        Source::Kept(path) if verdict == Verdict::Stale => path,
-        _ => return false,
-    };
-    commits_since_change(&project.root, kept).is_some_and(|commits| commits > STALE_COMMITS)
+    let stale = |path| commits_since_change(&project.root, path).is_some_and(|c| c > STALE_COMMITS);
+    project.config.check.block.contains(&verdict)
+        || matches!(source, Source::Kept(path) if verdict == Verdict::Stale && stale(path))
 }
 
 /// Commits since the kept file last changed. A check that stays stale this

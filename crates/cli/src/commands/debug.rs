@@ -43,9 +43,7 @@ pub struct Args {
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
     let (capture, _) = sink::load(&project, &args.id)?;
-    let target = &capture.target.id;
-    let overrides = args.set.iter().map(|text| parse_override(text, target));
-    let overrides = overrides.collect::<Result<Vec<_>, _>>()?;
+    let overrides = parse_overrides(&args.set, &capture.target.id)?;
     let mut replay = args.replay.prepare(&project)?;
     let is_node = app::is_node(&project.start_argv()?[0]);
     replay.sandbox &= !is_node;
@@ -62,19 +60,18 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     } else if !args.no_debugger {
         replay.wrapper = debugger()?;
     }
-    let (_, Comparison { verdict, detail }) = replay.run(&capture)?;
+    let (_, Comparison { verdict, detail }, _) = replay.run(&capture, None)?;
     let (id, sandboxed) = (&capture.id, replay.sandbox);
     let report = serde_json::json!({
         "id": id, "verdict": verdict, "detail": detail, "sandboxed": sandboxed,
     });
-    print(json, &report, |_| {
+    Ok(print(json, &report, |_| {
         let label = check::sandbox_label(sandboxed);
         println!("{id} {verdict}{label}: {detail}");
         if args.rr {
             println!("debug the recording with `rr replay`");
         }
-    });
-    Ok(ExitCode::SUCCESS)
+    }))
 }
 
 /// The debugger command that takes the program and its arguments next.
@@ -93,22 +90,25 @@ fn debugger() -> Result<Vec<String>, CliError> {
     Ok(wrapper.map(str::to_owned).to_vec())
 }
 
-/// `effect.<seq>.result=<json>`, or `<operation>.effect.<seq>.result=<json>`.
-pub fn parse_override(text: &str, target: &OperationId) -> Result<Override, CliError> {
+/// Each `effect.<seq>.result=<json>`, or `<operation>.effect.<seq>.result=<json>`.
+pub fn parse_overrides(set: &[String], target: &OperationId) -> Result<Vec<Override>, CliError> {
     const FORM: &str = "effect.<seq>.result=<json>";
-    let (path, result) = split_set(text, FORM)?;
-    let (operation, rest) = match path.rsplit_once(".effect.") {
-        Some((operation, rest)) => (OperationId::try_from(operation.to_owned()), Some(rest)),
-        None => (Ok(target.clone()), path.strip_prefix("effect.")),
+    let parse = |text: &String| {
+        let (path, result) = split_set(text, FORM)?;
+        let (operation, rest) = match path.rsplit_once(".effect.") {
+            Some((operation, rest)) => (OperationId::try_from(operation.to_owned()), Some(rest)),
+            None => (Ok(target.clone()), path.strip_prefix("effect.")),
+        };
+        let operation = operation.map_err(CliError::Usage)?;
+        let seq = rest.and_then(|rest| rest.strip_suffix(".result")?.parse::<u32>().ok());
+        let seq = seq.ok_or_else(|| set_error(text, &format!("expected {FORM}")))?;
+        Ok(Override {
+            operation,
+            seq,
+            result,
+        })
     };
-    let operation = operation.map_err(CliError::Usage)?;
-    let seq = rest.and_then(|rest| rest.strip_suffix(".result")?.parse::<u32>().ok());
-    let seq = seq.ok_or_else(|| set_error(text, &format!("expected {FORM}")))?;
-    Ok(Override {
-        operation,
-        seq,
-        result,
-    })
+    set.iter().map(parse).collect()
 }
 
 fn set_error(text: &str, why: &str) -> CliError {
@@ -132,11 +132,17 @@ mod tests {
     #[test]
     fn overrides_parse() {
         let target = OperationId::try_from("h3".to_owned()).unwrap();
-        let parsed = parse_override("effect.12.result={\"ok\":1}", &target).unwrap();
-        assert_eq!((parsed.operation.as_str(), parsed.seq), ("h3", 12));
-        let other = parse_override("h1.effect.0.result=null", &target).unwrap();
-        assert_eq!(other.operation.as_str(), "h1");
-        assert!(parse_override("effect.x.result=1", &target).is_err());
-        assert!(parse_override("effect.1.result=not json", &target).is_err());
+        let parse = |texts: &[&str]| {
+            let set: Vec<String> = texts.iter().map(|text| (*text).to_owned()).collect();
+            parse_overrides(&set, &target)
+        };
+        let parsed = parse(&["effect.12.result={\"ok\":1}", "h1.effect.0.result=null"]).unwrap();
+        assert_eq!((parsed[0].operation.as_str(), parsed[0].seq), ("h3", 12));
+        assert_eq!((parsed[1].operation.as_str(), parsed[1].seq), ("h1", 0));
+        assert!(parse(&["effect.x.result=1"]).is_err());
+        assert!(parse(&["effect.1.result=not json"]).is_err());
+        // One bad value fails the whole list.
+        assert!(parse(&["effect.1.result=1", "effect.2"]).is_err());
+        assert!(parse(&[]).unwrap().is_empty());
     }
 }

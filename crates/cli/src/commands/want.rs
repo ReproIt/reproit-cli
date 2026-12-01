@@ -44,7 +44,7 @@ pub struct Answer {
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let answer = want(&Project::find()?, args)?;
-    print(json, &answer, |answer| {
+    let _ = print(json, &answer, |answer| {
         let (id, seconds) = (&answer.request_id, answer.waited_ms / 1000);
         match &answer.capture {
             Some(capture) => println!(
@@ -86,12 +86,10 @@ pub fn want(project: &Project, args: &Args) -> Result<Answer, CliError> {
 
 fn wait_time(seconds: u64) -> Result<Duration, CliError> {
     let wait = Duration::from_secs(seconds);
-    if !(WANT_WAIT_MIN..=WANT_WAIT).contains(&wait) {
-        let (least, most) = (WANT_WAIT_MIN.as_secs(), WANT_WAIT.as_secs());
-        let message = format!("--wait must be {least} to {most} seconds");
-        return Err(CliError::Usage(message));
-    }
-    Ok(wait)
+    let (least, most) = (WANT_WAIT_MIN.as_secs(), WANT_WAIT.as_secs());
+    let invalid = || CliError::Usage(format!("--wait must be {least} to {most} seconds"));
+    let valid = (WANT_WAIT_MIN..=WANT_WAIT).contains(&wait);
+    valid.then_some(wait).ok_or_else(invalid)
 }
 
 /// The capture that answers the entry, once it is in the sink.

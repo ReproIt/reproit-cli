@@ -53,15 +53,14 @@ pub struct PortReport {
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
     let replay = args.replay.prepare(&project)?;
-    print(json, &port_one(&replay, args)?, |report| {
+    Ok(print(json, &port_one(&replay, args)?, |report| {
         let (id, verdict, path) = (&report.id, report.verdict, &report.path);
         println!("ported {id} ({verdict}) -> {path}");
         for change in &report.changes {
             let (pointer, before, after) = (&change.pointer, &change.before, &change.after);
             println!("  {pointer}: {before} -> {after}");
         }
-    });
-    Ok(ExitCode::SUCCESS)
+    }))
 }
 
 pub fn port_one(replay: &Replay, args: &Args) -> Result<PortReport, CliError> {
@@ -91,7 +90,7 @@ pub fn port_one(replay: &Replay, args: &Args) -> Result<PortReport, CliError> {
         from: original.id.clone(),
         changes: changes.clone(),
     });
-    let (_, Comparison { verdict, detail }) = replay.run(&ported)?;
+    let (_, Comparison { verdict, detail }, _) = replay.run(&ported, None)?;
     if matches!(verdict, Verdict::Stale | Verdict::Diverged) {
         let reason = format!("not ported: replay gives {verdict}: {detail}");
         return Err(CliError::capture(id, reason));
@@ -157,12 +156,8 @@ fn set_pointer(capture: &mut Value, setting: &str) -> Result<(), CliError> {
 fn diff(before: &Value, after: &Value) -> Vec<PortChange> {
     let mut changes = Vec::new();
     diff_at("", before, after, &mut changes);
-    changes.retain(|change| {
-        let pointer = &change.pointer;
-        !pointer.ends_with("/call_key")
-            && !pointer.ends_with("/body_digest")
-            && !pointer.starts_with("/ported")
-    });
+    let recomputed = |p: &str| p.ends_with("/call_key") || p.ends_with("/body_digest");
+    changes.retain(|change| !recomputed(&change.pointer) && !change.pointer.starts_with("/ported"));
     changes
 }
 

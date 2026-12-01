@@ -105,10 +105,7 @@ pub fn write_kept(project: &Project, capture: &Capture) -> Result<PathBuf, CliEr
 fn pretty_json(canonical: &[u8]) -> Vec<u8> {
     let value = serde_json::from_slice::<serde_json::Value>(canonical);
     let pretty = value.and_then(|value| serde_json::to_vec_pretty(&value));
-    pretty.map_or_else(
-        |_| canonical.to_vec(),
-        |bytes| [bytes, b"\n".to_vec()].concat(),
-    )
+    pretty.map_or_else(|_| canonical.to_vec(), |b| [b, b"\n".to_vec()].concat())
 }
 
 /// The names of the `.json` objects under `prefix`.
@@ -119,12 +116,11 @@ pub fn names(store: &Store, prefix: &str) -> Result<Vec<String>, CliError> {
 
 fn all_ids(project: &Project) -> Result<Vec<String>, CliError> {
     let store = project.store()?;
-    let mut ids = Vec::new();
+    let kept = kept(project)?;
+    let mut ids: Vec<String> = kept.iter().map(|(_, c)| c.id.to_string()).collect();
     for prefix in PREFIXES {
         ids.extend(names(&store, prefix)?);
     }
-    let kept = kept(project)?;
-    ids.extend(kept.iter().map(|(_, capture)| capture.id.to_string()));
     ids.sort();
     ids.dedup();
     Ok(ids)
