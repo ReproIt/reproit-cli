@@ -1582,11 +1582,12 @@ for each.
     budget of 10,100 lines for the three crates, or a trim step like
     decision 74 before step 12 that keeps every behavior. The Rust SDK is
     2,232 lines and `sdk-ts/src` is 2,618, within 4,000 each.
-88. **Five TypeScript unit tests fail on Windows, as at step 10.** On the Windows VM, all new step 11 tests pass (log hooks and
-    call shapes), and the kept checks of both examples replay through the
-    AppContainer as expected (3 `still_fails` and 7 `same` each). Five
-    older tests fail. The test files and the code they exercise are the
-    same as at step 10 (`e35b0b9`):
+88. **Five TypeScript unit tests fail on Windows, as at step 10.** On the
+    Windows VM, all new step 11 tests pass (log hooks and call shapes), and
+    the kept checks of both examples replay through the AppContainer as
+    expected (3 `still_fails` and 7 `same` each). Five older tests fail. The
+    test files and the code they exercise are the same as at step 10
+    (`e35b0b9`):
     - The app frame test builds a POSIX `file://` URL, which Node.js on
       Windows rejects ("File URL path must be absolute").
     - The Express and Fastify round trips replay a fixture under
