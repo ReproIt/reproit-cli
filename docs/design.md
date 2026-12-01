@@ -13,7 +13,8 @@ fix it, and prove the fix with real traffic.
 - Web server backends.
 - Two SDKs: Rust and TypeScript (Node.js). The engine and CLI are Rust.
 - The CLI commands stay the same: `login`, `init`, `list`, `triage`, `debug`,
-  `check`, `keep`, `remove`, `mcp`. One command is added: `port`.
+  `check`, `keep`, `remove`, `mcp`. New commands: `port`, `run`, `want`,
+  `diff`, and `prune`.
 - Replay runs locally and in CI on macOS, Linux, and Windows, with no
   database, network, or secrets. Cloud is optional.
 
@@ -193,8 +194,18 @@ Outcome
   error identity.
 - **Assertion:** the app calls `reproit::fail("negative balance")` (Rust) or
   `reproit.fail("negative balance")` (TypeScript) for a bug that does not
-  raise an error. The capture is a failure.
-- **Success:** sampled per route and status, with a fixed budget per interval.
+  raise an error. The capture is a failure. It is a soft assertion: the
+  response does not change.
+- **Error log:** an error-level log inside an operation is a failure:
+  `tracing::error!` in Rust, and `console.error`, pino, and winston in
+  Node.js. This catches an error that the app catches, logs, and turns into a
+  200 or 4xx. `[capture] error_logs = false` turns it off.
+- **Success:** a success is uploaded only when its path is new. The path is
+  the route, the status, and the sequence of call kinds and call keys with
+  values removed. A repeated path is not uploaded again, so storage follows
+  the number of distinct behaviors, not the traffic. A budget per interval
+  still bounds the uploads.
+- **Wanted request:** see "Wanted requests".
 - **Prefix:** each process keeps a bounded ring buffer of recent operations. A
   failure capture includes it. So every operation is recorded in memory.
   Sampling only decides what is uploaded.
@@ -209,7 +220,13 @@ Outcome
 - **Overhead:** a benchmark of the reference scenario in CI measures the p99
   latency added by `record` mode. The initial target is at most 5 percent for
   the Rust SDK and at most 10 percent for the Node.js SDK, at concurrency 8
-  (decision 47).
+  (decision 47). This p99 gate is the only overhead requirement.
+- **CPU cost:** each step also reports the process CPU per request in
+  `record` mode, because it is steadier than p99. It is a record, not a gate.
+  A step that adds more than 25 us of CPU per request in either SDK states
+  the reason in the decisions log. The crash journal adds about 19 us
+  (Axum) and 14 us (Express). That cost is accepted, because it is the price
+  of a capture that survives a crash (decision 83).
 
 ## Privacy
 
@@ -439,11 +456,45 @@ Replay is deterministic, so every rerun reaches the same point.
 | Perturbation | `reproit debug <id> --set effect.12.result=...` changes one recorded effect, such as a row, the clock, or an HTTP response |
 | Logging | Add print statements and rerun. Any code change works if the dependency calls stay the same |
 
+## Wanted requests
+
+A wrong result with no error, assertion, or error log is not captured. A user
+reports it later, for example "my balance was wrong at 09:14".
+
+- The journal keeps finished operations on local disk in a bounded ring (see
+  "Limits"), not only the in-flight ones. Nothing leaves the instance.
+- `reproit want <request-id>` writes `wanted/<request-id>` to the sink. The
+  request ID comes from the request ID header, which the frontend or a load
+  balancer sets and the app logs.
+- Each process checks `wanted/` at a fixed interval. A process that still has
+  the operation in its ring uploads it as a capture with its prefix, and
+  writes the capture ID back to the wanted entry.
+- `want` waits for a bounded time and then reports the capture, or that no
+  instance still had the request.
+- This uses only the sink, so it works on any cloud and on self-hosted
+  machines, with no network access to the instances.
+
+## Root cause
+
+A capture is evidence, not only a test. `reproit diff` shows what is
+different about the failing requests.
+
+- `reproit diff <failure>` finds the success of the same route whose path is
+  closest, and prints the first differences: input fields, rows of a
+  database result, and dependency responses. For example, every failure got
+  `discount: null` from the coupons query, and the success got a number.
+- `reproit diff <error-identity>` compares all failures of one error identity
+  with the successes of the same route, and prints the values that all
+  failures share and no success has.
+- The diff reads only stored captures. It does no replay.
+- Redacted values compare by digest, so the diff shows that values differ but
+  not the values.
+
 ## Agent tools
 
 `reproit mcp` exposes the same operations as the CLI: list, get, triage,
-replay with overrides, compare, port, keep, and remove. The CLI also prints
-machine-readable output with `--json`.
+replay with overrides, compare, diff, want, port, keep, and remove. The CLI
+also prints machine-readable output with `--json`.
 
 ## Minimize
 
@@ -457,6 +508,11 @@ machine-readable output with `--json`.
 ## Storage
 
 - Raw captures stay in the sink, or in `.reproit/captures/`, which git ignores.
+- Retention: a capture in the sink expires after 30 days, unless a triage
+  item references it. `[sink] retention_days` changes the value. For `s3`,
+  `gcs`, and `azure`, `reproit init` prints the lifecycle rule for the bucket.
+  `reproit prune` deletes expired captures from any sink, and is the method
+  for `dir`.
 - A kept check is the minimized, redacted capture in `reproit/kept/<id>.json`.
   It is committed, so CI and every developer can run it without an account.
 
@@ -473,7 +529,10 @@ All limits are explicit and tested at the boundary. Initial values:
 | Capture file | 8 MiB |
 | Upload buffer per process | 16 captures, 32 MiB |
 | Upload retries per capture | 3 |
-| Journal file per process | 8 MiB |
+| Journal file per process, with the ring of finished operations | 256 MiB |
+| Wanted check interval | 30 seconds |
+| `want` wait | 2 minutes |
+| Capture retention in the sink | 30 days |
 | Disk spool per process | 64 MiB |
 | Upload drain on `SIGTERM` | 5 seconds |
 | Memory pressure threshold | 90% of the cgroup limit |
@@ -504,6 +563,9 @@ All limits are explicit and tested at the boundary. Initial values:
 - A crash is lost when the supervisor is not used, the platform kills the
   whole container before memory pressure is detected, and the restart gets a
   new filesystem.
+- `want` finds a request only while its instance runs and the request is
+  still in the ring. On a busy instance the ring holds minutes of traffic, not
+  days.
 - Serverless functions (AWS Lambda, Vercel functions) are out of scope. They
   freeze or stop the process after the response, so the upload and the
   journal are not reliable.
@@ -698,6 +760,8 @@ Rules:
 10. Capture in any deployment: the journal, `reproit run`, the spool,
     shutdown drain, the `s3`, `gcs`, `azure`, and `dir` sinks with their
     platform credentials, and replay of crashes.
+11. Finding bugs: error logs as failures, success upload by new path, the
+    finished-operation ring with `want`, retention with `prune`, and `diff`.
 
 Done when:
 
@@ -710,6 +774,9 @@ Done when:
 - A request that panics, segfaults, gets `SIGKILL`, or runs out of memory
   gives a capture that replays as `still_fails`, both with and without
   `reproit run`, in a container with a memory limit.
+- A request the app catches and logs as an error gives a failure capture.
+- `want` returns a past request that no rule flagged, and it replays.
+- `diff` names the field that separates the failures from the successes.
 - Source size stays within budget, tests excluded: `reproit-record`,
   `reproit-engine`, and the CLI at most 9,000 lines together (8,000 before
   step 10 added the journal and the supervisor). Each SDK at most 4,000
@@ -1251,8 +1318,7 @@ for each.
     same. So the journal adds about 19 us (Axum) and 14 us (Express) per
     request, the serialization of each record. This conflicts with "overhead
     not worse than the decision 47 baseline": single p99 gate runs on this
-    loaded machine passed and failed for both apps. The owner decides
-    between the crash guarantee and that target.
+    loaded machine passed and failed for both apps. Decision 83 settles it.
 82. **Journal writes are made cheap.** The Rust SDK serializes each effect
     record from references, outside the state lock, so concurrent requests
     do not wait on it (it had cloned each result under the lock: +34 us).
@@ -1267,3 +1333,11 @@ for each.
     matching. Old `$date` values still decode. The Express middleware
     reads the request headers once. Together these removed about half of
     the journal's cost.
+83. **The crash guarantee is kept, and the overhead requirement is the p99
+    gate.** The owner chose this over a relaxed journal rule and over a hook
+    redesign. The rule "not worse than the decision 47 baseline" is removed,
+    because single p99 runs vary by more than 20 points and cannot detect a
+    change of a few microseconds. The requirement is now the decision 47 p99
+    gate (median of 10 interleaved runs). The CPU per request is reported
+    for each step (see "Capture"). The backlog item to cut the encoding
+    cost stays open.
