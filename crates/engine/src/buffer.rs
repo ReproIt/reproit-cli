@@ -139,18 +139,13 @@ impl Recorder {
     ) -> Result<Recorder, String> {
         let revision = record_revision(revision)?;
         let config_path = config_path();
-        let config = if config_path.exists() {
-            Some(Config::load(&config_path).map_err(|error| error.to_string())?)
-        } else {
-            None
-        };
-        let root = config_path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        let loaded = config_path.exists().then(|| Config::load(&config_path));
+        let config = loaded.transpose().map_err(|error| error.to_string())?;
+        let parent = config_path.parent().filter(|p| !p.as_os_str().is_empty());
+        let root = parent.unwrap_or(Path::new("."));
         let sink = config.as_ref().and_then(|c| c.sink.as_ref());
-        let store = Store::open(sink, &root).map_err(|error| error.to_string())?;
-        let wanted_store = Store::open(sink, &root).ok();
+        let store = Store::open(sink, root).map_err(|error| error.to_string())?;
+        let wanted_store = Store::open(sink, root).ok();
         let fault = match std::env::var("REPROIT_FAULT").as_deref() {
             Ok("begin") => Some(Fault::Begin),
             Ok("effect") => Some(Fault::Effect),
@@ -191,7 +186,6 @@ impl Recorder {
         }
     }
 
-    /// This process's crash journal, when it could be created.
     pub fn journal(&self) -> Option<&Journal> {
         self.journal.as_ref()
     }
@@ -242,10 +236,7 @@ impl Recorder {
     /// spool is empty. Otherwise it stays for a later reader, as before.
     pub fn finish_clean(&self, keep: bool) {
         self.mark_clean();
-        let open = self
-            .state
-            .lock()
-            .map_or(true, |state| !state.open.is_empty());
+        let open = self.state.lock().map_or(true, |s| !s.open.is_empty());
         let keep = keep || open || self.fatal_seen.load(Ordering::Relaxed);
         if let Some(journal) = &self.journal
             && !keep
@@ -257,18 +248,16 @@ impl Recorder {
 
     /// Queues crash captures from a journal. Returns how many were queued.
     pub fn submit_crashes(&self, crashes: Vec<CrashCapture>) -> usize {
-        crashes
-            .into_iter()
-            .filter_map(|crash| {
-                let mut capture =
-                    self.assemble(crash.startup, crash.earlier, crash.target, crash.incomplete)?;
-                capture.revision = Revision::try_from(crash.meta.revision).ok()?;
-                capture.runtime = crash.meta.runtime;
-                capture.sdk_version = crash.meta.sdk_version;
-                capture.crash = Some(crash.crash);
-                self.submit(capture)
-            })
-            .count()
+        let submit = |crash: CrashCapture| {
+            let mut capture =
+                self.assemble(crash.startup, crash.earlier, crash.target, crash.incomplete)?;
+            capture.revision = Revision::try_from(crash.meta.revision).ok()?;
+            capture.runtime = crash.meta.runtime;
+            capture.sdk_version = crash.meta.sdk_version;
+            capture.crash = Some(crash.crash);
+            self.submit(capture)
+        };
+        crashes.into_iter().filter_map(submit).count()
     }
 
     pub fn begin(&self, id: OperationId, name: String, parent: Option<OperationId>, input: Input) {
@@ -287,8 +276,7 @@ impl Recorder {
             self.mark_incomplete(&id, reason);
         }
         let mut open = Open::new(name, parent, Some(input));
-        open.incomplete = incomplete;
-        open.started_us = Some(started_us);
+        (open.incomplete, open.started_us) = (incomplete, Some(started_us));
         if let Ok(mut state) = self.state.lock() {
             state.open.insert(id, open);
         }
@@ -391,7 +379,6 @@ impl Recorder {
         self.uploader.uploaded()
     }
 
-    /// The uploader, for the shutdown drain.
     pub fn uploader(&self) -> &Uploader {
         &self.uploader
     }
@@ -417,16 +404,12 @@ impl Recorder {
         let now = Instant::now();
         if status >= 500 || error.is_some() {
             let key = error.map_or_else(|| format!("{name}:{status}"), ErrorIdentity::key);
-            return self
-                .sampler
-                .lock()
-                .is_ok_and(|mut s| s.allow_failure(&key, now));
+            let mut sampler = self.sampler.lock();
+            return (sampler.as_mut()).is_ok_and(|s| s.allow_failure(&key, now));
         }
         let path = path_digest(name, status, &shapes());
         let mut sampler = self.sampler.lock();
-        sampler
-            .as_mut()
-            .is_ok_and(|s| s.allow_success(name, status, path, now))
+        (sampler.as_mut()).is_ok_and(|s| s.allow_success(name, status, path, now))
     }
 
     /// Captures `target` with the startup operation and the earlier operations
@@ -444,7 +427,6 @@ impl Recorder {
         self.submit(capture)
     }
 
-    /// Uploads a request that `reproit want` asked for.
     pub(crate) fn submit_wanted(&self, wanted: journal::Wanted) -> Option<CaptureId> {
         let (startup, earlier) = (wanted.startup, wanted.earlier);
         let mut capture = self.assemble(startup, earlier, wanted.target, wanted.incomplete)?;
@@ -463,16 +445,11 @@ impl Recorder {
             .into_iter()
             .filter(|operation| operation.id != target.id)
             .partition(|operation| operation.kind() == OperationKind::Task);
-        let mut known: HashSet<OperationId> = prefix
-            .iter()
-            .chain([&target, &startup])
-            .map(|operation| operation.id.clone())
-            .collect();
+        let all = prefix.iter().chain([&target, &startup]);
+        let mut known: HashSet<OperationId> = all.map(|op| op.id.clone()).collect();
         let mut children: Vec<Operation> = Vec::new();
         for task in tasks {
-            if let Some(parent) = &task.parent
-                && known.contains(parent)
-            {
+            if task.parent.as_ref().is_some_and(|p| known.contains(p)) {
                 known.insert(task.id.clone());
                 children.push(task);
             }
@@ -569,11 +546,10 @@ fn push_ring(state: &mut State, operation: Operation) {
     let size = estimated_size(&operation);
     state.ring.push_back((operation, size));
     state.ring_bytes += size;
-    while state.ring.len() > PREFIX_OPERATIONS || state.ring_bytes > PREFIX_BYTES {
-        match state.ring.pop_front() {
-            Some((_, removed)) => state.ring_bytes -= removed,
-            None => break,
-        }
+    while (state.ring.len() > PREFIX_OPERATIONS || state.ring_bytes > PREFIX_BYTES)
+        && let Some((_, removed)) = state.ring.pop_front()
+    {
+        state.ring_bytes -= removed;
     }
 }
 
@@ -596,8 +572,8 @@ fn estimated_size(operation: &Operation) -> usize {
     256 + operation.name.len() + input + effects + outcome
 }
 
-fn sum<T>(items: &[T], size: impl Fn(&T) -> usize) -> usize {
-    items.iter().map(size).sum()
+fn sum<I: IntoIterator>(items: I, size: impl Fn(I::Item) -> usize) -> usize {
+    items.into_iter().map(size).sum()
 }
 
 fn headers_size(headers: &[(String, String)]) -> usize {
@@ -629,12 +605,7 @@ fn value_size(value: &Value) -> usize {
     match value {
         Value::String(text) => text.len() + 2,
         Value::Array(items) => sum(items, value_size) + 2,
-        Value::Object(map) => {
-            2 + map
-                .iter()
-                .map(|(key, item)| key.len() + 4 + value_size(item))
-                .sum::<usize>()
-        }
+        Value::Object(map) => 2 + sum(map, |(key, item)| key.len() + 4 + value_size(item)),
         _ => 8,
     }
 }

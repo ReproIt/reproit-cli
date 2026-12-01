@@ -105,6 +105,8 @@ pub(super) fn read_small(path: &str) -> Result<String, String> {
 }
 
 pub(super) type Expiring<T> = (T, Option<SystemTime>);
+/// A fetched credential and its expiry, or why it could not be fetched.
+pub(super) type Fetched<T> = Result<Expiring<T>, String>;
 
 /// The credential of one cloud, fetched again `REFRESH_BEFORE` it expires.
 /// An error names the cloud and never holds a secret.
@@ -115,10 +117,7 @@ impl<T: Clone> Cached<T> {
         Cached(cloud, Mutex::new(None))
     }
 
-    pub(super) fn get(
-        &self,
-        fetch: impl FnOnce() -> Result<Expiring<T>, String>,
-    ) -> Result<T, String> {
+    pub(super) fn get(&self, fetch: impl FnOnce() -> Fetched<T>) -> Result<T, String> {
         let mut cached = self.1.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((value, expiry)) = cached.as_ref()
             && expiry.is_none_or(|at| at > SystemTime::now() + REFRESH_BEFORE)
@@ -130,13 +129,13 @@ impl<T: Clone> Cached<T> {
     }
 }
 
-pub(super) fn bearer(request: RequestBuilder, from: &str) -> Result<Expiring<String>, String> {
+pub(super) fn bearer(request: RequestBuilder, from: &str) -> Fetched<String> {
     bearer_token(&credential(request).map_err(|e| format!("{from}: {e}"))?)
 }
 
 /// An OAuth token response from GCP or Azure: `access_token`, and
 /// `expires_in` or `expires_on` in seconds as a number or a string.
-pub(super) fn bearer_token(body: &[u8]) -> Result<Expiring<String>, String> {
+pub(super) fn bearer_token(body: &[u8]) -> Fetched<String> {
     let value: serde_json::Value =
         serde_json::from_slice(body).map_err(|_| "the token response is not JSON".to_owned())?;
     let token = (value["access_token"].as_str())
@@ -164,10 +163,8 @@ pub(super) fn parse_utc(text: &str) -> Option<SystemTime> {
     let num = |range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
     let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
     let (hour, minute, second) = (num(11..13)?, num(14..16)?, num(17..19)?);
-    if !shape || !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59
-    {
-        return None;
-    }
+    let valid = shape && (1..=12).contains(&month) && (1..=31).contains(&day);
+    (valid && hour <= 23 && minute <= 59).then_some(())?;
     // Days from 1970-01-01 to the date in the proleptic Gregorian calendar.
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
@@ -192,20 +189,19 @@ pub(super) fn xml_values(xml: &str, tag: &str) -> Vec<String> {
     values.map(unescape).collect()
 }
 
-pub(super) fn xml_value(xml: &str, tag: &str) -> String {
-    xml_values(xml, tag).into_iter().next().unwrap_or_default()
-}
-
 /// Percent-encodes all bytes except the unreserved ones, and `/` when
 /// `keep_slash` is true.
 pub(super) fn encode(text: &str, keep_slash: bool) -> String {
     let keep = |b: u8| b.is_ascii_alphanumeric() || b"-_.~".contains(&b) || keep_slash && b == b'/';
-    let mut encoded = String::new();
-    for b in text.bytes() {
-        let kept = keep(b).then(|| char::from(b).to_string());
-        encoded += &kept.unwrap_or_else(|| format!("%{b:02X}"));
-    }
-    encoded
+    let (kept, escaped) = (|b| char::from(b).to_string(), |b| format!("%{b:02X}"));
+    let byte = |b| if keep(b) { kept(b) } else { escaped(b) };
+    text.bytes().map(byte).collect()
+}
+
+/// `&name=value` with the value percent-encoded, or nothing without a value.
+pub(super) fn param(name: &str, value: Option<&str>) -> String {
+    let encoded = value.map(|value| format!("&{name}={}", encode(value, false)));
+    encoded.unwrap_or_default()
 }
 
 #[cfg(test)]

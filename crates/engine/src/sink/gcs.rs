@@ -9,7 +9,7 @@ use reproit_record::config::Sink;
 use reqwest::Method;
 use reqwest::blocking::RequestBuilder;
 
-use super::http::{self, Cached, Env, Expiring, Response, encode, http_url};
+use super::http::{self, Cached, Env, Fetched, Response, encode, http_url, param};
 use super::{Opened, Page, Remote};
 
 const SCOPE: &str = "https://www.googleapis.com/auth/devstorage.read_write";
@@ -65,10 +65,8 @@ impl Remote for GcsStore {
 
     fn list(&self, prefix: &str, token: Option<&str>) -> Response {
         let (endpoint, bucket, prefix) = (&self.endpoint, &self.bucket, encode(prefix, false));
-        let mut url = format!("{endpoint}/storage/v1/b/{bucket}/o?prefix={prefix}");
-        if let Some(token) = token {
-            url = format!("{url}&pageToken={}", encode(token, false));
-        }
+        let token = param("pageToken", token);
+        let url = format!("{endpoint}/storage/v1/b/{bucket}/o?prefix={prefix}{token}");
         self.send(Method::GET, &url, &[])
     }
 
@@ -92,7 +90,7 @@ impl Remote for GcsStore {
 
 /// Application Default Credentials: a service account key file, or the
 /// metadata server of GCE, GKE, and Cloud Run.
-fn gcp_token(env: &Env) -> Result<Expiring<String>, String> {
+fn gcp_token(env: &Env) -> Fetched<String> {
     if let Some(path) = env("GOOGLE_APPLICATION_CREDENTIALS") {
         return http::bearer(service_account(&path)?, "token endpoint");
     }

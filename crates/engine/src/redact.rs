@@ -103,11 +103,10 @@ impl Redactor {
         mac.update(secret.as_bytes());
         let hex = hex::encode(mac.finalize().into_bytes());
         let name = format!("{MASK_PREFIX}{}", &hex[..MASK_HEX_CHARS]);
+        let scheme_char = |c: char| c.is_ascii_alphanumeric() || c == '+';
         if let Some((scheme, _)) = secret.split_once("://")
             && !scheme.is_empty()
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '+')
+            && scheme.chars().all(scheme_char)
         {
             return format!("{scheme}://{name}.invalid");
         }
@@ -119,31 +118,26 @@ impl Redactor {
 
     /// Returns the capture with every secret masked.
     pub fn redact(&self, mut capture: Capture) -> Capture {
+        // First the rule-based masks, which also collect every secret value.
         let mut secrets = Secrets::default();
         for operation in operations_mut(&mut capture) {
-            self.mask_paths_and_collect(operation, &mut secrets);
+            if let Input::Http { headers, body, .. } = &mut operation.input {
+                self.mask_parts(headers, body, &mut secrets);
+            }
+            let outcome = &mut operation.outcome;
+            self.mask_parts(&mut outcome.headers, &mut outcome.body, &mut secrets);
+            for effect in &mut operation.effects {
+                self.mask_effect(&mut effect.call, &mut effect.result, &mut secrets);
+            }
         }
         let expected = &mut capture.expected;
         self.mask_parts(&mut expected.headers, &mut expected.body, &mut secrets);
-        let scrub = secrets.into_scrub(&|text| (self.mask(text), digest(text.as_bytes())));
+        let scrub = secrets.into_scrub(self);
         for operation in operations_mut(&mut capture) {
             scrub.operation(operation);
         }
         scrub.outcome(&mut capture.expected);
         capture
-    }
-
-    /// Masks the configured body paths and secret headers in place, and
-    /// collects every secret value for the scrub pass.
-    fn mask_paths_and_collect(&self, operation: &mut Operation, secrets: &mut Secrets) {
-        if let Input::Http { headers, body, .. } = &mut operation.input {
-            self.mask_parts(headers, body, secrets);
-        }
-        let outcome = &mut operation.outcome;
-        self.mask_parts(&mut outcome.headers, &mut outcome.body, secrets);
-        for effect in &mut operation.effects {
-            self.mask_effect(&mut effect.call, &mut effect.result, secrets);
-        }
     }
 
     fn mask_effect(&self, call: &mut Call, result: &mut Value, secrets: &mut Secrets) {
@@ -156,9 +150,19 @@ impl Redactor {
             Call::Env { name }
                 if !PLAIN_ENV.contains(&name.as_str()) && !self.keep_env.contains(name) =>
             {
-                mask_env_result(self, result, secrets);
+                self.mask_env_result(result, secrets);
             }
             _ => {}
+        }
+    }
+
+    fn mask_env_result(&self, result: &mut Value, secrets: &mut Secrets) {
+        if let Some(Value::String(text)) = result.get_mut("ok").and_then(|ok| ok.get_mut("value")) {
+            secrets.add(text, true);
+            if let Some(password) = url_password(text) {
+                secrets.add(password, false);
+            }
+            *text = self.mask(text);
         }
     }
 
@@ -172,7 +176,7 @@ impl Redactor {
     fn mask_header(&self, name: &str, value: &mut String, secrets: &mut Secrets) {
         if is_secret_header(name) {
             for secret in header_secrets(name, value) {
-                secrets.add(&secret);
+                secrets.add(&secret, false);
                 *value = value.replace(&secret, &self.mask(&secret));
             }
         }
@@ -224,18 +228,8 @@ impl Redactor {
             Value::Null => return,
             other => other.to_string(),
         };
-        secrets.add(&text);
+        secrets.add(&text, false);
         *value = Value::String(self.mask(&text));
-    }
-}
-
-fn mask_env_result(redactor: &Redactor, result: &mut Value, secrets: &mut Secrets) {
-    if let Some(Value::String(text)) = result.get_mut("ok").and_then(|ok| ok.get_mut("value")) {
-        add_to(&mut secrets.env, text);
-        if let Some(password) = url_password(text) {
-            secrets.add(password);
-        }
-        *text = redactor.mask(text);
     }
 }
 
@@ -299,39 +293,37 @@ struct Secrets {
 }
 
 impl Secrets {
-    fn add(&mut self, text: &str) {
-        add_to(&mut self.everywhere, text);
+    /// Adds a secret that is not a mask yet, to `env` when `env_only`.
+    fn add(&mut self, text: &str, env_only: bool) {
+        if !text.is_empty() && !is_masked(text) {
+            let set = if env_only {
+                &mut self.env
+            } else {
+                &mut self.everywhere
+            };
+            set.insert(text.to_owned());
+        }
     }
 
-    /// `mask` gives the mask and the digest of a secret.
-    fn into_scrub(self, mask: &dyn Fn(&str) -> (String, String)) -> Scrub {
+    fn into_scrub(self, redactor: &Redactor) -> Scrub {
         let all: BTreeSet<&String> = self.everywhere.iter().chain(&self.env).collect();
         let pairs = |set: Vec<&String>| {
             let mut pairs: Vec<(String, String)> = set
                 .into_iter()
                 .filter(|secret| secret.chars().count() >= MIN_SCRUB_CHARS)
-                .map(|secret| (secret.clone(), mask(secret).0))
+                .map(|secret| (secret.clone(), redactor.mask(secret)))
                 .collect();
             // Longer secrets first, so a secret that contains another one is
             // replaced whole.
             pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
             pairs
         };
+        let digest_mask = |secret: &&String| (digest(secret.as_bytes()), redactor.mask(secret));
         Scrub {
             everywhere: pairs(self.everywhere.iter().collect()),
             in_effects: pairs(all.iter().copied().collect()),
-            digests: all
-                .iter()
-                .map(|secret| mask(secret))
-                .map(|(mask, digest)| (digest, mask))
-                .collect(),
+            digests: all.iter().map(digest_mask).collect(),
         }
-    }
-}
-
-fn add_to(set: &mut BTreeSet<String>, text: &str) {
-    if !text.is_empty() && !is_masked(text) {
-        set.insert(text.to_owned());
     }
 }
 
@@ -370,20 +362,16 @@ impl Scrub {
         }
     }
 
-    fn effect(&self, call: &mut Call, result: &mut Value) {
-        self.call(call);
-        if !matches!(call.kind(), EffectKind::Random | EffectKind::Clock) {
-            scrub_value(result, &self.in_effects);
-        }
-    }
-
     fn outcome(&self, outcome: &mut Outcome) {
         scrub_parts(&mut outcome.headers, &mut outcome.body, &self.everywhere);
         outcome.body_digest = outcome.body.digest();
     }
 
-    fn call(&self, call: &mut Call) {
+    fn effect(&self, call: &mut Call, result: &mut Value) {
         let pairs = &self.in_effects;
+        if !matches!(call.kind(), EffectKind::Random | EffectKind::Clock) {
+            scrub_value(result, pairs);
+        }
         match call {
             Call::Http {
                 url, headers, body, ..

@@ -9,11 +9,11 @@ use aws_sigv4::sign::v4;
 use reproit_record::config::Sink;
 use reqwest::Method;
 
-use super::http::{self, Cached, Env, Expiring, Response, credential, encode, http_url};
-use super::http::{xml_value, xml_values};
+use super::http::{self, Cached, Env, Expiring, Response, credential, encode, http_url, param};
+use super::http::{Fetched, xml_values};
 use super::{Opened, Page, Remote};
 
-type Found = Result<Expiring<Credentials>, String>;
+type Found = Fetched<Credentials>;
 
 /// An S3-compatible bucket. Requests use path-style URLs and `SigV4` header
 /// signing.
@@ -68,11 +68,8 @@ impl Remote for S3Store {
     }
 
     fn list(&self, prefix: &str, token: Option<&str>) -> Response {
-        let prefix = encode(prefix, false);
-        let mut url = format!("{}?list-type=2&prefix={prefix}", self.bucket_url);
-        if let Some(token) = token {
-            url = format!("{url}&continuation-token={}", encode(token, false));
-        }
+        let (prefix, token) = (encode(prefix, false), param("continuation-token", token));
+        let url = format!("{}?list-type=2&prefix={prefix}{token}", self.bucket_url);
         self.send(&Method::GET, &url, &[])
     }
 
@@ -117,10 +114,8 @@ fn issue(id: String, secret: String, token: Option<String>, at: Option<&str>) ->
     }
     let expiry = at.map(|at| http::parse_utc(at).ok_or("the expiration is not a UTC time"));
     let expiry = expiry.transpose()?;
-    Ok((
-        Credentials::new(id, secret, token, expiry, "reproit"),
-        expiry,
-    ))
+    let credentials = Credentials::new(id, secret, token, expiry, "reproit");
+    Ok((credentials, expiry))
 }
 
 /// Static keys from the shared credentials file. Other profile kinds (SSO,
@@ -167,14 +162,10 @@ fn web_identity(env: &Env, file: &str, role: &str, region: &str) -> Found {
     );
     let body = credential(http::post_form(format!("{sts}/"), form)?)?;
     let xml = String::from_utf8_lossy(&body);
-    let value = |tag| xml_value(&xml, tag);
+    let value = |tag| xml_values(&xml, tag).into_iter().next().unwrap_or_default();
     let (id, secret) = (value("AccessKeyId"), value("SecretAccessKey"));
-    issue(
-        id,
-        secret,
-        Some(value("SessionToken")),
-        Some(&value("Expiration")),
-    )
+    let (token, at) = (value("SessionToken"), value("Expiration"));
+    issue(id, secret, Some(token), Some(&at))
 }
 
 fn json_credentials(body: &[u8]) -> Found {
