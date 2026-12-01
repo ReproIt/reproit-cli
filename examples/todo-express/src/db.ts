@@ -9,6 +9,7 @@ export type Todo = { id: number; userId: number; title: string; done: boolean; c
 export type Attachment = { id: number; objectKey: string; contentType: string | null };
 export type JobTodo = { email: string; title: string };
 export type Stats = { total: number; done: number };
+export type Coupon = { code: string; discount: number | null };
 
 const MIGRATION = `
 CREATE TABLE IF NOT EXISTS users (
@@ -32,6 +33,8 @@ CREATE TABLE IF NOT EXISTS attachments (
   content_type TEXT,
   size BIGINT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS coupons (code TEXT PRIMARY KEY, discount INTEGER);
+INSERT INTO coupons (code, discount) VALUES ('SAVE10', 10), ('SAVE20', 20), ('LEGACY', NULL), ('SPRING', NULL) ON CONFLICT (code) DO NOTHING;
 `;
 
 // Postgres returns BIGINT and COUNT as strings. Ids cross the API as numbers.
@@ -201,6 +204,14 @@ export async function findJobTodo(todoId: number, userId: number): Promise<JobTo
     "SELECT u.email, t.title FROM todos t JOIN users u ON u.id = t.user_id " +
       "WHERE t.id = $1 AND t.user_id = $2",
     [todoId, userId],
+  );
+  return result.rows[0] ?? null;
+}
+
+export async function findCoupon(code: string): Promise<Coupon | null> {
+  const result = await client().query<Coupon>(
+    "SELECT code, discount FROM coupons WHERE code = $1",
+    [code],
   );
   return result.rows[0] ?? null;
 }

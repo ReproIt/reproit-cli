@@ -301,6 +301,14 @@ pub fn record_capture(capture_json: String) {
     }
 }
 
+/// Whether an error-level log fails its operation: `[capture] error_logs`
+/// from `reproit.toml`. Both modes read it, so replay counts the same
+/// failures as record mode.
+#[napi]
+pub fn error_logs() -> bool {
+    reproit_engine::buffer::capture_rules().error_logs
+}
+
 /// The limits the SDK's ring of recent operations keeps, as JSON.
 #[napi]
 pub fn limits() -> String {
