@@ -26,7 +26,7 @@ use crate::commands::{
 
 /// Replay production failures and successes locally.
 #[derive(Parser, Debug)]
-#[command(name = "reproit", version, verbatim_doc_comment)]
+#[command(name = "reproit", bin_name = "reproit", version, verbatim_doc_comment)]
 struct Cli {
     /// Print machine-readable JSON.
     #[arg(long, global = true)]

@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use reproit_engine::compare::Comparison;
+use reproit_engine::compare::{Comparison, ReplayEnd};
 use reproit_engine::seed::{Plan, Recorded, SCHEMA_QUERY, Schema};
 use reproit_engine::serve::{
     ENV_SEEDED_DATABASE, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS, SeededCalls,
@@ -37,35 +37,50 @@ const POSTGRES_FAST: &str = "-c fsync=off -c synchronous_commit=off -c full_page
 /// `redis-server` without persistence.
 const REDIS_ARGS: [&str; 4] = ["--save", "", "--appendonly", "no"];
 
-pub fn check(replay: &Replay, capture: &Capture) -> Result<Comparison, CliError> {
+/// The verdict of seeded replay, with the end of the last run.
+pub fn check(
+    replay: &Replay,
+    capture: &Capture,
+) -> Result<(Option<ReplayEnd>, Comparison), CliError> {
     if cfg!(windows) {
         let detail = "seeded replay does not run on Windows (decision 97)";
-        return Ok(verdict(Verdict::Unsupported, detail.into()));
+        return Ok((None, verdict(Verdict::Unsupported, detail.into())));
     }
     let recorded = Recorded::of(capture);
     let major = recorded.major.unwrap_or(DEFAULT_MAJOR);
     let servers = Servers::start(&replay.project.config.seeded, major, true)?;
+    // The schema command runs once, into the template every run copies.
+    servers.psql("postgres", &format!("CREATE DATABASE {TEMPLATE};"))?;
+    if let Some(command) = &replay.project.config.seeded.migrate {
+        let mut migrate = app::shell(replay.project, command);
+        migrate.env("DATABASE_URL", servers.url(TEMPLATE));
+        output(&mut migrate, "", "[seeded] migrate")?;
+    }
     let runs = if overlaps(capture) { SEEDED_RUNS } else { 1 };
     let started = Instant::now();
     let (mut passed, mut last) = (0, None);
     while passed < runs && started.elapsed() < SEEDED_TIME {
-        let mut comparison = one_run(replay, capture, &servers, &recorded, passed)?;
+        let (end, mut comparison) = one_run(replay, capture, &servers, &recorded, passed)?;
         passed += 1;
         if !matches!(comparison.verdict, Verdict::Fixed | Verdict::Same) {
             comparison.detail = format!("{} (seeded run {passed} of {runs})", comparison.detail);
-            return Ok(comparison);
+            return Ok((Some(end), comparison));
         }
-        last = Some(comparison);
+        last = Some((end, comparison));
     }
-    let last = last.ok_or_else(|| CliError::Replay("seeded replay ran out of time".into()))?;
+    let (end, last) =
+        last.ok_or_else(|| CliError::Replay("seeded replay ran out of time".into()))?;
     let (detail, limit) = (&last.detail, SEEDED_TIME.as_secs());
     let detail = match passed {
         1 => format!("{detail} (seeded)"),
         _ if passed == runs => format!("{detail} (seeded, all {runs} runs)"),
         _ => format!("{detail} (seeded, {passed} of {runs} runs in the {limit} s limit)"),
     };
-    Ok(Comparison { detail, ..last })
+    Ok((Some(end), Comparison { detail, ..last }))
 }
+
+/// The database that `[seeded] migrate` fills once and each run copies.
+const TEMPLATE: &str = "seed_template";
 
 fn verdict(verdict: Verdict, detail: String) -> Comparison {
     Comparison { verdict, detail }
@@ -85,22 +100,20 @@ fn one_run(
     servers: &Servers,
     recorded: &Recorded,
     index: usize,
-) -> Result<Comparison, CliError> {
+) -> Result<(ReplayEnd, Comparison), CliError> {
     let database = format!("run{index}");
-    servers.psql("postgres", &format!("CREATE DATABASE {database};"))?;
+    servers.psql(
+        "postgres",
+        &format!("CREATE DATABASE {database} TEMPLATE {TEMPLATE};"),
+    )?;
     servers.redis("FLUSHALL\n")?;
-    if let Some(command) = &replay.project.config.seeded.migrate {
-        let mut migrate = app::shell(replay.project, command);
-        migrate.env("DATABASE_URL", servers.url(&database));
-        output(&mut migrate, "", "[seeded] migrate")?;
-    }
     let mut run = Run {
         servers,
         recorded,
         database,
         state: RunState::default(),
     };
-    let (_, comparison, _) = replay.run(capture, Some(&mut run))?;
+    let (end, comparison, _) = replay.run(capture, Some(&mut run))?;
     let RunState { seeded, calls, .. } = run.state;
     let incomplete = match seeded {
         Some(Err(reason)) => return Err(CliError::Replay(format!("seeded replay: {reason}"))),
@@ -110,8 +123,8 @@ fn one_run(
     };
     let decided = matches!(comparison.verdict, Verdict::Diverged | Verdict::Unsupported);
     match incomplete.filter(|_| !decided) {
-        Some(detail) => Ok(verdict(Verdict::Incomplete, detail)),
-        None => Ok(comparison),
+        Some(detail) => Ok((end, verdict(Verdict::Incomplete, detail))),
+        None => Ok((end, comparison)),
     }
 }
 
@@ -161,6 +174,13 @@ impl Run<'_> {
         let seeded = psql(SCHEMA_QUERY).and_then(|text| {
             let schema = Schema::parse(&text).map_err(CliError::Replay)?;
             let plan = self.recorded.plan(&schema);
+            if let Some(table) = &plan.missing {
+                return Err(CliError::Replay(format!(
+                    "the seeded database has no table {table} after the app's startup. An app \
+                     that does not create its schema at startup needs [seeded] migrate in \
+                     reproit.toml, for example migrate = \"npx prisma migrate deploy\""
+                )));
+            }
             psql(&plan.sql)?;
             if !plan.redis.is_empty() {
                 self.servers.redis(&plan.redis)?;

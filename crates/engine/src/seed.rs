@@ -117,6 +117,8 @@ pub struct Plan {
     pub redis: String,
     /// Why the seeded state cannot be written in full.
     pub incomplete: Option<String>,
+    /// A table the capture read that the seeded schema lacks.
+    pub missing: Option<String>,
     full: BTreeSet<String>,
     /// For each table, each seeded row by its primary key.
     seeded: BTreeMap<String, BTreeMap<Vec<String>, Map<String, Value>>>,
@@ -202,6 +204,9 @@ impl Recorded {
             ..Plan::default()
         };
         for (table, columns) in &self.rows {
+            if !schema.tables.contains_key(table) {
+                plan.missing.get_or_insert_with(|| table.clone());
+            }
             let Some(key) = schema.row_key(table, columns) else {
                 continue;
             };

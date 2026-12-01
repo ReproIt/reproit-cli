@@ -40,7 +40,9 @@ your entry file. For Rust it writes `clippy.toml` and a `build.rs`.
 
 ## Node.js (Express or Fastify)
 
-Import the SDK first in your entry file, then add the middleware:
+The SDK is an ES module (`"type": "module"` in your `package.json`). Import
+it first in your entry file, then add the middleware. Recording is the
+default mode once the SDK loads. `REPROIT_MODE=off` turns it off.
 
 ```ts
 import "@reproit/sdk/register";
@@ -110,9 +112,10 @@ async fn list(State(state): State<AppState>) -> Result<Json<Vec<Item>>, AppError
 
 ## The revision
 
-Each capture names the git commit that recorded it. `reproit init` adds a
-`build.rs` (Rust) that embeds it. A Node.js app reads `git rev-parse HEAD`. In
-a container build without `.git`, pass it in:
+Each capture names the git commit that recorded it, so the project must be
+a git repository with a commit, or the process gets `REPROIT_REVISION`.
+`reproit init` adds a `build.rs` (Rust) that embeds it. A Node.js app reads
+`git rev-parse HEAD`. In a container build without `.git`, pass it in:
 
 ```dockerfile
 ARG REPROIT_REVISION
@@ -143,9 +146,14 @@ one warning that names `REPROIT_REVISION`.
   ```
 
   The response does not change. The request becomes a failure capture.
+  Requests that ran at the same time as the failure are in the capture too.
 - A success with a new path (route, status, and the shape of its calls).
 - A past request that you ask for: `reproit want <request-id>` finds it by
-  its `x-request-id` header in the running instances.
+  its `x-request-id` header in the running instances. Each instance looks
+  every 30 seconds, and `want` waits up to 2 minutes.
+
+Each error (its type, place, and route) gives at most one capture per
+minute.
 
 ## Configure
 
@@ -187,23 +195,35 @@ reproit check                 # in CI: every kept check
 ```
 
 Replay serves the recorded calls. When your fix changes a database or cache
-call (an atomic update for a race, a cache invalidation), `check` runs
-seeded replay: a temporary Postgres and Redis with the rows the capture read,
-in Docker or Podman. The result is marked `(seeded)`. Requests that ran at the
-same time run at the same time again, 20 times.
+call (an atomic update for a race, a cache invalidation), `check` and `keep`
+run seeded replay: a temporary Postgres and Redis with the rows the capture
+read, in Docker or Podman. The result is marked `(seeded)`. Requests that ran
+at the same time run at the same time again, in their recorded order, 20
+times.
 
-Without Docker, name local binaries. An app that does not create its schema
-at startup names its migration command:
+Seeded replay needs the app's tables. An app that creates them at startup
+needs nothing more. Any other app names its migration command, which runs
+with `DATABASE_URL` set to the temporary database:
+
+```toml
+[seeded]
+migrate = "npx prisma migrate deploy"
+```
+
+Without Docker, also name local binaries:
 
 ```toml
 [seeded]
 postgres = "/usr/lib/postgresql/17/bin"   # initdb, postgres, psql
 redis = "/usr/bin/redis-server"
-migrate = "npx prisma migrate deploy"     # run with DATABASE_URL set
 ```
 
 A wrong result with no error: add an assertion, check that the old capture
 gives `still_fails`, fix the code, and check that it gives `fixed`.
+
+`diverged` means the replay met a call it cannot answer, so it proves
+nothing. It does not fail `check` by default. Add it to `[check] block` in
+`reproit.toml` to make CI fail on it.
 
 `reproit --help` and `reproit <command> --help` list every option. Agents can
 use the same operations through `reproit mcp`. The design and its decisions

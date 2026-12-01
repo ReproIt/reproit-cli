@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
+use reproit_engine::compare::{Comparison, ReplayEnd};
 use reproit_record::limits::STALE_COMMITS;
 use reproit_record::{Capture, Label, Verdict};
 use serde::Serialize;
@@ -67,16 +68,7 @@ pub fn check_one(
     source: &Source,
     force_seeded: bool,
 ) -> Result<CheckResult, CliError> {
-    let strict = || replay.run(capture, None);
-    let strict = (!force_seeded).then(strict).transpose()?;
-    // A changed database or cache call: seeded replay decides, for any strict
-    // verdict. A changed write in the prefix (a cache delete) leaves the
-    // target reading recorded state that the current code no longer makes,
-    // so even `still_fails` can be wrong.
-    let (comparison, seeded) = match strict {
-        Some((_, comparison, false)) => (comparison, false),
-        _ => (seeded::check(replay, capture)?, true),
-    };
+    let (_, comparison, seeded) = decide(replay, capture, force_seeded)?;
     Ok(CheckResult {
         id: capture.id.to_string(),
         label: capture.label,
@@ -87,6 +79,26 @@ pub fn check_one(
         sandboxed: replay.sandbox,
         seeded,
     })
+}
+
+/// The replay that decides a capture: strict replay, or seeded replay when a
+/// database or cache call changed, for any strict verdict. A changed write
+/// in the prefix (a cache delete) leaves the target reading recorded state
+/// that the current code no longer makes, so even `still_fails` can be
+/// wrong. Gives the end of the deciding replay and whether it was seeded.
+pub fn decide(
+    replay: &Replay,
+    capture: &Capture,
+    force_seeded: bool,
+) -> Result<(Option<ReplayEnd>, Comparison, bool), CliError> {
+    if !force_seeded {
+        let (end, comparison, at_state) = replay.run(capture, None)?;
+        if !at_state {
+            return Ok((Some(end), comparison, false));
+        }
+    }
+    let (end, comparison) = seeded::check(replay, capture)?;
+    Ok((end, comparison, true))
 }
 
 fn blocks(project: &Project, verdict: Verdict, source: &Source) -> bool {

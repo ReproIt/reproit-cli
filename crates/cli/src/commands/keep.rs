@@ -24,7 +24,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::app::{Replay, ReplayFlags};
-use crate::commands::{minimize, print};
+use crate::commands::{check, minimize, print};
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink::{self, Source};
@@ -70,7 +70,8 @@ pub fn keep_one(replay: &Replay, id: &str, shrink: bool) -> Result<KeepReport, C
     if is_new && let Some(twin) = corpus_twin(&sink::kept(project)?, &capture) {
         return Err(CliError::capture(&capture.id, covered(twin)));
     }
-    let (end, comparison, _) = replay.run(&capture, None)?;
+    let (end, comparison, seeded) = check::decide(replay, &capture, false)?;
+    let end = end.unwrap_or(ReplayEnd::Crashed(String::new()));
     let prefix_before = capture.prefix.len();
     // A wanted request has only its status as expected. The kept check
     // compares the whole replayed outcome from now on.
@@ -96,7 +97,8 @@ pub fn keep_one(replay: &Replay, id: &str, shrink: bool) -> Result<KeepReport, C
             return Err(CliError::capture(&capture.id, reason));
         }
     };
-    if shrink {
+    // The minimizer replays strictly, so it cannot shrink a seeded check.
+    if shrink && !seeded {
         capture = minimize::shrink(replay, &capture, holds)?;
     }
     if is_new && !room_for_another(sink::kept(project)?.len()) {

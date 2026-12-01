@@ -109,7 +109,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         (init_rust(dir, &manifest, &fields)?, unhooked)
     } else if dir.join("package.json").is_file() {
         let package = read(&dir.join("package.json"))?;
-        let unhooked = dependencies_in(&package, UNHOOKED_NODE);
+        let unhooked = unhooked_node(&package);
         (init_node(dir, &package, &fields)?, unhooked)
     } else {
         let reason = format!("{} has no Cargo.toml or package.json", dir.display());
@@ -366,6 +366,14 @@ fn has_dependency(manifest: &str, krate: &str) -> bool {
 }
 
 /// The names in the space-separated `names` that the manifest depends on.
+/// Prisma through its pg adapter goes through the hooked `pg`.
+fn unhooked_node(package: &str) -> Vec<String> {
+    let adapter = package.contains("\"@prisma/adapter-pg\":");
+    let mut unhooked = dependencies_in(package, UNHOOKED_NODE);
+    unhooked.retain(|name| !(adapter && name == "@prisma/client"));
+    unhooked
+}
+
 fn dependencies_in(manifest: &str, names: &str) -> Vec<String> {
     names
         .split_whitespace()
@@ -480,5 +488,9 @@ mod tests {
         assert_eq!(dependencies_in(manifest, UNHOOKED_RUST), ["diesel"]);
         let package = r#"{"dependencies": {"mongoose": "8", "express": "5"}}"#;
         assert_eq!(dependencies_in(package, UNHOOKED_NODE), ["mongoose"]);
+        let prisma = r#"{"dependencies": {"@prisma/client": "7"}}"#;
+        assert_eq!(unhooked_node(prisma), ["@prisma/client"]);
+        let adapter = r#"{"dependencies": {"@prisma/client": "7", "@prisma/adapter-pg": "7"}}"#;
+        assert_eq!(unhooked_node(adapter), Vec::<String>::new());
     }
 }
