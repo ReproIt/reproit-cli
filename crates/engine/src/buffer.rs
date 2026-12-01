@@ -224,6 +224,11 @@ impl Recorder {
     /// effect's `seq`.
     pub fn effect(&self, operation: &OperationId, call: Call, result: Value) {
         self.inject(Fault::Effect);
+        // Serialized before the lock, so concurrent requests do not wait on it.
+        let json = self
+            .journal
+            .as_ref()
+            .and_then(|_| journal::effect_json(operation, &call, &result));
         let mut state = self.state.lock();
         let Some(open) = state.as_mut().ok().and_then(|s| s.open.get_mut(operation)) else {
             return;
@@ -232,11 +237,9 @@ impl Recorder {
             open.incomplete = Some(format!("more than {EFFECTS_PER_OPERATION} effects"));
             return;
         }
-        self.journal_write(|| JournalRecord::Effect {
-            id: operation.clone(),
-            call: call.clone(),
-            result: result.clone(),
-        });
+        if let (Some(journal), Some(json)) = (&self.journal, &json) {
+            journal.write_json(json.as_bytes());
+        }
         open.push(call, result);
     }
 

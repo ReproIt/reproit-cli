@@ -94,6 +94,20 @@ pub enum Record {
     },
 }
 
+/// An effect record as JSON, made from references: record mode writes one for
+/// every hooked call, and cloning the result costs more than writing it. The
+/// caller serializes before it takes a lock.
+pub fn effect_json(id: &OperationId, call: &Call, result: &Value) -> Option<String> {
+    let (id, call, result) = (to_json(id)?, to_json(call)?, to_json(result)?);
+    Some(format!(
+        r#"{{"t":"effect","id":{id},"call":{call},"result":{result}}}"#
+    ))
+}
+
+fn to_json(value: &(impl Serialize + ?Sized)) -> Option<String> {
+    serde_json::to_string(value).ok()
+}
+
 pub struct Journal(Mutex<Writer>);
 
 struct Writer {

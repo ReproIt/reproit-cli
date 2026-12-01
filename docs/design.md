@@ -518,8 +518,8 @@ All limits are explicit and tested at the boundary. Initial values:
   never fired in production stays waiting until the operation time limit.
 - A signal sent with `kill` to a process that is PID 1 and has no handler
   is ignored by the kernel. A real fault still ends PID 1.
-- The crash journal costs the Node.js SDK about 15 us of CPU per request in
-  the Express example (decision 81).
+- The crash journal costs about 19 us (Axum) and 14 us (Express) of CPU per
+  request in the examples (decision 81).
 - The sinks take TLS roots from the operating system. An image without CA
   certificates cannot upload, and the SDK says so once.
 
@@ -1242,18 +1242,21 @@ for each.
     dev-dependency already in the lock file through `jsonwebtoken`), and
     aws-lc still verifies the signature. Report it upstream if it appears in
     production.
-81. **The journal costs Node.js CPU per request.** Decision 52 writes each
-    record before the hook returns. Measured as process CPU per request
-    over 30,000 requests at concurrency 8 (more stable than p99 on a busy
-    machine), the Express app in record mode used about 278 us at the
-    decision 47 commit `7ece407`, about 301 us with one addon call per
-    record, and about 297 us after decision 82. Without journal writes it
-    used about 282 us, so the rest is the JSON encoding of about 2.6 KB of
-    records per request. That is the cost of the crash guarantee, and it
-    conflicts with "overhead not worse than the decision 47 baseline" for
-    Node.js at this load: the owner decides between the two. Axum is not
-    affected.
-82. **The Node.js SDK writes journal records into the mapping itself.** An
+81. **The journal costs CPU per request in both SDKs.** Decision 52 writes
+    each record before the hook returns. Measured as process CPU per request
+    over 30,000 requests at concurrency 8 (steadier than p99 on a busy
+    machine), with the decision 47 commit `7ece407` and step 10 side by
+    side: Axum record mode used 308 and 310 us against 331 and 328 us, and
+    Express used 276 and 271 us against 287 and 288 us. Off mode was the
+    same. So the journal adds about 19 us (Axum) and 14 us (Express) per
+    request, the serialization of each record. This conflicts with "overhead
+    not worse than the decision 47 baseline": single p99 gate runs on this
+    loaded machine passed and failed for both apps. The owner decides
+    between the crash guarantee and that target.
+82. **Journal writes are made cheap.** The Rust SDK serializes each effect
+    record from references, outside the state lock, so concurrent requests
+    do not wait on it (it had cloned each result under the lock: +34 us).
+    The Node.js SDK writes journal records into the mapping itself. An
     addon call per record cost about 1 us under load, more than most
     records. The addon gives the SDK a Buffer over the journal's memory map
     (`journalBuffer`) and its layout (`journalLayout`), and `journal.ts`
