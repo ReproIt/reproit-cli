@@ -15,7 +15,7 @@ use self::spool::Spool;
 use super::Store;
 
 const RETRY_BASE: Duration = Duration::from_millis(200);
-const SPOOL_RETRY: Duration = Duration::from_secs(30);
+pub const SPOOL_RETRY: Duration = Duration::from_secs(30);
 /// How long a drain waits for the worker to finish writing to the spool.
 const SPOOL_WRITE: Duration = Duration::from_secs(1);
 
@@ -68,11 +68,7 @@ enum Next {
 }
 
 impl Uploader {
-    pub fn start(store: Store, spool: PathBuf, panic_in_thread: bool) -> Uploader {
-        Uploader::start_with(store, spool, SPOOL_RETRY, panic_in_thread)
-    }
-
-    fn start_with(store: Store, spool: PathBuf, retry: Duration, fault: bool) -> Uploader {
+    pub fn start(store: Store, spool: PathBuf, retry: Duration, fault: bool) -> Uploader {
         let shared = Arc::new(Shared {
             spool: Spool::new(spool),
             ..Shared::default()
@@ -151,11 +147,6 @@ impl Shared {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn wait<'a>(&self, queue: MutexGuard<'a, Queue>, limit: Duration) -> MutexGuard<'a, Queue> {
-        let waited = self.changed.wait_timeout(queue, limit);
-        waited.unwrap_or_else(PoisonError::into_inner).0
-    }
-
     fn spool_item(&self, (key, bytes): &Item) -> bool {
         let (stored, evicted) = self.spool.write(key, bytes);
         self.dropped.fetch_add(evicted, Relaxed);
@@ -178,7 +169,9 @@ impl Shared {
             if queue.phase == Phase::Open && left.is_zero() {
                 return Next::RetrySpool;
             }
-            queue = self.wait(queue, left.max(Duration::from_millis(1)));
+            let left = left.max(Duration::from_millis(1));
+            let waited = self.changed.wait_timeout(queue, left);
+            queue = waited.unwrap_or_else(PoisonError::into_inner).0;
         }
     }
 
@@ -314,7 +307,7 @@ mod tests {
     fn uploader_writes_and_counts() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::Local(dir.path().to_path_buf());
-        let uploader = Uploader::start(store, dir.path().join("spool"), false);
+        let uploader = Uploader::start(store, dir.path().join("spool"), SPOOL_RETRY, false);
         assert!(uploader.submit("captures/b.json".into(), b"{}".to_vec()));
         assert!(wait_until(Duration::from_secs(2), || uploader.uploaded() == 1));
         assert!(dir.path().join("captures/b.json").exists());
@@ -324,7 +317,7 @@ mod tests {
     fn uploader_drops_above_byte_limit() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::Local(dir.path().to_path_buf());
-        let uploader = Uploader::start(store, dir.path().join("spool"), false);
+        let uploader = Uploader::start(store, dir.path().join("spool"), SPOOL_RETRY, false);
         assert!(!uploader.submit("captures/big.json".into(), vec![0; UPLOAD_BYTES + 1]));
         assert_eq!(uploader.dropped(), 1);
     }
@@ -335,7 +328,7 @@ mod tests {
         let (store, root) = stopped_store(dir.path());
         let spool = dir.path().join("spool");
         let retry = Duration::from_millis(100);
-        let uploader = Uploader::start_with(store, spool.clone(), retry, false);
+        let uploader = Uploader::start(store, spool.clone(), retry, false);
         assert!(uploader.submit("captures/a.json".into(), b"{}".to_vec()));
         assert!(wait_until(Duration::from_secs(5), || uploader.spooled() == 1));
         assert_eq!((files(&spool), uploader.uploaded()), (1, 0));
@@ -350,11 +343,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (store, root) = stopped_store(dir.path());
         let spool = dir.path().join("spool");
-        let first = Uploader::start(store, spool.clone(), false);
+        let first = Uploader::start(store, spool.clone(), SPOOL_RETRY, false);
         assert!(first.submit("captures/a.json".into(), b"{}".to_vec()));
         assert_eq!(first.drain(Duration::ZERO), 1);
         std::fs::remove_file(&root).unwrap();
-        let second = Uploader::start(Store::Local(root.clone()), spool.clone(), false);
+        let second = Uploader::start(
+            Store::Local(root.clone()),
+            spool.clone(),
+            SPOOL_RETRY,
+            false,
+        );
         assert!(wait_until(Duration::from_secs(5), || second.uploaded() == 1));
         assert_eq!(files(&spool), 0);
     }
@@ -364,7 +362,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::Local(dir.path().to_path_buf());
         let spool = dir.path().join("spool");
-        let uploader = Uploader::start(store, spool.clone(), false);
+        let uploader = Uploader::start(store, spool.clone(), SPOOL_RETRY, false);
         for index in 0..UPLOAD_CAPTURES {
             assert!(uploader.submit(format!("captures/{index}.json"), b"{}".to_vec()));
         }
@@ -386,7 +384,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (store, _root) = stopped_store(dir.path());
         let spool = dir.path().join("spool");
-        let uploader = Uploader::start(store, spool.clone(), false);
+        let uploader = Uploader::start(store, spool.clone(), SPOOL_RETRY, false);
         for index in 0..UPLOAD_CAPTURES {
             assert!(uploader.submit(format!("captures/{index}.json"), b"{}".to_vec()));
         }
@@ -409,7 +407,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::Local(dir.path().to_path_buf());
         let spool = dir.path().join("spool");
-        let uploader = Uploader::start(store, spool.clone(), true);
+        let uploader = Uploader::start(store, spool.clone(), SPOOL_RETRY, true);
         assert!(uploader.submit("captures/a.json".into(), b"{}".to_vec()));
         assert!(uploader.submit("captures/b.json".into(), b"{}".to_vec()));
         std::thread::sleep(Duration::from_millis(100));

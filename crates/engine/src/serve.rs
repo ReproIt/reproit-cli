@@ -290,9 +290,7 @@ impl ReplayServer {
     /// The first call without a recording after the first `count` ones.
     pub fn divergence_since(&self, count: usize) -> Option<String> {
         let divergences = self.shared.divergences.lock().ok()?;
-        if divergences.count <= count {
-            return None;
-        }
+        (divergences.count > count).then_some(())?;
         let reasons = &divergences.reasons;
         let kept = reasons.get(count).or(reasons.last()).cloned();
         Some(kept.unwrap_or_else(|| "a call had no recording".into()))

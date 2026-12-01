@@ -713,7 +713,7 @@ mod tests {
     use super::*;
     use crate::buffer::RecordSettings;
     use crate::redact::Redactor;
-    use crate::sink::{Store, Uploader};
+    use crate::sink::{SPOOL_RETRY, Store, Uploader};
     use crate::test_support::http_input;
 
     /// A recorder that makes crash captures with its own revision, which the
@@ -725,7 +725,12 @@ mod tests {
             sdk_version: "9".into(),
             fault: None,
         };
-        let uploader = Uploader::start(Store::Local(dir.join("sink")), dir.join("spool"), false);
+        let uploader = Uploader::start(
+            Store::Local(dir.join("sink")),
+            dir.join("spool"),
+            SPOOL_RETRY,
+            false,
+        );
         Recorder::new(settings, Redactor::new(vec![], vec![]), uploader)
     }
 

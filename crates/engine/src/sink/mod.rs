@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use reproit_record::config::{Sink, SinkLocation};
 use reqwest::{Method, StatusCode};
 
-pub use upload::Uploader;
+pub use upload::{SPOOL_RETRY, Uploader};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SinkError {

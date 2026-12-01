@@ -28,9 +28,8 @@ pub(super) fn open(sink: &Sink, bucket: String, env: Env) -> Opened {
     let emulator = env("STORAGE_EMULATOR_HOST").map(|host| format!("{}{host}", scheme(&host)));
     let token = emulator.is_none().then(|| Cached::new("GCP"));
     let default = emulator.unwrap_or_else(|| "https://storage.googleapis.com".into());
-    let endpoint = http::endpoint(sink, &default)?;
     Ok(Box::new(GcsStore {
-        endpoint,
+        endpoint: http::endpoint(sink, &default)?,
         bucket,
         env,
         token,

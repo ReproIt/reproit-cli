@@ -30,10 +30,11 @@ use crate::journal::{self, CrashReporter, Journal, Memory, Meta, Open, Record as
 use crate::memory::Cgroup;
 use crate::redact::Redactor;
 use crate::sample::{Sampler, path_digest};
-use crate::sink::{Store, Uploader};
+use crate::sink::{SPOOL_RETRY, Store, Uploader};
 
 /// A fault the SDK fault tests inject through `REPROIT_FAULT`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Fault {
     Begin,
     Effect,
@@ -130,13 +131,8 @@ impl Recorder {
         let sink = config.as_ref().and_then(|c| c.sink.as_ref());
         let store = Store::open(sink, root).map_err(|error| error.to_string())?;
         let wanted_store = Store::open(sink, root).ok();
-        let fault = match std::env::var("REPROIT_FAULT").as_deref() {
-            Ok("begin") => Some(Fault::Begin),
-            Ok("effect") => Some(Fault::Effect),
-            Ok("end") => Some(Fault::End),
-            Ok("sink") => Some(Fault::Sink),
-            _ => None,
-        };
+        let fault = std::env::var("REPROIT_FAULT").ok().map(Value::String);
+        let fault: Option<Fault> = fault.and_then(|name| serde_json::from_value(name).ok());
         let redact = config.map(|c| c.redact).unwrap_or_default();
         let redactor = Redactor::new(redact.fields, redact.keep_env);
         let settings = RecordSettings {
@@ -146,7 +142,7 @@ impl Recorder {
             fault,
         };
         let spool = journal::dir().join("spool");
-        let uploader = Uploader::start(store, spool, fault == Some(Fault::Sink));
+        let uploader = Uploader::start(store, spool, SPOOL_RETRY, fault == Some(Fault::Sink));
         let mut recorder = Recorder::new(settings, redactor, uploader);
         recorder.wanted_store = wanted_store;
         Ok(recorder)
@@ -618,7 +614,12 @@ mod tests {
         Recorder::new(
             settings,
             Redactor::new(email, Vec::new()),
-            Uploader::start(Store::Local(dir.to_path_buf()), dir.join("spool"), false),
+            Uploader::start(
+                Store::Local(dir.to_path_buf()),
+                dir.join("spool"),
+                SPOOL_RETRY,
+                false,
+            ),
         )
     }
 
@@ -728,7 +729,7 @@ mod tests {
     /// A recorder with a journal in `dir/journal` and its spool there.
     fn journaled(dir: &std::path::Path, store: Store) -> Recorder {
         let mut recorder = recorder(dir);
-        recorder.uploader = Uploader::start(store, dir.join("journal/spool"), false);
+        recorder.uploader = Uploader::start(store, dir.join("journal/spool"), SPOOL_RETRY, false);
         let meta = journal::Meta {
             revision: "abcdef0".into(),
             runtime: "test".into(),

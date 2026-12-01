@@ -140,7 +140,7 @@ mod tests {
     use crate::buffer::RecordSettings;
     use crate::journal::{Journal, Meta};
     use crate::redact::Redactor;
-    use crate::sink::{Store, Uploader};
+    use crate::sink::{SPOOL_RETRY, Store, Uploader};
     use crate::test_support::http_input;
 
     fn id(text: &str) -> OperationId {
@@ -157,7 +157,12 @@ mod tests {
             fault: None,
         };
         let sink = dir.join("sink");
-        let uploader = Uploader::start(Store::Local(sink.clone()), dir.join("spool"), false);
+        let uploader = Uploader::start(
+            Store::Local(sink.clone()),
+            dir.join("spool"),
+            SPOOL_RETRY,
+            false,
+        );
         let mut recorder = Recorder::new(settings, Redactor::new(vec![], vec![]), uploader);
         let meta = Meta {
             revision: "abcdef0".into(),
