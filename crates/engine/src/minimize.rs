@@ -28,11 +28,8 @@ pub fn ddmin<T: Clone>(
             if *budget == 0 {
                 return current;
             }
-            let complement: Vec<T> = current[..start]
-                .iter()
-                .chain(&current[(start + size).min(current.len())..])
-                .cloned()
-                .collect();
+            let rest = &current[(start + size).min(current.len())..];
+            let complement: Vec<T> = current[..start].iter().chain(rest).cloned().collect();
             *budget -= 1;
             if reproduces(&complement) {
                 current = complement;

@@ -53,8 +53,7 @@ impl Redactor {
     /// Parses the record and redacts it with the capture rules.
     fn rewrite(&self, json: &[u8], mut secrets: Secrets) -> Option<Vec<u8>> {
         let mut record: Record = serde_json::from_slice(json).ok()?;
-        let mut parsed = None;
-        let mut from_env = false;
+        let (mut parsed, mut from_env) = (None, false);
         match &mut record {
             Record::Begin { input, .. } | Record::Input { input, .. } => {
                 let mut input = input_of(input.take())?;
@@ -99,9 +98,7 @@ impl Redactor {
         let patterns = &mut journaled.patterns;
         match patterns.changes.replace(Vec::new()) {
             Some(changes) => changes,
-            None => (patterns.meaning.keys())
-                .map(|pattern| format!("+{pattern}"))
-                .collect(),
+            None => patterns.meaning.keys().map(|p| format!("+{p}")).collect(),
         }
     }
 }
@@ -251,8 +248,8 @@ impl Journaled {
             }
         }
         for pattern in patterns_of(text) {
-            let found = Found::Secret(text.to_owned());
-            self.patterns.insert(pattern, found);
+            self.patterns
+                .insert(pattern, Found::Secret(text.to_owned()));
         }
         let (text, mask) = (text.to_owned(), redactor.mask(text));
         self.order.push_back((text.clone(), from_env));

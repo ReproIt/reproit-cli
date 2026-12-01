@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, UNIX_EPOCH};
 
-use reproit_record::config::{self, CaptureRules, Config, JsonPath};
+use reproit_record::config::{self, CaptureRules, Config};
 use reproit_record::encode::to_canonical;
 use reproit_record::limits::{
     CHILD_OPERATIONS, EFFECTS_PER_OPERATION, FRAME_BYTES, PREFIX_BYTES, PREFIX_OPERATIONS,
@@ -26,9 +26,7 @@ use reproit_record::{
 };
 use serde_json::Value;
 
-use crate::journal::{
-    self, CrashCapture, CrashReporter, Journal, Memory, Meta, Open, Record as JournalRecord,
-};
+use crate::journal::{self, CrashReporter, Journal, Memory, Meta, Open, Record as JournalRecord};
 use crate::memory::Cgroup;
 use crate::redact::Redactor;
 use crate::sample::{Sampler, path_digest};
@@ -47,8 +45,6 @@ pub struct RecordSettings {
     pub revision: Revision,
     pub runtime: String,
     pub sdk_version: String,
-    pub redact_fields: Vec<JsonPath>,
-    pub keep_env: Vec<String>,
     pub fault: Option<Fault>,
 }
 
@@ -104,14 +100,10 @@ impl Recorder {
     /// working directory (defaults when there is none), its sink, and the
     /// fault switch `REPROIT_FAULT`. It first reports the crashes of ended
     /// processes, then starts this process's journal.
-    pub fn from_environment(
-        revision: &str,
-        runtime: &str,
-        sdk_version: &str,
-    ) -> Result<Recorder, String> {
+    pub fn from_environment(revision: &str, runtime: &str, sdk: &str) -> Result<Self, String> {
         let reporter = CrashReporter {
             dir: journal::dir(),
-            recorder: Recorder::configured(revision, runtime, sdk_version)?,
+            recorder: Recorder::configured(revision, runtime, sdk)?,
             reported: HashMap::new(),
         };
         reporter.report_ended(&CrashKind::Unknown, Memory::default());
@@ -119,7 +111,7 @@ impl Recorder {
         let meta = Meta {
             revision: recorder.settings.revision.as_str().to_owned(),
             runtime: runtime.to_owned(),
-            sdk_version: sdk_version.to_owned(),
+            sdk_version: sdk.to_owned(),
             pid: std::process::id(),
             started_at_ms: now_ms(),
             memory_limit_bytes: Cgroup::of_self().and_then(|cgroup| cgroup.limit_bytes()),
@@ -132,11 +124,7 @@ impl Recorder {
         Ok(recorder)
     }
 
-    pub(crate) fn configured(
-        revision: &str,
-        runtime: &str,
-        sdk_version: &str,
-    ) -> Result<Recorder, String> {
+    pub(crate) fn configured(revision: &str, runtime: &str, sdk: &str) -> Result<Self, String> {
         let revision = record_revision(revision)?;
         let config_path = config_path();
         let loaded = config_path.exists().then(|| Config::load(&config_path));
@@ -154,23 +142,21 @@ impl Recorder {
             _ => None,
         };
         let redact = config.map(|c| c.redact).unwrap_or_default();
+        let redactor = Redactor::new(redact.fields, redact.keep_env);
         let settings = RecordSettings {
             revision,
             runtime: runtime.to_owned(),
-            sdk_version: sdk_version.to_owned(),
-            redact_fields: redact.fields,
-            keep_env: redact.keep_env,
+            sdk_version: sdk.to_owned(),
             fault,
         };
         let spool = journal::dir().join("spool");
         let uploader = Uploader::start(store, spool, fault == Some(Fault::Sink));
-        let mut recorder = Recorder::new(settings, uploader);
+        let mut recorder = Recorder::new(settings, redactor, uploader);
         recorder.wanted_store = wanted_store;
         Ok(recorder)
     }
 
-    pub fn new(settings: RecordSettings, uploader: Uploader) -> Recorder {
-        let redactor = Redactor::new(settings.redact_fields.clone(), settings.keep_env.clone());
+    pub fn new(settings: RecordSettings, redactor: Redactor, uploader: Uploader) -> Recorder {
         Recorder {
             settings,
             redactor,
@@ -246,18 +232,10 @@ impl Recorder {
         }
     }
 
-    /// Queues crash captures from a journal. Returns how many were queued.
-    pub fn submit_crashes(&self, crashes: Vec<CrashCapture>) -> usize {
-        let submit = |crash: CrashCapture| {
-            let mut capture =
-                self.assemble(crash.startup, crash.earlier, crash.target, crash.incomplete)?;
-            capture.revision = Revision::try_from(crash.meta.revision).ok()?;
-            capture.runtime = crash.meta.runtime;
-            capture.sdk_version = crash.meta.sdk_version;
-            capture.crash = Some(crash.crash);
-            self.submit(capture)
-        };
-        crashes.into_iter().filter_map(submit).count()
+    /// Queues captures made elsewhere, such as crash captures from a journal.
+    /// Returns how many were queued.
+    pub fn submit_all(&self, captures: Vec<Capture>) -> usize {
+        captures.into_iter().filter_map(|c| self.submit(c)).count()
     }
 
     pub fn begin(&self, id: OperationId, name: String, parent: Option<OperationId>, input: Input) {
@@ -290,13 +268,14 @@ impl Recorder {
         // not wait on it. An environment value is a secret no scan knows yet.
         let json =
             (self.journal.as_ref()).and_then(|_| journal::effect_json(operation, &call, &result));
-        let force = matches!(call, Call::Env { .. });
         let json = json.as_ref().and_then(|json| match call.kind() {
             // No text that a rule masks, and capture redaction never changes them.
             EffectKind::Clock | EffectKind::Random | EffectKind::Timer | EffectKind::Spawn => {
                 Some(Cow::Borrowed(json.as_bytes()))
             }
-            _ => self.redactor.journal(json.as_bytes(), force),
+            _ => self
+                .redactor
+                .journal(json.as_bytes(), matches!(call, Call::Env { .. })),
         });
         let mut state = self.state.lock();
         let Some(open) = state.as_mut().ok().and_then(|s| s.open.get_mut(operation)) else {
@@ -323,9 +302,7 @@ impl Recorder {
             error: outcome.error.clone(),
             at_us: Some(ended_us),
         });
-        if id.as_str() == OperationId::STARTUP
-            && let Some(journal) = &self.journal
-        {
+        if let (Some(journal), true) = (&self.journal, id.as_str() == OperationId::STARTUP) {
             journal.end_startup();
         }
         let (startup, earlier, target, incomplete) = {
@@ -427,24 +404,16 @@ impl Recorder {
         self.submit(capture)
     }
 
-    pub(crate) fn submit_wanted(&self, wanted: journal::Wanted) -> Option<CaptureId> {
-        let (startup, earlier) = (wanted.startup, wanted.earlier);
-        let mut capture = self.assemble(startup, earlier, wanted.target, wanted.incomplete)?;
-        capture.wanted = true;
-        self.submit(capture)
-    }
-
-    fn assemble(
+    pub(crate) fn assemble(
         &self,
         startup: Operation,
         earlier: Vec<Operation>,
         target: Operation,
         incomplete: Option<String>,
     ) -> Option<Capture> {
-        let (tasks, prefix): (Vec<Operation>, Vec<Operation>) = earlier
-            .into_iter()
-            .filter(|operation| operation.id != target.id)
-            .partition(|operation| operation.kind() == OperationKind::Task);
+        let earlier = earlier.into_iter().filter(|op| op.id != target.id);
+        let task = |op: &Operation| op.kind() == OperationKind::Task;
+        let (tasks, prefix): (Vec<Operation>, Vec<Operation>) = earlier.partition(task);
         let all = prefix.iter().chain([&target, &startup]);
         let mut known: HashSet<OperationId> = all.map(|op| op.id.clone()).collect();
         let mut children: Vec<Operation> = Vec::new();
@@ -482,13 +451,11 @@ impl Recorder {
         })
     }
 
-    fn submit(&self, capture: Capture) -> Option<CaptureId> {
+    pub(crate) fn submit(&self, capture: Capture) -> Option<CaptureId> {
         let mut capture = self.redactor.redact(capture);
         // Replay sends each recorded result in one frame.
-        let oversized = capture
-            .operations()
-            .flat_map(|op| &op.effects)
-            .find(|effect| to_canonical(effect).map_or(true, |text| text.len() > FRAME_BYTES / 2));
+        let large = |e: &&Effect| to_canonical(e).map_or(true, |t| t.len() > FRAME_BYTES / 2);
+        let oversized = capture.operations().flat_map(|op| &op.effects).find(large);
         if let Some(effect) = oversized
             && capture.replayability == Replayability::Complete
         {
@@ -614,10 +581,9 @@ pub(crate) fn request_id(input: &Input) -> Option<String> {
     let Input::Http { headers, .. } = input else {
         return None;
     };
-    headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("x-request-id"))
-        .map(|(_, value)| value.chars().take(128).collect())
+    let named = |(name, _): &&(String, String)| name.eq_ignore_ascii_case("x-request-id");
+    let (_, value) = headers.iter().find(named)?;
+    Some(value.chars().take(128).collect())
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -639,6 +605,7 @@ mod tests {
         }
     }
 
+    use reproit_record::config::JsonPath;
     use reproit_record::{Body, ErrorIdentity, decode_capture, digest};
     use serde_json::json;
 
@@ -651,12 +618,12 @@ mod tests {
             revision: Revision::try_from("abcdef0".to_owned()).unwrap(),
             runtime: "test".into(),
             sdk_version: "0".into(),
-            redact_fields: vec![JsonPath::try_from("$.email".to_owned()).unwrap()],
-            keep_env: Vec::new(),
             fault: None,
         };
+        let email = vec![JsonPath::try_from("$.email".to_owned()).unwrap()];
         Recorder::new(
             settings,
+            Redactor::new(email, Vec::new()),
             Uploader::start(Store::Local(dir.to_path_buf()), dir.join("spool"), false),
         )
     }
@@ -902,13 +869,11 @@ mod tests {
             &CrashKind::Unknown,
             None,
             &[],
+            recorder,
         )
         .pop()
         .unwrap();
-        let capture = recorder
-            .assemble(crash.startup, crash.earlier, crash.target, None)
-            .unwrap();
-        let capture = recorder.redactor.redact(capture);
+        let capture = recorder.redactor.redact(crash);
         let Input::Http { headers, body, .. } = &capture.target.input else {
             panic!("http")
         };

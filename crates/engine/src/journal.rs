@@ -17,8 +17,8 @@ use reproit_record::limits::{
     UPLOAD_CAPTURES,
 };
 use reproit_record::{
-    Body, Call, Crash, CrashKind, CrashSource, Effect, ErrorIdentity, Input, Operation,
-    OperationId, OperationKind, Outcome,
+    Body, Call, Capture, Crash, CrashKind, CrashSource, Effect, ErrorIdentity, Input, Operation,
+    OperationId, OperationKind, Outcome, Revision,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -263,10 +263,8 @@ fn put_u32(map: &mut [u8], at: usize, value: usize) {
 }
 
 fn get_u32(bytes: &[u8], at: usize) -> usize {
-    bytes
-        .get(at..at + 4)
-        .and_then(|slice| <[u8; 4]>::try_from(slice).ok())
-        .map_or(0, |raw| u32::from_le_bytes(raw) as usize)
+    let raw = bytes.get(at..at + 4).and_then(|s| s.try_into().ok());
+    raw.map_or(0, |raw| u32::from_le_bytes(raw) as usize)
 }
 
 /// Creates a new file that only the app user can read: mode 0600 in a 0700
@@ -326,17 +324,10 @@ pub fn read(bytes: &[u8]) -> Result<Recovered, String> {
     Ok(state.finish(meta, clean, lossy))
 }
 
-/// A finished request that `reproit want` asked for, and what ran before it.
-pub struct Wanted {
-    pub startup: Operation,
-    pub earlier: Vec<Operation>,
-    pub target: Operation,
-    pub incomplete: Option<String>,
-}
-
-/// The finished operation with this request ID, while the journal still
-/// holds it. The bytes are searched before any record is parsed.
-pub fn find_request(bytes: &[u8], request_id: &str) -> Option<Wanted> {
+/// The capture of the finished request with this ID that `reproit want`
+/// asked for, while the journal still holds it, made by `recorder` with what
+/// ran before it. The bytes are searched before any record is parsed.
+pub fn find_request(bytes: &[u8], request_id: &str, recorder: &Recorder) -> Option<Capture> {
     header(bytes).ok()?;
     memchr::memmem::find(bytes, request_id.as_bytes())?;
     let mut state = Replay {
@@ -346,12 +337,10 @@ pub fn find_request(bytes: &[u8], request_id: &str) -> Option<Wanted> {
     state.read(bytes);
     let (target, earlier, incomplete) = state.found?;
     let lossy = (get_u32(bytes, LOSSY_AT) != 0).then(|| "the journal was above its limit".into());
-    Some(Wanted {
-        startup: state.startup?,
-        earlier: ring(earlier),
-        target,
-        incomplete: incomplete.or(lossy),
-    })
+    let incomplete = incomplete.or(lossy);
+    let mut capture = recorder.assemble(state.startup?, ring(earlier), target, incomplete)?;
+    capture.wanted = true;
+    Some(capture)
 }
 
 fn header(bytes: &[u8]) -> Result<Meta, String> {
@@ -398,12 +387,9 @@ impl Replay {
     /// then the active one, until a wanted request is found.
     fn read(&mut self, bytes: &[u8]) {
         let (active, half) = (get_u32(bytes, ACTIVE_AT).min(1), half_bytes(bytes.len()));
+        let startup = (HEADER_BYTES, STARTUP_BYTES);
         let ring_half = |index: usize| (RING_AT + index * half, half);
-        for (start, size) in [
-            (HEADER_BYTES, STARTUP_BYTES),
-            ring_half(1 - active),
-            ring_half(active),
-        ] {
+        for (start, size) in [startup, ring_half(1 - active), ring_half(active)] {
             let mut at = start;
             while self.found.is_none() {
                 let length = get_u32(bytes, at);
@@ -455,23 +441,18 @@ impl Replay {
                 at_us,
             } => {
                 let outcome = Outcome::undigested(status, vec![], Body::Empty, error);
-                let ended =
-                    (self.open.remove(&id)).and_then(|open| open.operation(id, outcome, at_us));
-                match ended {
-                    Some((op, _)) if op.kind() == OperationKind::Startup => self.startup = Some(op),
-                    Some((op, incomplete)) => {
-                        let want = self.want.as_deref();
-                        if want.is_some() && want == request_id(&op.input).as_deref() {
-                            let earlier = self.finished.iter().cloned().collect();
-                            self.found = Some((op, earlier, incomplete));
-                            return;
-                        }
-                        if self.finished.len() == PREFIX_OPERATIONS {
-                            self.finished.pop_front();
-                        }
-                        self.finished.push_back(op);
-                    }
-                    None => {}
+                let end = (self.open.remove(&id)).and_then(|o| o.operation(id, outcome, at_us));
+                let Some((op, incomplete)) = end else { return };
+                let want = self.want.as_deref();
+                if op.kind() == OperationKind::Startup {
+                    self.startup = Some(op);
+                } else if want.is_some() && want == request_id(&op.input).as_deref() {
+                    let earlier = self.finished.iter().cloned().collect();
+                    self.found = Some((op, earlier, incomplete));
+                } else {
+                    self.finished.push_back(op);
+                    self.finished
+                        .drain(..self.finished.len().saturating_sub(PREFIX_OPERATIONS));
                 }
             }
             Record::Fatal { id, error } => {
@@ -561,34 +542,25 @@ pub(crate) fn input_of(mut value: Value) -> Option<Input> {
     serde_json::from_value(value).ok()
 }
 
-/// One crash capture to make: the target and what ran before it.
-pub struct CrashCapture {
-    /// The process that recorded the operations.
-    pub meta: Meta,
-    pub startup: Operation,
-    pub earlier: Vec<Operation>,
-    pub target: Operation,
-    pub incomplete: Option<String>,
-    pub crash: Crash,
-}
-
 /// The crash captures for the unfinished operations of `recovered`, except
-/// `reported` ones. When a fatal error names an operation, only that one is
-/// captured: the others were stopped by it.
+/// `reported` ones, made by `recorder` with the revision and runtime of the
+/// process that recorded them. When a fatal error names an operation, only
+/// that one is captured: the others were stopped by it.
 pub fn crash_captures(
     recovered: Recovered,
     source: CrashSource,
     kind: &CrashKind,
     peak_bytes: Option<u64>,
     reported: &[OperationId],
-) -> Vec<CrashCapture> {
+    recorder: &Recorder,
+) -> Vec<Capture> {
+    let meta = recovered.meta;
     let Some(startup) = recovered.startup else {
         return Vec::new();
     };
-    let candidates: Vec<Unfinished> = (recovered.unfinished.into_iter())
-        .filter(|item| item.operation.kind() != OperationKind::Task)
-        .filter(|item| !reported.contains(&item.operation.id))
-        .collect();
+    let mut candidates = recovered.unfinished;
+    candidates.retain(|item| item.operation.kind() != OperationKind::Task);
+    candidates.retain(|item| !reported.contains(&item.operation.id));
     let any_fatal = candidates.iter().any(|item| item.fatal.is_some());
     let earlier = ring(recovered.finished);
     let killed = matches!(kind, CrashKind::Signal { name } if name == "SIGKILL");
@@ -607,7 +579,6 @@ pub fn crash_captures(
         (_, CrashKind::OutOfMemory) => "crashed:out_of_memory".to_owned(),
         (_, CrashKind::Unknown) => "crashed".to_owned(),
     };
-    let meta = recovered.meta;
     let crash = Crash {
         source,
         kind: kind.clone(),
@@ -617,7 +588,7 @@ pub fn crash_captures(
     (candidates.into_iter())
         .filter(|item| !any_fatal || item.fatal.is_some())
         .take(UPLOAD_CAPTURES)
-        .map(|item| {
+        .filter_map(|item| {
             let mut target = item.operation;
             let (frame, message) = item.fatal.map_or_else(Default::default, |fatal| {
                 let message = format!("{}: {}", fatal.error_type, fatal.message);
@@ -630,14 +601,14 @@ pub fn crash_captures(
                 message,
             };
             target.outcome = Outcome::undigested(500, vec![], Body::Empty, Some(error));
-            CrashCapture {
-                meta: meta.clone(),
-                startup: startup.clone(),
-                earlier: earlier.clone(),
-                target,
-                incomplete: item.incomplete.or_else(|| reason.map(str::to_owned)),
-                crash: crash.clone(),
-            }
+            let incomplete = item.incomplete.or_else(|| reason.map(str::to_owned));
+            let earlier = earlier.clone();
+            let mut capture = recorder.assemble(startup.clone(), earlier, target, incomplete)?;
+            capture.revision = Revision::try_from(meta.revision.clone()).ok()?;
+            (capture.runtime, capture.sdk_version) =
+                (meta.runtime.clone(), meta.sdk_version.clone());
+            capture.crash = Some(crash.clone());
+            Some(capture)
         })
         .collect()
 }
@@ -662,10 +633,8 @@ pub fn scan(dir: &Path, ended: bool) -> Vec<(PathBuf, Recovered)> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut paths: Vec<PathBuf> = (entries.filter_map(Result::ok))
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "journal"))
-        .collect();
+    let mut paths: Vec<PathBuf> = entries.filter_map(|e| Some(e.ok()?.path())).collect();
+    paths.retain(|path| path.extension().is_some_and(|ext| ext == "journal"));
     paths.sort();
     paths.truncate(SCAN_FILES);
     let read_one = |path: PathBuf| {
@@ -723,9 +692,9 @@ impl CrashReporter {
             *limit = limit.or(memory.limit_bytes);
             let reported = self.reported.get(&path).into_iter().flatten().cloned();
             let reported: Vec<OperationId> = reported.collect();
-            let source = CrashSource::Crashed;
-            let crashes = crash_captures(recovered, source, kind, memory.peak_bytes, &reported);
-            queued += self.recorder.submit_crashes(crashes);
+            let (source, peak) = (CrashSource::Crashed, memory.peak_bytes);
+            let crashes = crash_captures(recovered, source, kind, peak, &reported, &self.recorder);
+            queued += self.recorder.submit_all(crashes);
         }
         queued
     }
@@ -740,8 +709,9 @@ impl CrashReporter {
             let unfinished = &mut recovered.unfinished;
             unfinished.retain(|item| reported.insert(item.operation.id.clone()));
             let (source, kind) = (CrashSource::MemoryPressure, &CrashKind::OutOfMemory);
-            let crashes = crash_captures(recovered, source, kind, memory.peak_bytes, &[]);
-            queued += self.recorder.submit_crashes(crashes);
+            let (peak, recorder) = (memory.peak_bytes, &self.recorder);
+            let crashes = crash_captures(recovered, source, kind, peak, &[], recorder);
+            queued += self.recorder.submit_all(crashes);
         }
         queued
     }
@@ -756,8 +726,33 @@ impl CrashReporter {
 mod tests {
     use serde_json::json;
 
+    use reproit_record::Replayability;
+
     use super::*;
+    use crate::buffer::RecordSettings;
+    use crate::redact::Redactor;
+    use crate::sink::{Store, Uploader};
     use crate::test_support::http_input;
+
+    /// A recorder that makes crash captures with its own revision, which the
+    /// journal's revision must replace.
+    fn recorder(dir: &Path) -> Recorder {
+        let settings = RecordSettings {
+            revision: Revision::try_from("1234567".to_owned()).unwrap(),
+            runtime: "other".into(),
+            sdk_version: "9".into(),
+            fault: None,
+        };
+        let uploader = Uploader::start(Store::Local(dir.join("sink")), dir.join("spool"), false);
+        Recorder::new(settings, Redactor::new(vec![], vec![]), uploader)
+    }
+
+    fn incomplete(capture: &Capture) -> Option<&str> {
+        match &capture.replayability {
+            Replayability::Incomplete { reason } => Some(reason),
+            _ => None,
+        }
+    }
 
     fn meta() -> Meta {
         Meta {
@@ -845,14 +840,27 @@ mod tests {
         let kind = CrashKind::Signal {
             name: "SIGSEGV".into(),
         };
-        let captures = crash_captures(recovered, CrashSource::Crashed, &kind, Some(9), &[]);
+        let recorder = recorder(&dir.path().join("r"));
+        let captures = crash_captures(
+            recovered,
+            CrashSource::Crashed,
+            &kind,
+            Some(9),
+            &[],
+            &recorder,
+        );
         assert_eq!(captures.len(), 1);
         let error = captures[0].target.outcome.error.clone().unwrap();
         assert_eq!(error.error_type, "crashed:SIGSEGV");
         assert_eq!(error.route, "GET /x");
-        assert_eq!(captures[0].earlier.len(), 1);
-        assert_eq!(captures[0].crash.memory_limit_bytes, Some(256 << 20));
-        assert!(captures[0].incomplete.is_none());
+        assert_eq!(captures[0].prefix.len(), 1);
+        let crash = captures[0].crash.as_ref().unwrap();
+        assert_eq!(crash.memory_limit_bytes, Some(256 << 20));
+        assert_eq!(crash.peak_memory_bytes, Some(9));
+        assert_eq!(captures[0].revision.as_str(), "abcdef0");
+        assert_eq!(captures[0].runtime, "rust");
+        assert_eq!(captures[0].sdk_version, "0");
+        assert!(incomplete(&captures[0]).is_none());
         journal.mark_clean();
         assert!(read(&contents(&only_file(dir.path()))).unwrap().clean);
     }
@@ -878,12 +886,14 @@ mod tests {
         let kind = CrashKind::Signal {
             name: "SIGKILL".into(),
         };
+        let recorder = recorder(&dir.path().join("r"));
         let captures = crash_captures(
             read(&bytes).unwrap(),
             CrashSource::Crashed,
             &kind,
             None,
             &[],
+            &recorder,
         );
         assert_eq!(captures.len(), 1);
         assert_eq!(captures[0].target.id.as_str(), "h2");
@@ -892,9 +902,7 @@ mod tests {
             "src/routes.rs:9"
         );
         assert!(
-            captures[0]
-                .incomplete
-                .as_ref()
+            incomplete(&captures[0])
                 .unwrap()
                 .contains("killed from outside")
         );
@@ -904,6 +912,7 @@ mod tests {
             &CrashKind::Unknown,
             None,
             &[id("h2")],
+            &recorder,
         );
         assert_eq!(skipped.len(), 1);
         assert_eq!(skipped[0].target.id.as_str(), "h1");
@@ -1041,15 +1050,18 @@ mod tests {
         assert!(!recovered.lossy);
         // A request in the ring is found with what ran before it. One that
         // left the ring is not.
-        let wanted = find_request(&bytes, &format!("req-{}-end", count - 2)).unwrap();
+        let recorder = recorder(&dir.path().join("r"));
+        let find = |id: &str| find_request(&bytes, id, &recorder);
+        let wanted = find(&format!("req-{}-end", count - 2)).unwrap();
+        assert!(wanted.wanted);
         assert_eq!(wanted.target.id.as_str(), format!("h{}", count - 2));
         assert_eq!(
-            wanted.earlier.last().unwrap().id.as_str(),
+            wanted.prefix.last().unwrap().id.as_str(),
             format!("h{}", count - 3)
         );
         assert_eq!(wanted.startup.id.as_str(), "startup");
-        assert!(find_request(&bytes, "req-2-end").is_none());
-        assert!(find_request(&bytes, "req-unknown").is_none());
+        assert!(find("req-2-end").is_none());
+        assert!(find("req-unknown").is_none());
     }
 
     #[test]

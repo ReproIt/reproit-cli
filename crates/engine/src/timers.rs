@@ -7,34 +7,31 @@ use std::collections::BTreeMap;
 
 use reproit_record::OperationId;
 
-pub struct VirtualTimers<T> {
-    pending: BTreeMap<(OperationId, u32), T>,
-}
+/// Pending timers by operation and recorded position.
+pub struct VirtualTimers<T>(BTreeMap<(OperationId, u32), T>);
 
 impl<T> Default for VirtualTimers<T> {
     fn default() -> VirtualTimers<T> {
-        VirtualTimers {
-            pending: BTreeMap::new(),
-        }
+        VirtualTimers(BTreeMap::new())
     }
 }
 
 impl<T> VirtualTimers<T> {
     /// Adds a pending timer at its recorded position in its operation.
     pub fn push(&mut self, operation: OperationId, recorded_seq: u32, timer: T) {
-        self.pending.insert((operation, recorded_seq), timer);
+        self.0.insert((operation, recorded_seq), timer);
     }
 
     /// The pending timer that fired first when recorded.
     pub fn pop_next(&mut self) -> Option<T> {
-        self.pending.pop_first().map(|(_, timer)| timer)
+        self.0.pop_first().map(|(_, timer)| timer)
     }
 }
 
 #[cfg(test)]
 impl<T> VirtualTimers<T> {
     pub fn is_empty(&self) -> bool {
-        self.pending.is_empty()
+        self.0.is_empty()
     }
 }
 

@@ -113,8 +113,8 @@ impl Recorder {
                 continue;
             }
             let view = journal.view().ok();
-            let found = view.and_then(|view| journal::find_request(&view, &entry.request_id));
-            let Some(id) = found.and_then(|wanted| self.submit_wanted(wanted)) else {
+            let found = view.and_then(|view| journal::find_request(&view, &entry.request_id, self));
+            let Some(id) = found.and_then(|capture| self.submit(capture)) else {
                 continue;
             };
             let answer = Entry {
@@ -144,6 +144,7 @@ mod tests {
     use super::*;
     use crate::buffer::RecordSettings;
     use crate::journal::{Journal, Meta};
+    use crate::redact::Redactor;
     use crate::sink::{Store, Uploader};
     use crate::test_support::http_input;
 
@@ -158,13 +159,11 @@ mod tests {
             revision: Revision::try_from("abcdef0".to_owned()).unwrap(),
             runtime: "test".into(),
             sdk_version: "0".into(),
-            redact_fields: vec![],
-            keep_env: vec![],
             fault: None,
         };
         let sink = dir.join("sink");
         let uploader = Uploader::start(Store::Local(sink.clone()), dir.join("spool"), false);
-        let mut recorder = Recorder::new(settings, uploader);
+        let mut recorder = Recorder::new(settings, Redactor::new(vec![], vec![]), uploader);
         let meta = Meta {
             revision: "abcdef0".into(),
             runtime: "test".into(),

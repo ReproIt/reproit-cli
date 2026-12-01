@@ -146,11 +146,10 @@ pub enum ServeError {
 
 pub fn write_frame<T: Serialize>(stream: &mut impl Write, message: &T) -> Result<(), ServeError> {
     let text = to_canonical(message).map_err(|error| ServeError::Message(error.to_string()))?;
-    let length = u32::try_from(text.len())
-        .ok()
-        .filter(|_| text.len() <= FRAME_BYTES);
-    let length = length.ok_or(ServeError::FrameTooLarge(text.len()))?;
-    let mut frame = Vec::with_capacity(4 + text.len());
+    let len = text.len();
+    let length = u32::try_from(len).ok().filter(|_| len <= FRAME_BYTES);
+    let length = length.ok_or(ServeError::FrameTooLarge(len))?;
+    let mut frame = Vec::with_capacity(4 + len);
     frame.extend_from_slice(&length.to_be_bytes());
     frame.extend_from_slice(text.as_bytes());
     stream.write_all(&frame)?;
@@ -275,7 +274,7 @@ impl ReplayServer {
     pub fn accept_control(&self, timeout: Duration) -> Result<ControlChannel, ServeError> {
         let stream = self.controls.recv_timeout(timeout);
         let stream = stream.map_err(|_| ServeError::NoConnection(timeout))?;
-        Ok(ControlChannel { stream })
+        Ok(ControlChannel(stream))
     }
 
     /// The first call that had no recording, if any.
@@ -373,11 +372,9 @@ fn serve_effects(mut stream: UnixStream, shared: &Shared) {
             }
             Ok(Some(SdkMessage::Seeded(call))) => {
                 if let Ok(mut seeded) = shared.seeded.lock() {
-                    if seeded.calls.len() < SEEDED_ROWS {
-                        seeded.calls.push(call);
-                    } else {
-                        seeded.overflow = true;
-                    }
+                    let room = seeded.calls.len() < SEEDED_ROWS;
+                    seeded.overflow |= !room;
+                    seeded.calls.extend(room.then_some(call));
                 }
                 continue;
             }
@@ -391,11 +388,8 @@ fn serve_effects(mut stream: UnixStream, shared: &Shared) {
 
 /// The recorded result of a call, or its divergence, which is counted.
 fn answer(shared: &Shared, id: u64, operation: &OperationId, call: &Call) -> CliMessage {
-    let answer = match shared.matcher.lock() {
-        Ok(mut matcher) => matcher.answer(operation, call),
-        Err(_) => Err("replay matcher failed".to_owned()),
-    };
-    let reason = match answer {
+    let answer = shared.matcher.lock().map(|mut m| m.answer(operation, call));
+    let reason = match answer.unwrap_or_else(|_| Err("replay matcher failed".into())) {
         Ok((seq, result)) => return CliMessage::Result { id, seq, result },
         Err(reason) => reason,
     };
@@ -430,9 +424,7 @@ fn wait_for_turn(shared: &Shared, operation: &OperationId) {
 }
 
 /// The CLI end of the control channel.
-pub struct ControlChannel {
-    stream: UnixStream,
-}
+pub struct ControlChannel(UnixStream);
 
 impl ControlChannel {
     /// Runs one recorded operation and waits for its outcome and whether a
@@ -456,14 +448,14 @@ impl ControlChannel {
             parent: operation.parent.clone(),
             input: operation.input.clone(),
         };
-        write_frame(&mut self.stream, &CliMessage::Run { operation })
+        write_frame(&mut self.0, &CliMessage::Run { operation })
     }
 
     /// The next outcome of a started operation, in the order they finish.
     pub fn next_outcome(&mut self, timeout: Duration) -> Result<(OperationId, Ran), ServeError> {
-        self.stream.set_read_timeout(Some(timeout))?;
+        self.0.set_read_timeout(Some(timeout))?;
         loop {
-            match read_frame::<SdkMessage>(&mut self.stream)? {
+            match read_frame::<SdkMessage>(&mut self.0)? {
                 Some(SdkMessage::Outcome(ran)) => return Ok((ran.operation_id.clone(), ran)),
                 Some(_) => {}
                 None => return Err(ServeError::Closed),
@@ -472,7 +464,7 @@ impl ControlChannel {
     }
 
     pub fn shutdown(mut self) {
-        let _ = write_frame(&mut self.stream, &CliMessage::Shutdown);
+        let _ = write_frame(&mut self.0, &CliMessage::Shutdown);
     }
 }
 
@@ -572,26 +564,23 @@ impl ReplayClient {
 }
 
 /// The SDK side of the control channel.
-pub struct ControlClient {
-    stream: UnixStream,
-}
+pub struct ControlClient(UnixStream);
 
 impl ControlClient {
     pub fn connect(path: &Path, token: &str, sdk: &str, version: &str) -> Result<Self, ServeError> {
         let stream = connect(path, token, sdk, version, Channel::Control)?;
-        Ok(ControlClient { stream })
+        Ok(ControlClient(stream))
     }
 
     /// A second handle on the same channel, so the SDK can send outcomes
     /// while a thread waits for the next operation.
     pub fn try_clone(&self) -> Result<ControlClient, ServeError> {
-        let stream = self.stream.try_clone()?;
-        Ok(ControlClient { stream })
+        Ok(ControlClient(self.0.try_clone()?))
     }
 
     /// The next operation to run, or `None` when the CLI is done.
     pub fn next_operation(&mut self) -> Result<Option<RunOperation>, ServeError> {
-        match read_frame::<CliMessage>(&mut self.stream)? {
+        match read_frame::<CliMessage>(&mut self.0)? {
             Some(CliMessage::Run { operation }) => Ok(Some(operation)),
             Some(CliMessage::Shutdown) | None => Ok(None),
             Some(other) => Err(ServeError::Message(format!("unexpected control {other:?}"))),
@@ -611,7 +600,7 @@ impl ControlClient {
             handled,
             peak_memory_bytes,
         };
-        write_frame(&mut self.stream, &SdkMessage::Outcome(ran))
+        write_frame(&mut self.0, &SdkMessage::Outcome(ran))
     }
 }
 

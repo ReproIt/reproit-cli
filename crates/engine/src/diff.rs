@@ -193,10 +193,7 @@ fn finish(failures: &[&Capture], successes: &[&Capture], mut found: Vec<(u8, Dif
 }
 
 fn by_field(leaves: &[Leaf]) -> Fields<'_> {
-    leaves
-        .iter()
-        .map(|(field, value)| (field.as_str(), value))
-        .collect()
+    leaves.iter().map(|(f, v)| (f.as_str(), v)).collect()
 }
 
 /// At most `DIFF_LEAVES` leaves. Clock, randomness, and spawned task IDs

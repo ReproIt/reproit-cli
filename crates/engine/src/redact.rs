@@ -17,6 +17,7 @@
 //! The journal is redacted one record at a time (`journal.rs`).
 
 use std::collections::BTreeSet;
+use std::iter::once;
 use std::sync::RwLock;
 
 use hmac::{Hmac, KeyInit, Mac};
@@ -237,30 +238,17 @@ impl Redactor {
 /// `authorization`, and each cookie value in `cookie` and `set-cookie`.
 fn header_secrets(name: &str, value: &str) -> Vec<String> {
     // `set-cookie` sets one cookie: the attributes after it hold no secret.
-    let cookies = |count| {
-        value
-            .split(';')
-            .take(count)
-            .filter_map(|pair| pair.split_once('='))
-    };
+    let cookies = |n| value.split(';').take(n).filter_map(|p| p.split_once('='));
     let parts: Vec<&str> = match name.to_ascii_lowercase().as_str() {
         "cookie" => cookies(usize::MAX).map(|(_, v)| v.trim()).collect(),
         "set-cookie" => cookies(1).map(|(_, v)| v.trim()).collect(),
         "authorization" | "proxy-authorization" => {
-            vec![
-                value
-                    .split_once(' ')
-                    .map_or(value, |(_, token)| token.trim()),
-            ]
+            vec![value.split_once(' ').map_or(value, |(_, t)| t.trim())]
         }
         _ => vec![value],
     };
-    let secret = |part: &&str| !part.is_empty() && !is_masked(part);
-    parts
-        .into_iter()
-        .filter(secret)
-        .map(str::to_owned)
-        .collect()
+    let kept = |part: &&str| !part.is_empty() && !is_masked(part);
+    parts.into_iter().filter(kept).map(str::to_owned).collect()
 }
 
 fn url_password(text: &str) -> Option<&str> {
@@ -276,10 +264,10 @@ fn looks_like_email(text: &str) -> bool {
 }
 
 fn operations_mut(capture: &mut Capture) -> impl Iterator<Item = &mut Operation> {
-    std::iter::once(&mut capture.startup)
-        .chain(capture.prefix.iter_mut())
-        .chain(std::iter::once(&mut capture.target))
-        .chain(capture.children.iter_mut())
+    let startup = once(&mut capture.startup).chain(&mut capture.prefix);
+    startup
+        .chain(once(&mut capture.target))
+        .chain(&mut capture.children)
 }
 
 #[derive(Default)]
@@ -307,12 +295,10 @@ impl Secrets {
 
     fn into_scrub(self, redactor: &Redactor) -> Scrub {
         let all: BTreeSet<&String> = self.everywhere.iter().chain(&self.env).collect();
-        let pairs = |set: Vec<&String>| {
-            let mut pairs: Vec<(String, String)> = set
-                .into_iter()
-                .filter(|secret| secret.chars().count() >= MIN_SCRUB_CHARS)
-                .map(|secret| (secret.clone(), redactor.mask(secret)))
-                .collect();
+        let pairs = |mut set: Vec<&String>| {
+            set.retain(|secret| secret.chars().count() >= MIN_SCRUB_CHARS);
+            let pairs = set.into_iter().map(|s| (s.clone(), redactor.mask(s)));
+            let mut pairs: Vec<(String, String)> = pairs.collect();
             // Longer secrets first, so a secret that contains another one is
             // replaced whole.
             pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));

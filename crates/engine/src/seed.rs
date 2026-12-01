@@ -311,10 +311,8 @@ fn items(value: &Value) -> &[Value] {
 /// The values of one result row by the table and column each came from, in
 /// the form Postgres reads.
 fn row_columns(origins: &[Value], row: &Value) -> BTreeMap<String, Map<String, Value>> {
-    let names: Vec<&str> = origins
-        .iter()
-        .map(|o| o["name"].as_str().unwrap_or(""))
-        .collect();
+    let names = origins.iter().map(|o| o["name"].as_str().unwrap_or(""));
+    let names: Vec<&str> = names.collect();
     let mut by_table: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
     for (index, origin) in origins.iter().enumerate() {
         let (Some(table), Some(column)) = (origin["table"].as_str(), origin["column"].as_str())
@@ -482,13 +480,12 @@ fn is_filtered(words: &[String], params: &[Value], rows: usize) -> bool {
         }
     };
     let clause_end = ["order", "limit", "offset", "group", "returning", "for"];
+    let open = |w: &&String| !clause_end.contains(&w.as_str());
     let mut indexed = words.iter().enumerate();
     indexed.any(|(at, word)| match word.as_str() {
         "where" => {
-            let condition = words[at + 1..]
-                .iter()
-                .take_while(|w| !clause_end.contains(&w.as_str()));
-            !condition.into_iter().all(|w| w == "true" || w == "and")
+            let mut condition = words[at + 1..].iter().take_while(open);
+            !condition.all(|w| w == "true" || w == "and")
         }
         "offset" => value(at) != Some(0),
         "limit" => value(at).is_none_or(|limit| rows >= limit),
@@ -499,9 +496,8 @@ fn is_filtered(words: &[String], params: &[Value], rows: usize) -> bool {
 fn names_table(words: &[String], table: &str) -> bool {
     let bare = table.rsplit('.').next().unwrap_or(table);
     let public = format!("public.{table}");
-    words
-        .iter()
-        .any(|w| w == table || w == &public || (bare == table && w == bare))
+    let named = |w: &String| w == table || w == &public || (bare == table && w == bare);
+    words.iter().any(named)
 }
 
 fn ident(name: &str) -> String {
