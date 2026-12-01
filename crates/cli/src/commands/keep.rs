@@ -10,11 +10,13 @@
 //! Kept checks are committed to git, so keep scans each one for unredacted
 //! emails, tokens, and keys, refuses a match, and prints the stored fields.
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::LazyLock;
 
 use regex::Regex;
 use reproit_engine::compare::{ReplayEnd, compare};
+use reproit_engine::minimize::corpus_key;
 use reproit_engine::redact::is_masked;
 use reproit_record::limits::KEPT_CHECKS;
 use reproit_record::{Body, Capture, Input, Label, Verdict};
@@ -74,6 +76,11 @@ pub fn keep_one(
     options: &ReplayOptions,
     shrink: bool,
 ) -> Result<KeepReport, CliError> {
+    let is_new = !matches!(source, Source::Kept(_));
+    if is_new && let Some(twin) = corpus_twin(&sink::kept(project)?, &capture) {
+        let reason = format!("not kept: the success corpus already has {twin} for this signature");
+        return Err(CliError::capture(&capture.id, reason));
+    }
     let end = app::replay(project, &capture, options)?;
     let comparison = compare(&capture, &end, &project.config.compare.ignore);
     let prefix_before = capture.prefix.len();
@@ -105,7 +112,6 @@ pub fn keep_one(
         );
         return Err(CliError::capture(&capture.id, reason));
     }
-    let is_new = !matches!(source, Source::Kept(_));
     if is_new && !room_for_another(sink::kept(project)?.len()) {
         return Err(CliError::Usage(format!(
             "this repository already has {KEPT_CHECKS} kept checks: remove some first"
@@ -265,6 +271,16 @@ fn allowed(kind: &str, found: &str) -> bool {
             .any(|domain| lower.ends_with(domain))
 }
 
+/// The kept success with the same corpus key (route, status, and effect kinds)
+/// as a new success capture. "Minimize" keeps one success per signature.
+fn corpus_twin(kept: &[(PathBuf, Capture)], capture: &Capture) -> Option<String> {
+    let key = (capture.label == Label::Success).then(|| corpus_key(capture))?;
+    let twin = kept.iter().map(|(_, other)| other).find(|other| {
+        other.label == Label::Success && other.id != capture.id && corpus_key(other) == key
+    })?;
+    Some(twin.id.to_string())
+}
+
 fn room_for_another(kept: usize) -> bool {
     kept < KEPT_CHECKS
 }
@@ -272,6 +288,44 @@ fn room_for_another(kept: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_success_corpus_keeps_one_capture_per_signature() {
+        let load =
+            |json: &str| -> Capture { reproit_record::decode_capture(json.as_bytes()).unwrap() };
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/todo-axum/reproit/kept");
+        let mut kept: Vec<(PathBuf, Capture)> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .map(|path| (path.clone(), load(&std::fs::read_to_string(path).unwrap())))
+            .collect();
+        kept.sort_by(|a, b| a.1.id.cmp(&b.1.id));
+        let success = kept
+            .iter()
+            .find(|(_, c)| c.label == Label::Success)
+            .unwrap()
+            .1
+            .clone();
+        // The same capture kept again is not a twin of itself.
+        assert_eq!(corpus_twin(&kept, &success), None);
+        // Another success with the same signature is.
+        let mut copy = success.clone();
+        copy.id = reproit_record::CaptureId::try_from("s-copy".to_owned()).unwrap();
+        assert_eq!(corpus_twin(&kept, &copy), Some(success.id.to_string()));
+        // A different status is a different signature, and failures are never twins.
+        copy.target.outcome.status = 299;
+        assert_eq!(corpus_twin(&kept, &copy), None);
+        let failure = kept
+            .iter()
+            .find(|(_, c)| c.label == Label::Failure)
+            .unwrap()
+            .1
+            .clone();
+        let mut failure_copy = failure.clone();
+        failure_copy.id = reproit_record::CaptureId::try_from("f-copy".to_owned()).unwrap();
+        assert_eq!(corpus_twin(&kept, &failure_copy), None);
+    }
 
     #[test]
     fn the_kept_check_limit_holds_at_its_boundary() {

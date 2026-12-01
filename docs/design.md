@@ -715,8 +715,6 @@ Done when:
 
 ## Backlog
 
-- Wire the success corpus (decision 79): `keep` and `list` should keep one
-  success per `corpus_key`.
 - Move the per-call bookkeeping of the Node.js record path into native code,
   and measure it against the decision 47 baseline (Express +10.2% p99, about
   500 us, at concurrency 8 on Node.js 26).
@@ -1222,11 +1220,12 @@ for each.
       app for memory after the request.
     - The proxy can route to the previous container for a moment, so the
       script waits for three good health checks in a row.
-79. **Gap found: the success corpus is not wired.** "Minimize" asks to keep
-    one success capture for each route, status, and effect-kind signature.
-    `minimize::corpus_key` computes that key, but no command uses it, so
-    `keep` keeps every success it is given. This is from an earlier step and
-    is in the backlog.
+79. **The success corpus is wired into `keep`.** "Minimize" asks to keep one
+    success capture for each route, status, and effect-kind signature.
+    `minimize::corpus_key` computed that key, but no command used it (a gap
+    from an earlier step). `keep` now refuses a new success whose signature
+    matches a kept success with another ID, and names that check. Keeping a
+    kept check again, for example after a behavior change, still works.
 80. **aws-lc key generation can abort on Windows under parallel tests.** In
     about one run in three on Windows, the engine test process ended with
     `0xC0000409`. A debugger stack showed aws-lc 0.47 (the newest release)
