@@ -13,7 +13,7 @@ import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { finish, Lazy } from "./buffer.ts";
+import { finish, Lazy, opened } from "./buffer.ts";
 import { type JournalWriter, openJournal } from "./journal.ts";
 import { redacted } from "./redact.ts";
 import { type Call, EMPTY_BODY, type ErrorIdentity, type Mode, native, type RawOutcome, SDK_VERSION } from "./engine.ts";
@@ -83,6 +83,7 @@ export const real = {
 };
 
 export function newContext(id: string, name: string, parent: string | null = null): OpContext {
+  if (mode === "record" && parent === null && id !== "startup") opened();
   return {
     id,
     name,

@@ -13,12 +13,13 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use reproit_record::config::{self, CaptureRules, Config};
 use reproit_record::encode::to_canonical;
 use reproit_record::limits::{
-    CHILD_OPERATIONS, EFFECTS_PER_OPERATION, FRAME_BYTES, PREFIX_BYTES, PREFIX_OPERATIONS,
+    CAPTURE_WAIT, CHILD_OPERATIONS, EFFECTS_PER_OPERATION, FRAME_BYTES, PREFIX_BYTES,
+    PREFIX_OPERATIONS,
 };
 use reproit_record::{
     Body, Call, Capture, CaptureId, CrashKind, Effect, EffectKind, ErrorIdentity, Input, Label,
@@ -63,14 +64,33 @@ pub struct Recorder {
     next_capture: AtomicU64,
     /// A fatal error was journaled: the journal must stay for its reader.
     fatal_seen: AtomicBool,
+    /// A thread ends a capture's wait by time (`watch_captures`).
+    waits: AtomicBool,
 }
 
 #[derive(Default)]
 struct State {
     open: HashMap<OperationId, Open>,
     startup: Option<Operation>,
-    ring: VecDeque<(Operation, usize)>,
-    ring_bytes: usize,
+    ring: Ring,
+    pending: Vec<Pending>,
+}
+
+#[derive(Clone, Default)]
+struct Ring {
+    ops: VecDeque<(Operation, usize)>,
+    bytes: usize,
+}
+
+/// A capture whose target ended while other operations were open. Each
+/// joins its prefix when it ends, until the deadline.
+struct Pending {
+    startup: Operation,
+    ring: Ring,
+    target: Operation,
+    incomplete: Option<String>,
+    waiting: HashSet<OperationId>,
+    deadline: Instant,
 }
 
 /// The revision for record mode: the one the build embedded, else
@@ -161,6 +181,7 @@ impl Recorder {
             dropped: AtomicU64::new(0),
             next_capture: AtomicU64::new(0),
             fatal_seen: AtomicBool::new(false),
+            waits: AtomicBool::new(false),
         }
     }
 
@@ -284,7 +305,9 @@ impl Recorder {
     }
 
     /// Finishes an operation and keeps it in the ring buffer. Captures it when
-    /// it fails or is sampled, and returns the capture ID.
+    /// it fails or is sampled, and returns the capture ID. A capture whose
+    /// target overlapped open operations waits for them (`Pending`), and then
+    /// no ID is returned.
     pub fn end(&self, id: &OperationId, outcome: Outcome) -> Option<CaptureId> {
         self.inject(Fault::End);
         let ended_us = elapsed_us();
@@ -297,7 +320,7 @@ impl Recorder {
         if let (Some(journal), true) = (&self.journal, id.as_str() == OperationId::STARTUP) {
             journal.end_startup();
         }
-        let (startup, earlier, target, incomplete) = {
+        let (target, settled) = {
             let mut state = self.state.lock().ok()?;
             let open = state.open.remove(id)?;
             let (operation, incomplete) = open.operation(id.clone(), outcome, Some(ended_us))?;
@@ -305,21 +328,81 @@ impl Recorder {
                 state.startup = Some(operation);
                 return None;
             }
+            let mut settled = Vec::new();
+            if !state.pending.is_empty() {
+                settled = settle(&mut state.pending, Some(&operation), Instant::now());
+            }
             // A task runs inside its parent in replay, so it is never a target. A
             // failing task shows up as a failure of its parent or as a child.
             let (status, error) = (operation.outcome.status, operation.outcome.error.as_ref());
-            if operation.kind() == OperationKind::Task
-                || !self.wants(&operation.name, status, error, || shapes(&operation))
-            {
-                push_ring(&mut state, operation);
-                return None;
-            }
-            let earlier = state.ring.iter().map(|(op, _)| op.clone()).collect();
-            let startup = state.startup.clone();
-            push_ring(&mut state, operation.clone());
-            (startup, earlier, operation, incomplete)
+            let captured = operation.kind() != OperationKind::Task
+                && self.wants(&operation.name, status, error, || shapes(&operation));
+            let target = (captured.then(|| state.startup.clone()).flatten()).map(|startup| {
+                // Only open operations without a parent: children keep their handling.
+                let overlaps = |(_, op): &(&OperationId, &Open)| {
+                    op.parent.is_none() && !matches!(op.input, Some(Input::Task {}))
+                };
+                let waits = self.waits.load(Ordering::Relaxed);
+                let open = state.open.iter().filter(|_| waits).filter(overlaps);
+                Pending {
+                    startup,
+                    ring: state.ring.clone(),
+                    target: operation.clone(),
+                    incomplete,
+                    waiting: open.map(|(id, _)| id.clone()).collect(),
+                    deadline: Instant::now() + CAPTURE_WAIT,
+                }
+            });
+            push_ring(&mut state.ring, operation);
+            let (mut now, later): (Vec<_>, _) =
+                target.into_iter().partition(|p| p.waiting.is_empty());
+            state.pending.extend(later);
+            (now.pop(), settled)
         };
-        self.submit(self.assemble(startup?, earlier, target, incomplete)?)
+        for capture in settled {
+            self.assemble_pending(capture);
+        }
+        self.assemble_pending(target?)
+    }
+
+    /// Starts the thread that ends a capture's wait at its deadline, so a
+    /// capture is never lost when no other operation ends. The Rust SDK
+    /// calls it once in record mode.
+    pub fn watch_captures(&'static self) {
+        let watch = move || {
+            loop {
+                let state = self.state.lock().ok();
+                let next = state.and_then(|s| s.pending.iter().map(|p| p.deadline).min());
+                let wait = next.map_or(CAPTURE_WAIT, |at| {
+                    at.saturating_duration_since(Instant::now())
+                });
+                std::thread::sleep(wait);
+                let settle = std::panic::AssertUnwindSafe(|| self.settle_captures(false));
+                let _ = std::panic::catch_unwind(settle);
+            }
+        };
+        let thread = std::thread::Builder::new().name("reproit-captures".into());
+        self.waits
+            .store(thread.spawn(watch).is_ok(), Ordering::Relaxed);
+    }
+
+    /// Assembles the captures whose wait is over, or with `all` every one
+    /// (at shutdown: no deadline is later than now plus `CAPTURE_WAIT`).
+    pub fn settle_captures(&self, all: bool) {
+        let now = Instant::now() + if all { CAPTURE_WAIT } else { Duration::ZERO };
+        let due = self
+            .state
+            .lock()
+            .map(|mut s| settle(&mut s.pending, None, now));
+        for capture in due.unwrap_or_default() {
+            self.assemble_pending(capture);
+        }
+    }
+
+    fn assemble_pending(&self, capture: Pending) -> Option<CaptureId> {
+        let earlier = capture.ring.ops.into_iter().map(|(op, _)| op).collect();
+        let (startup, target) = (capture.startup, capture.target);
+        self.submit(self.assemble(startup, earlier, target, capture.incomplete)?)
     }
 
     /// Marks an open operation as one that replay cannot reproduce in full.
@@ -497,15 +580,29 @@ pub fn capture_rules() -> &'static CaptureRules {
     })
 }
 
-fn push_ring(state: &mut State, operation: Operation) {
+fn push_ring(ring: &mut Ring, operation: Operation) {
     let size = estimated_size(&operation);
-    state.ring.push_back((operation, size));
-    state.ring_bytes += size;
-    while (state.ring.len() > PREFIX_OPERATIONS || state.ring_bytes > PREFIX_BYTES)
-        && let Some((_, removed)) = state.ring.pop_front()
+    ring.ops.push_back((operation, size));
+    ring.bytes += size;
+    while (ring.ops.len() > PREFIX_OPERATIONS || ring.bytes > PREFIX_BYTES)
+        && let Some((_, removed)) = ring.ops.pop_front()
     {
-        state.ring_bytes -= removed;
+        ring.bytes -= removed;
     }
+}
+
+/// Adds `ended` to each capture that waits for it before its deadline, then
+/// takes the captures that wait for nothing more or whose time is up.
+fn settle(pending: &mut Vec<Pending>, ended: Option<&Operation>, now: Instant) -> Vec<Pending> {
+    for capture in pending.iter_mut().filter(|p| now < p.deadline) {
+        if let Some(op) = ended
+            && capture.waiting.remove(&op.id)
+        {
+            push_ring(&mut capture.ring, op.clone());
+        }
+    }
+    let due = |p: &mut Pending| p.waiting.is_empty() || now >= p.deadline;
+    pending.extract_if(.., due).collect()
 }
 
 /// The encoded size of an operation, estimated without encoding it: record
@@ -696,23 +793,132 @@ mod tests {
         assert!(run(&recorder, "h2", 500, None).is_none());
     }
 
+    fn operation(op: &str) -> Operation {
+        Operation {
+            id: id(op),
+            name: "x".into(),
+            parent: None,
+            input: Input::Task {},
+            effects: vec![],
+            outcome: Outcome::new(200, vec![], Body::Empty, None),
+            span: None,
+        }
+    }
+
     #[test]
     fn ring_holds_at_most_the_prefix_limit() {
-        let mut state = State::default();
+        let mut ring = Ring::default();
         for index in 0..PREFIX_OPERATIONS + 5 {
-            let operation = Operation {
-                id: id(&format!("h{index}")),
-                name: "x".into(),
-                parent: None,
-                input: Input::Task {},
-                effects: vec![],
-                outcome: Outcome::new(200, vec![], Body::Empty, None),
-                span: None,
-            };
-            push_ring(&mut state, operation);
+            push_ring(&mut ring, operation(&format!("h{index}")));
         }
-        assert_eq!(state.ring.len(), PREFIX_OPERATIONS);
-        assert_eq!(state.ring.front().unwrap().0.id.as_str(), "h5");
+        assert_eq!(ring.ops.len(), PREFIX_OPERATIONS);
+        assert_eq!(ring.ops.front().unwrap().0.id.as_str(), "h5");
+    }
+
+    /// A recorder whose startup ended, and its failure captures by prefix.
+    fn started(dir: &std::path::Path) -> Recorder {
+        let recorder = recorder(dir);
+        recorder.begin(id("startup"), "startup".into(), None, Input::Startup {});
+        recorder.end(&id("startup"), Outcome::new(200, vec![], Body::Empty, None));
+        recorder
+    }
+
+    fn failure_capture(dir: &std::path::Path, wait: std::time::Duration) -> Capture {
+        let start = Instant::now();
+        while start.elapsed() < wait {
+            let found = std::fs::read_dir(dir.join("captures"))
+                .into_iter()
+                .flatten();
+            let mut found = found.map(|e| e.unwrap().path());
+            let failure = |p: &PathBuf| p.file_name().unwrap().to_string_lossy().starts_with("f-");
+            if let Some(path) = found.find(failure) {
+                return decode_capture(&wait_for_file(&path)).unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no failure capture in {}", dir.display());
+    }
+
+    fn prefix_ids(capture: &Capture) -> Vec<&str> {
+        capture.prefix.iter().map(|op| op.id.as_str()).collect()
+    }
+
+    /// An outside trial: the order that took the last unit ended after the
+    /// failing order, so the prefix missed it and seeded replay gave a false
+    /// `fixed`. An operation open at the target's end now joins the prefix.
+    #[test]
+    fn a_capture_waits_for_the_operations_that_overlapped_its_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = started(dir.path());
+        recorder.waits.store(true, Ordering::Relaxed);
+        let input = http_input("POST", "/orders", json!({}));
+        recorder.begin(id("other"), "POST /orders".into(), None, input);
+        assert!(run(&recorder, "target", 500, None).is_none(), "it waits");
+        // This one starts after the target ended: it does not belong.
+        run(&recorder, "later", 201, None);
+        recorder.end(&id("other"), Outcome::new(201, vec![], Body::Empty, None));
+        let capture = failure_capture(dir.path(), std::time::Duration::from_secs(3));
+        assert_eq!(prefix_ids(&capture), ["other"]);
+        let (other, target) = (
+            capture.prefix[0].span.unwrap(),
+            capture.target.span.unwrap(),
+        );
+        assert!(other.start_us <= target.start_us && other.end_us > target.end_us);
+    }
+
+    #[test]
+    fn the_wait_ends_at_its_limit_and_at_shutdown() {
+        let now = Instant::now();
+        let pending = || {
+            vec![Pending {
+                startup: operation("startup"),
+                ring: Ring::default(),
+                target: operation("target"),
+                incomplete: None,
+                waiting: HashSet::from([id("other")]),
+                deadline: now + CAPTURE_WAIT,
+            }]
+        };
+        let mut waiting = pending();
+        assert!(settle(&mut waiting, Some(&operation("x")), now).is_empty());
+        assert!(settle(&mut waiting, None, now + CAPTURE_WAIT / 2).is_empty());
+        let just_before = now + CAPTURE_WAIT.saturating_sub(std::time::Duration::from_micros(1));
+        let due = settle(&mut waiting, Some(&operation("other")), just_before);
+        assert_eq!((due.len(), due[0].ring.ops.len(), waiting.len()), (1, 1, 0));
+        let beyond = now + CAPTURE_WAIT + std::time::Duration::from_millis(1);
+        for late in [now + CAPTURE_WAIT, beyond] {
+            let due = settle(&mut pending(), Some(&operation("other")), late);
+            assert_eq!((due.len(), due[0].ring.ops.len()), (1, 0), "{late:?}");
+        }
+        // Shutdown assembles a capture that still waits.
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = started(dir.path());
+        recorder.waits.store(true, Ordering::Relaxed);
+        let input = http_input("POST", "/orders", json!({}));
+        recorder.begin(id("other"), "POST /orders".into(), None, input);
+        assert!(run(&recorder, "target", 500, None).is_none());
+        recorder.settle_captures(true);
+        let capture = failure_capture(dir.path(), std::time::Duration::from_secs(3));
+        assert_eq!(capture.prefix.len(), 0);
+    }
+
+    /// No other operation ends: the capture thread ends the wait by time.
+    #[test]
+    fn a_waiting_capture_is_assembled_without_more_traffic() {
+        let dir = tempfile::tempdir().unwrap();
+        let recorder: &'static Recorder = Box::leak(Box::new(started(dir.path())));
+        recorder.watch_captures();
+        let input = http_input("POST", "/orders", json!({}));
+        recorder.begin(id("other"), "POST /orders".into(), None, input);
+        assert!(run(recorder, "target", 500, None).is_none());
+        let ended = Instant::now();
+        let capture = failure_capture(dir.path(), CAPTURE_WAIT * 3);
+        let waited = ended.elapsed();
+        assert!(
+            waited + std::time::Duration::from_millis(50) >= CAPTURE_WAIT,
+            "{waited:?}"
+        );
+        assert!(capture.prefix.is_empty(), "the open operation stays out");
     }
 
     #[test]
