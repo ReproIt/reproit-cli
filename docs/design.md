@@ -1983,3 +1983,25 @@ for each.
     and the CLI sends the app a shutdown message after a prefix operation
     fails. One type is weaker than before: the seeded servers hold their
     containers and their processes as two fields instead of one enum.
+114. **Three regressions found by the final acceptance runs.**
+    - Journal redaction replaced a known secret anywhere in a record, also
+      in SQL text, while capture redaction masks only a database call's
+      parameters. `S3_BUCKET=attachments` turned the migration's table name
+      into a mask, so crash captures made from the journal diverged at
+      startup (`crash.sh todo-axum`, `sinks-test.sh`). The journal now skips
+      the `sql` string of a database effect. Regression test:
+      `sql_text_keeps_an_environment_value`.
+    - Since the Node.js SDK runs operations at the same time (decision 94),
+      a worker thread always waits for the next operation. After an uncaught
+      error, Node.js waits for that thread at exit, so the app hung until the
+      CLI's 60 second limit and a crash looked like a different failure
+      (`crash.sh todo-express`). In replay the SDK now closes the control
+      channel on `exit` (`closeControl`), which wakes the thread.
+    - The CLI killed local seeded Postgres with `SIGKILL`, so each run left a
+      shared memory segment, and macOS refuses new servers after 32. It now
+      stops Postgres with `pg_ctl stop -m fast`. The local server test checks
+      a clean exit.
+    Also: `finding-bugs.sh` still allowed 8 seconds for a 10 second `want`
+    (decision 92), and the `minio/minio` image can no longer be pulled from
+    Docker Hub, so the example services need a MinIO image that is already
+    present on a new Linux host.
