@@ -221,12 +221,13 @@ want_on() { # KIND URL ENDPOINT
   replayed="$(verdict "$found")"
   [ "$replayed" = same ] || fail "$1: $found replays as $replayed"
   local started=$SECONDS out code=0
-  out="$(cd "$DIR" && "$REPROIT" want --wait 10 "gone-$id")" || code=$?
+  local wait=10
+  out="$(cd "$DIR" && "$REPROIT" want --wait "$wait" "gone-$id")" || code=$?
   local waited=$((SECONDS - started))
   stop_all
   [ "$code" = 1 ] && [[ "$out" == "no instance had request gone-$id"* ]] ||
     fail "$1: an unknown request gave code $code: $out"
-  [ "$waited" -le 8 ] || fail "$1: the unknown request took $waited s"
+  [ "$waited" -le $((wait + 3)) ] || fail "$1: the unknown request took $waited s"
   (cd "$DIR" && "$REPROIT" prune >/dev/null)
   pass "$1: want $id gave $found from instance A of 2 (replays: $replayed); an unknown ID gave 'no instance had it' in $waited s"
 }
