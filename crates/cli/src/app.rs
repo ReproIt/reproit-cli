@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 use reproit_engine::compare::ReplayEnd;
 use reproit_engine::matcher::Matcher;
 use reproit_engine::serve::{
-    ControlChannel, ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayServer, ServeError,
+    ControlChannel, ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayServer, SeededCalls, ServeError,
 };
-use reproit_record::{Capture, OperationId, OperationKind};
+use reproit_record::{Capture, Operation, OperationId, OperationKind, Span};
 use serde_json::Value;
 
 use crate::config::Project;
@@ -106,11 +106,34 @@ pub struct ReplayOptions {
     pub interactive: bool,
 }
 
+/// Seeded replay (decisions 94 and 95): what a replay needs besides the
+/// recording.
+pub trait Seeding {
+    /// Starts the relays to the servers in the replay directory, and gives
+    /// the app's seeded environment.
+    fn prepare(&self, dir: &Path) -> Result<Vec<(&'static str, String)>, String>;
+    /// Writes the recorded state, after the app's startup made the schema.
+    fn seed(&self) -> Result<(), String>;
+    /// Takes the live calls of the replay when it ends.
+    fn finish(&self, calls: SeededCalls);
+}
+
 pub fn replay(
     project: &Project,
     capture: &Capture,
     options: &ReplayOptions,
 ) -> Result<ReplayEnd, CliError> {
+    Ok(replay_with(project, capture, options, None)?.0)
+}
+
+/// A replay, and whether a database or cache call had no recording, which
+/// seeded replay can still check. With `seeding`, the replay is seeded.
+pub fn replay_with(
+    project: &Project,
+    capture: &Capture,
+    options: &ReplayOptions,
+    seeding: Option<&dyn Seeding>,
+) -> Result<(ReplayEnd, bool), CliError> {
     let dir = tempfile::Builder::new()
         .prefix("reproit-")
         .tempdir()
@@ -126,23 +149,44 @@ pub fn replay(
     let server = ReplayServer::bind(&socket, token.clone(), matcher)
         .map_err(|e| CliError::Replay(e.to_string()))?;
     let log_path = dir.path().join("app.log");
-    let mut child = start(project, options, dir.path(), &socket, &token, &log_path)?;
-    let end = drive(&server, capture, options, &mut child, &log_path);
+    let seeded_env = match seeding {
+        Some(seeding) => seeding.prepare(dir.path()).map_err(CliError::Replay)?,
+        None => Vec::new(),
+    };
+    let paths = Paths {
+        dir: dir.path(),
+        socket: &socket,
+        log: &log_path,
+    };
+    let mut child = start(project, options, &paths, &token, &seeded_env)?;
+    let end = match seeding {
+        None => drive(&server, capture, options, &mut child, &log_path),
+        Some(seeding) => drive_seeded(&server, capture, &mut child, &log_path, seeding),
+    };
     if wait_up_to(&mut child, EXIT_GRACE).is_none() {
         let _ = child.kill();
         let _ = child.wait();
     }
-    Ok(end)
+    if let Some(seeding) = seeding {
+        seeding.finish(server.seeded_calls());
+    }
+    Ok((end, server.diverged_at_state()))
+}
+
+struct Paths<'a> {
+    dir: &'a Path,
+    socket: &'a Path,
+    log: &'a Path,
 }
 
 fn start(
     project: &Project,
     options: &ReplayOptions,
-    dir: &Path,
-    socket: &Path,
+    paths: &Paths,
     token: &str,
-    log: &Path,
+    seeded_env: &[(&str, String)],
 ) -> Result<Child, CliError> {
+    let Paths { dir, socket, log } = *paths;
     let mut argv = project.start_argv()?;
     argv.splice(1..1, options.program_args.iter().cloned());
     argv.splice(0..0, options.launcher.iter().cloned());
@@ -168,6 +212,7 @@ fn start(
         .env(ENV_MODE, "replay")
         .env(ENV_SOCKET, socket)
         .env(ENV_TOKEN, token)
+        .envs(seeded_env.iter().map(|(name, value)| (*name, value)))
         .env_remove("REPROIT_FAULT");
     if !options.interactive {
         let file = File::create(log).map_err(|e| CliError::io("app log", &e))?;
@@ -195,12 +240,7 @@ fn drive(
         Ok(control) => control,
         Err(reason) => return crashed(server, 0, &reason, log),
     };
-    let driven = capture.prefix.iter().filter(|operation| {
-        matches!(
-            operation.kind(),
-            OperationKind::Http | OperationKind::Job | OperationKind::Cron
-        )
-    });
+    let driven = driven(capture);
     // A prefix operation that diverges ends with the error its call got, and
     // replay goes on, so a change in an earlier route does not hide the
     // target. `compare` then keeps only the verdicts that this cannot fake.
@@ -261,6 +301,79 @@ fn run_target(
         Some(reason) => ReplayEnd::Diverged(reason),
         None => end,
     }
+}
+
+/// Seeded replay: seeds after the startup, then runs the prefix and the
+/// target, with operations that overlapped in the recording at the same
+/// time, in recorded start order. Any call without a recording diverges.
+fn drive_seeded(
+    server: &ReplayServer,
+    capture: &Capture,
+    child: &mut Child,
+    log: &Path,
+    seeding: &dyn Seeding,
+) -> ReplayEnd {
+    let mut control = match accept(server, child, STARTUP_TIMEOUT) {
+        Ok(control) => control,
+        Err(reason) => return crashed(server, 0, &reason, log),
+    };
+    if let Err(reason) = seeding.seed() {
+        control.shutdown();
+        return ReplayEnd::Crashed(format!("seeding the database failed: {reason}"));
+    }
+    let mut operations: Vec<&Operation> = driven(capture).chain([&capture.target]).collect();
+    operations.sort_by_key(|operation| operation.span.map(|span| span.start_us));
+    let mut running: Vec<(&OperationId, Option<Span>)> = Vec::new();
+    let mut target = None;
+    let mut wait_one = |running: &mut Vec<(&OperationId, Option<Span>)>,
+                        control: &mut ControlChannel|
+     -> Result<(), ServeError> {
+        let (id, ran) = control.next_outcome(OPERATION_TIMEOUT)?;
+        running.retain(|(running_id, _)| **running_id != id);
+        if id == capture.target.id {
+            target = Some(ran);
+        }
+        Ok(())
+    };
+    let mut result = Ok(());
+    for operation in &operations {
+        let overlaps =
+            |span: Option<Span>| span.zip(operation.span).is_some_and(|(a, b)| a.overlaps(b));
+        while result.is_ok()
+            && !running.is_empty()
+            && !running.iter().any(|(_, span)| overlaps(*span))
+        {
+            result = wait_one(&mut running, &mut control);
+        }
+        result = result.and_then(|()| control.start(operation));
+        running.push((&operation.id, operation.span));
+    }
+    while result.is_ok() && !running.is_empty() {
+        result = wait_one(&mut running, &mut control);
+    }
+    control.shutdown();
+    if let Some(reason) = server.divergence() {
+        return ReplayEnd::Diverged(reason);
+    }
+    match (result, target) {
+        (Ok(()), Some(ran)) => ReplayEnd::Outcome {
+            outcome: ran.outcome,
+            handled: ran.handled,
+            peak_memory_bytes: ran.peak_memory_bytes,
+        },
+        (Err(error), _) => crashed(server, 0, &format!("seeded replay: {error}"), log),
+        (Ok(()), None) => crashed(server, 0, "seeded replay: the target gave no outcome", log),
+    }
+}
+
+/// The prefix operations the CLI runs. A task runs inside its parent.
+fn driven(capture: &Capture) -> impl Iterator<Item = &Operation> {
+    capture.prefix.iter().filter(|operation| {
+        matches!(
+            operation.kind(),
+            OperationKind::Http | OperationKind::Job | OperationKind::Cron
+        )
+    })
 }
 
 /// Waits for the control channel while checking that the app still runs.

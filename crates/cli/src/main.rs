@@ -13,6 +13,7 @@ mod sink;
 
 mod app;
 mod sandbox;
+mod seeded;
 mod supervise;
 
 mod commands;

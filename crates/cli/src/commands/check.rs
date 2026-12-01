@@ -14,12 +14,18 @@ use crate::app::{self, ReplayFlags, ReplayOptions};
 use crate::commands::print_json;
 use crate::config::Project;
 use crate::error::CliError;
+use crate::seeded;
 use crate::sink::{self, Source};
 
 #[derive(clap::Args, Debug)]
 pub struct Args {
     /// Capture or kept check IDs. Without IDs, every kept check runs.
     pub ids: Vec<String>,
+    /// Run seeded replay at once: a temporary database with the recorded
+    /// rows. Without it, seeded replay runs when strict replay diverges at a
+    /// database or cache call.
+    #[arg(long)]
+    pub seeded: bool,
     #[command(flatten)]
     pub replay: ReplayFlags,
 }
@@ -32,6 +38,8 @@ pub struct CheckResult {
     pub verdict: Verdict,
     pub detail: String,
     pub sandboxed: bool,
+    /// The verdict comes from seeded replay against a real database.
+    pub seeded: bool,
     pub blocks: bool,
 }
 
@@ -41,7 +49,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let options = args.replay.prepare(&project)?;
     let mut results = Vec::new();
     for (capture, source) in &captures {
-        let result = check_one(&project, capture, source, &options)?;
+        let result = check_one(&project, capture, source, &options, args.seeded)?;
         if !json {
             print_result(&result);
         }
@@ -61,9 +69,20 @@ pub fn check_one(
     capture: &Capture,
     source: &Source,
     options: &ReplayOptions,
+    force_seeded: bool,
 ) -> Result<CheckResult, CliError> {
-    let end = app::replay(project, capture, options)?;
-    let comparison = compare(capture, &end, &project.config.compare.ignore);
+    let (comparison, seeded) = if force_seeded {
+        (seeded::check(project, capture, options)?, true)
+    } else {
+        let (end, at_state) = app::replay_with(project, capture, options, None)?;
+        let comparison = compare(capture, &end, &project.config.compare.ignore);
+        // A changed database or cache call: seeded replay can still decide.
+        if comparison.verdict == Verdict::Diverged && at_state {
+            (seeded::check(project, capture, options)?, true)
+        } else {
+            (comparison, false)
+        }
+    };
     let blocks = blocks(project, &comparison, source);
     Ok(CheckResult {
         id: capture.id.to_string(),
@@ -72,6 +91,7 @@ pub fn check_one(
         verdict: comparison.verdict,
         detail: comparison.detail,
         sandboxed: options.sandbox,
+        seeded,
         blocks,
     })
 }
@@ -124,7 +144,9 @@ fn print_result(result: &CheckResult) {
     } else {
         " (unsandboxed)"
     };
-    let (verdict, id, route) = (result.verdict.as_str(), &result.id, &result.route);
+    let seeded = if result.seeded { " (seeded)" } else { "" };
+    let verdict = format!("{}{seeded}", result.verdict.as_str());
+    let (id, route) = (&result.id, &result.route);
     println!("{mark:<4} {verdict:<18} {id:<34} {route}{sandbox}");
     if !result.detail.is_empty() && result.verdict != Verdict::Same {
         for line in result.detail.lines() {

@@ -21,6 +21,7 @@ pub mod timers;
 pub mod compare;
 pub mod diff;
 pub mod minimize;
+pub mod seed;
 
 #[cfg(test)]
 pub(crate) mod test_support {

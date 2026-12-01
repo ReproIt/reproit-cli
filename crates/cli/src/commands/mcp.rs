@@ -203,7 +203,9 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
             let selected = check::selected(&project, &strings(&arguments["ids"]))?;
             let results = selected
                 .iter()
-                .map(|(capture, source)| check::check_one(&project, capture, source, &options))
+                .map(|(capture, source)| {
+                    check::check_one(&project, capture, source, &options, false)
+                })
                 .collect::<Result<Vec<_>, _>>()?;
             json!(results)
         }
