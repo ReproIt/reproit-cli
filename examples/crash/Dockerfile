@@ -28,7 +28,7 @@ WORKDIR /src
 COPY sdk-ts sdk-ts
 COPY examples/todo-express examples/todo-express
 COPY --from=rust /out/libreproit_node.so /tmp/
-RUN cp /tmp/libreproit_node.so "sdk-ts/native/reproit.linux-$(node -p process.arch).node" \
+RUN cp /tmp/libreproit_node.so "sdk-ts/native/reproit.linux-$(node -p process.arch)-gnu.node" \
     && cd sdk-ts && npm ci && npm run build \
     && cd ../examples/todo-express && npm ci --omit=dev
 

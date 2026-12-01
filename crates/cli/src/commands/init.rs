@@ -103,27 +103,36 @@ fn main() {
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let dir = &args.dir;
     let fields = redact_fields(&args.redact)?;
-    let mut written = Vec::new();
-    let unhooked = if dir.join("Cargo.toml").is_file() {
+    let (mut written, mut notes) = (Vec::new(), Vec::new());
+    let (start, unhooked) = if dir.join("Cargo.toml").is_file() {
         let manifest = read(&dir.join("Cargo.toml"))?;
-        written.extend(init_rust(dir, &manifest, &fields)?);
-        dependencies_in(&manifest, UNHOOKED_RUST)
+        let start = rust_start(dir, &manifest)?;
+        written.extend(init_rust(dir, &manifest, start.as_deref(), &fields)?);
+        (start, dependencies_in(&manifest, UNHOOKED_RUST))
     } else if dir.join("package.json").is_file() {
         let package = read(&dir.join("package.json"))?;
-        written.extend(init_node(dir, &package, &fields)?);
-        dependencies_in(&package, UNHOOKED_NODE)
+        let (start, files) = init_node(dir, &package, &fields, &mut notes)?;
+        written.extend(files);
+        (start, dependencies_in(&package, UNHOOKED_NODE))
     } else {
         let reason = format!("{} has no Cargo.toml or package.json", dir.display());
         return Err(CliError::Usage(reason));
     };
     written.extend(ignore_local_store(dir)?);
+    // An existing reproit.toml is the user's, with its own start command.
+    if start.is_none() && written.iter().any(|path| path.ends_with(FILE_NAME)) {
+        notes.push(NO_START);
+    }
     let sink = Config::load(&dir.join(FILE_NAME))
         .ok()
         .and_then(|config| config.sink);
     let rule = sink.as_ref().and_then(lifecycle);
     if json {
         let lifecycle = rule.map(|(rule, apply)| json!({ "rule": rule, "apply": apply }));
-        print_json(&json!({ "written": written, "unhooked": unhooked, "lifecycle": lifecycle }));
+        print_json(&json!({
+            "written": written, "start": start, "notes": notes, "unhooked": unhooked,
+            "lifecycle": lifecycle,
+        }));
         return Ok(ExitCode::SUCCESS);
     }
     if let Some((rule, apply)) = rule {
@@ -136,6 +145,9 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     }
     for path in &written {
         println!("wrote {path}");
+    }
+    for note in &notes {
+        println!("{note}");
     }
     for name in &unhooked {
         println!(
@@ -217,13 +229,75 @@ fn redact_fields(given: &[String]) -> Result<Vec<String>, CliError> {
     Ok(fields)
 }
 
-fn init_rust(dir: &Path, manifest: &str, fields: &[String]) -> Result<Vec<String>, CliError> {
-    let name = package_name(manifest).unwrap_or_else(|| "app".into());
-    let config = format!(
-        "[app]\nbuild = \"cargo build\"\nstart = \"./target/debug/{name}\"\nport = 8080\n\n\
-         [compare]\nignore = []\n\n[redact]\nfields = {}\n",
+const NO_START: &str = "reproit.toml has no start command: add start = \"<the command that \
+                        starts your server>\" under [app]";
+
+/// `reproit.toml`. Without a start command it has no `start` line, so the
+/// user adds the right one instead of finding a wrong guess later.
+fn config_text(build: Option<&str>, start: Option<&str>, fields: &[String]) -> String {
+    let build = build
+        .map(|b| format!("build = \"{b}\"\n"))
+        .unwrap_or_default();
+    let start = start
+        .map(|s| format!("start = {}\n", toml::Value::from(s)))
+        .unwrap_or_default();
+    format!(
+        "[app]\n{build}{start}port = 8080\n\n[compare]\nignore = []\n\n[redact]\nfields = {}\n",
         toml_list(fields)
-    );
+    )
+}
+
+/// The binary that `cargo build` makes: the single `[[bin]]`, or the package
+/// when it has `src/main.rs`. `None` when the manifest names no single binary.
+fn rust_start(dir: &Path, manifest: &str) -> Result<Option<String>, CliError> {
+    let table: toml::Table =
+        toml::from_str(manifest).map_err(|e| CliError::Usage(format!("Cargo.toml: {e}")))?;
+    let name = match table
+        .get("bin")
+        .and_then(toml::Value::as_array)
+        .map(Vec::as_slice)
+    {
+        Some([bin]) => bin.get("name"),
+        None if dir.join("src").join("main.rs").is_file() => {
+            table.get("package").and_then(|package| package.get("name"))
+        }
+        // Several binaries, or none.
+        _ => None,
+    };
+    Ok(name
+        .and_then(toml::Value::as_str)
+        .map(|name| format!("./target/debug/{name}")))
+}
+
+/// `scripts.start`, then `node <main>`.
+fn node_start(package: &Value) -> Option<String> {
+    let script = package["scripts"]["start"].as_str().map(str::trim);
+    let script = script
+        .filter(|script| !script.is_empty())
+        .map(str::to_owned);
+    script.or_else(|| package["main"].as_str().map(|main| format!("node {main}")))
+}
+
+/// The entry file that gets the register import: `main`, or the first
+/// JavaScript or TypeScript file the start command names.
+fn node_entry(dir: &Path, package: &Value, start: Option<&str>) -> Option<String> {
+    let script_files = start.unwrap_or_default().split_whitespace().filter(|word| {
+        let extension = Path::new(word).extension().and_then(|e| e.to_str());
+        matches!(extension, Some("js" | "mjs" | "cjs" | "ts" | "mts" | "cts"))
+    });
+    let mut candidates = package["main"].as_str().into_iter().chain(script_files);
+    candidates
+        .find(|file| dir.join(file).is_file())
+        .map(str::to_owned)
+}
+
+fn init_rust(
+    dir: &Path,
+    manifest: &str,
+    start: Option<&str>,
+    fields: &[String],
+) -> Result<Vec<String>, CliError> {
+    let config = config_text(Some("cargo build"), start, fields);
     let mut written = Vec::new();
     written.extend(write_new(&dir.join(FILE_NAME), &config)?);
     written.extend(write_new(&dir.join("clippy.toml"), &clippy_toml(manifest))?);
@@ -270,27 +344,35 @@ pub fn clippy_toml(manifest: &str) -> String {
     )
 }
 
-fn init_node(dir: &Path, package: &str, fields: &[String]) -> Result<Vec<String>, CliError> {
-    let value: serde_json::Value =
+/// The start command and the files written.
+type NodeInit = (Option<String>, Vec<String>);
+
+fn init_node(
+    dir: &Path,
+    package: &str,
+    fields: &[String],
+    notes: &mut Vec<&str>,
+) -> Result<NodeInit, CliError> {
+    let value: Value =
         serde_json::from_str(package).map_err(|e| CliError::Usage(format!("package.json: {e}")))?;
-    let entry = value["main"].as_str().unwrap_or("src/server.ts").to_owned();
+    let start = node_start(&value);
     let mut written = Vec::new();
-    let config = format!(
-        "[app]\nstart = \"node {entry}\"\nport = 8080\n\n[compare]\nignore = []\n\n\
-         [redact]\nfields = {}\n",
-        toml_list(fields)
-    );
-    written.extend(write_new(&dir.join(FILE_NAME), &config)?);
+    written.extend(write_new(
+        &dir.join(FILE_NAME),
+        &config_text(None, start.as_deref(), fields),
+    )?);
+    let Some(entry) = node_entry(dir, &value, start.as_deref()) else {
+        notes.push("add import \"@reproit/sdk/register\" as the first line of your entry file");
+        return Ok((start, written));
+    };
     let entry_path = dir.join(&entry);
-    if entry_path.is_file() {
-        let source = read(&entry_path)?;
-        if !source.contains("@reproit/sdk/register") {
-            let updated = format!("import \"@reproit/sdk/register\";\n{source}");
-            std::fs::write(&entry_path, updated).map_err(|e| CliError::io(&entry, &e))?;
-            written.push(entry);
-        }
+    let source = read(&entry_path)?;
+    if !source.contains("@reproit/sdk/register") {
+        let updated = format!("import \"@reproit/sdk/register\";\n{source}");
+        std::fs::write(&entry_path, updated).map_err(|e| CliError::io(&entry, &e))?;
+        written.push(entry);
     }
-    Ok(written)
+    Ok((start, written))
 }
 
 fn ignore_local_store(dir: &Path) -> Result<Vec<String>, CliError> {
@@ -329,13 +411,6 @@ fn read(path: &Path) -> Result<String, CliError> {
 fn toml_list(items: &[String]) -> String {
     let quoted: Vec<String> = items.iter().map(|item| format!("\"{item}\"")).collect();
     format!("[{}]", quoted.join(", "))
-}
-
-fn package_name(manifest: &str) -> Option<String> {
-    let rest = manifest
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("name"))?;
-    rest.split('"').nth(1).map(str::to_owned)
 }
 
 /// A crate in the manifest's dependency tables, by line prefix. The manifest
@@ -400,6 +475,61 @@ mod tests {
         assert!(toml.contains("uuid::Uuid::new_v4"));
         assert!(toml.contains("std::env::var"));
         assert!(!toml.contains("sqlx::query"));
+    }
+
+    #[test]
+    fn the_rust_start_command_comes_from_the_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = |manifest: &str| rust_start(dir.path(), manifest).unwrap();
+        let package = "[package]\nname = \"todo\"\n[dependencies]\nname = \"1\"\n";
+        // No src/main.rs: the package builds no binary.
+        assert_eq!(start(package), None);
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src").join("main.rs"), "fn main() {}").unwrap();
+        assert_eq!(start(package).as_deref(), Some("./target/debug/todo"));
+        let one_bin = "[package]\nname = \"todo\"\n[[bin]]\nname = \"server\"\n";
+        assert_eq!(start(one_bin).as_deref(), Some("./target/debug/server"));
+        let two_bins = format!("{one_bin}[[bin]]\nname = \"worker\"\n");
+        assert_eq!(start(&two_bins), None);
+        assert_eq!(start("[workspace]\nmembers = [\"a\"]\n"), None);
+        assert!(rust_start(dir.path(), "[package\n").is_err());
+    }
+
+    #[test]
+    fn the_node_start_command_comes_from_package_json() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("app.js"), "").unwrap();
+        let both: Value =
+            json!({ "main": "lib/index.js", "scripts": { "start": "node --enable-x app.js" } });
+        assert_eq!(node_start(&both).as_deref(), Some("node --enable-x app.js"));
+        // `main` does not exist, so the file the start script names gets the import.
+        let entry = node_entry(dir.path(), &both, node_start(&both).as_deref());
+        assert_eq!(entry.as_deref(), Some("app.js"));
+        let main = json!({ "main": "app.js", "scripts": { "start": " " } });
+        assert_eq!(node_start(&main).as_deref(), Some("node app.js"));
+        let neither = json!({ "scripts": { "test": "node --test" } });
+        assert_eq!(node_start(&neither), None);
+        assert_eq!(node_entry(dir.path(), &neither, None), None);
+    }
+
+    #[test]
+    fn init_writes_no_start_when_the_project_names_none() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("package.json"), r#"{"name": "app"}"#).unwrap();
+        let args = Args {
+            redact: vec!["$.email".into()],
+            dir: dir.path().to_owned(),
+        };
+        assert_eq!(run(&args, true).unwrap(), ExitCode::SUCCESS);
+        let config = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
+        assert!(config.starts_with("[app]\nport = 8080\n"), "{config}");
+        let with_start = config.replace("[app]\n", "[app]\nstart = \"node app.js\"\n");
+        assert!(Config::parse(&with_start, "t").is_ok());
+        assert_eq!(
+            config_text(Some("cargo build"), Some("./target/debug/a \"b\""), &[]),
+            "[app]\nbuild = \"cargo build\"\nstart = './target/debug/a \"b\"'\nport = 8080\n\n\
+             [compare]\nignore = []\n\n[redact]\nfields = []\n"
+        );
     }
 
     #[test]

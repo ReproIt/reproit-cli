@@ -4,8 +4,8 @@
 
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+
+import { binary } from "./platform.ts";
 
 interface Native {
   init(revision: string, version: string): string;
@@ -33,10 +33,8 @@ interface Native {
 export const SDK_VERSION = "0.1.0";
 
 function load(): Native {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const file = `reproit.${process.platform}-${process.arch}.node`;
   const require = createRequire(import.meta.url);
-  return require(join(here, "..", "native", file)) as Native;
+  return require(binary("addon")) as Native;
 }
 
 export const native: Native = load();

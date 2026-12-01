@@ -2164,6 +2164,37 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
+name = "reproit"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "futures-util",
+ "getrandom 0.4.3",
+ "hex",
+ "http-body-util",
+ "jsonwebtoken",
+ "redis",
+ "reproit-engine",
+ "reproit-record",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-core",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "reproit-cli"
 version = "0.1.0"
 dependencies = [
@@ -2179,6 +2210,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "toml",
  "windows-sys 0.61.2",
 ]
 
@@ -2236,37 +2268,6 @@ dependencies = [
  "sha2 0.11.3",
  "thiserror",
  "toml",
-]
-
-[[package]]
-name = "reproit-sdk"
-version = "0.1.0"
-dependencies = [
- "argon2",
- "axum",
- "base64 0.23.1",
- "chrono",
- "futures-util",
- "getrandom 0.4.3",
- "hex",
- "http-body-util",
- "jsonwebtoken",
- "redis",
- "reproit-engine",
- "reproit-record",
- "reqwest",
- "serde",
- "serde_json",
- "sqlx",
- "tempfile",
- "thiserror",
- "tokio",
- "tower",
- "tower-http",
- "tracing",
- "tracing-core",
- "tracing-subscriber",
- "uuid",
 ]
 
 [[package]]
@@ -3110,7 +3111,7 @@ dependencies = [
  "axum",
  "chrono",
  "jsonwebtoken",
- "reproit-sdk",
+ "reproit",
  "reqwest",
  "serde",
  "serde_json",
