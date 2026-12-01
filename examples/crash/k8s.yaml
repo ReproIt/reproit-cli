@@ -28,6 +28,8 @@ items:
         # API, behind the service name and port the apps use.
         - name: minio
           image: adobe/s3mock:3.12.0
+          # Ready only when it listens, so the port forward of the test works.
+          readinessProbe: {tcpSocket: {port: 9090}, periodSeconds: 1}
           env:
             - {name: initialBuckets, value: "captures,attachments"}
   - apiVersion: v1
