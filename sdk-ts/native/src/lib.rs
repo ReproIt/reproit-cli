@@ -176,6 +176,9 @@ struct Finished {
     effects: Vec<Value>,
     outcome: RawOutcome,
     incomplete: Option<String>,
+    /// When the operation ran (`Span`), from the SDK clock.
+    #[serde(default)]
+    span: Option<reproit_record::Span>,
 }
 
 fn operation_of(finished: Finished, request: &[u8], response: &[u8]) -> Result<Operation> {
@@ -215,6 +218,7 @@ fn operation_of(finished: Finished, request: &[u8], response: &[u8]) -> Result<O
             outcome.body.body_or(response)?,
             outcome.error,
         ),
+        span: finished.span,
     })
 }
 

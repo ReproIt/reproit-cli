@@ -58,6 +58,7 @@ pub(crate) mod test_support {
             input,
             effects,
             outcome: outcome.clone(),
+            span: None,
         };
         Capture {
             id: CaptureId::try_from("c-1".to_owned()).unwrap(),

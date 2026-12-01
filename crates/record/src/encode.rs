@@ -187,6 +187,7 @@ pub(crate) mod tests {
             input,
             effects,
             outcome: Outcome::new(200, vec![], Body::Empty, None),
+            span: None,
         }
     }
 

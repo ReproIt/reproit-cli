@@ -54,6 +54,12 @@ pub const KEPT_CHECKS: usize = 10_000;
 pub const MINIMIZER_REPLAYS: usize = 256;
 /// One frame on the replay socket.
 pub const FRAME_BYTES: usize = 1024 * 1024;
+/// Rows and cache keys that seeded replay writes for one capture.
+pub const SEEDED_ROWS: usize = 10_000;
+/// Seeded replays of a capture whose operations overlapped.
+pub const SEEDED_RUNS: usize = 20;
+/// Seeded replay time for one capture, all runs together.
+pub const SEEDED_TIME: Duration = Duration::from_secs(120);
 /// Commits a kept check may stay `stale` before it fails the check.
 pub const STALE_COMMITS: u32 = 50;
 /// Characters in an identifier (capture ID, operation ID, request ID).

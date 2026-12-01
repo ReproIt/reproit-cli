@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reproit_record::encode::to_canonical;
-use reproit_record::limits::FRAME_BYTES;
-use reproit_record::{Call, Input, Operation, OperationId, Outcome};
+use reproit_record::limits::{FRAME_BYTES, SEEDED_ROWS};
+use reproit_record::{Call, EffectKind, Input, Operation, OperationId, Outcome};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -34,6 +34,13 @@ use crate::matcher::Matcher;
 pub const ENV_MODE: &str = "REPROIT_MODE";
 pub const ENV_SOCKET: &str = "REPROIT_REPLAY_SOCKET";
 pub const ENV_TOKEN: &str = "REPROIT_REPLAY_TOKEN";
+/// Seeded replay: the directory that holds the Postgres socket
+/// (`.s.PGSQL.5432`), the database name, and the Redis socket path. With
+/// them set, the SDK runs database and cache calls live against these servers
+/// (user `reproit`, no password) and reports each one as `SdkMessage::Seeded`.
+pub const ENV_SEEDED_POSTGRES: &str = "REPROIT_SEEDED_POSTGRES";
+pub const ENV_SEEDED_DATABASE: &str = "REPROIT_SEEDED_DATABASE";
+pub const ENV_SEEDED_REDIS: &str = "REPROIT_SEEDED_REDIS";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -58,6 +65,14 @@ pub enum SdkMessage {
         seq: u32,
         call_key: String,
         call: Call,
+    },
+    /// Seeded replay: a database or cache call that ran live, and its result
+    /// in the record format (a database result with `origins`). No reply.
+    Seeded {
+        operation_id: OperationId,
+        seq: u32,
+        call: Call,
+        result: Value,
     },
     Outcome {
         operation_id: OperationId,
@@ -163,6 +178,23 @@ struct Shared {
     token: String,
     matcher: Mutex<Matcher>,
     divergences: Mutex<Divergences>,
+    seeded: Mutex<SeededCalls>,
+}
+
+/// The live calls of a seeded replay, in arrival order. At most
+/// `SEEDED_ROWS` are kept: a replay that makes more is incomplete.
+#[derive(Clone, Debug, Default)]
+pub struct SeededCalls {
+    pub calls: Vec<SeededCall>,
+    pub overflow: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SeededCall {
+    pub operation_id: OperationId,
+    pub seq: u32,
+    pub call: Call,
+    pub result: Value,
 }
 
 /// The calls that had no recording, in order. Only the first few reasons are
@@ -171,6 +203,9 @@ struct Shared {
 struct Divergences {
     count: usize,
     reasons: Vec<String>,
+    /// A call to the database or the cache had no recording: seeded replay
+    /// can still prove the fix.
+    at_state: bool,
 }
 
 const KEPT_DIVERGENCES: usize = 16;
@@ -182,6 +217,7 @@ impl ReplayServer {
             token,
             matcher: Mutex::new(matcher),
             divergences: Mutex::new(Divergences::default()),
+            seeded: Mutex::new(SeededCalls::default()),
         });
         let (sender, controls) = channel();
         let accept_shared = Arc::clone(&shared);
@@ -208,6 +244,20 @@ impl ReplayServer {
     /// How many calls had no recording so far.
     pub fn divergence_count(&self) -> usize {
         self.shared.divergences.lock().map_or(0, |d| d.count)
+    }
+
+    /// True when a database or cache call had no recording.
+    pub fn diverged_at_state(&self) -> bool {
+        self.shared.divergences.lock().is_ok_and(|d| d.at_state)
+    }
+
+    /// The live calls of a seeded replay so far.
+    pub fn seeded_calls(&self) -> SeededCalls {
+        self.shared
+            .seeded
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default()
     }
 
     /// The first call without a recording after the first `count` ones.
@@ -250,13 +300,38 @@ fn accept_loop(listener: &UnixListener, shared: &Arc<Shared>, controls: &Sender<
 }
 
 fn serve_effects(mut stream: UnixStream, shared: &Shared) {
-    while let Ok(Some(SdkMessage::Effect {
-        id,
-        operation_id,
-        call,
-        ..
-    })) = read_frame::<SdkMessage>(&mut stream)
-    {
+    loop {
+        let (id, operation_id, call) = match read_frame::<SdkMessage>(&mut stream) {
+            Ok(Some(SdkMessage::Effect {
+                id,
+                operation_id,
+                call,
+                ..
+            })) => (id, operation_id, call),
+            Ok(Some(SdkMessage::Seeded {
+                operation_id,
+                seq,
+                call,
+                result,
+            })) => {
+                if let Ok(mut seeded) = shared.seeded.lock() {
+                    if seeded.calls.len() < SEEDED_ROWS {
+                        let call = SeededCall {
+                            operation_id,
+                            seq,
+                            call,
+                            result,
+                        };
+                        seeded.calls.push(call);
+                    } else {
+                        seeded.overflow = true;
+                    }
+                }
+                continue;
+            }
+            _ => return,
+        };
+        let at_state = matches!(call.kind(), EffectKind::Database | EffectKind::Cache);
         let answer = match shared.matcher.lock() {
             Ok(mut matcher) => matcher.answer(&operation_id, &call),
             Err(_) => Err("replay matcher failed".to_owned()),
@@ -266,6 +341,7 @@ fn serve_effects(mut stream: UnixStream, shared: &Shared) {
             Err(reason) => {
                 if let Ok(mut divergences) = shared.divergences.lock() {
                     divergences.count += 1;
+                    divergences.at_state |= at_state;
                     if divergences.reasons.len() < KEPT_DIVERGENCES {
                         divergences.reasons.push(reason.clone());
                     }
@@ -288,7 +364,18 @@ impl ControlChannel {
     /// Runs one recorded operation and waits for its outcome and whether a
     /// handler took it.
     pub fn run(&mut self, operation: &Operation, timeout: Duration) -> Result<Ran, ServeError> {
-        self.stream.set_read_timeout(Some(timeout))?;
+        self.start(operation)?;
+        loop {
+            let (id, ran) = self.next_outcome(timeout)?;
+            if id == operation.id {
+                return Ok(ran);
+            }
+        }
+    }
+
+    /// Starts one recorded operation without waiting. The SDK runs started
+    /// operations at the same time, so seeded replay can repeat a race.
+    pub fn start(&mut self, operation: &Operation) -> Result<(), ServeError> {
         let run = CliMessage::Run {
             operation: RunOperation {
                 id: operation.id.clone(),
@@ -297,7 +384,12 @@ impl ControlChannel {
                 input: operation.input.clone(),
             },
         };
-        write_frame(&mut self.stream, &run)?;
+        write_frame(&mut self.stream, &run)
+    }
+
+    /// The next outcome of a started operation, in the order they finish.
+    pub fn next_outcome(&mut self, timeout: Duration) -> Result<(OperationId, Ran), ServeError> {
+        self.stream.set_read_timeout(Some(timeout))?;
         loop {
             match read_frame::<SdkMessage>(&mut self.stream)? {
                 Some(SdkMessage::Outcome {
@@ -305,12 +397,13 @@ impl ControlChannel {
                     outcome,
                     handled,
                     peak_memory_bytes,
-                }) if operation_id == operation.id => {
-                    return Ok(Ran {
+                }) => {
+                    let ran = Ran {
                         outcome,
                         handled,
                         peak_memory_bytes,
-                    });
+                    };
+                    return Ok((operation_id, ran));
                 }
                 Some(_) => {}
                 None => return Err(ServeError::Closed),
@@ -350,6 +443,27 @@ impl ReplayClient {
             stream: Mutex::new(stream),
             next_id: AtomicU64::new(0),
         })
+    }
+
+    /// Seeded replay: reports a database or cache call that ran live.
+    pub fn seeded(
+        &self,
+        operation: &OperationId,
+        seq: u32,
+        call: &Call,
+        result: &Value,
+    ) -> Result<(), ServeError> {
+        let message = SdkMessage::Seeded {
+            operation_id: operation.clone(),
+            seq,
+            call: call.clone(),
+            result: result.clone(),
+        };
+        let mut stream = self
+            .stream
+            .lock()
+            .map_err(|_| ServeError::Message("replay client lock poisoned".into()))?;
+        write_frame(&mut *stream, &message)
     }
 
     /// The recorded result of `call` and its recorded position.
@@ -548,5 +662,39 @@ mod tests {
         control.shutdown();
         app.join().unwrap();
         assert!(server.divergence().unwrap().contains("database SELECT 1"));
+        assert!(server.diverged_at_state());
+    }
+
+    #[test]
+    fn seeded_calls_are_kept_up_to_their_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replay.sock");
+        let capture = capture_with(http_input("GET", "/", Value::Null), vec![], Value::Null);
+        let server = ReplayServer::bind(&path, "t".into(), Matcher::new(&capture)).unwrap();
+        let client = ReplayClient::connect(&path, "t", "test", "0").unwrap();
+        let call = Call::Database {
+            sql: "SELECT 1".into(),
+            params: vec![],
+        };
+        let operation = OperationId::startup();
+        let send = |count: usize| {
+            for seq in 0..count {
+                let seq = u32::try_from(seq).unwrap();
+                client
+                    .seeded(&operation, seq, &call, &json!({"rows": []}))
+                    .unwrap();
+            }
+            // An effect round trip: every seeded message before it has arrived.
+            let env = Call::Env { name: "X".into() };
+            let _ = client.effect(&operation, 0, &env);
+        };
+        send(SEEDED_ROWS);
+        let kept = server.seeded_calls();
+        assert_eq!((kept.calls.len(), kept.overflow), (SEEDED_ROWS, false));
+        assert_eq!(kept.calls[1].seq, 1);
+        assert!(!server.diverged_at_state(), "an env call is not state");
+        send(1);
+        let kept = server.seeded_calls();
+        assert_eq!((kept.calls.len(), kept.overflow), (SEEDED_ROWS, true));
     }
 }

@@ -91,6 +91,25 @@ pub struct Operation {
     /// In completion order.
     pub effects: Vec<Effect>,
     pub outcome: Outcome,
+    /// When the operation ran. Seeded replay runs operations that overlapped
+    /// at the same time. Captures made before step 12 have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<Span>,
+}
+
+/// Microseconds from the start of the recording process (a monotonic clock)
+/// to the start and the end of an operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Span {
+    pub start_us: u64,
+    pub end_us: u64,
+}
+
+impl Span {
+    /// True when the two operations ran at the same time for a while.
+    pub fn overlaps(self, other: Span) -> bool {
+        self.start_us < other.end_us && other.start_us < self.end_us
+    }
 }
 
 impl Operation {

@@ -82,6 +82,9 @@ pub enum Record {
         name: String,
         parent: Option<OperationId>,
         input: Value,
+        /// `Span::start_us`. Journals written before step 12 have none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_us: Option<u64>,
     },
     Input {
         id: OperationId,
@@ -101,6 +104,8 @@ pub enum Record {
         id: OperationId,
         status: u16,
         error: Option<ErrorIdentity>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_us: Option<u64>,
     },
     /// A panic or uncaught exception that may end the process.
     Fatal {
@@ -365,6 +370,8 @@ pub(crate) struct Open {
     pub input: Option<Input>,
     pub effects: Vec<Effect>,
     pub incomplete: Option<String>,
+    /// `Span::start_us`, when the writer knew it.
+    pub started_us: Option<u64>,
 }
 
 impl Replay {
@@ -399,8 +406,10 @@ impl Replay {
                 name,
                 parent,
                 input,
+                at_us,
             } => {
-                let open = Open::new(name, parent, input_of(input));
+                let mut open = Open::new(name, parent, input_of(input));
+                open.started_us = at_us;
                 if self.open.insert(id.clone(), open).is_none() {
                     self.order.push(id);
                 }
@@ -420,9 +429,15 @@ impl Replay {
                     open.incomplete.get_or_insert(reason);
                 }
             }
-            Record::End { id, status, error } => {
+            Record::End {
+                id,
+                status,
+                error,
+                at_us,
+            } => {
                 let outcome = Outcome::undigested(status, vec![], Body::Empty, error);
-                let ended = (self.open.remove(&id)).and_then(|open| open.operation(id, outcome));
+                let ended =
+                    (self.open.remove(&id)).and_then(|open| open.operation(id, outcome, at_us));
                 match ended {
                     Some((op, _)) if op.kind() == OperationKind::Startup => self.startup = Some(op),
                     Some((op, incomplete)) => {
@@ -450,10 +465,10 @@ impl Replay {
         let placeholder = Outcome::undigested(500, vec![], Body::Empty, None);
         let unfinished = (self.order.iter())
             .filter_map(|id| {
-                let (operation, incomplete) = self
-                    .open
-                    .remove(id)?
-                    .operation(id.clone(), placeholder.clone())?;
+                let (operation, incomplete) =
+                    self.open
+                        .remove(id)?
+                        .operation(id.clone(), placeholder.clone(), None)?;
                 Some(Unfinished {
                     operation,
                     incomplete,
@@ -480,6 +495,7 @@ impl Open {
             input,
             effects: Vec::new(),
             incomplete: None,
+            started_us: None,
         }
     }
 
@@ -494,7 +510,10 @@ impl Open {
         self,
         id: OperationId,
         outcome: Outcome,
+        ended_us: Option<u64>,
     ) -> Option<(Operation, Option<String>)> {
+        let span = (self.started_us.zip(ended_us))
+            .map(|(start_us, end_us)| reproit_record::Span { start_us, end_us });
         let operation = Operation {
             id,
             name: self.name,
@@ -502,6 +521,7 @@ impl Open {
             input: self.input?,
             effects: self.effects,
             outcome,
+            span,
         };
         Some((operation, self.incomplete))
     }
@@ -746,6 +766,7 @@ mod tests {
             name: "GET /x".into(),
             parent: None,
             input: serde_json::to_value(input).unwrap(),
+            at_us: Some(1),
         });
     }
 
@@ -754,6 +775,7 @@ mod tests {
             id: operation.clone(),
             status: 200,
             error: None,
+            at_us: Some(2),
         });
     }
 
@@ -1013,6 +1035,7 @@ mod tests {
             input: http_input("GET", "/x", json!({"pad": "x".repeat(100_000)})),
             effects: vec![],
             outcome: Outcome::undigested(200, vec![], Body::Empty, None),
+            span: None,
         };
         let size = serde_json::to_vec(&operation(10)).unwrap().len();
         let fit = PREFIX_BYTES / size;

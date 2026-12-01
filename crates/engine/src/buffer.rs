@@ -88,6 +88,14 @@ fn record_revision(embedded: &str) -> Result<Revision, String> {
     })
 }
 
+/// Microseconds since the engine first ran in this process: the clock of
+/// `Span`. It is monotonic, so a wall clock change cannot reorder operations.
+pub fn elapsed_us() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let elapsed = START.get_or_init(Instant::now).elapsed();
+    u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX)
+}
+
 impl Recorder {
     /// The recorder the SDKs use: `reproit.toml` from `REPROIT_CONFIG` or the
     /// working directory (defaults when there is none), its sink, and the
@@ -224,17 +232,20 @@ impl Recorder {
         self.inject(Fault::Begin);
         let incomplete = matches!(&input, Input::Http { body, .. } if body.is_digest_only())
             .then(|| "inbound body above its limit".to_owned());
+        let started_us = elapsed_us();
         self.journal_write(|| JournalRecord::Begin {
             id: id.clone(),
             name: name.clone(),
             parent: parent.clone(),
             input: serde_json::to_value(&input).unwrap_or_default(),
+            at_us: Some(started_us),
         });
         if let Some(reason) = &incomplete {
             self.mark_incomplete(&id, reason);
         }
         let mut open = Open::new(name, parent, Some(input));
         open.incomplete = incomplete;
+        open.started_us = Some(started_us);
         if let Ok(mut state) = self.state.lock() {
             state.open.insert(id, open);
         }
@@ -267,10 +278,12 @@ impl Recorder {
     /// it fails or is sampled, and returns the capture ID.
     pub fn end(&self, id: &OperationId, outcome: Outcome) -> Option<CaptureId> {
         self.inject(Fault::End);
+        let ended_us = elapsed_us();
         self.journal_write(|| JournalRecord::End {
             id: id.clone(),
             status: outcome.status,
             error: outcome.error.clone(),
+            at_us: Some(ended_us),
         });
         if id.as_str() == OperationId::STARTUP
             && let Some(journal) = &self.journal
@@ -279,7 +292,8 @@ impl Recorder {
         }
         let (startup, earlier, target, incomplete) = {
             let mut state = self.state.lock().ok()?;
-            let (operation, incomplete) = state.open.remove(id)?.operation(id.clone(), outcome)?;
+            let open = state.open.remove(id)?;
+            let (operation, incomplete) = open.operation(id.clone(), outcome, Some(ended_us))?;
             if operation.kind() == OperationKind::Startup {
                 state.startup = Some(operation);
                 return None;
@@ -701,6 +715,7 @@ mod tests {
                 input: Input::Task {},
                 effects: vec![],
                 outcome: Outcome::new(200, vec![], Body::Empty, None),
+                span: None,
             };
             push_ring(&mut state, operation);
         }

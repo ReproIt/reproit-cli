@@ -23,6 +23,22 @@ pub struct Config {
     pub check: Check,
     #[serde(default)]
     pub capture: CaptureRules,
+    #[serde(default)]
+    pub seeded: Seeded,
+}
+
+/// `[seeded]`: the local servers for seeded replay when there is no Docker
+/// or Podman, and a schema command for apps that do not migrate at startup.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Seeded {
+    /// The directory with the Postgres `initdb`, `postgres`, and `psql`.
+    pub postgres: Option<std::path::PathBuf>,
+    /// The `redis-server` program.
+    pub redis: Option<std::path::PathBuf>,
+    /// A command that creates the schema, run with `DATABASE_URL` set to the
+    /// seeded database before the app starts (`npx prisma migrate deploy`).
+    pub migrate: Option<String>,
 }
 
 /// `[capture]`: which operations count as failures.
