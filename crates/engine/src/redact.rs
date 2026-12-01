@@ -13,8 +13,11 @@
 //! - the `[redact] fields` JSON paths in bodies, and the same field names in
 //!   database and cache results,
 //! - environment values and the passwords in connection URLs.
+//!
+//! The journal is redacted one record at a time (`journal.rs`).
 
 use std::collections::BTreeSet;
+use std::sync::RwLock;
 
 use hmac::{Hmac, KeyInit, Mac};
 use reproit_record::config::JsonPath;
@@ -22,6 +25,10 @@ use reproit_record::effect::is_secret_header;
 use reproit_record::{Body, Call, Capture, EffectKind, Input, Operation, Outcome, digest};
 use serde_json::Value;
 use sha2::Sha256;
+
+use self::journal::Journaled;
+
+mod journal;
 
 const MASK_PREFIX: &str = "redacted-";
 const MASK_DOMAIN: &str = "@redacted.invalid";
@@ -62,6 +69,7 @@ pub struct Redactor {
     key: [u8; 32],
     fields: Vec<JsonPath>,
     keep_env: Vec<String>,
+    journaled: RwLock<Journaled>,
 }
 
 impl Redactor {
@@ -72,10 +80,16 @@ impl Redactor {
         // then guessable by brute force, which is weaker but never unsafe for
         // the app.
         let _ = getrandom::fill(&mut key);
+        Redactor::with_key(key, fields, keep_env)
+    }
+
+    fn with_key(key: [u8; 32], fields: Vec<JsonPath>, keep_env: Vec<String>) -> Redactor {
+        let journaled = RwLock::new(Journaled::new(&fields));
         Redactor {
             key,
             fields,
             keep_env,
+            journaled,
         }
     }
 
@@ -111,7 +125,7 @@ impl Redactor {
         }
         let expected = &mut capture.expected;
         self.mask_parts(&mut expected.headers, &mut expected.body, &mut secrets);
-        let scrub = secrets.into_scrub(self);
+        let scrub = secrets.into_scrub(&|text| (self.mask(text), digest(text.as_bytes())));
         for operation in operations_mut(&mut capture) {
             scrub.operation(operation);
         }
@@ -128,21 +142,23 @@ impl Redactor {
         let outcome = &mut operation.outcome;
         self.mask_parts(&mut outcome.headers, &mut outcome.body, secrets);
         for effect in &mut operation.effects {
-            match &mut effect.call {
-                Call::Http { headers, body, .. } => {
-                    self.mask_parts(headers, body, secrets);
-                    self.mask_http_result(&mut effect.result, secrets);
-                }
-                Call::Database { .. } | Call::Cache { .. } => {
-                    self.mask_result_fields(&mut effect.result, secrets);
-                }
-                Call::Env { name }
-                    if !PLAIN_ENV.contains(&name.as_str()) && !self.keep_env.contains(name) =>
-                {
-                    mask_env_result(self, &mut effect.result, secrets);
-                }
-                _ => {}
+            self.mask_effect(&mut effect.call, &mut effect.result, secrets);
+        }
+    }
+
+    fn mask_effect(&self, call: &mut Call, result: &mut Value, secrets: &mut Secrets) {
+        match call {
+            Call::Http { headers, body, .. } => {
+                self.mask_parts(headers, body, secrets);
+                self.mask_http_result(result, secrets);
             }
+            Call::Database { .. } | Call::Cache { .. } => self.mask_result_fields(result, secrets),
+            Call::Env { name }
+                if !PLAIN_ENV.contains(&name.as_str()) && !self.keep_env.contains(name) =>
+            {
+                mask_env_result(self, result, secrets);
+            }
+            _ => {}
         }
     }
 
@@ -287,13 +303,14 @@ impl Secrets {
         add_to(&mut self.everywhere, text);
     }
 
-    fn into_scrub(self, redactor: &Redactor) -> Scrub {
+    /// `mask` gives the mask and the digest of a secret.
+    fn into_scrub(self, mask: &dyn Fn(&str) -> (String, String)) -> Scrub {
         let all: BTreeSet<&String> = self.everywhere.iter().chain(&self.env).collect();
         let pairs = |set: Vec<&String>| {
             let mut pairs: Vec<(String, String)> = set
                 .into_iter()
                 .filter(|secret| secret.chars().count() >= MIN_SCRUB_CHARS)
-                .map(|secret| (secret.clone(), redactor.mask(secret)))
+                .map(|secret| (secret.clone(), mask(secret).0))
                 .collect();
             // Longer secrets first, so a secret that contains another one is
             // replaced whole.
@@ -305,7 +322,8 @@ impl Secrets {
             in_effects: pairs(all.iter().copied().collect()),
             digests: all
                 .iter()
-                .map(|secret| (digest(secret.as_bytes()), redactor.mask(secret)))
+                .map(|secret| mask(secret))
+                .map(|(mask, digest)| (digest, mask))
                 .collect(),
         }
     }
@@ -327,8 +345,17 @@ struct Scrub {
 
 impl Scrub {
     fn operation(&self, operation: &mut Operation) {
+        self.input(&mut operation.input);
+        self.outcome(&mut operation.outcome);
+        for effect in &mut operation.effects {
+            self.effect(&mut effect.call, &mut effect.result);
+            effect.call_key = effect.call.key();
+        }
+    }
+
+    fn input(&self, input: &mut Input) {
         let pairs = &self.everywhere;
-        match &mut operation.input {
+        match input {
             Input::Http {
                 path,
                 headers,
@@ -341,13 +368,12 @@ impl Scrub {
             Input::Job { message } => scrub_value(message, pairs),
             _ => {}
         }
-        self.outcome(&mut operation.outcome);
-        for effect in &mut operation.effects {
-            self.call(&mut effect.call);
-            if !matches!(effect.kind(), EffectKind::Random | EffectKind::Clock) {
-                scrub_value(&mut effect.result, &self.in_effects);
-            }
-            effect.call_key = effect.call.key();
+    }
+
+    fn effect(&self, call: &mut Call, result: &mut Value) {
+        self.call(call);
+        if !matches!(call.kind(), EffectKind::Random | EffectKind::Clock) {
+            scrub_value(result, &self.in_effects);
         }
     }
 
@@ -419,12 +445,8 @@ fn scrub_value(value: &mut Value, pairs: &[(String, String)]) {
 
 #[cfg(test)]
 impl Redactor {
-    pub fn with_key(key: [u8; 32], fields: Vec<JsonPath>) -> Redactor {
-        Redactor {
-            key,
-            fields,
-            keep_env: Vec::new(),
-        }
+    pub fn with_test_key(key: [u8; 32], fields: Vec<JsonPath>) -> Redactor {
+        Redactor::with_key(key, fields, Vec::new())
     }
 }
 
@@ -440,7 +462,7 @@ mod tests {
         let fields = ["$.email", "$.password", "$.token"]
             .map(|path| JsonPath::try_from(path.to_owned()).unwrap())
             .to_vec();
-        Redactor::with_key([7; 32], fields)
+        Redactor::with_test_key([7; 32], fields)
     }
 
     #[test]

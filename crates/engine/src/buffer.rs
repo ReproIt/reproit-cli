@@ -8,9 +8,10 @@
 //! fail the app. The SDK catches panics. The buffer reports problems by
 //! dropping the capture and counting it.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, UNIX_EPOCH};
 
@@ -20,8 +21,8 @@ use reproit_record::limits::{
     CHILD_OPERATIONS, EFFECTS_PER_OPERATION, FRAME_BYTES, PREFIX_BYTES, PREFIX_OPERATIONS,
 };
 use reproit_record::{
-    Body, Call, Capture, CaptureId, CrashKind, Effect, ErrorIdentity, Input, Label, Operation,
-    OperationId, OperationKind, Outcome, Replayability, Revision, encode_capture,
+    Body, Call, Capture, CaptureId, CrashKind, Effect, EffectKind, ErrorIdentity, Input, Label,
+    Operation, OperationId, OperationKind, Outcome, Replayability, Revision, encode_capture,
 };
 use serde_json::Value;
 
@@ -63,6 +64,8 @@ pub struct Recorder {
     captures: AtomicU64,
     dropped: AtomicU64,
     next_capture: AtomicU64,
+    /// A fatal error was journaled: the journal must stay for its reader.
+    fatal_seen: AtomicBool,
 }
 
 #[derive(Default)]
@@ -121,7 +124,8 @@ impl Recorder {
             started_at_ms: now_ms(),
             memory_limit_bytes: Cgroup::of_self().and_then(|cgroup| cgroup.limit_bytes()),
         };
-        match Journal::create(&dir, &meta) {
+        let bytes = journal::size_for(meta.memory_limit_bytes, capture_rules().journal_mib);
+        match Journal::create(&dir, &meta, bytes) {
             Ok(journal) => recorder.journal = Some(journal),
             Err(error) => eprintln!("reproit: no crash journal in {}: {error}", dir.display()),
         }
@@ -183,6 +187,7 @@ impl Recorder {
             captures: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
             next_capture: AtomicU64::new(0),
+            fatal_seen: AtomicBool::new(false),
         }
     }
 
@@ -191,16 +196,35 @@ impl Recorder {
         self.journal.as_ref()
     }
 
-    /// The record is made only when there is a journal.
+    /// The record is made only when there is a journal. See `journal_json`.
     fn journal_write(&self, record: impl FnOnce() -> JournalRecord) {
-        if let Some(journal) = &self.journal {
-            journal.write(&record());
+        if self.journal.is_some()
+            && let Ok(json) = serde_json::to_vec(&record())
+        {
+            self.journal_json(&json, false);
         }
+    }
+
+    /// Writes one journal record after redaction, which parses it only on a
+    /// scan hit or with `force`. The Node.js SDK sends the records that it
+    /// must not write itself here.
+    pub fn journal_json(&self, json: &[u8], force: bool) {
+        if let Some(journal) = &self.journal
+            && let Some(redacted) = self.redactor.journal(json, force)
+        {
+            journal.write_json(&redacted);
+        }
+    }
+
+    /// The redactor of this process, for the Node.js SDK's journal scan.
+    pub fn redactor(&self) -> &Redactor {
+        &self.redactor
     }
 
     /// A fatal error the process sees before it ends: a panic that may abort,
     /// or an uncaught exception.
     pub fn fatal(&self, operation: Option<&OperationId>, error: &ErrorIdentity) {
+        self.fatal_seen.store(true, Ordering::Relaxed);
         let (id, error) = (operation.cloned(), error.clone());
         self.journal_write(|| JournalRecord::Fatal { id, error });
     }
@@ -209,6 +233,25 @@ impl Recorder {
     pub fn mark_clean(&self) {
         if let Some(journal) = &self.journal {
             journal.mark_clean();
+        }
+    }
+
+    /// The process ends cleanly after its drain. The journal is marked clean,
+    /// and deleted when no operation is unfinished, no fatal error was seen,
+    /// `keep` is false (the Node.js SDK tracks its own operations), and the
+    /// spool is empty. Otherwise it stays for a later reader, as before.
+    pub fn finish_clean(&self, keep: bool) {
+        self.mark_clean();
+        let open = self
+            .state
+            .lock()
+            .map_or(true, |state| !state.open.is_empty());
+        let keep = keep || open || self.fatal_seen.load(Ordering::Relaxed);
+        if let Some(journal) = &self.journal
+            && !keep
+            && self.uploader.spool_empty()
+        {
+            let _ = journal.delete();
         }
     }
 
@@ -255,11 +298,18 @@ impl Recorder {
     /// effect's `seq`.
     pub fn effect(&self, operation: &OperationId, call: Call, result: Value) {
         self.inject(Fault::Effect);
-        // Serialized before the lock, so concurrent requests do not wait on it.
-        let json = self
-            .journal
-            .as_ref()
-            .and_then(|_| journal::effect_json(operation, &call, &result));
+        // Serialized and redacted before the lock, so concurrent requests do
+        // not wait on it. An environment value is a secret no scan knows yet.
+        let json =
+            (self.journal.as_ref()).and_then(|_| journal::effect_json(operation, &call, &result));
+        let force = matches!(call, Call::Env { .. });
+        let json = json.as_ref().and_then(|json| match call.kind() {
+            // No text that a rule masks, and capture redaction never changes them.
+            EffectKind::Clock | EffectKind::Random | EffectKind::Timer | EffectKind::Spawn => {
+                Some(Cow::Borrowed(json.as_bytes()))
+            }
+            _ => self.redactor.journal(json.as_bytes(), force),
+        });
         let mut state = self.state.lock();
         let Some(open) = state.as_mut().ok().and_then(|s| s.open.get_mut(operation)) else {
             return;
@@ -269,7 +319,7 @@ impl Recorder {
             return;
         }
         if let (Some(journal), Some(json)) = (&self.journal, &json) {
-            journal.write_json(json.as_bytes());
+            journal.write_json(json);
         }
         open.push(call, result);
     }
@@ -618,7 +668,7 @@ mod tests {
         }
     }
 
-    use reproit_record::{Body, ErrorIdentity, decode_capture};
+    use reproit_record::{Body, ErrorIdentity, decode_capture, digest};
     use serde_json::json;
 
     use super::*;
@@ -741,5 +791,220 @@ mod tests {
         let open = &state.open[&id("h1")];
         assert_eq!(open.effects.len(), EFFECTS_PER_OPERATION);
         assert!(open.incomplete.is_some());
+    }
+
+    /// A recorder with a journal in `dir/journal` and its spool there.
+    fn journaled(dir: &std::path::Path, store: Store) -> Recorder {
+        let mut recorder = recorder(dir);
+        recorder.uploader = Uploader::start(store, dir.join("journal/spool"), false);
+        let meta = journal::Meta {
+            revision: "abcdef0".into(),
+            runtime: "test".into(),
+            sdk_version: "0".into(),
+            pid: 1,
+            started_at_ms: 1,
+            memory_limit_bytes: None,
+        };
+        recorder.journal = Some(Journal::create(&dir.join("journal"), &meta, 32 << 20).unwrap());
+        recorder.begin(id("startup"), "startup".into(), None, Input::Startup {});
+        recorder.end(&id("startup"), Outcome::new(200, vec![], Body::Empty, None));
+        recorder
+    }
+
+    fn files(dir: &std::path::Path) -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path());
+        entries
+            .flat_map(|path| {
+                if path.is_dir() {
+                    files(&path)
+                } else {
+                    vec![path]
+                }
+            })
+            .collect()
+    }
+
+    /// Only the app user can read the file (decision 48): mode 0600 in a
+    /// 0700 directory, or one ACL entry on Windows.
+    fn assert_private(path: &std::path::Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode =
+                |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode();
+            assert_eq!(mode(path) & 0o777, 0o600, "{}", path.display());
+            assert_eq!(
+                mode(path.parent().unwrap()) & 0o777,
+                0o700,
+                "{}",
+                path.display()
+            );
+        }
+        #[cfg(windows)]
+        {
+            let output = std::process::Command::new("icacls")
+                .arg(path)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            let entries = text.lines().filter(|line| line.contains(":(")).count();
+            assert_eq!(entries, 1, "{text}");
+            assert!(text.contains(":(F)") && !text.contains("(I)"), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_journal_and_the_spool_hold_no_secret_and_crash_masks_still_match() {
+        let dir = tempfile::tempdir().unwrap();
+        // A store that is a file: every upload fails, so captures go to the spool.
+        std::fs::write(dir.path().join("store"), b"").unwrap();
+        let recorder = journaled(dir.path(), Store::Local(dir.path().join("store")));
+        let (token, email, password) = ("tok-auth-9f8e7d", "alice@corp.io", "env-pw-5ecret");
+        let mut input = http_input("POST", "/login", json!({"email": email}));
+        if let Input::Http { headers, .. } = &mut input {
+            headers.push(("authorization".into(), format!("Bearer {token}")));
+        }
+        let sql = "SELECT id FROM users WHERE email = $1 AND key = $2";
+        // h1 fails, and its capture goes to the spool. h2 is open: a crash.
+        for op in ["h1", "h2"] {
+            recorder.begin(id(op), "POST /login".into(), None, input.clone());
+            let env = Call::Env {
+                name: "DB_KEY".into(),
+            };
+            recorder.effect(&id(op), env, json!({"ok": {"value": password}}));
+            let params = vec![json!(email), json!(password)];
+            let query = Call::Database {
+                sql: sql.into(),
+                params,
+            };
+            recorder.effect(&id(op), query, json!({"ok": {"rows": []}}));
+            let (input_digest, key_digest) =
+                (digest(token.as_bytes()), digest(password.as_bytes()));
+            let op_name = "jwt_verify".into();
+            let crypto = Call::Crypto {
+                op: op_name,
+                input_digest,
+                key_digest,
+            };
+            recorder.effect(&id(op), crypto, json!({"ok": true}));
+        }
+        recorder.end(&id("h1"), Outcome::new(500, vec![], Body::Empty, None));
+        recorder.uploader().drain(std::time::Duration::ZERO);
+        let spooled = || recorder.uploader().spooled() == 1;
+        for _ in 0..500 {
+            if spooled() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let written = files(&dir.path().join("journal"));
+        assert_eq!(
+            written.len(),
+            2,
+            "the journal and one spool file: {written:?}"
+        );
+        for path in &written {
+            assert_private(path);
+            let text = String::from_utf8_lossy(&journal_bytes(path)).into_owned();
+            let digests = [digest(token.as_bytes()), digest(password.as_bytes())];
+            for secret in [token, email, password, &digests[0], &digests[1]] {
+                assert!(!text.contains(secret), "{secret} in {}", path.display());
+            }
+        }
+        let journal = written
+            .iter()
+            .find(|p| p.extension().unwrap() == "journal")
+            .unwrap();
+        assert_crash_replays(&recorder, journal, sql);
+    }
+
+    /// A crash capture from the journal, redacted again: the app in replay
+    /// gets the masks and makes calls with the recorded keys.
+    fn assert_crash_replays(recorder: &Recorder, journal: &std::path::Path, sql: &str) {
+        let token = "tok-auth-9f8e7d";
+        let recovered = journal::read(&journal_bytes(journal)).unwrap();
+        let crash = journal::crash_captures(
+            recovered,
+            reproit_record::CrashSource::Crashed,
+            &CrashKind::Unknown,
+            None,
+            &[],
+        )
+        .pop()
+        .unwrap();
+        let capture = recorder
+            .assemble(crash.startup, crash.earlier, crash.target, None)
+            .unwrap();
+        let capture = recorder.redactor.redact(capture);
+        let Input::Http { headers, body, .. } = &capture.target.input else {
+            panic!("http")
+        };
+        let auth = headers.iter().find(|(name, _)| name == "authorization");
+        let masked_token = auth.unwrap().1.strip_prefix("Bearer ").unwrap().to_owned();
+        let masked_email = body
+            .to_bytes()
+            .map(|b| serde_json::from_slice::<Value>(&b).unwrap());
+        let masked_email = masked_email.unwrap()["email"].clone();
+        let effects = &capture.target.effects;
+        let masked_key = effects[0].result["ok"]["value"].clone();
+        let replayed = [
+            Call::Database {
+                sql: sql.into(),
+                params: vec![masked_email, masked_key.clone()],
+            },
+            Call::Crypto {
+                op: "jwt_verify".into(),
+                input_digest: crate::redact::crypto_digest(masked_token.as_bytes()),
+                key_digest: crate::redact::crypto_digest(masked_key.as_str().unwrap().as_bytes()),
+            },
+        ];
+        for (effect, call) in effects[1..].iter().zip(replayed) {
+            assert_eq!(
+                effect.call_key,
+                call.key(),
+                "{:?} against {call:?}",
+                effect.call
+            );
+        }
+        assert_eq!(masked_token, recorder.redactor.mask(token));
+    }
+
+    fn journal_bytes(path: &std::path::Path) -> Vec<u8> {
+        let file = std::fs::File::open(path).unwrap();
+        crate::memory::map_read(&file).unwrap().to_vec()
+    }
+
+    #[test]
+    fn a_clean_end_deletes_the_journal_only_when_nothing_is_left() {
+        let journal_files = |dir: &std::path::Path| {
+            let all = files(&dir.join("journal"));
+            all.iter()
+                .filter(|p| p.extension().unwrap() == "journal")
+                .count()
+        };
+        let finish = |open: bool, spooled: bool, keep: bool| {
+            let dir = tempfile::tempdir().unwrap();
+            let recorder = journaled(dir.path(), Store::Local(dir.path().join("sink")));
+            recorder.begin(id("h1"), "GET /x".into(), None, Input::Task {});
+            if !open {
+                recorder.end(&id("h1"), Outcome::new(200, vec![], Body::Empty, None));
+            }
+            if spooled {
+                std::fs::create_dir_all(dir.path().join("journal/spool")).unwrap();
+                std::fs::write(dir.path().join("journal/spool/1-1-1.capture"), b"k\n{}").unwrap();
+            }
+            recorder.finish_clean(keep);
+            journal_files(dir.path())
+        };
+        assert_eq!(
+            finish(false, false, false),
+            0,
+            "a clean end with nothing left"
+        );
+        assert_eq!(finish(true, false, false), 1, "an unfinished operation");
+        assert_eq!(finish(false, true, false), 1, "a capture in the spool");
+        assert_eq!(finish(false, false, true), 1, "the SDK keeps it");
     }
 }

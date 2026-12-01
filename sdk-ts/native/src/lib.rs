@@ -12,6 +12,7 @@
 // napi converts each JavaScript argument into an owned Rust value.
 #![allow(clippy::needless_pass_by_value)]
 
+use std::borrow::Cow;
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -455,6 +456,43 @@ pub fn journal_layout() -> String {
         "clean": journal::CLEAN,
     })
     .to_string()
+}
+
+/// Redacts one journal record (see `src/redact.ts`), and parses it with
+/// `force`. Returns the record to write, `=` when it needs no change, or an
+/// empty string when it must not be written, and then the scan pattern
+/// changes since the last call (`+pattern` or `-pattern`), so the SDK's scan
+/// stays the engine's.
+#[napi]
+pub fn redact_record(json: String, force: bool) -> Vec<String> {
+    let mut answer = vec![String::new()];
+    if let Some(recorder) = recorder() {
+        guarded(|| {
+            let redactor = recorder.redactor();
+            answer[0] = match redactor.journal(json.as_bytes(), force) {
+                Some(Cow::Borrowed(_)) => "=".into(),
+                Some(Cow::Owned(record)) => String::from_utf8_lossy(&record).into(),
+                None => String::new(),
+            };
+            answer.extend(redactor.journal_changes());
+            Ok(())
+        });
+    }
+    answer
+}
+
+/// The process exits with code 0: writes the queued captures to the spool
+/// with no network, marks the journal clean, and deletes it when `keep` is
+/// false (no unfinished operation or fatal error) and the spool is empty.
+#[napi]
+pub fn finish_clean(keep: bool) {
+    if let Some(recorder) = recorder() {
+        guarded(|| {
+            recorder.uploader().drain(Duration::ZERO);
+            recorder.finish_clean(keep);
+            Ok(())
+        });
+    }
 }
 
 pub struct Drain;

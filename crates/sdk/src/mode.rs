@@ -205,8 +205,8 @@ pub async fn shutdown() {
         let drain = move || guarded(|| recorder.uploader().drain(UPLOAD_DRAIN));
         let _ = tokio::task::spawn_blocking(drain).await;
         // A shutdown is not a crash: the journal must not report its
-        // unfinished operations.
-        guarded(|| recorder.mark_clean());
+        // unfinished operations. With none and an empty spool it is deleted.
+        guarded(|| recorder.finish_clean(false));
     }
 }
 

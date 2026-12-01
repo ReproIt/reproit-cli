@@ -1,0 +1,223 @@
+//! Record mode keeps no secret on disk: the journal and the spool hold only
+//! redacted data, and a clean exit with nothing left deletes the journal.
+//! The test binary is also the app: `app` is an ignored test that runs only
+//! when `PRIVACY_APP` is set.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::{get, post};
+
+const TOKEN: &str = "tok-auth-9f8e7d6c";
+const EMAIL: &str = "alice@corp.example";
+const PASSWORD: &str = "hunter22-pw";
+const ENV_SECRET: &str = "env-api-5ecret-42";
+
+/// Logs in with a body field rule, and calls an upstream with an
+/// environment secret in its URL and in a secret header.
+async fn login(headers: HeaderMap, body: String) -> (StatusCode, String) {
+    let api = reproit::env::var("PRIVACY_API_TOKEN").unwrap_or_default();
+    let upstream = reproit::env::var("PRIVACY_UPSTREAM").unwrap_or_default();
+    let client = reproit::http::Client::new(reqwest::Client::new());
+    let url = format!("{upstream}/check?key={api}");
+    let response = client
+        .request(reqwest::Method::GET, &url)
+        .header("x-api-key", &api);
+    let checked = response.send().await.map_or(0, |r| r.status());
+    let has_auth = headers.contains_key("authorization");
+    let fail = body.contains("\"fail\":true");
+    let status = if fail {
+        StatusCode::INTERNAL_SERVER_ERROR
+    } else {
+        StatusCode::OK
+    };
+    (status, format!("{checked} {has_auth}"))
+}
+
+#[test]
+#[ignore = "the app process of the journal privacy tests"]
+fn app() {
+    if std::env::var("PRIVACY_APP").is_err() {
+        return;
+    }
+    reproit::init_with_revision("abcdef0");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let quit = Arc::new(tokio::sync::Notify::new());
+        let notify = quit.clone();
+        let router = Router::new()
+            .route("/login", post(login))
+            .route("/quit", get(move || async move { notify.notify_one() }))
+            .layer(reproit::Layer::new());
+        let port: u16 = std::env::var("PRIVACY_PORT").unwrap().parse().unwrap();
+        let stop = async move { quit.notified().await };
+        reproit::serve_with_shutdown(("127.0.0.1", port), router, stop)
+            .await
+            .unwrap();
+    });
+}
+
+/// An upstream that answers every request with a JSON body that holds a
+/// field the rules redact.
+fn upstream() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+            let body = format!("{{\"email\":\"{EMAIL}\"}}");
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+                 connection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = reader.get_mut().write_all(response.as_bytes());
+        }
+    });
+    format!("http://{address}")
+}
+
+fn free_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+fn spawn_app(dir: &Path, port: u16) -> Child {
+    Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "app", "--nocapture"])
+        .current_dir(dir)
+        .env("PRIVACY_APP", "1")
+        .env("PRIVACY_PORT", port.to_string())
+        .env("PRIVACY_API_TOKEN", ENV_SECRET)
+        .env("PRIVACY_UPSTREAM", upstream())
+        .env("REPROIT_MODE", "record")
+        .env("REPROIT_CONFIG", dir.join("reproit.toml"))
+        .env("REPROIT_JOURNAL_DIR", dir.join("journal"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+/// Sends one request and returns the status.
+fn send(port: u16, request: &str) -> u16 {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
+            stream.write_all(request.as_bytes()).unwrap();
+            let mut response = String::new();
+            let _ = stream.read_to_string(&mut response);
+            return response
+                .get(9..12)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+        }
+        assert!(Instant::now() < deadline, "app did not listen");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn login_request(fail: bool) -> String {
+    let body = format!("{{\"email\":\"{EMAIL}\",\"password\":\"{PASSWORD}\",\"fail\":{fail}}}");
+    format!(
+        "POST /login HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {TOKEN}\r\n\
+         content-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// Runs the app with `config`, sends the requests, and ends it cleanly.
+/// Returns every file left in the journal directory.
+fn run(config: &str, requests: &[String]) -> Vec<PathBuf> {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("reproit.toml"), config).unwrap();
+    let port = free_port();
+    let mut app = spawn_app(dir.path(), port);
+    for request in requests {
+        send(port, request);
+    }
+    send(
+        port,
+        "GET /quit HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n",
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while app.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the app did not end");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut files = Vec::new();
+    let mut dirs = vec![dir.path().join("journal")];
+    while let Some(next) = dirs.pop() {
+        for entry in std::fs::read_dir(next).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    // Keep the bytes: the directory goes when `dir` drops.
+    let kept = tempfile::tempdir().unwrap().keep();
+    files
+        .into_iter()
+        .map(|path| {
+            let copy = kept.join(path.file_name().unwrap());
+            std::fs::copy(&path, &copy).unwrap();
+            copy
+        })
+        .collect()
+}
+
+const RULES: &str = "[redact]\nfields = [\"$.email\", \"$.password\"]\n";
+
+#[test]
+fn the_journal_and_the_spool_hold_no_secret() {
+    // The sink is a file, so every upload fails and the capture is spooled.
+    let config =
+        format!("[app]\nstart = \"x\"\n[sink]\nkind = \"dir\"\nurl = \"reproit.toml\"\n{RULES}");
+    let files = run(&config, &[login_request(false), login_request(true)]);
+    let ext = |path: &PathBuf| path.extension().unwrap().to_string_lossy().into_owned();
+    let kinds: Vec<String> = files.iter().map(ext).collect();
+    assert!(
+        kinds.contains(&"journal".to_owned()),
+        "a spool keeps the journal: {kinds:?}"
+    );
+    assert!(
+        kinds.contains(&"capture".to_owned()),
+        "the failure is spooled: {kinds:?}"
+    );
+    for path in &files {
+        let text = String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
+        for secret in [TOKEN, EMAIL, PASSWORD, ENV_SECRET] {
+            assert!(!text.contains(secret), "{secret} in {}", path.display());
+        }
+        if ext(path) == "journal" {
+            assert!(text.contains("POST /login"), "the requests are journaled");
+            let begin = text.find("\"t\":\"begin\",\"id\":\"h0\"").unwrap();
+            let record: String = text[begin..].chars().take(2000).collect();
+            assert!(record.contains("redacted-"), "{record}");
+        }
+    }
+}
+
+#[test]
+fn a_clean_exit_with_nothing_left_deletes_the_journal() {
+    let config = format!("[app]\nstart = \"x\"\n{RULES}");
+    let files = run(&config, &[login_request(false)]);
+    let journals = files.iter().filter(|p| p.extension().unwrap() == "journal");
+    assert_eq!(journals.count(), 0, "{files:?}");
+}

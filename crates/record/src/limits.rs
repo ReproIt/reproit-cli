@@ -22,10 +22,16 @@ pub const UPLOAD_BYTES: usize = 32 * 1024 * 1024;
 /// Upload attempts after the first one fails.
 pub const UPLOAD_RETRIES: u32 = 3;
 /// The crash journal file of one process, with the ring of finished
-/// operations. A cgroup memory limit makes it smaller (see `journal`).
-pub const JOURNAL_BYTES: usize = 256 * 1024 * 1024;
-/// The smallest journal file.
-pub const JOURNAL_MIN_BYTES: usize = 8 * 1024 * 1024;
+/// operations, in MiB: `[capture] journal_mib`. A cgroup memory limit makes
+/// it smaller (see `journal`).
+pub const JOURNAL_MIB: u32 = 256;
+pub const JOURNAL_MIB_MIN: u32 = 64;
+pub const JOURNAL_MIB_MAX: u32 = 16_384;
+/// The smallest journal file, under a small cgroup memory limit.
+pub const JOURNAL_MIN_BYTES: u64 = 8 * 1024 * 1024;
+/// Secrets the journal redactor of one process keeps to search for. When
+/// full, the oldest secret from a request is forgotten first.
+pub const JOURNAL_SECRETS: usize = 4_096;
 /// How often a process looks for wanted requests in the sink.
 pub const WANTED_INTERVAL: Duration = Duration::from_secs(30);
 /// How long `reproit want` waits for an instance to upload the request.

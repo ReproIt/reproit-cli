@@ -5,7 +5,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::limits::{RETENTION_DAYS, RETENTION_DAYS_MAX};
+use crate::limits::{
+    JOURNAL_MIB, JOURNAL_MIB_MAX, JOURNAL_MIB_MIN, RETENTION_DAYS, RETENTION_DAYS_MAX,
+};
 use crate::outcome::Verdict;
 
 pub const FILE_NAME: &str = "reproit.toml";
@@ -48,16 +50,26 @@ pub struct CaptureRules {
     /// An error-level log inside an operation is a failure.
     #[serde(default = "enabled")]
     pub error_logs: bool,
+    /// The crash journal size in MiB, `JOURNAL_MIB_MIN` to `JOURNAL_MIB_MAX`.
+    #[serde(default = "journal_mib")]
+    pub journal_mib: u32,
 }
 
 impl Default for CaptureRules {
     fn default() -> CaptureRules {
-        CaptureRules { error_logs: true }
+        CaptureRules {
+            error_logs: true,
+            journal_mib: JOURNAL_MIB,
+        }
     }
 }
 
 fn enabled() -> bool {
     true
+}
+
+fn journal_mib() -> u32 {
+    JOURNAL_MIB
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -459,6 +471,11 @@ impl Config {
             source,
         })?;
         config.app.start_argv()?;
+        if !(JOURNAL_MIB_MIN..=JOURNAL_MIB_MAX).contains(&config.capture.journal_mib) {
+            let reason =
+                format!("[capture] journal_mib must be {JOURNAL_MIB_MIN} to {JOURNAL_MIB_MAX}");
+            return Err(ConfigError::Invalid(reason));
+        }
         if let Some(sink) = &config.sink {
             sink.location()?;
             if !(1..=RETENTION_DAYS_MAX).contains(&sink.retention_days()) {
@@ -575,6 +592,20 @@ fields = ["$.email", "$.password"]
         assert!(parse(&format!("retention_days = {}", RETENTION_DAYS_MAX + 1)).is_err());
         let off = Config::parse("[app]\nstart = \"x\"\n[capture]\nerror_logs = false\n", "t");
         assert!(!off.unwrap().capture.error_logs);
+    }
+
+    #[test]
+    fn journal_mib_holds_at_and_beyond_its_bounds() {
+        let parse = |mib: u32| {
+            let text = format!("[app]\nstart = \"x\"\n[capture]\njournal_mib = {mib}\n");
+            Config::parse(&text, "t").map(|config| config.capture.journal_mib)
+        };
+        let default = Config::parse("[app]\nstart = \"x\"\n", "t").unwrap();
+        assert_eq!(default.capture.journal_mib, 256);
+        assert_eq!(parse(64).unwrap(), JOURNAL_MIB_MIN);
+        assert_eq!(parse(16_384).unwrap(), JOURNAL_MIB_MAX);
+        assert!(parse(63).is_err());
+        assert!(parse(16_385).is_err());
     }
 
     #[test]

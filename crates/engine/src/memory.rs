@@ -21,6 +21,68 @@ pub fn map_read(file: &File) -> std::io::Result<memmap2::Mmap> {
     unsafe { memmap2::Mmap::map(file) }
 }
 
+/// Replaces the file's ACL with one entry: full access for the user of this
+/// process. The ACL is protected, so the directory's entries do not apply.
+#[cfg(windows)]
+pub fn owner_only(file: &File) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetSecurityInfo};
+    use windows_sys::Win32::Security::{
+        ACL, ACL_REVISION, AddAccessAllowedAce, DACL_SECURITY_INFORMATION, GetTokenInformation,
+        InitializeAcl, PROTECTED_DACL_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    const FILE_ALL_ACCESS: u32 = 0x001F_01FF;
+    let failed = std::io::Error::last_os_error;
+    // u64 words keep both buffers aligned for the structs Windows writes.
+    let (mut user, mut acl) = ([0_u64; 64], [0_u64; 64]);
+    let size = u32::try_from(std::mem::size_of_val(&user)).unwrap_or(0);
+    // SAFETY: each call gets a buffer of the size it is told, the token handle
+    // is closed once, and the SID stays in `user` while the ACL is built.
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) == 0 {
+            return Err(failed());
+        }
+        let mut len = 0;
+        let read = GetTokenInformation(
+            token,
+            TokenUser,
+            user.as_mut_ptr().cast(),
+            size,
+            &raw mut len,
+        );
+        CloseHandle(token);
+        let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        let acl = acl.as_mut_ptr().cast::<ACL>();
+        if read == 0
+            || InitializeAcl(acl, size, ACL_REVISION) == 0
+            || AddAccessAllowedAce(acl, ACL_REVISION, FILE_ALL_ACCESS, sid) == 0
+        {
+            return Err(failed());
+        }
+        let what = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+        let handle = file.as_raw_handle() as HANDLE;
+        let null = std::ptr::null_mut();
+        match SetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            what,
+            null,
+            null,
+            acl,
+            std::ptr::null(),
+        ) {
+            0 => Ok(()),
+            code => Err(std::io::Error::from_raw_os_error(
+                i32::try_from(code).unwrap_or(-1),
+            )),
+        }
+    }
+}
+
 /// The peak resident memory of this process.
 #[cfg(unix)]
 pub fn peak_bytes() -> Option<u64> {

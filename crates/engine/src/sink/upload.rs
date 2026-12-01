@@ -149,6 +149,11 @@ impl Uploader {
     pub fn spooled(&self) -> u64 {
         self.0.spooled.load(Relaxed)
     }
+
+    /// No capture waits in the spool directory, from any process.
+    pub fn spool_empty(&self) -> bool {
+        self.0.spool.is_empty()
+    }
 }
 
 impl Shared {

@@ -175,7 +175,7 @@ mod tests {
             started_at_ms: 1,
             memory_limit_bytes: None,
         };
-        recorder.journal = Some(Journal::create(&dir.join("journal"), &meta).unwrap());
+        recorder.journal = Some(Journal::create(&dir.join("journal"), &meta, 32 << 20).unwrap());
         recorder.wanted_store = Some(Store::Local(sink));
         let ok = || Outcome::new(200, vec![], Body::Empty, None);
         recorder.begin(id("startup"), "startup".into(), None, Input::Startup {});

@@ -83,13 +83,22 @@ impl Spool {
         let partial = self
             .0
             .join(format!("{ms:013}-{pid}-{sequence:06}.{PARTIAL}"));
-        let stored = std::fs::create_dir_all(&self.0).is_ok()
-            && std::fs::write(&partial, [key.as_bytes(), b"\n", bytes].concat()).is_ok()
-            && std::fs::rename(&partial, partial.with_extension(PENDING)).is_ok();
+        // Only the app user can read it, like the journal.
+        let content = [key.as_bytes(), b"\n", bytes].concat();
+        let written = crate::journal::create_private(&partial)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, &content));
+        let stored =
+            written.is_ok() && std::fs::rename(&partial, partial.with_extension(PENDING)).is_ok();
         if !stored {
             let _ = std::fs::remove_file(&partial);
         }
         (stored, evicted)
+    }
+
+    /// No pending or claimed capture. A directory that cannot be read is
+    /// not empty.
+    pub(super) fn is_empty(&self) -> bool {
+        self.scan().is_ok_and(|files| files.is_empty())
     }
 
     /// Claims the oldest pending capture. `None` when the spool is empty.

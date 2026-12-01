@@ -26,6 +26,10 @@ interface Native {
   journalLayout(): string;
   drain(): Promise<number>;
   spoolQueued(): void;
+  /** The redacted record (empty when it must not be written), then the
+   * scan pattern changes as `+pattern` or `-pattern`. */
+  redactRecord(json: string, force: boolean): string[];
+  finishClean(keep: boolean): void;
 }
 
 export const SDK_VERSION = "0.1.0";
