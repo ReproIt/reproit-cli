@@ -20,7 +20,9 @@ interface PgModule {
 /** A JSON form of a value that keeps dates and bytes. */
 // Record mode runs this on every row, so it uses plain loops and no
 // intermediate arrays.
-export function encodeValue(value: unknown): unknown {
+// `msDates` stores dates as milliseconds. Only results use it: a parameter is
+// part of the call key, so its form must not change (decision 82).
+export function encodeValue(value: unknown, msDates = false): unknown {
   if (value === null) return null;
   switch (typeof value) {
     case "undefined":
@@ -32,18 +34,18 @@ export function encodeValue(value: unknown): unknown {
     default:
       return value;
   }
-  // Milliseconds, not an ISO string: the journal encodes every query result
-  // (decision 52), and `toISOString` cost most of that (decision 82).
-  if (value instanceof Date) return { $date_ms: value.getTime() };
+  // The journal encodes every query result (decision 52), and `toISOString`
+  // cost most of that (decision 82).
+  if (value instanceof Date) return msDates ? { $date_ms: value.getTime() } : { $date: value.toISOString() };
   if (Buffer.isBuffer(value)) return { $bytes: value.toString("base64") };
   if (Array.isArray(value)) {
     const items = new Array<unknown>(value.length);
-    for (let index = 0; index < value.length; index += 1) items[index] = encodeValue(value[index]);
+    for (let index = 0; index < value.length; index += 1) items[index] = encodeValue(value[index], msDates);
     return items;
   }
   const out: Record<string, unknown> = {};
   for (const key in value) {
-    if (Object.hasOwn(value, key)) out[key] = encodeValue((value as Record<string, unknown>)[key]);
+    if (Object.hasOwn(value, key)) out[key] = encodeValue((value as Record<string, unknown>)[key], msDates);
   }
   return out;
 }
@@ -93,7 +95,7 @@ function resultJson(result: unknown): unknown {
   return {
     command: value.command ?? null,
     rowCount: value.rowCount ?? null,
-    rows: encodeValue(value.rows ?? []),
+    rows: encodeValue(value.rows ?? [], true),
     fields: (value.fields ?? []).map((field) => ({ name: field.name, dataTypeID: field.dataTypeID })),
   };
 }

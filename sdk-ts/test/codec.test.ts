@@ -14,9 +14,12 @@ void test("values with dates, bytes, and big integers round-trip", () => {
   assert.deepEqual(decoded.list, [1, null]);
 });
 
-void test("dates are stored as milliseconds, and old ISO dates still decode", () => {
+void test("result dates are stored as milliseconds, parameter dates keep their form", () => {
   const at = new Date("2026-01-02T03:04:05.006Z");
-  assert.deepEqual(encodeValue(at), { $date_ms: at.getTime() });
+  assert.deepEqual(encodeValue([at], true), [{ $date_ms: at.getTime() }]);
+  // A parameter is part of the call key, so recordings keep matching.
+  assert.deepEqual(encodeValue([at]), [{ $date: "2026-01-02T03:04:05.006Z" }]);
+  assert.equal((decodeValue({ $date_ms: at.getTime() }) as Date).getTime(), at.getTime());
   const legacy = decodeValue({ $date: "2026-01-02T03:04:05.006Z" }) as Date;
   assert.equal(legacy.getTime(), at.getTime());
 });

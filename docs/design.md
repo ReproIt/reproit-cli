@@ -1259,6 +1259,8 @@ for each.
     (`journalBuffer`) and its layout (`journalLayout`), and `journal.ts`
     appends records with the engine's algorithm. Dates in database results
     are stored as `{"$date_ms": n}`, because `toISOString` cost most of the
-    row encoding. Old `$date` values still decode. The Express middleware
+    row encoding. Dates in query parameters keep the ISO form,
+    because parameters are part of the call key and recordings must keep
+    matching. Old `$date` values still decode. The Express middleware
     reads the request headers once. Together these removed about half of
     the journal's cost.
