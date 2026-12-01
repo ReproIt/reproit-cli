@@ -46,8 +46,13 @@ FORWARD=$!
 for _ in $(seq 1 50); do grep -q "Forwarding from" "$WORK/forward.log" && break; sleep 0.2; done
 PORT="$(sed -n 's/.*127.0.0.1:\([0-9]*\) ->.*/\1/p' "$WORK/forward.log" | head -1)"
 export AWS_ACCESS_KEY_ID=todo-access AWS_SECRET_ACCESS_KEY=todo-secret-key AWS_REGION=us-east-1
-curl -s -o /dev/null --aws-sigv4 "aws:amz:us-east-1:s3" --user "todo-access:todo-secret-key" \
-  -X PUT "http://127.0.0.1:$PORT/captures"
+# S3Mock starts after its pod is ready, so retry until it answers.
+for _ in $(seq 1 120); do
+  status="$(curl -s -o /dev/null -w "%{http_code}" --aws-sigv4 "aws:amz:us-east-1:s3" \
+    --user "todo-access:todo-secret-key" -X PUT "http://127.0.0.1:$PORT/captures" || true)"
+  [ "$status" = 200 ] || [ "$status" = 409 ] && break
+  sleep 0.5
+done
 mkdir -p "$WORK/project"
 sed "s|http://minio:9000|http://127.0.0.1:$PORT|" "$EXAMPLES/crash/reproit-$SERVICE.toml" \
   > "$WORK/project/reproit.toml"
