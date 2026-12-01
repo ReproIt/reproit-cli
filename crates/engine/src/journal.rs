@@ -2,8 +2,8 @@
 //! memory-mapped file, so they outlive a process that crashes, also after
 //! `SIGKILL`. A later reader (the supervisor, or the SDK at its next start)
 //! turns each operation with no `end` record into a crash capture. The file
-//! layout, the lock, and why the journal holds unredacted data are in
-//! `docs/design.md`, decisions 48 to 51.
+//! layout and the lock are in `docs/design.md`, decisions 48 to 51. Records
+//! are redacted before they are written (`redact::Redactor::journal`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use memmap2::MmapMut;
 use reproit_record::limits::{
-    BODY_BYTES, JOURNAL_BYTES, JOURNAL_MIN_BYTES, PREFIX_BYTES, PREFIX_OPERATIONS, UPLOAD_CAPTURES,
+    BODY_BYTES, JOURNAL_MIB_MAX, JOURNAL_MIN_BYTES, PREFIX_BYTES, PREFIX_OPERATIONS,
+    UPLOAD_CAPTURES,
 };
 use reproit_record::{
     Body, Call, Crash, CrashKind, CrashSource, Effect, ErrorIdentity, Input, Operation,
@@ -38,15 +39,15 @@ pub const STARTUP_BYTES: usize = 1024 * 1024;
 pub const RING_AT: usize = HEADER_BYTES + STARTUP_BYTES;
 pub const CLEAN: usize = 1;
 
-/// The journal size: `JOURNAL_BYTES`, or an eighth of the cgroup memory
-/// limit when that is smaller, and at least `JOURNAL_MIN_BYTES`. Written
-/// pages count as cgroup memory until the kernel drops them, so a full
-/// journal must not bring the container near its limit (decision 84).
-pub fn size_for(memory_limit_bytes: Option<u64>) -> usize {
-    let eighth = memory_limit_bytes.map(|limit| usize::try_from(limit / 8).unwrap_or(usize::MAX));
-    eighth
-        .unwrap_or(JOURNAL_BYTES)
-        .clamp(JOURNAL_MIN_BYTES, JOURNAL_BYTES)
+/// The journal size: `[capture] journal_mib`, or an eighth of the cgroup
+/// memory limit when that is smaller, and at least `JOURNAL_MIN_BYTES`.
+/// Written pages count as cgroup memory until the kernel drops them, so a
+/// full journal must not bring the container near its limit (decision 84).
+pub fn size_for(memory_limit_bytes: Option<u64>, journal_mib: u32) -> usize {
+    let configured = u64::from(journal_mib.min(JOURNAL_MIB_MAX)) << 20;
+    let eighth = memory_limit_bytes.map_or(configured, |limit| limit / 8);
+    let bytes = eighth.min(configured).max(JOURNAL_MIN_BYTES);
+    usize::try_from(bytes).unwrap_or(usize::MAX)
 }
 
 /// The size of each ring half of a journal of `len` bytes.
@@ -132,6 +133,7 @@ pub struct Journal {
     writer: Mutex<Writer>,
     /// Holds the lock until the process ends.
     file: File,
+    path: PathBuf,
 }
 
 struct Writer {
@@ -143,20 +145,15 @@ struct Writer {
 }
 
 impl Journal {
-    /// Creates a new journal file in `dir` and locks it.
-    pub fn create(dir: &Path, meta: &Meta) -> std::io::Result<Journal> {
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(dir)?;
+    /// Creates a new journal file of `bytes` in `dir` and locks it.
+    pub fn create(dir: &Path, meta: &Meta, bytes: usize) -> std::io::Result<Journal> {
         let mut random = [0_u8; 4];
         let _ = getrandom::fill(&mut random);
         let (started, pid, random) = (meta.started_at_ms, meta.pid, hex::encode(random));
         let path = dir.join(format!("{started}-{pid}-{random}.journal"));
-        let file = private_options().create_new(true).open(path)?;
+        let file = create_private(&path)?;
         file.try_lock().map_err(std::io::Error::other)?;
-        file.set_len(size_for(meta.memory_limit_bytes) as u64)?;
+        file.set_len(bytes as u64)?;
         let mut map = memory::map(&file)?;
         let meta = serde_json::to_vec(meta).map_err(std::io::Error::other)?;
         let Some(slot) = map.get_mut(META_AT + 4..META_AT + 4 + meta.len()) else {
@@ -175,7 +172,15 @@ impl Journal {
         Ok(Journal {
             writer: Mutex::new(writer),
             file,
+            path,
         })
+    }
+
+    /// Deletes the file after a clean end. The mapping stays valid, so a
+    /// late write still has memory to go to (on Windows the file goes when
+    /// the process ends).
+    pub fn delete(&self) -> std::io::Result<()> {
+        std::fs::remove_file(&self.path)
     }
 
     /// A read-only view of this journal, through the handle that holds the
@@ -272,9 +277,33 @@ fn get_u32(bytes: &[u8], at: usize) -> usize {
 fn private_options() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.read(true).write(true);
+    options
+}
+
+/// Creates a new file that only the app user can read: mode 0600 in a 0700
+/// directory on Unix, an owner-only ACL on Windows. The journal and the spool
+/// use it.
+pub(crate) fn create_private(path: &Path) -> std::io::Result<File> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path.parent().unwrap_or(Path::new(".")))?;
+    let mut options = private_options();
+    options.create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
+    // The ACL is set through this handle, so it needs `WRITE_DAC`.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::access_mode(&mut options, 0xC004_0000);
+    let file = options.open(path)?;
+    #[cfg(windows)]
+    if let Err(error) = memory::owner_only(&file) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(file)
 }
 
 #[derive(Debug)]
@@ -339,13 +368,17 @@ pub fn find_request(bytes: &[u8], request_id: &str) -> Option<Wanted> {
 }
 
 fn header(bytes: &[u8]) -> Result<Meta, String> {
-    let sized = (JOURNAL_MIN_BYTES..=JOURNAL_BYTES).contains(&bytes.len());
-    if !sized || &bytes[..MAGIC.len()] != MAGIC {
+    if !sized(bytes.len() as u64) || &bytes[..MAGIC.len()] != MAGIC {
         return Err("not a journal file".into());
     }
     let meta_len = get_u32(bytes, META_AT).min(HEADER_BYTES - META_AT - 4);
     serde_json::from_slice(&bytes[META_AT + 4..META_AT + 4 + meta_len])
         .map_err(|e| format!("bad journal metadata: {e}"))
+}
+
+/// A journal file has a size that some configuration gives.
+fn sized(len: u64) -> bool {
+    (JOURNAL_MIN_BYTES..=u64::from(JOURNAL_MIB_MAX) << 20).contains(&len)
 }
 
 #[derive(Default)]
@@ -530,7 +563,7 @@ impl Open {
 }
 
 /// An input, with a Node.js raw HTTP body encoded as the engine stores it.
-fn input_of(mut value: Value) -> Option<Input> {
+pub(crate) fn input_of(mut value: Value) -> Option<Input> {
     if let Some(body) = value.pointer_mut("/input/body")
         && let Some(raw) = body.get("raw").and_then(Value::as_str)
     {
@@ -784,7 +817,7 @@ mod tests {
     /// A journal with startup done, `h0` finished, and `h1` open with one
     /// effect.
     fn sample(dir: &Path) -> Journal {
-        let journal = Journal::create(dir, &meta()).unwrap();
+        let journal = Journal::create(dir, &meta(), 32 << 20).unwrap();
         let startup = OperationId::startup();
         begin(&journal, &startup, &Input::Startup {});
         end(&journal, &startup);
@@ -931,19 +964,33 @@ mod tests {
 
     #[test]
     fn the_journal_size_holds_at_and_beyond_its_bounds() {
-        assert_eq!(JOURNAL_BYTES, 256 * 1024 * 1024);
-        assert_eq!(size_for(None), JOURNAL_BYTES);
-        assert_eq!(size_for(Some(8 * JOURNAL_BYTES as u64)), JOURNAL_BYTES);
-        assert_eq!(size_for(Some(8 * JOURNAL_BYTES as u64 + 8)), JOURNAL_BYTES);
+        use reproit_record::limits::{JOURNAL_MIB, JOURNAL_MIB_MIN};
+        const MIB: u64 = 1 << 20;
+        let bytes = |mib: u32| usize::try_from(u64::from(mib) * MIB).unwrap();
+        assert_eq!(JOURNAL_MIB, 256);
+        assert_eq!(size_for(None, JOURNAL_MIB), 256 << 20);
+        // `[capture] journal_mib` at its bounds. Config rejects values beyond
+        // them, and the size rule still holds the maximum.
+        assert_eq!(size_for(None, JOURNAL_MIB_MIN), bytes(64));
+        assert_eq!(size_for(None, JOURNAL_MIB_MAX), bytes(16_384));
+        assert_eq!(size_for(None, JOURNAL_MIB_MAX + 1), bytes(16_384));
+        // At most an eighth of the cgroup memory limit.
+        let configured = u64::from(JOURNAL_MIB_MAX) * MIB;
         assert_eq!(
-            size_for(Some(8 * JOURNAL_MIN_BYTES as u64)),
-            JOURNAL_MIN_BYTES
+            size_for(Some(8 * configured), JOURNAL_MIB_MAX),
+            bytes(16_384)
         );
         assert_eq!(
-            size_for(Some(8 * JOURNAL_MIN_BYTES as u64 - 8)),
-            JOURNAL_MIN_BYTES
+            size_for(Some(8 * configured - 8), JOURNAL_MIB_MAX),
+            bytes(16_384) - 1
         );
-        assert_eq!(size_for(Some(256 << 20)), 32 << 20);
+        assert_eq!(size_for(Some(8 * 256 * MIB + 8), JOURNAL_MIB), 256 << 20);
+        assert_eq!(size_for(Some(256 << 20), 1024), 32 << 20);
+        // And at least the minimum.
+        assert_eq!(size_for(Some(8 * JOURNAL_MIN_BYTES), 64), 8 << 20);
+        assert_eq!(size_for(Some(8 * JOURNAL_MIN_BYTES - 8), 64), 8 << 20);
+        assert!(sized(JOURNAL_MIN_BYTES) && !sized(JOURNAL_MIN_BYTES - 1));
+        assert!(sized(configured) && !sized(configured + 1));
         let journal = |len: usize| {
             let mut bytes = vec![0; len];
             bytes[..MAGIC.len()].copy_from_slice(MAGIC);
@@ -952,18 +999,17 @@ mod tests {
             header(&bytes).map_err(|error| error.contains("not a journal"))
         };
         // The metadata is not valid, so a size that passes gives Err(false).
-        assert_eq!(journal(JOURNAL_MIN_BYTES), Err(false));
-        assert_eq!(journal(JOURNAL_MIN_BYTES - 1), Err(true));
-        assert_eq!(journal(JOURNAL_BYTES), Err(false));
-        assert_eq!(journal(JOURNAL_BYTES + 1), Err(true));
+        let min = usize::try_from(JOURNAL_MIN_BYTES).unwrap();
+        assert_eq!(journal(min), Err(false));
+        assert_eq!(journal(min - 1), Err(true));
     }
 
     #[test]
     fn the_journal_limit_holds_at_and_beyond_its_boundary() {
         let dir = tempfile::tempdir().unwrap();
-        let journal = Journal::create(dir.path(), &meta()).unwrap();
+        let journal = Journal::create(dir.path(), &meta(), 32 << 20).unwrap();
         let length = std::fs::metadata(only_file(dir.path())).unwrap().len();
-        assert_eq!(length, size_for(meta().memory_limit_bytes) as u64);
+        assert_eq!(length, 32 << 20);
         let half = journal.half_bytes();
         assert_eq!(half, half_bytes(32 << 20));
         // The startup area takes a record that fills it exactly.
@@ -978,7 +1024,7 @@ mod tests {
             "one byte beyond the startup area"
         );
         // In the ring, a record of a whole half fits, and one byte more does not.
-        let journal = Journal::create(&dir.path().join("b"), &meta()).unwrap();
+        let journal = Journal::create(&dir.path().join("b"), &meta(), 32 << 20).unwrap();
         journal.end_startup();
         journal.write_json(&vec![b' '; half - 4]);
         journal.write_json(&vec![b' '; half - 3]);

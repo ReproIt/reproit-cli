@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 
 import { finish, Lazy } from "./buffer.ts";
 import { type JournalWriter, openJournal } from "./journal.ts";
+import { redacted } from "./redact.ts";
 import { type Call, EMPTY_BODY, type ErrorIdentity, type Mode, native, type RawOutcome, SDK_VERSION } from "./engine.ts";
 
 export interface OpContext {
@@ -45,6 +46,10 @@ const SDK_ROOT = `${dirname(dirname(fileURLToPath(import.meta.url))).replaceAll(
 
 let mode: Mode = "off";
 let journalWriter: JournalWriter | null = null;
+/** Journaled operations with no end record, and whether a fatal error was
+ * journaled: either keeps the journal after a clean exit. */
+const unfinished = new Set<unknown>();
+let fatalJournaled = false;
 let startup: OpContext | null = null;
 let startupDone = false;
 let nextHttp = 0;
@@ -103,9 +108,10 @@ export function init(revision: string): Mode {
   startup = newContext("startup", "startup");
   if (mode === "record") {
     guarded(() => (journalWriter = openJournal()));
-    // A process that exits with code 0 ended cleanly: its journal holds no crash.
+    // A process that exits with code 0 ended cleanly: its journal holds no
+    // crash, and it is deleted when nothing in it is unfinished.
     process.once("exit", (code) => {
-      if (code === 0) guarded(() => journalWriter?.markClean());
+      if (code === 0 && journalWriter) guarded(() => native.finishClean(unfinished.size > 0 || fatalJournaled));
     });
   }
   beginOperation(startup, { kind: "startup", input: {} });
@@ -126,11 +132,15 @@ export function seeded(): Seeded | null {
 }
 
 /** Record mode: appends one record to the crash journal, before the hook
- * returns, so a crash keeps it. */
-function journal(record: object): void {
+ * returns, so a crash keeps it. Redaction runs first (see redact.ts). */
+function journal(record: { t: string; [field: string]: unknown }): void {
   if (!journalWriter) return;
+  if (record.t === "begin") unfinished.add(record.id);
+  if (record.t === "end") unfinished.delete(record.id);
+  if (record.t === "fatal") fatalJournaled = true;
   try {
-    journalWriter.append(JSON.stringify(record));
+    const json = redacted(record, JSON.stringify(record));
+    if (json !== null) journalWriter.append(json);
   } catch {
     // The record is lost; the app is not affected.
   }
