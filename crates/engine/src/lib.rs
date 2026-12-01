@@ -2,7 +2,8 @@
 //! `buffer`, `journal`, `memory`, `redact`, `sample`, `sink`, and `wanted`
 //! (requests that `reproit want` asks for). Replay,
 //! between the CLI and the app: `serve`, `matcher`, `timers`, `compare`, and
-//! `minimize`. Each module says what it does.
+//! `minimize`. Root cause, from stored captures only: `diff`. Each module
+//! says what it does.
 
 pub mod buffer;
 pub mod journal;
@@ -18,6 +19,7 @@ pub mod matcher;
 pub mod timers;
 
 pub mod compare;
+pub mod diff;
 pub mod minimize;
 
 #[cfg(test)]

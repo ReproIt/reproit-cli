@@ -702,10 +702,11 @@ crates/
     matcher.rs       find the recorded result for a call
     timers.rs        virtual timers
     compare.rs
+    diff.rs          root cause from stored captures
     minimize.rs
   cli/
-    commands/        one file per command: init, list, triage, debug,
-                     check, keep, port, remove, login, mcp
+    commands/        one file per command: init, list, triage, diff,
+                     debug, check, keep, port, remove, login, mcp
     app.rs           build and start the user app
     sandbox/         linux.rs, macos.rs, windows.rs
     sink.rs          read captures from Cloud or object storage
@@ -1341,6 +1342,28 @@ for each.
     gate (median of 10 interleaved runs). The CPU per request is reported
     for each step (see "Capture"). The backlog item to cut the encoding
     cost stays open.
+85. **How `diff` finds the field.** A capture becomes a list of fields, each
+    with one JSON value: the input (method, path, body fields, and headers)
+    and then the effects of the target. Credential, transport, and request
+    ID headers are not compared, because they differ on every request. An
+    effect is named by its shape (`Call::shape`) and by its occurrence of
+    that shape, for example `effect#2 cache GET`. So the same call aligns
+    across captures when its values differ. Clock, randomness, and spawn
+    effects count only by presence, because their values always differ.
+    The closest success is the success of the same route with the smallest
+    edit distance between the two paths of shapes. A tie goes to the newest.
+    A failure diff lists input differences first, then effect differences
+    in the failure's order, then effects that only the success has. An
+    effect on one side only is one difference, not one for each of its
+    fields. In each part, a field whose value type changed (`null` against
+    a number) comes first. An identity diff lists the pairs that all
+    failures share and no success has, and a changed type comes first when
+    every success has the field with one type. Masks compare by their text
+    and show as `<redacted>`. Masks are per process (decision 9), so two
+    equal secrets from two processes show as different. Limits:
+    `DIFF_LINES` (20 differences listed, the rest are counted),
+    `DIFF_LEAVES` (4,096 fields read from one capture), and `DIFF_CAPTURES`
+    (256 failures and 256 successes, the newest).
 86. **Error logs in the Node.js SDK.** "Capture" makes an error-level log
     inside an operation a failure. The design does not say which logs count,
     where the SDK hooks them, or how a log and a thrown error rank. The

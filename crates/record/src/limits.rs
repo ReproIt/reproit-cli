@@ -65,3 +65,9 @@ pub const MEMORY_PRESSURE_PERCENT: u64 = 90;
 /// How long the upload queue may drain at shutdown before the rest goes to
 /// the spool.
 pub const UPLOAD_DRAIN: Duration = Duration::from_secs(5);
+/// Differences that `reproit diff` lists. It counts the rest.
+pub const DIFF_LINES: usize = 20;
+/// JSON leaves that `reproit diff` reads from one capture.
+pub const DIFF_LEAVES: usize = 4_096;
+/// Failures, and successes, that `reproit diff` reads, newest first.
+pub const DIFF_CAPTURES: usize = 256;

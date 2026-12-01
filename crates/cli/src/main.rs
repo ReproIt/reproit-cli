@@ -22,7 +22,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use crate::commands::{
-    check, debug, init, keep, list, mcp, port, prune, remove, run, triage, want,
+    check, debug, diff, init, keep, list, mcp, port, prune, remove, run, triage, want,
 };
 
 #[derive(Parser, Debug)]
@@ -57,6 +57,8 @@ enum Command {
     Remove(remove::Args),
     /// Group failures by error identity, or update one group.
     Triage(triage::Args),
+    /// Show what separates failures from successes of the same route.
+    Diff(diff::Args),
     /// Run the app as a child and report its crashes. Use it as the entry
     /// point in a Dockerfile or a systemd unit.
     Run(run::Args),
@@ -83,6 +85,7 @@ fn main() -> ExitCode {
         Command::Port(args) => port::run(args, cli.json),
         Command::Remove(args) => remove::run(args, cli.json),
         Command::Triage(args) => triage::run(args, cli.json),
+        Command::Diff(args) => diff::run(args, cli.json),
         Command::Run(args) => run::run(args),
         Command::Want(args) => want::run(args, cli.json),
         Command::Prune(args) => prune::run(args, cli.json),
