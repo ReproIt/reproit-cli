@@ -5,18 +5,16 @@
 //! `commands` combines them. Every command prints machine-readable output
 //! with `--json`.
 
+mod app;
+mod commands;
 mod config;
 mod crash;
 mod error;
 mod pressure;
-mod sink;
-
-mod app;
 mod sandbox;
 mod seeded;
+mod sink;
 mod supervise;
-
-mod commands;
 
 use std::process::ExitCode;
 
@@ -26,12 +24,9 @@ use crate::commands::{
     check, debug, diff, init, keep, list, mcp, port, prune, remove, run, triage, want,
 };
 
+/// Replay production failures and successes locally.
 #[derive(Parser, Debug)]
-#[command(
-    name = "reproit",
-    version,
-    about = "Replay production failures and successes locally."
-)]
+#[command(name = "reproit", version, verbatim_doc_comment)]
 struct Cli {
     /// Print machine-readable JSON.
     #[arg(long, global = true)]

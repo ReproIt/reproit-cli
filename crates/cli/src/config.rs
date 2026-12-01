@@ -23,10 +23,8 @@ impl Project {
         };
         let config =
             Config::load(&root.join(FILE_NAME)).map_err(|e| CliError::Config(e.to_string()))?;
-        Ok(Project {
-            root: root.to_path_buf(),
-            config,
-        })
+        let root = root.to_path_buf();
+        Ok(Project { root, config })
     }
 
     /// Kept checks are committed to git.
@@ -39,10 +37,8 @@ impl Project {
     }
 
     pub fn start_argv(&self) -> Result<Vec<String>, CliError> {
-        self.config
-            .app
-            .start_argv()
-            .map_err(|e| CliError::Config(e.to_string()))
+        let argv = self.config.app.start_argv();
+        argv.map_err(|e| CliError::Config(e.to_string()))
     }
 
     /// The configured sink, or `.reproit/` when there is none.

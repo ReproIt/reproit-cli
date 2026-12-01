@@ -17,16 +17,14 @@ use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetCon
 use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
 use windows_sys::core::BOOL;
 
-use super::Ending;
+use crate::crash::Ending;
 use crate::sandbox;
 
 /// Installs the console handler. A handler, not the ignore flag, because
 /// the ignore flag is inherited by the child.
 pub fn prepare() {
     // SAFETY: `on_console_event` matches PHANDLER_ROUTINE and lives forever.
-    unsafe {
-        SetConsoleCtrlHandler(Some(on_console_event), TRUE);
-    }
+    unsafe { SetConsoleCtrlHandler(Some(on_console_event), TRUE) };
 }
 
 unsafe extern "system" fn on_console_event(event: u32) -> BOOL {
@@ -55,9 +53,6 @@ pub fn spawn(command: &mut Command) -> io::Result<Receiver<Ending>> {
     // The job stays open until the supervisor exits.
     std::mem::forget(job);
     let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let code = child.wait().ok().and_then(|status| status.code());
-        let _ = sender.send(Ending::Code(code.unwrap_or(1)));
-    });
+    std::thread::spawn(move || sender.send(child.wait().map_or(Ending::Code(1), Ending::from)));
     Ok(receiver)
 }

@@ -10,13 +10,3 @@ mod windows;
 pub use unix::{prepare, spawn};
 #[cfg(windows)]
 pub use windows::{prepare, spawn};
-
-/// How the child ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ending {
-    /// The exit code. On Windows it is the full 32-bit value.
-    Code(i32),
-    /// The Unix signal number that killed the child.
-    #[cfg(unix)]
-    Signal(i32),
-}
