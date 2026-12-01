@@ -12,14 +12,14 @@ use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
 
-#[derive(clap::Args, Debug)]
+#[derive(clap::Args, Debug, serde::Deserialize)]
 pub struct Args {
     /// A failure capture ID or unique prefix, or an error identity from `reproit triage`.
     pub target: String,
 }
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
-    let diff = diff(&Project::find()?, &args.target)?;
+    let diff = diff(&Project::find()?, args)?;
     if json {
         print_json(&diff);
         return Ok(ExitCode::SUCCESS);
@@ -37,7 +37,8 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn diff(project: &Project, target: &str) -> Result<Diff, CliError> {
+pub fn diff(project: &Project, args: &Args) -> Result<Diff, CliError> {
+    let target = args.target.as_str();
     let usage = |error: DiffError| CliError::Usage(error.to_string());
     if triage::is_identity(target) {
         let captures = sink::stored(project)?;

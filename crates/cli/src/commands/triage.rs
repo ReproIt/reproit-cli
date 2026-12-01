@@ -14,7 +14,7 @@ use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
 
-#[derive(clap::Args, Debug, Default)]
+#[derive(clap::Args, Debug, Default, Deserialize)]
 pub struct Args {
     /// The error identity to update. Without it, triage lists the groups.
     pub identity: Option<String>,

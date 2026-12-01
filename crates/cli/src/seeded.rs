@@ -10,9 +10,10 @@
 //! then runs the operations, the ones that overlapped at the same time. A
 //! capture with overlap runs `SEEDED_RUNS` times.
 
+use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -31,6 +32,10 @@ use crate::error::CliError;
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 /// The major version for a capture that does not name one.
 const DEFAULT_MAJOR: u64 = 17;
+/// A temporary database needs no durability, and replay runs faster without.
+const POSTGRES_FAST: &str = "-c fsync=off -c synchronous_commit=off -c full_page_writes=off";
+/// `redis-server` without persistence.
+const REDIS_ARGS: [&str; 4] = ["--save", "", "--appendonly", "no"];
 
 /// The verdict of seeded replay for one capture.
 pub fn check(
@@ -54,29 +59,22 @@ pub fn check(
     let mut last = None;
     while passed < runs && started.elapsed() < SEEDED_TIME {
         let comparison = one_run(project, capture, options, &servers, &recorded, passed)?;
+        passed += 1;
         if !matches!(comparison.verdict, Verdict::Fixed | Verdict::Same) {
-            let detail = format!(
-                "{} (seeded run {} of {runs})",
-                comparison.detail,
-                passed + 1
-            );
+            let detail = format!("{} (seeded run {passed} of {runs})", comparison.detail);
             return Ok(Comparison {
                 detail,
                 ..comparison
             });
         }
-        passed += 1;
         last = Some(comparison);
     }
     let last = last.ok_or_else(|| CliError::Replay("seeded replay ran out of time".into()))?;
+    let (detail, limit) = (&last.detail, SEEDED_TIME.as_secs());
     let detail = match passed {
-        1 => format!("{} (seeded)", last.detail),
-        _ if passed == runs => format!("{} (seeded, all {runs} runs)", last.detail),
-        _ => format!(
-            "{} (seeded, {passed} of {runs} runs in the {} s limit)",
-            last.detail,
-            SEEDED_TIME.as_secs()
-        ),
+        1 => format!("{detail} (seeded)"),
+        _ if passed == runs => format!("{detail} (seeded, all {runs} runs)"),
+        _ => format!("{detail} (seeded, {passed} of {runs} runs in the {limit} s limit)"),
     };
     Ok(Comparison { detail, ..last })
 }
@@ -91,10 +89,8 @@ fn overlaps(capture: &Capture) -> bool {
         .chain([&capture.target])
         .filter_map(|op| op.span)
         .collect();
-    spans
-        .iter()
-        .enumerate()
-        .any(|(i, a)| spans[i + 1..].iter().any(|b| a.overlaps(*b)))
+    let mut pairs = spans.iter().enumerate();
+    pairs.any(|(i, a)| spans[i + 1..].iter().any(|b| a.overlaps(*b)))
 }
 
 fn one_run(
@@ -109,7 +105,12 @@ fn one_run(
     servers.psql("postgres", &format!("CREATE DATABASE {database};"))?;
     servers.redis("FLUSHALL\n")?;
     if let Some(command) = &project.config.seeded.migrate {
-        migrate(project, command, &servers.url(&database))?;
+        let mut migrate = app::shell(project, command);
+        output(
+            migrate.env("DATABASE_URL", servers.url(&database)),
+            "",
+            "[seeded] migrate",
+        )?;
     }
     let run = Run {
         servers,
@@ -139,23 +140,6 @@ fn one_run(
         },
         None => comparison,
     })
-}
-
-/// Runs `[seeded] migrate` against the new database.
-fn migrate(project: &Project, command: &str, url: &str) -> Result<(), CliError> {
-    let (shell, flag) = if cfg!(windows) {
-        ("cmd", "/C")
-    } else {
-        ("sh", "-c")
-    };
-    let output = Command::new(shell)
-        .args([flag, command])
-        .current_dir(&project.root)
-        .env("DATABASE_URL", url)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| CliError::Replay(format!("cannot run [seeded] migrate: {e}")))?;
-    checked(&output, "[seeded] migrate").map(drop)
 }
 
 /// One seeded run: the relays, then the state it wrote and saw.
@@ -242,24 +226,20 @@ pub enum Address {
 
 /// The temporary Postgres and Redis. Dropping them stops them.
 struct Servers {
-    /// `docker` or `podman`, with the container names, or the local programs.
     how: How,
     postgres: Address,
     redis: Address,
+    /// The `psql` and `redis-cli` command lines that reach the servers.
+    psql_command: Vec<OsString>,
+    redis_command: Vec<OsString>,
     _dir: tempfile::TempDir,
 }
 
 enum How {
-    Containers {
-        tool: String,
-        postgres: String,
-        redis: String,
-    },
-    Local {
-        bin: PathBuf,
-        redis_cli: PathBuf,
-        children: Vec<Child>,
-    },
+    /// `docker` or `podman`, with the Postgres and Redis container names.
+    Containers { tool: String, names: [String; 2] },
+    /// The server processes from the `[seeded]` binaries.
+    Local(Vec<Child>),
 }
 
 impl Servers {
@@ -275,71 +255,39 @@ impl Servers {
             .filter(|_| containers)
             .find(|tool| {
                 let info = ["info", "--format", "{{.ServerVersion}}"];
-                let status = quiet(Command::new(tool).args(info)).status();
-                status.is_ok_and(|status| status.success())
+                quiet(Command::new(tool).args(info))
+                    .status()
+                    .is_ok_and(|status| status.success())
             });
-        let servers = match (tool, seeded) {
-            (Some(tool), _) => run_containers(tool, major, dir)?,
-            (None, seeded) => match (&seeded.postgres, &seeded.redis) {
-                (Some(bin), Some(redis)) => local(bin, redis, dir)?,
-                _ => {
-                    return Err(CliError::Replay(
-                        "seeded replay needs Docker or Podman, or [seeded] postgres and redis \
-                         in reproit.toml"
-                            .into(),
-                    ));
-                }
-            },
+        let servers = match (tool, &seeded.postgres, &seeded.redis) {
+            (Some(tool), _, _) => run_containers(tool, major, dir)?,
+            (None, Some(bin), Some(redis)) => local(bin, redis, dir)?,
+            _ => {
+                let reason = "seeded replay needs Docker or Podman, or [seeded] postgres and \
+                              redis in reproit.toml";
+                return Err(CliError::Replay(reason.into()));
+            }
         };
         servers.wait_ready()?;
         Ok(servers)
     }
 
     fn psql(&self, database: &str, sql: &str) -> Result<String, CliError> {
-        let flags = ["-U", "reproit", "-d", database, "-X", "-q", "-A", "-t"];
-        let mut command = match &self.how {
-            How::Containers { tool, postgres, .. } => {
-                let mut command = Command::new(tool);
-                command.args(["exec", "-i", postgres.as_str(), "psql"]);
-                command
-            }
-            How::Local { bin, .. } => {
-                let mut command = Command::new(bin.join("psql"));
-                if let Address::Unix(socket) = &self.postgres {
-                    command.arg("-h").arg(socket.parent().unwrap_or(socket));
-                }
-                command
-            }
-        };
-        command
-            .args(flags)
-            .args(["-v", "ON_ERROR_STOP=1", "-f", "-"]);
-        piped(command, sql, "psql")
+        let mut command = Command::new(&self.psql_command[0]);
+        command.args(&self.psql_command[1..]);
+        command.args(["-U", "reproit", "-d", database, "-X", "-q", "-A", "-t"]);
+        output(
+            command.args(["-v", "ON_ERROR_STOP=1", "-f", "-"]),
+            sql,
+            "psql",
+        )
     }
 
     fn redis(&self, script: &str) -> Result<(), CliError> {
-        let command = match &self.how {
-            How::Containers { tool, redis, .. } => {
-                let mut command = Command::new(tool);
-                command.args(["exec", "-i", redis.as_str(), "redis-cli"]);
-                if cfg!(target_os = "linux") {
-                    command.args(["-s", "/sock/redis.sock"]);
-                }
-                command
-            }
-            How::Local { redis_cli, .. } => {
-                let mut command = Command::new(redis_cli);
-                if let Address::Unix(socket) = &self.redis {
-                    command.arg("-s").arg(socket);
-                }
-                command
-            }
-        };
-        let output = piped(command, script, "redis-cli")?;
-        match output
-            .lines()
-            .find(|line| line.starts_with("ERR") || line.contains("(error)"))
-        {
+        let mut command = Command::new(&self.redis_command[0]);
+        let output = output(command.args(&self.redis_command[1..]), script, "redis-cli")?;
+        let mut lines = output.lines();
+        match lines.find(|line| line.starts_with("ERR") || line.contains("(error)")) {
             Some(line) => Err(CliError::Replay(format!("redis-cli: {line}"))),
             None => Ok(()),
         }
@@ -358,51 +306,45 @@ impl Servers {
 
     fn wait_ready(&self) -> Result<(), CliError> {
         let started = Instant::now();
-        loop {
-            let initialized = match &self.how {
-                How::Containers { tool, postgres, .. } => {
-                    let logs = Command::new(tool)
-                        .args(["logs", postgres.as_str()])
-                        .output();
-                    // The image's first start runs a temporary server, then the
-                    // real one: each logs that it is ready.
-                    logs.is_ok_and(|logs| {
-                        let text = String::from_utf8_lossy(&logs.stderr)
-                            + String::from_utf8_lossy(&logs.stdout);
-                        text.contains("init process complete")
-                            && text.matches("ready to accept connections").count() >= 2
-                    })
-                }
-                How::Local { .. } => true,
-            };
-            if initialized
+        while started.elapsed() <= READY_TIMEOUT {
+            if self.initialized()
                 && self.psql("postgres", "SELECT 1;").is_ok()
                 && self.redis("PING\n").is_ok()
             {
                 return Ok(());
             }
-            if started.elapsed() > READY_TIMEOUT {
-                return Err(CliError::Replay(format!(
-                    "the seeded Postgres and Redis did not start within {READY_TIMEOUT:?}"
-                )));
-            }
             std::thread::sleep(Duration::from_millis(200));
         }
+        Err(CliError::Replay(format!(
+            "the seeded Postgres and Redis did not start within {READY_TIMEOUT:?}"
+        )))
+    }
+
+    /// The image's first start runs a temporary server, then the real one:
+    /// each logs that it is ready.
+    fn initialized(&self) -> bool {
+        let How::Containers { tool, names } = &self.how else {
+            return true;
+        };
+        let logs = Command::new(tool)
+            .args(["logs", names[0].as_str()])
+            .output();
+        logs.is_ok_and(|logs| {
+            let text =
+                String::from_utf8_lossy(&logs.stderr) + String::from_utf8_lossy(&logs.stdout);
+            text.contains("init process complete")
+                && text.matches("ready to accept connections").count() >= 2
+        })
     }
 }
 
 impl Drop for Servers {
     fn drop(&mut self) {
         match &mut self.how {
-            How::Containers {
-                tool,
-                postgres,
-                redis,
-            } => {
-                let remove = ["rm", "-f", postgres.as_str(), redis.as_str()];
-                let _ = quiet(Command::new(tool.as_str()).args(remove)).status();
+            How::Containers { tool, names } => {
+                let _ = quiet(Command::new(tool.as_str()).args(["rm", "-f"]).args(names)).status();
             }
-            How::Local { children, .. } => {
+            How::Local(children) => {
                 for child in children {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -416,20 +358,36 @@ impl Drop for Servers {
 /// a mounted directory and have no network. Docker Desktop on macOS cannot
 /// share a Unix socket with the host, so there they publish a loopback port.
 fn run_containers(tool: &str, major: u64, dir: tempfile::TempDir) -> Result<Servers, CliError> {
-    let name = format!("reproit-seeded-{}", hex::encode(rand_bytes()));
+    let name = format!("reproit-seeded-{}", app::random_token());
+    let names = ["pg", "redis"].map(|suffix| format!("{name}-{suffix}"));
     let linux = cfg!(target_os = "linux");
-    let run = |suffix: &str, mount: &str, port: u16, image: String, args: &[&str]| {
-        let container = format!("{name}-{suffix}");
-        let sockets = dir.path().join(suffix);
+    let exec = |container: &str, program: &str| argv(&[tool, "exec", "-i", container, program]);
+    let mut redis_command = exec(&names[1], "redis-cli");
+    if linux {
+        redis_command.extend(argv(&["-s", "/sock/redis.sock"]));
+    }
+    let root = dir.path().to_owned();
+    // Built first, so an error below still removes the containers.
+    let mut servers = Servers {
+        psql_command: exec(&names[0], "psql"),
+        redis_command,
+        how: How::Containers {
+            tool: tool.to_owned(),
+            names,
+        },
+        postgres: Address::Unix(PathBuf::new()),
+        redis: Address::Unix(PathBuf::new()),
+        _dir: dir,
+    };
+    // One container: its name suffix, its socket path inside the container,
+    // its port, then the image and its arguments.
+    let start = |suffix: &str, socket: &str, port: u16, image: &[&str]| -> Result<_, CliError> {
+        let (container, sockets) = (format!("{name}-{suffix}"), root.join(suffix));
         std::fs::create_dir(&sockets).map_err(|e| CliError::io("seeded socket directory", &e))?;
         let mut command = Command::new(tool);
         command.args(["run", "-d", "--rm", "--name", container.as_str()]);
-        command.args([
-            "-e",
-            "POSTGRES_USER=reproit",
-            "-e",
-            "POSTGRES_HOST_AUTH_METHOD=trust",
-        ]);
+        command.args("-e POSTGRES_USER=reproit -e POSTGRES_HOST_AUTH_METHOD=trust".split(' '));
+        let (mount, file) = socket.rsplit_once('/').unwrap_or_default();
         if linux {
             open_permissions(&sockets)?;
             // `z` relabels the directory for SELinux hosts, so the container may
@@ -439,149 +397,87 @@ fn run_containers(tool: &str, major: u64, dir: tempfile::TempDir) -> Result<Serv
         } else {
             command.args(["-p", &format!("127.0.0.1::{port}")]);
         }
-        command.arg(&image).args(args);
-        checked(
-            &command
-                .output()
-                .map_err(|e| CliError::Replay(format!("{tool} run: {e}")))?,
-            &format!("{tool} run {image}"),
-        )?;
-        Ok::<_, CliError>((container, sockets))
-    };
-    let pg_args = [
-        "-c",
-        "fsync=off",
-        "-c",
-        "synchronous_commit=off",
-        "-c",
-        "full_page_writes=off",
-    ];
-    let (postgres, pg_dir) = run(
-        "pg",
-        "/var/run/postgresql",
-        5432,
-        format!("postgres:{major}-alpine"),
-        &pg_args,
-    )?;
-    let redis_args = if linux {
-        vec![
-            "redis-server",
-            "--save",
-            "",
-            "--appendonly",
-            "no",
-            "--port",
-            "0",
-            "--unixsocket",
-            "/sock/redis.sock",
-            "--unixsocketperm",
-            "777",
-        ]
-    } else {
-        vec!["redis-server", "--save", "", "--appendonly", "no"]
-    };
-    let started = run("redis", "/sock", 6379, "redis:7-alpine".into(), &redis_args);
-    let (redis, redis_dir) = match started {
-        Ok(started) => started,
-        Err(error) => {
-            let _ = quiet(Command::new(tool).args(["rm", "-f", postgres.as_str()])).status();
-            return Err(error);
-        }
-    };
-    let address = |container: &str, port: u16, socket: PathBuf| {
+        output(command.args(image), "", &format!("{tool} run {}", image[0]))?;
         if linux {
-            return Ok(Address::Unix(socket));
+            return Ok(Address::Unix(sockets.join(file)));
         }
-        let output = Command::new(tool)
-            .args(["port", container, &format!("{port}/tcp")])
-            .output();
-        let text = checked(
-            &output.map_err(|e| CliError::Replay(e.to_string()))?,
-            "port",
-        )?;
-        let first = text.lines().next().unwrap_or_default().trim().to_owned();
-        Ok::<_, CliError>(Address::Tcp(first))
+        let (mut query, port) = (Command::new(tool), format!("{port}/tcp"));
+        let text = output(query.args(["port", &container, &port]), "", "port")?;
+        Ok(Address::Tcp(
+            text.lines().next().unwrap_or_default().trim().to_owned(),
+        ))
     };
-    let how = How::Containers {
-        tool: tool.to_owned(),
-        postgres: postgres.clone(),
-        redis: redis.clone(),
-    };
-    let postgres_address = address(&postgres, 5432, pg_dir.join(".s.PGSQL.5432"));
-    let redis_address = address(&redis, 6379, redis_dir.join("redis.sock"));
-    // Built first, so an error below still removes the containers.
-    let mut servers = Servers {
-        how,
-        postgres: Address::Unix(PathBuf::new()),
-        redis: Address::Unix(PathBuf::new()),
-        _dir: dir,
-    };
-    servers.postgres = postgres_address?;
-    servers.redis = redis_address?;
+    let image = format!("postgres:{major}-alpine");
+    let mut postgres = vec![image.as_str()];
+    postgres.extend(POSTGRES_FAST.split(' '));
+    servers.postgres = start("pg", "/var/run/postgresql/.s.PGSQL.5432", 5432, &postgres)?;
+    let mut redis = vec!["redis:7-alpine", "redis-server"];
+    redis.extend(REDIS_ARGS);
+    if linux {
+        redis.extend(["--port", "0", "--unixsocket", "/sock/redis.sock"]);
+        redis.extend(["--unixsocketperm", "777"]);
+    }
+    servers.redis = start("redis", "/sock/redis.sock", 6379, &redis)?;
     Ok(servers)
 }
 
 /// Postgres and Redis from the `[seeded]` binaries, on Unix sockets only.
 fn local(bin: &Path, redis_server: &Path, dir: tempfile::TempDir) -> Result<Servers, CliError> {
-    let data = dir.path().join("data");
+    let path = dir.path().to_owned();
+    let data = path.join("data");
     let mut initdb = Command::new(bin.join("initdb"));
-    initdb
-        .arg("-D")
-        .arg(&data)
-        .args(["-U", "reproit", "--auth=trust", "-E", "UTF8", "--no-sync"]);
-    checked(
-        &initdb
-            .output()
-            .map_err(|e| CliError::Replay(format!("initdb: {e}")))?,
+    initdb.arg("-D").arg(&data);
+    output(
+        initdb.args(["-U", "reproit", "--auth=trust", "-E", "UTF8", "--no-sync"]),
+        "",
         "initdb",
     )?;
-    let log = |name: &str| std::fs::File::create(dir.path().join(name)).map(Stdio::from);
-    let log_error = |e: std::io::Error| CliError::io("seeded server log", &e);
+    let log = |name: &str| {
+        let file = std::fs::File::create(path.join(name));
+        file.map(Stdio::from)
+            .map_err(|e| CliError::io("seeded server log", &e))
+    };
     let mut postgres = Command::new(bin.join("postgres"));
-    postgres.arg("-D").arg(&data).arg("-k").arg(dir.path());
-    postgres.args(["-c", "listen_addresses=", "-c", "fsync=off"]);
+    postgres.arg("-D").arg(&data).arg("-k").arg(&path);
     postgres
-        .stdout(log("postgres.log").map_err(log_error)?)
-        .stderr(log("postgres.err").map_err(log_error)?);
+        .args(["-c", "listen_addresses="])
+        .args(POSTGRES_FAST.split(' '));
+    postgres
+        .stdout(log("postgres.log")?)
+        .stderr(log("postgres.err")?);
     let postgres = postgres
         .spawn()
         .map_err(|e| CliError::Replay(format!("postgres: {e}")))?;
-    let socket = dir.path().join("redis.sock");
+    let socket = path.join("redis.sock");
+    let redis_cli = redis_server.with_file_name("redis-cli");
+    let mut servers = Servers {
+        how: How::Local(vec![postgres]),
+        postgres: Address::Unix(path.join(".s.PGSQL.5432")),
+        redis: Address::Unix(socket.clone()),
+        psql_command: argv(&[
+            bin.join("psql").as_os_str(),
+            "-h".as_ref(),
+            path.as_os_str(),
+        ]),
+        redis_command: argv(&[redis_cli.as_os_str(), "-s".as_ref(), socket.as_os_str()]),
+        _dir: dir,
+    };
     let mut redis = Command::new(redis_server);
     redis
-        .args([
-            "--save",
-            "",
-            "--appendonly",
-            "no",
-            "--port",
-            "0",
-            "--unixsocket",
-        ])
+        .args(REDIS_ARGS)
+        .args(["--port", "0", "--unixsocket"])
         .arg(&socket);
+    // An error drops `servers`, which stops Postgres.
     let redis = quiet(&mut redis).spawn();
-    let mut children = vec![postgres];
-    match redis {
-        Ok(redis) => children.push(redis),
-        Err(error) => {
-            for child in &mut children {
-                let _ = child.kill();
-            }
-            return Err(CliError::Replay(format!("redis-server: {error}")));
-        }
+    let redis = redis.map_err(|e| CliError::Replay(format!("redis-server: {e}")))?;
+    if let How::Local(children) = &mut servers.how {
+        children.push(redis);
     }
-    let redis_cli = redis_server.with_file_name("redis-cli");
-    let how = How::Local {
-        bin: bin.to_owned(),
-        redis_cli,
-        children,
-    };
-    Ok(Servers {
-        how,
-        postgres: Address::Unix(dir.path().join(".s.PGSQL.5432")),
-        redis: Address::Unix(socket),
-        _dir: dir,
-    })
+    Ok(servers)
+}
+
+fn argv<S: AsRef<OsStr>>(parts: &[S]) -> Vec<OsString> {
+    parts.iter().map(|part| part.as_ref().to_owned()).collect()
 }
 
 fn quiet(command: &mut Command) -> &mut Command {
@@ -592,7 +488,7 @@ fn quiet(command: &mut Command) -> &mut Command {
 }
 
 /// Runs `command` with `input` on stdin and returns its stdout.
-fn piped(mut command: Command, input: &str, what: &str) -> Result<String, CliError> {
+fn output(command: &mut Command, input: &str, what: &str) -> Result<String, CliError> {
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -607,21 +503,11 @@ fn piped(mut command: Command, input: &str, what: &str) -> Result<String, CliErr
     let output = child
         .wait_with_output()
         .map_err(|e| CliError::io(what, &e))?;
-    checked(&output, what)
-}
-
-fn checked(output: &Output, what: &str) -> Result<String, CliError> {
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
     let error = String::from_utf8_lossy(&output.stderr);
     Err(CliError::Replay(format!("{what} failed: {}", error.trim())))
-}
-
-fn rand_bytes() -> [u8; 4] {
-    let mut bytes = [0_u8; 4];
-    let _ = getrandom::fill(&mut bytes);
-    bytes
 }
 
 /// The container's server runs as another user, so it must create its
@@ -703,64 +589,49 @@ mod relay {
         }
     }
 
-    trait Half: Read + Write + Send + 'static {
+    /// A Unix or TCP stream, one end of a relayed connection.
+    trait Stream: Read + Write + Send + Sized + 'static {
         fn end_writes(&self);
+        fn duplicate(&self) -> io::Result<Self>;
     }
 
-    impl Half for UnixStream {
+    impl Stream for UnixStream {
         fn end_writes(&self) {
             let _ = self.shutdown(Shutdown::Write);
         }
-    }
-
-    impl Half for TcpStream {
-        fn end_writes(&self) {
-            let _ = self.shutdown(Shutdown::Write);
+        fn duplicate(&self) -> io::Result<Self> {
+            self.try_clone()
         }
     }
 
+    impl Stream for TcpStream {
+        fn end_writes(&self) {
+            let _ = self.shutdown(Shutdown::Write);
+        }
+        fn duplicate(&self) -> io::Result<Self> {
+            self.try_clone()
+        }
+    }
+
+    /// A server that refuses the connection closes the app's side too.
     fn pipe(client: UnixStream, to: &Address, active: &Arc<AtomicUsize>) {
-        let joined = match to {
-            Address::Unix(path) => {
-                UnixStream::connect(path).and_then(|server| join(client, server, active))
-            }
+        let _ = match to {
+            Address::Unix(path) => UnixStream::connect(path).and_then(|s| join(client, s, active)),
             Address::Tcp(address) => {
-                TcpStream::connect(address).and_then(|server| join(client, server, active))
+                TcpStream::connect(address).and_then(|s| join(client, s, active))
             }
         };
-        // A server that refuses the connection closes the app's side too.
-        let _ = joined;
     }
 
-    fn join<S: Half + TryClone>(
-        client: UnixStream,
-        server: S,
-        active: &Arc<AtomicUsize>,
-    ) -> io::Result<()> {
-        let (client_copy, server_copy) = (client.try_clone()?, server.try_clone_half()?);
+    fn join<S: Stream>(client: UnixStream, server: S, active: &Arc<AtomicUsize>) -> io::Result<()> {
+        let (client_copy, server_copy) = (client.duplicate()?, server.duplicate()?);
         active.fetch_add(2, Ordering::Relaxed);
         copy(client, server_copy, Arc::clone(active));
         copy(server, client_copy, Arc::clone(active));
         Ok(())
     }
 
-    trait TryClone: Sized {
-        fn try_clone_half(&self) -> io::Result<Self>;
-    }
-
-    impl TryClone for UnixStream {
-        fn try_clone_half(&self) -> io::Result<Self> {
-            self.try_clone()
-        }
-    }
-
-    impl TryClone for TcpStream {
-        fn try_clone_half(&self) -> io::Result<Self> {
-            self.try_clone()
-        }
-    }
-
-    fn copy<R: Half, W: Half>(mut from: R, mut to: W, active: Arc<AtomicUsize>) {
+    fn copy<R: Stream, W: Stream>(mut from: R, mut to: W, active: Arc<AtomicUsize>) {
         let spawned = std::thread::Builder::new()
             .name("reproit-seeded-pipe".into())
             .spawn(move || {

@@ -17,7 +17,8 @@ use crate::error::CliError;
 use crate::seeded;
 use crate::sink::{self, Source};
 
-#[derive(clap::Args, Debug)]
+#[derive(clap::Args, Debug, Default, serde::Deserialize)]
+#[serde(default)]
 pub struct Args {
     /// Capture or kept check IDs. Without IDs, every kept check runs.
     pub ids: Vec<String>,
@@ -27,6 +28,7 @@ pub struct Args {
     #[arg(long)]
     pub seeded: bool,
     #[command(flatten)]
+    #[serde(skip)]
     pub replay: ReplayFlags,
 }
 

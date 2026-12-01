@@ -12,7 +12,7 @@ use std::process::ExitCode;
 
 use reproit_engine::compare::compare;
 use reproit_record::{Capture, PortChange, Ported, Verdict, decode_capture};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::app::{self, ReplayFlags, ReplayOptions};
@@ -21,7 +21,8 @@ use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
 
-#[derive(clap::Args, Debug, Default)]
+#[derive(clap::Args, Debug, Default, Deserialize)]
+#[serde(default)]
 pub struct Args {
     pub id: String,
     /// Rename a path prefix in every recorded request: `/todos=/tasks`.
@@ -33,8 +34,10 @@ pub struct Args {
     pub set: Vec<String>,
     /// The whole edited capture as a JSON file.
     #[arg(long)]
+    #[serde(skip)]
     pub file: Option<PathBuf>,
     #[command(flatten)]
+    #[serde(skip)]
     pub replay: ReplayFlags,
 }
 

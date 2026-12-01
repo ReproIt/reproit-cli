@@ -8,7 +8,8 @@ use std::io::{BufRead, Read, Write};
 use std::process::ExitCode;
 
 use reproit_engine::compare::compare;
-use reproit_record::limits::WANT_WAIT;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::app::{self, ReplayOptions};
@@ -141,98 +142,65 @@ fn tools() -> Value {
     tools
 }
 
-fn strings(value: &Value) -> Vec<String> {
-    let items = value.as_array().into_iter().flatten();
-    items
-        .filter_map(|item| item.as_str().map(str::to_owned))
-        .collect()
+/// The arguments of `get`, `replay`, and `keep`.
+#[derive(Deserialize)]
+struct Capture {
+    id: String,
+    #[serde(default)]
+    set: Vec<String>,
 }
 
-fn text(value: &Value) -> Option<String> {
-    value.as_str().map(str::to_owned)
+/// A tool's arguments, in the shape of the matching command's arguments.
+fn parse<T: DeserializeOwned>(arguments: &Value) -> Result<T, CliError> {
+    let object = Value::Object(arguments.as_object().cloned().unwrap_or_default());
+    T::deserialize(object).map_err(|e| CliError::Usage(format!("arguments: {e}")))
 }
 
 fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
-    let project = Project::find()?;
-    let id =
-        || text(&arguments["id"]).ok_or_else(|| CliError::Usage("argument id is required".into()));
-    let options = ReplayOptions {
+    let project = &Project::find()?;
+    let mut options = ReplayOptions {
         sandbox: true,
         ..ReplayOptions::default()
     };
     // Each tool that replays builds the app first, like the CLI without --no-build.
-    if matches!(name, "check" | "port" | "keep") {
-        app::build(&project)?;
+    if matches!(name, "replay" | "check" | "port" | "keep") {
+        app::build(project)?;
     }
     let value = match name {
-        "list" => json!(list::rows(&project, arguments["label"].as_str())?),
-        "get" => json!(sink::load(&project, &id()?)?.0),
-        "triage" => match text(&arguments["identity"]) {
-            None => json!(triage::groups(&project)?),
-            Some(identity) => {
-                let args = triage::Args {
-                    identity: None,
-                    priority: text(&arguments["priority"]),
-                    assign: text(&arguments["assign"]),
-                    state: text(&arguments["state"]),
-                };
-                json!(triage::update(&project, &identity, &args)?)
+        "list" => json!(list::rows(project, &parse(arguments)?)?),
+        "get" => json!(sink::load(project, &parse::<Capture>(arguments)?.id)?.0),
+        "triage" => {
+            let args: triage::Args = parse(arguments)?;
+            match &args.identity {
+                None => json!(triage::groups(project)?),
+                Some(identity) => json!(triage::update(project, identity, &args)?),
             }
-        },
-        "diff" => {
-            let target = text(&arguments["target"]);
-            let target =
-                target.ok_or_else(|| CliError::Usage("argument target is required".into()));
-            json!(diff::diff(&project, &target?)?)
         }
+        "diff" => json!(diff::diff(project, &parse(arguments)?)?),
         "replay" => {
-            let (capture, _) = sink::load(&project, &id()?)?;
-            let overrides = strings(&arguments["set"])
-                .iter()
-                .map(|setting| debug::parse_override(setting, &capture.target.id))
-                .collect::<Result<Vec<_>, _>>()?;
-            app::build(&project)?;
-            let options = ReplayOptions {
-                overrides,
-                ..options
-            };
-            let end = app::replay(&project, &capture, &options)?;
+            let Capture { id, set } = parse(arguments)?;
+            let (capture, _) = sink::load(project, &id)?;
+            let target = &capture.target.id;
+            let overrides = set.iter().map(|text| debug::parse_override(text, target));
+            options.overrides = overrides.collect::<Result<_, _>>()?;
+            let end = app::replay(project, &capture, &options)?;
             json!(compare(&capture, &end, &project.config.compare.ignore))
         }
         "check" => {
-            let selected = check::selected(&project, &strings(&arguments["ids"]))?;
-            let results = selected
-                .iter()
-                .map(|(capture, source)| {
-                    check::check_one(&project, capture, source, &options, false)
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            json!(results)
+            let args: check::Args = parse(arguments)?;
+            let selected = check::selected(project, &args.ids)?.into_iter();
+            let checked = selected.map(|(capture, source)| {
+                check::check_one(project, &capture, &source, &options, args.seeded)
+            });
+            json!(checked.collect::<Result<Vec<_>, _>>()?)
         }
-        "want" => {
-            let request_id = text(&arguments["request_id"]).unwrap_or_default();
-            let wait = arguments["wait"].as_u64().unwrap_or(WANT_WAIT.as_secs());
-            json!(want::want(&project, &request_id, wait)?)
-        }
-        "port" => {
-            let routes = strings(&arguments["routes"]);
-            let set = strings(&arguments["set"]);
-            let args = port::Args {
-                id: id()?,
-                routes,
-                set,
-                ..port::Args::default()
-            };
-            json!(port::port_one(&project, &args, &options)?)
-        }
+        "want" => json!(want::want(project, &parse(arguments)?)?),
+        "port" => json!(port::port_one(project, &parse(arguments)?, &options)?),
         "keep" => {
-            let (capture, source) = sink::load(&project, &id()?)?;
-            json!(keep::keep_one(&project, capture, &source, &options, true)?)
+            let (capture, source) = sink::load(project, &parse::<Capture>(arguments)?.id)?;
+            json!(keep::keep_one(project, capture, &source, &options, true)?)
         }
-        "remove" => {
-            let reason = text(&arguments["reason"]);
-            json!(remove::remove_one(&project, &id()?, reason.as_deref())?)
-        }
+        "remove" => json!(remove::remove_one(project, &parse(arguments)?)?),
         other => return Err(CliError::Usage(format!("unknown tool {other}"))),
     };
     Ok(value)
