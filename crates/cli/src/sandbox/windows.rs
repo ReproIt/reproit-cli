@@ -71,7 +71,9 @@ fn run(replay_dir: &Path, project_root: &Path, argv: &[String]) -> Result<u32, S
     let sid_text = sid.to_text()?;
     grant(&sid_text, replay_dir, "(OI)(CI)F")?;
     grant(&sid_text, project_root, "(OI)(CI)RX")?;
-    program_dir(&argv[0]).map_or(Ok(()), |dir| grant(&sid_text, &dir, "(OI)(CI)RX"))?;
+    if let Some(dir) = program_dir(&argv[0]) {
+        grant(&sid_text, &dir, "(OI)(CI)RX")?;
+    }
     grant_session(&sid)?;
     let job = kill_on_close_job()?;
     let argv = node_without_realpath(argv);
@@ -229,9 +231,10 @@ fn grant(sid: &str, path: &Path, rights: &str) -> Result<(), String> {
         .stdout(std::process::Stdio::null())
         .status()
         .map_err(|e| format!("cannot run icacls: {e}"))?;
-    (status.success())
-        .then_some(())
-        .ok_or_else(|| format!("icacls cannot grant access to {}", path.display()))
+    if !status.success() {
+        return Err(format!("icacls cannot grant access to {}", path.display()));
+    }
+    Ok(())
 }
 
 /// Node.js resolves the real path of the entry script with `lstat` on every
@@ -376,10 +379,13 @@ fn quote(arg: &str) -> String {
     for c in arg.chars() {
         match c {
             '\\' => backslashes += 1,
+            '"' => {
+                quoted.push_str(&"\\".repeat(backslashes * 2 + 1));
+                quoted.push('"');
+                backslashes = 0;
+            }
             other => {
-                // A quote mark doubles the backslashes before it and gets its own.
-                let quote_mark = usize::from(other == '"');
-                quoted.push_str(&"\\".repeat(backslashes * (1 + quote_mark) + quote_mark));
+                quoted.push_str(&"\\".repeat(backslashes));
                 quoted.push(other);
                 backslashes = 0;
             }
