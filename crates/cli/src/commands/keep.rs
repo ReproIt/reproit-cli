@@ -78,8 +78,7 @@ pub fn keep_one(
 ) -> Result<KeepReport, CliError> {
     let is_new = !matches!(source, Source::Kept(_));
     if is_new && let Some(twin) = corpus_twin(&sink::kept(project)?, &capture) {
-        let reason = format!("not kept: the success corpus already has {twin} for this signature");
-        return Err(CliError::capture(&capture.id, reason));
+        return Err(CliError::capture(&capture.id, covered(twin)));
     }
     let end = app::replay(project, &capture, options)?;
     let comparison = compare(&capture, &end, &project.config.compare.ignore);
@@ -280,12 +279,22 @@ fn allowed(kind: &str, found: &str) -> bool {
 
 /// The kept success with the same corpus key (route, status, and effect kinds)
 /// as a new success capture. "Minimize" keeps one success per signature.
-fn corpus_twin(kept: &[(PathBuf, Capture)], capture: &Capture) -> Option<String> {
+fn corpus_twin<'a>(kept: &'a [(PathBuf, Capture)], capture: &Capture) -> Option<&'a Capture> {
     let key = (capture.label == Label::Success).then(|| corpus_key(capture))?;
-    let twin = kept.iter().map(|(_, other)| other).find(|other| {
+    kept.iter().map(|(_, other)| other).find(|other| {
         other.label == Label::Success && other.id != capture.id && corpus_key(other) == key
-    })?;
-    Some(twin.id.to_string())
+    })
+}
+
+/// Why a success is not kept, in words for a new user: the corpus key is the
+/// route, the status, and the kinds of calls.
+fn covered(twin: &Capture) -> String {
+    let (id, target) = (&twin.id, &twin.target);
+    format!(
+        "not kept: kept check {id} already covers {} with status {} and the same kinds of \
+         calls. Run reproit check {id}",
+        target.name, target.outcome.status
+    )
 }
 
 fn room_for_another(kept: usize) -> bool {
@@ -315,14 +324,24 @@ mod tests {
             .1
             .clone();
         // The same capture kept again is not a twin of itself.
-        assert_eq!(corpus_twin(&kept, &success), None);
+        assert!(corpus_twin(&kept, &success).is_none());
         // Another success with the same signature is.
         let mut copy = success.clone();
         copy.id = reproit_record::CaptureId::try_from("s-copy".to_owned()).unwrap();
-        assert_eq!(corpus_twin(&kept, &copy), Some(success.id.to_string()));
+        let twin = corpus_twin(&kept, &copy).unwrap();
+        assert_eq!(twin.id, success.id);
+        let (id, route) = (&success.id, &success.target.name);
+        let status = success.target.outcome.status;
+        assert_eq!(
+            covered(twin),
+            format!(
+                "not kept: kept check {id} already covers {route} with status {status} and the \
+                 same kinds of calls. Run reproit check {id}"
+            )
+        );
         // A different status is a different signature, and failures are never twins.
         copy.target.outcome.status = 299;
-        assert_eq!(corpus_twin(&kept, &copy), None);
+        assert!(corpus_twin(&kept, &copy).is_none());
         let failure = kept
             .iter()
             .find(|(_, c)| c.label == Label::Failure)
@@ -331,7 +350,7 @@ mod tests {
             .clone();
         let mut failure_copy = failure.clone();
         failure_copy.id = reproit_record::CaptureId::try_from("f-copy".to_owned()).unwrap();
-        assert_eq!(corpus_twin(&kept, &failure_copy), None);
+        assert!(corpus_twin(&kept, &failure_copy).is_none());
     }
 
     #[test]
