@@ -125,8 +125,7 @@ impl Recorder {
     }
 
     pub(crate) fn configured(revision: &str, runtime: &str, sdk: &str) -> Result<Self, String> {
-        let revision = record_revision(revision)?;
-        let config_path = config_path();
+        let (revision, config_path) = (record_revision(revision)?, config_path());
         let loaded = config_path.exists().then(|| Config::load(&config_path));
         let config = loaded.transpose().map_err(|error| error.to_string())?;
         let parent = config_path.parent().filter(|p| !p.as_os_str().is_empty());

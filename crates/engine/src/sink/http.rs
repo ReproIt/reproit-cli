@@ -167,8 +167,7 @@ pub(super) fn parse_utc(text: &str) -> Option<SystemTime> {
     (valid && hour <= 23 && minute <= 59).then_some(())?;
     // Days from 1970-01-01 to the date in the proleptic Gregorian calendar.
     let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let year_of_era = y - era * 400;
+    let (era, year_of_era) = (y.div_euclid(400), y.rem_euclid(400));
     let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     let days = era * 146_097 + day_of_era - 719_468;

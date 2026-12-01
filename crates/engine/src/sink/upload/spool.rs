@@ -80,8 +80,9 @@ impl Spool {
         }
         let ms = UNIX_EPOCH.elapsed().map_or(0, |time| time.as_millis());
         let (pid, sequence) = (std::process::id(), self.1.fetch_add(1, Relaxed));
-        let partial = format!("{ms:013}-{pid}-{sequence:06}.{PARTIAL}");
-        let partial = self.0.join(partial);
+        let partial = self
+            .0
+            .join(format!("{ms:013}-{pid}-{sequence:06}.{PARTIAL}"));
         // Only the app user can read it, like the journal.
         let content = [key.as_bytes(), b"\n", bytes].concat();
         let written = crate::journal::create_private(&partial)

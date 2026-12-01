@@ -81,10 +81,6 @@ impl Redactor {
         // then guessable by brute force, which is weaker but never unsafe for
         // the app.
         let _ = getrandom::fill(&mut key);
-        Redactor::with_key(key, fields, keep_env)
-    }
-
-    fn with_key(key: [u8; 32], fields: Vec<JsonPath>, keep_env: Vec<String>) -> Redactor {
         let journaled = RwLock::new(Journaled::new(&fields));
         Redactor {
             key,
@@ -195,13 +191,11 @@ impl Redactor {
         let Some(result) = result.get_mut("ok") else {
             return;
         };
-        if let Some(Value::Array(headers)) = result.get_mut("headers") {
-            for pair in headers.iter_mut() {
-                if let Some([Value::String(name), Value::String(value)]) =
-                    pair.as_array_mut().map(Vec::as_mut_slice)
-                {
-                    self.mask_header(name, value, secrets);
-                }
+        let list = result.get_mut("headers").and_then(Value::as_array_mut);
+        let pairs = list.into_iter().flatten().filter_map(Value::as_array_mut);
+        for pair in pairs {
+            if let [Value::String(name), Value::String(value)] = pair.as_mut_slice() {
+                self.mask_header(name, value, secrets);
             }
         }
         if let Some(body) = result.get_mut("body")
@@ -264,10 +258,8 @@ fn looks_like_email(text: &str) -> bool {
 }
 
 fn operations_mut(capture: &mut Capture) -> impl Iterator<Item = &mut Operation> {
-    let startup = once(&mut capture.startup).chain(&mut capture.prefix);
-    startup
-        .chain(once(&mut capture.target))
-        .chain(&mut capture.children)
+    let head = once(&mut capture.startup).chain(&mut capture.prefix);
+    head.chain(once(&mut capture.target).chain(&mut capture.children))
 }
 
 #[derive(Default)]
@@ -420,7 +412,10 @@ fn scrub_value(value: &mut Value, pairs: &[(String, String)]) {
 #[cfg(test)]
 impl Redactor {
     pub fn with_test_key(key: [u8; 32], fields: Vec<JsonPath>) -> Redactor {
-        Redactor::with_key(key, fields, Vec::new())
+        Redactor {
+            key,
+            ..Redactor::new(fields, Vec::new())
+        }
     }
 }
 

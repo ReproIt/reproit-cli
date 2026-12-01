@@ -30,12 +30,11 @@ pub(super) fn open(sink: &Sink, bucket: &str, env: Env) -> Opened {
         .or_else(|| env("AWS_DEFAULT_REGION"))
         .unwrap_or_else(|| "us-east-1".into());
     let endpoint = http::endpoint(sink, &format!("https://s3.{region}.amazonaws.com"))?;
-    let (bucket_url, credentials) = (format!("{endpoint}/{bucket}"), Cached::new("AWS"));
     Ok(Box::new(S3Store {
-        bucket_url,
+        bucket_url: format!("{endpoint}/{bucket}"),
         region,
         env,
-        credentials,
+        credentials: Cached::new("AWS"),
     }))
 }
 
@@ -53,10 +52,9 @@ impl S3Store {
         let signable = SignableRequest::new(method.as_str(), url, std::iter::empty(), signable);
         let signed = sign(signable.map_err(|e| e.to_string())?, &params.into());
         let (instructions, _) = signed.map_err(|e| e.to_string())?.into_parts();
-        let mut request = http::client()?.request(method.clone(), url);
-        for (name, value) in instructions.headers() {
-            request = request.header(name, value);
-        }
+        let request = http::client()?.request(method.clone(), url);
+        let headers = instructions.headers();
+        let request = headers.fold(request, |r, (n, v)| r.header(n, v));
         http::send(request.body(body.to_vec()), http::OBJECT_BYTES)
     }
 }

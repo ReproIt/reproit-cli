@@ -35,13 +35,12 @@ struct AzureStore {
 
 pub(super) fn open(sink: &Sink, account: String, container: String, env: Env) -> Opened {
     let endpoint = http::endpoint(sink, &format!("https://{account}.blob.core.windows.net"))?;
-    let auth = Cached::new("Azure");
     Ok(Box::new(AzureStore {
         endpoint,
         account,
         container,
         env,
-        auth,
+        auth: Cached::new("Azure"),
     }))
 }
 

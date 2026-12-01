@@ -190,12 +190,6 @@ impl Journal {
         self.writer.lock().map_or(0, |w| half_bytes(w.map.len()))
     }
 
-    pub fn write(&self, record: &Record) {
-        if let Ok(json) = serde_json::to_vec(record) {
-            self.write_json(&json);
-        }
-    }
-
     /// Appends one record that is already JSON. A record that does not fit
     /// is dropped, and the journal is marked lossy.
     pub fn write_json(&self, json: &[u8]) {
@@ -765,27 +759,37 @@ mod tests {
         }
     }
 
+    fn write(journal: &Journal, record: &Record) {
+        journal.write_json(&serde_json::to_vec(record).unwrap());
+    }
+
     fn id(text: &str) -> OperationId {
         OperationId::try_from(text.to_owned()).unwrap()
     }
 
     fn begin(journal: &Journal, operation: &OperationId, input: &Input) {
-        journal.write(&Record::Begin {
-            id: operation.clone(),
-            name: "GET /x".into(),
-            parent: None,
-            input: serde_json::to_value(input).unwrap(),
-            at_us: Some(1),
-        });
+        write(
+            journal,
+            &Record::Begin {
+                id: operation.clone(),
+                name: "GET /x".into(),
+                parent: None,
+                input: serde_json::to_value(input).unwrap(),
+                at_us: Some(1),
+            },
+        );
     }
 
     fn end(journal: &Journal, operation: &OperationId) {
-        journal.write(&Record::End {
-            id: operation.clone(),
-            status: 200,
-            error: None,
-            at_us: Some(2),
-        });
+        write(
+            journal,
+            &Record::End {
+                id: operation.clone(),
+                status: 200,
+                error: None,
+                at_us: Some(2),
+            },
+        );
     }
 
     /// A journal with startup done, `h0` finished, and `h1` open with one
@@ -800,13 +804,16 @@ mod tests {
         begin(&journal, &id("h0"), &input);
         end(&journal, &id("h0"));
         begin(&journal, &id("h1"), &input);
-        journal.write(&Record::Effect {
-            id: id("h1"),
-            call: Call::Clock {
-                source: "wall".into(),
+        write(
+            &journal,
+            &Record::Effect {
+                id: id("h1"),
+                call: Call::Clock {
+                    source: "wall".into(),
+                },
+                result: json!({"ok": 5}),
             },
-            result: json!({"ok": 5}),
-        });
+        );
         journal
     }
 
@@ -878,10 +885,13 @@ mod tests {
         };
         let bytes = contents(&only_file(dir.path()));
         assert_eq!(read(&bytes).unwrap().unfinished.len(), 2);
-        journal.write(&Record::Fatal {
-            id: Some(id("h2")),
-            error: error.clone(),
-        });
+        write(
+            &journal,
+            &Record::Fatal {
+                id: Some(id("h2")),
+                error: error.clone(),
+            },
+        );
         let bytes = contents(&only_file(dir.path()));
         let kind = CrashKind::Signal {
             name: "SIGKILL".into(),

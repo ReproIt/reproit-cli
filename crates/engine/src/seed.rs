@@ -159,15 +159,15 @@ impl Recorded {
         if tables.len() == 1 && !is_filtered(&words, params, rows.len()) {
             self.full.extend(tables.iter().map(|t| (*t).to_owned()));
         }
-        for row in rows {
-            self.rows.extend(row_columns(origins, row));
-        }
+        self.rows
+            .extend(rows.iter().flat_map(|row| row_columns(origins, row)));
     }
 
     fn cache(&mut self, command: &str, args: &[Value], reply: &Value) {
         let command = command.to_ascii_uppercase();
         let texts: Vec<String> = args.iter().map(text_of).collect();
         let keys = if command == "MGET" { texts.len() } else { 1 };
+        let reply_text = |reply: &Value| (!reply.is_null()).then(|| text_of(reply));
         // The Redis write of what the read returned for key `index`.
         let write = |index: usize| -> Option<(&str, Vec<String>)> {
             Some(match command.as_str() {
@@ -435,10 +435,6 @@ fn text_of(value: &Value) -> String {
     }
 }
 
-fn reply_text(reply: &Value) -> Option<String> {
-    (!reply.is_null()).then(|| text_of(reply))
-}
-
 /// The lowercase words of a SQL text, outside string literals. A quoted
 /// identifier is one word, a placeholder keeps its `$`, and `1=1` reads as
 /// `true`.
@@ -532,8 +528,7 @@ fn iso_from_ms(ms: i64) -> String {
     let (days, ms_of_day) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
     // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
     let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
+    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
     let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;

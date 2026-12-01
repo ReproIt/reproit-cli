@@ -170,11 +170,10 @@ fn difference(field: &str, failure: Option<&Value>, success: Option<&Value>) -> 
         Some(Value::String(text)) if is_masked(text) => Some(json!("<redacted>")),
         other => other.cloned(),
     };
-    let (field, failure, success) = (field.to_owned(), show(failure), show(success));
     Difference {
-        field,
-        failure,
-        success,
+        field: field.to_owned(),
+        failure: show(failure),
+        success: show(success),
     }
 }
 

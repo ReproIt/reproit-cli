@@ -54,10 +54,8 @@ pub struct Comparison {
 
 impl Comparison {
     fn new(verdict: Verdict, detail: impl Into<String>) -> Comparison {
-        Comparison {
-            verdict,
-            detail: detail.into(),
-        }
+        let detail = detail.into();
+        Comparison { verdict, detail }
     }
 }
 

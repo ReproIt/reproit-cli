@@ -51,10 +51,8 @@ impl Matcher {
             ));
         };
         let (kind, key) = (call.kind(), call.key());
-        let found = slots
-            .iter_mut()
-            .find(|slot| !slot.used && slot.effect.kind() == kind && slot.effect.call_key == key);
-        match found {
+        let free = |s: &&mut Slot| !s.used && s.effect.kind() == kind && s.effect.call_key == key;
+        match slots.iter_mut().find(free) {
             Some(slot) => {
                 slot.used = true;
                 Ok((slot.effect.seq, slot.effect.result.clone()))
