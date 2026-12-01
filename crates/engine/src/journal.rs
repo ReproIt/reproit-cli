@@ -60,7 +60,7 @@ pub fn dir() -> PathBuf {
         .map_or_else(|| PathBuf::from(".reproit").join("journal"), PathBuf::from)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meta {
     pub revision: String,
     pub runtime: String,
@@ -287,15 +287,25 @@ pub(crate) fn create_private(path: &Path) -> std::io::Result<File> {
     Ok(file)
 }
 
+/// What a journal holds. The private fields are the state of its reading.
+#[derive(Default)]
 pub struct Recovered {
     pub meta: Meta,
     pub clean: bool,
     pub lossy: bool,
     pub startup: Option<Operation>,
     /// The last finished operations in the order they ended, startup
-    /// excluded, at most `PREFIX_OPERATIONS`.
-    pub finished: Vec<Operation>,
+    /// excluded, at most `PREFIX_OPERATIONS`, so a full journal is read in
+    /// bounded memory.
+    pub finished: VecDeque<Operation>,
     pub unfinished: Vec<Unfinished>,
+    open: HashMap<OperationId, Open>,
+    order: Vec<OperationId>,
+    fatal: HashMap<Option<OperationId>, ErrorIdentity>,
+    /// The request ID to stop at, and what was found: the operation, the
+    /// operations that ended before it, and why it is incomplete.
+    want: Option<String>,
+    found: Option<(Operation, Vec<Operation>, Option<String>)>,
 }
 
 /// An operation with no `end` record. Its outcome is a placeholder.
@@ -308,14 +318,17 @@ pub struct Unfinished {
 /// Reads a journal file's bytes. Records after the first damaged one in an
 /// area are ignored. A clean journal is not read further.
 pub fn read(bytes: &[u8]) -> Result<Recovered, String> {
-    let meta = header(bytes)?;
-    let flag = |at| get_u32(bytes, at);
-    let (clean, lossy) = (flag(STATE_AT) == CLEAN, flag(LOSSY_AT) != 0);
-    let mut state = Replay::default();
-    if !clean {
+    let mut state = Recovered {
+        meta: header(bytes)?,
+        clean: get_u32(bytes, STATE_AT) == CLEAN,
+        lossy: get_u32(bytes, LOSSY_AT) != 0,
+        ..Recovered::default()
+    };
+    if !state.clean {
         state.read(bytes);
     }
-    Ok(state.finish(meta, clean, lossy))
+    state.finish();
+    Ok(state)
 }
 
 /// The capture of the finished request with this ID that `reproit want`
@@ -324,9 +337,9 @@ pub fn read(bytes: &[u8]) -> Result<Recovered, String> {
 pub fn find_request(bytes: &[u8], request_id: &str, recorder: &Recorder) -> Option<Capture> {
     header(bytes).ok()?;
     memchr::memmem::find(bytes, request_id.as_bytes())?;
-    let mut state = Replay {
+    let mut state = Recovered {
         want: Some(request_id.to_owned()),
-        ..Replay::default()
+        ..Recovered::default()
     };
     state.read(bytes);
     let (target, earlier, incomplete) = state.found?;
@@ -350,21 +363,6 @@ fn sized(len: u64) -> bool {
     (JOURNAL_MIN_BYTES..=u64::from(JOURNAL_MIB_MAX) << 20).contains(&len)
 }
 
-#[derive(Default)]
-struct Replay {
-    open: HashMap<OperationId, Open>,
-    order: Vec<OperationId>,
-    startup: Option<Operation>,
-    /// The last `PREFIX_OPERATIONS` finished operations, so a full journal
-    /// is read in bounded memory.
-    finished: VecDeque<Operation>,
-    fatal: HashMap<Option<OperationId>, ErrorIdentity>,
-    /// The request ID to stop at, and what was found: the operation, the
-    /// operations that ended before it, and why it is incomplete.
-    want: Option<String>,
-    found: Option<(Operation, Vec<Operation>, Option<String>)>,
-}
-
 /// An operation with no `end` record yet, in the journal or in the buffer.
 pub(crate) struct Open {
     pub name: String,
@@ -376,7 +374,7 @@ pub(crate) struct Open {
     pub started_us: Option<u64>,
 }
 
-impl Replay {
+impl Recovered {
     /// Applies the records of the startup area, then the older ring half,
     /// then the active one, until a wanted request is found.
     fn read(&mut self, bytes: &[u8]) {
@@ -455,9 +453,9 @@ impl Replay {
         }
     }
 
-    fn finish(mut self, meta: Meta, clean: bool, lossy: bool) -> Recovered {
+    fn finish(&mut self) {
         let placeholder = Outcome::undigested(500, vec![], Body::Empty, None);
-        let unfinished = (self.order.iter())
+        self.unfinished = (self.order.iter())
             .filter_map(|id| {
                 let open = self.open.remove(id)?;
                 let (operation, incomplete) =
@@ -470,14 +468,6 @@ impl Replay {
                 })
             })
             .collect();
-        Recovered {
-            meta,
-            clean,
-            lossy,
-            startup: self.startup,
-            finished: self.finished.into(),
-            unfinished,
-        }
     }
 }
 
@@ -556,7 +546,7 @@ pub fn crash_captures(
     candidates.retain(|item| item.operation.kind() != OperationKind::Task);
     candidates.retain(|item| !reported.contains(&item.operation.id));
     let any_fatal = candidates.iter().any(|item| item.fatal.is_some());
-    let earlier = ring(recovered.finished);
+    let earlier = ring(recovered.finished.into());
     let killed = matches!(kind, CrashKind::Signal { name } if name == "SIGKILL");
     let reason = if recovered.lossy {
         Some("the journal was above its limit")
@@ -678,10 +668,8 @@ impl CrashReporter {
     /// pressure, and deletes the journal. Returns the number queued.
     pub fn report_ended(&self, kind: &CrashKind, memory: Memory) -> usize {
         let mut queued = 0;
+        // A clean journal gives no capture: it was not read past its header.
         for (path, mut recovered) in scan(&self.dir, true) {
-            if recovered.clean {
-                continue;
-            }
             let limit = &mut recovered.meta.memory_limit_bytes;
             *limit = limit.or(memory.limit_bytes);
             let reported = self.reported.get(&path).into_iter().flatten().cloned();
@@ -700,8 +688,9 @@ impl CrashReporter {
         for (path, mut recovered) in scan(&self.dir, false) {
             recovered.meta.memory_limit_bytes = memory.limit_bytes;
             let reported = self.reported.entry(path).or_default();
-            let unfinished = &mut recovered.unfinished;
-            unfinished.retain(|item| reported.insert(item.operation.id.clone()));
+            recovered
+                .unfinished
+                .retain(|item| reported.insert(item.operation.id.clone()));
             let (source, kind) = (CrashSource::MemoryPressure, &CrashKind::OutOfMemory);
             let (peak, recorder) = (memory.peak_bytes, &self.recorder);
             let crashes = crash_captures(recovered, source, kind, peak, &[], recorder);
@@ -1056,7 +1045,7 @@ mod tests {
         assert!(recovered.startup.is_some(), "startup is never overwritten");
         assert_eq!(recovered.finished.len(), PREFIX_OPERATIONS);
         let last = format!("h{}", count - 1);
-        assert_eq!(recovered.finished.last().unwrap().id.as_str(), last);
+        assert_eq!(recovered.finished.back().unwrap().id.as_str(), last);
         assert!(!recovered.lossy);
         // A request in the ring is found with what ran before it. One that
         // left the ring is not.
