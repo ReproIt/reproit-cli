@@ -4,6 +4,7 @@
 # are reached by name through the shared edge proxy.
 #
 #   examples/sinks-test.sh
+#   examples/sinks-test.sh buckets    only make the buckets, for other tests
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SERVICES="$ROOT/examples/services"
@@ -40,6 +41,7 @@ check_made Azurite "$(code -X PUT -H 'content-length: 0' -H "x-ms-date: $DATE" \
   -H 'x-ms-version: 2021-08-06' \
   -H "authorization: SharedKey devstoreaccount1:$SIGNATURE" \
   "$AZURE/captures?restype=container")"
+[ "${1:-}" = buckets ] && exit 0
 
 cd "$ROOT"
 REPROIT_TEST_S3_ENDPOINT="$S3_ENDPOINT" \
