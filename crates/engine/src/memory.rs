@@ -111,9 +111,7 @@ pub fn peak_bytes() -> Option<u64> {
 
 /// The cgroup v2 directory of a process, with its memory files.
 #[derive(Clone, Debug)]
-pub struct Cgroup {
-    dir: PathBuf,
-}
+pub struct Cgroup(PathBuf);
 
 impl Cgroup {
     /// The group of this process, from `/proc/self/cgroup` and the cgroup2
@@ -122,13 +120,11 @@ impl Cgroup {
         let membership = std::fs::read_to_string("/proc/self/cgroup").ok()?;
         let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
         let dir = group_dir(&membership, &mounts)?;
-        let has_memory = dir.join("memory.current").is_file();
-        has_memory.then_some(Cgroup { dir })
+        dir.join("memory.current").is_file().then_some(Cgroup(dir))
     }
 
     pub fn at(dir: &Path) -> Cgroup {
-        let dir = dir.to_path_buf();
-        Cgroup { dir }
+        Cgroup(dir.to_path_buf())
     }
 
     /// `memory.max`. None when it is `max` (no limit) or cannot be read.
@@ -147,13 +143,13 @@ impl Cgroup {
 
     /// The `oom_kill` count in `memory.events`.
     pub fn oom_kills(&self) -> Option<u64> {
-        let text = std::fs::read_to_string(self.dir.join("memory.events")).ok()?;
+        let text = std::fs::read_to_string(self.0.join("memory.events")).ok()?;
         let count = text.lines().find_map(|l| l.strip_prefix("oom_kill "))?;
         count.trim().parse().ok()
     }
 
     fn number(&self, file: &str) -> Option<u64> {
-        let text = std::fs::read_to_string(self.dir.join(file)).ok()?;
+        let text = std::fs::read_to_string(self.0.join(file)).ok()?;
         text.trim().parse().ok()
     }
 }
@@ -164,9 +160,7 @@ fn group_dir(membership: &str, mounts: &str) -> Option<PathBuf> {
     // The mount root and mount point of a cgroup2 line in `mountinfo`.
     fn cgroup2(line: &str) -> Option<(&str, &str)> {
         let (fields, rest) = line.split_once(" - ")?;
-        if rest.split(' ').next()? != "cgroup2" {
-            return None;
-        }
+        (rest.split(' ').next()? == "cgroup2").then_some(())?;
         let mut fields = fields.split(' ').skip(3);
         Some((fields.next()?, fields.next()?))
     }

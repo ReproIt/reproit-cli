@@ -17,6 +17,7 @@
 //! The journal is redacted one record at a time (`journal.rs`).
 
 use std::collections::BTreeSet;
+use std::iter::once;
 use std::sync::RwLock;
 
 use hmac::{Hmac, KeyInit, Mac};
@@ -80,10 +81,6 @@ impl Redactor {
         // then guessable by brute force, which is weaker but never unsafe for
         // the app.
         let _ = getrandom::fill(&mut key);
-        Redactor::with_key(key, fields, keep_env)
-    }
-
-    fn with_key(key: [u8; 32], fields: Vec<JsonPath>, keep_env: Vec<String>) -> Redactor {
         let journaled = RwLock::new(Journaled::new(&fields));
         Redactor {
             key,
@@ -194,13 +191,11 @@ impl Redactor {
         let Some(result) = result.get_mut("ok") else {
             return;
         };
-        if let Some(Value::Array(headers)) = result.get_mut("headers") {
-            for pair in headers.iter_mut() {
-                if let Some([Value::String(name), Value::String(value)]) =
-                    pair.as_array_mut().map(Vec::as_mut_slice)
-                {
-                    self.mask_header(name, value, secrets);
-                }
+        let list = result.get_mut("headers").and_then(Value::as_array_mut);
+        let pairs = list.into_iter().flatten().filter_map(Value::as_array_mut);
+        for pair in pairs {
+            if let [Value::String(name), Value::String(value)] = pair.as_mut_slice() {
+                self.mask_header(name, value, secrets);
             }
         }
         if let Some(body) = result.get_mut("body")
@@ -237,30 +232,17 @@ impl Redactor {
 /// `authorization`, and each cookie value in `cookie` and `set-cookie`.
 fn header_secrets(name: &str, value: &str) -> Vec<String> {
     // `set-cookie` sets one cookie: the attributes after it hold no secret.
-    let cookies = |count| {
-        value
-            .split(';')
-            .take(count)
-            .filter_map(|pair| pair.split_once('='))
-    };
+    let cookies = |n| value.split(';').take(n).filter_map(|p| p.split_once('='));
     let parts: Vec<&str> = match name.to_ascii_lowercase().as_str() {
         "cookie" => cookies(usize::MAX).map(|(_, v)| v.trim()).collect(),
         "set-cookie" => cookies(1).map(|(_, v)| v.trim()).collect(),
         "authorization" | "proxy-authorization" => {
-            vec![
-                value
-                    .split_once(' ')
-                    .map_or(value, |(_, token)| token.trim()),
-            ]
+            vec![value.split_once(' ').map_or(value, |(_, t)| t.trim())]
         }
         _ => vec![value],
     };
-    let secret = |part: &&str| !part.is_empty() && !is_masked(part);
-    parts
-        .into_iter()
-        .filter(secret)
-        .map(str::to_owned)
-        .collect()
+    let kept = |part: &&str| !part.is_empty() && !is_masked(part);
+    parts.into_iter().filter(kept).map(str::to_owned).collect()
 }
 
 fn url_password(text: &str) -> Option<&str> {
@@ -276,10 +258,8 @@ fn looks_like_email(text: &str) -> bool {
 }
 
 fn operations_mut(capture: &mut Capture) -> impl Iterator<Item = &mut Operation> {
-    std::iter::once(&mut capture.startup)
-        .chain(capture.prefix.iter_mut())
-        .chain(std::iter::once(&mut capture.target))
-        .chain(capture.children.iter_mut())
+    let head = once(&mut capture.startup).chain(&mut capture.prefix);
+    head.chain(once(&mut capture.target).chain(&mut capture.children))
 }
 
 #[derive(Default)]
@@ -307,12 +287,10 @@ impl Secrets {
 
     fn into_scrub(self, redactor: &Redactor) -> Scrub {
         let all: BTreeSet<&String> = self.everywhere.iter().chain(&self.env).collect();
-        let pairs = |set: Vec<&String>| {
-            let mut pairs: Vec<(String, String)> = set
-                .into_iter()
-                .filter(|secret| secret.chars().count() >= MIN_SCRUB_CHARS)
-                .map(|secret| (secret.clone(), redactor.mask(secret)))
-                .collect();
+        let pairs = |mut set: Vec<&String>| {
+            set.retain(|secret| secret.chars().count() >= MIN_SCRUB_CHARS);
+            let pairs = set.into_iter().map(|s| (s.clone(), redactor.mask(s)));
+            let mut pairs: Vec<(String, String)> = pairs.collect();
             // Longer secrets first, so a secret that contains another one is
             // replaced whole.
             pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
@@ -434,7 +412,10 @@ fn scrub_value(value: &mut Value, pairs: &[(String, String)]) {
 #[cfg(test)]
 impl Redactor {
     pub fn with_test_key(key: [u8; 32], fields: Vec<JsonPath>) -> Redactor {
-        Redactor::with_key(key, fields, Vec::new())
+        Redactor {
+            key,
+            ..Redactor::new(fields, Vec::new())
+        }
     }
 }
 

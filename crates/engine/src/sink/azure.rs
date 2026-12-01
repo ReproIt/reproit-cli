@@ -35,13 +35,12 @@ struct AzureStore {
 
 pub(super) fn open(sink: &Sink, account: String, container: String, env: Env) -> Opened {
     let endpoint = http::endpoint(sink, &format!("https://{account}.blob.core.windows.net"))?;
-    let auth = Cached::new("Azure");
     Ok(Box::new(AzureStore {
         endpoint,
         account,
         container,
         env,
-        auth,
+        auth: Cached::new("Azure"),
     }))
 }
 
@@ -56,12 +55,10 @@ impl AzureStore {
         if let Auth::Sas(sas) = &auth {
             pairs.push(sas.clone());
         }
-        let mut url = format!("{}{path}", self.endpoint);
-        if !pairs.is_empty() {
-            url = format!("{url}?{}", pairs.join("&"));
-        }
+        // A blob name is encoded, so only an empty query leaves a `?` at the end.
+        let url = format!("{}{path}?{}", self.endpoint, pairs.join("&"));
         let date = httpdate::fmt_http_date(std::time::SystemTime::now());
-        let request = http::client()?.request(verb.clone(), url);
+        let request = http::client()?.request(verb.clone(), url.trim_end_matches('?'));
         let request = request.header("x-ms-date", &date);
         let mut request = request.header("x-ms-version", API_VERSION);
         let put = *verb == Method::PUT;
@@ -74,8 +71,7 @@ impl AzureStore {
             Auth::Sas(_) => return http::send(request, http::OBJECT_BYTES),
             Auth::Bearer(token) => token.clone(),
             Auth::Key(key) => {
-                let put_length = put.then_some(body.len());
-                self.shared_key(key, verb, &path, query, &date, put_length)?
+                self.shared_key(key, verb, &path, query, &date, put.then_some(body.len()))?
             }
         };
         let request = request.header("authorization", authorization);
@@ -102,11 +98,8 @@ impl AzureStore {
         let length = length.unwrap_or_default();
         // A path-style endpoint (Azurite) has the account in its path too.
         let account_path = self.endpoint.splitn(4, '/').nth(3).unwrap_or_default();
-        let mut resource = format!("/{}", self.account);
-        if !account_path.is_empty() {
-            resource = format!("{resource}/{account_path}");
-        }
-        resource.push_str(path);
+        let slash = if account_path.is_empty() { "" } else { "/" };
+        let mut resource = format!("/{}{slash}{account_path}{path}", self.account);
         let pair = |(name, value): &(&str, &str)| format!("\n{name}:{value}");
         resource.extend(query.iter().map(pair));
         let to_sign = format!(

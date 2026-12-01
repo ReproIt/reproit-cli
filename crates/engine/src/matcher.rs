@@ -50,12 +50,9 @@ impl Matcher {
                 call.summary()
             ));
         };
-        let kind = call.kind();
-        let key = call.key();
-        let found = slots
-            .iter_mut()
-            .find(|slot| !slot.used && slot.effect.kind() == kind && slot.effect.call_key == key);
-        match found {
+        let (kind, key) = (call.kind(), call.key());
+        let free = |s: &&mut Slot| !s.used && s.effect.kind() == kind && s.effect.call_key == key;
+        match slots.iter_mut().find(free) {
             Some(slot) => {
                 slot.used = true;
                 Ok((slot.effect.seq, slot.effect.result.clone()))
@@ -84,17 +81,10 @@ impl Matcher {
     }
 
     /// Replaces the recorded result of one effect: `reproit debug --set`.
-    pub fn set_result(
-        &mut self,
-        operation: &OperationId,
-        seq: u32,
-        result: Value,
-    ) -> Result<(), String> {
-        let slot = self
-            .operations
-            .get_mut(operation)
-            .and_then(|slots| slots.iter_mut().find(|slot| slot.effect.seq == seq))
-            .ok_or_else(|| format!("operation {operation} has no effect {seq}"))?;
+    pub fn set_result(&mut self, op: &OperationId, seq: u32, result: Value) -> Result<(), String> {
+        let mut slots = self.operations.get_mut(op).into_iter().flatten();
+        let slot = slots.find(|slot| slot.effect.seq == seq);
+        let slot = slot.ok_or_else(|| format!("operation {op} has no effect {seq}"))?;
         slot.effect.result = result;
         Ok(())
     }
@@ -111,9 +101,7 @@ fn nearest_difference<'a>(call: &Call, unused: impl Iterator<Item = &'a Slot>) -
         json_differences("", Some(&recorded), Some(&live), &mut differences);
         // A missing field and null are the same call.
         differences.retain(|(_, l, r)| l.unwrap_or(&Value::Null) != r.unwrap_or(&Value::Null));
-        let fewer = best
-            .as_ref()
-            .is_none_or(|(count, _)| differences.len() < *count);
+        let fewer = best.as_ref().is_none_or(|(n, _)| differences.len() < *n);
         if fewer && let Some((path, l, r)) = differences.first() {
             let (l, r) = (shown(*l, 120), shown(*r, 120));
             best = Some((differences.len(), format!("{path}: recorded {l}, now {r}")));

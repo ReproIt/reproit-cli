@@ -159,15 +159,15 @@ impl Recorded {
         if tables.len() == 1 && !is_filtered(&words, params, rows.len()) {
             self.full.extend(tables.iter().map(|t| (*t).to_owned()));
         }
-        for row in rows {
-            self.rows.extend(row_columns(origins, row));
-        }
+        self.rows
+            .extend(rows.iter().flat_map(|row| row_columns(origins, row)));
     }
 
     fn cache(&mut self, command: &str, args: &[Value], reply: &Value) {
         let command = command.to_ascii_uppercase();
         let texts: Vec<String> = args.iter().map(text_of).collect();
         let keys = if command == "MGET" { texts.len() } else { 1 };
+        let reply_text = |reply: &Value| (!reply.is_null()).then(|| text_of(reply));
         // The Redis write of what the read returned for key `index`.
         let write = |index: usize| -> Option<(&str, Vec<String>)> {
             Some(match command.as_str() {
@@ -247,10 +247,8 @@ impl Plan {
     /// Why the live calls of a seeded replay can depend on state the capture
     /// never read (decision 96), if they can.
     pub fn incomplete(&self, schema: &Schema, calls: &[SeededCall]) -> Option<String> {
-        if self.incomplete.is_some() {
-            return self.incomplete.clone();
-        }
-        calls.iter().find_map(|c| self.call_incomplete(schema, c))
+        let found = || calls.iter().find_map(|c| self.call_incomplete(schema, c));
+        self.incomplete.clone().or_else(found)
     }
 
     fn call_incomplete(&self, schema: &Schema, seeded: &SeededCall) -> Option<String> {
@@ -311,10 +309,8 @@ fn items(value: &Value) -> &[Value] {
 /// The values of one result row by the table and column each came from, in
 /// the form Postgres reads.
 fn row_columns(origins: &[Value], row: &Value) -> BTreeMap<String, Map<String, Value>> {
-    let names: Vec<&str> = origins
-        .iter()
-        .map(|o| o["name"].as_str().unwrap_or(""))
-        .collect();
+    let names = origins.iter().map(|o| o["name"].as_str().unwrap_or(""));
+    let names: Vec<&str> = names.collect();
     let mut by_table: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
     for (index, origin) in origins.iter().enumerate() {
         let (Some(table), Some(column)) = (origin["table"].as_str(), origin["column"].as_str())
@@ -437,10 +433,6 @@ fn text_of(value: &Value) -> String {
     }
 }
 
-fn reply_text(reply: &Value) -> Option<String> {
-    (!reply.is_null()).then(|| text_of(reply))
-}
-
 /// The lowercase words of a SQL text, outside string literals. A quoted
 /// identifier is one word, a placeholder keeps its `$`, and `1=1` reads as
 /// `true`.
@@ -482,13 +474,12 @@ fn is_filtered(words: &[String], params: &[Value], rows: usize) -> bool {
         }
     };
     let clause_end = ["order", "limit", "offset", "group", "returning", "for"];
+    let open = |w: &&String| !clause_end.contains(&w.as_str());
     let mut indexed = words.iter().enumerate();
     indexed.any(|(at, word)| match word.as_str() {
         "where" => {
-            let condition = words[at + 1..]
-                .iter()
-                .take_while(|w| !clause_end.contains(&w.as_str()));
-            !condition.into_iter().all(|w| w == "true" || w == "and")
+            let mut condition = words[at + 1..].iter().take_while(open);
+            !condition.all(|w| w == "true" || w == "and")
         }
         "offset" => value(at) != Some(0),
         "limit" => value(at).is_none_or(|limit| rows >= limit),
@@ -499,9 +490,8 @@ fn is_filtered(words: &[String], params: &[Value], rows: usize) -> bool {
 fn names_table(words: &[String], table: &str) -> bool {
     let bare = table.rsplit('.').next().unwrap_or(table);
     let public = format!("public.{table}");
-    words
-        .iter()
-        .any(|w| w == table || w == &public || (bare == table && w == bare))
+    let named = |w: &String| w == table || w == &public || (bare == table && w == bare);
+    words.iter().any(named)
 }
 
 fn ident(name: &str) -> String {
@@ -536,8 +526,7 @@ fn iso_from_ms(ms: i64) -> String {
     let (days, ms_of_day) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
     // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
     let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
+    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
     let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;

@@ -53,8 +53,7 @@ impl Redactor {
     /// Parses the record and redacts it with the capture rules.
     fn rewrite(&self, json: &[u8], mut secrets: Secrets) -> Option<Vec<u8>> {
         let mut record: Record = serde_json::from_slice(json).ok()?;
-        let mut parsed = None;
-        let mut from_env = false;
+        let (mut parsed, mut from_env) = (None, false);
         match &mut record {
             Record::Begin { input, .. } | Record::Input { input, .. } => {
                 let mut input = input_of(input.take())?;
@@ -99,9 +98,7 @@ impl Redactor {
         let patterns = &mut journaled.patterns;
         match patterns.changes.replace(Vec::new()) {
             Some(changes) => changes,
-            None => (patterns.meaning.keys())
-                .map(|pattern| format!("+{pattern}"))
-                .collect(),
+            None => patterns.meaning.keys().map(|p| format!("+{p}")).collect(),
         }
     }
 }
@@ -185,10 +182,14 @@ impl Journaled {
             let long = text.chars().count() >= MIN_SCRUB_CHARS;
             is_masked(text) || (long && self.secrets.get(text).is_some_and(usable))
         };
+        let mut spans = Vec::new();
         for &(at, pattern, found) in hits {
             let rest = &json[at + pattern.len()..];
             let secrets = match found {
-                Found::Secret(_) => continue,
+                Found::Secret(text) => {
+                    spans.push((at, pattern.len(), text));
+                    continue;
+                }
                 // A record has no space around a colon. Without a colon the
                 // name is a value, which no rule masks.
                 Found::Field if !rest.starts_with(b":") || rest.starts_with(b":null") => continue,
@@ -198,21 +199,13 @@ impl Journaled {
                     header_secrets(pattern.trim_matches('"'), value)
                 }
             };
-            if !secrets.iter().all(known) {
-                return None;
-            }
+            secrets.iter().all(known).then_some(())?;
         }
-        let mut secrets: Vec<_> = (hits.iter())
-            .filter_map(|&(at, pattern, found)| match found {
-                Found::Secret(text) => Some((at, pattern.len(), text)),
-                _ => None,
-            })
-            .collect();
         // Leftmost first, and the longest at one place, so a secret that
         // contains another one is replaced whole.
-        secrets.sort_by_key(|&(start, len, _)| (start, std::cmp::Reverse(len)));
+        spans.sort_by_key(|&(start, len, _)| (start, std::cmp::Reverse(len)));
         let (mut out, mut at) = (Vec::new(), 0);
-        for (start, len, text) in secrets {
+        for (start, len, text) in spans {
             let known = self.secrets.get(text)?;
             if start >= at && usable(known) {
                 out.extend_from_slice(&json[at..start]);
@@ -251,8 +244,8 @@ impl Journaled {
             }
         }
         for pattern in patterns_of(text) {
-            let found = Found::Secret(text.to_owned());
-            self.patterns.insert(pattern, found);
+            self.patterns
+                .insert(pattern, Found::Secret(text.to_owned()));
         }
         let (text, mask) = (text.to_owned(), redactor.mask(text));
         self.order.push_back((text.clone(), from_env));

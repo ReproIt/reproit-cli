@@ -95,17 +95,15 @@ impl Recorder {
         let (Some(store), Some(journal)) = (&self.wanted_store, self.journal()) else {
             return 0;
         };
-        let Ok(keys) = store.list("wanted/") else {
+        let Ok(mut open) = store.list("wanted/") else {
             return 0;
         };
-        let open: Vec<String> = (keys.into_iter())
-            .filter(|key| !remembered.contains(key))
-            .take(WANTED_ENTRIES)
-            .collect();
+        open.retain(|key| !remembered.contains(key));
+        open.truncate(WANTED_ENTRIES);
         let mut answered = 0;
         for key in open {
             let bytes = store.get(&key).ok().flatten().unwrap_or_default();
-            let Ok(entry) = serde_json::from_slice::<Entry>(&bytes) else {
+            let Ok(mut entry) = serde_json::from_slice::<Entry>(&bytes) else {
                 continue;
             };
             if entry.capture.is_some() || expired(&entry, now_ms()) {
@@ -113,15 +111,12 @@ impl Recorder {
                 continue;
             }
             let view = journal.view().ok();
-            let found = view.and_then(|view| journal::find_request(&view, &entry.request_id));
-            let Some(id) = found.and_then(|wanted| self.submit_wanted(wanted)) else {
+            let found = view.and_then(|view| journal::find_request(&view, &entry.request_id, self));
+            let Some(id) = found.and_then(|capture| self.submit(capture)) else {
                 continue;
             };
-            let answer = Entry {
-                capture: Some(id),
-                ..entry
-            };
-            let json = serde_json::to_vec(&answer).unwrap_or_default();
+            entry.capture = Some(id);
+            let json = serde_json::to_vec(&entry).unwrap_or_default();
             answered += usize::from(store.put(&key, &json).is_ok());
             remember(remembered, key);
         }
@@ -144,7 +139,8 @@ mod tests {
     use super::*;
     use crate::buffer::RecordSettings;
     use crate::journal::{Journal, Meta};
-    use crate::sink::{Store, Uploader};
+    use crate::redact::Redactor;
+    use crate::sink::{SPOOL_RETRY, Store, Uploader};
     use crate::test_support::http_input;
 
     fn id(text: &str) -> OperationId {
@@ -158,13 +154,16 @@ mod tests {
             revision: Revision::try_from("abcdef0".to_owned()).unwrap(),
             runtime: "test".into(),
             sdk_version: "0".into(),
-            redact_fields: vec![],
-            keep_env: vec![],
             fault: None,
         };
         let sink = dir.join("sink");
-        let uploader = Uploader::start(Store::Local(sink.clone()), dir.join("spool"), false);
-        let mut recorder = Recorder::new(settings, uploader);
+        let uploader = Uploader::start(
+            Store::Local(sink.clone()),
+            dir.join("spool"),
+            SPOOL_RETRY,
+            false,
+        );
+        let mut recorder = Recorder::new(settings, Redactor::new(vec![], vec![]), uploader);
         let meta = Meta {
             revision: "abcdef0".into(),
             runtime: "test".into(),

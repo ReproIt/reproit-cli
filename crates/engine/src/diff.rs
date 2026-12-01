@@ -66,10 +66,8 @@ pub enum DiffError {
 /// The success of the failure's route whose path (the shapes of its effects)
 /// is closest by edit distance. A tie goes to the newest.
 pub fn closest_success<'a>(failure: &Capture, captures: &'a [Capture]) -> Option<&'a Capture> {
-    let path = |c: &Capture| -> Vec<String> {
-        let effects = c.target.effects.iter();
-        effects.map(|e| e.call.shape()).collect()
-    };
+    let path =
+        |c: &Capture| -> Vec<String> { c.target.effects.iter().map(|e| e.call.shape()).collect() };
     let wanted = path(failure);
     let key = |c: &&Capture| (edit_distance(&wanted, &path(c)), Reverse(c.captured_at_ms));
     let successes = successes(&failure.target.name, captures);
@@ -170,11 +168,10 @@ fn difference(field: &str, failure: Option<&Value>, success: Option<&Value>) -> 
         Some(Value::String(text)) if is_masked(text) => Some(json!("<redacted>")),
         other => other.cloned(),
     };
-    let (field, failure, success) = (field.to_owned(), show(failure), show(success));
     Difference {
-        field,
-        failure,
-        success,
+        field: field.to_owned(),
+        failure: show(failure),
+        success: show(success),
     }
 }
 
@@ -193,10 +190,7 @@ fn finish(failures: &[&Capture], successes: &[&Capture], mut found: Vec<(u8, Dif
 }
 
 fn by_field(leaves: &[Leaf]) -> Fields<'_> {
-    leaves
-        .iter()
-        .map(|(field, value)| (field.as_str(), value))
-        .collect()
+    leaves.iter().map(|(f, v)| (f.as_str(), v)).collect()
 }
 
 /// At most `DIFF_LEAVES` leaves. Clock, randomness, and spawned task IDs
