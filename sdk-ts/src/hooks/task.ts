@@ -61,5 +61,6 @@ export async function runJob(context: OpContext, name: string, payload: unknown)
     noteError(context, error);
   }
   const status = context.failure ? 500 : 200;
-  return { outcome: { status, headers: [], body: EMPTY_BODY, error: context.failure }, handled: true };
+  // A job that logs an error and returns still fails (decision 86).
+  return { outcome: { status, headers: [], body: EMPTY_BODY, error: context.failure ?? context.logged }, handled: true };
 }

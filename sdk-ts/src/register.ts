@@ -10,6 +10,7 @@ import { join } from "node:path";
 import * as crypto from "./hooks/crypto.ts";
 import * as env from "./hooks/env.ts";
 import * as http from "./hooks/http.ts";
+import * as log from "./hooks/log.ts";
 import * as pg from "./hooks/pg.ts";
 import * as rand from "./hooks/rand.ts";
 import * as redis from "./hooks/redis.ts";
@@ -57,6 +58,8 @@ function start(): void {
   redis.install(require);
   crypto.install(require);
   express.install(require);
+  // `[capture] error_logs`: both modes read it, so replay counts the same failures.
+  if (native.errorLogs()) log.install(require);
   serve.install();
   // Observes an error that will crash the process, without changing that.
   process.on("uncaughtExceptionMonitor", (error) => {

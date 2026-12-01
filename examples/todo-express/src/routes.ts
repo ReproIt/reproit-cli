@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import {
   archiveTodo as archiveTodoRow,
   findAttachment,
+  findCoupon,
   findUserByEmail,
   insertAttachment,
   insertTodo,
@@ -30,6 +31,8 @@ import {
 } from "./auth.ts";
 
 const MIN_PASSWORD_LENGTH = 8;
+const MAX_IMPORT_TITLES = 100;
+const MAX_TITLE_CHARS = 200;
 
 // Ids come from the URL as text. Anything that is not a plausible id is a
 // 404 before it reaches SQL.
@@ -165,4 +168,53 @@ export async function downloadAttachment(req: Request, res: Response): Promise<v
   const bytes = await getObject(row.objectKey);
   res.setHeader("Content-Type", row.contentType!.toLowerCase()); // BUG A
   res.send(bytes);
+}
+
+export async function applyCoupon(req: Request, res: Response): Promise<void> {
+  const { code, amount, email } = jsonBody(req);
+  // The email is the receipt address. It is not used yet.
+  if (typeof code !== "string" || typeof email !== "string") {
+    throw new HttpError(400, "bad_request");
+  }
+  if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount < 0) {
+    throw new HttpError(400, "bad_request");
+  }
+  const coupon = await findCoupon(code);
+  if (!coupon) throw new HttpError(404, "not_found");
+  const discount = coupon.discount!.valueOf(); // BUG D
+  const price = amount - Math.floor((amount * discount) / 100);
+  res.json({ code, price });
+}
+
+// Counted in characters, as the Rust example counts them.
+function validateTitle(title: string): void {
+  if (title.trim() === "" || [...title].length > MAX_TITLE_CHARS) {
+    throw new HttpError(400, "bad_title");
+  }
+}
+
+export async function importTodos(req: Request, res: Response): Promise<void> {
+  const { titles } = jsonBody(req);
+  if (!Array.isArray(titles) || titles.length > MAX_IMPORT_TITLES) {
+    throw new HttpError(400, "bad_request");
+  }
+  if (!titles.every((title): title is string => typeof title === "string")) {
+    throw new HttpError(400, "bad_request");
+  }
+  const user = currentUser(res);
+  let imported = 0;
+  let skipped = 0;
+  for (const title of titles) {
+    try {
+      validateTitle(title);
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error;
+      console.error(`import skipped a todo: ${error.message}`); // ERROR LOG
+      skipped += 1;
+      continue;
+    }
+    await insertTodo(user.id, title, now());
+    imported += 1;
+  }
+  res.json({ imported, skipped });
 }

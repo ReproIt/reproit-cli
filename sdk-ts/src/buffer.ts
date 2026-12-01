@@ -54,7 +54,9 @@ export function finish(finished: Finished): void {
     return;
   }
   const { status, error } = finished.outcome;
-  if (startup && native.shouldCapture(finished.name, status, error ? JSON.stringify(error) : null)) {
+  // A failure is captured whatever its path, so only a success needs shapes.
+  const shapes = status < 500 && !error ? pathShapes(finished.effects) : "";
+  if (startup && native.shouldCapture(finished.name, status, error ? JSON.stringify(error) : null, shapes)) {
     sendCapture(startup, ring.map((kept) => kept.finished), finished);
   }
   const size = estimate(finished);
@@ -65,6 +67,78 @@ export function finish(finished: Finished): void {
     if (!removed) break;
     ringBytes -= removed.size;
   }
+}
+
+// The same SQL text comes back on most requests, so its shape is kept.
+const SQL_SHAPES = new Map<string, string>();
+const SQL_SHAPE_CACHE = 512;
+const SQL_SHAPE_CHARS = 4_096;
+// Rust's `char::is_whitespace`: JavaScript's `\s` also matches U+FEFF and
+// misses U+0085, and the shape must match the engine's byte for byte.
+const WHITESPACE = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/g;
+const LOWER = /[a-z]+/g;
+
+function asciiUpper(text: string): string {
+  return text.replace(LOWER, (letters) => letters.toUpperCase());
+}
+
+function collapseWhitespace(text: string): string {
+  const spaced = text.replace(WHITESPACE, " ");
+  const start = spaced.startsWith(" ") ? 1 : 0;
+  const end = spaced.length > start && spaced.endsWith(" ") ? spaced.length - 1 : spaced.length;
+  return spaced.slice(start, end);
+}
+
+function databaseShape(sql: string): string {
+  const cached = SQL_SHAPES.get(sql);
+  if (cached !== undefined) return cached;
+  const shape = `database ${collapseWhitespace(sql)}`;
+  if (sql.length <= SQL_SHAPE_CHARS) {
+    if (SQL_SHAPES.size >= SQL_SHAPE_CACHE) SQL_SHAPES.clear();
+    SQL_SHAPES.set(sql, shape);
+  }
+  return shape;
+}
+
+function httpShape(method: string, url: string): string {
+  const query = url.search(/[?#]/);
+  const base = query < 0 ? url : url.slice(0, query);
+  const scheme = base.indexOf("://");
+  let hostEnd = 0;
+  if (scheme >= 0) {
+    const slash = base.indexOf("/", scheme + 3);
+    hostEnd = slash < 0 ? base.length : slash;
+  }
+  const path = base.slice(hostEnd).split("/").map((part) => (/[0-9]/.test(part) ? "*" : part));
+  return `http ${asciiUpper(method)} ${base.slice(0, hostEnd)}${path.join("/")}`;
+}
+
+/** The call without its values, as `Call::shape` in the engine builds it. */
+export function callShape(kind: string, call: Record<string, unknown>): string {
+  switch (kind) {
+    case "database":
+      return databaseShape(String(call.sql));
+    case "http":
+      return httpShape(String(call.method), String(call.url));
+    case "cache":
+      return `cache ${asciiUpper(String(call.command))}`;
+    case "env":
+      return `env ${String(call.name)}`;
+    case "crypto":
+      return `crypto ${String(call.op)}`;
+    default:
+      return kind;
+  }
+}
+
+/** The path of an operation for the engine: one call shape per line. */
+export function pathShapes(effects: unknown[]): string {
+  let shapes = "";
+  for (let index = 0; index < effects.length; index += 1) {
+    const effect = effects[index] as { kind: string; call: Record<string, unknown> };
+    shapes += index === 0 ? callShape(effect.kind, effect.call) : `\n${callShape(effect.kind, effect.call)}`;
+  }
+  return shapes;
 }
 
 /** Encodes a capture one operation per event-loop turn, then sends it. A

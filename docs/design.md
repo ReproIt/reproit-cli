@@ -1341,3 +1341,32 @@ for each.
     gate (median of 10 interleaved runs). The CPU per request is reported
     for each step (see "Capture"). The backlog item to cut the encoding
     cost stays open.
+86. **Error logs in the Node.js SDK.** "Capture" makes an error-level log
+    inside an operation a failure. The design does not say which logs count,
+    where the SDK hooks them, or how a log and a thrown error rank. The
+    Node.js SDK does this:
+    - A log counts only when the stack holds a frame of application code
+      (`appFrame` is not empty). Express's `finalhandler` calls
+      `console.error` for each error that it handles, from a deferred
+      callback with no app frame. Without this rule, a handled 404 would be
+      a failure (decision 37).
+    - Only the first log of an operation counts. It is kept apart from a
+      thrown error, as `logged`, with the error type `error_log`, the app
+      frame, the route, and the message cut at 1,000 characters.
+    - `failureFor`: an assertion always wins. A 5xx gives the thrown error,
+      then the log, then `http_<status>`. Any other status gives the log, so
+      a request that logs an error and answers 200 or 4xx is a failure. The
+      response does not change. A job gives its thrown error, then the log.
+    - `console.error` is replaced. pino: the write function on the shared
+      logger prototype (`lib/proto.js`, key `pino.symbols.writeSym`), which
+      every level method of every logger and child logger calls with the
+      numeric level. Levels 50 (`error`) and above count. winston:
+      `Logger.prototype.write`, which every level method, `log`, and child
+      logger calls with one info object. The level is
+      `info[Symbol.for("level")]`, else `info.level`. `error` counts, and
+      also a level that the logger's own levels rank above `error` (syslog's
+      `crit`, `alert`, and `emerg`). Tested with pino 10.4 and winston
+      3.19.
+    - The SDK loads pino and winston through the app's `require`, as for
+      `pg`. When they are not installed, nothing is patched. The hooks run in
+      record and replay mode, so replay counts the same failures.

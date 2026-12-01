@@ -44,8 +44,10 @@ function buildApp(crashRoutes: boolean): express.Express {
   app.post("/register", routes.register);
   app.post("/login", routes.login);
   app.post("/logout", requireAuth, routes.logout);
+  app.post("/coupons/apply", routes.applyCoupon);
   app.get("/todos", requireAuth, routes.getTodos);
   app.post("/todos", requireAuth, routes.createTodo);
+  app.post("/todos/import", requireAuth, routes.importTodos);
   app.patch("/todos/:id", requireAuth, routes.patchTodo);
   app.post("/todos/undo-archive", requireAuth, routes.undoArchive);
   app.post("/todos/:id/archive", requireAuth, routes.archiveTodo);

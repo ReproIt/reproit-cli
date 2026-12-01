@@ -24,6 +24,8 @@ export interface OpContext {
   tasks: number;
   jobs: number;
   failure: ErrorIdentity | null;
+  /** The first error-level log from app code in this operation. */
+  logged: ErrorIdentity | null;
   handled: boolean;
   /** Set inside a live hooked call, so its internal calls are not recorded. */
   suppressed: boolean;
@@ -62,6 +64,7 @@ export function newContext(id: string, name: string, parent: string | null = nul
     tasks: 0,
     jobs: 0,
     failure: null,
+    logged: null,
     handled: false,
     suppressed: false,
     parent,
@@ -136,7 +139,7 @@ export function finishStartup(): void {
   if (startupDone || !startup) return;
   startupDone = true;
   if (mode === "record") {
-    const outcome: RawOutcome = { status: 200, headers: [], body: EMPTY_BODY, error: startup.failure };
+    const outcome: RawOutcome = { status: 200, headers: [], body: EMPTY_BODY, error: startup.failure ?? startup.logged };
     finishOperation(startup, { kind: "startup", input: {} }, outcome);
   }
 }
@@ -407,13 +410,18 @@ export function fail(message: string): void {
 }
 
 /** The failure of a finished request: an assertion always, a thrown error only
- * when the response is a 5xx. An error the app turns into a 4xx was handled. */
+ * when the response is a 5xx. An error the app turns into a 4xx was handled,
+ * unless the app also logged an error (decision 86). */
 export function failureFor(context: OpContext, status: number): ErrorIdentity | null {
-  const failure = context.failure;
+  const { failure, logged } = context;
   // The route is known only at the end of a request, after the error.
-  if (failure && (failure.error_type === "assertion" || status >= 500)) return { ...failure, route: context.name };
-  if (status >= 500) return { error_type: `http_${status}`, frame: "", route: context.name, message: "" };
-  return null;
+  const route = context.name;
+  if (failure?.error_type === "assertion") return { ...failure, route };
+  if (status >= 500) {
+    const found = failure ?? logged;
+    return found ? { ...found, route } : { error_type: `http_${status}`, frame: "", route, message: "" };
+  }
+  return logged ? { ...logged, route } : null;
 }
 
 /** Records an error that will fail the operation, if none is recorded yet. */
