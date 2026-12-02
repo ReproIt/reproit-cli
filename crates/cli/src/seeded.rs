@@ -394,6 +394,14 @@ fn run_containers(tool: &str, major: u64, dir: tempfile::TempDir) -> Result<Serv
 fn local(bin: &Path, redis_server: &Path, dir: tempfile::TempDir) -> Result<Servers, CliError> {
     let path = dir.path().to_owned();
     let data = path.join("data");
+    // Without `pg_ctl` Postgres could only be killed, which leaks its memory.
+    let missing = ["initdb", "postgres", "pg_ctl", "psql"]
+        .into_iter()
+        .find(|p| !bin.join(p).is_file());
+    if let Some(program) = missing {
+        let reason = format!("[seeded] postgres has no {program} in {}", bin.display());
+        return Err(CliError::Replay(reason));
+    }
     let mut initdb = Command::new(bin.join("initdb"));
     initdb.arg("-D").arg(&data);
     initdb.args(["-U", "reproit", "--auth=trust", "-E", "UTF8", "--no-sync"]);
@@ -641,6 +649,23 @@ mod tests {
             }
             Err(error) => panic!("{error}"),
         }
+    }
+
+    #[test]
+    fn a_postgres_directory_needs_pg_ctl() {
+        let bin = tempfile::tempdir().unwrap();
+        for program in ["initdb", "postgres", "psql"] {
+            std::fs::write(bin.path().join(program), "").unwrap();
+        }
+        let seeded = config::Seeded {
+            postgres: Some(bin.path().into()),
+            redis: Some(bin.path().join("redis-server")),
+            migrate: None,
+        };
+        let Err(error) = Servers::start(&seeded, DEFAULT_MAJOR, false) else {
+            panic!("a directory without pg_ctl must be refused");
+        };
+        assert!(error.to_string().contains("no pg_ctl"), "{error}");
     }
 
     #[test]

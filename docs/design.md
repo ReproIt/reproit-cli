@@ -2059,3 +2059,10 @@ for each.
       concurrency and for masks of one value from two processes, `keep`
       stopping at the first failure of several IDs, and `init` adding the
       middleware.
+118. **`[seeded] postgres` must hold `pg_ctl`.** Local seeded Postgres stops
+    with `pg_ctl stop -m fast` (decision 114). A directory with only
+    `initdb`, `postgres`, and `psql`, as the README first listed, made the
+    stop fail without a message, and Postgres was then killed and leaked its
+    shared memory (found on Linux). The CLI now refuses a directory that
+    lacks any of the four programs, and the README and `seeded.sh` name all
+    four.

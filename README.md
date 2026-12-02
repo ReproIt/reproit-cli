@@ -214,7 +214,7 @@ Without Docker, also name local binaries:
 
 ```toml
 [seeded]
-postgres = "/usr/lib/postgresql/17/bin"   # initdb, postgres, psql
+postgres = "/usr/lib/postgresql/17/bin"   # initdb, postgres, pg_ctl, psql
 redis = "/usr/bin/redis-server"
 ```
 

@@ -141,8 +141,9 @@ use_servers() {
   [ "$1" = local ] || return 0
   local postgres="${SEEDED_POSTGRES_BIN:-$(pg_config --bindir 2>/dev/null || true)}"
   local redis="${SEEDED_REDIS_SERVER:-$(command -v redis-server || true)}"
-  [ -x "$postgres/initdb" ] && [ -x "$postgres/postgres" ] && [ -x "$postgres/psql" ] ||
-    fail "local mode needs initdb, postgres, and psql in '$postgres' (set SEEDED_POSTGRES_BIN)"
+  [ -x "$postgres/initdb" ] && [ -x "$postgres/postgres" ] && [ -x "$postgres/pg_ctl" ] &&
+    [ -x "$postgres/psql" ] ||
+    fail "local mode needs initdb, postgres, pg_ctl, and psql in '$postgres' (set SEEDED_POSTGRES_BIN)"
   [ -x "$redis" ] || fail "local mode needs redis-server (set SEEDED_REDIS_SERVER)"
   mkdir -p "$WORK/no-containers"
   for tool in docker podman; do
