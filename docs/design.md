@@ -760,6 +760,17 @@ All limits are explicit and tested at the boundary. Initial values:
   for a manual edit (decision 140).
 - A Docker container on macOS cannot always reach a registry or sink on
   another LAN host. Use `host.docker.internal` for a service on the Mac.
+- A crash with no operation in flight (an idle process, or a timer outside
+  any operation) gives no capture. The supervisor uploads one capture for
+  each unfinished operation, and an idle process has none. The platform log
+  still shows the exit code or signal.
+- A JSON document stored as text, such as a Redis value, is masked only
+  where the same secret appears elsewhere in the capture. Parsing and
+  writing it again would change what the app gets (decision 153).
+- Replacing a known secret in JWT claims needs the journal. Without it,
+  only the rule names apply (decision 155).
+- A change in a redacted response field is not seen by compare, because a
+  mask matches any string (decision 158).
 
 ## Cloud
 
@@ -1009,6 +1020,11 @@ Done when:
   to the hooked list.
 - Run `.github/workflows/compat.yml` on GitHub. Every entry passed locally
   with the same runner, but the workflow itself has not run.
+- A mask with the shape of a password hash string, so a Rust app that
+  parses a masked `password_hash` row with `PasswordHash::new` replays.
+- Triage groups by error identity, which holds the line, so an edit above
+  the throw starts a new group. Decide whether `triage` merges them
+  (decision 162).
 - Capture the body when the Express middleware comes after a body parser,
   from the parsed `req.body`, so an app that has it in the wrong place
   still replays (decision 142).
