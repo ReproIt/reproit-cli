@@ -5,16 +5,18 @@
 // reproit-cli` and `npm run build:native`.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { projectWithApp } from "./project.ts";
+
 const here = dirname(fileURLToPath(import.meta.url));
 const exe = process.platform === "win32" ? "reproit.exe" : "reproit";
-const cli = join(here, "..", "..", "target", "debug", exe);
+const target = process.env.CARGO_TARGET_DIR ?? join(here, "..", "..", "target");
+const cli = join(target, "debug", exe);
 const STEPS = 70;
 
 async function freePort(): Promise<number> {
@@ -37,13 +39,14 @@ async function failureCapture(dir: string): Promise<string> {
 }
 
 async function record(dir: string): Promise<string> {
-  const app = join(here, "fixtures", "history.ts");
+  const app = join(dir, "test", "fixtures", "history.ts");
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n`);
   const port = await freePort();
   const env = { ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
   const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: "ignore" });
   try {
-    for (let attempt = 0; attempt < 100; attempt += 1) {
+    // A fresh copy starts in up to 16 s on the Windows VM (decision 102).
+    for (let attempt = 0; attempt < 600 && child.exitCode === null; attempt += 1) {
       try {
         await fetch(`http://127.0.0.1:${port}/step`);
         break;
@@ -71,9 +74,8 @@ function check(dir: string, id: string, variant: object | null): { verdict: stri
 
 void test("prefix replay: a long history, and a prefix operation whose code changed", async () => {
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
-  const dir = mkdtempSync(join(tmpdir(), "reproit-sdk-history-"));
   // The SDK loads the app's libraries from the project, as in a real app.
-  symlinkSync(join(here, "..", "node_modules"), join(dir, "node_modules"), "junction");
+  const dir = projectWithApp();
   const id = await record(dir);
   const path = join(dir, ".reproit", "captures", `${id}.json`);
   const capture = JSON.parse(readFileSync(path, "utf8")) as { prefix: unknown[]; expected: { error: { error_type: string; message: string } } };

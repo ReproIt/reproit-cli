@@ -2123,3 +2123,10 @@ for each.
     journal privacy requirement. Further cuts need a design change, for
     example masking known secrets in JavaScript with masks the engine gives,
     which decision 111 rules out today.
+121. **The prefix regression test runs in the project, as decision 102
+    asks.** On Windows, `test/prefix.test.ts` (decision 89) replayed its
+    fixture from `sdk-ts/test`, which the AppContainer cannot read, so it
+    gave `different_failure`. The round trip helper that copies the SDK,
+    the fixtures, and the needed packages into the temporary project is now
+    `test/project.ts`, used by both tests, and the prefix test waits up to
+    60 seconds for a fresh copy to start.
