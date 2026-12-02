@@ -2813,11 +2813,13 @@ dependencies = [
 name = "reproit-cli"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "clap",
  "getrandom 0.4.3",
  "hex",
  "libc",
  "regex",
+ "reproit",
  "reproit-engine",
  "reproit-record",
  "seccompiler",
@@ -2825,6 +2827,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "toml 1.2.3+spec-1.1.0",
  "windows-sys 0.61.2",
 ]

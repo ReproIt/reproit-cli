@@ -163,6 +163,9 @@ impl Recorder {
         let fault = std::env::var("REPROIT_FAULT").ok().map(Value::String);
         let fault: Option<Fault> = fault.and_then(|name| serde_json::from_value(name).ok());
         let redact = config.map(|c| c.redact).unwrap_or_default();
+        if let Some(warning) = crate::redact::key_warning() {
+            eprintln!("{warning}");
+        }
         let redactor = Redactor::new(redact);
         let settings = RecordSettings {
             revision,
@@ -537,6 +540,8 @@ impl Recorder {
             ported: None,
             crash: None,
             wanted: false,
+            mask_key: None,
+            subjects: vec![],
         })
     }
 
@@ -557,7 +562,7 @@ impl Recorder {
             return None;
         };
         let key = format!("captures/{}.json", capture.id);
-        self.uploader.submit(key, bytes).then_some(())?;
+        self.uploader.submit(key, &bytes).then_some(())?;
         self.captures.fetch_add(1, Ordering::Relaxed);
         Some(capture.id)
     }

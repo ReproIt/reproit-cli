@@ -1,8 +1,8 @@
 //! The disk spool: captures that could not be uploaded wait here, in the
 //! journal directory, for a later retry.
 //!
-//! A file `<order>.capture` holds the store key, a newline, and the encoded
-//! capture. `<order>` starts with the time in milliseconds, so names sort
+//! A file `<order>.capture` holds the store key line (the key and the
+//! subjects), a newline, and the sealed capture. `<order>` starts with the time in milliseconds, so names sort
 //! from oldest to newest. Writes go to `<order>.tmp` and then a rename, so a
 //! reader never sees a partial capture. Several processes can share one
 //! directory: a process claims a file by renaming it to `<order>.claim`, and
