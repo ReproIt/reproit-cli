@@ -48,6 +48,139 @@ outside the tested versions, or not hooked, and tests the sink. It exits
 non-zero when a dependency does I/O that Repro It does not record, or when
 the sink fails, so you can run it in CI.
 
+## First capture
+
+This walks one Express app from install to a check in CI. Each step shows
+the output to expect. Rust works the same way with `reproit` in place of
+`npx reproit`.
+
+1. Install and set up. The project must be a git repository with a commit
+   (see "The revision").
+
+   ```sh
+   npm install express @reproit/sdk
+   npx reproit init --redact '$.email'
+   ```
+
+   ```text
+   wrote ./reproit.toml
+   wrote server.js
+   wrote .gitignore
+   ```
+
+   `init` added the register import, `import * as reproit from
+   "@reproit/sdk"`, and `app.use(reproit.express())` right after
+   `const app = express()`.
+
+2. Choose the sink. In `reproit.toml`, set `[sink]`. For MinIO:
+
+   ```toml
+   [sink]
+   kind = "s3"
+   url = "s3://captures/shop"
+   endpoint = "http://minio:9000"
+   ```
+
+   Set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, then test the
+   dependencies and the sink:
+
+   ```sh
+   npx reproit init --check
+   ```
+
+   ```text
+   Dependencies in ./package-lock.json:
+     hooked        express 5.3.0
+   Sink test, s3://captures/shop:
+     write   ok
+     read    ok
+     list    ok
+     delete  ok
+   ```
+
+3. Start the app as usual (`node server.js`). The first line is the sink
+   test of the running app:
+
+   ```text
+   reproit: sink S3 http://minio:9000/captures: write, read, list, delete ok
+   ```
+
+   Send a request that fails. The failure goes to the sink at once:
+
+   ```sh
+   npx reproit list
+   ```
+
+   ```text
+   f-1796211026461-1e693dbb8  failure  500 POST /checkout  TypeError at server.js:11: Cannot read properties of undefined (reading 'reduce')
+   s-1796211026449-03850cede  success  200 POST /checkout
+   2 captures
+   ```
+
+4. Replay it on your machine. No database, network, or secret is needed:
+
+   ```sh
+   npx reproit check f-1796211026461-1e693dbb8
+   ```
+
+   ```text
+   FAIL still_fails        f-1796211026461-1e693dbb8  POST /checkout
+          status 500: TypeError at server.js:11: Cannot read properties of undefined (reading 'reduce')
+   1 checked, 1 failed
+   ```
+
+   Fix the code and check again:
+
+   ```text
+   ok   fixed              f-1796211026461-1e693dbb8  POST /checkout
+          status 200
+   1 checked, 0 failed
+   ```
+
+5. Keep it. `keep` shrinks the capture, scans it for secrets, and writes
+   `reproit/kept/<id>.json`. Review the fields it lists, then commit the file
+   with the fix:
+
+   ```sh
+   npx reproit keep f-1796211026461-1e693dbb8
+   ```
+
+   ```text
+   kept f-1796211026461-1e693dbb8 (fixed) -> ./reproit/kept/f-1796211026461-1e693dbb8.json
+     minimized prefix: 1 -> 0 operations
+     stored fields (review before you commit):
+       h1 POST /checkout headers: host, user-agent, accept, content-type, content-length
+       expected response $.total = 0
+   ```
+
+6. Run every kept check in CI. It needs no sink and no credentials, and it
+   exits non-zero when a kept check fails:
+
+   ```yaml
+   # .github/workflows/reproit.yml
+   on: [push, pull_request]
+   jobs:
+     reproit:
+       runs-on: ubuntu-latest
+       steps:
+         - uses: actions/checkout@v4
+         - uses: actions/setup-node@v4
+           with: { node-version: 22 }
+         - run: npm ci
+         - run: npx reproit check
+   ```
+
+   ```text
+   ok   fixed              f-1796211026461-1e693dbb8  POST /checkout
+          outcome is the kept fixed outcome
+   1 checked, 0 failed
+   ```
+
+   A lockfile made on macOS works on a Linux runner: npm installs only the
+   platform package of the runner. If your registry has another address
+   inside CI or a container, add `--replace-registry-host=always` to
+   `npm ci --registry <url>`.
+
 ## Node.js (Express or Fastify)
 
 The SDK is an ES module (`"type": "module"` in your `package.json`). Import
@@ -397,4 +530,7 @@ cargo test --workspace
 examples/acceptance.sh todo-axum      # the reference scenario, needs Docker
 examples/seeded.sh todo-express       # seeded replay of a race and a stale cache
 sdk-ts/scripts/prebuild.sh            # the prebuilt binaries for every platform
+examples/init-test.sh                 # reproit init converts the plain todo-axum app
+examples/registry/registry.sh start local   # a local npm registry, then: publish <url>
+node scripts/compat.mjs run node pg 8.0.3    # one entry of the tested-versions matrix
 ```
