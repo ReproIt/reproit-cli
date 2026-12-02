@@ -108,7 +108,7 @@ fn text(lockfile: &Path, dependencies: &[Dependency], store: &str, steps: &[Valu
     }
     let others = others.join(", ");
     if !others.is_empty() {
-        println!("  other         {others}: no hook and no known I/O");
+        println!("  other         {others}: not on the hooked or the unhooked I/O list");
     }
     println!("Sink test, {store}:");
     for step in steps {
