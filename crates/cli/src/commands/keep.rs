@@ -255,7 +255,8 @@ fn scan(value: &Value) -> Vec<String> {
 /// The secret name of `text` at `pointer` when `text` is not masked: a query
 /// parameter in it, its header name, or a JSON key above it.
 fn unmasked_name<'a>(root: &'a Value, pointer: &'a str, text: &'a str) -> Option<&'a str> {
-    let unmasked = |value: &str| !value.is_empty() && !value.contains("redacted-");
+    let unmasked =
+        |value: &str| !value.is_empty() && !value.contains("redacted-") && !is_masked(value);
     let pairs = text
         .split_once('?')
         .map_or("", |(_, query)| query)
@@ -452,6 +453,17 @@ mod tests {
             );
         }
         assert_eq!(scan(&capture(mask, mask, mask, mask)), Vec::<String>::new());
+        // Regression: a password hash keeps its shape when masked (hash-masks), and
+        // keep refused the masked hash of the acceptance run.
+        let hasher =
+            reproit_engine::redact::Redactor::new(reproit_record::config::Redact::default());
+        let hash = "$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA";
+        let masked = hasher.mask(hash);
+        assert!(is_masked(&masked), "{masked}");
+        assert_eq!(
+            scan(&capture(mask, mask, mask, &masked)),
+            Vec::<String>::new()
+        );
     }
 
     /// The committed example checks pass the scan.
