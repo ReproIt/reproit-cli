@@ -3,7 +3,7 @@
 // `npm run build:native`.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -74,7 +74,7 @@ async function recordThenReplay(framework: string): Promise<void> {
       assert.equal(verdict.verdict, want, `${verdict.route}: ${verdict.detail}`);
     }
     assert.equal(verdicts.length, 3);
-    if (framework === "express") keepWithFreshRandom(dir, ids);
+    if (framework === "express") await keepWithFreshRandom(dir, ids);
   } finally {
     // Windows cannot remove the files of a process that still runs.
     const exited = new Promise((resolve) => child.once("exit", resolve));
@@ -106,8 +106,10 @@ function uuidOf(hex: string): string {
  * number changes the response, so keep refuses and names it. With the field
  * ignored, keep writes a check that holds no random value of the capture,
  * and the UUID it answers with is the new one. */
-function keepWithFreshRandom(dir: string, ids: string[]): void {
-  const read = (id: string) => readFileSync(join(dir, ".reproit", "captures", `${id}.json`), "utf8");
+async function keepWithFreshRandom(dir: string, ids: string[]): Promise<void> {
+  const opened = new Map<string, string>();
+  for (const each of ids) opened.set(each, await readCapture(join(dir, ".reproit", "captures", `${each}.json`)));
+  const read = (id: string): string => opened.get(id) ?? "";
   const id = ids.find((each) => (JSON.parse(read(each)) as { target: { name: string } }).target.name === "GET /work");
   assert.ok(id, "no capture of GET /work");
   const recorded = randomHex(read(id));
