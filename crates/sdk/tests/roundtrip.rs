@@ -193,7 +193,7 @@ fn replay(dir: &Path, capture: &Capture) -> ReplayEnd {
         .unwrap();
     control.shutdown();
     let _ = child.wait();
-    match server.divergence() {
+    match server.divergence_since(0) {
         Some(reason) => ReplayEnd::Diverged(reason),
         None => ReplayEnd::Outcome {
             outcome: ran.outcome,

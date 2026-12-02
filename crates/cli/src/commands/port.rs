@@ -78,7 +78,9 @@ pub fn port_one(replay: &Replay, args: &Args) -> Result<PortReport, CliError> {
         rename_route(&mut after, rename)?;
     }
     for setting in &args.set {
-        set_pointer(&mut after, setting)?;
+        let (pointer, value) = debug::split_set(setting, "<pointer>=<json>")?;
+        let missing = || CliError::Usage(format!("--set: {pointer} is not in the capture"));
+        *after.pointer_mut(pointer).ok_or_else(missing)? = value;
     }
     let mut ported = rebuild(&after, id)?;
     let after = serde_json::to_value(&ported).unwrap_or(Value::Null);
@@ -141,13 +143,6 @@ fn rename_route(capture: &mut Value, rename: &str) -> Result<(), CliError> {
         prefix.iter_mut().for_each(rename);
     }
     capture.get_mut("target").into_iter().for_each(rename);
-    Ok(())
-}
-
-fn set_pointer(capture: &mut Value, setting: &str) -> Result<(), CliError> {
-    let (pointer, value) = debug::split_set(setting, "<pointer>=<json>")?;
-    let missing = || CliError::Usage(format!("--set: {pointer} is not in the capture"));
-    *capture.pointer_mut(pointer).ok_or_else(missing)? = value;
     Ok(())
 }
 

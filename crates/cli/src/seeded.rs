@@ -122,12 +122,20 @@ fn one_run(
         Some(Ok((schema, plan))) => plan.incomplete(&schema, &calls.calls),
         None => None,
     };
-    let decided = matches!(comparison.verdict, Verdict::Diverged | Verdict::Unsupported);
-    match incomplete.filter(|_| !decided) {
-        Some(detail) => Ok((end, verdict(Verdict::Incomplete, detail))),
-        None => Ok((end, comparison)),
+    let v = &comparison.verdict;
+    let decided = matches!(v, Verdict::Diverged | Verdict::Unsupported);
+    // A pass after a stalled turn proves nothing (decision 126).
+    let stalled = calls
+        .stalled
+        .filter(|_| matches!(v, Verdict::Fixed | Verdict::Same));
+    match (incomplete.filter(|_| !decided), stalled) {
+        (Some(detail), _) => Ok((end, verdict(Verdict::Incomplete, detail))),
+        (None, Some(id)) => Ok((end, verdict(Verdict::Diverged, format!("{STALLED} ({id})")))),
+        (None, None) => Ok((end, comparison)),
     }
 }
+
+const STALLED: &str = "seeded replay could not keep the recorded order of the overlapping requests";
 
 /// One seeded run (decisions 94 and 95): what a replay needs besides the
 /// recording. The relays, then the state it wrote and saw.

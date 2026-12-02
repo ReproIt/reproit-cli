@@ -102,7 +102,9 @@ impl Redactor {
         {
             return format!("{scheme}://{name}.invalid");
         }
-        if looks_like_email(secret) {
+        if secret.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty() && domain.contains('.') && !domain.contains(char::is_whitespace)
+        }) {
             return format!("{name}{MASK_DOMAIN}");
         }
         name
@@ -244,12 +246,6 @@ fn url_password(text: &str) -> Option<&str> {
     let authority = text.split_once("://")?.1.split(['/', '?', '#']).next()?;
     let (userinfo, _) = authority.rsplit_once('@')?;
     Some(userinfo.split_once(':')?.1)
-}
-
-fn looks_like_email(text: &str) -> bool {
-    text.split_once('@').is_some_and(|(local, domain)| {
-        !local.is_empty() && domain.contains('.') && !domain.contains(char::is_whitespace)
-    })
 }
 
 fn operations_mut(capture: &mut Capture) -> impl Iterator<Item = &mut Operation> {

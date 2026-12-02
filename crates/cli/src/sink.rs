@@ -101,17 +101,13 @@ pub fn write_kept(project: &Project, capture: &Capture) -> Result<PathBuf, CliEr
     let dir = project.kept_dir();
     std::fs::create_dir_all(&dir).map_err(|e| CliError::io(dir.display(), &e))?;
     let partial = path.with_extension("partial");
-    std::fs::write(&partial, pretty_json(&bytes))
-        .map_err(|e| CliError::io(partial.display(), &e))?;
+    // Kept checks are reviewed in pull requests, so they are stored indented.
+    let value = serde_json::from_slice::<serde_json::Value>(&bytes);
+    let pretty = value.and_then(|value| serde_json::to_vec_pretty(&value));
+    let pretty = pretty.map_or_else(|_| bytes.clone(), |b| [b, b"\n".to_vec()].concat());
+    std::fs::write(&partial, pretty).map_err(|e| CliError::io(partial.display(), &e))?;
     std::fs::rename(&partial, &path).map_err(|e| CliError::io(path.display(), &e))?;
     Ok(path)
-}
-
-/// Kept checks are reviewed in pull requests, so they are stored indented.
-fn pretty_json(canonical: &[u8]) -> Vec<u8> {
-    let value = serde_json::from_slice::<serde_json::Value>(canonical);
-    let pretty = value.and_then(|value| serde_json::to_vec_pretty(&value));
-    pretty.map_or_else(|_| canonical.to_vec(), |b| [b, b"\n".to_vec()].concat())
 }
 
 /// The names of the `.json` objects under `prefix`.

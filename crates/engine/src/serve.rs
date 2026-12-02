@@ -190,8 +190,8 @@ struct Shared {
     turned: Condvar,
 }
 
-/// How long a live call waits for its turn. A fix can change how many calls
-/// an operation makes, so a turn that never comes must not stop the replay.
+/// How long a live call waits for its turn. A fix that changes how many
+/// calls an operation makes does not wait: see `Order::may_run`.
 pub const TURN_WAIT: Duration = Duration::from_secs(2);
 
 /// Seeded replay: the recorded order of the database and cache calls of the
@@ -234,6 +234,8 @@ pub fn is_ordered_state_call(call: &Call) -> bool {
 pub struct SeededCalls {
     pub calls: Vec<SeededCall>,
     pub overflow: bool,
+    /// The first operation whose turn did not come in `TURN_WAIT`.
+    pub stalled: Option<OperationId>,
 }
 
 /// The calls that had no recording, in order. Only the first few reasons are
@@ -272,11 +274,6 @@ impl ReplayServer {
         let stream = self.controls.recv_timeout(timeout);
         let stream = stream.map_err(|_| ServeError::NoConnection(timeout))?;
         Ok(ControlChannel(stream))
-    }
-
-    /// The first call that had no recording, if any.
-    pub fn divergence(&self) -> Option<String> {
-        self.divergence_since(0)
     }
 
     /// How many calls had no recording so far.
@@ -405,7 +402,13 @@ fn wait_for_turn(shared: &Shared, operation: &OperationId) {
     order.asked.insert(operation.clone(), index + 1);
     shared.turned.notify_all();
     let waiting = |order: &mut Order| !order.may_run(operation, index);
-    let _ = shared.turned.wait_timeout_while(order, TURN_WAIT, waiting);
+    let waited = shared.turned.wait_timeout_while(order, TURN_WAIT, waiting);
+    // The run left the recorded order, so a pass proves nothing (decision 126).
+    if waited.is_ok_and(|w| w.1.timed_out())
+        && let Ok(mut seeded) = shared.seeded.lock()
+    {
+        seeded.stalled.get_or_insert_with(|| operation.clone());
+    }
 }
 
 /// The CLI end of the control channel.
@@ -708,7 +711,12 @@ mod tests {
         assert!(ran.peak_memory_bytes.is_some());
         control.shutdown();
         app.join().unwrap();
-        assert!(server.divergence().unwrap().contains("database SELECT 1"));
+        assert!(
+            server
+                .divergence_since(0)
+                .unwrap()
+                .contains("database SELECT 1")
+        );
         assert!(server.diverged_at_state());
     }
 
@@ -775,6 +783,11 @@ mod tests {
         let started = std::time::Instant::now();
         client.turn(&c.id).unwrap();
         assert!(started.elapsed() >= TURN_WAIT);
+        // Regression (trial 4): a stalled turn left the recorded order, so a
+        // pass of this run must not give `fixed`. A's second turn stalled
+        // first, because B neither asked again nor ended.
+        let stalled = server.seeded_calls().stalled.map(|id| id.to_string());
+        assert_eq!(stalled, Some("ha".into()));
     }
 
     #[test]

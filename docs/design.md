@@ -947,9 +947,6 @@ Done when:
   500 us, at concurrency 8 on Node.js 26). Include the journal redaction
   calls (decision 120): fewer native calls per request, with the masking
   still in the engine (decision 111).
-- Seeded replay of a race with many concurrent requests (decision 125):
-  find why a 20-request race capture did not fail in seeded replay, and make
-  such a capture fail or report that seeded replay cannot reproduce it.
 
 ## Decisions log
 
@@ -2190,3 +2187,27 @@ for each.
     race is not yet known and is in the backlog. Other friction from trial
     4 (slow seeded checks, large kept files, seeded replay for fixes that
     change no database call) repeats earlier reports.
+126. **A pass after a stalled turn is `diverged`.** Decision 125's false
+    `fixed` came from the order gate (decision 104). In the trial app, 20
+    concurrent Prisma orders shared a small connection pool, and the
+    recording ordered their queries by when each got a connection. In
+    replay, an order that held a connection waited at the gate for a turn
+    that belonged to an order still waiting for a connection. After
+    `TURN_WAIT` the gate let the call run anyway, so the run left the
+    recorded order, the target read the stock after the other orders, and
+    answered 409: `fixed (seeded)` on unfixed code (161 stalls in 20 runs).
+    A fix that makes more or fewer calls does not stall: an extra call runs
+    at once, and a missing one is released when its operation ends. The
+    gate now notes the first stalled operation in `SeededCalls`. A run that
+    stalled and failed keeps its verdict, because a failure is real in any
+    order. A run that stalled and passed (`fixed` or `same`) gives
+    `diverged`: "seeded replay could not keep the recorded order of the
+    overlapping requests". The example apps do not stall with 2 concurrent
+    orders, the size `examples/seeded.sh` uses. With 20 they stall like the
+    trial app: before the fix a run that fails gives `still_fails` and one
+    that stalls and passes gives `diverged`, and after the fix a stalled
+    run gives `diverged`, never `fixed`. On the
+    trial's unfixed code the capture now gives `diverged (seeded)`. The
+    README says to capture such a race again with fewer concurrent
+    requests. To keep 11,500, `ReplayServer::divergence` became
+    `divergence_since(0)`, and four single-use helpers were inlined.

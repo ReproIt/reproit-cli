@@ -482,7 +482,7 @@ fn seeded_replay(dir: &Path, list: &Capture, sockets: &Path, redis_socket: &Path
             ran.outcome
         );
     }
-    assert_eq!(server.divergence(), None);
+    assert_eq!(server.divergence_since(0), None);
     control.shutdown();
     let _ = app.wait();
 }

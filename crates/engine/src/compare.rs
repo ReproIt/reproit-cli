@@ -79,10 +79,9 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
             ..
         } if out_of_memory(capture.crash.as_ref(), *peak) => {
             let limit = capture.crash.as_ref().and_then(|c| c.memory_limit_bytes);
-            let detail = format!(
-                "peak memory {peak} bytes reached the recorded limit of {} bytes",
-                limit.unwrap_or_default()
-            );
+            let limit = limit.unwrap_or_default();
+            let detail =
+                format!("peak memory {peak} bytes reached the recorded limit of {limit} bytes");
             return Comparison::new(Verdict::StillFails, detail);
         }
         ReplayEnd::Crashed(reason) | ReplayEnd::Exited { detail: reason, .. } => {

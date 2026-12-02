@@ -56,7 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     writeln!(
         out,
         "{}",
-        json!({"seeded": calls, "divergence": server.divergence()})
+        json!({"seeded": calls, "divergence": server.divergence_since(0)})
     )?;
     control.shutdown();
     Ok(())

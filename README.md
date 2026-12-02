@@ -224,7 +224,10 @@ new capture, which is a failure. Check that this capture gives
 `still_fails` with `reproit check --seeded <id>`, fix the code, and check
 that it gives `fixed`. The first check must be seeded: a plain check before
 the fix replays the recorded answers, so it fails even when seeded replay
-cannot bring the bug back. The first check matters: seeded replay starts from the first value of each row the
+cannot bring the bug back. If it gives `diverged` because seeded replay
+could not keep the recorded order, the race had more concurrent requests
+than the app's connection pool: capture it again with fewer. The first
+check matters: seeded replay starts from the first value of each row the
 capture read, so a change from outside the app during the captured requests
 (a manual update, another service) makes the seeded state wrong, and then
 the old capture does not fail.

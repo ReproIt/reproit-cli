@@ -269,7 +269,7 @@ fn drive_seeded(
     }
     // A call without a recording decides first, also over an outcome.
     match (result, target) {
-        (Ok(()), Some(end)) => server.divergence().map_or(end, ReplayEnd::Diverged),
+        (Ok(()), Some(end)) => server.divergence_since(0).map_or(end, ReplayEnd::Diverged),
         (Err(error), _) => crashed(server, 0, &format!("seeded replay: {error}"), log),
         (Ok(()), None) => crashed(server, 0, "seeded replay: the target gave no outcome", log),
     }
@@ -305,7 +305,7 @@ fn accept(
         if let Ok(Some(status)) = child.try_wait() {
             return Err(format!("the app exited during startup with {status}"));
         }
-        if server.divergence().is_some() {
+        if server.divergence_since(0).is_some() {
             return Err("startup diverged".into());
         }
         if started.elapsed() > limit {
