@@ -10,6 +10,7 @@
 // it is suppressed and never recorded.
 
 import { Lazy } from "../buffer.ts";
+import { fits } from "../drift.ts";
 import { bindCaller, currentMode, driverWork, effect, errorFromJson, HookError, type Seeded, seeded } from "../mode.ts";
 
 type Query = (...args: unknown[]) => unknown;
@@ -315,13 +316,16 @@ function hookedPoolConnect(realConnect: Query): Query {
 }
 
 export function install(require: NodeJS.Require): void {
-  let pg: PgModule;
+  let pg: Partial<PgModule>;
   try {
-    pg = require("pg") as PgModule;
+    pg = require("pg") as Partial<PgModule>;
   } catch {
     return;
   }
-  const client = pg.Client.prototype;
+  const client = pg.Client?.prototype ?? {};
+  const shape = { "Client.prototype.query": client.query, "Client.prototype.connect": client.connect, "Client.prototype.end": client.end };
+  const pool = pg.Pool ? { "Pool.prototype.connect": pg.Pool.prototype?.connect } : {};
+  if (!fits(require, "pg", { ...shape, ...pool })) return;
   client.query = hookedQuery(client.query as Query);
   client.connect = hookedConnect(client.connect as Query);
   if (currentMode() === "replay" && !seeded()) {

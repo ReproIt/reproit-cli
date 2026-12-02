@@ -53,6 +53,8 @@ let fatalJournaled = false;
 let startup: OpContext | null = null;
 let startupDone = false;
 let nextHttp = 0;
+/** Why every capture is incomplete: a hooked library that drifted. */
+let drifted: string | null = null;
 
 /** Seeded replay (decision 94): the sockets of the seeded Postgres and
  * Redis. They are read once at startup, because in replay the env hook
@@ -96,7 +98,7 @@ export function newContext(id: string, name: string, parent: string | null = nul
     suppressed: false,
     parent,
     effects: [],
-    incomplete: null,
+    incomplete: drifted,
     startedUs: nowUs(),
   };
 }
@@ -150,7 +152,17 @@ function journal(record: { t: string; [field: string]: unknown }): void {
 /** Record mode: journals the start of an operation, so a crash during it
  * becomes a capture. An HTTP body is journaled as raw base64. */
 export function beginOperation(context: OpContext, input: { kind: string; input: unknown }): void {
-  if (mode === "record") journal({ t: "begin", id: context.id, name: context.name, parent: context.parent, input, at_us: context.startedUs });
+  if (mode !== "record") return;
+  journal({ t: "begin", id: context.id, name: context.name, parent: context.parent, input, at_us: context.startedUs });
+  if (context.incomplete !== null) journal({ t: "incomplete", id: context.id, reason: context.incomplete });
+}
+
+/** A hooked library was not patched (drift.ts). The SDK cannot see which
+ * operation calls it, so every operation of the process is incomplete,
+ * startup included. */
+export function noteDrift(reason: string): void {
+  drifted = drifted === null ? reason : `${drifted}. ${reason}`;
+  if (startup && !startupDone) markIncomplete(startup, reason);
 }
 
 /** Record mode: journals an input that is known only later, such as a

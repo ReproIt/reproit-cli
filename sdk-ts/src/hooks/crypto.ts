@@ -6,6 +6,7 @@
 // and the key. A masked value from a redacted capture is its own digest, so
 // the replayed app makes the same call key with only masks.
 
+import { fits } from "../drift.ts";
 import { cryptoDigest } from "../engine.ts";
 import { currentMode, effect, effectSync, errorFromJson, HookError } from "../mode.ts";
 
@@ -56,6 +57,7 @@ function installJsonwebtoken(require: NodeJS.Require): void {
   } catch {
     return;
   }
+  if (!fits(require, "jsonwebtoken", { sign: jwt.sign, verify: jwt.verify })) return;
   const realSign = jwt.sign as Method;
   const realVerify = jwt.verify as Method;
   jwt.sign = function sign(payload: unknown, key: unknown, options?: unknown, callback?: unknown): unknown {
@@ -105,6 +107,7 @@ function installAsyncHash(require: NodeJS.Require, name: string, hashName: strin
   } catch {
     return;
   }
+  if (!fits(require, name, { [hashName]: library[hashName], [verifyName]: library[verifyName] })) return;
   const realHash = library[hashName] as Method;
   const realVerify = library[verifyName] as Method;
   // argon2: hash(password, options), verify(hash, password).

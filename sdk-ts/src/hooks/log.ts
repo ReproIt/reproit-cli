@@ -9,6 +9,7 @@
 import { dirname, join } from "node:path";
 import { format } from "node:util";
 
+import { fits, probe } from "../drift.ts";
 import { appFrame, current } from "../mode.ts";
 
 const MESSAGE_CHARS = 1_000;
@@ -74,12 +75,13 @@ function installPino(require: NodeJS.Require): void {
     return;
   }
   const writeSym = pino.symbols?.writeSym;
-  if (!writeSym) return;
   // pino.js loads the same file, so this is the prototype of its loggers.
-  const makeProto = require(join(dirname(require.resolve("pino")), "lib", "proto.js")) as () => object;
-  const prototype = Object.getPrototypeOf(makeProto()) as Record<symbol, unknown>;
-  const realWrite = prototype[writeSym];
-  if (typeof realWrite !== "function") return;
+  const prototype = probe(() => {
+    const makeProto = require(join(dirname(require.resolve("pino")), "lib", "proto.js")) as () => object;
+    return Object.getPrototypeOf(makeProto()) as Record<symbol, unknown>;
+  });
+  const realWrite = writeSym && prototype?.[writeSym];
+  if (!fits(require, "pino", { "prototype[symbols.writeSym]": realWrite }, false) || !writeSym || !prototype) return;
   prototype[writeSym] = function write(this: unknown, ...args: unknown[]): unknown {
     safely(() => {
       const [object, message, level] = args;
@@ -117,7 +119,7 @@ function installWinston(require: NodeJS.Require): void {
   }
   const prototype = winston.Logger?.prototype;
   const realWrite = prototype?.write;
-  if (!prototype || typeof realWrite !== "function") return;
+  if (!fits(require, "winston", { "Logger.prototype.write": realWrite }, false) || !prototype) return;
   prototype.write = function write(this: { levels?: Record<string, unknown> }, ...args: unknown[]): unknown {
     safely(() => {
       const info = args[0] as WinstonInfo | null;

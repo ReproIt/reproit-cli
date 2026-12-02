@@ -7,6 +7,7 @@
 // recording. In seeded replay the client connects to the seeded Redis socket
 // and each command runs live.
 
+import { fits, probe } from "../drift.ts";
 import { currentMode, driverWork, effect, errorFromJson, HookError, quietly, seeded } from "../mode.ts";
 import { decodeValue, encodeValue } from "./pg.ts";
 
@@ -47,8 +48,7 @@ function seededOptions(options: unknown, path: string): Record<string, unknown> 
 function seedNodeRedis(proto: Record<string, unknown>, path: string): void {
   type Factory = (config: unknown) => (options: unknown) => unknown;
   const RedisClient = proto.constructor as { factory?: Factory };
-  const realFactory = RedisClient.factory;
-  if (typeof realFactory !== "function") throw new Error("reproit: node-redis has no RedisClient.factory to seed");
+  const realFactory = RedisClient.factory as Factory;
   RedisClient.factory = function factory(this: unknown, config: unknown) {
     const make = realFactory.call(this, config);
     return (options: unknown) => make(seededOptions(options, path));
@@ -56,17 +56,23 @@ function seedNodeRedis(proto: Record<string, unknown>, path: string): void {
 }
 
 function installNodeRedis(require: NodeJS.Require): void {
-  let createClient: (options?: unknown) => object;
+  let createClient: unknown;
   try {
-    ({ createClient } = require("redis") as { createClient: (options?: unknown) => object });
+    ({ createClient } = require("redis") as { createClient?: unknown });
   } catch {
     return;
   }
   // A probe client finds the shared prototype. Making it opens no connection,
   // and it is quiet: its client ID draws random bytes that are not the app's.
-  const probe = quietly(() => createClient());
-  const proto = owner(probe, "sendCommand");
-  if (!proto) return;
+  const make = typeof createClient === "function" ? (createClient as () => object) : undefined;
+  const client = make && probe(() => quietly(make));
+  const proto = client ? owner(client, "sendCommand") : undefined;
+  const connectOwner = client ? owner(client, "connect") : undefined;
+  const target = seeded();
+  const factory = target ? { "RedisClient.factory": (proto?.constructor as { factory?: unknown } | undefined)?.factory } : {};
+  const shape = { createClient, "RedisClient.prototype.sendCommand": proto?.sendCommand, "RedisClient.prototype.connect": connectOwner?.connect };
+  // The checks after `fits` only narrow the types: it fails when any is missing.
+  if (!fits(require, "redis", { ...shape, ...factory }) || !client || !proto || !connectOwner) return;
   const realSend = proto.sendCommand as Method;
   proto.sendCommand = function sendCommand(this: unknown, args: unknown[], options?: unknown): Promise<unknown> {
     if (currentMode() === "off" || !Array.isArray(args)) return realSend.call(this, args, options) as Promise<unknown>;
@@ -80,10 +86,8 @@ function installNodeRedis(require: NodeJS.Require): void {
       decodeValue,
     ).catch(rethrow);
   };
-  const target = seeded();
   if (target) seedNodeRedis(proto, target.redisPath);
-  const connectOwner = owner(probe, "connect");
-  if (connectOwner && (currentMode() === "record" || target)) {
+  if (currentMode() === "record" || target) {
     // The handshake (HELLO, CLIENT SETINFO, timers) is driver work.
     const realConnect = connectOwner.connect as Method;
     connectOwner.connect = function connect(this: unknown, ...args: unknown[]): unknown {
@@ -91,13 +95,11 @@ function installNodeRedis(require: NodeJS.Require): void {
     };
   }
   if (currentMode() === "replay" && !target) {
-    if (connectOwner) {
-      connectOwner.connect = function connect(this: unknown): Promise<unknown> {
-        return Promise.resolve(this);
-      };
-    }
+    connectOwner.connect = function connect(this: unknown): Promise<unknown> {
+      return Promise.resolve(this);
+    };
     for (const name of ["quit", "close", "disconnect", "destroy"]) {
-      const closer = owner(probe, name);
+      const closer = owner(client, name);
       if (closer) closer[name] = () => Promise.resolve("OK");
     }
   }
@@ -112,14 +114,16 @@ interface IoredisCommand {
 }
 
 function installIoredis(require: NodeJS.Require): void {
-  let Redis: { prototype: Record<string, unknown> };
+  let Redis: { prototype?: Record<string, unknown> };
   try {
     const loaded = require("ioredis") as { default?: typeof Redis } & typeof Redis;
     Redis = loaded.default ?? loaded;
   } catch {
     return;
   }
-  const proto = Redis.prototype;
+  const proto = Redis.prototype ?? {};
+  const methods = ["sendCommand", "connect", "disconnect", "quit"].map((name) => [`Redis.prototype.${name}`, proto[name]]);
+  if (!fits(require, "ioredis", Object.fromEntries(methods) as Record<string, unknown>)) return;
   const realSend = proto.sendCommand as Method;
   proto.sendCommand = function sendCommand(this: unknown, command: IoredisCommand, stream?: unknown): unknown {
     if (currentMode() === "off") return realSend.call(this, command, stream);
