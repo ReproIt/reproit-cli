@@ -1968,8 +1968,10 @@ for each.
     (Axum) and 14 us (Express) of CPU per request.
 113. **The step 12 trim pass.** Step 12 brought the three crates to 12,348
     counted lines (decision 74 rule). Two trim rounds, each on disjoint
-    files, brought them to 11,462: record 1,580, engine 5,801, CLI 4,081.
-    The Rust SDK is 2,581 lines and `sdk-ts/src` 3,059. The trims merged
+    files, brought them to 11,462. The fixes of decisions 114 to 117 added
+    188 lines, and a third round on disjoint files took them out again. The
+    final count is 11,483: record 1,577, engine 5,828, CLI 4,078. The Rust
+    SDK is 2,586 lines and `sdk-ts/src` 3,132. The trims merged
     near copies (one row walk and one key helper in `seed.rs`, one journal
     read state, crash and wanted captures made by the recorder, one argument
     path for MCP and the commands, one `print` for command output, one
@@ -1981,8 +1983,10 @@ for each.
     `REPROIT_FAULT` names are lowercase only, the unseeded-column check skips
     a column whose name two result columns share (as the row seeding does),
     and the CLI sends the app a shutdown message after a prefix operation
-    fails. One type is weaker than before: the seeded servers hold their
-    containers and their processes as two fields instead of one enum.
+    fails. The third round also made the journal reader use the buffer's
+    prefix ring, so a journal capture cuts its prefix by the same estimated
+    bytes as a live capture, and it fixed the Azure list query order, which
+    `SharedKey` signing of a second list page needs.
 114. **Three regressions found by the final acceptance runs.**
     - Journal redaction replaced a known secret anywhere in a record, also
       in SQL text, while capture redaction masks only a database call's
