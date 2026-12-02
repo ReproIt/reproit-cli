@@ -102,19 +102,20 @@ fn one_run(
     index: usize,
 ) -> Result<(ReplayEnd, Comparison), CliError> {
     let database = format!("run{index}");
-    servers.psql(
-        "postgres",
-        &format!("CREATE DATABASE {database} TEMPLATE {TEMPLATE};"),
-    )?;
+    let create = format!("CREATE DATABASE {database} TEMPLATE {TEMPLATE};");
+    servers.psql("postgres", &create)?;
     servers.redis("FLUSHALL\n")?;
     let mut run = Run {
         servers,
         recorded,
         database,
-        state: RunState::default(),
+        #[cfg(unix)]
+        relays: Vec::new(),
+        seeded: None,
+        calls: SeededCalls::default(),
     };
     let (end, comparison, _) = replay.run(capture, Some(&mut run))?;
-    let RunState { seeded, calls, .. } = run.state;
+    let Run { seeded, calls, .. } = run;
     let incomplete = match seeded {
         Some(Err(reason)) => return Err(CliError::Replay(format!("seeded replay: {reason}"))),
         _ if calls.overflow => Some("the replay made more live calls than the seeded limit".into()),
@@ -134,11 +135,6 @@ pub struct Run<'a> {
     servers: &'a Servers,
     recorded: &'a Recorded,
     database: String,
-    state: RunState,
-}
-
-#[derive(Default)]
-struct RunState {
     #[cfg(unix)]
     relays: Vec<relay::Relay>,
     /// What `seed` wrote, or why it failed.
@@ -158,7 +154,7 @@ impl Run<'_> {
             let pg_relay =
                 relay::Relay::start(&postgres.join(".s.PGSQL.5432"), &self.servers.postgres);
             let redis_relay = relay::Relay::start(&redis, &self.servers.redis)?;
-            self.state.relays.extend([pg_relay?, redis_relay]);
+            self.relays.extend([pg_relay?, redis_relay]);
         }
         let text = |path: &Path| path.to_string_lossy().into_owned();
         Ok(vec![
@@ -189,15 +185,15 @@ impl Run<'_> {
         });
         let seeded = seeded.map_err(|e| e.to_string());
         let result = seeded.as_ref().map(|_| ()).map_err(Clone::clone);
-        self.state.seeded = Some(seeded);
+        self.seeded = Some(seeded);
         result
     }
 
     /// Takes the live calls of the replay when it ends.
     pub fn finish(&mut self, calls: SeededCalls) {
-        self.state.calls = calls;
+        self.calls = calls;
         #[cfg(unix)]
-        self.state.relays.clear();
+        self.relays.clear();
     }
 }
 
@@ -262,11 +258,10 @@ impl Servers {
         let mut command = Command::new(&self.redis_command[0]);
         let output = output(command.args(&self.redis_command[1..]), script, "redis-cli")?;
         let failed = |line: &&str| line.starts_with("ERR") || line.contains("(error)");
-        let error = output
-            .lines()
-            .find(failed)
-            .map(|line| format!("redis-cli: {line}"));
-        error.map_or(Ok(()), |error| Err(CliError::Replay(error)))
+        match output.lines().find(failed) {
+            Some(line) => Err(CliError::Replay(format!("redis-cli: {line}"))),
+            None => Ok(()),
+        }
     }
 
     /// A `DATABASE_URL` for `[seeded] migrate`.
@@ -443,12 +438,9 @@ fn argv<S: AsRef<OsStr>>(parts: &[S]) -> Vec<OsString> {
 
 /// Runs `command` with `input` on stdin and returns its stdout.
 fn output(command: &mut Command, input: &str, what: &str) -> Result<String, CliError> {
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| CliError::Replay(format!("cannot run {what}: {e}")))?;
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let child = command.stderr(Stdio::piped()).spawn();
+    let mut child = child.map_err(|e| CliError::Replay(format!("cannot run {what}: {e}")))?;
     let io = |e: std::io::Error| CliError::io(what, &e);
     if let Some(mut stdin) = child.stdin.take() {
         stdin.write_all(input.as_bytes()).map_err(io)?;

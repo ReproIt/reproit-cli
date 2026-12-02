@@ -81,16 +81,15 @@ pub fn check_one(
     })
 }
 
+/// The end of the deciding replay, its comparison, and whether it was seeded.
+pub type Decided = (Option<ReplayEnd>, Comparison, bool);
+
 /// The replay that decides a capture: strict replay, or seeded replay when a
 /// database or cache call changed, for any strict verdict. A changed write
 /// in the prefix (a cache delete) leaves the target reading recorded state
 /// that the current code no longer makes, so even `still_fails` can be
-/// wrong. Gives the end of the deciding replay and whether it was seeded.
-pub fn decide(
-    replay: &Replay,
-    capture: &Capture,
-    force_seeded: bool,
-) -> Result<(Option<ReplayEnd>, Comparison, bool), CliError> {
+/// wrong.
+pub fn decide(replay: &Replay, capture: &Capture, force_seeded: bool) -> Result<Decided, CliError> {
     if !force_seeded {
         let (end, comparison, at_state) = replay.run(capture, None)?;
         if !at_state {

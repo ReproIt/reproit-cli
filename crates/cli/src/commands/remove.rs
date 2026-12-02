@@ -50,20 +50,19 @@ pub fn remove_one(project: &Project, args: &Args) -> Result<RemoveReport, CliErr
     }
     let store = project.store()?;
     let key = crate::sink::stored_key(&store, id)?.map(|(key, _)| key);
-    let stored = key.is_some();
-    if !kept && !stored {
+    if !kept && key.is_none() {
         return Err(crate::sink::not_found(id));
     }
     if kept {
         std::fs::remove_file(&kept_path).map_err(|e| CliError::io(kept_path.display(), &e))?;
     }
-    if let Some(key) = key {
-        store.delete(&key)?;
+    if let Some(key) = &key {
+        store.delete(key)?;
     }
     Ok(RemoveReport {
         id: id.to_owned(),
         kept,
-        capture: stored,
+        capture: key.is_some(),
         reason: reason.map(str::to_owned),
     })
 }
