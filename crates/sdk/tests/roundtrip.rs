@@ -13,7 +13,7 @@ use axum::routing::get;
 use reproit_engine::compare::{ReplayEnd, compare};
 use reproit_engine::matcher::Matcher;
 use reproit_engine::serve::{ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayServer};
-use reproit_record::{Capture, Label, OperationKind, Verdict, decode_capture};
+use reproit_record::{Body, Capture, Label, OperationKind, Verdict, decode_capture};
 use serde_json::{Value, json};
 
 const KEY: &[u8] = b"roundtrip-jwt-key";
@@ -35,6 +35,8 @@ async fn work() -> axum::Json<Value> {
         reproit::crypto::jwt_decode(&token, KEY, &validation).unwrap_or(Value::Null);
     let hash = reproit::crypto::argon2_hash("hunter22").unwrap_or_default();
     let valid = reproit::crypto::argon2_verify("hunter22", &hash).unwrap_or(false);
+    // Replay returns the masked hash, which must still parse.
+    let parses = argon2::password_hash::PasswordHash::new(&hash).is_ok();
     let (first, second) = tokio::join!(
         async {
             reproit::time::sleep(Duration::from_millis(30)).await;
@@ -60,6 +62,7 @@ async fn work() -> axum::Json<Value> {
         "has_secret": !secret.is_empty(),
         "claims": decoded,
         "valid": valid,
+        "parses": parses,
         "sleeps": [first, second],
         "child": child.to_string(),
         "timed": timed,
@@ -259,6 +262,26 @@ fn record_then_replay() {
     for kind in ["clock", "random", "env", "crypto", "timer", "spawn"] {
         assert!(kinds.contains(&kind), "no {kind} effect in {kinds:?}");
     }
+    // A hash output is a secret, masked with the shape of a PHC string.
+    let hashed = work.target.effects.iter().find_map(|e| match &e.call {
+        reproit_record::Call::Crypto { op, .. } if op == "argon2_hash" => {
+            e.result["ok"]["output"].as_str()
+        }
+        _ => None,
+    });
+    let hashed = hashed.expect("an argon2_hash effect");
+    assert!(reproit_engine::redact::is_masked(hashed), "{hashed}");
+    assert!(
+        argon2::password_hash::PasswordHash::new(hashed).is_ok(),
+        "{hashed}"
+    );
+    let Body::Json { value } = &work.expected.body else {
+        panic!("json body expected");
+    };
+    assert_eq!(
+        (&value["valid"], &value["parses"]),
+        (&json!(true), &json!(true))
+    );
     let logged = captures
         .iter()
         .find(|c| c.target.name == "GET /logged")

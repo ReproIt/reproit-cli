@@ -26,7 +26,9 @@ so no Rust toolchain is needed. They come in an optional dependency,
 `--omit=optional`, or copy `node_modules` from another platform, the app
 still starts and runs, but nothing is recorded. The SDK prints one warning
 that names the missing package. Run `npm install --include=optional` to fix
-it. The `reproit` command needs the package and stops with the same message.
+it. `reproit run -- <command>` prints the same warning and starts the command
+with no supervisor. Other `reproit` commands need the package and stop with
+the same message.
 Until the first release is on npm, install from the registry that your team
 was given: `npm install @reproit/sdk --registry <url>`.
 
@@ -423,6 +425,11 @@ CMD ["reproit", "run", "--", "node", "server.js"]
 Do not use `npx` in `CMD`. It does not pass `SIGTERM` on, so the uploads
 cannot drain when the container stops.
 
+The supervisor exits with the exit code of the app, or with 128 + N when
+signal N ends the app. When the supervisor itself is killed, for example by
+`SIGKILL`, the app ends too (on Linux), and the container exits with 137, so
+`restart: on-failure` starts it again.
+
 ## What leaves your server
 
 **Stored on the server's disk** (`REPROIT_JOURNAL_DIR`, default
@@ -479,7 +486,12 @@ It replaces these values everywhere in the capture:
   its last name at any depth in dependency results (database rows, cache
   values, outbound HTTP bodies, and crypto results such as JWT claims) and as
   a query parameter.
-- The token that a JWT sign call returns.
+- A positional SQL parameter (`$1`) whose column has a secret name or the
+  last name of a `[redact] fields` path. The column comes from the SQL text
+  in `INSERT INTO t (a, b) VALUES ($1, $2)` and in `a = $1` (in `SET` and
+  `WHERE`). Other SQL forms give parameters no name.
+- The token that a JWT sign call returns, and the password hash that a
+  bcrypt or argon2 hash call returns.
 
 It replaces the value of each environment
 variable the app reads, also inside dependency calls and results, except
@@ -487,7 +499,11 @@ variable the app reads, also inside dependency calls and results, except
 replaces the password in a connection URL. A mask is a keyed
 digest, for example `redacted-3f2a...` or `redacted-...@redacted.invalid`, so
 equal values still match in replay, and a mask cannot be reversed by
-guessing. Error messages lose your home directory and known secrets. A JSON
+guessing. The mask of a bcrypt or argon2 hash is a hash string of the same
+kind whose salt starts with `redacted`, so the app can still parse it in
+replay. In replay, a recorded mask in a database parameter matches any
+string, because the app can make that value itself (a reset code from
+recorded randomness). Error messages lose your home directory and known secrets. A JSON
 document stored as a string (a cache value) is masked only where it holds a
 secret that the capture shows in another place.
 

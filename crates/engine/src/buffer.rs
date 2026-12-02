@@ -300,7 +300,8 @@ impl Recorder {
     pub fn effect(&self, operation: &OperationId, call: Call, result: Value) {
         self.inject(Fault::Effect);
         // Serialized and redacted before the lock, so concurrent requests do
-        // not wait on it. An environment value is a secret no scan knows yet.
+        // not wait on it. An environment value or a crypto output (a signed token,
+        // a password hash) is a secret that no scan knows yet.
         let json = self
             .journal()
             .and_then(|_| journal::effect_json(operation, &call, &result));
@@ -309,9 +310,10 @@ impl Recorder {
             EffectKind::Clock | EffectKind::Random | EffectKind::Timer | EffectKind::Spawn => {
                 Some(Cow::Borrowed(json.as_bytes()))
             }
-            _ => self
-                .redactor
-                .journal(json.as_bytes(), matches!(call, Call::Env { .. })),
+            _ => self.redactor.journal(
+                json.as_bytes(),
+                matches!(call, Call::Env { .. } | Call::Crypto { .. }),
+            ),
         });
         let mut state = self.state.lock();
         let Some(open) = state.as_mut().ok().and_then(|s| s.open.get_mut(operation)) else {

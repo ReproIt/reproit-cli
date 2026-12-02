@@ -4,7 +4,9 @@
 // the journal, and the spool hold no raw email, token, password hash, reset
 // token, custom auth header, or query token. Only `$.email` is configured:
 // the secret names are redacted by default. Postgres runs in Docker, and the
-// test skips only when Docker is absent. Needs `npm run build:native`.
+// test skips only when Docker is absent. Needs `npm run build:native`. A
+// second test signs up with a bcrypt hash and a generated reset code bound
+// as positional INSERT parameters, then logs in.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -69,7 +71,8 @@ before(async () => {
     await pause(250);
   }
   const sql = `CREATE TABLE users (id int PRIMARY KEY, email text, password_hash text, reset_token text);
-    INSERT INTO users VALUES (1, '${EMAIL}', '${PASSWORD_HASH}', '${RESET_TOKEN}');`;
+    INSERT INTO users VALUES (1, '${EMAIL}', '${PASSWORD_HASH}', '${RESET_TOKEN}');
+    CREATE TABLE accounts (id serial PRIMARY KEY, email text, password_hash text, reset_code text);`;
   docker("exec", NAME, "psql", "-h", "127.0.0.1", "-U", "reproit", "-v", "ON_ERROR_STOP=1", "-c", sql);
 });
 
@@ -159,5 +162,76 @@ void test("a login with a redacted email replays as same and stores no secret", 
     const text = readFileSync(name).toString("latin1");
     assertNoSecret(name, text, second);
     if (name.endsWith(".journal")) assert.ok(text.includes("POST /login") && text.includes("jwt_sign"), "the requests are journaled");
+  }
+});
+
+/** Runs the signup app in record mode, signs up and logs in, then ends the
+ * app with code 0. Only the default rules and `$.reset_code` are set. */
+async function recordSignup(dir: string, sink: string): Promise<void> {
+  const app = join(dir, "test", "fixtures", "signup.ts").replaceAll("\\", "/");
+  const rules = '[redact]\nfields = ["$.email", "$.password", "$.token", "$.reset_code"]\n';
+  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${sink}${rules}`);
+  const port = await freePort();
+  const env = { ...process.env, PORT: String(port), DATABASE_URL: databaseUrl, REPROIT_REVISION: "abcdef0",
+    REPROIT_MODE: "record", REPROIT_CONFIG: join(dir, "reproit.toml") };
+  const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: "inherit" });
+  const exited = new Promise<number | null>((resolve) => child.on("exit", resolve));
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await fetch(`${base}/quit-not`);
+        break;
+      } catch (error) {
+        if (attempt > 300 || child.exitCode !== null) throw error;
+        await pause(100);
+      }
+    }
+    const post = (path: string): Promise<Response> => fetch(`${base}${path}`, { method: "POST",
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "carol@corp.io", password: "hunter22-pw" }) });
+    assert.equal((await post("/signup")).status, 201);
+    assert.deepEqual(await (await post("/login")).json(), { valid: true });
+    for (let attempt = 0; attempt < 200 && sink === "" && captures(dir).size < 2; attempt += 1) await pause(50);
+    await fetch(`${base}/quit`);
+    assert.equal(await exited, 0);
+  } finally {
+    child.kill();
+  }
+}
+
+/** The stored password hashes and reset codes. */
+function storedSecrets(): string[] {
+  const out = docker("exec", NAME, "psql", "-h", "127.0.0.1", "-U", "reproit", "-At", "-c",
+    "SELECT password_hash, reset_code FROM accounts");
+  const secrets = out.split("\n").flatMap((line) => line.split("|"));
+  assert.ok(secrets.length >= 2 && secrets.every((s) => s.length >= 8), out);
+  return secrets;
+}
+
+// Regression (step 13 adoption trial): the bcrypt hash and a generated reset
+// code, both bound as positional INSERT parameters, were stored.
+void test("a bcrypt hash and a positional reset code are masked, and replay gives same", { skip: SKIP }, async () => {
+  const dir = projectWithApp(["pg", "bcrypt"]);
+  await recordSignup(dir, "");
+  const secrets = storedSecrets();
+  const stored = files(join(dir, ".reproit", "captures"));
+  for (const path of stored) for (const secret of secrets) assert.ok(!readFileSync(path, "utf8").includes(secret), `${secret} in ${path}`);
+  assert.ok(stored.some((path) => /\$2b\$04\$redacted/.test(readFileSync(path, "utf8"))), "the hash keeps its shape");
+  const routes = captures(dir);
+  const ids = ["POST /signup", "POST /login"].map((route) => routes.get(route) ?? `no capture of ${route}`);
+  const result = spawnSync(cli, ["check", "--json", ...ids], { cwd: dir, encoding: "utf8" });
+  const verdicts = JSON.parse(result.stdout) as { route: string; verdict: string; detail: string }[];
+  assert.equal(verdicts.length, 2, result.stderr);
+  for (const verdict of verdicts) assert.equal(verdict.verdict, "same", `${verdict.route}: ${verdict.detail}`);
+
+  const spooled = projectWithApp(["pg", "bcrypt"]);
+  await recordSignup(spooled, '[sink]\nkind = "dir"\nurl = "reproit.toml"\n');
+  const left = files(join(spooled, ".reproit", "journal"));
+  assert.ok(left.some((name) => name.endsWith(".capture")), `the captures are spooled: ${left.join(" ")}`);
+  const all = storedSecrets();
+  for (const name of left) {
+    const text = readFileSync(name).toString("latin1");
+    for (const secret of all) assert.ok(!text.includes(secret), `${secret} in ${name}`);
+    if (name.endsWith(".journal")) assert.ok(text.includes("bcrypt_hash") && text.includes("INSERT INTO accounts"), "the requests are journaled");
   }
 });

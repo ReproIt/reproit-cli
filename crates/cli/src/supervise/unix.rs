@@ -48,13 +48,23 @@ pub fn prepare() {
 /// Starts the child. The receiver gets its ending once.
 pub fn spawn(command: &mut Command) -> io::Result<Receiver<Ending>> {
     let set = forwarded_set();
+    #[cfg(target_os = "linux")]
+    let parent = libc::pid_t::try_from(std::process::id()).map_err(io::Error::other)?;
     // The child must not inherit the blocked mask. The standard library
-    // clears it on Linux but not on macOS.
+    // clears it on Linux but not on macOS. On Linux a supervisor killed by
+    // `SIGKILL` also kills the child, which would else run on with no
+    // supervisor, and the check catches a supervisor that died before it.
+    // The signal follows the forking thread, so `run` spawns on the main thread.
     // SAFETY: the hook runs between fork and exec and calls only
-    // `pthread_sigmask`, which is async-signal-safe.
+    // `pthread_sigmask`, `prctl`, and `getppid`, which are async-signal-safe.
     unsafe {
         command.pre_exec(move || {
             libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const set, std::ptr::null_mut());
+            #[cfg(target_os = "linux")]
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 || libc::getppid() != parent
+            {
+                return Err(io::Error::other("the supervisor ended"));
+            }
             Ok(())
         });
     }
