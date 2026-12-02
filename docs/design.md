@@ -947,6 +947,16 @@ Done when:
   500 us, at concurrency 8 on Node.js 26). Include the journal redaction
   calls (decision 120): fewer native calls per request, with the masking
   still in the engine (decision 111).
+- Replay across platforms (decision 128): a SigV4-signed call recorded on
+  macOS does not match on Linux, because the SDK signs a user agent that
+  names the OS. Match such calls without the signature, or record the
+  platform and say that the check needs it.
+- `reproit run` resets the child's signal handling to the default before it
+  starts the app. A supervisor started from a background job inherits
+  SIGINT as ignored, and `sh` cannot trap a signal that was ignored at its
+  start, so `signals_pass_through_to_the_child` failed when the test ran
+  under `&`. The test also leaves its child running when it fails, and that
+  child kept a machine-wide build lock.
 
 ## Decisions log
 
@@ -2221,3 +2231,22 @@ for each.
     show the concurrent request of a race, `init` asks a question without
     `--redact` and does not explain `[app] port`, and checks run seeded
     for fixes that change no database call.
+128. **Minimizing keeps the requests that overlapped the target, and the
+    network-off rerun.** `keep` minimizes a failing check by strict replay,
+    which answers every call from the recording, so it found the concurrent
+    order of a race unneeded and removed it. The kept race check then gave
+    `fixed (seeded)` on unfixed code, in a single run, because no overlap
+    was left. `removable_prefix` now keeps every request whose span
+    overlaps the target's. The same race now minimizes from 6 to 1 prefix
+    operations, keeps the concurrent order, and gives `still_fails
+    (seeded)`. A kept stale summary can still lose the reads of removed
+    requests and then give `incomplete`, which decides nothing but proves
+    nothing false. Network off: on strix, a `postgres:17` container with
+    `--network none` (only `lo`, DNS fails) ran `reproit check --seeded` of
+    unminimized kept checks with local Postgres and Redis. The replay ran
+    to a verdict, but it was `diverged`: the example app's startup S3 call
+    is signed with SigV4 over a user agent that names the OS and Node.js
+    version, so a capture recorded on macOS cannot match it on Linux. That
+    is a limit of replay across platforms, now in the backlog. The sandbox,
+    the relays, and the server start are unchanged since the passing Linux
+    run on `374826e`, which recorded and replayed on the same host.

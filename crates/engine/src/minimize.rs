@@ -6,7 +6,7 @@
 //! replay budget. A step whose replay diverges counts as "does not
 //! reproduce", so it is rejected.
 
-use reproit_record::{Capture, OperationKind};
+use reproit_record::{Capture, Operation, OperationKind};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -92,12 +92,15 @@ pub fn corpus_key(capture: &Capture) -> String {
     format!("{}|{}|{kinds}", target.name, target.outcome.status)
 }
 
-/// Prefix operations that the minimizer may remove. Jobs whose parent stays
-/// are kept with it by the caller, so only the driven kinds are listed.
+/// Prefix operations the minimizer may remove: driven kinds, but no request
+/// that overlapped the target, a possible half of a race (decision 128).
 pub fn removable_prefix(capture: &Capture) -> Vec<usize> {
     let driven = [OperationKind::Http, OperationKind::Job, OperationKind::Cron];
-    let removable = |&index: &usize| driven.contains(&capture.prefix[index].kind());
-    (0..capture.prefix.len()).filter(removable).collect()
+    let target = capture.target.span;
+    let apart = |op: &Operation| op.span.zip(target).is_none_or(|(a, b)| !a.overlaps(b));
+    let ops = capture.prefix.iter().enumerate();
+    ops.filter_map(|(i, op)| (driven.contains(&op.kind()) && apart(op)).then_some(i))
+        .collect()
 }
 
 #[cfg(test)]
@@ -105,6 +108,31 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// Regression (step 12): minimizing a kept race through strict replay
+    /// dropped the concurrent order, so seeded replay gave `fixed` on
+    /// unfixed code.
+    #[test]
+    fn a_request_that_overlapped_the_target_is_not_removable() {
+        use crate::test_support::{capture_with, http_input};
+        use reproit_record::Span;
+        let mut capture = capture_with(
+            http_input("POST", "/orders", json!(null)),
+            vec![],
+            json!(null),
+        );
+        capture.target.span = Some(Span {
+            start_us: 100,
+            end_us: 200,
+        });
+        for (id, start_us, end_us) in [("h0", 10, 20), ("h1", 150, 250), ("h2", 90, 101)] {
+            let mut op = capture.target.clone();
+            op.id = reproit_record::OperationId::try_from(id.to_owned()).unwrap();
+            op.span = Some(Span { start_us, end_us });
+            capture.prefix.push(op);
+        }
+        assert_eq!(removable_prefix(&capture), vec![0]);
+    }
 
     #[test]
     fn ddmin_finds_the_needed_pair() {
