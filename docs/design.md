@@ -2341,3 +2341,405 @@ for each.
     holds every earlier request of the process, `diff` is noisy, `list`
     prints multi-line errors, and a home path becomes `file://~/...`,
     which is not a valid URL.
+
+131. **The step 12 adoption trial, and why step 13 has sink setup rules.** A
+    fresh agent acted as a team lead who decides whether to adopt Repro It
+    (`~/code/reproit-adoption-trial-step12/REPORT.md`, outside the repository). It
+    built an Express, Postgres, and Redis service, deployed it in Docker with
+    `reproit run`, a memory limit, and a MinIO sink, and rejected Repro It.
+    The README did not say how to set a MinIO endpoint, the slim image had no
+    CA certificates, so the sink client could not start, and after the
+    trial added them `reproit list` got a 403 from MinIO with no hint. So no
+    capture reached the sink, and `check`, `keep`, retention, deletion, and
+    CI stayed unproven. Its concerns: a 51.8 MB SDK tarball, extra CA
+    certificates in the image, the journal storage policy, and disk-full
+    behavior that nobody measured. The sink setup rules in "Adoption" answer
+    each of these.
+132. **S3 endpoint and region.** The `s3` sink takes the endpoint from
+    `[sink] endpoint`, then `AWS_ENDPOINT_URL_S3`, then `AWS_ENDPOINT_URL`,
+    then `https://s3.<region>.amazonaws.com`. The region comes from `[sink]
+    region`, then `AWS_REGION`, then `AWS_DEFAULT_REGION`, then `us-east-1`.
+    The design does not name `AWS_DEFAULT_REGION`. It is kept after
+    `AWS_REGION`, because the AWS CLI reads it and many CI setups set only
+    that variable. URLs are path-style on every endpoint, also on AWS, which
+    still accepts them. A bucket name with a dot then still matches the TLS
+    certificate, and one URL form keeps the error text the same for every
+    store. An endpoint with a user, a password, a query, or a fragment is
+    rejected, and the error names the setting, never its value.
+133. **Sink errors name the target.** A remote sink error shows the kind, the
+    method, the endpoint with the bucket and object (never a query, so a SAS
+    token never appears), the status with the provider code (S3 and Azure
+    `<Code>`, GCS `error.errors[0].reason`), and one hint. Hints: a 404
+    names the bucket to create, a 301 or `AuthorizationHeaderMalformed` asks
+    for `[sink] region`, a 401 or 403 on the default AWS host says to set
+    `[sink] endpoint` for MinIO, a 401 or 403 on another host says to check
+    the access key and secret, a connection failure names the host and the
+    setting the endpoint came from, and a TLS failure names the host. A 404
+    with `NoSuchBucket` or `ContainerNotFound` is now an error on a read and
+    a delete too. Before, it looked like a missing object.
+134. **The sink check and the health line.** `Store::check` writes
+    `check/<time>-<pid>.json`, reads it back and compares the bytes, lists
+    `check/`, and deletes the object. After a failed write the other steps
+    do not run and say so. The client timeouts bound each step. `reproit
+    init --check` prints each step. In record mode the uploader thread runs
+    the same check once before its next upload and prints one line, for
+    example `reproit: sink S3 http://minio:9000/captures: write, read, list,
+    delete ok`. The app never waits for it. Replay mode, off mode, and the
+    `reproit run` supervisor do not run it.
+135. **TLS roots built in (replaces decision 76).** The sink client adds the
+    Mozilla roots from `webpki-root-certs` to the system roots
+    (`tls_certs_merge` of reqwest 0.13). reqwest has no feature that bundles
+    them, and its platform verifier fails on Linux when the system store is
+    empty. If the client still cannot start, the SDK prints one line with
+    the cause, once. The examples no longer need `ca-certificates`. Proof
+    (the owner chose it over a temporary cloud bucket): a Linux build of the
+    CLI in `node:22-bookworm-slim` with no `ca-certificates` package and no
+    `/etc/ssl/certs` sent a request with fake keys to
+    `https://s3.us-east-1.amazonaws.com` and got `403 InvalidAccessKeyId`
+    with the endpoint hint, so the TLS handshake used the built-in roots. A
+    request to `https://expired.badssl.com` failed with "certificate
+    expired", so the roots verify. No object was uploaded to a public HTTPS
+    store, because no account was used.
+136. **One npm package per platform (replaces decision 105).**
+    `@reproit/sdk` carries no native binary. Each of the seven platforms has
+    `@reproit/sdk-<platform>` with only its addon and `reproit` CLI, and
+    `os`, `cpu`, and on Linux `libc` fields. The main package lists them as
+    `optionalDependencies` at its own exact version.
+    `sdk-ts/scripts/stage-packages.mjs` makes the eight packages from
+    `sdk-ts/native` and adds the `optionalDependencies` only to the staged
+    copy, because a lockfile cannot record a version that is not published
+    and `npm ci` then fails in the repository. `sdk-ts/package.json` is
+    `private`, so only the staged package can be published.
+    `src/platform.ts` looks in `native/` first (a source build), then in the
+    platform package, resolved from the SDK's own location. A missing
+    platform package gives one error that names it and says to run `npm
+    install --include=optional`. npm 10.4 and later install only the gnu or
+    musl package of the machine. npm 9.9 to 10.3 install both, and the SDK
+    still picks the right one at run time (decision 106). Sizes: the main
+    package is 37 KiB packed, each platform package 6.8 to 7.6 MiB packed,
+    and an install puts 15.5 to 18.9 MiB in `node_modules/@reproit`, against
+    51.8 MB packed and 121 MB unpacked before.
+137. **A local registry tests the install (replaces the tarball of decision
+    107).** `examples/registry/registry.sh` starts Verdaccio
+    (`verdaccio/verdaccio:6`) on a host with a port that Docker picks, and
+    publishes the eight packages. `@reproit/*` needs no login and never comes
+    from npmjs. Every other package comes from npmjs. `examples/install-test.sh`
+    installs `@reproit/sdk` from the registry on linux x64 and arm64 with
+    glibc and musl, macOS arm64, and Windows x64, checks that only the
+    matching platform package is installed, prints its size, and then
+    records a failure and replays it with `npx reproit check`.
+138. **A full disk never stops the app.** `Journal::create` made a sparse
+    file and mapped it. A write through the mapping to a page with no disk
+    block raises SIGBUS on a full disk. In Docker both example apps died
+    with exit 135 at start with a full journal volume, and at the 12th
+    request after the volume filled. Now the journal file gets its blocks
+    when it is created: `posix_fallocate` on Linux (a file system without
+    it keeps the sparse file), `F_PREALLOCATE` on macOS, and the file length
+    on Windows, because NTFS allocates it. A journal on tmpfs now uses its
+    full size in memory from the start. Decision 84 already bounds it by an
+    eighth of the cgroup limit.
+139. **Disk full: what stops and how it resumes.** When the journal cannot be
+    created or a spool write fails, the SDK writes no journal and no spool,
+    and prints one warning that names the directory and the cause. Failure
+    and success captures still upload straight to the sink, because an
+    upload does not use the disk. A capture that fails to upload in this
+    time is dropped and counted. The ring of finished operations in memory
+    goes on, so a failure capture keeps its prefix. Crash and wanted
+    captures need the journal, so they stop until it exists. The wanted
+    thread now runs in record mode in both SDKs, also without a journal.
+    Every `DISK_RETRY` (30 seconds, or the shorter
+    `REPROIT_WANTED_INTERVAL_MS` in tests) it creates a missing journal and
+    writes one byte to the spool directory. When both work, it prints one
+    resume line. The retry never runs on a request and never while the
+    startup operation runs. A journal made late first gets the startup
+    operation, redacted, so its crash captures replay. The Node.js SDK looks
+    for a late journal once a second while it has none, on an unref'd timer.
+    The supervisor tries its spool again before it uploads crash captures.
+140. **Rust setup by `init`.** The rewrite changes paths and types, not
+    program logic, so the SDK wrappers now use the names and shapes of the
+    raw crates: `reproit::sqlx::query` returns `PgRow` with `get` and
+    `try_get` by column name, `query_as::<_, T>` decodes with `serde`,
+    `PgPoolOptions`, `postgres::PgRow`, and `rows_affected` exist,
+    `reproit::redis` has `aio::MultiplexedConnection`,
+    `get_multiplexed_async_connection`, `Cmd::arg(&mut self)`, and
+    `query_async`, `reproit::http` has `Client::builder`, the method
+    shortcuts, a `StatusCode` status, and async `bytes`, `text`, and
+    `json`, and `reproit::crypto` has jsonwebtoken-shaped `encode` and
+    `decode` and an `Argon2` with `hash_password` and `verify_password`. The
+    earlier wrapper calls still work. Other choices:
+    - `reproit::serve` takes a listener or an address and adds the layer
+      itself. A layer inside another layer passes the request through, so an
+      app that adds it too still works.
+    - `reproit::net::TcpListener::bind` binds no socket in replay, where the
+      sandbox denies it.
+    - A task spawned outside an operation or during startup (a queue worker
+      loop) is a background task of no operation (decision 17).
+    - The ban list now holds the client, pool, row, and error types of
+      `sqlx`, `redis`, `reqwest`, `jsonwebtoken`, and `argon2`, so the type
+      rewrite also moves the method calls on them. A clippy span on a method
+      name is skipped for that reason. A `~` before a replacement marks one
+      with another signature: init reports it for a manual edit.
+    - `init` works on a temporary copy. It adds the `reproit` dependency
+      (the git repository, or `--sdk-path` for a path), `build.rs`,
+      `clippy.toml`, `reproit::init!()` as the first statement of `main`, and
+      `reproit::log::Layer` on the first `tracing_subscriber` registry. Then
+      it runs `cargo clippy --message-format=json` for at most 8 passes and
+      replaces each reported span. A banned name in a `use` item moves to its
+      own `use` line. It then removes only the imports its edits made unused,
+      runs `cargo fmt` when the project was formatted, and prints a unified
+      diff. It applies the diff after a "y" answer or `--yes`. With
+      `--dry-run`, without a terminal, or after "no", it changes nothing. A
+      ban that is left is listed by file and line, and init exits non-zero.
+      Bounds: 20,000 files, 4 MiB per source file, 256 MiB of cargo output,
+      30 minutes per cargo run.
+    - The plain app is `examples/todo-axum/without-reproit.patch`, applied
+      to a copy by `examples/init-test.sh`, so the repository holds no second
+      copy of the app. It uses raw `sqlx`, `redis`, `reqwest`,
+      `jsonwebtoken`, and `argon2`, a spawned worker loop with no job
+      envelope, and `tracing::error!` where the app had assertions, as a
+      team without Repro It writes it.
+    - Known limits: `PasswordHash::new` can fail on a masked hash, a masked
+      JWT gets the default header, `serve` takes only a `Router`,
+      `PgRow::get` takes only a column name, and `init` adds no job
+      envelope, so jobs of a converted app are not their own operations.
+141. **`compat.json` is the one list of supported libraries.** It lists, per
+    SDK, each hooked library with the oldest and newest version that CI
+    tests, the test, and whether it does I/O, and the known unhooked I/O
+    libraries (which replace the lists in `init.rs`, with `mysql2` and
+    `mongodb` added from decision 33). The CLI embeds it, and the CI matrix,
+    the runner `scripts/compat.mjs`, and the README table read it. JSON,
+    because Node.js reads it with no added dependency. A test fails when the
+    README table differs from it.
+    - **Tested range.** A version is in range from the oldest tested version
+      up to the next breaking version after the newest (for 0.x, a minor
+      version). The oldest is the oldest release that passed when tried,
+      searched back to the previous major line.
+    - **A Rust version is the copy the SDK links.** The app and the SDK
+      share types (the axum `Router`, the tokio runtime, the reqwest client),
+      and cargo uses one copy per compatible line. So the oldest Rust version
+      is the SDK's own requirement, tested with `cargo update --precise`. A
+      direct dependency in another line (sqlx 0.7) is a second copy that no
+      wrapper records, so `--check` reports it out of range.
+    - **`init --check`.** It reads only direct runtime dependencies (Cargo
+      `[dependencies]` and target dependencies, npm `dependencies` and
+      `optionalDependencies`). Path and linked packages are the app's own
+      code. It prints hooked, out-of-range, and unhooked dependencies one per
+      line, and the rest on one line. It exits 1 on an unhooked I/O
+      dependency or a failed sink step, and 2 on a lockfile it does not read
+      (pnpm, yarn, bun, npm lockfile version 1). An out-of-range version is
+      a warning.
+    - **The compat workflow.** `.github/workflows/compat.yml` builds its
+      matrix from `compat.json` and runs `scripts/compat.mjs` per entry, also
+      weekly, so a new release that breaks a hook shows. The tests start
+      their own Postgres and Redis in Docker, so the workflow has no service
+      containers. The runner fails when Docker is missing or a test is
+      skipped. argon2, bcrypt, and `@prisma/adapter-pg` are not dev
+      dependencies of the SDK, so their tests in `sdk-ts/test/compat` run
+      only through the runner. Every entry passed locally (Node.js on macOS,
+      Rust on the dgx). The workflow has not run on GitHub.
+    - **Found.** Express 4 is not supported: the hook needs Express 5's
+      router. pg before 8.0.3, redis 4, ioredis before 5.2.5, winston before
+      3.10, and `@prisma/adapter-pg` before 6.6 failed. `--check` reports
+      them out of range.
+142. **`init` places the Node.js middleware right after the app is
+    created.** The Express middleware reads the body as the HTTP parser
+    pushes it. After `express.json()` the captured body is empty, and replay
+    gives `incomplete`. The step 12 adoption trial put it there, because the
+    README did not say where. `init` inserts `app.use(reproit.express())`
+    or `await app.register(reproit.fastify)` after the only statement that
+    creates the app (`express(`, `Fastify(`, or `fastify(`, also over several
+    lines), and `import * as reproit from "@reproit/sdk"` after the register
+    import. When it finds no such statement or more than one, it writes no
+    middleware and prints the line to add. It never adds it twice. The
+    README says to put it before any body parser.
+143. **Library drift marks every capture of the process.** Each Node.js hook
+    checks every function it replaces before it changes anything, and
+    patches all or nothing of a library. On a mismatch it writes one
+    warning with the library, its version, and the missing parts, for
+    example `reproit: warning: pg 99.0.0 is not hooked: it has no
+    Client.prototype.query. Captures are incomplete.` The SDK cannot see
+    which operation calls an unpatched library, so every operation of the
+    process (startup and crash captures too) is `incomplete` with that
+    reason. Node.js built-ins (`http`, `https`, `fetch`, the clock,
+    randomness) are not checked, because `engines` fixes the Node.js
+    version. The Express error hook and the pino and winston hooks record no
+    effect, and record and replay run the same hooks, so their drift only
+    warns and captures stay complete. Express 4 gets that warning: its thrown
+    errors become `http_500` without the error type.
+144. **`reproit::http::Client::new()` takes no argument.** `init` rewrites
+    `reqwest::Client::new()` to `reproit::http::Client::new()`, which took a
+    `reqwest::Client`, so the converted app did not compile. It now has the
+    shape of reqwest, and a configured client converts with
+    `reproit::http::Client::from(inner)`.
+145. **`init` writes no `[app] port`, and shows a commented `[sink]`.**
+    Nothing reads `port` (replay uses no port), and trials 4 to 6 asked what
+    it was for. The key is still accepted in an existing file. Captures
+    without `[sink]` stay in `.reproit/captures/`, which a container loses,
+    so the written file shows a commented `s3` sink with an `endpoint`
+    line. `init --check` no longer lists the SDK itself as a dependency.
+146. **Step 13 test harness.** `examples/acceptance.sh` takes
+    `SHARED_SERVICES=1`: step 5 then unsets every service address and
+    secret instead of stopping a services stack that other runs use. Replay
+    still runs in its sandbox with no network. The retention test's
+    lifecycle fixture is a `package.json`, because `init` now runs clippy on
+    any `Cargo.toml` project, and a manifest with no source fails there. The
+    Linux prebuild containers use host networking, because Docker on the
+    x86_64 host cannot attach containers to its bridge network (a firewalld
+    fault that needs root to fix). Containers on the Mac cannot reach a
+    registry on another LAN host, so the registry for Mac containers runs on
+    the Mac and is reached as `host.docker.internal`.
+147. **Step 13 on the earlier acceptance items.** On the step 13 source:
+    `acceptance.sh` passed for both examples, and their kept checks replayed
+    on Linux and Windows as 3 `still_fails` and 7 `same` each. `seeded.sh`
+    (containers and local), `finding-bugs.sh`, `retention-test.sh`,
+    `sinks-test.sh`, `crash.sh` for both examples, `crash-k8s.sh` (kind on
+    the dgx), `init-test.sh`, and the registry install test on six
+    platforms passed. `cargo test --workspace` passed 216 tests, and the
+    sdk-ts suite 38.
+148. **Step 13 overhead.** Release builds against step 12 (`cbe622f`), in
+    alternating blocks of 4 rounds of 4,000 requests at concurrency 8, with
+    a load average of 10 to 48 from other work. CPU per request that record
+    mode adds over off mode: Axum +7 us over step 12 (blocks +3, -3, +10,
+    +18), Express -6 us (blocks -5, +8, -12, +3, -25, -5, one block with an
+    89.9 ms off-mode p99 replaced by a rerun). Both pass the 25 us gate.
+    Node.js p99 (reported): +0.01% in the 10-round run. Rust p99 gate: see
+    the final measure below.
+149. **Step 13 size.** Counted as in decision 74, record, engine, and the CLI
+    were 11,500 lines after step 12 and are 13,482 after step 13 (record
+    1,616, engine 6,542, CLI 5,324). The parts: the Rust `init` edit engine
+    (`rust_edits.rs`, about 700), the coverage check (`coverage.rs`, about
+    300), the redaction defaults and crypto digests of decisions 152 to 158
+    (about 270), the sink rules (endpoint order, errors with hints,
+    `Store::check`, the health line, built-in roots: about 250), disk full
+    (journal allocation, stop and resume: about 235), the Node.js
+    middleware in `init` (about 100), and the runtime sink warnings, triage
+    sentence, and help text of decisions 159 and 162 (about 60). Each is a
+    rule of "Adoption" or a blocker that an adoption trial found. No
+    feature, limit, or test was removed to fit, and no trim pass ran in
+    step 13. The Rust SDK is 2,992 lines and `sdk-ts/src` 3,348, within
+    4,000 each. The owner decides the budget.
+150. **Trial 7: the first adoption trial of step 13.** A fresh agent with no
+    history ran the step 12 trial prompt against the step 13 packages from
+    the local registry. Its report is
+    `~/code/reproit-adoption-trial-step13-first/REPORT.md`, outside the
+    repository. Setup,
+    `init --check`, the sink errors, and every fault except a missing
+    engine package worked. The verdict was "reject" for three blockers:
+    captures from real traffic replayed as `diverged` or `incomplete` on
+    the code that recorded them, credentials left the server with a normal
+    configuration, and `keep` wrote a check with tokens. Decisions 151 to
+    162 fix them and the concerns that had a cheap root-cause fix.
+151. **Replay gives database rows their recorded column order.** A capture
+    is canonical JSON, which sorts object keys, so a recorded row lost its
+    column order. An app sees that order, for example in
+    `JSON.stringify(row)` that it writes to a cache, so the cache call key
+    did not match and replay fell back to seeded. The recorded `fields`
+    array keeps the order. In replay the Node.js SDK orders the keys of
+    each row object by the position of its column in `fields`, and a
+    repeated name keeps its first position, as in `pg`. Digests, call keys,
+    and the capture format do not change, so old captures get the fix too.
+    Seeded replay and the Rust SDK need no change: seeded queries run live,
+    and a `PgRow` gives columns only by name.
+152. **`init --redact` adds to the defaults.** `--redact X` and the init
+    prompt add rules to `$.email`, `$.password`, and `$.token`. In trial 7 a
+    replacing list dropped `$.token`, and live JWTs were stored.
+153. **Secret names are redacted by default.** A name is secret when it
+    contains `password`, `passwd`, `secret`, `token`, `api_key`,
+    `access_key`, `private_key`, `credential`, `session_id`, `signature`,
+    `cvv`, or `cvc`, without regard to case, `-`, `_`, and `.`. The name
+    `session` alone is secret, and a name that ends in `type` is not. The
+    rule applies to JSON keys at any depth in bodies, job messages, and
+    dependency results, to headers in both directions, to query
+    parameters, and to form bodies. Under a JSON key only strings are
+    masked, because an app computes with numbers. `[redact] headers` adds
+    header names, and the last name of each `[redact] fields` path also
+    applies to query parameters. A secret query parameter stays out of the
+    call key, as a secret header does. Trial 7 found `password_hash`,
+    `reset_token`, `x-access-token`, `x-session-id`, and `?access_token=`
+    stored in clear.
+154. **Field rules apply to every dependency result, and a signed token is
+    a secret.** Field rules now reach crypto results such as JWT claims
+    (clock, random, and environment results are the exceptions). The email
+    in verified claims stayed raw in trial 7 when the token came from an
+    earlier process. The output of a `*_sign` crypto call is masked
+    everywhere, and in replay the app gets the recorded mask. A hash
+    output is not masked, because a Rust `PasswordHashString` cannot hold
+    a mask.
+155. **JWT claims are digested after redaction.** `jwt_sign` hashed the
+    claims with the real email in record and with its mask in replay, so
+    unchanged code gave `diverged` at `jwt_sign`. The engine now digests
+    the canonical JSON of the claims after it replaces a value under a
+    rule name with the fixed word `redacted` and a known journal secret
+    with its mask. A fixed word is used, because masks differ between
+    processes. Replay reads the same `[redact]` rules from `reproit.toml`.
+    Claims with nothing to replace keep their old digest. Both SDKs use it.
+156. **The journal scan ignores ASCII case.** The rolling hash folds case,
+    rule patterns compare without case, and known secrets compare exactly.
+    Crypto records are always parsed, the name of a begin record (which can
+    hold a query) is scrubbed, and a rule pattern is never removed when a
+    secret is forgotten. Measured: about 31 ns more per journal record, or
+    about 0.15 us per request.
+157. **`keep` refuses values under secret names.** Besides values with the
+    shape of an email, token, or key, `keep` refuses an unmasked value
+    under a secret JSON key, header, or query parameter. An email at a
+    reserved example domain (`example.com`, `.net`, `.org` and their
+    subdomains, `.example`, `.test`, `.invalid`) is test data and allowed.
+    The old rule compared only the end of the text, so `a@notexample.com`
+    passed. Two example kept checks held a raw argon2 `password_hash` and
+    were redacted again.
+158. **A mask matches any string in compare.** A secret-named value that
+    the app makes itself, such as a new session ID, is masked in the
+    recording and real in replay. So a masked expected string matches any
+    actual string, and unchanged code gives `same`. A change in a redacted
+    response field is then not seen by compare. That is the price of not
+    storing the value.
+159. **Runtime sink warnings.** After the startup health line, the uploader
+    prints one warning when an upload fails after its retries, with the
+    sink error (host, bucket, operation, status, hint), and nothing more
+    until the outage ends. When the sink takes a capture and the spool is
+    empty, it prints one line with the number of spooled captures sent. A
+    spool that evicts or refuses a capture for space prints one warning
+    per outage. The code is in the engine uploader, so both SDKs behave the
+    same. Trial 7 saw a spool fill the disk with no log line.
+160. **A missing engine package never stops the app.** When
+    `@reproit/sdk-<platform>` is not installed or does not load, the import
+    still works, `register` prints one warning that names the package and
+    `npm install --include=optional`, and the SDK stays off with no hooks,
+    whatever `REPROIT_MODE` says. Replay mode still fails closed with exit
+    70, and the `reproit` command stops with the same message.
+161. **The Dockerfile puts `node_modules/.bin` on `PATH`.** npm does not put
+    `reproit` on `PATH`, and `npx` in `CMD` does not pass `SIGTERM` to
+    `reproit run` (`docker stop` gave exit 1 and the app got no signal). The
+    README uses `ENV PATH=/app/node_modules/.bin:$PATH` with
+    `CMD ["reproit", "run", ...]`, which stops with exit 143.
+162. **Triage and help text.** A triage update prints a sentence, not a
+    debug structure. Every CLI argument and flag has help text, and a test
+    checks every `reproit <command> --flag` in the README against the help.
+    `check --seeded` was already in the help. Kept as designed: a moved
+    line starts a new triage group, because the error identity holds the
+    line (decision 117).
+163. **Trial 8: the adoption trial on the final step 13 source.** A fresh
+    agent ran the same prompt against the packages built from the source
+    with decisions 151 to 162. Its report is
+    `~/code/reproit-adoption-trial/REPORT.md`, outside the repository. It
+    reached captures in MinIO, `check`, `keep`, and a passing CI run in a
+    clean container. No secret from the environment, credential header,
+    JWT, or configured field leaked, and the app stayed up through every
+    sink and disk fault. The verdict was still "reject", for two blockers
+    that change earlier decisions and are left to the owner:
+    - **Values the app derives are uploaded.** A hash output is not masked
+      (decision 154). A positional SQL parameter has no name, so a name
+      rule does not reach a generated reset code in an `INSERT`. Random
+      results are stored raw (decision 10), so anyone who can read the
+      bucket can make the app's random tokens again.
+    - **No deletion by person.** Masks use a random key per process
+      (decision 9), so nothing maps a person to the captures that hold
+      them, and a capture carries other users' requests in its prefix.
+      Triaged captures never expire ("Storage"), also in an ignored group.
+    Its concerns: a fix that reaches a new downstream call gives
+    `diverged`, race replay worked on 1 of 3 captures, record mode costs
+    about 0.33 ms of CPU per request in its app, a missing engine package
+    stops `reproit run` (the SDK itself runs on), a `SIGKILL` of the
+    supervisor exits 0. It also said the help omits `init --check`,
+    `--dry-run`, `--yes`, and `check --seeded`. That did not reproduce:
+    the built help lists all four.
