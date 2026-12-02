@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use reproit_record::limits::{UPLOAD_BYTES, UPLOAD_CAPTURES, UPLOAD_RETRIES};
+use reproit_record::limits::{SPOOL_BYTES, UPLOAD_BYTES, UPLOAD_CAPTURES, UPLOAD_RETRIES};
 
 use self::spool::Spool;
-use super::Store;
+use super::{SinkError, Store};
 use crate::disk::Disk;
 
 const RETRY_BASE: Duration = Duration::from_millis(200);
@@ -36,6 +36,8 @@ struct Shared {
     dropped: AtomicU64,
     uploaded: AtomicU64,
     spooled: AtomicU64,
+    /// The spool dropped a capture for space in this outage, and said so.
+    spool_full: AtomicBool,
     /// The worker runs `Store::check` before its next upload.
     check: AtomicBool,
 }
@@ -174,6 +176,11 @@ impl Shared {
         } else {
             self.spool.write(key, bytes)
         };
+        let full = evicted > 0 || matches!(stored, Ok(false)) && !self.disk.stopped();
+        if full && !self.spool_full.swap(true, Relaxed) {
+            let (dir, mib) = (self.spool.dir().display(), SPOOL_BYTES >> 20);
+            eprintln!("reproit: the spool in {dir} is full ({mib} MiB): captures are dropped");
+        }
         let stored = stored.unwrap_or_else(|error| {
             self.disk.stop("spool", self.spool.dir(), &error);
             false
@@ -239,33 +246,71 @@ impl Drop for Alive<'_> {
     }
 }
 
+/// Uploads that fail after their retries, until the sink takes a capture
+/// again and the spool is empty: one line when it starts and one when it
+/// ends, never one per capture. It holds whether the sink took a capture
+/// after the last failure, and the spooled captures sent since the start.
+#[derive(Default)]
+struct Outage(Option<(bool, u64)>);
+
+impl Outage {
+    /// The line to log for one upload result, if any.
+    fn note(&mut self, result: &Result<(), SinkError>, spooled: bool) -> Option<String> {
+        let sent = self.0.map(|(_, sent)| sent);
+        let Err(error) = result else {
+            self.0 = sent.map(|sent| (true, sent + u64::from(spooled)));
+            return None;
+        };
+        self.0 = Some((false, sent.unwrap_or(0)));
+        let line = "reproit: uploads to the sink fail, captures wait in the spool";
+        sent.is_none().then(|| format!("{line}: {error}"))
+    }
+
+    fn spool_empty(&mut self) -> Option<String> {
+        let (_, sent) = self.0.filter(|(working, _)| *working)?;
+        self.0 = None;
+        Some(format!(
+            "reproit: uploads to the sink work again, {sent} spooled captures sent"
+        ))
+    }
+}
+
 fn run(shared: &Shared, store: &Store, retry: Duration, panic_in_thread: bool) {
     let _alive = Alive(shared);
-    let mut spool_due = Instant::now();
+    let (mut spool_due, mut outage) = (Instant::now(), Outage::default());
+    let log = |line: Option<String>| line.into_iter().for_each(|line| eprintln!("{line}"));
     loop {
         match shared.next(spool_due) {
             Next::Stop => return,
             Next::Check => eprintln!("reproit: sink {}", health(store)),
             Next::Upload(item) => {
                 assert!(!panic_in_thread, "injected fault: sink");
-                let put = || store.put(&item.0, &item.1).is_ok();
+                let put = || store.put(&item.0, &item.1);
                 let sent = retried(put, || shared.lock().phase == Phase::Stopped);
-                shared.finish(sent);
-                if sent {
-                    // The sink works again.
+                shared.finish(sent.is_ok());
+                log(outage.note(&sent, false));
+                if sent.is_ok() {
                     spool_due = Instant::now();
                 }
             }
-            Next::RetrySpool => match shared.spool.claim() {
-                Some(claim) if store.put(&claim.key, &claim.bytes).is_ok() => {
+            Next::RetrySpool => {
+                let Some(claim) = shared.spool.claim() else {
+                    let ended = outage.spool_empty();
+                    shared.spool_full.fetch_and(ended.is_none(), Relaxed);
+                    log(ended);
+                    spool_due = Instant::now() + retry;
+                    continue;
+                };
+                let sent = store.put(&claim.key, &claim.bytes);
+                log(outage.note(&sent, true));
+                if sent.is_ok() {
                     claim.done();
                     shared.uploaded.fetch_add(1, Relaxed);
-                }
-                claim => {
-                    claim.into_iter().for_each(spool::Claim::release);
+                } else {
+                    claim.release();
                     spool_due = Instant::now() + retry;
                 }
-            },
+            }
         }
     }
 }
@@ -283,16 +328,17 @@ fn health(store: &Store) -> String {
 }
 
 /// One attempt and at most `UPLOAD_RETRIES` more, with a growing pause.
-fn retried(mut put: impl FnMut() -> bool, stopped: impl Fn() -> bool) -> bool {
+fn retried<E>(mut put: impl FnMut() -> Result<(), E>, stopped: impl Fn() -> bool) -> Result<(), E> {
     let mut delay = RETRY_BASE;
     for _ in 0..UPLOAD_RETRIES {
-        if put() {
-            return true;
-        }
+        let error = match put() {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
         std::thread::sleep(delay);
         delay *= 2;
         if stopped() {
-            return false;
+            return Err(error);
         }
     }
     put()
@@ -336,16 +382,82 @@ mod tests {
             retried(
                 || {
                     attempts.set(attempts.get() + 1);
-                    attempts.get() == last
+                    if attempts.get() == last {
+                        Ok(())
+                    } else {
+                        Err(())
+                    }
                 },
                 || false,
             )
+            .is_ok()
         };
         // The last retry is attempt 4. Attempt 5 never happens.
         assert!(succeed_on(UPLOAD_RETRIES + 1));
         assert_eq!(attempts.get(), 4);
         assert!(!succeed_on(UPLOAD_RETRIES + 2));
         assert_eq!(attempts.get(), 4);
+    }
+
+    #[test]
+    fn an_outage_logs_one_line_when_it_starts_and_one_when_it_ends() {
+        let error = SinkError::Request(
+            "S3",
+            "PUT".into(),
+            "http://minio:9000/captures/captures/a.json".into(),
+            "503 SlowDown".into(),
+            " Check [sink] endpoint".into(),
+        );
+        let (mut outage, ok, failed) = (Outage::default(), Ok(()), Err(error));
+        assert_eq!(outage.spool_empty(), None, "no outage, no line");
+        assert_eq!(outage.note(&ok, true), None);
+        assert_eq!(
+            outage.note(&failed, false).as_deref(),
+            Some(
+                "reproit: uploads to the sink fail, captures wait in the spool: S3 PUT \
+                 http://minio:9000/captures/captures/a.json: 503 SlowDown. Check [sink] endpoint"
+            )
+        );
+        for spooled in [false, true].repeat(50) {
+            assert_eq!(
+                outage.note(&failed, spooled),
+                None,
+                "one warning per outage"
+            );
+        }
+        assert_eq!(outage.spool_empty(), None, "the sink still fails");
+        assert_eq!(outage.note(&ok, true), None);
+        assert_eq!(outage.note(&ok, true), None);
+        // The sink failed again while the spool drained: the same outage.
+        assert_eq!(outage.note(&failed, true), None);
+        assert_eq!(outage.spool_empty(), None);
+        assert_eq!(outage.note(&ok, false), None);
+        assert_eq!(outage.note(&ok, true), None);
+        let ended = outage.spool_empty();
+        let line = "reproit: uploads to the sink work again, 3 spooled captures sent";
+        assert_eq!(ended.as_deref(), Some(line));
+        assert_eq!(outage.spool_empty(), None);
+        assert!(
+            outage.note(&failed, false).is_some(),
+            "a new outage warns again"
+        );
+    }
+
+    #[test]
+    fn a_full_spool_drops_captures_and_says_so_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _root) = stopped_store(dir.path());
+        let uploader = Uploader::start(store, dir.path().join("spool"), SPOOL_RETRY, false);
+        uploader.drain(Duration::ZERO);
+        let size = usize::try_from(SPOOL_BYTES / 4).unwrap();
+        for index in 0..4 {
+            assert!(uploader.submit(format!("captures/{index}.json"), vec![0; size - 32]));
+        }
+        assert!(!uploader.0.spool_full.load(Relaxed));
+        // One more capture evicts the oldest.
+        assert!(uploader.submit("captures/4.json".into(), vec![0; size - 32]));
+        assert!(uploader.0.spool_full.load(Relaxed));
+        assert_eq!(uploader.dropped(), 1);
     }
 
     #[test]
