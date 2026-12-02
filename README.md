@@ -23,10 +23,12 @@ npm installs the engine and the `reproit` command for your platform only
 (Linux x64 and arm64 with glibc or musl, macOS x64 and arm64, Windows x64),
 so no Rust toolchain is needed. They come in an optional dependency,
 `@reproit/sdk-<platform>`, of about 16 to 19 MiB. If you install with
-`--omit=optional`, or copy `node_modules` from another platform, run `npm
-install --include=optional`. Until the first release is on npm, install
-from the registry that your team was given: `npm install @reproit/sdk
---registry <url>`.
+`--omit=optional`, or copy `node_modules` from another platform, the app
+still starts and runs, but nothing is recorded. The SDK prints one warning
+that names the missing package. Run `npm install --include=optional` to fix
+it. The `reproit` command needs the package and stops with the same message.
+Until the first release is on npm, install from the registry that your team
+was given: `npm install @reproit/sdk --registry <url>`.
 
 Rust. The crate is not on crates.io yet:
 
@@ -403,11 +405,23 @@ and the status, with a hint:
 S3 LIST https://s3.us-east-1.amazonaws.com/captures/myapp/captures/: 403 InvalidAccessKeyId. For MinIO or another S3-compatible store, set [sink] endpoint.
 ```
 
-To keep crashes that kill the process, start the app with the supervisor:
+Later sink failures do not stop the app either. When uploads start to fail,
+the SDK prints one warning with the same error. The captures then wait in the
+spool. When the sink works again, it prints one line with the number of
+spooled captures it sent. When the spool is full, it prints one warning and
+drops the oldest captures.
+
+To keep crashes that kill the process, start the app with the supervisor.
+npm does not put `reproit` on `PATH`, so add `node_modules/.bin` to it:
 
 ```dockerfile
+WORKDIR /app
+ENV PATH=/app/node_modules/.bin:$PATH
 CMD ["reproit", "run", "--", "node", "server.js"]
 ```
+
+Do not use `npx` in `CMD`. It does not pass `SIGTERM` on, so the uploads
+cannot drain when the container stops.
 
 ## What leaves your server
 
@@ -420,8 +434,10 @@ CMD ["reproit", "run", "--", "node", "server.js"]
   most recent finished ones, so a crash or a `reproit want` can still find
   them. Old requests are overwritten. The file is allocated when it is made.
   After a clean exit with no crash, it is deleted.
-- The spool: at most 64 MiB of captures that could not be uploaded yet. The
-  SDK uploads them later and then deletes them.
+- The spool (`spool/` in the same directory, so `.reproit/journal/spool/` by
+  default): at most 64 MiB of captures that could not be uploaded yet. The
+  SDK uploads them later and then deletes them. When it is full, the oldest
+  capture is deleted.
 
 Both hold only redacted data, and only the app user can read them (mode
 `0600`, or an owner-only ACL on Windows). When the disk is full, the SDK
@@ -486,6 +502,11 @@ a query parameter). An email at an example domain (`example.com`,
 - A capture in the sink expires after 30 days (`[sink] retention_days`).
   `reproit init` prints the bucket lifecycle rule for S3, GCS, and Azure.
   `reproit prune` deletes expired captures from any sink.
+- A capture of a failure that you triage with `reproit triage` does not
+  expire. Its captures move from `captures/` to `triaged/` in the sink, and
+  neither the lifecycle rule nor `reproit prune` deletes them. To delete
+  them, find their IDs with `reproit list` and run `reproit remove <id>` for
+  each.
 - `reproit remove <id>` deletes one capture now, for a deletion request.
   `reproit remove <id> --reason <text>` deletes a kept check.
 - Kept checks are files in your repository (`reproit/kept/`), deleted like

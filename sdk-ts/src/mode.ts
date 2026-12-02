@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { finish, type Finished, finishedStartup, Lazy, opened } from "./buffer.ts";
 import { type JournalWriter, openJournal } from "./journal.ts";
 import { redacted } from "./redact.ts";
-import { type Call, EMPTY_BODY, type ErrorIdentity, type Mode, native, type RawOutcome, SDK_VERSION } from "./engine.ts";
+import { addonError, type Call, EMPTY_BODY, type ErrorIdentity, type Mode, native, type RawOutcome, SDK_VERSION } from "./engine.ts";
 
 export interface OpContext {
   id: string;
@@ -106,6 +106,12 @@ export function newContext(id: string, name: string, parent: string | null = nul
 export function init(revision: string): Mode {
   if (startup) return mode;
   process.env.REPROIT_NODE_VERSION = process.versions.node;
+  if (addonError !== undefined) {
+    // Replay fails closed. Elsewhere the app runs, with no hooks.
+    if (process.env.REPROIT_MODE === "replay") throw new Error(addonError);
+    console.warn(`reproit: ${addonError} Until then, nothing is recorded.`);
+    return mode;
+  }
   mode = native.init(revision, SDK_VERSION) as Mode;
   seededTargets = mode === "replay" ? seededFromEnv() : null;
   startup = newContext("startup", "startup");

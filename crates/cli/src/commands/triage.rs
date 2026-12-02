@@ -18,10 +18,13 @@ use crate::sink;
 pub struct Args {
     /// The error identity to update. Without it, triage lists the groups.
     pub identity: Option<String>,
+    /// Any label, for example `high`.
     #[arg(long)]
     pub priority: Option<String>,
+    /// Who works on the group.
     #[arg(long)]
     pub assign: Option<String>,
+    /// The state of the group.
     #[arg(long, value_parser = ["open", "fixed", "ignored"])]
     pub state: Option<String>,
 }
@@ -49,7 +52,8 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
     if let Some(identity) = &args.identity {
         let triage = update(&project, identity, args)?;
-        return Ok(print(json, &triage, |t| println!("{identity}: {t:?}")));
+        let line = sentence(identity, &triage);
+        return Ok(print(json, &triage, |_| println!("{line}")));
     }
     Ok(print(json, &groups(&project)?, |groups| {
         for group in groups {
@@ -92,6 +96,13 @@ pub fn groups(project: &Project) -> Result<Vec<Group>, CliError> {
     Ok(groups)
 }
 
+fn sentence(identity: &str, triage: &Triage) -> String {
+    let state = triage.state.as_deref().unwrap_or("open");
+    let priority = triage.priority.as_deref().unwrap_or("none");
+    let assignee = triage.assignee.as_deref().unwrap_or("nobody");
+    format!("{identity} is {state}, priority {priority}, assigned to {assignee}.")
+}
+
 /// An error identity is `ErrorIdentity::key()`: 16 hex characters.
 pub fn is_identity(text: &str) -> bool {
     text.len() == 16 && text.chars().all(|c| c.is_ascii_hexdigit())
@@ -121,4 +132,24 @@ fn read(store: &Store, identity: &str) -> Result<Triage, CliError> {
         return Ok(Triage::default());
     };
     serde_json::from_slice(&bytes).map_err(|e| CliError::Sink(format!("{key}: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_update_prints_a_sentence() {
+        let mut triage = Triage {
+            priority: Some("high".into()),
+            ..Triage::default()
+        };
+        let id = "0123456789abcdef";
+        let line = "0123456789abcdef is open, priority high, assigned to nobody.";
+        assert_eq!(sentence(id, &triage), line);
+        triage.assignee = Some("ana".into());
+        triage.state = Some("fixed".into());
+        let line = "0123456789abcdef is fixed, priority high, assigned to ana.";
+        assert_eq!(sentence(id, &triage), line);
+    }
 }

@@ -41,7 +41,15 @@ interface Kept {
   size: number;
 }
 
-const limits = JSON.parse(native.limits()) as { prefix_operations: number; prefix_bytes: number; capture_wait_ms: number };
+interface Limits {
+  prefix_operations: number;
+  prefix_bytes: number;
+  capture_wait_ms: number;
+}
+
+// Read at first use: importing the SDK must work without the addon.
+let limitsRead: Limits | undefined;
+const limits = (): Limits => (limitsRead ??= JSON.parse(native.limits()) as Limits);
 
 let startup: Finished | null = null;
 const ring: Kept[] = [];
@@ -78,7 +86,7 @@ function keep(list: Kept[], bytes: number, finished: Finished): number {
   const size = estimate(finished);
   list.push({ finished, size });
   bytes += size;
-  while (list.length > limits.prefix_operations || bytes > limits.prefix_bytes) {
+  while (list.length > limits().prefix_operations || bytes > limits().prefix_bytes) {
     const removed = list.shift();
     if (!removed) break;
     bytes -= removed.size;
@@ -110,7 +118,7 @@ export function finish(finished: Finished): void {
 }
 
 function wait(capture: Pending): void {
-  capture.timer = real.setTimeout(() => guarded(() => settle(capture)), limits.capture_wait_ms);
+  capture.timer = real.setTimeout(() => guarded(() => settle(capture)), limits().capture_wait_ms);
   // The wait must not keep a process alive that would exit.
   capture.timer.unref();
   pending.push(capture);

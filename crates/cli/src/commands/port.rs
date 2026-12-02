@@ -24,6 +24,7 @@ use crate::sink;
 #[derive(clap::Args, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Args {
+    /// A capture or kept check ID.
     pub id: String,
     /// Rename a path prefix in every recorded request: `/todos=/tasks`.
     #[arg(long = "route")]
