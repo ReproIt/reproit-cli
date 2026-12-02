@@ -499,8 +499,8 @@ Proving a fix for a wrong result with no error:
 - The Rust crate is published as `reproit`, so the name matches
   `reproit::` in code and in the README.
 - `@reproit/sdk` ships prebuilt native binaries for Linux (x64 and arm64,
-  glibc and musl), macOS (x64 and arm64), and Windows (x64). An install never
-  compiles Rust.
+  glibc and musl), macOS (x64 and arm64), and Windows (x64), one optional
+  package per platform (decision 136). An install never compiles Rust.
 - `reproit init` reads the start command from `package.json` (`scripts.start`,
   then `main`) or from `Cargo.toml`. It never guesses a path.
 - The README is the complete guide for a new user: install, the Rust
@@ -748,8 +748,18 @@ All limits are explicit and tested at the boundary. Initial values:
   lifecycle rule can expire it first (decision 84).
 - An error log counts only from the app's own code. A library that logs an
   error it handles does not fail the operation (decisions 84 and 86).
-- The sinks take TLS roots from the operating system. An image without CA
-  certificates cannot upload, and the SDK says so once.
+- Express 4 is not supported: the error hook needs Express 5's router.
+  `init --check` reports Express 4 as outside the tested versions
+  (decision 141).
+- When a Node.js library changes so that the SDK cannot patch it, every
+  capture of the process is `incomplete`, not only the ones that call it
+  (decision 143).
+- `init` converts the calls that the ban list reports. It adds no job
+  envelope, so a queue worker of a converted app runs outside any
+  operation, and a call whose replacement has another signature is listed
+  for a manual edit (decision 140).
+- A Docker container on macOS cannot always reach a registry or sink on
+  another LAN host. Use `host.docker.internal` for a service on the Mac.
 
 ## Cloud
 
@@ -991,6 +1001,17 @@ Done when:
   start, so `signals_pass_through_to_the_child` failed when the test ran
   under `&`. The test also leaves its child running when it fails, and that
   child kept a machine-wide build lock.
+
+- Support Express 4: its router has no `router` package, so the error hook
+  does not attach (decision 141).
+- Test that `axios`, `node-fetch`, and `got` go through the hooked `http`
+  module, and then move them from the unhooked I/O list in `compat.json`
+  to the hooked list.
+- Run `.github/workflows/compat.yml` on GitHub. Every entry passed locally
+  with the same runner, but the workflow itself has not run.
+- Capture the body when the Express middleware comes after a body parser,
+  from the parsed `req.body`, so an app that has it in the wrong place
+  still replays (decision 142).
 
 ## Decisions log
 
