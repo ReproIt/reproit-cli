@@ -144,6 +144,7 @@ mod tests {
     use crate::redact::Redactor;
     use crate::sink::{SPOOL_RETRY, Store, Uploader};
     use crate::test_support::http_input;
+    use crate::test_support::keys;
 
     fn id(text: &str) -> OperationId {
         OperationId::try_from(text.to_owned()).unwrap()
@@ -157,7 +158,13 @@ mod tests {
             sdk_version: "0".into(),
             fault: None,
         };
-        let uploader = Uploader::start(Store::Local(sink.into()), spool, SPOOL_RETRY, false);
+        let uploader = Uploader::start(
+            Store::Local(sink.into()),
+            spool,
+            SPOOL_RETRY,
+            false,
+            Some(keys().0.clone()),
+        );
         Recorder::new(
             settings,
             Redactor::new(reproit_record::config::Redact::default()),

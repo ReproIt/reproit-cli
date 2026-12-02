@@ -31,6 +31,7 @@ use crate::journal::{self, CrashReporter, Journal, Memory, Meta, Open, Record as
 use crate::memory::Cgroup;
 use crate::redact::Redactor;
 use crate::sample::{Sampler, path_digest};
+use crate::sink::seal::{PUBLIC_KEY, Seal};
 use crate::sink::{SPOOL_RETRY, Store, Uploader};
 
 /// A fault the SDK fault tests inject through `REPROIT_FAULT`.
@@ -153,6 +154,12 @@ impl Recorder {
         let sink = config.as_ref().and_then(|c| c.sink.as_ref());
         let store = Store::open(sink, root).map_err(|error| error.to_string())?;
         let wanted_store = Store::open(sink, root).ok();
+        let public_key = sink.and_then(|sink| sink.public_key.as_deref());
+        let seal = public_key.map(Seal::parse).transpose();
+        let seal = seal.map_err(|error| error.to_string())?;
+        if seal.is_none() {
+            eprintln!("reproit: {PUBLIC_KEY} is not set: captures are not uploaded or written");
+        }
         let fault = std::env::var("REPROIT_FAULT").ok().map(Value::String);
         let fault: Option<Fault> = fault.and_then(|name| serde_json::from_value(name).ok());
         let redact = config.map(|c| c.redact).unwrap_or_default();
@@ -164,7 +171,8 @@ impl Recorder {
             fault,
         };
         let spool = journal::dir().join("spool");
-        let uploader = Uploader::start(store, spool, SPOOL_RETRY, fault == Some(Fault::Sink));
+        let fault_sink = fault == Some(Fault::Sink);
+        let uploader = Uploader::start(store, spool, SPOOL_RETRY, fault_sink, seal);
         let mut recorder = Recorder::new(settings, redactor, uploader);
         recorder.wanted_store = wanted_store;
         Ok(recorder)
@@ -716,12 +724,13 @@ mod tests {
     }
 
     use reproit_record::config::JsonPath;
-    use reproit_record::{Body, ErrorIdentity, decode_capture, digest};
+    use reproit_record::{Body, ErrorIdentity, digest};
     use serde_json::json;
 
     use super::*;
     use crate::sink::Store;
     use crate::test_support::http_input;
+    use crate::test_support::{keys, opened};
 
     fn recorder(dir: &std::path::Path) -> Recorder {
         let settings = RecordSettings {
@@ -743,6 +752,7 @@ mod tests {
                 dir.join("spool"),
                 SPOOL_RETRY,
                 false,
+                Some(keys().0.clone()),
             ),
         )
     }
@@ -794,11 +804,16 @@ mod tests {
         }
         let failure = run(&recorder, "h9", 500, None).expect("failure is captured");
         let bytes = wait_for_file(&dir.path().join(format!("captures/{failure}.json")));
-        let capture = decode_capture(&bytes).unwrap();
+        let capture = opened(&bytes);
         assert_eq!(capture.label, Label::Failure);
         assert_eq!(capture.prefix.len(), 3);
         assert_eq!(capture.startup.id.as_str(), "startup");
-        assert!(!String::from_utf8(bytes).unwrap().contains("a@b.io"));
+        assert!(
+            !encode_capture(&capture)
+                .unwrap()
+                .windows(6)
+                .any(|w| w == b"a@b.io")
+        );
     }
 
     #[test]
@@ -861,7 +876,7 @@ mod tests {
             let mut found = found.map(|e| e.unwrap().path());
             let failure = |p: &PathBuf| p.file_name().unwrap().to_string_lossy().starts_with("f-");
             if let Some(path) = found.find(failure) {
-                return decode_capture(&wait_for_file(&path)).unwrap();
+                return opened(&wait_for_file(&path));
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -975,7 +990,13 @@ mod tests {
     /// A recorder with a journal in `dir/journal` and its spool there.
     fn journaled(dir: &std::path::Path, store: Store) -> Recorder {
         let mut recorder = recorder(dir);
-        recorder.uploader = Uploader::start(store, dir.join("journal/spool"), SPOOL_RETRY, false);
+        recorder.uploader = Uploader::start(
+            store,
+            dir.join("journal/spool"),
+            SPOOL_RETRY,
+            false,
+            Some(keys().0.clone()),
+        );
         let meta = journal::Meta {
             revision: "abcdef0".into(),
             runtime: "test".into(),

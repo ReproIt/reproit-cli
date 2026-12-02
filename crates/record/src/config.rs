@@ -95,10 +95,13 @@ named_enum!(SinkKind {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sink {
+    /// Without `kind` and `url`, captures stay in `.reproit/`.
+    #[serde(default = "local_kind")]
     pub kind: SinkKind,
     /// `s3://bucket/prefix`, `gs://bucket/prefix`,
     /// `azure://account/container/prefix`, or for `dir` a path or
     /// `dir://` and an absolute path.
+    #[serde(default = "local_url")]
     pub url: String,
     /// The endpoint of an emulator or an S3-compatible store, for example
     /// `MinIO`.
@@ -106,6 +109,16 @@ pub struct Sink {
     pub region: Option<String>,
     /// Days a capture stays, unless a triage item references it.
     pub retention_days: Option<u32>,
+    /// The age public key that the SDK seals each capture to.
+    pub public_key: Option<String>,
+}
+
+fn local_kind() -> SinkKind {
+    SinkKind::Dir
+}
+
+fn local_url() -> String {
+    ".reproit".into()
 }
 
 /// Where a sink keeps its objects. The names are checked, so they are safe
@@ -561,6 +574,17 @@ fields = ["$.email", "$.password"]
     }
 
     #[test]
+    fn a_sink_with_only_a_public_key_is_the_local_store() {
+        let text = "[app]\nstart = \"x\"\n[sink]\npublic_key = \"age1x\"\n";
+        let sink = Config::parse(text, "t").unwrap().sink.unwrap();
+        assert_eq!(
+            sink.location().unwrap(),
+            SinkLocation::Dir(".reproit".into())
+        );
+        assert_eq!(sink.public_key.as_deref(), Some("age1x"));
+    }
+
+    #[test]
     fn journal_mib_holds_at_and_beyond_its_bounds() {
         let parse = |mib: u32| {
             let text = format!("[app]\nstart = \"x\"\n[capture]\njournal_mib = {mib}\n");
@@ -582,6 +606,7 @@ fields = ["$.email", "$.password"]
             endpoint: None,
             region: None,
             retention_days: None,
+            public_key: None,
         };
         let azure = sink(SinkKind::Azure, "azure://acct/caps/a/b/");
         let expected = SinkLocation::Azure {

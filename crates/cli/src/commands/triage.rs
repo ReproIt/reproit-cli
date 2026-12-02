@@ -122,7 +122,8 @@ pub fn update(project: &Project, identity: &str, args: &Args) -> Result<Triage, 
     store.put(&format!("triage/{identity}.json"), &bytes)?;
     // The item references the group's captures, so no retention rule may
     // expire them.
-    prune::sweep(&store, &HashSet::from([identity.to_owned()]), None)?;
+    let triaged = HashSet::from([identity.to_owned()]);
+    prune::sweep(&store, &triaged, None, &mut sink::Keys::default())?;
     Ok(triage)
 }
 

@@ -31,6 +31,23 @@ pub(crate) mod test_support {
     };
     use serde_json::Value;
 
+    use crate::sink::seal::{Opener, Seal, generate};
+
+    /// A key pair made once per test run, so no private key is committed.
+    pub fn keys() -> &'static (Seal, Opener) {
+        static KEYS: std::sync::OnceLock<(Seal, Opener)> = std::sync::OnceLock::new();
+        KEYS.get_or_init(|| {
+            let (public, private) = generate();
+            let opener = Opener::parse(Some(&private)).unwrap();
+            (Seal::parse(&public).unwrap(), opener)
+        })
+    }
+
+    /// A capture the test seal sealed.
+    pub fn opened(sealed: &[u8]) -> Capture {
+        reproit_record::decode_capture(&keys().1.open(sealed).unwrap()).unwrap()
+    }
+
     pub fn http_input(method: &str, path: &str, body: Value) -> Input {
         let body = if body.is_null() {
             Body::Empty

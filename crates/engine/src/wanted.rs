@@ -134,7 +134,7 @@ fn remember(remembered: &mut HashSet<String>, key: String) {
 mod tests {
     use std::sync::OnceLock;
 
-    use reproit_record::{Body, Input, Label, OperationId, Outcome, Revision, decode_capture};
+    use reproit_record::{Body, Input, Label, OperationId, Outcome, Revision};
     use serde_json::json;
 
     use super::*;
@@ -143,6 +143,7 @@ mod tests {
     use crate::redact::Redactor;
     use crate::sink::{SPOOL_RETRY, Store, Uploader};
     use crate::test_support::http_input;
+    use crate::test_support::{keys, opened};
 
     fn id(text: &str) -> OperationId {
         OperationId::try_from(text.to_owned()).unwrap()
@@ -163,6 +164,7 @@ mod tests {
             dir.join("spool"),
             SPOOL_RETRY,
             false,
+            Some(keys().0.clone()),
         );
         let mut recorder = Recorder::new(
             settings,
@@ -222,7 +224,7 @@ mod tests {
         let capture_id = entry.capture.expect("the entry is answered");
         recorder.uploader().drain(Duration::from_secs(5));
         let key = format!("captures/{capture_id}.json");
-        let capture = decode_capture(&store.get(&key).unwrap().unwrap()).unwrap();
+        let capture = opened(&store.get(&key).unwrap().unwrap());
         assert!(capture.wanted);
         assert_eq!(capture.label, Label::Success);
         assert_eq!(capture.target.id.as_str(), "h2");

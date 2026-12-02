@@ -10,6 +10,7 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use reproit_engine::sink::seal::{PRIVATE_KEY, PUBLIC_KEY, generate};
 use reproit_record::config::{Config, FILE_NAME, JsonPath, Sink, SinkLocation};
 use serde_json::{Value, json};
 
@@ -157,6 +158,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         return Err(CliError::Usage(reason));
     };
     written.extend(ignore_local_store(dir)?);
+    let private_key = add_key(&dir.join(FILE_NAME))?;
     // An existing reproit.toml is the user's, with its own start command.
     if start.is_none() && written.iter().any(|path| path.ends_with(FILE_NAME)) {
         notes.push(NO_START);
@@ -166,6 +168,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let report = json!({
         "written": written, "start": start, "notes": notes, "unhooked": unhooked,
         "lifecycle": rule.as_ref().map(|(rule, apply)| json!({ "rule": rule, "apply": apply })),
+        "private_key": private_key,
     });
     Ok(print(json, &report, |_| {
         if let Some((rule, apply)) = rule {
@@ -182,6 +185,14 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         let warnings = unhooked.iter().map(|name| format!("warning: {name} {why}"));
         for line in wrote.chain(notes).chain(warnings) {
             println!("{line}");
+        }
+        if let Some(key) = &private_key {
+            println!(
+                "wrote {PUBLIC_KEY} in {FILE_NAME}. The SDK seals each capture to it.\n\
+                 The private key opens the captures. It is shown only now and is not saved:\n\
+                 export {PRIVATE_KEY}='{key}'\n\
+                 Keep it in a secret store and in the CI secret {PRIVATE_KEY}. Never commit it."
+            );
         }
     }))
 }
@@ -258,10 +269,10 @@ fn redact_fields(given: &[String]) -> Result<Vec<String>, CliError> {
 const NO_START: &str = "reproit.toml has no start command: add start = \"<the command that \
                         starts your server>\" under [app]";
 
-/// Without `[sink]` captures stay in `.reproit/captures/`, which a server
+/// Without a sink kind captures stay in `.reproit/captures/`, which a server
 /// in a container loses, so the file shows where to set one.
-const SINK_EXAMPLE: &str = "# Where captures go. Without [sink]: .reproit/captures/ on this machine.\n\
-                            # [sink]\n# kind = \"s3\"   # s3, gcs, azure, or dir\n\
+const SINK_EXAMPLE: &str = "# Where captures go. Without kind: .reproit/captures/ on this machine.\n\
+                            [sink]\n# kind = \"s3\"   # s3, gcs, azure, or dir\n\
                             # url = \"s3://my-bucket/my-app\"\n\
                             # endpoint = \"http://minio:9000\"   # MinIO and other S3 stores\n\n";
 
@@ -492,6 +503,35 @@ fn ignore_local_store(dir: &Path) -> Result<Vec<String>, CliError> {
     Ok(vec![".gitignore".into()])
 }
 
+/// Adds a new public key under `[sink]` when the config has none, and returns
+/// the private key. The result must parse, so a bad edit is never written.
+/// The file may still lack a start command, so it is read as plain TOML.
+fn add_key(path: &Path) -> Result<Option<String>, CliError> {
+    let text = read(path)?;
+    let table = |text: &str| -> Result<toml::Table, CliError> {
+        toml::from_str(text).map_err(|e| CliError::Config(e.to_string()))
+    };
+    if table(&text)?
+        .get("sink")
+        .and_then(|sink| sink.get("public_key"))
+        .is_some()
+    {
+        return Ok(None);
+    }
+    let (public, private) = generate();
+    let mut lines: Vec<String> = text.lines().map(|line| format!("{line}\n")).collect();
+    let at = lines.iter().position(|line| line.trim() == "[sink]");
+    let at = at.unwrap_or_else(|| {
+        lines.push("\n[sink]\n".into());
+        lines.len() - 1
+    });
+    lines.insert(at + 1, format!("public_key = \"{public}\"\n"));
+    let text = lines.concat();
+    table(&text)?;
+    std::fs::write(path, text).map_err(|e| CliError::io(path.display(), &e))?;
+    Ok(Some(private))
+}
+
 /// Writes a file only when it does not exist yet, so init never overwrites
 /// the user's work.
 fn write_new(path: &Path, text: &str) -> Result<Option<String>, CliError> {
@@ -630,7 +670,13 @@ mod tests {
             "{config}"
         );
         let with_start = config.replace("[app]\n", "[app]\nstart = \"node app.js\"\n");
-        assert!(Config::parse(&with_start, "t").is_ok());
+        let sink = Config::parse(&with_start, "t").unwrap().sink.unwrap();
+        let public_key = sink.public_key.clone().unwrap();
+        assert!(config.contains(&format!("[sink]\npublic_key = \"{public_key}\"\n# kind")));
+        assert_eq!(
+            sink.location().unwrap(),
+            SinkLocation::Dir(".reproit".into())
+        );
         assert_eq!(
             config_text(Some("cargo build"), Some("./target/debug/a \"b\""), &[]),
             format!(
@@ -638,6 +684,34 @@ mod tests {
                  {SINK_EXAMPLE}[compare]\nignore = []\n\n[redact]\nfields = []\n"
             )
         );
+    }
+
+    #[test]
+    fn init_adds_one_key_pair_and_keeps_an_existing_public_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let open = |private: &str| {
+            reproit_engine::sink::seal::Opener::parse(Some(private)).unwrap();
+        };
+        std::fs::write(
+            &path,
+            "[app]\nstart = \"x\"\n[sink]\nkind = \"dir\"\nurl = \"c\"",
+        )
+        .unwrap();
+        open(&add_key(&path).unwrap().unwrap());
+        let config = Config::load(&path).unwrap();
+        let sink = config.sink.unwrap();
+        assert!(sink.public_key.unwrap().starts_with("age1pq1"));
+        assert_eq!(sink.url, "c");
+        assert_eq!(add_key(&path).unwrap(), None, "a second run keeps the key");
+
+        std::fs::write(&path, "[app]\nstart = \"x\"\n").unwrap();
+        open(&add_key(&path).unwrap().unwrap());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("[app]\nstart = \"x\"\n\n[sink]\npublic_key = \"age1pq1"));
+        std::fs::write(&path, "[app\n").unwrap();
+        assert!(add_key(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[app\n");
     }
 
     /// Regression (step 13 adoption trial): `--redact` replaced the defaults,

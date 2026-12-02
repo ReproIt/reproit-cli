@@ -42,7 +42,12 @@ pub fn run(_args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let triaged: HashSet<String> = sink::names(&store, "triage/")?.into_iter().collect();
     let now = now_ms();
     let cutoff_ms = now.saturating_sub(u64::from(days) * DAY_MS);
-    let mut sweep = sweep(&store, &triaged, Some(cutoff_ms))?;
+    let mut sweep = sweep(
+        &store,
+        &triaged,
+        Some(cutoff_ms),
+        &mut sink::Keys::default(),
+    )?;
     for key in store.list("wanted/")? {
         let bytes = store.get(&key)?;
         let entry = bytes.and_then(|bytes| serde_json::from_slice::<Entry>(&bytes).ok());
@@ -59,18 +64,19 @@ pub fn run(_args: &Args, json: bool) -> Result<ExitCode, CliError> {
 
 /// Moves each failure under `captures/` whose error identity is in
 /// `triaged` to `triaged/`. With `cutoff_ms`, deletes the other captures
-/// that ended before it. A capture that does not decode is kept.
+/// that ended before it. A capture that opens but does not decode is kept.
 pub fn sweep(
     store: &Store,
     triaged: &HashSet<String>,
     cutoff_ms: Option<u64>,
+    keys: &mut sink::Keys,
 ) -> Result<Sweep, CliError> {
     let mut sweep = Sweep::default();
     for key in store.list("captures/")? {
         let Some(bytes) = store.get(&key)? else {
             continue;
         };
-        let Ok(capture) = decode_capture(&bytes) else {
+        let Ok(capture) = decode_capture(&keys.open(&bytes, &key)?) else {
             sweep.kept += 1;
             continue;
         };
@@ -98,9 +104,19 @@ pub fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
+    use reproit_engine::sink::seal::{Opener, Seal, generate};
     use reproit_record::{Body, Capture, ErrorIdentity, Outcome, encode_capture};
 
     use super::*;
+
+    /// A key pair made at run time, so no private key is committed.
+    static KEYS: LazyLock<(String, String)> = LazyLock::new(generate);
+
+    fn keys() -> sink::Keys {
+        sink::Keys(Some(Opener::parse(Some(&KEYS.1)).unwrap()))
+    }
 
     fn capture(id: &str, at_ms: u64, error: Option<&str>) -> Vec<u8> {
         // Any kept check of the example works as a base.
@@ -128,7 +144,8 @@ mod tests {
             Label::Success
         };
         capture.target.outcome = Outcome::new(500, vec![], Body::Empty, error);
-        encode_capture(&capture).unwrap()
+        let seal = Seal::parse(&KEYS.0).unwrap();
+        seal.seal(&encode_capture(&capture).unwrap()).unwrap()
     }
 
     #[test]
@@ -151,9 +168,11 @@ mod tests {
                 &capture("f-new", cutoff, Some("b.rs:2")),
             )
             .unwrap();
-        let triaged_key = decode_capture(&capture("x", 0, Some("a.rs:1"))).unwrap();
+        let opened = keys().open(&capture("x", 0, Some("a.rs:1")), "x").unwrap();
+        let triaged_key = decode_capture(&opened).unwrap();
         let triaged_key = triaged_key.target.outcome.error.unwrap().key();
-        let sweep = sweep(&store, &HashSet::from([triaged_key]), Some(cutoff)).unwrap();
+        let triaged = HashSet::from([triaged_key]);
+        let sweep = sweep(&store, &triaged, Some(cutoff), &mut keys()).unwrap();
         assert_eq!(sweep.moved, ["f-old"]);
         assert_eq!(sweep.deleted, ["captures/s-old.json"]);
         assert_eq!(sweep.kept, 2);
@@ -162,5 +181,13 @@ mod tests {
             ["captures/f-new.json", "captures/s-at.json"]
         );
         assert_eq!(store.list("triaged/").unwrap(), ["triaged/f-old.json"]);
+
+        let other = Opener::parse(Some(&generate().1)).unwrap();
+        let swept = super::sweep(&store, &triaged, None, &mut sink::Keys(Some(other)));
+        let text = swept.unwrap_err().to_string();
+        assert!(
+            text.contains("The key must match [sink] public_key"),
+            "{text}"
+        );
     }
 }

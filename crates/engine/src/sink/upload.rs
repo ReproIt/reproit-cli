@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use reproit_record::limits::{SPOOL_BYTES, UPLOAD_BYTES, UPLOAD_CAPTURES, UPLOAD_RETRIES};
 
 use self::spool::Spool;
+use super::seal::Seal;
 use super::{SinkError, Store};
 use crate::disk::Disk;
 
@@ -40,6 +41,8 @@ struct Shared {
     spool_full: AtomicBool,
     /// The worker runs `Store::check` before its next upload.
     check: AtomicBool,
+    /// Without a public key, nothing is written or uploaded.
+    seal: Option<Seal>,
 }
 
 #[derive(Default)]
@@ -75,9 +78,16 @@ enum Next {
 }
 
 impl Uploader {
-    pub fn start(store: Store, spool: PathBuf, retry: Duration, fault: bool) -> Uploader {
+    pub fn start(
+        store: Store,
+        spool: PathBuf,
+        retry: Duration,
+        fault: bool,
+        seal: Option<Seal>,
+    ) -> Uploader {
         let shared = Arc::new(Shared {
             spool: Spool::new(spool),
+            seal,
             ..Shared::default()
         });
         let worker = Arc::clone(&shared);
@@ -92,7 +102,12 @@ impl Uploader {
     /// Queues one capture. Returns false when it was dropped. After a drain
     /// started, the capture goes to the spool at once.
     pub fn submit(&self, key: String, bytes: Vec<u8>) -> bool {
-        let (item, shared) = (Arc::new((key, bytes)), &self.0);
+        let shared = &self.0;
+        let Some(Ok(bytes)) = shared.seal.as_ref().map(|seal| seal.seal(&bytes)) else {
+            shared.dropped.fetch_add(1, Relaxed);
+            return false;
+        };
+        let item = Arc::new((key, bytes));
         let mut queue = shared.lock();
         if queue.phase != Phase::Open {
             drop(queue);
@@ -154,6 +169,9 @@ impl Uploader {
     /// The worker checks the sink once and logs one line with the result.
     /// The app never waits for it.
     pub fn check_sink(&self) {
+        if self.0.seal.is_none() {
+            return;
+        }
         self.0.check.store(true, Relaxed);
         self.0.changed.notify_all();
     }
@@ -349,6 +367,7 @@ mod tests {
     use reproit_record::limits::UPLOAD_DRAIN;
 
     use super::*;
+    use crate::test_support::keys;
 
     fn wait_until(limit: Duration, done: impl Fn() -> bool) -> bool {
         let deadline = Instant::now() + limit;
@@ -447,15 +466,21 @@ mod tests {
     fn a_full_spool_drops_captures_and_says_so_once() {
         let dir = tempfile::tempdir().unwrap();
         let (store, _root) = stopped_store(dir.path());
-        let uploader = Uploader::start(store, dir.path().join("spool"), SPOOL_RETRY, false);
+        let uploader = Uploader::start(
+            store,
+            dir.path().join("spool"),
+            SPOOL_RETRY,
+            false,
+            Some(keys().0.clone()),
+        );
         uploader.drain(Duration::ZERO);
         let size = usize::try_from(SPOOL_BYTES / 4).unwrap();
         for index in 0..4 {
-            assert!(uploader.submit(format!("captures/{index}.json"), vec![0; size - 32]));
+            assert!(uploader.submit(format!("captures/{index}.json"), vec![0; size - 8192]));
         }
         assert!(!uploader.0.spool_full.load(Relaxed));
         // One more capture evicts the oldest.
-        assert!(uploader.submit("captures/4.json".into(), vec![0; size - 32]));
+        assert!(uploader.submit("captures/4.json".into(), vec![0; size - 8192]));
         assert!(uploader.0.spool_full.load(Relaxed));
         assert_eq!(uploader.dropped(), 1);
     }
@@ -464,7 +489,13 @@ mod tests {
     fn uploader_writes_and_counts() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::Local(dir.path().to_path_buf());
-        let uploader = Uploader::start(store, dir.path().join("spool"), SPOOL_RETRY, false);
+        let uploader = Uploader::start(
+            store,
+            dir.path().join("spool"),
+            SPOOL_RETRY,
+            false,
+            Some(keys().0.clone()),
+        );
         assert!(uploader.submit("captures/b.json".into(), b"{}".to_vec()));
         assert!(wait_until(Duration::from_secs(2), || uploader.uploaded() == 1));
         assert!(dir.path().join("captures/b.json").exists());
@@ -474,7 +505,13 @@ mod tests {
     fn uploader_drops_above_byte_limit() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::Local(dir.path().to_path_buf());
-        let uploader = Uploader::start(store, dir.path().join("spool"), SPOOL_RETRY, false);
+        let uploader = Uploader::start(
+            store,
+            dir.path().join("spool"),
+            SPOOL_RETRY,
+            false,
+            Some(keys().0.clone()),
+        );
         assert!(!uploader.submit("captures/big.json".into(), vec![0; UPLOAD_BYTES + 1]));
         assert_eq!(uploader.dropped(), 1);
     }
@@ -485,7 +522,7 @@ mod tests {
         let (store, root) = stopped_store(dir.path());
         let spool = dir.path().join("spool");
         let retry = Duration::from_millis(100);
-        let uploader = Uploader::start(store, spool.clone(), retry, false);
+        let uploader = Uploader::start(store, spool.clone(), retry, false, Some(keys().0.clone()));
         assert!(uploader.submit("captures/a.json".into(), b"{}".to_vec()));
         assert!(wait_until(Duration::from_secs(5), || uploader.spooled() == 1));
         assert_eq!((files(&spool), uploader.uploaded()), (1, 0));
@@ -496,11 +533,65 @@ mod tests {
     }
 
     #[test]
+    fn the_spool_and_the_store_hold_only_sealed_captures() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, root) = stopped_store(dir.path());
+        let spool = dir.path().join("spool");
+        let seal = Some(keys().0.clone());
+        let uploader = Uploader::start(store, spool.clone(), SPOOL_RETRY, false, seal);
+        assert!(uploader.submit("captures/a.json".into(), b"{\"token\":\"raw\"}".to_vec()));
+        assert_eq!(uploader.drain(Duration::ZERO), 1);
+        let file = std::fs::read_dir(&spool)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let text = std::fs::read(file).unwrap();
+        let sealed = text.strip_prefix(&b"captures/a.json\n"[..]).unwrap();
+        assert!(sealed.starts_with(b"age-encryption.org/v1\n"));
+        assert_eq!(keys().1.open(sealed).unwrap(), b"{\"token\":\"raw\"}");
+
+        std::fs::remove_file(&root).unwrap();
+        let again = Uploader::start(Store::Local(root.clone()), spool, SPOOL_RETRY, false, None);
+        assert!(wait_until(Duration::from_secs(5), || again.uploaded() == 1));
+        let stored = std::fs::read(root.join("captures/a.json")).unwrap();
+        assert_eq!(
+            stored, sealed,
+            "the spool upload sends the sealed bytes as they are"
+        );
+    }
+
+    #[test]
+    fn without_a_public_key_nothing_is_written_or_uploaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sink, spool) = (dir.path().join("sink"), dir.path().join("spool"));
+        let store = Store::Local(sink.clone());
+        let uploader = Uploader::start(store, spool.clone(), SPOOL_RETRY, false, None);
+        uploader.check_sink();
+        assert!(!uploader.submit("captures/a.json".into(), b"{}".to_vec()));
+        uploader.drain(Duration::from_millis(100));
+        assert!(!uploader.submit("captures/b.json".into(), b"{}".to_vec()));
+        assert_eq!((uploader.dropped(), uploader.uploaded()), (2, 0));
+        assert_eq!(
+            (files(&sink), files(&spool)),
+            (0, 0),
+            "no capture and no check object"
+        );
+    }
+
+    #[test]
     fn a_new_uploader_uploads_the_spool_at_start() {
         let dir = tempfile::tempdir().unwrap();
         let (store, root) = stopped_store(dir.path());
         let spool = dir.path().join("spool");
-        let first = Uploader::start(store, spool.clone(), SPOOL_RETRY, false);
+        let first = Uploader::start(
+            store,
+            spool.clone(),
+            SPOOL_RETRY,
+            false,
+            Some(keys().0.clone()),
+        );
         assert!(first.submit("captures/a.json".into(), b"{}".to_vec()));
         assert_eq!(first.drain(Duration::ZERO), 1);
         std::fs::remove_file(&root).unwrap();
@@ -509,6 +600,7 @@ mod tests {
             spool.clone(),
             SPOOL_RETRY,
             false,
+            Some(keys().0.clone()),
         );
         assert!(wait_until(Duration::from_secs(5), || second.uploaded() == 1));
         assert_eq!(files(&spool), 0);
@@ -519,7 +611,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::Local(dir.path().to_path_buf());
         let spool = dir.path().join("spool");
-        let uploader = Uploader::start(store, spool.clone(), SPOOL_RETRY, false);
+        let uploader = Uploader::start(
+            store,
+            spool.clone(),
+            SPOOL_RETRY,
+            false,
+            Some(keys().0.clone()),
+        );
         for index in 0..UPLOAD_CAPTURES {
             assert!(uploader.submit(format!("captures/{index}.json"), b"{}".to_vec()));
         }
@@ -541,7 +639,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (store, _root) = stopped_store(dir.path());
         let spool = dir.path().join("spool");
-        let uploader = Uploader::start(store, spool.clone(), SPOOL_RETRY, false);
+        let uploader = Uploader::start(
+            store,
+            spool.clone(),
+            SPOOL_RETRY,
+            false,
+            Some(keys().0.clone()),
+        );
         for index in 0..UPLOAD_CAPTURES {
             assert!(uploader.submit(format!("captures/{index}.json"), b"{}".to_vec()));
         }
@@ -578,7 +682,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::Local(dir.path().to_path_buf());
         let spool = dir.path().join("spool");
-        let uploader = Uploader::start(store, spool.clone(), SPOOL_RETRY, true);
+        let uploader = Uploader::start(
+            store,
+            spool.clone(),
+            SPOOL_RETRY,
+            true,
+            Some(keys().0.clone()),
+        );
         assert!(uploader.submit("captures/a.json".into(), b"{}".to_vec()));
         assert!(uploader.submit("captures/b.json".into(), b"{}".to_vec()));
         std::thread::sleep(Duration::from_millis(100));

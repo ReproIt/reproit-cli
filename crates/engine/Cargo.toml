@@ -9,6 +9,7 @@ version.workspace = true
 
 [dependencies]
 reproit-record.workspace = true
+age = { version = "0.13.0", default-features = false }
 aws-credential-types = "1.2.13"
 aws-sigv4 = "1.6.6"
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }

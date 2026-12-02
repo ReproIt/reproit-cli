@@ -7,6 +7,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use reproit_engine::sink::seal::{Opener, PRIVATE_KEY, PUBLIC_KEY, Seal};
 use reproit_engine::sink::{SinkError, Store};
 use reproit_record::config::{Config, FILE_NAME};
 use serde::{Deserialize, Serialize};
@@ -116,6 +117,9 @@ fn text(lockfile: &Path, dependencies: &[Dependency], store: &str, steps: &[Valu
         let name = step["step"].as_str().unwrap_or_default();
         println!("  {name:<6}  {}", error.as_deref().unwrap_or("ok"));
     }
+    if std::env::var_os(PRIVATE_KEY).is_none() {
+        println!("  unseal  not tested: {PRIVATE_KEY} is not set");
+    }
 }
 
 /// Each direct dependency with its status. A hooked library's version is in
@@ -181,7 +185,34 @@ fn test_sink(dir: &Path) -> (String, Steps) {
         Err(error) => return (name, open_failed(error.to_string())),
     };
     let text = |(step, r): (_, Result<_, SinkError>)| (step, r.map_err(|e| e.to_string()));
-    (name, store.check().into_iter().map(text).collect())
+    let mut steps: Steps = store.check().into_iter().map(text).collect();
+    let public_key = sink.and_then(|sink| sink.public_key.as_deref());
+    let sealed = public_key
+        .ok_or_else(|| SinkError::Seal(format!("{PUBLIC_KEY} is not set: run `reproit init`")));
+    let sealed = sealed.and_then(|key| sealed_round_trip(&store, &Seal::parse(key)?));
+    let opened = sealed
+        .as_ref()
+        .ok()
+        .filter(|_| std::env::var_os(PRIVATE_KEY).is_some());
+    let differs = || SinkError::Check("the opened object is different".into());
+    let opened = opened.map(|sealed| {
+        let plain = Opener::from_env()?.open(sealed)?;
+        (plain == SEALED_BODY).then_some(()).ok_or_else(differs)
+    });
+    steps.push(("seal", sealed.map(drop).map_err(|e| e.to_string())));
+    steps.extend(opened.map(|opened| ("unseal", opened.map_err(|e| e.to_string()))));
+    (name, steps)
+}
+
+const SEALED_BODY: &[u8] = b"{\"check\":\"sealed\"}";
+
+/// Writes a sealed test object, reads it back, and deletes it.
+fn sealed_round_trip(store: &Store, seal: &Seal) -> Result<Vec<u8>, SinkError> {
+    let key = format!("check/sealed-{}.json", std::process::id());
+    store.put(&key, &seal.seal(SEALED_BODY)?)?;
+    let read = store.get(&key)?;
+    store.delete(&key)?;
+    read.ok_or_else(|| SinkError::Check("the sealed object written is not found".into()))
 }
 
 /// The nearest lockfile at or above `dir`.
@@ -500,6 +531,31 @@ mod tests {
         let lock = r#"{"lockfileVersion": 3, "packages": {
             "node_modules/pg": {"version": "8.23.1"}, "node_modules/mongoose": {"version": "8.0.0"}}}"#;
         write(dir.path(), "package-lock.json", lock);
+        // Without a public key the SDK writes nothing, so the check fails.
+        assert_eq!(run(dir.path(), true).unwrap(), ExitCode::from(1));
+        let (_, steps) = test_sink(dir.path());
+        let seal = steps.iter().find(|(step, _)| *step == "seal").unwrap();
+        assert_eq!(
+            seal.1.as_ref().unwrap_err(),
+            "[sink] public_key is not set: run `reproit init`"
+        );
+        let public_key = reproit_engine::sink::seal::generate().0;
+        let config = format!("[app]\nstart = \"x\"\n[sink]\npublic_key = \"{public_key}\"\n");
+        write(dir.path(), FILE_NAME, &config);
+        let (_, steps) = test_sink(dir.path());
+        assert_eq!(
+            steps.iter().map(|(step, _)| *step).collect::<Vec<_>>()[4],
+            "seal"
+        );
+        assert!(steps.iter().all(|(_, result)| result.is_ok()), "{steps:?}");
+        assert!(
+            dir.path()
+                .join(".reproit/check")
+                .read_dir()
+                .unwrap()
+                .next()
+                .is_none()
+        );
         assert_eq!(run(dir.path(), true).unwrap(), ExitCode::SUCCESS);
         write(
             dir.path(),
