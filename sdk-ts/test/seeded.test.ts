@@ -6,13 +6,13 @@
 // (`sdk-ts/native/examples/replay_server.rs`). Needs `npm run build:native`.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Server } from "node:net";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { tempDir } from "./project.ts";
+import { projectWithApp, tempDir } from "./project.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..");
@@ -274,4 +274,44 @@ void test("seeded replay runs database and cache calls live", { skip: SKIP }, as
     postgres.server.close();
     redis.server.close();
   }
+});
+
+// The adoption trial's app cached `JSON.stringify(row)` in Redis. The capture
+// stores rows as canonical JSON with sorted keys, so replay must give the row
+// its recorded column order again, or the cache write differs from the
+// recording and plain replay fails.
+void test("replayed pg rows keep their column order", { skip: SKIP }, async () => {
+  const cli = join(target, "debug", `reproit${exe}`);
+  assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
+  const dir = projectWithApp(["pg", "redis"]);
+  const app = join(dir, "test", "fixtures", "products.ts");
+  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n`);
+  const port = await freePort();
+  const env = {
+    ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record",
+    DATABASE_URL: `postgres://reproit@127.0.0.1:${pgPort}/reproit`, REDIS_URL: `redis://127.0.0.1:${redisPort}`,
+  };
+  const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
+  let ids: string[] = [];
+  try {
+    let statuses: number[] = [];
+    for (let attempt = 0; attempt < 100 && statuses.length === 0; attempt += 1) {
+      try {
+        for (const path of ["/products/1", "/products/2"]) statuses.push((await fetch(`http://127.0.0.1:${port}${path}`)).status);
+      } catch {
+        statuses = [];
+        await pause(100);
+      }
+    }
+    assert.deepEqual(statuses, [200, 500]);
+    await captures(dir, 2);
+    ids = readdirSync(join(dir, ".reproit", "captures")).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5));
+  } finally {
+    child.kill();
+  }
+  const result = spawnSync(cli, ["check", "--json", ...ids], { cwd: dir, encoding: "utf8" });
+  const verdicts = JSON.parse(result.stdout) as { verdict: string; seeded: boolean }[];
+  // Plain replay, not the seeded fallback, must give these verdicts.
+  const plain = verdicts.map((v) => `${v.verdict} ${v.seeded ? "seeded" : "plain"}`).sort();
+  assert.deepEqual(plain, ["same plain", "still_fails plain"], result.stdout);
 });
