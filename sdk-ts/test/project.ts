@@ -61,14 +61,15 @@ function packageClosure(names: string[]): Set<string> {
 /** A temporary project that holds the fixture app, the SDK, and the
  * packages the app imports, in the layout of `sdk-ts`. The Windows
  * AppContainer reads only the project (decision 43), so nothing may load
- * from outside it. */
-export function projectWithApp(): string {
+ * from outside it. `packages` are the packages the app imports beyond the
+ * frameworks and `jsonwebtoken`. */
+export function projectWithApp(packages: string[] = []): string {
   const dir = tempDir("reproit-sdk-project-");
   for (const part of ["package.json", "src", "native", join("test", "fixtures")]) {
     cpSync(join(sdk, part), join(dir, part), { recursive: true });
   }
   const modules = join(sdk, "node_modules");
-  for (const found of packageClosure(["express", "fastify", "jsonwebtoken"])) {
+  for (const found of packageClosure(["express", "fastify", "jsonwebtoken", ...packages])) {
     // A nested package is copied with the top-level package that holds it.
     const [first = "", second = ""] = relative(modules, found).split(sep);
     const top = first.startsWith("@") ? join(first, second) : first;

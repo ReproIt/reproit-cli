@@ -146,6 +146,45 @@ impl Store {
         keys.sort();
         Ok(keys)
     }
+
+    /// Writes, reads, lists, and deletes one test object under `check/`, so
+    /// a sink problem shows at setup and not after the first bug.
+    pub fn check(&self) -> Vec<(&'static str, Result<(), SinkError>)> {
+        let mut random = [0_u8; 8];
+        let _ = getrandom::fill(&mut random);
+        let key = format!("check/{}.json", hex::encode(random));
+        let body = format!("{{\"check\":\"{key}\"}}");
+        let kind = match self {
+            Store::Local(_) => "dir",
+            Store::Remote(store) => store.0,
+        };
+        let fail = |method: &str, reason: &str| {
+            Err(SinkError::Request(
+                kind,
+                method.into(),
+                key.clone(),
+                reason.into(),
+            ))
+        };
+        let write = self.put(&key, body.as_bytes());
+        let read = match self.get(&key) {
+            Ok(Some(bytes)) if bytes == body.as_bytes() => Ok(()),
+            Ok(Some(_)) => fail("GET", "the object read back is not the object written"),
+            Ok(None) => fail("GET", "the object written is missing"),
+            Err(error) => Err(error),
+        };
+        let list = match self.list("check/") {
+            Ok(keys) if keys.contains(&key) => Ok(()),
+            Ok(_) => fail("LIST", "the list does not hold the object written"),
+            Err(error) => Err(error),
+        };
+        vec![
+            ("write", write),
+            ("read", read),
+            ("list", list),
+            ("delete", self.delete(&key)),
+        ]
+    }
 }
 
 impl RemoteStore {
@@ -227,5 +266,25 @@ mod tests {
         assert_eq!(store.get("captures/a.json").unwrap(), None);
         assert!(store.put("../x.json", b"{}").is_err());
         assert!(store.put("captures/../../x.json", b"{}").is_err());
+    }
+
+    #[test]
+    fn check_writes_reads_lists_and_deletes_one_object() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::Local(dir.path().to_path_buf());
+        let steps = store.check();
+        let names: Vec<_> = steps.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, ["write", "read", "list", "delete"]);
+        assert!(steps.iter().all(|(_, result)| result.is_ok()), "{steps:?}");
+        assert_eq!(store.list("check/").unwrap(), [] as [String; 0]);
+        // A store that cannot be written fails each step that needs the object.
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        let steps = Store::Local(file).check();
+        // Windows reports the missing object on delete, which is not an error.
+        assert!(
+            steps[..3].iter().all(|(_, result)| result.is_err()),
+            "{steps:?}"
+        );
     }
 }

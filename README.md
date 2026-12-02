@@ -110,6 +110,38 @@ async fn list(State(state): State<AppState>) -> Result<Json<Vec<Item>>, AppError
 | `jsonwebtoken`, `argon2` | `reproit::crypto::jwt_encode`, `jwt_decode`, `argon2_hash`, `argon2_verify` |
 | `axum::serve` | `reproit::serve` |
 
+## Supported libraries
+
+CI tests each hooked library at the oldest and newest version below, and
+`reproit init --check` warns when your version is older or has a newer major
+version.
+
+<!-- compat-table:start -->
+| SDK | Library | Oldest tested | Newest tested |
+|---|---|---|---|
+| Node.js | `@prisma/adapter-pg` (through `pg`) | 6.6.0 | 7.10.1 |
+| Node.js | `argon2` | 0.44.0 | 0.45.2 |
+| Node.js | `bcrypt` | 5.1.0 | 6.0.0 |
+| Node.js | `express` | 5.0.0 | 5.3.0 |
+| Node.js | `fastify` | 4.0.0 | 5.12.8 |
+| Node.js | `ioredis` | 5.2.5 | 6.1.0 |
+| Node.js | `jsonwebtoken` | 8.0.0 | 9.0.3 |
+| Node.js | `pg` | 8.0.3 | 8.23.1 |
+| Node.js | `pino` | 9.0.0 | 10.4.0 |
+| Node.js | `redis` | 5.0.0 | 6.4.0 |
+| Node.js | `winston` | 3.10.0 | 3.19.0 |
+| Rust | `argon2` | 0.5.3 | 0.5.3 |
+| Rust | `axum` | 0.8.9 | 0.8.9 |
+| Rust | `chrono` | 0.4.45 | 0.4.45 |
+| Rust | `jsonwebtoken` | 10.4.0 | 10.4.0 |
+| Rust | `redis` | 1.8.3 | 1.8.3 |
+| Rust | `reqwest` | 0.13.4 | 0.13.5 |
+| Rust | `sqlx` | 0.8.6 | 0.8.6 |
+| Rust | `tokio` | 1.53.1 | 1.54.1 |
+| Rust | `tracing-subscriber` | 0.3.0 | 0.3.23 |
+| Rust | `uuid` | 1.24.0 | 1.29.3 |
+<!-- compat-table:end -->
+
 ## The revision
 
 Each capture names the git commit that recorded it, so the project must be

@@ -1,0 +1,43 @@
+{
+  "$comment": "The libraries each SDK hooks, with the oldest and newest version CI tests (.github/workflows/compat.yml), and the libraries that do I/O no hook records. reproit init --check and the README table read this file. A version is in range from oldest up to the next breaking version after newest.",
+  "rust": {
+    "hooked": {
+      "argon2": { "oldest": "0.5.3", "newest": "0.5.3", "test": "roundtrip", "io": false },
+      "axum": { "oldest": "0.8.9", "newest": "0.8.9", "test": "roundtrip", "io": true },
+      "chrono": { "oldest": "0.4.45", "newest": "0.4.45", "test": "roundtrip", "io": false },
+      "jsonwebtoken": { "oldest": "10.4.0", "newest": "10.4.0", "test": "roundtrip", "io": false },
+      "redis": { "oldest": "1.8.3", "newest": "1.8.3", "test": "seeded", "io": true },
+      "reqwest": { "oldest": "0.13.4", "newest": "0.13.5", "test": "journal_privacy", "io": true },
+      "sqlx": { "oldest": "0.8.6", "newest": "0.8.6", "test": "seeded", "io": true },
+      "tokio": { "oldest": "1.53.1", "newest": "1.54.1", "test": "roundtrip", "io": true },
+      "tracing-subscriber": { "oldest": "0.3.0", "newest": "0.3.23", "test": "roundtrip", "io": false },
+      "uuid": { "oldest": "1.24.0", "newest": "1.29.3", "test": "roundtrip", "io": false }
+    },
+    "unhooked_io": [
+      "aws-config", "aws-sdk-s3", "diesel", "fred", "hyper", "isahc", "lapin", "mongodb",
+      "mysql_async", "rdkafka", "sea-orm", "surf", "tokio-postgres", "tonic", "ureq"
+    ]
+  },
+  "node": {
+    "hooked": {
+      "@prisma/adapter-pg": {
+        "oldest": "6.6.0", "newest": "7.10.1", "test": "test/compat/prisma-adapter-pg.test.ts",
+        "io": true, "via": "pg", "covers": "@prisma/client"
+      },
+      "argon2": { "oldest": "0.44.0", "newest": "0.45.2", "test": "test/compat/argon2.test.ts", "io": false },
+      "bcrypt": { "oldest": "5.1.0", "newest": "6.0.0", "test": "test/compat/bcrypt.test.ts", "io": false },
+      "express": { "oldest": "5.0.0", "newest": "5.3.0", "test": "test/roundtrip.test.ts", "io": true },
+      "fastify": { "oldest": "4.0.0", "newest": "5.12.8", "test": "test/roundtrip.test.ts", "io": true },
+      "ioredis": { "oldest": "5.2.5", "newest": "6.1.0", "test": "test/seeded.test.ts", "io": true },
+      "jsonwebtoken": { "oldest": "8.0.0", "newest": "9.0.3", "test": "test/roundtrip.test.ts", "io": false },
+      "pg": { "oldest": "8.0.3", "newest": "8.23.1", "test": "test/seeded.test.ts", "io": true },
+      "pino": { "oldest": "9.0.0", "newest": "10.4.0", "test": "test/log.test.ts", "io": false },
+      "redis": { "oldest": "5.0.0", "newest": "6.4.0", "test": "test/seeded.test.ts", "io": true },
+      "winston": { "oldest": "3.10.0", "newest": "3.19.0", "test": "test/log.test.ts", "io": false }
+    },
+    "unhooked_io": [
+      "@grpc/grpc-js", "@prisma/client", "amqplib", "axios", "better-sqlite3", "got", "kafkajs",
+      "mongodb", "mongoose", "mysql2", "node-fetch", "nodemailer", "sqlite3"
+    ]
+  }
+}
