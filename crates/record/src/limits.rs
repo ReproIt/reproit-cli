@@ -34,6 +34,9 @@ pub const JOURNAL_MIN_BYTES: u64 = 8 * 1024 * 1024;
 /// Secrets the journal redactor of one process keeps to search for. When
 /// full, the oldest secret from a request is forgotten first.
 pub const JOURNAL_SECRETS: usize = 4_096;
+/// How often record mode tries again to write a journal or spool directory
+/// that it could not write, such as on a full disk.
+pub const DISK_RETRY: Duration = Duration::from_secs(30);
 /// How often a process looks for wanted requests in the sink.
 pub const WANTED_INTERVAL: Duration = Duration::from_secs(30);
 /// How long `reproit want` waits for an instance to upload the request.

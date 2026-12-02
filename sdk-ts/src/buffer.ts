@@ -86,6 +86,10 @@ function keep(list: Kept[], bytes: number, finished: Finished): number {
   return bytes;
 }
 
+export function finishedStartup(): Finished | null {
+  return startup;
+}
+
 export function finish(finished: Finished): void {
   if (finished.id === "startup") {
     startup = finished;

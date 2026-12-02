@@ -13,7 +13,7 @@ import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { finish, Lazy, opened } from "./buffer.ts";
+import { finish, type Finished, finishedStartup, Lazy, opened } from "./buffer.ts";
 import { type JournalWriter, openJournal } from "./journal.ts";
 import { redacted } from "./redact.ts";
 import { type Call, EMPTY_BODY, type ErrorIdentity, type Mode, native, type RawOutcome, SDK_VERSION } from "./engine.ts";
@@ -109,6 +109,7 @@ export function init(revision: string): Mode {
   startup = newContext("startup", "startup");
   if (mode === "record") {
     guarded(() => (journalWriter = openJournal()));
+    if (!journalWriter) pollJournal();
     // A process that exits with code 0 ended cleanly: its journal holds no
     // crash, and it is deleted when nothing in it is unfinished.
     process.once("exit", (code) => {
@@ -145,6 +146,37 @@ function journal(record: { t: string; [field: string]: unknown }): void {
   } catch {
     // The record is lost; the app is not affected.
   }
+}
+
+/** How often the SDK looks for a journal that the engine could not create at
+ * start (a full disk) and made later on its own thread. Only while there is
+ * none, so a request never pays for it. */
+const JOURNAL_POLL_MS = 1_000;
+
+function pollJournal(): void {
+  const timer = real.setTimeout(() => {
+    const done = finishedStartup();
+    // Picked up after startup, so the startup operation is written first.
+    guarded(() => {
+      if (done) journalWriter = openJournal();
+    });
+    if (!done || !journalWriter) {
+      pollJournal();
+      return;
+    }
+    guarded(() => journalFinished(done));
+    guarded(() => journalWriter?.endStartup());
+  }, JOURNAL_POLL_MS);
+  timer.unref();
+}
+
+/** Journals an operation that finished before the journal existed. */
+function journalFinished(op: Finished): void {
+  journal({ t: "begin", id: op.id, name: op.name, parent: op.parent, input: op.input, at_us: op.span.start_us });
+  for (const effect of op.effects as (Call & { result: unknown })[]) {
+    journal({ t: "effect", id: op.id, call: { kind: effect.kind, call: effect.call }, result: journaled(effect.result) });
+  }
+  journal({ t: "end", id: op.id, status: op.outcome.status, error: op.outcome.error, at_us: op.span.end_us });
 }
 
 /** Record mode: journals the start of an operation, so a crash during it
@@ -201,9 +233,13 @@ export function recordEffect(context: OpContext, call: Call, result: unknown): v
     return;
   }
   context.effects.push({ kind: call.kind, call: call.call, result, at_us: nowUs() });
+  journal({ t: "effect", id: context.id, call, result: journaled(result) });
+}
+
+/** A result as the journal stores it: a lazy one is encoded now. */
+function journaled(result: unknown): unknown {
   const wire = result as { ok?: unknown };
-  const journaled = wire.ok instanceof Lazy ? { ok: wire.ok.value() } : result;
-  journal({ t: "effect", id: context.id, call, result: journaled });
+  return wire.ok instanceof Lazy ? { ok: wire.ok.value() } : result;
 }
 
 export function markIncomplete(context: OpContext, reason: string): void {

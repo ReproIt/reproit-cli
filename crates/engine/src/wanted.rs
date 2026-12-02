@@ -10,14 +10,14 @@ use std::panic::AssertUnwindSafe;
 use std::time::Duration;
 
 use reproit_record::CaptureId;
-use reproit_record::limits::{ID_CHARS, WANT_WAIT, WANTED_ENTRIES, WANTED_INTERVAL};
+use reproit_record::limits::{DISK_RETRY, ID_CHARS, WANT_WAIT, WANTED_ENTRIES, WANTED_INTERVAL};
 use serde::{Deserialize, Serialize};
 
 use crate::buffer::{Recorder, now_ms};
 use crate::journal;
 
-/// A shorter check interval, for tests. Values outside 100 ms to
-/// `WANTED_INTERVAL` are ignored.
+/// A shorter interval for the wanted check and the disk retry, for tests.
+/// Values outside 100 ms to `WANTED_INTERVAL` are ignored.
 pub const ENV_INTERVAL: &str = "REPROIT_WANTED_INTERVAL_MS";
 const SHORTEST_INTERVAL: Duration = Duration::from_millis(100);
 /// Keys of answered or expired entries that a process remembers.
@@ -64,19 +64,21 @@ pub fn interval(setting: Option<&str>) -> Duration {
 }
 
 impl Recorder {
-    /// Starts the thread that answers wanted requests, when this process has
-    /// a journal and a sink. Both SDKs call it once in record mode.
+    /// Starts the thread that answers wanted requests, and at the same
+    /// interval, at most `DISK_RETRY`, tries again to write a journal
+    /// directory that could not be written (`retry_disk`). Both SDKs call it
+    /// once in record mode.
     pub fn watch_wanted(&'static self) {
-        if self.journal().is_none() || self.wanted_store.is_none() {
-            return;
-        }
         let every = interval(std::env::var(ENV_INTERVAL).ok().as_deref());
         let watch = move || {
             let mut remembered = HashSet::new();
             loop {
-                std::thread::sleep(every);
+                std::thread::sleep(every.min(DISK_RETRY));
                 // A fault here must never end the app.
-                let check = AssertUnwindSafe(|| self.answer_wanted(&mut remembered));
+                let check = AssertUnwindSafe(|| {
+                    self.retry_disk();
+                    self.answer_wanted(&mut remembered)
+                });
                 let _ = std::panic::catch_unwind(check);
             }
         };
@@ -130,6 +132,8 @@ fn remember(remembered: &mut HashSet<String>, key: String) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::OnceLock;
+
     use reproit_record::{Body, Input, Label, OperationId, Outcome, Revision, decode_capture};
     use serde_json::json;
 
@@ -169,7 +173,8 @@ mod tests {
             started_at_ms: 1,
             memory_limit_bytes: None,
         };
-        recorder.journal = Some(Journal::create(&dir.join("journal"), &meta, 32 << 20).unwrap());
+        recorder.journal =
+            OnceLock::from(Journal::create(&dir.join("journal"), &meta, 32 << 20).unwrap());
         recorder.wanted_store = Some(Store::Local(sink));
         let ok = || Outcome::new(200, vec![], Body::Empty, None);
         recorder.begin(id("startup"), "startup".into(), None, Input::Startup {});
