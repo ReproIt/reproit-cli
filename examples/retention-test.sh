@@ -75,7 +75,9 @@ prune_on dir "sink"
 # --- Lifecycle rules ----------------------------------------------------------
 LC="$WORK/lifecycle"
 mkdir -p "$LC"
-printf '[package]\nname = "lc"\nversion = "0.1.0"\n' > "$LC/Cargo.toml"
+# A package.json project: init then only prints the rule. A Cargo.toml would
+# start the Rust edit pass (clippy), which needs a real crate.
+printf '{"name":"lc","private":true}\n' > "$LC/package.json"
 rule() { # KIND URL [ENDPOINT]: the rule that init prints
   printf '[app]\nstart = "x"\n\n[sink]\nkind = "%s"\nurl = "%s"\n' "$1" "$2" > "$LC/reproit.toml"
   [ -n "${3:-}" ] && printf 'endpoint = "%s"\n' "$3" >> "$LC/reproit.toml"
