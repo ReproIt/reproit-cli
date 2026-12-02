@@ -66,7 +66,7 @@ W=~/$WORK
 build() {
   local variant="\$1" image="\$2" setup="\$3" flags="\$4"
   mkdir -p "\$W/target-\$variant" "\$W/registry-\$variant" "\$W/out/linux-$arch-\$variant"
-  docker run --rm --pull always -v "\$W/src:/src:ro,z" -v "\$W/target-\$variant:/target:z" \
+  docker run --rm --network host --pull always -v "\$W/src:/src:ro,z" -v "\$W/target-\$variant:/target:z" \
     -v "\$W/registry-\$variant:/usr/local/cargo/registry:z" -v "\$W/out:/out:z" -w /src \
     -e CARGO_TARGET_DIR=/target -e CARGO_PROFILE_RELEASE_STRIP=symbols -e RUSTFLAGS="\$flags" \
     "\$image" sh -c "\$setup
