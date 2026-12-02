@@ -6,7 +6,7 @@ use hmac::{KeyInit, Mac};
 use reproit_record::config::Sink;
 use reqwest::Method;
 
-use super::http::{self, Cached, Env, Fetched, Response, encode, http_url, param, xml_values};
+use super::http::{self, Cached, Env, Fetched, Response, encode, env_url, http_url, xml_values};
 use super::{Opened, Page, Remote};
 
 const API_VERSION: &str = "2021-08-06";
@@ -29,7 +29,6 @@ struct AzureStore {
     endpoint: String,
     account: String,
     container: String,
-    env: Env,
     auth: Cached<Auth>,
 }
 
@@ -39,15 +38,14 @@ pub(super) fn open(sink: &Sink, account: String, container: String, env: Env) ->
         endpoint,
         account,
         container,
-        env,
-        auth: Cached::new("Azure"),
+        auth: Cached::new("Azure", env),
     }))
 }
 
 impl AzureStore {
     /// One request to the container (`name` is `None`) or to a blob.
     fn send(&self, verb: &Method, name: Option<&str>, query: Query, body: &[u8]) -> Response {
-        let auth = self.auth.get(|| azure_auth(&self.env))?;
+        let auth = self.auth.get(azure_auth)?;
         let blob = name.map(|name| format!("/{}", encode(name, true)));
         let path = format!("/{}{}", self.container, blob.unwrap_or_default());
         let encoded = |(name, value): &(&str, &str)| format!("{name}={}", encode(value, false));
@@ -61,8 +59,8 @@ impl AzureStore {
         let request = http::client()?.request(verb.clone(), url.trim_end_matches('?'));
         let request = request.header("x-ms-date", &date);
         let mut request = request.header("x-ms-version", API_VERSION);
-        let put = *verb == Method::PUT;
-        if put {
+        let put_length = (*verb == Method::PUT).then_some(body.len());
+        if put_length.is_some() {
             let blob = request.header("x-ms-blob-type", "BlockBlob");
             let typed = blob.header("content-type", "application/json");
             request = typed.body(body.to_vec());
@@ -70,47 +68,35 @@ impl AzureStore {
         let authorization = match &auth {
             Auth::Sas(_) => return http::send(request, http::OBJECT_BYTES),
             Auth::Bearer(token) => token.clone(),
+            // The `SharedKey` authorization. Only `x-ms-blob-type` is added
+            // on a PUT, and it sorts first among the `x-ms-` headers.
             Auth::Key(key) => {
-                self.shared_key(key, verb, &path, query, &date, put.then_some(body.len()))?
+                let (content_type, blob_type) = match put_length {
+                    None => ("", ""),
+                    Some(_) => ("application/json", "x-ms-blob-type:BlockBlob\n"),
+                };
+                // A zero length is signed as an empty string.
+                let length = put_length.filter(|n| *n > 0).map(|n| n.to_string());
+                let length = length.unwrap_or_default();
+                // A path-style endpoint (Azurite) has the account in its path too.
+                let account_path = self.endpoint.splitn(4, '/').nth(3).unwrap_or_default();
+                let slash = if account_path.is_empty() { "" } else { "/" };
+                let mut resource = format!("/{}{slash}{account_path}{path}", self.account);
+                let pair = |(name, value): &(&str, &str)| format!("\n{name}:{value}");
+                resource.extend(query.iter().map(pair));
+                let to_sign = format!(
+                    "{verb}\n\n\n{length}\n\n{content_type}\n\n\n\n\n\n\n{blob_type}\
+                     x-ms-date:{date}\nx-ms-version:{API_VERSION}\n{resource}"
+                );
+                let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(key)
+                    .map_err(|_| "the account key is not valid".to_owned())?;
+                mac.update(to_sign.as_bytes());
+                let signature = STANDARD.encode(mac.finalize().into_bytes());
+                format!("SharedKey {}:{signature}", self.account)
             }
         };
         let request = request.header("authorization", authorization);
         http::send(request, http::OBJECT_BYTES)
-    }
-
-    /// The `SharedKey` authorization. Only `x-ms-blob-type` is added on a
-    /// PUT, and it sorts first among the `x-ms-` headers.
-    fn shared_key(
-        &self,
-        key: &[u8],
-        verb: &Method,
-        path: &str,
-        query: Query,
-        date: &str,
-        put_length: Option<usize>,
-    ) -> Result<String, String> {
-        let (content_type, blob_type) = match put_length {
-            None => ("", ""),
-            Some(_) => ("application/json", "x-ms-blob-type:BlockBlob\n"),
-        };
-        // A zero length is signed as an empty string.
-        let length = put_length.filter(|n| *n > 0).map(|n| n.to_string());
-        let length = length.unwrap_or_default();
-        // A path-style endpoint (Azurite) has the account in its path too.
-        let account_path = self.endpoint.splitn(4, '/').nth(3).unwrap_or_default();
-        let slash = if account_path.is_empty() { "" } else { "/" };
-        let mut resource = format!("/{}{slash}{account_path}{path}", self.account);
-        let pair = |(name, value): &(&str, &str)| format!("\n{name}:{value}");
-        resource.extend(query.iter().map(pair));
-        let to_sign = format!(
-            "{verb}\n\n\n{length}\n\n{content_type}\n\n\n\n\n\n\n{blob_type}\
-             x-ms-date:{date}\nx-ms-version:{API_VERSION}\n{resource}"
-        );
-        let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(key)
-            .map_err(|_| "the account key is not valid".to_owned())?;
-        mac.update(to_sign.as_bytes());
-        let signature = STANDARD.encode(mac.finalize().into_bytes());
-        Ok(format!("SharedKey {}:{signature}", self.account))
     }
 }
 
@@ -150,7 +136,7 @@ fn azure_auth(env: &Env) -> Fetched<Auth> {
         let key = key.map_err(|_| "AZURE_STORAGE_KEY is not base64")?;
         return Ok((Auth::Key(key), None));
     }
-    let client_id = param("client_id", env("AZURE_CLIENT_ID").as_deref());
+    let client_id = http::param("client_id", env("AZURE_CLIENT_ID").as_deref());
     let query = format!("resource={RESOURCE}{client_id}");
     let request = if let (Some(endpoint), Some(header)) =
         (env("IDENTITY_ENDPOINT"), env("IDENTITY_HEADER"))
@@ -160,9 +146,7 @@ fn azure_auth(env: &Env) -> Fetched<Auth> {
         let url = format!("{endpoint}?api-version=2019-08-01&{query}");
         http::client()?.get(url).header("x-identity-header", header)
     } else {
-        let host = env("AZURE_POD_IDENTITY_AUTHORITY_HOST");
-        let host = host.unwrap_or_else(|| "http://169.254.169.254".into());
-        let host = http_url("AZURE_POD_IDENTITY_AUTHORITY_HOST", &host)?;
+        let host = env_url(env, "AZURE_POD_IDENTITY_AUTHORITY_HOST", http::IMDS)?;
         let url = format!("{host}/metadata/identity/oauth2/token?api-version=2018-02-01&{query}");
         http::client()?.get(url).header("metadata", "true")
     };

@@ -119,8 +119,7 @@ impl Uploader {
         rest.extend(queue.in_flight.take());
         queue.bytes = 0;
         changed.notify_all();
-        let spooling = |q: &mut Queue| q.spooling;
-        drop(changed.wait_timeout_while(queue, SPOOL_WRITE, spooling));
+        drop(changed.wait_timeout_while(queue, SPOOL_WRITE, |q| q.spooling));
         rest.iter().filter(|item| shared.spool_item(item)).count()
     }
 

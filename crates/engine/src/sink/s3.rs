@@ -10,7 +10,7 @@ use reproit_record::config::Sink;
 use reqwest::Method;
 
 use super::http::{self, Cached, Env, Expiring, Response, credential, encode, http_url, param};
-use super::http::{Fetched, xml_values};
+use super::http::{Fetched, env_url, xml_values};
 use super::{Opened, Page, Remote};
 
 type Found = Fetched<Credentials>;
@@ -20,27 +20,24 @@ type Found = Fetched<Credentials>;
 struct S3Store {
     bucket_url: String,
     region: String,
-    env: Env,
     credentials: Cached<Credentials>,
 }
 
 pub(super) fn open(sink: &Sink, bucket: &str, env: Env) -> Opened {
-    let region = (sink.region.clone())
-        .or_else(|| env("AWS_REGION"))
-        .or_else(|| env("AWS_DEFAULT_REGION"))
-        .unwrap_or_else(|| "us-east-1".into());
+    let region = sink.region.clone().or_else(|| env("AWS_REGION"));
+    let region = region.or_else(|| env("AWS_DEFAULT_REGION"));
+    let region = region.unwrap_or_else(|| "us-east-1".into());
     let endpoint = http::endpoint(sink, &format!("https://s3.{region}.amazonaws.com"))?;
     Ok(Box::new(S3Store {
         bucket_url: format!("{endpoint}/{bucket}"),
         region,
-        env,
-        credentials: Cached::new("AWS"),
+        credentials: Cached::new("AWS", env),
     }))
 }
 
 impl S3Store {
     fn send(&self, method: &Method, url: &str, body: &[u8]) -> Response {
-        let fetch = || aws_credentials(&self.env, &self.region);
+        let fetch = |env: &Env| aws_credentials(env, &self.region);
         let identity = self.credentials.get(fetch)?.into();
         let mut settings = SigningSettings::default();
         settings.payload_checksum_kind = PayloadChecksumKind::XAmzSha256;
@@ -95,9 +92,8 @@ fn aws_credentials(env: &Env, region: &str) -> Found {
         return ecs_credentials(env, &http_url("AWS_CONTAINER_CREDENTIALS_FULL_URI", &full)?);
     }
     if let Some(path) = env("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI") {
-        if !path.starts_with('/') {
-            return Err("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI is not a path".into());
-        }
+        let path = path.starts_with('/').then_some(path);
+        let path = path.ok_or("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI is not a path")?;
         return ecs_credentials(env, &format!("http://169.254.170.2{path}"));
     }
     if env("AWS_EC2_METADATA_DISABLED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
@@ -148,10 +144,8 @@ fn profile(env: &Env) -> Result<Option<Expiring<Credentials>>, String> {
 /// EKS: trade the service account token for role credentials at STS.
 fn web_identity(env: &Env, file: &str, role: &str, region: &str) -> Found {
     let token = encode(http::read_small(file)?.trim(), false);
-    let sts = match env("AWS_ENDPOINT_URL_STS") {
-        Some(url) => http_url("AWS_ENDPOINT_URL_STS", &url)?,
-        None => format!("https://sts.{region}.amazonaws.com"),
-    };
+    let sts = format!("https://sts.{region}.amazonaws.com");
+    let sts = env_url(env, "AWS_ENDPOINT_URL_STS", &sts)?;
     let session = env("AWS_ROLE_SESSION_NAME").unwrap_or_else(|| "reproit".into());
     let (role, session) = (encode(role, false), encode(&session, false));
     let form = format!(
@@ -189,10 +183,7 @@ fn ecs_credentials(env: &Env, url: &str) -> Found {
 
 /// EC2 `IMDSv2`: a session token first, then the credentials of the role.
 fn imds(env: &Env) -> Found {
-    let base = match env("AWS_EC2_METADATA_SERVICE_ENDPOINT") {
-        Some(url) => http_url("AWS_EC2_METADATA_SERVICE_ENDPOINT", &url)?,
-        None => "http://169.254.169.254".into(),
-    };
+    let base = env_url(env, "AWS_EC2_METADATA_SERVICE_ENDPOINT", http::IMDS)?;
     let client = http::client()?;
     let token = client.put(format!("{base}/latest/api/token"));
     let token = credential(token.header("x-aws-ec2-metadata-token-ttl-seconds", "21600"))?;

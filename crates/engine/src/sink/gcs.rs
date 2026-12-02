@@ -17,7 +17,6 @@ const SCOPE: &str = "https://www.googleapis.com/auth/devstorage.read_write";
 struct GcsStore {
     endpoint: String,
     bucket: String,
-    env: Env,
     /// `None` with `STORAGE_EMULATOR_HOST`: the emulator needs no token, as
     /// with the Google client libraries.
     token: Option<Cached<String>>,
@@ -26,12 +25,11 @@ struct GcsStore {
 pub(super) fn open(sink: &Sink, bucket: String, env: Env) -> Opened {
     let scheme = |host: &str| if host.contains("://") { "" } else { "http://" };
     let emulator = env("STORAGE_EMULATOR_HOST").map(|host| format!("{}{host}", scheme(&host)));
-    let token = emulator.is_none().then(|| Cached::new("GCP"));
+    let token = emulator.is_none().then(|| Cached::new("GCP", env));
     let default = emulator.unwrap_or_else(|| "https://storage.googleapis.com".into());
     Ok(Box::new(GcsStore {
         endpoint: http::endpoint(sink, &default)?,
         bucket,
-        env,
         token,
     }))
 }
@@ -44,7 +42,7 @@ impl GcsStore {
             request = request.body(body.to_vec());
         }
         if let Some(token) = &self.token {
-            request = request.header("authorization", token.get(|| gcp_token(&self.env))?);
+            request = request.header("authorization", token.get(gcp_token)?);
         }
         http::send(request, http::OBJECT_BYTES)
     }
@@ -126,10 +124,8 @@ fn service_account(path: &str) -> Result<RequestBuilder, String> {
     let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT"}"#);
     let unsigned = format!("{header}.{}", URL_SAFE_NO_PAD.encode(claims.to_string()));
     let signature = URL_SAFE_NO_PAD.encode(rs256(&key.private_key, unsigned.as_bytes())?);
-    let form = format!(
-        "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion={unsigned}.\
-         {signature}"
-    );
+    let grant = "urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer";
+    let form = format!("grant_type={grant}&assertion={unsigned}.{signature}");
     http::post_form(token_uri, form)
 }
 
