@@ -664,6 +664,10 @@ All limits are explicit and tested at the boundary. Initial values:
 - Seeded replay knows only the rows the capture read. A fix that reads other
   rows sees them as missing. Redacted values are seeded as their digests, so
   logic that depends on a redacted value can give a different result.
+- Seeded replay starts from the first recorded value of each row. A write
+  from outside the app during the captured history (a manual update, another
+  service) is not recorded, so the seeded state is wrong. Step 2 of "Proving
+  a fix" (`still_fails` before the fix) catches it.
 - Seeded replay of a race runs a bounded number of times. A rare
   interleaving can pass every run, so `fixed (seeded)` for a race is
   strong evidence, not proof.
@@ -2066,3 +2070,25 @@ for each.
     shared memory (found on Linux). The CLI now refuses a directory that
     lacks any of the four programs, and the README and `seeded.sh` name all
     four.
+119. **The second step 12 outside trial.** A fresh agent built the same
+    Fastify, Prisma 7, and Redis app from `README.md` and `--help` only, on
+    commit 374826e. All five bugs went from `still_fails` to `fixed` and were
+    kept. The race and the stale summary went from `still_fails (seeded)` to
+    `fixed (seeded, all 20 runs)`. Its findings and the decisions:
+    - Fixed: error messages were not scrubbed, so a logged Prisma error put
+      absolute home paths (and could put a secret) into kept checks, which
+      are committed. Capture redaction now masks known secrets in each
+      outcome's error message and replaces the home directory with `~`
+      (not when the home is `/`). The message is not part of the error
+      identity, so compare does not change.
+    - A known limit, now in the README: the agent changed stock by hand
+      between attempts, so an older race capture seeded the wrong state and
+      the unfixed code got `fixed (seeded)`. The required `still_fails`
+      check before the fix caught it (see Known limits).
+    - Kept as designed: a correct 502 is still a 5xx and so a failure, and
+      a check decided by seeded replay is kept unshrunk (decision 117).
+    - Backlog: `init` writes `port` and no middleware and does not detect
+      Prisma for `[seeded] migrate`, `want` reports "no instance had it" for
+      a request that already became a capture, `diff` lists environment and
+      clock noise and does not show concurrency, multi-line errors in table
+      output, and no `x-request-id` in responses.

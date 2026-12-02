@@ -219,7 +219,11 @@ redis = "/usr/bin/redis-server"
 ```
 
 A wrong result with no error: add an assertion, check that the old capture
-gives `still_fails`, fix the code, and check that it gives `fixed`.
+gives `still_fails`, fix the code, and check that it gives `fixed`. The first
+check matters: seeded replay starts from the first value of each row the
+capture read, so a change from outside the app during the captured requests
+(a manual update, another service) makes the seeded state wrong, and then
+the old capture does not fail.
 
 `diverged` means the replay met a call it cannot answer, so it proves
 nothing. It does not fail `check` by default. Add it to `[check] block` in

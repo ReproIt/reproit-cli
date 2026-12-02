@@ -343,6 +343,15 @@ impl Scrub {
     fn outcome(&self, outcome: &mut Outcome) {
         scrub_parts(&mut outcome.headers, &mut outcome.body, &self.everywhere);
         outcome.body_digest = outcome.body.digest();
+        // A message can hold a stack trace with home paths, and a kept check
+        // is committed. The message is not part of the error identity.
+        if let Some(error) = &mut outcome.error {
+            let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"));
+            // A container's home is often `/`, which must stay as it is.
+            let home = home.ok().filter(|home| home.len() > 1);
+            let text = replace_all(&error.message, &self.everywhere);
+            error.message = home.map_or(text.clone(), |h| text.replace(&h, "~"));
+        }
     }
 
     fn effect(&self, call: &mut Call, result: &mut Value) {
@@ -432,6 +441,41 @@ mod tests {
             .map(|path| JsonPath::try_from(path.to_owned()).unwrap())
             .to_vec();
         Redactor::with_test_key([7; 32], fields)
+    }
+
+    /// Regression (step 12 trial): a logged Prisma error put home paths and
+    /// could put a secret into the message of a kept check.
+    #[test]
+    fn error_messages_lose_home_paths_and_secrets() {
+        let Ok(home) = std::env::var("HOME") else {
+            return;
+        };
+        let token = "tok-1234567890";
+        let mut capture = capture_with(http_input("GET", "/x", Value::Null), vec![], Value::Null);
+        capture.target.input = Input::Http {
+            method: "GET".into(),
+            path: "/x".into(),
+            headers: vec![("authorization".into(), format!("Bearer {token}"))],
+            body: Body::Empty,
+        };
+        let message = format!("failed {token} at {home}/app/node_modules/x.js");
+        capture.expected.error = Some(reproit_record::ErrorIdentity {
+            error_type: "error_log".into(),
+            frame: "server.js:1".into(),
+            route: "GET /x".into(),
+            message,
+        });
+        let error = redactor().redact(capture).expected.error.unwrap();
+        assert!(
+            !error.message.contains(&home) && !error.message.contains(token),
+            "{}",
+            error.message
+        );
+        assert!(
+            error.message.contains("at ~/app/node_modules/x.js"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]
