@@ -1,0 +1,65 @@
+# Tests each hooked library at the oldest and the newest version in
+# compat.json. The first job makes the matrix from that file, so compat.json
+# is the only list. The tests start Postgres and Redis in Docker themselves,
+# with free ports and unique names, so the job needs no service containers.
+name: compat
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Weekly, so a new library release that breaks a hook shows before a user
+  # finds it.
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: matrix
+        run: echo "matrix=$(node scripts/compat.mjs matrix)" >> "$GITHUB_OUTPUT"
+
+  readme:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The README table matches compat.json
+        run: cargo test -p reproit-cli readme_table
+
+  library:
+    needs: matrix
+    name: ${{ matrix.sdk }} ${{ matrix.library }} ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.matrix.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Build the native addon, the CLI, and the replay test server
+        if: matrix.sdk == 'node'
+        working-directory: sdk-ts
+        run: |
+          npm ci
+          npm run build:native
+          cargo build -p reproit-node --example replay_server
+      - name: Test ${{ matrix.library }} ${{ matrix.version }}
+        env:
+          SDK: ${{ matrix.sdk }}
+          LIBRARY: ${{ matrix.library }}
+          VERSION: ${{ matrix.version }}
+        run: node scripts/compat.mjs run "$SDK" "$LIBRARY" "$VERSION"

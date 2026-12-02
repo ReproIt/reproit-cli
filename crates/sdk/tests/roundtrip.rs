@@ -20,6 +20,7 @@ const KEY: &[u8] = b"roundtrip-jwt-key";
 
 async fn work() -> axum::Json<Value> {
     let wall = reproit::time::now();
+    let utc = reproit::time::utc();
     let started = reproit::time::Instant::now();
     let random = reproit::rand::u64();
     let id = reproit::uuid::new_v4();
@@ -50,6 +51,7 @@ async fn work() -> axum::Json<Value> {
         .is_ok();
     axum::Json(json!({
         "wall": wall.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()).to_string(),
+        "utc": utc.to_rfc3339(),
         "elapsed": started.elapsed().as_nanos().to_string(),
         "random": random.to_string(),
         "id": id.to_string(),

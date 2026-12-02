@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use reproit_record::config::{Config, FILE_NAME, JsonPath, Sink, SinkLocation};
 use serde_json::{Value, json};
 
-use crate::commands::print;
+use crate::commands::{coverage, print};
 use crate::error::CliError;
 
 #[derive(clap::Args, Debug)]
@@ -24,6 +24,11 @@ pub struct Args {
     /// The project directory.
     #[arg(long, default_value = ".")]
     pub dir: PathBuf,
+    /// Write nothing. List each dependency as hooked, out of the tested
+    /// versions, or not hooked, and test the sink. Exits 1 on an unhooked
+    /// dependency that does I/O or a failed sink step.
+    #[arg(long)]
+    pub check: bool,
 }
 
 const DEFAULT_FIELDS: [&str; 3] = ["$.email", "$.password", "$.token"];
@@ -70,12 +75,6 @@ const RUST_BANNED_TYPES: &str = "\
 rand::rngs::OsRng rand reproit::rand::fill
 rand::rngs::ThreadRng rand reproit::rand::fill";
 
-/// Dependencies that do I/O the SDK does not hook yet.
-const UNHOOKED_RUST: &str = "diesel sea-orm mongodb tokio-postgres mysql_async lapin rdkafka \
-                             tonic aws-sdk-s3 aws-config hyper ureq surf isahc fred";
-const UNHOOKED_NODE: &str = "mongoose kafkajs amqplib @grpc/grpc-js node-fetch axios got \
-                             better-sqlite3 sqlite3 @prisma/client nodemailer";
-
 const BUILD_RS: &str = r#"//! Embeds the git revision, so every capture names the build that made it.
 //! Written by `reproit init`.
 
@@ -101,15 +100,19 @@ fn main() {
 "#;
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
+    if args.check {
+        return coverage::run(&args.dir, json);
+    }
     let dir = &args.dir;
+    let compat = coverage::compat();
     let fields = redact_fields(&args.redact)?;
     let ((start, mut written, mut notes), unhooked) = if dir.join("Cargo.toml").is_file() {
         let manifest = read(&dir.join("Cargo.toml"))?;
-        let unhooked = dependencies_in(&manifest, UNHOOKED_RUST);
+        let unhooked = dependencies_in(&manifest, &compat.rust.unhooked_io);
         (init_rust(dir, &manifest, &fields)?, unhooked)
     } else if dir.join("package.json").is_file() {
         let package = read(&dir.join("package.json"))?;
-        let unhooked = dependencies_in(&package, UNHOOKED_NODE);
+        let unhooked = dependencies_in(&package, &compat.node.unhooked_io);
         (init_node(dir, &package, &fields)?, unhooked)
     } else {
         let reason = format!("{} has no Cargo.toml or package.json", dir.display());
@@ -363,15 +366,15 @@ fn has_dependency(manifest: &str, krate: &str) -> bool {
     lines.any(|line| line.trim().strip_prefix(krate).is_some_and(declares))
 }
 
-/// The names in the space-separated `names` that the manifest depends on.
+/// The `names` that the manifest depends on.
 /// Prisma through its pg adapter goes through the hooked `pg`.
-fn dependencies_in(manifest: &str, names: &str) -> Vec<String> {
+fn dependencies_in(manifest: &str, names: &[String]) -> Vec<String> {
     let adapter = manifest.contains("\"@prisma/adapter-pg\":");
     names
-        .split_whitespace()
+        .iter()
         .filter(|name| has_dependency(manifest, name) || manifest.contains(&format!("\"{name}\":")))
         .filter(|name| !(adapter && *name == "@prisma/client"))
-        .map(str::to_owned)
+        .cloned()
         .collect()
 }
 
@@ -462,6 +465,7 @@ mod tests {
         let args = Args {
             redact: vec!["$.email".into()],
             dir: dir.path().to_owned(),
+            check: false,
         };
         assert_eq!(run(&args, true).unwrap(), ExitCode::SUCCESS);
         let config = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
@@ -477,13 +481,15 @@ mod tests {
 
     #[test]
     fn unhooked_dependencies_are_found() {
+        let compat = coverage::compat();
+        let (rust, node) = (&compat.rust.unhooked_io, &compat.node.unhooked_io);
         let manifest = "[dependencies]\ndiesel = \"2\"\naxum = \"0.8\"\n";
-        assert_eq!(dependencies_in(manifest, UNHOOKED_RUST), ["diesel"]);
+        assert_eq!(dependencies_in(manifest, rust), ["diesel"]);
         let package = r#"{"dependencies": {"mongoose": "8", "express": "5"}}"#;
-        assert_eq!(dependencies_in(package, UNHOOKED_NODE), ["mongoose"]);
+        assert_eq!(dependencies_in(package, node), ["mongoose"]);
         let prisma = r#"{"dependencies": {"@prisma/client": "7"}}"#;
-        assert_eq!(dependencies_in(prisma, UNHOOKED_NODE), ["@prisma/client"]);
+        assert_eq!(dependencies_in(prisma, node), ["@prisma/client"]);
         let adapter = r#"{"dependencies": {"@prisma/client": "7", "@prisma/adapter-pg": "7"}}"#;
-        assert_eq!(dependencies_in(adapter, UNHOOKED_NODE), [] as [&str; 0]);
+        assert_eq!(dependencies_in(adapter, node), [] as [&str; 0]);
     }
 }

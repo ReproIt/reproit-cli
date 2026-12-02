@@ -3,6 +3,7 @@
 use std::process::ExitCode;
 
 pub mod check;
+pub mod coverage;
 pub mod debug;
 pub mod diff;
 pub mod init;
