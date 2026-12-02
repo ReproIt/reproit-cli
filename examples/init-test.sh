@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# The init test of the Rust SDK: `reproit init` turns todo-axum without its
+# Repro It edits into a recording app with no manual edits.
+#
+# 1. Copy examples/todo-axum outside the workspace and apply
+#    without-reproit.patch: the app with raw sqlx, redis, reqwest, and tokio,
+#    as a team writes it before Repro It.
+# 2. `reproit init --dry-run` prints the edits and changes no file.
+# 3. `reproit init --yes` makes them. Clippy with the written ban list then
+#    reports nothing.
+# 4. The app records a planted bug against the example services, and
+#    `reproit check` gives still_fails.
+#
+# Usage: examples/init-test.sh   (the services stack is started or reused)
+set -euo pipefail
+
+EXAMPLES="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$EXAMPLES/.." && pwd)"
+REPROIT="$ROOT/target/debug/reproit"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/reproit-init-test.XXXXXX")"
+APP="$WORK/todo-axum"
+PORT="${PORT:-18194}"
+APP_PID=""
+
+pass() { echo "PASS $*"; }
+fail() { echo "FAIL $*" >&2; exit 1; }
+
+cleanup() {
+  if [ -n "$APP_PID" ]; then
+    kill "$APP_PID" 2>/dev/null || true
+    wait "$APP_PID" 2>/dev/null || true
+  fi
+  rm -rf "${WORK:?}"
+}
+trap cleanup EXIT
+
+# Every file except git's, with its hash.
+tree_hash() {
+  (cd "$APP" && find . -path ./.git -prune -o -type f -print | LC_ALL=C sort | xargs shasum)
+}
+
+(cd "$ROOT" && cargo build -q -p reproit-cli)
+
+# --- 1. The app before Repro It ----------------------------------------------
+mkdir -p "$APP"
+printf '/target\n' > "$APP/.gitignore"
+cp -R "$EXAMPLES/todo-axum/Cargo.toml" "$EXAMPLES/todo-axum/src" "$APP/"
+# The workspace lock file pins the versions the workspace already built.
+cp "$ROOT/Cargo.lock" "$APP/"
+(cd "$APP" && patch -s -p1 < "$EXAMPLES/todo-axum/without-reproit.patch")
+if grep -ril reproit "$APP/src" "$APP/Cargo.toml"; then
+  fail "the plain app still names reproit"
+fi
+cd "$APP"
+git init -q .
+git add -A
+git -c user.name=init-test -c user.email=init-test@example.test commit -qm "plain app"
+cargo build -q
+pass "the plain app builds and names no reproit"
+
+# --- 2. --dry-run changes nothing ---------------------------------------------
+before="$(tree_hash)"
+"$REPROIT" init --dry-run --sdk-path "$ROOT/crates/sdk" > "$WORK/dry-run.diff"
+[ "$(tree_hash)" = "$before" ] || fail "init --dry-run changed a file"
+for edit in "+use reproit::sqlx::PgPool;" "+    reproit::serve(listener" "+    reproit::init!();"; do
+  grep -qF -- "$edit" "$WORK/dry-run.diff" || fail "the dry-run diff has no $edit"
+done
+pass "init --dry-run printed $(grep -c '^diff --git' "$WORK/dry-run.diff") file diffs and changed nothing"
+
+# --- 3. init makes the edits; the ban list reports nothing --------------------
+"$REPROIT" init --yes --sdk-path "$ROOT/crates/sdk" > "$WORK/init.out"
+[ -f clippy.toml ] && [ -f build.rs ] && [ -f reproit.toml ] || fail "init wrote no setup files"
+cargo clippy -q --all-targets -- -D warnings 2> "$WORK/clippy.out" \
+  || fail "clippy after init: $(cat "$WORK/clippy.out")"
+grep -q disallowed "$WORK/clippy.out" && fail "clippy reports a bypass"
+git add -A
+git -c user.name=init-test -c user.email=init-test@example.test commit -qm "reproit init"
+cargo build -q
+pass "init edited $(git diff --name-only HEAD~1 | wc -l | tr -d ' ') files; clippy -D warnings is clean"
+
+# --- 4. Record a planted bug and check it ----------------------------------------
+"$EXAMPLES/services/dev" >/dev/null 2>&1
+eval "$("$EXAMPLES/services/dev" env)"
+REPROIT_MODE=record PORT="$PORT" ./target/debug/todo-axum >> "$WORK/app.log" 2>&1 &
+APP_PID=$!
+for _ in $(seq 1 100); do
+  curl -s -o /dev/null "http://127.0.0.1:$PORT/health" && break
+  sleep 0.1
+done
+# Bug D: the LEGACY coupon has no discount, and the route panics.
+status="$(curl -s -o /dev/null -w "%{http_code}" -H 'Content-Type: application/json' \
+  --data '{"code":"LEGACY","amount":100}' "http://127.0.0.1:$PORT/coupons/apply")"
+[ "$status" = 500 ] || fail "bug D answered $status: $(tail -5 "$WORK/app.log")"
+sleep 2
+# Ctrl-C is the app's own shutdown signal: serve then drains the captures.
+kill -INT "$APP_PID"
+wait "$APP_PID" || true
+APP_PID=""
+"$REPROIT" list
+id="$("$REPROIT" list --json | jq -r \
+  '[.[] | select(.route == "POST /coupons/apply" and .label == "failure")][0].id // empty')"
+[ -n "$id" ] || fail "no capture of bug D: $(grep '^reproit' "$WORK/app.log")"
+verdict="$("$REPROIT" --json check "$id" | jq -r '.[0].verdict')" || true
+[ "$verdict" = still_fails ] || fail "reproit check $id gave $verdict"
+pass "recorded bug D as $id, and reproit check gives still_fails"

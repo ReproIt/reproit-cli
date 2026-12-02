@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use reproit_record::config::{Config, FILE_NAME, JsonPath, Sink, SinkLocation};
 use serde_json::{Value, json};
 
-use crate::commands::print;
+use crate::commands::{print, rust_edits};
 use crate::error::CliError;
 
 #[derive(clap::Args, Debug)]
@@ -24,51 +24,80 @@ pub struct Args {
     /// The project directory.
     #[arg(long, default_value = ".")]
     pub dir: PathBuf,
+    /// Rust: print the code edits and change nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Rust: apply the code edits without asking.
+    #[arg(long)]
+    pub yes: bool,
+    /// Rust: depend on the SDK at this path instead of the git repository.
+    #[arg(long)]
+    pub sdk_path: Option<PathBuf>,
 }
 
 const DEFAULT_FIELDS: [&str; 3] = ["$.email", "$.password", "$.token"];
 
 /// One ban per line: the raw call, the crate that must be a dependency for
-/// the path to resolve, and the replacement.
-const RUST_BANS: &str = "\
+/// the path to resolve, and the replacement. `init` rewrites the path to the
+/// replacement, except after `~`: that replacement has another signature, so
+/// the call needs a manual edit.
+pub(crate) const RUST_BANS: &str = "\
 std::time::SystemTime::now std reproit::time::now
-std::time::Instant::now std reproit::time::Instant::now
+std::time::Instant::now std ~reproit::time::Instant::now
 std::env::var std reproit::env::var
-std::env::var_os std reproit::env::var
-std::thread::sleep std reproit::time::sleep
+std::env::var_os std ~reproit::env::var
+std::thread::sleep std ~reproit::time::sleep
 chrono::Utc::now chrono reproit::time::utc
-chrono::Local::now chrono reproit::time::utc
+chrono::Local::now chrono ~reproit::time::utc
 tokio::time::sleep tokio reproit::time::sleep
 tokio::time::timeout tokio reproit::time::timeout
 tokio::time::interval tokio reproit::time::interval
-tokio::time::Instant::now tokio reproit::time::Instant::now
+tokio::time::Instant::now tokio ~reproit::time::Instant::now
 tokio::spawn tokio reproit::spawn
 tokio::task::spawn tokio reproit::spawn
+tokio::net::TcpListener::bind tokio reproit::net::TcpListener::bind
 uuid::Uuid::new_v4 uuid reproit::uuid::new_v4
-rand::random rand reproit::rand::u64
-rand::rng rand reproit::rand::fill
-rand::thread_rng rand reproit::rand::fill
-getrandom::fill getrandom reproit::rand::fill
+rand::random rand ~reproit::rand::u64
+rand::rng rand ~reproit::rand::fill
+rand::thread_rng rand ~reproit::rand::fill
+getrandom::fill getrandom ~reproit::rand::fill
 sqlx::query sqlx reproit::sqlx::query
-sqlx::query_as sqlx reproit::sqlx::query
+sqlx::query_as sqlx reproit::sqlx::query_as
 sqlx::raw_sql sqlx reproit::sqlx::raw_sql
 sqlx::Pool::connect sqlx reproit::sqlx::PgPool::connect
-sqlx::pool::PoolOptions::connect sqlx reproit::sqlx::PgPool::connect_with
+sqlx::pool::PoolOptions::connect sqlx reproit::sqlx::postgres::PgPoolOptions::connect
 redis::Client::open redis reproit::redis::Client::open
 redis::cmd redis reproit::redis::cmd
 reqwest::Client::execute reqwest reproit::http::Client::execute
 reqwest::RequestBuilder::send reqwest reproit::http::RequestBuilder::send
-reqwest::get reqwest reproit::http::Client
-jsonwebtoken::encode jsonwebtoken reproit::crypto::jwt_encode
-jsonwebtoken::decode jsonwebtoken reproit::crypto::jwt_decode
-argon2::PasswordHasher::hash_password argon2 reproit::crypto::argon2_hash
-argon2::PasswordVerifier::verify_password argon2 reproit::crypto::argon2_verify
+reqwest::get reqwest reproit::http::get
+jsonwebtoken::encode jsonwebtoken reproit::crypto::encode
+jsonwebtoken::decode jsonwebtoken reproit::crypto::decode
+argon2::PasswordHasher::hash_password argon2 reproit::crypto::Argon2::hash_password
+argon2::PasswordVerifier::verify_password argon2 reproit::crypto::Argon2::verify_password
 axum::serve axum reproit::serve";
 
-/// Banned types, in the same form.
-const RUST_BANNED_TYPES: &str = "\
-rand::rngs::OsRng rand reproit::rand::fill
-rand::rngs::ThreadRng rand reproit::rand::fill";
+/// Banned types, in the same form. The `sqlx`, `redis`, `reqwest`, and crypto
+/// types have wrappers with the same methods, so a path rewrite also moves the
+/// method calls that the ban list reports.
+pub(crate) const RUST_BANNED_TYPES: &str = "\
+rand::rngs::OsRng rand ~reproit::rand::fill
+rand::rngs::ThreadRng rand ~reproit::rand::fill
+sqlx::Pool sqlx ~reproit::sqlx::PgPool
+sqlx::PgPool sqlx reproit::sqlx::PgPool
+sqlx::postgres::PgPoolOptions sqlx reproit::sqlx::postgres::PgPoolOptions
+sqlx::postgres::PgRow sqlx reproit::sqlx::postgres::PgRow
+sqlx::Error sqlx reproit::sqlx::Error
+redis::Client redis reproit::redis::Client
+redis::aio::MultiplexedConnection redis reproit::redis::aio::MultiplexedConnection
+redis::RedisError redis reproit::redis::RedisError
+reqwest::Client reqwest reproit::http::Client
+reqwest::Response reqwest reproit::http::Response
+reqwest::Error reqwest reproit::http::Error
+jsonwebtoken::EncodingKey jsonwebtoken reproit::crypto::EncodingKey
+jsonwebtoken::DecodingKey jsonwebtoken reproit::crypto::DecodingKey
+jsonwebtoken::errors::Error jsonwebtoken reproit::crypto::Error
+argon2::Argon2 argon2 reproit::crypto::Argon2";
 
 /// Dependencies that do I/O the SDK does not hook yet.
 const UNHOOKED_RUST: &str = "diesel sea-orm mongodb tokio-postgres mysql_async lapin rdkafka \
@@ -76,7 +105,7 @@ const UNHOOKED_RUST: &str = "diesel sea-orm mongodb tokio-postgres mysql_async l
 const UNHOOKED_NODE: &str = "mongoose kafkajs amqplib @grpc/grpc-js node-fetch axios got \
                              better-sqlite3 sqlite3 @prisma/client nodemailer";
 
-const BUILD_RS: &str = r#"//! Embeds the git revision, so every capture names the build that made it.
+pub(crate) const BUILD_RS: &str = r#"//! Embeds the git revision, so every capture names the build that made it.
 //! Written by `reproit init`.
 
 use std::process::Command;
@@ -102,6 +131,12 @@ fn main() {
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let dir = &args.dir;
+    if dir.join("Cargo.toml").is_file() {
+        let manifest = read(&dir.join("Cargo.toml"))?;
+        if let Some(code) = rust_edits::run(args, &manifest, json)? {
+            return Ok(code);
+        }
+    }
     let fields = redact_fields(&args.redact)?;
     let ((start, mut written, mut notes), unhooked) = if dir.join("Cargo.toml").is_file() {
         let manifest = read(&dir.join("Cargo.toml"))?;
@@ -281,7 +316,7 @@ fn init_rust(dir: &Path, manifest: &str, fields: &[String]) -> Result<Init, CliE
 }
 
 /// The rows of a ban table as [path, crate, replacement].
-fn bans(table: &str) -> impl Iterator<Item = [&str; 3]> {
+pub(crate) fn bans(table: &str) -> impl Iterator<Item = [&str; 3]> {
     let lines = table.lines();
     lines.filter_map(|line| line.split_whitespace().collect::<Vec<_>>().try_into().ok())
 }
@@ -290,6 +325,7 @@ fn bans(table: &str) -> impl Iterator<Item = [&str; 3]> {
 /// it cannot resolve.
 pub fn clippy_toml(manifest: &str) -> String {
     let entry = |[path, _, replacement]: [&str; 3]| {
+        let replacement = replacement.trim_start_matches('~');
         format!(
             "  {{ path = \"{path}\", reason = \"use {replacement}, so Repro It records it\" }},\n"
         )
@@ -356,7 +392,7 @@ fn read(path: &Path) -> Result<String, CliError> {
 
 /// A crate in the manifest's dependency tables, by line prefix. The manifest
 /// is user input, so this only reads names and never fails.
-fn has_dependency(manifest: &str, krate: &str) -> bool {
+pub(crate) fn has_dependency(manifest: &str, krate: &str) -> bool {
     let declares =
         |rest: &str| rest.trim_start().starts_with('=') || rest.starts_with(".workspace");
     let mut lines = manifest.lines();
@@ -407,7 +443,8 @@ mod tests {
         for table in [RUST_BANS, RUST_BANNED_TYPES] {
             assert_eq!(bans(table).count(), table.lines().count());
         }
-        assert_eq!(bans(RUST_BANS).count(), 33);
+        assert_eq!(bans(RUST_BANS).count(), 34);
+        assert_eq!(bans(RUST_BANNED_TYPES).count(), 17);
     }
 
     #[test]
@@ -462,6 +499,9 @@ mod tests {
         let args = Args {
             redact: vec!["$.email".into()],
             dir: dir.path().to_owned(),
+            dry_run: false,
+            yes: false,
+            sdk_path: None,
         };
         assert_eq!(run(&args, true).unwrap(), ExitCode::SUCCESS);
         let config = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
