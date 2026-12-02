@@ -15,8 +15,9 @@ use super::{Opened, Page, Remote};
 
 type Found = Fetched<Credentials>;
 
-/// An S3-compatible bucket. Requests use path-style URLs and `SigV4` header
-/// signing.
+/// An S3-compatible bucket. Requests use path-style URLs, also on AWS, so
+/// a bucket name with a dot still matches the TLS certificate. They use
+/// `SigV4` header signing.
 struct S3Store {
     bucket_url: String,
     region: String,
@@ -27,12 +28,17 @@ pub(super) fn open(sink: &Sink, bucket: &str, env: Env) -> Opened {
     let region = sink.region.clone().or_else(|| env("AWS_REGION"));
     let region = region.or_else(|| env("AWS_DEFAULT_REGION"));
     let region = region.unwrap_or_else(|| "us-east-1".into());
-    let endpoint = http::endpoint(sink, &format!("https://s3.{region}.amazonaws.com"))?;
-    Ok(Box::new(S3Store {
-        bucket_url: format!("{endpoint}/{bucket}"),
+    let (names, aws) = (["AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL"], "https://s3.");
+    let aws = format!("{aws}{region}.amazonaws.com");
+    let (endpoint, origin) = http::endpoint(sink, &env, &names, &aws)?;
+    let bucket_url = format!("{endpoint}/{bucket}");
+    let credentials = Cached::new("AWS", env);
+    let store = S3Store {
+        bucket_url: bucket_url.clone(),
         region,
-        credentials: Cached::new("AWS", env),
-    }))
+        credentials,
+    };
+    Ok((Box::new(store), (bucket_url, origin)))
 }
 
 impl S3Store {
