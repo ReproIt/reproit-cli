@@ -150,17 +150,16 @@ fn stored_fields(capture: &Capture) -> Vec<String> {
 }
 
 fn body_fields(label: &str, body: &Body) -> Vec<String> {
-    let Body::Json { value } = body else {
-        return Vec::new();
-    };
     let mut fields = Vec::new();
-    walk(value, "$", JSON_PATH, &mut |path, leaf| {
-        let text = leaf.as_str().map_or(leaf.to_string(), str::to_owned);
-        let masked = is_masked(&text);
-        let shown = if masked { "(redacted)" } else { &text };
-        let shown: String = shown.chars().take(60).collect();
-        fields.push(format!("{label} {path} = {shown}"));
-    });
+    if let Body::Json { value } = body {
+        walk(value, "$", JSON_PATH, &mut |path, leaf| {
+            let text = leaf.as_str().map_or(leaf.to_string(), str::to_owned);
+            let masked = is_masked(&text);
+            let shown = if masked { "(redacted)" } else { &text };
+            let shown: String = shown.chars().take(60).collect();
+            fields.push(format!("{label} {path} = {shown}"));
+        });
+    }
     fields
 }
 
@@ -259,11 +258,10 @@ fn corpus_twin<'a>(kept: &'a [(PathBuf, Capture)], capture: &Capture) -> Option<
 /// Why a success is not kept, in words for a new user: the corpus key is the
 /// route, the status, and the kinds of calls.
 fn covered(twin: &Capture) -> String {
-    let (id, target) = (&twin.id, &twin.target);
+    let (id, name, status) = (&twin.id, &twin.target.name, twin.target.outcome.status);
     format!(
-        "not kept: kept check {id} already covers {} with status {} and the same kinds of \
-         calls. Run reproit check {id}",
-        target.name, target.outcome.status
+        "not kept: kept check {id} already covers {name} with status {status} and the same \
+         kinds of calls. Run reproit check {id}"
     )
 }
 

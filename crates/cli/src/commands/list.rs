@@ -29,26 +29,24 @@ pub struct Row {
     pub prefix: usize,
 }
 
-impl Row {
-    pub fn of(capture: &Capture) -> Row {
-        let error = capture.target.outcome.error.as_ref();
-        Row {
-            id: capture.id.to_string(),
-            label: capture.label,
-            route: capture.target.name.clone(),
-            status: capture.target.outcome.status,
-            error: error.map(|e| format!("{} at {}: {}", e.error_type, e.frame, e.message)),
-            identity: error.map(reproit_record::ErrorIdentity::key),
-            captured_at_ms: capture.captured_at_ms,
-            prefix: capture.prefix.len(),
-        }
+fn row(capture: &Capture) -> Row {
+    let error = capture.target.outcome.error.as_ref();
+    Row {
+        id: capture.id.to_string(),
+        label: capture.label,
+        route: capture.target.name.clone(),
+        status: capture.target.outcome.status,
+        error: error.map(|e| format!("{} at {}: {}", e.error_type, e.frame, e.message)),
+        identity: error.map(reproit_record::ErrorIdentity::key),
+        captured_at_ms: capture.captured_at_ms,
+        prefix: capture.prefix.len(),
     }
 }
 
 pub fn rows(project: &Project, args: &Args) -> Result<Vec<Row>, CliError> {
     let (captures, label) = (sink::stored(project)?, args.label.as_deref());
     let wanted = |c: &&Capture| label.is_none_or(|l| l.eq_ignore_ascii_case(c.label.as_str()));
-    Ok(captures.iter().filter(wanted).map(Row::of).collect())
+    Ok(captures.iter().filter(wanted).map(row).collect())
 }
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {

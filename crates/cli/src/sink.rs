@@ -3,6 +3,7 @@
 //! or under `triaged/` when a triage item references it, because the bucket
 //! lifecycle rule expires only `captures/` (see `prune`).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use reproit_engine::sink::Store;
@@ -19,14 +20,19 @@ pub enum Source {
 
 /// Finds a capture by ID, or by a unique ID prefix. Kept checks win.
 pub fn load(project: &Project, id: &str) -> Result<(Capture, Source), CliError> {
-    let kept = project.kept_path(id);
-    if kept.is_file() {
-        return Ok((read_file(&kept, id)?, Source::Kept(kept)));
+    let path = project.kept_path(id);
+    if path.is_file() {
+        return Ok((read_file(&path, id)?, Source::Kept(path)));
     }
-    if let Some((_, bytes)) = stored_key(&project.store()?, id)? {
+    let store = project.store()?;
+    if let Some((_, bytes)) = stored_key(&store, id)? {
         return Ok((decode(&bytes, id)?, Source::Store));
     }
-    let ids = all_ids(project)?;
+    let checks = kept(project)?;
+    let mut ids: BTreeSet<String> = checks.iter().map(|(_, c)| c.id.to_string()).collect();
+    for prefix in PREFIXES {
+        ids.extend(names(&store, prefix)?);
+    }
     let matches: Vec<&String> = ids.iter().filter(|c| c.starts_with(id)).collect();
     match matches.as_slice() {
         [only] if only.as_str() != id => load(project, only),
@@ -112,18 +118,6 @@ fn pretty_json(canonical: &[u8]) -> Vec<u8> {
 pub fn names(store: &Store, prefix: &str) -> Result<Vec<String>, CliError> {
     let name = |key: String| Some(key.strip_prefix(prefix)?.strip_suffix(".json")?.to_owned());
     Ok(store.list(prefix)?.into_iter().filter_map(name).collect())
-}
-
-fn all_ids(project: &Project) -> Result<Vec<String>, CliError> {
-    let store = project.store()?;
-    let kept = kept(project)?;
-    let mut ids: Vec<String> = kept.iter().map(|(_, c)| c.id.to_string()).collect();
-    for prefix in PREFIXES {
-        ids.extend(names(&store, prefix)?);
-    }
-    ids.sort();
-    ids.dedup();
-    Ok(ids)
 }
 
 fn read_file(path: &Path, id: &str) -> Result<Capture, CliError> {

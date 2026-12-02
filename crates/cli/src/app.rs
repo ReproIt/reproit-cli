@@ -5,6 +5,7 @@
 //! the prefix operations, then the target, over the control channel, and
 //! reads the target's outcome.
 
+use std::ffi::OsStr;
 use std::fs::File;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -15,7 +16,8 @@ use reproit_engine::matcher::Matcher;
 use reproit_engine::serve::{
     ControlChannel, ENV_MODE, ENV_SOCKET, ENV_TOKEN, Ran, ReplayServer, ServeError,
 };
-use reproit_record::{Capture, Operation, OperationId, OperationKind};
+use reproit_record::OperationKind::{Cron, Http, Job};
+use reproit_record::{Capture, Operation, OperationId};
 use serde_json::Value;
 
 use crate::config::Project;
@@ -79,13 +81,9 @@ pub fn is_node(program: &str) -> bool {
     stem.is_some_and(|stem| stem.eq_ignore_ascii_case("node"))
 }
 
-/// One perturbation: `effect.<seq>.result=<json>` on an operation.
-#[derive(Clone, Debug)]
-pub struct Override {
-    pub operation: OperationId,
-    pub seq: u32,
-    pub result: Value,
-}
+/// One perturbation, `<operation>.effect.<seq>.result=<json>`: the operation, the
+/// effect seq, and the result.
+pub type Override = (OperationId, u32, Value);
 
 /// How to replay captures of a project, after its build.
 pub struct Replay<'a> {
@@ -116,8 +114,8 @@ impl Replay<'_> {
         let token = random_token();
         let mut matcher = Matcher::new(capture);
         matcher.seeded = seeding.is_some();
-        for item in &self.overrides {
-            let set = matcher.set_result(&item.operation, item.seq, item.result.clone());
+        for (operation, seq, result) in &self.overrides {
+            let set = matcher.set_result(operation, *seq, result.clone());
             set.map_err(CliError::Usage)?;
         }
         let server = ReplayServer::bind(&dir.path().join("r.sock"), token.clone(), matcher)
@@ -161,28 +159,19 @@ impl Replay<'_> {
         argv.splice(0..0, self.launcher.iter().cloned());
         let sandboxed = sandbox::command(&argv, dir, &self.project.root, self.sandbox)?;
         // The debugger runs outside the sandbox and starts the sandboxed app.
-        let mut command = match self.wrapper.split_first() {
-            None => sandboxed,
-            Some((debugger, debugger_args)) => {
-                let mut wrapped = Command::new(debugger);
-                wrapped.args(debugger_args).arg(sandboxed.get_program());
-                wrapped.args(sandboxed.get_args());
-                wrapped
-            }
-        };
+        let mut wrapped: Vec<&OsStr> = self.wrapper.iter().map(OsStr::new).collect();
+        wrapped.push(sandboxed.get_program());
+        wrapped.extend(sandboxed.get_args());
+        let mut command = Command::new(wrapped[0]);
+        command.args(&wrapped[1..]).current_dir(&self.project.root);
         // The app sees only what it needs to start. A hooked read returns the
         // recorded mask, and an unhooked read finds no real secret.
         let kept_env = KEPT_ENV.split_whitespace();
         let kept_env = kept_env.filter_map(|name| Some((name, std::env::var_os(name)?)));
-        command
-            .env_clear()
-            .envs(kept_env)
-            .current_dir(&self.project.root)
-            .env(ENV_MODE, "replay")
-            .env(ENV_SOCKET, dir.join("r.sock"))
-            .env(ENV_TOKEN, token)
-            .envs(seeded.iter().map(|(name, value)| (*name, value)))
-            .env_remove("REPROIT_FAULT");
+        command.env_clear().envs(kept_env).env(ENV_MODE, "replay");
+        command.env(ENV_SOCKET, dir.join("r.sock"));
+        command.envs(seeded.iter().map(|(name, value)| (*name, value)));
+        command.env(ENV_TOKEN, token).env_remove("REPROIT_FAULT");
         if !self.interactive {
             let file =
                 File::create(dir.join("app.log")).map_err(|e| CliError::io("app log", &e))?;
@@ -224,23 +213,18 @@ fn drive_strict(
             let reason = format!("target {}: {error}", capture.target.id);
             let status = wait_up_to(child, EXIT_GRACE);
             let kind = status.and_then(|status| crash::kind_of(status.into(), false));
-            match kind {
-                Some(kind) if server.divergence_since(before).is_none() => ReplayEnd::Exited {
-                    kind,
-                    detail: with_log(&reason, log),
-                },
-                _ => crashed(server, before, &reason, log),
+            let detail = with_log(&reason, log);
+            match kind.filter(|_| server.divergence_since(before).is_none()) {
+                Some(kind) => ReplayEnd::Exited { kind, detail },
+                None => crashed(server, before, &reason, log),
             }
         }
     };
     let diverged = server.divergence_since(before);
-    let end = diverged.map_or(end, ReplayEnd::Diverged);
+    let end = Box::new(diverged.map_or(end, ReplayEnd::Diverged));
     match prefix_divergence {
-        Some(reason) => ReplayEnd::AfterPrefixDivergence {
-            reason,
-            end: Box::new(end),
-        },
-        None => end,
+        Some(reason) => ReplayEnd::AfterPrefixDivergence { reason, end },
+        None => *end,
     }
 }
 
@@ -274,7 +258,7 @@ fn drive_seeded(
                 server.finished(&id);
                 running.retain(|op| op.id != id);
                 if id == capture.target.id {
-                    target = Some(ran);
+                    target = Some(outcome(ran));
                 }
             });
         }
@@ -283,11 +267,9 @@ fn drive_seeded(
             running.push(next);
         }
     }
-    if let Some(reason) = server.divergence() {
-        return ReplayEnd::Diverged(reason);
-    }
+    // A call without a recording decides first, also over an outcome.
     match (result, target) {
-        (Ok(()), Some(ran)) => outcome(ran),
+        (Ok(()), Some(end)) => server.divergence().map_or(end, ReplayEnd::Diverged),
         (Err(error), _) => crashed(server, 0, &format!("seeded replay: {error}"), log),
         (Ok(()), None) => crashed(server, 0, "seeded replay: the target gave no outcome", log),
     }
@@ -303,12 +285,8 @@ fn outcome(ran: Ran) -> ReplayEnd {
 
 /// The prefix operations the CLI runs. A task runs inside its parent.
 pub fn driven(capture: &Capture) -> impl Iterator<Item = &Operation> {
-    capture.prefix.iter().filter(|operation| {
-        matches!(
-            operation.kind(),
-            OperationKind::Http | OperationKind::Job | OperationKind::Cron
-        )
-    })
+    let prefix = capture.prefix.iter();
+    prefix.filter(|op| matches!(op.kind(), Http | Job | Cron))
 }
 
 /// Waits for the control channel while checking that the app still runs.

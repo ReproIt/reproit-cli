@@ -79,13 +79,11 @@ fn debugger() -> Result<Vec<String>, CliError> {
     if let Ok(custom) = std::env::var("REPROIT_DEBUGGER") {
         return shell_split(&custom).map_err(|e| CliError::Usage(e.to_string()));
     }
-    let wrapper: [&str; 2] = if cfg!(target_os = "macos") {
-        ["lldb", "--"]
-    } else if cfg!(windows) {
+    let wrapper = match std::env::consts::OS {
+        "macos" => ["lldb", "--"],
         // -o: also debug the app, which the sandbox helper starts.
-        ["cdb", "-o"]
-    } else {
-        ["gdb", "--args"]
+        "windows" => ["cdb", "-o"],
+        _ => ["gdb", "--args"],
     };
     Ok(wrapper.map(str::to_owned).to_vec())
 }
@@ -102,11 +100,7 @@ pub fn parse_overrides(set: &[String], target: &OperationId) -> Result<Vec<Overr
         let operation = operation.map_err(CliError::Usage)?;
         let seq = rest.and_then(|rest| rest.strip_suffix(".result")?.parse::<u32>().ok());
         let seq = seq.ok_or_else(|| set_error(text, &format!("expected {FORM}")))?;
-        Ok(Override {
-            operation,
-            seq,
-            result,
-        })
+        Ok((operation, seq, result))
     };
     set.iter().map(parse).collect()
 }
@@ -137,12 +131,12 @@ mod tests {
             parse_overrides(&set, &target)
         };
         let parsed = parse(&["effect.12.result={\"ok\":1}", "h1.effect.0.result=null"]).unwrap();
-        assert_eq!((parsed[0].operation.as_str(), parsed[0].seq), ("h3", 12));
-        assert_eq!((parsed[1].operation.as_str(), parsed[1].seq), ("h1", 0));
+        assert_eq!((parsed[0].0.as_str(), parsed[0].1), ("h3", 12));
+        assert_eq!((parsed[1].0.as_str(), parsed[1].1), ("h1", 0));
         assert!(parse(&["effect.x.result=1"]).is_err());
         assert!(parse(&["effect.1.result=not json"]).is_err());
         // One bad value fails the whole list.
         assert!(parse(&["effect.1.result=1", "effect.2"]).is_err());
-        assert!(parse(&[]).unwrap().is_empty());
+        assert_eq!(parse(&[]).unwrap(), Vec::<Override>::new());
     }
 }

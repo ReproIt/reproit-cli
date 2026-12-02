@@ -102,19 +102,20 @@ fn one_run(
     index: usize,
 ) -> Result<(ReplayEnd, Comparison), CliError> {
     let database = format!("run{index}");
-    servers.psql(
-        "postgres",
-        &format!("CREATE DATABASE {database} TEMPLATE {TEMPLATE};"),
-    )?;
+    let create = format!("CREATE DATABASE {database} TEMPLATE {TEMPLATE};");
+    servers.psql("postgres", &create)?;
     servers.redis("FLUSHALL\n")?;
     let mut run = Run {
         servers,
         recorded,
         database,
-        state: RunState::default(),
+        #[cfg(unix)]
+        relays: Vec::new(),
+        seeded: None,
+        calls: SeededCalls::default(),
     };
     let (end, comparison, _) = replay.run(capture, Some(&mut run))?;
-    let RunState { seeded, calls, .. } = run.state;
+    let Run { seeded, calls, .. } = run;
     let incomplete = match seeded {
         Some(Err(reason)) => return Err(CliError::Replay(format!("seeded replay: {reason}"))),
         _ if calls.overflow => Some("the replay made more live calls than the seeded limit".into()),
@@ -134,11 +135,6 @@ pub struct Run<'a> {
     servers: &'a Servers,
     recorded: &'a Recorded,
     database: String,
-    state: RunState,
-}
-
-#[derive(Default)]
-struct RunState {
     #[cfg(unix)]
     relays: Vec<relay::Relay>,
     /// What `seed` wrote, or why it failed.
@@ -155,10 +151,9 @@ impl Run<'_> {
         let redis = dir.join("redis.sock");
         #[cfg(unix)]
         {
-            let pg_relay =
-                relay::Relay::start(&postgres.join(".s.PGSQL.5432"), &self.servers.postgres);
+            let pg = relay::Relay::start(&postgres.join(".s.PGSQL.5432"), &self.servers.postgres);
             let redis_relay = relay::Relay::start(&redis, &self.servers.redis)?;
-            self.state.relays.extend([pg_relay?, redis_relay]);
+            self.relays.extend([pg?, redis_relay]);
         }
         let text = |path: &Path| path.to_string_lossy().into_owned();
         Ok(vec![
@@ -189,15 +184,15 @@ impl Run<'_> {
         });
         let seeded = seeded.map_err(|e| e.to_string());
         let result = seeded.as_ref().map(|_| ()).map_err(Clone::clone);
-        self.state.seeded = Some(seeded);
+        self.seeded = Some(seeded);
         result
     }
 
     /// Takes the live calls of the replay when it ends.
     pub fn finish(&mut self, calls: SeededCalls) {
-        self.state.calls = calls;
+        self.calls = calls;
         #[cfg(unix)]
-        self.state.relays.clear();
+        self.relays.clear();
     }
 }
 
@@ -208,14 +203,17 @@ pub enum Address {
     Tcp(String),
 }
 
-/// The temporary Postgres and Redis. Dropping them stops them.
-struct Servers {
+enum Hosted {
     /// `docker` or `podman`, with the Postgres and Redis container names.
-    containers: Option<(String, [String; 2])>,
+    Containers(String, [String; 2]),
     /// The `[seeded]` server processes, and `pg_ctl stop`: a killed Postgres
     /// keeps its shared memory, and macOS allows only 32 segments.
-    processes: Vec<Child>,
-    stop_postgres: Option<Command>,
+    Local(Vec<Child>, Command),
+}
+
+/// The temporary Postgres and Redis. Dropping them stops them.
+struct Servers {
+    hosted: Hosted,
     postgres: Address,
     redis: Address,
     /// The `psql` and `redis-cli` command lines that reach the servers.
@@ -259,11 +257,10 @@ impl Servers {
         let mut command = Command::new(&self.redis_command[0]);
         let output = output(command.args(&self.redis_command[1..]), script, "redis-cli")?;
         let failed = |line: &&str| line.starts_with("ERR") || line.contains("(error)");
-        let error = output
-            .lines()
-            .find(failed)
-            .map(|line| format!("redis-cli: {line}"));
-        error.map_or(Ok(()), |error| Err(CliError::Replay(error)))
+        match output.lines().find(failed) {
+            Some(line) => Err(CliError::Replay(format!("redis-cli: {line}"))),
+            None => Ok(()),
+        }
     }
 
     /// A `DATABASE_URL` for `[seeded] migrate`.
@@ -294,7 +291,7 @@ impl Servers {
     /// The image's first start runs a temporary server, then the real one:
     /// each logs that it is ready.
     fn initialized(&self) -> bool {
-        let Some((tool, names)) = &self.containers else {
+        let Hosted::Containers(tool, names) = &self.hosted else {
             return true;
         };
         let logs = Command::new(tool).arg("logs").arg(&names[0]).output();
@@ -305,21 +302,20 @@ impl Servers {
                 && text.matches("ready to accept connections").count() >= 2
         })
     }
-}
 
-impl Servers {
     /// Stops the servers and gives how each local process ended.
     fn stop(&mut self) -> Vec<std::process::ExitStatus> {
-        if let Some((tool, names)) = &self.containers {
-            let _ = output(Command::new(tool).args(["rm", "-f"]).args(names), "", "rm");
+        let end = |mut child: Child| (child.kill(), child.wait()).1.ok();
+        match &mut self.hosted {
+            Hosted::Containers(tool, names) => {
+                let _ = output(Command::new(tool).args(["rm", "-f"]).args(names), "", "rm");
+                Vec::new()
+            }
+            Hosted::Local(processes, stop_postgres) => {
+                let _ = output(stop_postgres, "", "pg_ctl");
+                processes.drain(..).filter_map(end).collect()
+            }
         }
-        if let Some(mut command) = self.stop_postgres.take() {
-            let _ = output(&mut command, "", "pg_ctl");
-        }
-        let processes = self.processes.drain(..);
-        processes
-            .filter_map(|mut process| (process.kill(), process.wait()).1.ok())
-            .collect()
     }
 }
 
@@ -346,9 +342,7 @@ fn run_containers(tool: &str, major: u64, dir: tempfile::TempDir) -> Result<Serv
     let mut servers = Servers {
         psql_command: exec(&names[0], "psql"),
         redis_command,
-        containers: Some((tool.to_owned(), names)),
-        stop_postgres: None,
-        processes: Vec::new(),
+        hosted: Hosted::Containers(tool.to_owned(), names),
         postgres: Address::Unix(PathBuf::new()),
         redis: Address::Unix(PathBuf::new()),
         _dir: dir,
@@ -408,34 +402,32 @@ fn local(bin: &Path, redis_server: &Path, dir: tempfile::TempDir) -> Result<Serv
         let file = std::fs::File::create(path.join(name)).map(Stdio::from);
         file.map_err(|e| CliError::io("seeded server log", &e))
     };
+    let socket = path.join("redis.sock");
+    let mut redis = Command::new(redis_server);
+    redis.args(REDIS_ARGS).args(["--port", "0", "--unixsocket"]);
+    let (out, err) = (log("redis.log")?, log("redis.err")?);
+    redis.arg(&socket).stdout(out).stderr(err);
     let mut postgres = Command::new(bin.join("postgres"));
     postgres.arg("-D").arg(&data).arg("-k").arg(&path);
     postgres.args(["-c", "listen_addresses="]);
     postgres.args(POSTGRES_FAST.split(' '));
     let (out, err) = (log("postgres.log")?, log("postgres.err")?);
     let postgres = postgres.stdout(out).stderr(err).spawn();
-    let postgres = postgres.map_err(|e| CliError::Replay(format!("postgres: {e}")))?;
-    let socket = path.join("redis.sock");
+    let mut processes = vec![postgres.map_err(|e| CliError::Replay(format!("postgres: {e}")))?];
+    let redis = redis.spawn().map(|redis| processes.push(redis));
     let mut stop = Command::new(bin.join("pg_ctl"));
     stop.args(["stop", "-m", "fast", "-w", "-D"]).arg(&data);
     let (psql, redis_cli) = (bin.join("psql"), redis_server.with_file_name("redis-cli"));
-    let mut servers = Servers {
-        containers: None,
-        processes: vec![postgres],
-        stop_postgres: Some(stop),
+    let servers = Servers {
+        hosted: Hosted::Local(processes, stop),
         postgres: Address::Unix(path.join(".s.PGSQL.5432")),
         redis: Address::Unix(socket.clone()),
         psql_command: argv(&[psql.as_os_str(), "-h".as_ref(), path.as_os_str()]),
         redis_command: argv(&[redis_cli.as_os_str(), "-s".as_ref(), socket.as_os_str()]),
         _dir: dir,
     };
-    let mut redis = Command::new(redis_server);
-    redis.args(REDIS_ARGS).args(["--port", "0", "--unixsocket"]);
-    // An error drops `servers`, which stops Postgres.
-    let (out, err) = (log("redis.log")?, log("redis.err")?);
-    let redis = redis.arg(&socket).stdout(out).stderr(err).spawn();
-    let redis = redis.map_err(|e| CliError::Replay(format!("redis-server: {e}")))?;
-    servers.processes.push(redis);
+    // A Redis error drops `servers`, which stops Postgres.
+    redis.map_err(|e| CliError::Replay(format!("redis-server: {e}")))?;
     Ok(servers)
 }
 
@@ -445,12 +437,9 @@ fn argv<S: AsRef<OsStr>>(parts: &[S]) -> Vec<OsString> {
 
 /// Runs `command` with `input` on stdin and returns its stdout.
 fn output(command: &mut Command, input: &str, what: &str) -> Result<String, CliError> {
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| CliError::Replay(format!("cannot run {what}: {e}")))?;
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let child = command.stderr(Stdio::piped()).spawn();
+    let mut child = child.map_err(|e| CliError::Replay(format!("cannot run {what}: {e}")))?;
     let io = |e: std::io::Error| CliError::io(what, &e);
     if let Some(mut stdin) = child.stdin.take() {
         stdin.write_all(input.as_bytes()).map_err(io)?;

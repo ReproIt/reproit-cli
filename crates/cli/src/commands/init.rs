@@ -109,7 +109,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         (init_rust(dir, &manifest, &fields)?, unhooked)
     } else if dir.join("package.json").is_file() {
         let package = read(&dir.join("package.json"))?;
-        let unhooked = unhooked_node(&package);
+        let unhooked = dependencies_in(&package, UNHOOKED_NODE);
         (init_node(dir, &package, &fields)?, unhooked)
     } else {
         let reason = format!("{} has no Cargo.toml or package.json", dir.display());
@@ -213,10 +213,9 @@ const NO_START: &str = "reproit.toml has no start command: add start = \"<the co
 /// `reproit.toml`. Without a start command it has no `start` line, so the
 /// user adds the right one instead of finding a wrong guess later.
 fn config_text(build: Option<&str>, start: Option<&str>, fields: &[String]) -> String {
-    let line = |key: &str, value: Option<&str>| {
-        value.map_or_else(String::new, |value| {
-            format!("{key} = {}\n", toml::Value::from(value))
-        })
+    let line = |key: &str, value: Option<&str>| match value {
+        Some(value) => format!("{key} = {}\n", toml::Value::from(value)),
+        None => String::new(),
     };
     let (build, start) = (line("build", build), line("start", start));
     let fields = toml::Value::from(fields.to_vec());
@@ -234,8 +233,8 @@ fn rust_start(dir: &Path, manifest: &str) -> Result<Option<String>, CliError> {
     let bins = table.get("bin").and_then(toml::Value::as_array);
     let name = match bins.map(Vec::as_slice) {
         Some([bin]) => bin.get("name"),
-        None if dir.join("src").join("main.rs").is_file() => {
-            table.get("package").and_then(|package| package.get("name"))
+        None if dir.join("src/main.rs").is_file() => {
+            table.get("package").and_then(|p| p.get("name"))
         }
         // Several binaries, or none.
         _ => None,
@@ -283,9 +282,8 @@ fn init_rust(dir: &Path, manifest: &str, fields: &[String]) -> Result<Init, CliE
 
 /// The rows of a ban table as [path, crate, replacement].
 fn bans(table: &str) -> impl Iterator<Item = [&str; 3]> {
-    table
-        .lines()
-        .filter_map(|line| line.split_whitespace().collect::<Vec<_>>().try_into().ok())
+    let lines = table.lines();
+    lines.filter_map(|line| line.split_whitespace().collect::<Vec<_>>().try_into().ok())
 }
 
 /// The ban list, limited to crates the app depends on: clippy rejects a path
@@ -367,17 +365,12 @@ fn has_dependency(manifest: &str, krate: &str) -> bool {
 
 /// The names in the space-separated `names` that the manifest depends on.
 /// Prisma through its pg adapter goes through the hooked `pg`.
-fn unhooked_node(package: &str) -> Vec<String> {
-    let adapter = package.contains("\"@prisma/adapter-pg\":");
-    let mut unhooked = dependencies_in(package, UNHOOKED_NODE);
-    unhooked.retain(|name| !(adapter && name == "@prisma/client"));
-    unhooked
-}
-
 fn dependencies_in(manifest: &str, names: &str) -> Vec<String> {
+    let adapter = manifest.contains("\"@prisma/adapter-pg\":");
     names
         .split_whitespace()
         .filter(|name| has_dependency(manifest, name) || manifest.contains(&format!("\"{name}\":")))
+        .filter(|name| !(adapter && *name == "@prisma/client"))
         .map(str::to_owned)
         .collect()
 }
@@ -489,8 +482,8 @@ mod tests {
         let package = r#"{"dependencies": {"mongoose": "8", "express": "5"}}"#;
         assert_eq!(dependencies_in(package, UNHOOKED_NODE), ["mongoose"]);
         let prisma = r#"{"dependencies": {"@prisma/client": "7"}}"#;
-        assert_eq!(unhooked_node(prisma), ["@prisma/client"]);
+        assert_eq!(dependencies_in(prisma, UNHOOKED_NODE), ["@prisma/client"]);
         let adapter = r#"{"dependencies": {"@prisma/client": "7", "@prisma/adapter-pg": "7"}}"#;
-        assert_eq!(unhooked_node(adapter), Vec::<String>::new());
+        assert_eq!(dependencies_in(adapter, UNHOOKED_NODE), [] as [&str; 0]);
     }
 }
