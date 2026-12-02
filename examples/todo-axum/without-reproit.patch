@@ -1,0 +1,1028 @@
+diff --color -ruN a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,27 +1,25 @@
+ [package]
+ name = "todo-axum"
+-description = "Reference todo backend for the Repro It examples."
+-edition.workspace = true
+-license.workspace = true
+-publish.workspace = true
+-rust-version.workspace = true
+-version.workspace = true
++description = "Reference todo backend."
++edition = "2024"
++license = "Apache-2.0"
++publish = false
++version = "0.1.0"
+ 
+ [dependencies]
+-reproit.workspace = true
++argon2 = { version = "0.5", features = ["std"] }
+ aws-credential-types = "1"
+ aws-sigv4 = "1.4"
+ axum = "0.8"
+ chrono = { version = "0.4", features = ["serde"] }
+ jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto"] }
++redis = { version = "1", features = ["tokio-comp"] }
+ reqwest = { version = "0.13", default-features = false, features = ["json"] }
+ serde = { version = "1", features = ["derive"] }
+ serde_json = "1"
++sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "chrono"] }
+ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal"] }
+ tower-http = { version = "0.6", features = ["catch-panic"] }
+ tracing = "0.1"
+ tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry", "std"] }
+ uuid = { version = "1", features = ["v4"] }
+-
+-[lints]
+-workspace = true
+diff --color -ruN a/src/assert.rs b/src/assert.rs
+--- a/src/assert.rs
++++ b/src/assert.rs
+@@ -1,7 +1,5 @@
+-/// Reports a violated invariant. The app keeps serving after a failed check, and
+-/// Repro It captures the request as a failure.
+-#[track_caller]
++/// Reports a violated invariant. The app keeps serving after a failed check,
++/// and the error log tells the team.
+ pub fn fail(message: &str) {
+-    eprintln!("assertion failed: {message}");
+-    reproit::fail(message);
++    tracing::error!("assertion failed: {message}");
+ }
+diff --color -ruN a/src/auth.rs b/src/auth.rs
+--- a/src/auth.rs
++++ b/src/auth.rs
+@@ -1,8 +1,12 @@
++use argon2::Argon2;
++use argon2::password_hash::{
++    Error as PasswordHashError, PasswordHash, PasswordHasher, PasswordVerifier, SaltString,
++    rand_core::OsRng,
++};
+ use axum::extract::FromRequestParts;
+ use axum::http::header::AUTHORIZATION;
+ use axum::http::request::Parts;
+-use jsonwebtoken::{Algorithm, Header, Validation};
+-use reproit::crypto;
++use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
+ use serde::{Deserialize, Serialize};
+ 
+ use crate::cache::{self, SESSION_TTL_SECS};
+@@ -23,33 +27,50 @@
+     pub session_id: String,
+ }
+ 
+-pub fn hash_password(password: &str) -> Result<String, crypto::Error> {
+-    crypto::argon2_hash(password)
++pub fn hash_password(password: &str) -> Result<String, PasswordHashError> {
++    let salt = SaltString::generate(&mut OsRng);
++    Ok(Argon2::default()
++        .hash_password(password.as_bytes(), &salt)?
++        .to_string())
+ }
+ 
+-pub fn verify_password(password: &str, hash: &str) -> Result<bool, crypto::Error> {
+-    crypto::argon2_verify(password, hash)
++pub fn verify_password(password: &str, hash: &str) -> Result<bool, PasswordHashError> {
++    let parsed = PasswordHash::new(hash)?;
++    match Argon2::default().verify_password(password.as_bytes(), &parsed) {
++        Ok(()) => Ok(true),
++        Err(PasswordHashError::Password) => Ok(false),
++        Err(err) => Err(err),
++    }
+ }
+ 
+-pub fn issue_token(secret: &str, user_id: i64, session_id: &str) -> Result<String, crypto::Error> {
++pub fn issue_token(
++    secret: &str,
++    user_id: i64,
++    session_id: &str,
++) -> Result<String, jsonwebtoken::errors::Error> {
+     let claims = Claims {
+         sub: user_id.to_string(),
+         sid: session_id.to_owned(),
+         exp: clock::now().timestamp() + SESSION_TTL_SECS,
+     };
+-    crypto::jwt_encode(&Header::new(Algorithm::HS256), &claims, secret.as_bytes())
++    jsonwebtoken::encode(
++        &Header::new(Algorithm::HS256),
++        &claims,
++        &EncodingKey::from_secret(secret.as_bytes()),
++    )
+ }
+ 
+ fn verify_token(secret: &str, token: &str) -> Result<Claims, AppError> {
+     let mut validation = Validation::new(Algorithm::HS256);
+     // Expiry is checked below against the app clock, so every timestamp has one source.
+     validation.validate_exp = false;
+-    let claims = crypto::jwt_decode::<Claims>(token, secret.as_bytes(), &validation)
++    let key = DecodingKey::from_secret(secret.as_bytes());
++    let data = jsonwebtoken::decode::<Claims>(token, &key, &validation)
+         .map_err(|_| AppError::Unauthorized)?;
+-    if claims.exp <= clock::now().timestamp() {
++    if data.claims.exp <= clock::now().timestamp() {
+         return Err(AppError::Unauthorized);
+     }
+-    Ok(claims)
++    Ok(data.claims)
+ }
+ 
+ fn bearer_token(parts: &Parts) -> Option<&str> {
+diff --color -ruN a/src/cache.rs b/src/cache.rs
+--- a/src/cache.rs
++++ b/src/cache.rs
+@@ -1,4 +1,5 @@
+-use reproit::redis::{Connection, Error, cmd};
++use redis::RedisError;
++use redis::aio::MultiplexedConnection;
+ 
+ pub const SESSION_TTL_SECS: i64 = 3600;
+ const JOB_QUEUE: &str = "jobs";
+@@ -13,59 +14,72 @@
+ }
+ 
+ pub async fn create_session(
+-    conn: &mut Connection,
++    conn: &mut MultiplexedConnection,
+     session_id: &str,
+     user_id: i64,
+-) -> Result<(), Error> {
+-    cmd("SET")
++) -> Result<(), RedisError> {
++    redis::cmd("SET")
+         .arg(session_key(session_id))
+         .arg(user_id)
+         .arg("EX")
+         .arg(SESSION_TTL_SECS)
+-        .execute(conn)
++        .query_async::<()>(conn)
+         .await
+ }
+ 
+ pub async fn session_user(
+-    conn: &mut Connection,
++    conn: &mut MultiplexedConnection,
+     session_id: &str,
+-) -> Result<Option<String>, Error> {
+-    cmd("GET").arg(session_key(session_id)).query(conn).await
++) -> Result<Option<String>, RedisError> {
++    redis::cmd("GET")
++        .arg(session_key(session_id))
++        .query_async(conn)
++        .await
+ }
+ 
+-pub async fn delete_session(conn: &mut Connection, session_id: &str) -> Result<(), Error> {
++pub async fn delete_session(
++    conn: &mut MultiplexedConnection,
++    session_id: &str,
++) -> Result<(), RedisError> {
+     delete(conn, &session_key(session_id)).await
+ }
+ 
+-pub async fn delete(conn: &mut Connection, key: &str) -> Result<(), Error> {
+-    cmd("DEL").arg(key).execute(conn).await
++pub async fn delete(conn: &mut MultiplexedConnection, key: &str) -> Result<(), RedisError> {
++    redis::cmd("DEL").arg(key).query_async::<()>(conn).await
+ }
+ 
+ /// The cached stock summary as JSON. `None` is a miss.
+-pub async fn summary(conn: &mut Connection) -> Result<Option<String>, Error> {
+-    cmd("GET").arg(SUMMARY_KEY).query(conn).await
++pub async fn summary(conn: &mut MultiplexedConnection) -> Result<Option<String>, RedisError> {
++    redis::cmd("GET").arg(SUMMARY_KEY).query_async(conn).await
+ }
+ 
+-pub async fn set_summary(conn: &mut Connection, json: &str) -> Result<(), Error> {
+-    cmd("SET")
++pub async fn set_summary(conn: &mut MultiplexedConnection, json: &str) -> Result<(), RedisError> {
++    redis::cmd("SET")
+         .arg(SUMMARY_KEY)
+         .arg(json)
+         .arg("EX")
+         .arg(SUMMARY_TTL_SECS)
+-        .execute(conn)
++        .query_async::<()>(conn)
+         .await
+ }
+ 
+-pub async fn enqueue_job(conn: &mut Connection, payload: &str) -> Result<(), Error> {
+-    cmd("LPUSH").arg(JOB_QUEUE).arg(payload).execute(conn).await
++pub async fn enqueue_job(
++    conn: &mut MultiplexedConnection,
++    payload: &str,
++) -> Result<(), RedisError> {
++    redis::cmd("LPUSH")
++        .arg(JOB_QUEUE)
++        .arg(payload)
++        .query_async::<()>(conn)
++        .await
+ }
+ 
+ /// Waits up to one second for a job. `None` means the wait timed out.
+-pub async fn next_job(conn: &mut Connection) -> Result<Option<String>, Error> {
+-    let reply: Option<(String, String)> = cmd("BRPOP")
++pub async fn next_job(conn: &mut MultiplexedConnection) -> Result<Option<String>, RedisError> {
++    let reply: Option<(String, String)> = redis::cmd("BRPOP")
+         .arg(JOB_QUEUE)
+         .arg(BRPOP_TIMEOUT_SECS)
+-        .query(conn)
++        .query_async(conn)
+         .await?;
+     Ok(reply.map(|(_queue, payload)| payload))
+ }
+diff --color -ruN a/src/clock.rs b/src/clock.rs
+--- a/src/clock.rs
++++ b/src/clock.rs
+@@ -1,7 +1,7 @@
+ use chrono::{DateTime, Utc};
+ 
+ /// The one time source for stored timestamps, JWT expiry, and request signing.
+-/// SQL `NOW()` is avoided, so replay can serve every time the app reads.
++/// SQL `NOW()` is avoided, so every timestamp has one source.
+ pub fn now() -> DateTime<Utc> {
+-    reproit::time::utc()
++    Utc::now()
+ }
+diff --color -ruN a/src/crash.rs b/src/crash.rs
+--- a/src/crash.rs
++++ b/src/crash.rs
+@@ -43,10 +43,8 @@
+     while held.len() * CHUNK_BYTES < total {
+         // Filled with ones, so every page is really used.
+         held.push(vec![1_u8; CHUNK_BYTES]);
+-        // Slow growth, so the supervisor can see the memory pressure. The
+-        // pause is not an input, so it needs no hook.
+-        #[allow(clippy::disallowed_methods)]
+-        std::thread::sleep(std::time::Duration::from_millis(10));
++        // Slow growth, so the supervisor can see the memory pressure.
++        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+     }
+     format!(
+         "held {} bytes",
+@@ -56,6 +54,6 @@
+ 
+ /// A request that is still running when the test kills the container.
+ async fn slow() -> &'static str {
+-    reproit::time::sleep(std::time::Duration::from_secs(30)).await;
++    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+     "ok"
+ }
+diff --color -ruN a/src/db.rs b/src/db.rs
+--- a/src/db.rs
++++ b/src/db.rs
+@@ -1,6 +1,9 @@
++use std::time::Duration;
++
+ use chrono::{DateTime, Utc};
+-use reproit::sqlx::{Error, PgPool, query, query_as, raw_sql};
+ use serde::{Deserialize, Serialize};
++use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
++use sqlx::{Row, query, raw_sql};
+ 
+ // Idempotent, so every start can run it against a database that already exists.
+ const SCHEMA: &str = "
+@@ -47,30 +50,18 @@
+ // subtract.
+ const TAKE_STOCK: &str = "UPDATE items SET stock = stock - $1 WHERE id = $2 RETURNING stock"; // BUG E
+ 
+-#[derive(Serialize, Deserialize)]
++#[derive(Serialize)]
+ pub struct Item {
+     pub id: i64,
+     pub name: String,
+     pub stock: i32,
+ }
+ 
+-#[derive(Deserialize)]
+ pub struct ItemStock {
+     pub id: i64,
+     pub stock: i32,
+ }
+ 
+-#[derive(Deserialize)]
+-struct Stock {
+-    stock: i32,
+-}
+-
+-/// `sum` of an empty table is NULL.
+-#[derive(Deserialize)]
+-struct Total {
+-    total: Option<i64>,
+-}
+-
+ #[derive(Serialize, Deserialize)]
+ pub struct Todo {
+     pub id: i64,
+@@ -79,20 +70,17 @@
+     pub created_at: DateTime<Utc>,
+ }
+ 
+-#[derive(Deserialize)]
+ pub struct User {
+     pub id: i64,
+     pub password_hash: String,
+ }
+ 
+-#[derive(Deserialize)]
+ pub struct Attachment {
+     pub object_key: String,
+     pub content_type: Option<String>,
+ }
+ 
+ /// Old coupons have no discount: the column allows NULL.
+-#[derive(Deserialize)]
+ pub struct Coupon {
+     pub code: String,
+     pub discount: Option<i64>,
+@@ -103,34 +91,38 @@
+     pub done: i64,
+ }
+ 
+-#[derive(Deserialize)]
+-struct Id {
+-    id: i64,
+-}
+-
+-#[derive(Deserialize)]
+-struct Flags {
+-    done: bool,
+-    archived: bool,
+-}
+-
+-#[derive(Deserialize)]
+-struct Found {
+-    found: bool,
+-}
+-
+ /// What the worker needs to write a notification email.
+-#[derive(Deserialize)]
+ pub struct TodoNotice {
+     pub email: String,
+     pub title: String,
+ }
+ 
+-pub async fn connect(url: &str) -> Result<PgPool, Error> {
+-    PgPool::connect(url).await
++fn todo_from_row(row: &PgRow) -> Todo {
++    Todo {
++        id: row.get("id"),
++        title: row.get("title"),
++        done: row.get("done"),
++        created_at: row.get("created_at"),
++    }
+ }
+ 
+-pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
++fn item_from_row(row: &PgRow) -> Item {
++    Item {
++        id: row.get("id"),
++        name: row.get("name"),
++        stock: row.get("stock"),
++    }
++}
++
++pub async fn connect(url: &str) -> Result<PgPool, sqlx::Error> {
++    PgPoolOptions::new()
++        .max_connections(5)
++        .acquire_timeout(Duration::from_secs(5))
++        .connect(url)
++        .await
++}
++
++pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::Error> {
+     raw_sql(SCHEMA).execute(pool).await?;
+     Ok(())
+ }
+@@ -141,8 +133,8 @@
+     email: &str,
+     password_hash: &str,
+     created_at: DateTime<Utc>,
+-) -> Result<Option<i64>, Error> {
+-    let row = query_as::<_, Id>(
++) -> Result<Option<i64>, sqlx::Error> {
++    let row = query(
+         "INSERT INTO users (email, password_hash, created_at) VALUES ($1, $2, $3) \
+          ON CONFLICT (email) DO NOTHING RETURNING id",
+     )
+@@ -151,21 +143,29 @@
+     .bind(created_at)
+     .fetch_optional(pool)
+     .await?;
+-    Ok(row.map(|r| r.id))
++    Ok(row.map(|r| r.get("id")))
+ }
+ 
+-pub async fn find_coupon(pool: &PgPool, code: &str) -> Result<Option<Coupon>, Error> {
+-    query_as("SELECT code, discount FROM coupons WHERE code = $1")
++pub async fn find_coupon(pool: &PgPool, code: &str) -> Result<Option<Coupon>, sqlx::Error> {
++    let row = query("SELECT code, discount FROM coupons WHERE code = $1")
+         .bind(code)
+         .fetch_optional(pool)
+-        .await
++        .await?;
++    Ok(row.map(|r| Coupon {
++        code: r.get("code"),
++        discount: r.get::<Option<i32>, _>("discount").map(i64::from),
++    }))
+ }
+ 
+-pub async fn find_user_by_email(pool: &PgPool, email: &str) -> Result<Option<User>, Error> {
+-    query_as("SELECT id, password_hash FROM users WHERE email = $1")
++pub async fn find_user_by_email(pool: &PgPool, email: &str) -> Result<Option<User>, sqlx::Error> {
++    let row = query("SELECT id, password_hash FROM users WHERE email = $1")
+         .bind(email)
+         .fetch_optional(pool)
+-        .await
++        .await?;
++    Ok(row.map(|r| User {
++        id: r.get("id"),
++        password_hash: r.get("password_hash"),
++    }))
+ }
+ 
+ pub async fn insert_todo(
+@@ -173,8 +173,8 @@
+     user_id: i64,
+     title: &str,
+     created_at: DateTime<Utc>,
+-) -> Result<Todo, Error> {
+-    query_as(
++) -> Result<Todo, sqlx::Error> {
++    let row = query(
+         "INSERT INTO todos (user_id, title, created_at) VALUES ($1, $2, $3) \
+          RETURNING id, title, done, created_at",
+     )
+@@ -182,17 +182,19 @@
+     .bind(title)
+     .bind(created_at)
+     .fetch_one(pool)
+-    .await
++    .await?;
++    Ok(todo_from_row(&row))
+ }
+ 
+-pub async fn list_todos(pool: &PgPool, user_id: i64) -> Result<Vec<Todo>, Error> {
+-    query_as(
++pub async fn list_todos(pool: &PgPool, user_id: i64) -> Result<Vec<Todo>, sqlx::Error> {
++    let rows = query(
+         "SELECT id, title, done, created_at FROM todos \
+          WHERE user_id = $1 AND archived = FALSE ORDER BY id",
+     )
+     .bind(user_id)
+     .fetch_all(pool)
+-    .await
++    .await?;
++    Ok(rows.iter().map(todo_from_row).collect())
+ }
+ 
+ /// `None` means the todo does not exist or belongs to another user.
+@@ -201,8 +203,8 @@
+     user_id: i64,
+     todo_id: i64,
+     done: bool,
+-) -> Result<Option<Todo>, Error> {
+-    query_as(
++) -> Result<Option<Todo>, sqlx::Error> {
++    let row = query(
+         "UPDATE todos SET done = $3 WHERE id = $1 AND user_id = $2 \
+          RETURNING id, title, done, created_at",
+     )
+@@ -210,7 +212,8 @@
+     .bind(user_id)
+     .bind(done)
+     .fetch_optional(pool)
+-    .await
++    .await?;
++    Ok(row.as_ref().map(todo_from_row))
+ }
+ 
+ /// Returns whether a row was updated, so the route can answer 404.
+@@ -219,31 +222,39 @@
+     user_id: i64,
+     todo_id: i64,
+     archived: bool,
+-) -> Result<bool, Error> {
+-    let updated = query("UPDATE todos SET archived = $3 WHERE id = $1 AND user_id = $2")
++) -> Result<bool, sqlx::Error> {
++    let result = query("UPDATE todos SET archived = $3 WHERE id = $1 AND user_id = $2")
+         .bind(todo_id)
+         .bind(user_id)
+         .bind(archived)
+         .execute(pool)
+         .await?;
+-    Ok(updated.rows_affected() > 0)
++    Ok(result.rows_affected() > 0)
+ }
+ 
+-pub async fn todo_belongs_to(pool: &PgPool, user_id: i64, todo_id: i64) -> Result<bool, Error> {
+-    let row = query_as::<_, Found>(
+-        "SELECT EXISTS(SELECT 1 FROM todos WHERE id = $1 AND user_id = $2) AS found",
+-    )
+-    .bind(todo_id)
+-    .bind(user_id)
+-    .fetch_one(pool)
+-    .await?;
+-    Ok(row.found)
++pub async fn todo_belongs_to(
++    pool: &PgPool,
++    user_id: i64,
++    todo_id: i64,
++) -> Result<bool, sqlx::Error> {
++    let row = query("SELECT EXISTS(SELECT 1 FROM todos WHERE id = $1 AND user_id = $2) AS found")
++        .bind(todo_id)
++        .bind(user_id)
++        .fetch_one(pool)
++        .await?;
++    Ok(row.get("found"))
+ }
+ 
+-pub async fn todo_counts(pool: &PgPool, user_id: i64) -> Result<Counts, Error> {
+-    let flags: Vec<Flags> = query_as(TODO_FLAGS).bind(user_id).fetch_all(pool).await?;
+-    let total = flags.iter().filter(|todo| !todo.archived).count();
+-    let done = flags.iter().filter(|todo| todo.done).count(); // BUG B
++pub async fn todo_counts(pool: &PgPool, user_id: i64) -> Result<Counts, sqlx::Error> {
++    let flags = query(TODO_FLAGS).bind(user_id).fetch_all(pool).await?;
++    let total = flags
++        .iter()
++        .filter(|todo| !todo.get::<bool, _>("archived"))
++        .count();
++    let done = flags
++        .iter()
++        .filter(|todo| todo.get::<bool, _>("done"))
++        .count(); // BUG B
+     Ok(Counts {
+         total: i64::try_from(total).unwrap_or(i64::MAX),
+         done: i64::try_from(done).unwrap_or(i64::MAX),
+@@ -256,8 +267,8 @@
+     object_key: &str,
+     content_type: Option<&str>,
+     size: i64,
+-) -> Result<i64, Error> {
+-    let row = query_as::<_, Id>(
++) -> Result<i64, sqlx::Error> {
++    let row = query(
+         "INSERT INTO attachments (todo_id, object_key, content_type, size) \
+          VALUES ($1, $2, $3, $4) RETURNING id",
+     )
+@@ -267,7 +278,7 @@
+     .bind(size)
+     .fetch_one(pool)
+     .await?;
+-    Ok(row.id)
++    Ok(row.get("id"))
+ }
+ 
+ /// Joins through the todo so an attachment of another user's todo is not found.
+@@ -276,8 +287,8 @@
+     user_id: i64,
+     todo_id: i64,
+     attachment_id: i64,
+-) -> Result<Option<Attachment>, Error> {
+-    query_as(
++) -> Result<Option<Attachment>, sqlx::Error> {
++    let row = query(
+         "SELECT a.object_key, a.content_type FROM attachments a \
+          JOIN todos t ON t.id = a.todo_id \
+          WHERE a.id = $1 AND a.todo_id = $2 AND t.user_id = $3",
+@@ -286,51 +297,68 @@
+     .bind(todo_id)
+     .bind(user_id)
+     .fetch_optional(pool)
+-    .await
++    .await?;
++    Ok(row.map(|r| Attachment {
++        object_key: r.get("object_key"),
++        content_type: r.get("content_type"),
++    }))
+ }
+ 
+ pub async fn todo_notice(
+     pool: &PgPool,
+     todo_id: i64,
+     user_id: i64,
+-) -> Result<Option<TodoNotice>, Error> {
+-    query_as(
++) -> Result<Option<TodoNotice>, sqlx::Error> {
++    let row = query(
+         "SELECT u.email, t.title FROM todos t JOIN users u ON u.id = t.user_id \
+          WHERE t.id = $1 AND t.user_id = $2",
+     )
+     .bind(todo_id)
+     .bind(user_id)
+     .fetch_optional(pool)
+-    .await
++    .await?;
++    Ok(row.map(|r| TodoNotice {
++        email: r.get("email"),
++        title: r.get("title"),
++    }))
+ }
+ 
+ /// Every item. No filter, so a capture of this query holds the whole table.
+-pub async fn list_items(pool: &PgPool) -> Result<Vec<Item>, Error> {
+-    query_as("SELECT id, name, stock FROM items ORDER BY id")
++pub async fn list_items(pool: &PgPool) -> Result<Vec<Item>, sqlx::Error> {
++    let rows = query("SELECT id, name, stock FROM items ORDER BY id")
+         .fetch_all(pool)
+-        .await
++        .await?;
++    Ok(rows.iter().map(item_from_row).collect())
+ }
+ 
+-pub async fn find_item(pool: &PgPool, item_id: i64) -> Result<Option<ItemStock>, Error> {
+-    query_as("SELECT id, stock FROM items WHERE id = $1")
++pub async fn find_item(pool: &PgPool, item_id: i64) -> Result<Option<ItemStock>, sqlx::Error> {
++    let row = query("SELECT id, stock FROM items WHERE id = $1")
+         .bind(item_id)
+         .fetch_optional(pool)
+-        .await
++        .await?;
++    Ok(row.map(|r| ItemStock {
++        id: r.get("id"),
++        stock: r.get("stock"),
++    }))
+ }
+ 
+ /// The stock after the order. `None` means the update matched no row.
+-pub async fn take_stock(pool: &PgPool, item_id: i64, quantity: i32) -> Result<Option<i32>, Error> {
+-    let row = query_as::<_, Stock>(TAKE_STOCK)
++pub async fn take_stock(
++    pool: &PgPool,
++    item_id: i64,
++    quantity: i32,
++) -> Result<Option<i32>, sqlx::Error> {
++    let row = query(TAKE_STOCK)
+         .bind(quantity)
+         .bind(item_id)
+         .fetch_optional(pool)
+         .await?;
+-    Ok(row.map(|r| r.stock))
++    Ok(row.map(|r| r.get("stock")))
+ }
+ 
+-pub async fn total_stock(pool: &PgPool) -> Result<i64, Error> {
+-    let row = query_as::<_, Total>("SELECT sum(stock) AS total FROM items")
++pub async fn total_stock(pool: &PgPool) -> Result<i64, sqlx::Error> {
++    let row = query("SELECT sum(stock) AS total FROM items")
+         .fetch_one(pool)
+         .await?;
+-    Ok(row.total.unwrap_or(0))
++    Ok(row.get::<Option<i64>, _>("total").unwrap_or(0))
+ }
+diff --color -ruN a/src/ids.rs b/src/ids.rs
+--- a/src/ids.rs
++++ b/src/ids.rs
+@@ -2,5 +2,5 @@
+ 
+ /// Session IDs and attachment object keys both come from here.
+ pub fn new_uuid() -> Uuid {
+-    reproit::uuid::new_v4()
++    Uuid::new_v4()
+ }
+diff --color -ruN a/src/jobs.rs b/src/jobs.rs
+--- a/src/jobs.rs
++++ b/src/jobs.rs
+@@ -1,18 +1,14 @@
+ use std::error::Error;
+ use std::time::Duration;
+ 
+-use reproit::redis::Connection;
+-use reproit::sqlx::PgPool;
++use redis::aio::MultiplexedConnection;
+ use serde::{Deserialize, Serialize};
+-use serde_json::Value;
++use sqlx::PgPool;
+ 
+ use crate::cache;
+ use crate::db;
+ use crate::mail::Mailer;
+ 
+-/// The job name in the queue envelope.
+-pub const TODO_CREATED: &str = "todo_created";
+-
+ /// Payload of a queued job. The tag and field names match what the
+ /// TypeScript example and the acceptance script expect.
+ #[derive(Serialize, Deserialize)]
+@@ -24,31 +20,19 @@
+ // A failed Redis read waits before retrying so an outage does not spin the CPU.
+ const RETRY_DELAY: Duration = Duration::from_secs(1);
+ 
+-/// Registers the handler. The worker and replay both run jobs through it.
+-pub fn register(pool: PgPool, mailer: Mailer) {
+-    reproit::job::register(TODO_CREATED, move |payload: Value| {
+-        let (pool, mailer) = (pool.clone(), mailer.clone());
+-        async move {
+-            handle(&pool, &mailer, payload)
+-                .await
+-                .map_err(|err| err.to_string())
+-        }
+-    });
+-}
+-
+ /// Runs forever. A job that fails is logged and dropped; it is not retried.
+-pub async fn run(mut conn: Connection) {
++pub async fn run(pool: PgPool, mut conn: MultiplexedConnection, mailer: Mailer) {
+     loop {
+         match cache::next_job(&mut conn).await {
+-            Ok(Some(message)) => {
+-                if let Err(err) = reproit::job::dispatch(&message).await {
++            Ok(Some(payload)) => {
++                if let Err(err) = handle(&pool, &mailer, &payload).await {
+                     eprintln!("job failed: {err}");
+                 }
+             }
+             Ok(None) => {}
+             Err(err) => {
+                 eprintln!("job queue read failed: {err}");
+-                reproit::time::sleep(RETRY_DELAY).await;
++                tokio::time::sleep(RETRY_DELAY).await;
+             }
+         }
+     }
+@@ -57,9 +41,9 @@
+ async fn handle(
+     pool: &PgPool,
+     mailer: &Mailer,
+-    payload: Value,
++    payload: &str,
+ ) -> Result<(), Box<dyn Error + Send + Sync>> {
+-    match serde_json::from_value::<Job>(payload)? {
++    match serde_json::from_str::<Job>(payload)? {
+         Job::TodoCreated { todo_id, user_id } => {
+             let notice = db::todo_notice(pool, todo_id, user_id)
+                 .await?
+diff --color -ruN a/src/mail.rs b/src/mail.rs
+--- a/src/mail.rs
++++ b/src/mail.rs
+@@ -1,6 +1,5 @@
+ use std::time::Duration;
+ 
+-use reproit::http::{Client, Error};
+ use serde_json::json;
+ 
+ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+@@ -9,22 +8,21 @@
+ /// Sends through Mailpit's HTTP API. A non-2xx answer is an error.
+ #[derive(Clone)]
+ pub struct Mailer {
+-    http: Client,
++    http: reqwest::Client,
+     base_url: String,
+ }
+ 
+ impl Mailer {
+     pub fn new(base_url: String) -> Result<Self, reqwest::Error> {
+-        let inner = reqwest::Client::builder()
+-            .timeout(REQUEST_TIMEOUT)
+-            .build()?;
+         Ok(Self {
+-            http: Client::new(inner),
++            http: reqwest::Client::builder()
++                .timeout(REQUEST_TIMEOUT)
++                .build()?,
+             base_url,
+         })
+     }
+ 
+-    pub async fn send_new_todo(&self, to: &str, title: &str) -> Result<(), Error> {
++    pub async fn send_new_todo(&self, to: &str, title: &str) -> Result<(), reqwest::Error> {
+         let body = json!({
+             "From": { "Email": SENDER },
+             "To": [{ "Email": to }],
+diff --color -ruN a/src/main.rs b/src/main.rs
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,5 +1,5 @@
+ //! Reference todo backend: startup, router, and serve. Every other module owns
+-//! one dependency, so the SDK conversion can swap them one at a time.
++//! one dependency.
+ 
+ mod assert;
+ mod auth;
+@@ -32,7 +32,7 @@
+ 
+ /// The only place that reads the environment.
+ fn env_var(name: &str) -> Result<String, std::env::VarError> {
+-    reproit::env::var(name)
++    std::env::var(name)
+ }
+ 
+ struct Config {
+@@ -51,8 +51,7 @@
+ impl Config {
+     fn from_env() -> Result<Self, Box<dyn Error>> {
+         Ok(Self {
+-            // In replay every value is a mask, so a port that does not parse falls
+-            // back to the default. Replay listens on no port anyway.
++            // A port that does not parse falls back to the default.
+             port: env_var("PORT")
+                 .ok()
+                 .and_then(|port| port.parse().ok())
+@@ -102,28 +101,34 @@
+         )
+         // A panic in a handler becomes a 500 instead of a dropped connection.
+         .layer(CatchPanicLayer::new())
+-        // Outermost, so it sees the final response of every route.
+-        .layer(reproit::Layer::new())
+         .with_state(state)
+ }
+ 
++async fn shutdown() {
++    if let Err(err) = tokio::signal::ctrl_c().await {
++        // Without a signal handler the server must keep running, not exit.
++        eprintln!("ctrl-c handler unavailable: {err}");
++        std::future::pending::<()>().await;
++    }
++}
++
+ #[tokio::main]
+ async fn main() -> Result<(), Box<dyn Error>> {
+-    reproit::init!();
+-    // Error-level logs of a request are failures too.
+     tracing_subscriber::registry()
+         .with(tracing_subscriber::fmt::layer())
+-        .with(reproit::log::Layer)
+         .init();
+     let cfg = Config::from_env()?;
+     let crash_routes = env_var("EXAMPLE_CRASH_ROUTES").is_ok();
+     let pool = db::connect(&cfg.database_url).await?;
+     db::migrate(&pool).await?;
+-    let redis = reproit::redis::Client::open(&cfg.redis_url)?;
+-    let app_conn = redis.connection().await?;
++    let redis = redis::Client::open(cfg.redis_url.as_str())?;
++    let app_conn = redis.get_multiplexed_async_connection().await?;
+     // BRPOP holds the reply for up to a second, longer than the default reply
+     // timeout, so the worker connection must not time out replies.
+-    let worker_conn = redis.connection_with_timeout(None).await?;
++    let worker_config = redis::AsyncConnectionConfig::new().set_response_timeout(None);
++    let worker_conn = redis
++        .get_multiplexed_async_connection_with_config(&worker_config)
++        .await?;
+     let storage = Storage::new(
+         &cfg.s3_endpoint,
+         &cfg.s3_bucket,
+@@ -133,10 +138,11 @@
+     )?;
+     storage.create_bucket().await?;
+     let mailer = Mailer::new(cfg.mail_url)?;
+-    jobs::register(pool.clone(), mailer);
+-    let state = AppState::new(pool, app_conn, storage, &cfg.jwt_secret);
+-    reproit::job::spawn_worker(jobs::run(worker_conn));
+-    // Stops on SIGTERM or Ctrl-C and drains the capture uploads.
+-    reproit::serve(("0.0.0.0", cfg.port), router(state, crash_routes)).await?;
++    let state = AppState::new(pool.clone(), app_conn, storage, &cfg.jwt_secret);
++    tokio::spawn(jobs::run(pool, worker_conn, mailer));
++    let listener = tokio::net::TcpListener::bind(("0.0.0.0", cfg.port)).await?;
++    axum::serve(listener, router(state, crash_routes))
++        .with_graceful_shutdown(shutdown())
++        .await?;
+     Ok(())
+ }
+diff --color -ruN a/src/routes.rs b/src/routes.rs
+--- a/src/routes.rs
++++ b/src/routes.rs
+@@ -8,7 +8,7 @@
+ 
+ use crate::auth::{self, AuthUser};
+ use crate::error::AppError;
+-use crate::jobs::{self, Job};
++use crate::jobs::Job;
+ use crate::state::{AppState, UndoPop};
+ use crate::{assert, cache, clock, db, ids};
+ 
+@@ -118,11 +118,10 @@
+         return Err(AppError::BadRequest);
+     }
+     let todo = db::insert_todo(&state.db, user.user_id, &body.title, clock::now()).await?;
+-    let job = serde_json::to_value(Job::TodoCreated {
++    let payload = serde_json::to_string(&Job::TodoCreated {
+         todo_id: todo.id,
+         user_id: user.user_id,
+     })?;
+-    let payload = reproit::job::envelope(jobs::TODO_CREATED, &job).to_string();
+     let mut conn = state.redis.clone();
+     cache::enqueue_job(&mut conn, &payload).await?;
+     Ok((StatusCode::CREATED, Json(todo)))
+diff --color -ruN a/src/state.rs b/src/state.rs
+--- a/src/state.rs
++++ b/src/state.rs
+@@ -1,8 +1,8 @@
+ use std::collections::HashMap;
+ use std::sync::{Arc, Mutex};
+ 
+-use reproit::redis::Connection;
+-use reproit::sqlx::PgPool;
++use redis::aio::MultiplexedConnection;
++use sqlx::PgPool;
+ 
+ use crate::storage::Storage;
+ 
+@@ -10,7 +10,7 @@
+ #[derive(Clone)]
+ pub struct AppState {
+     pub db: PgPool,
+-    pub redis: Connection,
++    pub redis: MultiplexedConnection,
+     pub storage: Storage,
+     pub jwt_secret: Arc<str>,
+     undo: Arc<Mutex<HashMap<i64, Vec<i64>>>>,
+@@ -25,7 +25,7 @@
+ }
+ 
+ impl AppState {
+-    pub fn new(db: PgPool, redis: Connection, storage: Storage, jwt: &str) -> Self {
++    pub fn new(db: PgPool, redis: MultiplexedConnection, storage: Storage, jwt: &str) -> Self {
+         Self {
+             db,
+             redis,
+diff --color -ruN a/src/storage.rs b/src/storage.rs
+--- a/src/storage.rs
++++ b/src/storage.rs
+@@ -7,8 +7,7 @@
+     PayloadChecksumKind, SignableBody, SignableRequest, SigningParams, SigningSettings, sign,
+ };
+ use aws_sigv4::sign::v4;
+-use reproit::http::{Client, Response};
+-use reqwest::Method;
++use reqwest::{Method, StatusCode};
+ 
+ use crate::clock;
+ 
+@@ -18,7 +17,7 @@
+ #[derive(Debug)]
+ pub enum StorageError {
+     Sign(String),
+-    Http(reproit::http::Error),
++    Http(reqwest::Error),
+ }
+ 
+ impl Display for StorageError {
+@@ -39,8 +38,8 @@
+     }
+ }
+ 
+-impl From<reproit::http::Error> for StorageError {
+-    fn from(err: reproit::http::Error) -> Self {
++impl From<reqwest::Error> for StorageError {
++    fn from(err: reqwest::Error) -> Self {
+         Self::Http(err)
+     }
+ }
+@@ -50,7 +49,7 @@
+ /// signature computed at send time.
+ #[derive(Clone)]
+ pub struct Storage {
+-    http: Client,
++    http: reqwest::Client,
+     endpoint: String,
+     bucket: String,
+     region: String,
+@@ -66,11 +65,9 @@
+         secret_key: &str,
+     ) -> Result<Self, reqwest::Error> {
+         Ok(Self {
+-            http: Client::new(
+-                reqwest::Client::builder()
+-                    .timeout(REQUEST_TIMEOUT)
+-                    .build()?,
+-            ),
++            http: reqwest::Client::builder()
++                .timeout(REQUEST_TIMEOUT)
++                .build()?,
+             endpoint: endpoint.to_owned(),
+             bucket: bucket.to_owned(),
+             region: region.to_owned(),
+@@ -82,7 +79,7 @@
+     pub async fn create_bucket(&self) -> Result<(), StorageError> {
+         let url = format!("{}/{}", self.endpoint, self.bucket);
+         let response = self.send(Method::PUT, &url, Vec::new()).await?;
+-        if response.status() == 409 {
++        if response.status() == StatusCode::CONFLICT {
+             return Ok(());
+         }
+         response.error_for_status()?;
+@@ -103,7 +100,7 @@
+             .send(Method::GET, &url, Vec::new())
+             .await?
+             .error_for_status()?;
+-        Ok(response.into_bytes())
++        Ok(response.bytes().await?.to_vec())
+     }
+ 
+     fn object_url(&self, key: &str) -> String {
+@@ -115,11 +112,11 @@
+         method: Method,
+         url: &str,
+         body: Vec<u8>,
+-    ) -> Result<Response, StorageError> {
++    ) -> Result<reqwest::Response, StorageError> {
+         let headers = self.signed_headers(method.as_str(), url, &body)?;
+         let mut request = self.http.request(method, url).body(body);
+         for (name, value) in headers {
+-            request = request.header(&name, &value);
++            request = request.header(name, value);
+         }
+         Ok(request.send().await?)
+     }

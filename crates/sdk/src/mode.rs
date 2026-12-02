@@ -145,6 +145,14 @@ impl OpContext {
 
 tokio::task_local! {
     pub(crate) static OPERATION: Arc<OpContext>;
+    /// Set in a background task, which belongs to no operation, also while
+    /// startup still runs.
+    static DETACHED: ();
+}
+
+/// Runs `future` outside any operation.
+pub(crate) fn detached<F: Future>(future: F) -> impl Future<Output = F::Output> {
+    DETACHED.scope((), future)
 }
 
 /// Starts the SDK. Call it first in `main`, through `reproit::init!()`, which
@@ -243,10 +251,10 @@ pub(crate) fn replay_socket() -> Option<(PathBuf, String)> {
 
 /// The operation the current task belongs to. Before serving starts, calls
 /// outside a request belong to the startup operation. After that they belong
-/// to no operation.
+/// to no operation, as do calls in a background task.
 pub(crate) fn current() -> Option<Arc<OpContext>> {
     OPERATION.try_with(Arc::clone).ok().or_else(|| {
-        if STARTUP_DONE.load(Ordering::Acquire) {
+        if STARTUP_DONE.load(Ordering::Acquire) || DETACHED.try_with(|()| ()).is_ok() {
             None
         } else {
             STARTUP.get().cloned()

@@ -15,6 +15,7 @@ pub mod port;
 pub mod prune;
 pub mod remove;
 pub mod run;
+pub mod rust_edits;
 pub mod triage;
 pub mod want;
 

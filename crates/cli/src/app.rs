@@ -334,7 +334,7 @@ fn with_log(reason: &str, log: &Path) -> String {
     format!("{reason}\n--- app log (last lines) ---\n{tail}")
 }
 
-fn wait_up_to(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
+pub(crate) fn wait_up_to(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
     let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
         if let Ok(Some(status)) = child.try_wait() {

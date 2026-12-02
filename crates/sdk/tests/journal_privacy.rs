@@ -29,7 +29,7 @@ async fn login(headers: HeaderMap, body: String) -> (StatusCode, String) {
     let response = client
         .request(reqwest::Method::GET, &url)
         .header("x-api-key", &api);
-    let checked = response.send().await.map_or(0, |r| r.status());
+    let checked = response.send().await.map_or(0, |r| r.status().as_u16());
     let has_auth = headers.contains_key("authorization");
     let fail = body.contains("\"fail\":true");
     let status = if fail {
@@ -60,7 +60,8 @@ fn app() {
             .layer(reproit::Layer::new());
         let port: u16 = std::env::var("PRIVACY_PORT").unwrap().parse().unwrap();
         let stop = async move { quit.notified().await };
-        reproit::serve_with_shutdown(("127.0.0.1", port), router, stop)
+        reproit::serve(("127.0.0.1", port), router)
+            .with_graceful_shutdown(stop)
             .await
             .unwrap();
     });

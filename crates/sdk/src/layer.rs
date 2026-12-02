@@ -3,6 +3,7 @@
 //! recorded requests from the CLI in replay mode.
 
 use std::future::Future;
+use std::io;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -89,7 +90,10 @@ where
     S: tower::Service<Request<AxumBody>, Response = Response<AxumBody>> + Send,
     S::Future: Send,
 {
-    let Some(recorder) = mode::recorder() else {
+    // An outer layer already made the operation: `serve` adds one, and the
+    // app may add its own.
+    let nested = OPERATION.try_with(|_| ()).is_ok();
+    let Some(recorder) = mode::recorder().filter(|_| !nested) else {
         return inner.oneshot(request).await;
     };
     let (parts, body) = request.into_parts();
@@ -228,35 +232,100 @@ fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Serves the app. In record and off mode it listens on `addr` with
-/// `axum::serve`, until `SIGTERM` or Ctrl-C. Then it finishes the open
-/// requests, drains the capture uploads (`shutdown`), and returns. In replay
-/// mode it listens on nothing: it runs each recorded operation the CLI sends
-/// and returns when the CLI is done.
-pub async fn serve(
-    addr: impl tokio::net::ToSocketAddrs,
-    router: axum::Router,
-) -> std::io::Result<()> {
-    serve_with_shutdown(addr, router, terminated()).await
+/// A TCP listener, like `tokio::net::TcpListener`. In replay mode it binds no
+/// socket: the sandbox denies the network, and `serve` takes the recorded
+/// requests from the CLI.
+#[derive(Debug)]
+pub struct TcpListener(Option<tokio::net::TcpListener>);
+
+impl TcpListener {
+    pub async fn bind(addr: impl tokio::net::ToSocketAddrs) -> io::Result<TcpListener> {
+        if mode::mode() == Mode::Replay {
+            return Ok(TcpListener(None));
+        }
+        tokio::net::TcpListener::bind(addr)
+            .await
+            .map(|listener| TcpListener(Some(listener)))
+    }
+
+    pub fn local_addr(&self) -> io::Result<std::net::SocketAddr> {
+        let unbound = || io::Error::other("replay mode binds no socket");
+        self.0.as_ref().ok_or_else(unbound)?.local_addr()
+    }
 }
 
-/// `serve` that stops on the app's own shutdown signal in record and off
-/// mode, then drains the capture uploads.
-pub async fn serve_with_shutdown(
-    addr: impl tokio::net::ToSocketAddrs,
-    router: axum::Router,
-    signal: impl Future<Output = ()> + Send + 'static,
-) -> std::io::Result<()> {
-    mode::finish_startup();
-    if mode::mode() == Mode::Replay {
-        return replay_loop(router).await.map_err(std::io::Error::other);
+type SendFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// What `serve` listens on: a `TcpListener`, or an address to bind.
+pub trait Listen: Send {
+    fn listen<'a>(self) -> SendFuture<'a, io::Result<TcpListener>>
+    where
+        Self: 'a;
+}
+
+impl Listen for TcpListener {
+    fn listen<'a>(self) -> SendFuture<'a, io::Result<TcpListener>> {
+        Box::pin(std::future::ready(Ok(self)))
     }
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    let served = axum::serve(listener, router)
-        .with_graceful_shutdown(signal)
-        .await;
-    mode::shutdown().await;
-    served
+}
+
+impl<A: tokio::net::ToSocketAddrs + Send> Listen for A {
+    fn listen<'a>(self) -> SendFuture<'a, io::Result<TcpListener>>
+    where
+        A: 'a,
+    {
+        Box::pin(TcpListener::bind(self))
+    }
+}
+
+/// Serves the app with `Layer` on the router, like `axum::serve`. Await it. In
+/// record and off mode it serves on TCP until `SIGTERM` or Ctrl-C, or the
+/// signal of `with_graceful_shutdown`. Then it finishes the open requests,
+/// drains the capture uploads (`shutdown`), and returns. In replay mode it
+/// runs each recorded operation the CLI sends and returns when the CLI is
+/// done.
+pub fn serve<'a>(listener: impl Listen + 'a, router: axum::Router) -> Serve<'a> {
+    Serve {
+        listener: listener.listen(),
+        router: router.layer(Layer),
+        signal: Box::pin(terminated()),
+    }
+}
+
+#[must_use = "serve does nothing until it is awaited"]
+pub struct Serve<'a> {
+    listener: SendFuture<'a, io::Result<TcpListener>>,
+    router: axum::Router,
+    signal: SendFuture<'static, ()>,
+}
+
+impl Serve<'_> {
+    pub fn with_graceful_shutdown(self, signal: impl Future<Output = ()> + Send + 'static) -> Self {
+        Serve {
+            signal: Box::pin(signal),
+            ..self
+        }
+    }
+}
+
+impl<'a> std::future::IntoFuture for Serve<'a> {
+    type Output = io::Result<()>;
+    type IntoFuture = SendFuture<'a, io::Result<()>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let listener = self.listener.await?;
+            mode::finish_startup();
+            let Some(listener) = listener.0 else {
+                return replay_loop(self.router).await.map_err(io::Error::other);
+            };
+            let served = axum::serve(listener, self.router)
+                .with_graceful_shutdown(self.signal)
+                .await;
+            mode::shutdown().await;
+            served
+        })
+    }
 }
 
 /// `SIGTERM` or Ctrl-C. When no handler can be installed the server keeps
