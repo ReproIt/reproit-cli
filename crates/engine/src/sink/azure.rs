@@ -15,6 +15,17 @@ const RESOURCE: &str = "https%3A%2F%2Fstorage.azure.com%2F";
 /// Query parameters, sorted by name and not encoded.
 type Query<'a> = &'a [(&'a str, &'a str)];
 
+/// Sorted by name, as `SharedKey` signing needs: a `marker` after `restype`
+/// made every second page fail with key auth.
+fn list_query<'a>(prefix: &'a str, marker: Option<&'a str>) -> Vec<(&'a str, &'a str)> {
+    let marker = marker.map(|marker| ("marker", marker));
+    let rest = [("prefix", prefix), ("restype", "container")];
+    std::iter::once(("comp", "list"))
+        .chain(marker)
+        .chain(rest)
+        .collect()
+}
+
 #[derive(Clone)]
 enum Auth {
     /// A SAS token: query parameters added to each URL.
@@ -106,10 +117,7 @@ impl Remote for AzureStore {
     }
 
     fn list(&self, prefix: &str, marker: Option<&str>) -> Response {
-        let mut query = vec![("comp", "list"), ("prefix", prefix)];
-        query.push(("restype", "container"));
-        query.extend(marker.map(|marker| ("marker", marker)));
-        self.send(&Method::GET, None, &query, &[])
+        self.send(&Method::GET, None, &list_query(prefix, marker), &[])
     }
 
     fn parse(&self, page: &[u8]) -> Option<Page> {
@@ -213,6 +221,11 @@ mod tests {
         assert!(list.starts_with(
             "get /caps?comp=list&prefix=prefix%2fcaptures%2f&restype=container&sv=2021&sig=abc%3d "
         ));
+        let next = list_query("p", Some("m"));
+        assert!(
+            next.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "{next:?}"
+        );
         let bad = store(&stub, &[("AZURE_STORAGE_SAS_TOKEN", "a b")])
             .get("k")
             .unwrap_err();
