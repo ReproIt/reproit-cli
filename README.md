@@ -271,6 +271,64 @@ To keep crashes that kill the process, start the app with the supervisor:
 CMD ["reproit", "run", "--", "node", "server.js"]
 ```
 
+## What leaves your server
+
+**Stored on the server's disk** (`REPROIT_JOURNAL_DIR`, default
+`.reproit/journal/` in the working directory):
+
+- The journal: one file per process, 256 MiB by default (`[capture]
+  journal_mib`, 64 to 16,384), or an eighth of the container memory limit
+  when that is smaller. It holds the requests that run now and a ring of the
+  most recent finished ones, so a crash or a `reproit want` can still find
+  them. Old requests are overwritten. The file is allocated when it is made.
+  After a clean exit with no crash, it is deleted.
+- The spool: at most 64 MiB of captures that could not be uploaded yet. The
+  SDK uploads them later and then deletes them.
+
+Both hold only redacted data, and only the app user can read them (mode
+`0600`, or an owner-only ACL on Windows). When the disk is full, the SDK
+writes neither, prints one warning, and the app runs on. It writes them again
+when space returns.
+
+**Uploaded**, only to the sink in `reproit.toml` (your bucket or directory,
+never to Repro It):
+
+- A capture of each failure (at most one per error per minute), each success
+  with a new path, each crash, and each request you ask for with `reproit
+  want`. Nothing else leaves the server.
+- A capture holds the request (method, path, headers, and the body up to 256
+  KiB), the response, each dependency call with its result (SQL with its
+  parameters and rows, Redis commands and replies, outbound HTTP requests and
+  responses), the clock and random values, the environment variables the app
+  read, crypto results, the error, and the requests that ran before it in the
+  same process (at most 64, 4 MiB).
+- At startup, record mode also writes, reads, lists, and deletes one test
+  object under `check/` in the sink.
+
+**Redaction** runs in the engine before anything is written to disk or sent.
+It replaces the values of credential headers (`authorization`, `cookie`,
+`set-cookie`, `proxy-authorization`, `x-api-key`, `x-auth-token`,
+`x-csrf-token`, `x-amz-security-token`) and the `[redact] fields` of JSON
+bodies everywhere in the capture. It replaces the value of each environment
+variable the app reads, also inside dependency calls and results, except
+`NODE_ENV`, `TZ`, `RUST_LOG`, and the names in `[redact] keep_env`. It
+replaces the password in a connection URL. A mask is a keyed
+digest, for example `redacted-3f2a...` or `redacted-...@redacted.invalid`, so
+equal values still match in replay, and a mask cannot be reversed by
+guessing. Error messages lose your home directory and known secrets.
+`reproit keep` refuses to commit a check that still holds an email, token, or
+key.
+
+**Retention and deletion:**
+
+- A capture in the sink expires after 30 days (`[sink] retention_days`).
+  `reproit init` prints the bucket lifecycle rule for S3, GCS, and Azure.
+  `reproit prune` deletes expired captures from any sink.
+- `reproit remove <id>` deletes one capture now, for a deletion request.
+  `reproit remove <id> --reason <text>` deletes a kept check.
+- Kept checks are files in your repository (`reproit/kept/`), deleted like
+  any file.
+
 ## Fix a bug
 
 ```sh
