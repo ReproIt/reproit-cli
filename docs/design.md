@@ -2750,7 +2750,8 @@ for each.
 163. **Trial 8: the adoption trial on the final step 13 source.** A fresh
     agent ran the same prompt against the packages built from the source
     with decisions 151 to 162. Its report is
-    `~/code/reproit-adoption-trial/REPORT.md`, outside the repository. It
+    `~/code/reproit-adoption-trial-step13-second/REPORT.md`, outside the
+    repository. It
     reached captures in MinIO, `check`, `keep`, and a passing CI run in a
     clean container. No secret from the environment, credential header,
     JWT, or configured field leaked, and the app stayed up through every
