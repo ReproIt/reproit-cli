@@ -67,9 +67,13 @@ export function redacted(record: { t: string; call?: unknown; error?: unknown },
   const force = kind === "env" || kind === "http";
   const always = force || record.t === "begin" || record.t === "input" || json.length > LONG;
   if (synced && !always && !found(json)) return json;
-  const [written = "", ...changes] = native.redactRecord(json, force);
+  let written = native.redactRecord(json, force);
   synced = true;
-  apply(changes);
+  if (written.charCodeAt(0) === 1) {
+    const end = written.indexOf("\u0001", 1);
+    apply(written.slice(1, end).split("\n"));
+    written = written.slice(end + 1);
+  }
   if (written === "=") return json;
   return written === "" ? null : written;
 }

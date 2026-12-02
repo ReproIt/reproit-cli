@@ -31,7 +31,7 @@ interface Native {
   spoolQueued(): void;
   /** The redacted record (empty when it must not be written), then the
    * scan pattern changes as `+pattern` or `-pattern`. */
-  redactRecord(json: string, force: boolean): string[];
+  redactRecord(json: string, force: boolean): string;
   finishClean(keep: boolean): void;
 }
 

@@ -2092,3 +2092,34 @@ for each.
       a request that already became a capture, `diff` lists environment and
       clock noise and does not show concurrency, multi-line errors in table
       output, and no `x-request-id` in responses.
+120. **Step 12 overhead: Axum passes, Express is at the CPU limit. The
+    owner decides.** Measured on the M1 Ultra (loaded by other work, load
+    average about 10 to 14), release builds, `examples/bench.sh` in
+    alternating blocks of 4 rounds of 4,000 requests at concurrency 8,
+    final source against step 11 (`024efc3`, built with a revision):
+    - **Rust p99 gate:** passes. The 10-round gate run gave -3.4% (target
+      5%).
+    - **Node.js p99 (reported, not gated):** +22% in the 10-round run, about
+      1.2 ms on an off-mode p99 of about 5.3 ms. Step 11 in the same blocks
+      moved between -15% and +36%.
+    - **Axum CPU per request:** +20 us over step 11 (4 paired blocks, block
+      differences 10 to 30). Within the 25 us gate.
+    - **Express CPU per request:** +19, +46, +24, +26, +26, and +25 us over
+      step 11 in six alternating runs (4 to 8 paired blocks each). The
+      pooled mean is about 27 us, at or just over the 25 us gate, and block
+      differences range from 5 to 55 us.
+    - **Where it goes:** a build with Node.js journal redaction switched off
+      (decisions 109 to 111, which the owner added to step 12) measured 26 us
+      less than the same build with it, and 8 us above step 11. Unloaded,
+      each redaction call costs 0.3 to 1.4 us, and a request makes about 3.5
+      native calls, of which 70% return a rewritten record (the begin record
+      with the masked `authorization` header, most query results). Two
+      alternatives measured no better: scanning long records in JavaScript
+      (+48 us) and sending every record to the engine (+25 us). The addon
+      now returns one string instead of an array, which measured the same
+      and allocates less.
+    By the "CPU cost" rule in "Capture", a step may add more than 25 us only
+    with a reason in this log and the owner's acceptance. The reason is the
+    journal privacy requirement. Further cuts need a design change, for
+    example masking known secrets in JavaScript with masks the engine gives,
+    which decision 111 rules out today.

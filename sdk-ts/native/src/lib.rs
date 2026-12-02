@@ -519,21 +519,27 @@ pub fn journal_layout() -> String {
 
 /// Redacts one journal record (see `src/redact.ts`), and parses it with
 /// `force`. Returns the record to write, `=` when it needs no change, or an
-/// empty string when it must not be written, and then the scan pattern
-/// changes since the last call (`+pattern` or `-pattern`), so the SDK's scan
-/// stays the engine's.
+/// empty string when it must not be written. When the scan patterns changed
+/// since the last call, the answer starts with `\u{1}`, the changes
+/// (`+pattern` or `-pattern`, one per line), and `\u{1}`, so the SDK's scan
+/// stays the engine's. One string, not an array: the SDK calls this for most
+/// records, and the array cost CPU on every request.
 #[napi]
-pub fn redact_record(json: String, force: bool) -> Vec<String> {
-    let mut answer = vec![String::new()];
+pub fn redact_record(json: String, force: bool) -> String {
+    let mut answer = String::new();
     if let Some(recorder) = recorder() {
         guarded(|| {
             let redactor = recorder.redactor();
-            answer[0] = match redactor.journal(json.as_bytes(), force) {
+            let written = match redactor.journal(json.as_bytes(), force) {
                 Some(Cow::Borrowed(_)) => "=".into(),
-                Some(Cow::Owned(record)) => String::from_utf8_lossy(&record).into(),
+                Some(Cow::Owned(record)) => String::from_utf8_lossy(&record).into_owned(),
                 None => String::new(),
             };
-            answer.extend(redactor.journal_changes());
+            let changes = redactor.journal_changes();
+            if !changes.is_empty() {
+                answer = format!("\u{1}{}\u{1}", changes.join("\n"));
+            }
+            answer.push_str(&written);
             Ok(())
         });
     }
