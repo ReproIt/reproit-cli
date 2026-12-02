@@ -121,7 +121,12 @@ export interface RawOutcome {
   error: ErrorIdentity | null;
 }
 
-const MASK = /^(?:[a-z][a-z0-9+]*:\/\/redacted-[0-9a-f]{32}\.invalid|redacted-[0-9a-f]{32}(?:@redacted\.invalid)?)$/;
+// The engine's masks (`redact::is_masked`): plain, email, URL, bcrypt, and argon2.
+const MASK = new RegExp(
+  "^(?:[a-z][a-z0-9+]*://redacted-[0-9a-f]{32}\\.invalid|redacted-[0-9a-f]{32}(?:@redacted\\.invalid)?" +
+    "|\\$2[abxy]?\\$[0-9]{2}\\$redacted[0-9a-fA-F]{13}\\.[0-9a-fA-F]{30}\\." +
+    "|\\$argon2(?:id|i|d)\\$[a-z0-9=,$]{0,120}\\$redacted[A-Za-z0-9+/]{14}\\$[A-Za-z0-9+/]{43})$",
+);
 
 /** The engine's crypto digest (`redact::crypto_digest`): a mask is its own
  * digest, anything else is `sha256:<hex>`. Computed here, because it runs for

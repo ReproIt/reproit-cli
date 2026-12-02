@@ -11,6 +11,7 @@ use reproit_record::{Call, Capture, Effect, EffectKind, Operation, OperationId};
 use serde_json::{Value, json};
 
 use crate::compare::{json_differences, shown};
+use crate::redact::is_masked;
 
 pub struct Matcher {
     operations: HashMap<OperationId, Vec<Slot>>,
@@ -53,7 +54,8 @@ impl Matcher {
         // driver's idle timer (pg's pool) must not take the app's timer.
         let same = |s: &Slot| kind != EffectKind::Timer || s.effect.call == *call;
         let free = |s: &&mut Slot| {
-            !s.used && s.effect.kind() == kind && s.effect.call_key == key && same(s)
+            let keyed = s.effect.call_key == key || masked_params_match(&s.effect, call);
+            !s.used && s.effect.kind() == kind && keyed && same(s)
         };
         match slots.iter_mut().find(free) {
             Some(slot) => {
@@ -88,6 +90,31 @@ impl Matcher {
         slot.effect.result = result;
         Ok(())
     }
+}
+
+/// A recorded mask in a database parameter matches any live string. The app
+/// can make the value itself from recorded randomness (a reset code), so
+/// replay holds the real value where the recording holds its mask.
+fn masked_params_match(recorded: &Effect, live: &Call) -> bool {
+    let (Call::Database { params: masks, .. }, Call::Database { sql, params }) =
+        (&recorded.call, live)
+    else {
+        return false;
+    };
+    let masked = |value: &Value| value.as_str().is_some_and(is_masked);
+    if masks.len() != params.len() || !masks.iter().any(masked) {
+        return false;
+    }
+    let pick = |(mask, value): (&Value, &Value)| {
+        if masked(mask) && value.is_string() {
+            mask.clone()
+        } else {
+            value.clone()
+        }
+    };
+    let params = masks.iter().zip(params).map(pick).collect();
+    let sql = sql.clone();
+    Call::Database { sql, params }.key() == recorded.call_key
 }
 
 /// The first field in which the closest unused recording of the same kind
@@ -245,5 +272,33 @@ mod tests {
         matcher.set_result(&target, 0, json!("new")).unwrap();
         assert_eq!(matcher.answer(&target, &query(1)).unwrap().1, json!("new"));
         assert!(matcher.set_result(&target, 9, json!(0)).is_err());
+    }
+
+    /// A positional parameter masked by its column name holds a value the
+    /// app made from recorded randomness. Replay sends the real value.
+    #[test]
+    fn a_masked_parameter_matches_any_string() {
+        let mask = "redacted-0123456789abcdef0123456789abcdef";
+        let insert = |code: Value, n: i64| Call::Database {
+            sql: "INSERT INTO t (reset_code, n) VALUES ($1, $2)".into(),
+            params: vec![code, json!(n)],
+        };
+        let effects = vec![Effect::new(0, insert(json!(mask), 1), json!("ok"))];
+        let capture = capture_with(http_input("GET", "/", Value::Null), effects, Value::Null);
+        let target = capture.target.id.clone();
+        let mut matcher = Matcher::new(&capture);
+        assert!(
+            matcher.answer(&target, &insert(json!(7), 1)).is_err(),
+            "a number"
+        );
+        assert!(
+            matcher
+                .answer(&target, &insert(json!("fydn42sv"), 2))
+                .is_err()
+        );
+        let answer = matcher
+            .answer(&target, &insert(json!("fydn42sv"), 1))
+            .unwrap();
+        assert_eq!(answer, (0, json!("ok")));
     }
 }

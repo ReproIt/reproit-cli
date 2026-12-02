@@ -30,6 +30,8 @@ async fn login(headers: HeaderMap, body: String) -> (StatusCode, String) {
         .request(reqwest::Method::GET, &url)
         .header("x-api-key", &api);
     let checked = response.send().await.map_or(0, |r| r.status().as_u16());
+    // A hash output is a secret in the journal too.
+    let hashed = reproit::crypto::argon2_hash("hunter22").is_ok();
     let has_auth = headers.contains_key("authorization");
     let fail = body.contains("\"fail\":true");
     let status = if fail {
@@ -37,7 +39,7 @@ async fn login(headers: HeaderMap, body: String) -> (StatusCode, String) {
     } else {
         StatusCode::OK
     };
-    (status, format!("{checked} {has_auth}"))
+    (status, format!("{checked} {has_auth} {hashed}"))
 }
 
 #[test]
@@ -206,8 +208,14 @@ fn the_journal_and_the_spool_hold_no_secret() {
         for secret in [TOKEN, EMAIL, PASSWORD, ENV_SECRET] {
             assert!(!text.contains(secret), "{secret} in {}", path.display());
         }
+        for (at, _) in text.match_indices("$argon2id$") {
+            let hash = text[at..].split('"').next().unwrap();
+            let masked = reproit_engine::redact::is_masked(hash);
+            assert!(masked, "{hash} in {}", path.display());
+        }
         if ext(path) == "journal" {
             assert!(text.contains("POST /login"), "the requests are journaled");
+            assert!(text.contains("argon2_hash"), "the hash is journaled");
             let begin = text.find("\"t\":\"begin\",\"id\":\"h0\"").unwrap();
             let record: String = text[begin..].chars().take(2000).collect();
             assert!(record.contains("redacted-"), "{record}");

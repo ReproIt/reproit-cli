@@ -32,7 +32,9 @@ use sha2::Sha256;
 
 use self::journal::Journaled;
 
+mod hash;
 mod journal;
+mod sql;
 
 const MASK_PREFIX: &str = "redacted-";
 const MASK_DOMAIN: &str = "@redacted.invalid";
@@ -47,6 +49,9 @@ pub const PLAIN_ENV: &[&str] = &["NODE_ENV", "RUST_LOG", "TZ"];
 
 /// True when `text` is a mask that this module made.
 pub fn is_masked(text: &str) -> bool {
+    if hash::is_mask(text) {
+        return true;
+    }
     let body = match text.split_once("://") {
         Some((scheme, rest)) if !scheme.is_empty() => rest.strip_suffix(".invalid").unwrap_or(""),
         _ => text.strip_suffix(MASK_DOMAIN).unwrap_or(text),
@@ -107,7 +112,8 @@ impl Redactor {
         digest(to_canonical(&value).unwrap_or_default().as_bytes())
     }
 
-    /// The mask of `secret`. It keeps the shape of emails and URLs.
+    /// The mask of `secret`. It keeps the shape of emails, URLs, and password
+    /// hashes.
     pub fn mask(&self, secret: &str) -> String {
         if is_masked(secret) {
             return secret.to_owned();
@@ -115,7 +121,11 @@ impl Redactor {
         let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&self.key)
             .expect("HMAC accepts any key length");
         mac.update(secret.as_bytes());
-        let hex = hex::encode(mac.finalize().into_bytes());
+        let mac = mac.finalize().into_bytes();
+        if let Some(masked) = hash::mask(secret, &mac) {
+            return masked;
+        }
+        let hex = hex::encode(mac);
         let name = format!("{MASK_PREFIX}{}", &hex[..MASK_HEX_CHARS]);
         let scheme_char = |c: char| c.is_ascii_alphanumeric() || c == '+';
         if let Some((scheme, _)) = secret.split_once("://")
@@ -186,12 +196,33 @@ impl Redactor {
             }
             Call::Clock { .. } | Call::Random { .. } | Call::Env { .. } => {}
             call => {
-                // A signed token is a credential.
-                let signed = matches!(call, Call::Crypto { op, .. } if op.ends_with("_sign"));
+                // A signed token is a credential, and a password hash can be cracked.
+                let secret = |op: &str| op.ends_with("_sign") || op.ends_with("_hash");
+                let signed = matches!(call, Call::Crypto { op, .. } if secret(op));
+                if let Call::Database { sql, params } = call {
+                    self.mask_params(sql, params, secrets);
+                }
                 if let Some(output) = result.pointer_mut("/ok/output").filter(|_| signed) {
                     self.mask_value(output, secrets);
                 }
                 self.visit_result_fields(result, &mut |found| self.mask_value(found, secrets));
+            }
+        }
+    }
+
+    /// Masks each positional parameter whose column in the SQL text has a
+    /// field rule's name, or a secret name and a string value (decision 153).
+    fn mask_params(&self, sql: &str, params: &mut [Value], secrets: &mut Secrets) {
+        let fields = &self.rules.fields;
+        let field = |name: &str| {
+            let same = |rule: &str| rule.eq_ignore_ascii_case(name);
+            fields.iter().any(|f| f.last_field().is_some_and(same))
+        };
+        for (index, column) in sql::param_names(sql) {
+            if let Some(param) = params.get_mut(index)
+                && (field(column) || (is_secret_name(column) && param.is_string()))
+            {
+                self.mask_value(param, secrets);
             }
         }
     }

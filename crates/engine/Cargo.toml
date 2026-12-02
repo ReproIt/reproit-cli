@@ -36,6 +36,7 @@ uds_windows = "1.2.1"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 [dev-dependencies]
+argon2 = { version = "0.5.3", features = ["std"] }
 # A test RSA key without aws-lc key generation, which can abort on Windows
 # when tests run in parallel (decision 80).
 rand_core = { version = "0.6.4", features = ["getrandom"] }

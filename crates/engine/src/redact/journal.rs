@@ -136,6 +136,15 @@ impl Journaled {
         };
         for name in rules.fields.iter().filter_map(JsonPath::last_field) {
             patterns.insert(json_text(name), Found::Field);
+            // A column in SQL text names a positional parameter.
+            for column in [
+                name.to_owned(),
+                format!(" {name}"),
+                format!("({name}"),
+                format!(",{name}"),
+            ] {
+                patterns.insert(column, Found::Column);
+            }
             for query in [format!("?{name}="), format!("&{name}=")] {
                 patterns.insert(query, Found::Name);
             }
@@ -235,6 +244,8 @@ impl Journaled {
                     continue;
                 }
                 Found::Name => return None,
+                Found::Column if database => return None,
+                Found::Column => continue,
                 // A record has no space around a colon. Without a colon the
                 // name is a value, which no rule masks.
                 Found::Field if !rest.starts_with(b":") || rest.starts_with(b":null") => continue,
@@ -341,6 +352,8 @@ enum Found {
     /// A part of a secret name (`token`), or a field rule's query name: the
     /// value is not at a known place.
     Name,
+    /// A field rule's name as a column in SQL text.
+    Column,
     /// A known secret, or its digest.
     Secret(String),
 }

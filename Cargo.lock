@@ -2218,6 +2218,7 @@ dependencies = [
 name = "reproit-engine"
 version = "0.1.0"
 dependencies = [
+ "argon2",
  "aws-credential-types",
  "aws-lc-rs",
  "aws-sigv4",
