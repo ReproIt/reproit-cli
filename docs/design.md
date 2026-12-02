@@ -2211,3 +2211,13 @@ for each.
     README says to capture such a race again with fewer concurrent
     requests. To keep 11,500, `ReplayServer::divergence` became
     `divergence_since(0)`, and four single-use helpers were inlined.
+127. **Trial 5 on the final source.** A fresh agent repeated the outside
+    trial on the tarball of `3270e3e` from the README and `--help` only.
+    All five bugs gave `still_fails` before the fix and `fixed (seeded)`
+    after it, the race and the stale summary over all 20 runs, and the
+    kept checks held no home path in any form. Its friction repeats earlier
+    trials and stays in the backlog: an intended 5xx counts as a failure,
+    kept checks hold every earlier request of the process, `diff` does not
+    show the concurrent request of a race, `init` asks a question without
+    `--redact` and does not explain `[app] port`, and checks run seeded
+    for fixes that change no database call.
