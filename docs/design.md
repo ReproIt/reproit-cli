@@ -243,6 +243,13 @@ Outcome
 - `reproit init` asks for body field rules (for example `$.email`). A redacted
   value becomes a stable digest, so matching still works.
 - `reproit remove` and the sink support deletion of captures on request.
+  With `REPROIT_REDACT_KEY`, masks are stable per deployment, each upload
+  indexes the masked identities it holds, and `reproit remove --subject`
+  erases one person (decision 168).
+- Every capture is sealed to `[sink] public_key` before it is written or
+  uploaded, and only `REPROIT_PRIVATE_KEY` opens it, because a capture holds
+  the raw random values that replay needs (decision 166). `keep` replaces
+  those values with fresh ones before it writes a check (decision 167).
 - Kept checks are committed to git, so `keep` scans them for unredacted
   emails, tokens, and keys and refuses to write a match. It prints the stored
   fields for review.
@@ -647,8 +654,10 @@ also prints machine-readable output with `--json`.
 ## Storage
 
 - Raw captures stay in the sink, or in `.reproit/captures/`, which git ignores.
-- Retention: a capture in the sink expires after 30 days, unless a triage
-  item references it. `[sink] retention_days` changes the value. For `s3`,
+- Retention: a capture in the sink expires after 30 days, unless an open
+  triage item references it. A fixed or ignored group's captures expire
+  like the others, and no capture lives longer than 365 days.
+  `[sink] retention_days` changes the value, up to 365 (decision 168). For `s3`,
   `gcs`, and `azure`, `reproit init` prints the lifecycle rule for the bucket.
   `reproit prune` deletes expired captures from any sink, and is the method
   for `dir`.
@@ -672,6 +681,11 @@ All limits are explicit and tested at the boundary. Initial values:
 | Wanted check interval | 30 seconds |
 | `want` wait | 2 minutes |
 | Capture retention in the sink | 30 days |
+| Capture life in the sink, any state | 365 days |
+| Subjects per capture | 4,096 |
+| Captures one `remove --subject` deletes | 100,000 |
+| SQL text read for parameter names | 16 KiB |
+| `REPROIT_REDACT_KEY` length | 32 bytes or more |
 | Disk spool per process | 64 MiB |
 | Upload drain on `SIGTERM` | 5 seconds |
 | Memory pressure threshold | 90% of the cgroup limit |
@@ -769,8 +783,25 @@ All limits are explicit and tested at the boundary. Initial values:
   writing it again would change what the app gets (decision 153).
 - Replacing a known secret in JWT claims needs the journal. Without it,
   only the rule names apply (decision 155).
-- A change in a redacted response field is not seen by compare, because a
-  mask matches any string (decision 158).
+- A change in a redacted response field is not seen by compare when the
+  capture's masks come from a key that replay does not have (decisions 158
+  and 168).
+- A random value inside a digest (a session ID in signed JWT claims, an
+  HMAC input) or in an encoding other than hex or a UUID cannot be
+  replaced by `keep`. When the verdict depends on it, keep refuses
+  (decision 167). The login checks of both example apps refuse for this
+  reason, and the committed example checks still hold the random values
+  they were kept with.
+- A capture made with no `REPROIT_REDACT_KEY` or with another key has no
+  subject index, so `remove --subject` does not find it. Kept checks in
+  git history are not erased (decision 168).
+- A capture that does not open with `REPROIT_PRIVATE_KEY` (sealed to an
+  old key) stops `list`, `prune`, and `triage`, fail closed. Deleting a
+  capture that names other subjects needs the private key. If the key is
+  lost, only bucket tools delete it (decision 166).
+- On macOS the app can run on after a `SIGKILL` of the supervisor
+  (decision 171).
+- `reproit port` does not refresh random values (decision 167).
 
 ## Cloud
 
@@ -2741,3 +2772,155 @@ for each.
     supervisor exits 0. It also said the help omits `init --check`,
     `--dry-run`, `--yes`, and `check --seeded`. That did not reproduce:
     the built help lists all four.
+164. **The owner's answer to the trial 8 blockers.** The owner decided:
+    - A password hash is masked with a value that has the shape of a
+      password hash. Verify is a hooked crypto call, so replay does not
+      need the real hash (decision 165).
+    - A positional SQL parameter takes its name from the column list of an
+      `INSERT` or from `UPDATE ... SET col = $n`, and the name rules apply
+      to it (decision 165).
+    - Random results stay raw, because replay needs them (decision 10).
+      The exposure is fixed instead: captures are sealed to a project
+      public key (decision 166), and `keep` replaces random values with
+      fresh ones before it writes a check (decision 167).
+    - Masks are an HMAC with a secret key per deployment,
+      `REPROIT_REDACT_KEY`. With no key, the SDK uses a random key per
+      process and logs one warning. At upload, `subjects/<mask>` lists the
+      captures that hold each masked identity, also through a prefix, and
+      `reproit remove --subject <value>` deletes them and the index. An
+      open triage item keeps its captures, an ignored or closed group
+      expires after the normal retention, no capture lives longer than
+      365 days, and an erasure request overrides triage (decision 168).
+    - Decision 158 is revisited for stable keyed masks (decision 168).
+    - The size budget stays at 11,500. Step 13 stops when trial 9 has no
+      blocker, and step 14 is a pass for readability.
+165. **Password hashes and positional parameters (replaces the last
+    sentence of decision 154).**
+    - The output of a `*_hash` crypto call is a secret, masked everywhere
+      with its shape. A bcrypt mask keeps the version and cost, its salt
+      is `redacted` and 13 hex digits of the HMAC, and its hash 30 more hex
+      digits and a `.` that keeps the unused bits zero. An argon2 mask keeps
+      the variant, version, and parameters, with a salt of `redacted` and
+      10 HMAC bytes and a hash of 32 HMAC bytes in base64, so
+      `PasswordHash::new` parses it. The salt prefix `redacted` tells a
+      mask from a real hash, and masking a mask changes nothing. A hash
+      mask is its own crypto digest in both SDKs, so a hooked verify
+      replays with the recorded call key.
+    - The Rust recorder parses every crypto journal record, as decision
+      156 says. It parsed only environment records, so the live Rust
+      journal held raw argon2 hashes and `jwt_sign` tokens.
+    - A one-pass reader names positional parameters in `INSERT INTO t
+      (a, b) VALUES ($1, $2)` (rows of single tokens) and in `a = $1`
+      anywhere. It names nothing in SQL over 16 KiB or with a comment, a
+      dollar quote, or an expression in a row. A field rule's last name
+      masks a parameter of any type, and a secret name masks only a
+      string. A database journal record whose text holds a rule name is
+      parsed.
+    - In replay, a recorded mask in a database parameter matches any live
+      string, because the app can make the value itself from recorded
+      randomness (a reset code from `Math.random`). The matcher takes a
+      recorded call when the live call gives the recorded key after each
+      masked parameter is set to its mask.
+166. **Sealed captures.**
+    - The SDK encrypts each capture to `[sink] public_key` before it
+      writes or uploads it: every sink kind, the local `.reproit/` store,
+      and the spool. The CLI opens captures with `REPROIT_PRIVATE_KEY` from
+      the environment. Without the public key, record mode keeps the
+      journal, writes and uploads nothing, and logs one warning. An invalid
+      key turns record mode off. Both keys are checked at the boundary, and
+      each error names its setting.
+    - The format is age (`age-encryption.org/v1`) through the `age` crate
+      with the hybrid ML-KEM-768 and X25519 recipient `age1pq1`. age is a
+      specified format with Rust, Go, and JavaScript implementations, so an
+      operator can open a capture with `age -d`, and no crypto code is
+      ours. The cost is a public key of about 2,000 characters and about
+      1.8 KB more per capture.
+    - `reproit init` makes the key pair when the config has none, writes
+      the public key under `[sink]`, and prints the private key once as an
+      `export` line. It never writes the private key to a file. `init
+      --check` adds a sealed write and, with the private key, an unseal.
+    - Readable without the key: object names, triage items, wanted
+      requests, check objects, subject index names, object sizes and
+      times, and the object name and subject masks at the start of a spool
+      file. Kept checks stay plain JSON, so CI needs no key.
+    - Commands that read capture content (list, check, debug, diff, keep,
+      triage, prune, mcp, remove) read the key at the first capture they
+      open. A capture that does not open stops the command with one error,
+      fail closed. Deleting a capture needs the key when it names other
+      subjects. Without the key, only bucket tools can delete it.
+    - `keep` accepts every value that the redactor masked, also a hash mask
+      that keeps its shape. It refused them before.
+167. **Kept checks get fresh random values.**
+    - `keep` gives each recorded random result new bytes of the same length
+      from the OS random source. Where the old value appears in the
+      capture as hex or as a version 4 UUID, it writes the new form there
+      too and recomputes call keys and body digests. A value shorter than
+      8 bytes is replaced only in its own result, because shorter text can
+      match other text by chance. Keep stores the new values only when one
+      more replay gives the same verdict, strict for a strict check and
+      seeded for a seeded one. A check with no random values does not
+      change.
+    - When fresh values change the verdict, delta debugging finds the
+      smallest set of random values that changes it, within the replays
+      that the minimizer left of its 256. Keep refuses and prints each as
+      its operation, effect number, call, and verdict change, for example
+      `POST /login effect 6: random 8 bytes from Math.random: still_fails
+      -> fixed`.
+    - `Call::Random` has an optional `api` field (`Math.random`,
+      `crypto.randomUUID`, `reproit::uuid::new_v4`, and others) so the
+      refusal names the function. The call key does not change, and old
+      captures still load.
+168. **Stable keyed masks, the subject index, erasure, and expiry.**
+    - Masks are HMAC-SHA256 with the SHA-256 of `REPROIT_REDACT_KEY`, a
+      secret of 32 or more bytes from the environment. No key comes from
+      configuration or the repository. Without it, or with a shorter
+      value, each process uses a random key and record mode prints one
+      warning. Replay and `check` read the same variable. A capture stores
+      `mask_key`, a 16-hex ID made from the key and a fixed label, never
+      the key. An email is trimmed and lowercased before masking. A reader
+      of the bucket has no key, so decision 9 holds for that reader.
+    - Only values that a `[redact] fields` rule masks are subjects, because
+      a token does not name a person. A capture lists the masks of its
+      subjects from all its operations, the prefix included. Before the
+      capture, the uploader writes one empty object
+      `subjects/<hex>/<id>.json` per subject: one object per capture,
+      because two processes cannot append to one object without losing an
+      ID. There is no index without a deployment key, and a capture with
+      more than 4,096 subjects is refused.
+    - `reproit remove --subject <value>` masks the value with the key and
+      deletes every listed capture in `captures/` and `triaged/`, each kept
+      check whose text holds the mask, and the index objects. Erasure
+      overrides triage. It refuses more than 100,000 captures before it
+      deletes anything, and `--dry-run` only lists. A capture made with no
+      key or another key, and kept checks in git history, are not found.
+    - Only an open triage group holds its failures in `triaged/`. A fixed
+      or ignored group moves them back to `captures/`, where retention
+      applies. An unknown state counts as open. `[sink] retention_days` is
+      at most 365, `prune` deletes any capture older than 365 days, and the
+      bucket rules expire `triaged/` and `subjects/` after 365 days from
+      the last move, because a bucket rule cannot read a triage state.
+    - Decision 158 revisited: when a capture's `mask_key` equals the key
+      that replay has, compare masks the replayed string and compares the
+      masks exactly. Replay returns the recorded random values, so a token
+      that the app makes gets the same mask. Without the same key, a mask
+      still matches any string.
+169. **A missing engine package does not stop `reproit run` (changes
+    decision 160 for `run`).** When the npm command `reproit` cannot find
+    the CLI and the command is `reproit run -- COMMAND`, it prints the
+    warning of decision 160 and starts COMMAND with no supervisor, passing
+    stdin, stdout, stderr, and the exit code through. Other commands still
+    stop with the message and exit 1. Trial 8 found that the container did
+    not start.
+170. **The npm launcher exits with 128 + N.** When signal N ends its child,
+    the launcher exits with 128 + N, as the supervisor does (decision 67).
+    It raised the signal on itself before, and as PID 1 in a container the
+    kernel ignores that, so a `SIGKILL` of the supervisor gave exit 0 and
+    `restart: on-failure` did not restart. It passes on `TERM`, `USR2`, and
+    `ALRM`, and `INT`, `HUP`, and `QUIT` only as PID 1, because a terminal
+    sends those to the whole process group.
+171. **The app does not outlive the supervisor on Linux.** The supervisor
+    starts the child with `PR_SET_PDEATHSIG` set to `SIGKILL`, and the
+    child checks its parent after that call. The journal keeps the
+    operations unfinished, so the next start reports them when the journal
+    directory is kept. macOS has no such signal, so there the app can run
+    on after a `SIGKILL` of the supervisor.
