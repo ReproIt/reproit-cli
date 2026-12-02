@@ -16,6 +16,21 @@ use reproit_engine::serve::{ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayServer};
 use reproit_record::{Body, Capture, Label, OperationKind, Verdict, decode_capture};
 use serde_json::{Value, json};
 
+/// A key pair made at run time, so no private key is committed.
+static KEYS: std::sync::LazyLock<(String, String)> =
+    std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
+
+/// Writes `reproit.toml` with the test public key, so captures are written.
+fn write_config(dir: &Path, config: &str) {
+    let sealed = format!("{config}[sink]\npublic_key = \"{}\"\n", KEYS.0);
+    std::fs::write(dir.join("reproit.toml"), sealed).unwrap();
+}
+
+fn opened(sealed: &[u8]) -> Capture {
+    let opener = reproit_engine::sink::seal::Opener::parse(Some(&KEYS.1)).unwrap();
+    decode_capture(&opener.open(sealed).unwrap()).unwrap()
+}
+
 const KEY: &[u8] = b"roundtrip-jwt-key";
 
 async fn work() -> axum::Json<Value> {
@@ -162,7 +177,7 @@ fn wait_for_captures(dir: &Path, count: usize) -> Vec<Capture> {
                 entries
                     .filter_map(Result::ok)
                     .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-                    .map(|e| decode_capture(&std::fs::read(e.path()).unwrap()).unwrap())
+                    .map(|e| opened(&std::fs::read(e.path()).unwrap()))
                     .collect()
             })
             .unwrap_or_default();
@@ -214,7 +229,7 @@ fn replay(dir: &Path, capture: &Capture) -> ReplayEnd {
 fn record_then_replay() {
     let dir = tempfile::tempdir().unwrap();
     let config = "[app]\nstart = \"x\"\n[redact]\nfields = [\"$.email\"]\n";
-    std::fs::write(dir.path().join("reproit.toml"), config).unwrap();
+    write_config(dir.path(), config);
     let port = free_port();
     let mut app = spawn_app(
         dir.path(),
@@ -304,7 +319,7 @@ fn record_then_replay() {
 fn error_logs_off_gives_no_failure() {
     let dir = tempfile::tempdir().unwrap();
     let config = "[app]\nstart = \"x\"\n[capture]\nerror_logs = false\n";
-    std::fs::write(dir.path().join("reproit.toml"), config).unwrap();
+    write_config(dir.path(), config);
     let port = free_port();
     let record = [
         (ENV_MODE, "record".into()),

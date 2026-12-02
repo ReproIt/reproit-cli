@@ -187,11 +187,30 @@ fn run(config: &str, requests: &[String]) -> Vec<PathBuf> {
 
 const RULES: &str = "[redact]\nfields = [\"$.email\", \"$.password\"]\n";
 
+/// A key pair made at run time, so no private key is committed.
+static KEYS: std::sync::LazyLock<(String, String)> =
+    std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
+
+/// The file as text. A spool file is the store key, a newline, and the sealed
+/// capture, so the check reads the opened capture too.
+fn plain(path: &PathBuf) -> String {
+    let bytes = std::fs::read(path).unwrap();
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if path.extension().is_some_and(|ext| ext == "capture") {
+        let at = bytes.iter().position(|b| *b == b'\n').unwrap() + 1;
+        let opener = reproit_engine::sink::seal::Opener::parse(Some(&KEYS.1)).unwrap();
+        text.push_str(&String::from_utf8(opener.open(&bytes[at..]).unwrap()).unwrap());
+    }
+    text
+}
+
 #[test]
 fn the_journal_and_the_spool_hold_no_secret() {
     // The sink is a file, so every upload fails and the capture is spooled.
-    let config =
-        format!("[app]\nstart = \"x\"\n[sink]\nkind = \"dir\"\nurl = \"reproit.toml\"\n{RULES}");
+    let config = format!(
+        "[app]\nstart = \"x\"\n[sink]\nkind = \"dir\"\nurl = \"reproit.toml\"\npublic_key = \"{}\"\n{RULES}",
+        KEYS.0
+    );
     let files = run(&config, &[login_request(false), login_request(true)]);
     let ext = |path: &PathBuf| path.extension().unwrap().to_string_lossy().into_owned();
     let kinds: Vec<String> = files.iter().map(ext).collect();
@@ -204,7 +223,7 @@ fn the_journal_and_the_spool_hold_no_secret() {
         "the failure is spooled: {kinds:?}"
     );
     for path in &files {
-        let text = String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
+        let text = plain(path);
         for secret in [TOKEN, EMAIL, PASSWORD, ENV_SECRET] {
             assert!(!text.contains(secret), "{secret} in {}", path.display());
         }

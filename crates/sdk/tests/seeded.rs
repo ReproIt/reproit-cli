@@ -27,6 +27,21 @@ use reproit_engine::serve::{
 use reproit_record::{Call, Capture, Input, Operation, OperationId, decode_capture};
 use serde_json::{Value, json};
 
+/// A key pair made at run time, so no private key is committed.
+static KEYS: std::sync::LazyLock<(String, String)> =
+    std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
+
+/// Writes `reproit.toml` with the test public key, so captures are written.
+fn write_config(dir: &Path, config: &str) {
+    let sealed = format!("{config}[sink]\npublic_key = \"{}\"\n", KEYS.0);
+    std::fs::write(dir.join("reproit.toml"), sealed).unwrap();
+}
+
+fn opened(sealed: &[u8]) -> Capture {
+    let opener = reproit_engine::sink::seal::Opener::parse(Some(&KEYS.1)).unwrap();
+    decode_capture(&opener.open(sealed).unwrap()).unwrap()
+}
+
 const MIGRATION: &str = "
     CREATE TABLE IF NOT EXISTS owners (id int8 PRIMARY KEY, name text NOT NULL);
     CREATE TABLE IF NOT EXISTS todos (id int8 PRIMARY KEY, title text NOT NULL,
@@ -251,7 +266,7 @@ fn wait_for_captures(dir: &Path, count: usize) -> Vec<Capture> {
                 entries
                     .filter_map(Result::ok)
                     .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-                    .map(|e| decode_capture(&std::fs::read(e.path()).unwrap()).unwrap())
+                    .map(|e| opened(&std::fs::read(e.path()).unwrap()))
                     .collect()
             })
             .unwrap_or_default();
@@ -377,7 +392,7 @@ fn origins_then_seeded_replay() {
     redis.wait_until(&["redis-cli", "ping"]);
     let (pg_port, redis_port) = (postgres.port("5432/tcp"), redis.port("6379/tcp"));
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("reproit.toml"), "[app]\nstart = \"x\"\n").unwrap();
+    write_config(dir.path(), "[app]\nstart = \"x\"\n");
     let captures = record(dir.path(), pg_port, redis_port);
     check_origins(&captures);
 
