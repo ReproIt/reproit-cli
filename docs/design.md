@@ -538,6 +538,37 @@ it can trust what leaves its servers.
   what is stored on disk, what is uploaded, where it goes, how it is
   redacted, and how to delete it.
 
+The adoption trial (decision log, step 13) rejected Repro It because the
+first sink setup failed. These rules make the first setup work:
+
+- **S3 endpoint:** the `s3` sink reads the endpoint from `[sink] endpoint`,
+  then `AWS_ENDPOINT_URL_S3`, then `AWS_ENDPOINT_URL`, then AWS. The region
+  comes from `[sink] region`, then `AWS_REGION`, then `us-east-1`. A non-AWS
+  endpoint uses path-style URLs. The README shows a MinIO example.
+- **Errors name the target:** every sink error names the kind, the host, the
+  bucket, the operation, and the HTTP status, and gives one hint for the
+  common cause. For example: `PUT https://s3.us-east-1.amazonaws.com/
+  reproit-captures: 403 AccessDenied. For MinIO or another S3-compatible
+  store, set [sink] endpoint.`
+- **`reproit init --check` tests the sink:** it writes, reads, lists, and
+  deletes one test object, and prints the result of each operation. A team
+  sees a sink problem at setup, not after the first bug.
+- **The app reports sink health:** at startup, `record` mode makes the same
+  test once in the background and logs one line with the result. It never
+  blocks or fails the app.
+- **TLS roots built in:** the engine includes the Mozilla root certificates
+  and also uses the system store. A slim container image needs no CA
+  package.
+- **Small install:** `@reproit/sdk` installs only the native binary for the
+  current platform, as optional dependencies per platform (the `napi-rs`
+  layout). It does not ship every binary in one package.
+- **Disk full:** when the journal or spool cannot be written, `record` mode
+  stops capturing, logs one warning, and the app continues. Capturing
+  resumes when space returns.
+- **The first loop in the README:** a "First capture" section takes a new
+  user from install to a capture in the sink, `reproit list`, `reproit
+  check <id>`, `reproit keep`, and CI, with the expected output of each step.
+
 ## API changes
 
 After a large API rework, some kept checks no longer apply.
@@ -931,6 +962,9 @@ Done when:
   code edits, and the clippy ban list then reports no bypass.
 - An independent adoption trial (a team lead deciding whether to adopt) ends
   with no blocker.
+- A new user reaches a capture in MinIO, `check`, `keep`, and a passing CI
+  run from the README alone, in a slim container image with no CA package.
+- A full disk never stops or slows the app.
 - Source size stays within budget, tests excluded: `reproit-record`,
   `reproit-engine`, and the CLI at most 11,500 lines together. History: 8,000
   through step 9, 9,000 after the journal and supervisor (step 10), 10,100
