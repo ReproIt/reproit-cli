@@ -1,0 +1,23 @@
+# Verdaccio for the install test of @reproit/sdk. Anyone may publish
+# @reproit/* without a login, and these packages never come from npmjs.
+# Every other package comes from npmjs. Storage is inside the container, so
+# each start begins empty.
+storage: /verdaccio/storage/data
+auth:
+  htpasswd:
+    file: /verdaccio/storage/htpasswd
+    max_users: -1
+uplinks:
+  npmjs:
+    url: https://registry.npmjs.org/
+    timeout: 60s
+packages:
+  "@reproit/*":
+    access: $all
+    publish: $all
+    unpublish: $all
+  "**":
+    access: $all
+    proxy: npmjs
+max_body_size: 64mb
+log: { type: stdout, format: pretty, level: warn }

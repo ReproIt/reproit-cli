@@ -1,16 +1,18 @@
 // The install test of @reproit/sdk, run in a clean Node.js environment with
-// no Rust toolchain. It installs the packed SDK into a tiny Express app,
-// records a request that fails, and replays it with `npx reproit check`.
-// examples/install-test.sh runs it on each platform.
+// no Rust toolchain. It installs the SDK from a registry into a tiny Express
+// app, checks that npm installed only this platform's package, records a
+// request that fails, and replays it with `npx reproit check`.
+// examples/install-test.sh runs it on each platform, and
+// examples/registry/registry.sh starts the registry.
 //
-// Usage: node install-test.mjs TARBALL [WORK_DIR]
+// Usage: node install-test.mjs REGISTRY_URL [WORK_DIR]
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
-const [tarball, base = tmpdir()] = process.argv.slice(2);
-if (!tarball) throw new Error("usage: node install-test.mjs TARBALL [WORK_DIR]");
+const [registry, base = tmpdir()] = process.argv.slice(2);
+if (!/^https?:\/\//.test(registry ?? "")) throw new Error("usage: node install-test.mjs REGISTRY_URL [WORK_DIR]");
 mkdirSync(base, { recursive: true });
 const app = mkdtempSync(join(base, "reproit-install-"));
 const port = 18_000 + Math.floor(Math.random() * 1000);
@@ -18,6 +20,22 @@ const windows = process.platform === "win32";
 
 function step(message) {
   console.log(`install-test: ${message}`);
+}
+
+// This machine as the SDK names it. A glibc process reports its glibc
+// version, and a musl process does not.
+function platform() {
+  const base = `${process.platform}-${process.arch}`;
+  if (process.platform !== "linux") return base;
+  return `${base}-${process.report.getReport().header.glibcVersionRuntime ? "gnu" : "musl"}`;
+}
+
+/** The size of the files under DIR, in bytes. */
+function size(dir) {
+  return readdirSync(dir, { recursive: true }).reduce((sum, name) => {
+    const stat = statSync(join(dir, name));
+    return stat.isFile() ? sum + stat.size : sum;
+  }, 0);
 }
 
 // npm and npx are .cmd files on Windows, which only a shell runs. Node.js
@@ -50,10 +68,27 @@ app.listen(Number(process.env.PORT ?? 8080));
 );
 writeFileSync(join(app, "reproit.toml"), `[app]\nstart = "node server.js"\nport = 8080\n`);
 
-step(`node ${process.version} ${process.platform}-${process.arch}, app in ${app}`);
-const [installed] = npm("npm", ["install", "--no-audit", "--no-fund", "--loglevel=error", resolve(tarball), "express@5"]);
+const npmVersion = npm("npm", ["--version"])[1].trim();
+step(`node ${process.version}, npm ${npmVersion}, ${platform()}, app in ${app}`);
+const install = ["install", "--no-audit", "--no-fund", "--loglevel=error", `--registry=${registry}`];
+const [installed] = npm("npm", [...install, "@reproit/sdk", "express@5"]);
 if (installed !== 0) throw new Error(`npm install exited with ${installed}`);
-step("installed the SDK and express");
+const scope = join(app, "node_modules", "@reproit");
+const packages = readdirSync(scope).sort();
+step(`installed node_modules/@reproit: ${packages.join(", ")}, ${(size(scope) / 2 ** 20).toFixed(1)} MiB`);
+if (packages.join() !== ["sdk", `sdk-${platform()}`].join()) {
+  throw new Error(`want only sdk and sdk-${platform()} in node_modules/@reproit`);
+}
+const [versioned, version] = npm("npx", ["--no-install", "reproit", "--version"]);
+if (versioned !== 0) throw new Error(`npx reproit --version exited with ${versioned}`);
+step(`npx reproit --version: ${version.trim()}`);
+const loaded = spawnSync(
+  process.execPath,
+  ["--input-type=module", "-e", 'console.log(Object.keys(await import("@reproit/sdk")).join(" "))'],
+  { cwd: app, encoding: "utf8" },
+);
+if (loaded.status !== 0) throw new Error(`import("@reproit/sdk") failed: ${loaded.stderr}`);
+step(`import("@reproit/sdk") loaded the addon: ${loaded.stdout.trim()}`);
 
 const env = { ...process.env, PORT: String(port), REPROIT_MODE: "record", REPROIT_REVISION: "0123456789abcdef0123456789abcdef01234567" };
 // Express prints the stack of the planted error. It is shown only on a failure.

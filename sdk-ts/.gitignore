@@ -2,3 +2,4 @@ node_modules/
 dist/
 native/*.node
 native/reproit-*
+npm/

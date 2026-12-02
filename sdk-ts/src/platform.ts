@@ -1,8 +1,11 @@
-// The prebuilt binaries in native/: the engine addon and the `reproit` CLI
-// for each platform. The package carries all of them, so an install never
-// compiles Rust. engine.ts and bin/reproit.js both find their file here.
+// The prebuilt binaries: the engine addon and the `reproit` CLI. Each
+// platform has its own package, `@reproit/sdk-<platform>`, which npm installs
+// as an optional dependency only on that platform. A source build in the
+// repository puts them in native/ instead. engine.ts and bin/reproit.js both
+// find their file here.
 
 import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -26,17 +29,45 @@ export function platform(): string {
 }
 
 const NATIVE = join(dirname(fileURLToPath(import.meta.url)), "..", "native");
+const require = createRequire(import.meta.url);
 
-/** The path of a prebuilt file for this platform. It fails with one message
- * that names the platform when the package has no build for it. */
-export function binary(kind: "addon" | "cli", dir = NATIVE): string {
+/** The directory of the installed `@reproit/sdk-<name>`, or undefined. */
+export function packageDir(
+  name: string,
+  resolve: (id: string) => string = require.resolve,
+): string | undefined {
+  try {
+    return dirname(resolve(`@reproit/sdk-${name}/package.json`));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "MODULE_NOT_FOUND") return undefined;
+    throw error;
+  }
+}
+
+/** The path of a prebuilt file for this platform. A source build in native/
+ * comes first, so a repository that also has a published platform package
+ * installed tests its own build. It fails with one message that names the
+ * platform and the fix. */
+export function binary(kind: "addon" | "cli", native = NATIVE, pkg = packageDir(platform())): string {
   const name = platform();
-  const file = kind === "addon" ? `reproit.${name}.node` : `reproit-${name}${process.platform === "win32" ? ".exe" : ""}`;
-  const path = join(dir, file);
-  if (existsSync(path)) return path;
+  const exe = process.platform === "win32" ? ".exe" : "";
+  const file = kind === "addon" ? `reproit.${name}.node` : `reproit-${name}${exe}`;
+  for (const dir of [native, pkg]) {
+    if (dir !== undefined && existsSync(join(dir, file))) return join(dir, file);
+  }
   const what = kind === "addon" ? "engine addon" : "reproit CLI";
+  if (!(PLATFORMS as readonly string[]).includes(name)) {
+    throw new Error(
+      `@reproit/sdk has no ${what} for ${name}. Prebuilt platforms: ${PLATFORMS.join(", ")}. ` +
+        "For a source build, run npm run build:native in sdk-ts.",
+    );
+  }
+  if (pkg !== undefined) {
+    throw new Error(`@reproit/sdk-${name} in ${pkg} has no ${file}. Run npm install again.`);
+  }
   throw new Error(
-    `@reproit/sdk has no ${what} for ${name}. Prebuilt platforms: ${PLATFORMS.join(", ")}. ` +
-      "For a source build, run npm run build:native in sdk-ts.",
+    `@reproit/sdk cannot find its ${what} for ${name}: the package @reproit/sdk-${name} is not ` +
+      "installed. npm skips it when optional dependencies are omitted, or when node_modules " +
+      "comes from another platform. Run npm install --include=optional in this project.",
   );
 }

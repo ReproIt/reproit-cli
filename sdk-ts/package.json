@@ -1,6 +1,7 @@
 {
   "name": "@reproit/sdk",
   "version": "0.1.0",
+  "private": true,
   "description": "The Repro It SDK for Node.js web servers: one import records failures and successes, and replays them.",
   "license": "Apache-2.0",
   "type": "module",
@@ -19,9 +20,7 @@
   },
   "files": [
     "dist",
-    "bin",
-    "native/*.node",
-    "native/reproit-*"
+    "bin"
   ],
   "scripts": {
     "build:native": "cargo build -p reproit-node -p reproit-cli && node scripts/copy-native.mjs",
@@ -31,7 +30,8 @@
     "test": "node --test --test-concurrency=1 test/*.test.ts",
     "build:native:release": "cargo build --release -p reproit-node -p reproit-cli && REPROIT_NATIVE_PROFILE=release node scripts/copy-native.mjs",
     "prebuilds": "scripts/prebuild.sh",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "stage": "npm run build && node scripts/stage-packages.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

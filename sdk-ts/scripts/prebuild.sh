@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the engine addon and the reproit CLI in release mode for every
 # platform that @reproit/sdk ships, and puts them in sdk-ts/native/ under the
-# names src/platform.ts looks for. Each target builds where it builds
+# names src/platform.ts looks for. scripts/stage-packages.mjs then makes one
+# npm package per platform from them. Each target builds where it builds
 # natively:
 #
 #   mac    darwin-arm64, darwin-x64 (this Mac, two Rust targets)
