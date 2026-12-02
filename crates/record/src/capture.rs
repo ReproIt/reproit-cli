@@ -153,6 +153,11 @@ impl Capture {
         let head = once(&self.startup).chain(&self.prefix);
         head.chain(once(&self.target)).chain(&self.children)
     }
+
+    pub fn operations_mut(&mut self) -> impl Iterator<Item = &mut Operation> {
+        let head = once(&mut self.startup).chain(&mut self.prefix);
+        head.chain(once(&mut self.target)).chain(&mut self.children)
+    }
 }
 
 #[cfg(test)]

@@ -97,8 +97,11 @@ pub enum Call {
     Clock {
         source: String,
     },
+    /// `api` names the hooked function, for example `Math.random`.
     Random {
         bytes: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        api: Option<String>,
     },
     Timer {
         delay_ms: u64,
@@ -204,7 +207,10 @@ impl Call {
             }
             Call::Cache { command, args } => format!("cache {command} {}", json!(args)),
             Call::Clock { source } => format!("clock {source}"),
-            Call::Random { bytes } => format!("random {bytes} bytes"),
+            Call::Random { bytes, api } => match api {
+                Some(api) => format!("random {bytes} bytes from {api}"),
+                None => format!("random {bytes} bytes"),
+            },
             Call::Timer { delay_ms } => format!("timer {delay_ms} ms"),
             Call::Env { .. } | Call::Crypto { .. } => self.shape(),
             Call::Spawn { child } => format!("spawn {child}"),

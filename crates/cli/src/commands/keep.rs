@@ -21,13 +21,13 @@ use reproit_engine::compare::ReplayEnd;
 use reproit_engine::minimize::corpus_key;
 use reproit_engine::redact::is_masked;
 use reproit_record::effect::{is_secret_header, is_secret_name};
-use reproit_record::limits::KEPT_CHECKS;
+use reproit_record::limits::{KEPT_CHECKS, MINIMIZER_REPLAYS};
 use reproit_record::{Body, Capture, Input, Label, Verdict};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::app::{Replay, ReplayFlags};
-use crate::commands::{check, minimize, print};
+use crate::app::{self, Replay, ReplayFlags};
+use crate::commands::{check, fresh, minimize, print};
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink::{self, Source};
@@ -100,10 +100,22 @@ pub fn keep_one(replay: &Replay, id: &str, shrink: bool) -> Result<KeepReport, C
             return Err(CliError::capture(&capture.id, reason));
         }
     };
+    let mut budget = MINIMIZER_REPLAYS;
     // The minimizer replays strictly, so it cannot shrink a seeded check.
     if shrink && !seeded {
-        capture = minimize::shrink(replay, &capture, holds)?;
+        capture = minimize::shrink(replay, &capture, holds, &mut budget)?;
     }
+    let draws = fresh::draws(&capture, app::fill_random)?;
+    // A strict check must stay strict: seeded replay proves less.
+    let mut verdict_of = |c: &Capture| {
+        let compared = if seeded {
+            check::decide(replay, c, true).map(|decided| decided.1)
+        } else {
+            replay.run(c, None).map(|ran| ran.1)
+        };
+        compared.map(|comparison| comparison.verdict)
+    };
+    capture = fresh::fresh(&capture, &draws, holds, &mut budget, &mut verdict_of)?;
     if is_new && !room_for_another(sink::kept(project)?.len()) {
         return Err(CliError::Usage(format!(
             "this repository already has {KEPT_CHECKS} kept checks: remove some first"

@@ -19,7 +19,6 @@
 //! The journal is redacted one record at a time (`journal.rs`).
 
 use std::collections::BTreeSet;
-use std::iter::once;
 use std::sync::RwLock;
 
 use hmac::{Hmac, KeyInit, Mac};
@@ -136,7 +135,7 @@ impl Redactor {
     pub fn redact(&self, mut capture: Capture) -> Capture {
         // First the rule-based masks, which also collect every secret value.
         let mut secrets = Secrets::default();
-        for operation in operations_mut(&mut capture) {
+        for operation in capture.operations_mut() {
             self.mask_input(&mut operation.input, &mut secrets);
             let outcome = &mut operation.outcome;
             self.mask_parts(&mut outcome.headers, &mut outcome.body, &mut secrets);
@@ -147,7 +146,7 @@ impl Redactor {
         let expected = &mut capture.expected;
         self.mask_parts(&mut expected.headers, &mut expected.body, &mut secrets);
         let scrub = secrets.into_scrub(self);
-        for operation in operations_mut(&mut capture) {
+        for operation in capture.operations_mut() {
             scrub.operation(operation);
         }
         scrub.outcome(&mut capture.expected);
@@ -352,11 +351,6 @@ fn url_password(text: &str) -> Option<&str> {
     Some(userinfo.split_once(':')?.1)
 }
 
-fn operations_mut(capture: &mut Capture) -> impl Iterator<Item = &mut Operation> {
-    let head = once(&mut capture.startup).chain(&mut capture.prefix);
-    head.chain(once(&mut capture.target).chain(&mut capture.children))
-}
-
 #[derive(Default)]
 struct Secrets {
     /// Replaced everywhere in the capture.
@@ -511,7 +505,8 @@ fn scrub_parts(headers: &mut [(String, String)], body: &mut Body, pairs: &[(Stri
     }
 }
 
-fn scrub_value(value: &mut Value, pairs: &[(String, String)]) {
+/// Replaces each `(old, new)` text pair in every string of `value`.
+pub fn scrub_value(value: &mut Value, pairs: &[(String, String)]) {
     match value {
         Value::String(text) => *text = replace_all(text, pairs),
         Value::Array(items) => items.iter_mut().for_each(|item| scrub_value(item, pairs)),

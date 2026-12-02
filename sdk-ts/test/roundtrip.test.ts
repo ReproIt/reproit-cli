@@ -72,12 +72,58 @@ async function recordThenReplay(framework: string): Promise<void> {
       assert.equal(verdict.verdict, want, `${verdict.route}: ${verdict.detail}`);
     }
     assert.equal(verdicts.length, 3);
+    if (framework === "express") keepWithFreshRandom(dir, ids);
   } finally {
     // Windows cannot remove the files of a process that still runs.
     const exited = new Promise((resolve) => child.once("exit", resolve));
     if (child.exitCode === null && child.signalCode === null && child.kill()) await exited;
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
+}
+
+/** The recorded bytes of each random result in a capture, as hex. */
+function randomHex(capture: string): string[] {
+  const found: string[] = [];
+  JSON.stringify(JSON.parse(capture), (_key, value: unknown) => {
+    const effect = value as { kind?: string; result?: { ok?: string } } | null;
+    if (effect?.kind === "random" && effect.result?.ok) found.push(effect.result.ok);
+    return value;
+  });
+  return found;
+}
+
+/** The UUID that `crypto.randomUUID` makes from 16 random bytes. */
+function uuidOf(hex: string): string {
+  const variant = ((parseInt(hex[16] ?? "0", 16) & 0x3) | 0x8).toString(16);
+  const v4 = `${hex.slice(0, 12)}4${hex.slice(13, 16)}${variant}${hex.slice(17)}`;
+  return [v4.slice(0, 8), v4.slice(8, 12), v4.slice(12, 16), v4.slice(16, 20), v4.slice(20)].join("-");
+}
+
+/** Keep gives a kept check fresh random values (decision on step 13 trial 8).
+ * `/work` answers with `Math.random()` and `crypto.randomUUID()`. The random
+ * number changes the response, so keep refuses and names it. With the field
+ * ignored, keep writes a check that holds no random value of the capture,
+ * and the UUID it answers with is the new one. */
+function keepWithFreshRandom(dir: string, ids: string[]): void {
+  const read = (id: string) => readFileSync(join(dir, ".reproit", "captures", `${id}.json`), "utf8");
+  const id = ids.find((each) => (JSON.parse(read(each)) as { target: { name: string } }).target.name === "GET /work");
+  assert.ok(id, "no capture of GET /work");
+  const recorded = randomHex(read(id));
+  const uuid = recorded.filter((hex) => hex.length === 32).map(uuidOf);
+  assert.ok(uuid.some((each) => read(id).includes(each)), `random values: ${recorded.join(" ")}`);
+  const refused = spawnSync(cli, ["keep", id], { cwd: dir, encoding: "utf8" });
+  console.log(`express: keep refused: ${refused.stderr.trim()}`);
+  assert.notEqual(refused.status, 0, refused.stdout);
+  assert.match(refused.stderr, /GET \/work effect \d+: random 8 bytes from Math.random: same -> changed/);
+  assert.doesNotMatch(refused.stderr, /randomUUID/);
+  writeFileSync(join(dir, "reproit.toml"), `${readFileSync(join(dir, "reproit.toml"), "utf8")}[compare]\nignore = ["$.random"]\n`);
+  const kept = spawnSync(cli, ["keep", id], { cwd: dir, encoding: "utf8" });
+  assert.equal(kept.status, 0, kept.stderr);
+  const text = readFileSync(join(dir, "reproit", "kept", `${id}.json`), "utf8");
+  for (const old of [...recorded, ...uuid]) assert.ok(!text.includes(old), `the kept check holds ${old}`);
+  assert.equal(randomHex(text).length, recorded.length);
+  const check = spawnSync(cli, ["check", "--json", id], { cwd: dir, encoding: "utf8" });
+  assert.equal((JSON.parse(check.stdout) as { verdict: string }[])[0]?.verdict, "same", check.stderr);
 }
 
 void test("express: record, then replay each capture", async () => recordThenReplay("express"));

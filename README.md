@@ -139,7 +139,8 @@ the output to expect. Rust works the same way with `reproit` in place of
    1 checked, 0 failed
    ```
 
-5. Keep it. `keep` shrinks the capture, scans it for secrets, and writes
+5. Keep it. `keep` shrinks the capture, gives it fresh random values, scans
+   it for secrets, and writes
    `reproit/kept/<id>.json`. Review the fields it lists, then commit the file
    with the fix:
 
@@ -496,6 +497,16 @@ or a key, or an unmasked value under a secret name (a JSON key, a header, or
 a query parameter). An email at an example domain (`example.com`,
 `example.net`, `example.org`, and names that end in `.example`, `.test`,
 `.invalid`, or `.localhost`) is test data, and `keep` allows it.
+
+A capture stores each random value that the app drew, because replay needs
+it. A token that the app makes from these values can be made again from the
+capture. So `keep` replaces each random value with new bytes of the same
+length, also where its hex or UUID form appears in the capture, and replays
+again. When the verdict changes, `keep` refuses and names each random value
+that the verdict needs, for example
+`GET /work effect 5: random 8 bytes from Math.random: same -> changed`. A
+random value inside a digest, such as a session ID in signed JWT claims,
+cannot be replaced, so `keep` refuses such a check.
 
 **Retention and deletion:**
 
