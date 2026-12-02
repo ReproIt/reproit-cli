@@ -171,11 +171,9 @@ impl Call {
     pub fn summary(&self) -> String {
         let text = match self {
             Call::Http { method, url, .. } => format!("http {method} {url}"),
-            Call::Database { sql, params } => format!(
-                "database {} {}",
-                collapse_whitespace(sql),
-                Value::Array(params.clone())
-            ),
+            Call::Database { sql, params } => {
+                format!("database {} {}", collapse_whitespace(sql), json!(params))
+            }
             Call::Cache { command, args } => format!("cache {command} {}", json!(args)),
             Call::Clock { source } => format!("clock {source}"),
             Call::Random { bytes } => format!("random {bytes} bytes"),

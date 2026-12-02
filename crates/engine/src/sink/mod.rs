@@ -64,13 +64,11 @@ pub struct RemoteStore(&'static str, String, Box<dyn Remote>);
 impl Store {
     /// The store from `[sink]`, or the local store under `project_root`.
     pub fn open(sink: Option<&Sink>, project_root: &Path) -> Result<Store, SinkError> {
-        let Some(sink) = sink else {
-            return Ok(Store::Local(project_root.join(".reproit")));
-        };
-        match sink.location() {
-            Ok(SinkLocation::Dir(path)) => Ok(Store::Local(project_root.join(path))),
-            Ok(location) => Store::remote(sink, location, http::process_env()),
-            Err(error) => Err(SinkError::Config(error.to_string())),
+        match sink.map(|sink| (sink, sink.location())) {
+            None => Ok(Store::Local(project_root.join(".reproit"))),
+            Some((_, Ok(SinkLocation::Dir(path)))) => Ok(Store::Local(project_root.join(path))),
+            Some((sink, Ok(location))) => Store::remote(sink, location, http::process_env()),
+            Some((_, Err(error))) => Err(SinkError::Config(error.to_string())),
         }
     }
 
@@ -142,10 +140,8 @@ impl Store {
             Err(error) => return Err(SinkError::Io(dir.display().to_string(), error)),
         };
         let names = entries.filter_map(|entry| entry.file_name().into_string().ok());
-        let json = |name: &String| {
-            let extension = Path::new(name).extension();
-            extension.is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-        };
+        let is_json = |ext: &std::ffi::OsStr| ext.eq_ignore_ascii_case("json");
+        let json = |name: &String| Path::new(name).extension().is_some_and(is_json);
         let mut keys: Vec<_> = names.filter(json).map(|n| format!("{prefix}{n}")).collect();
         keys.sort();
         Ok(keys)

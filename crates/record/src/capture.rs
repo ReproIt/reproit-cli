@@ -1,6 +1,8 @@
 //! The stored record: one operation under test, the operations that ran
 //! before it, its children, and the expected outcome.
 
+use std::iter::once;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -148,10 +150,8 @@ pub struct Capture {
 impl Capture {
     /// All operations in replay order: startup, prefix, target, children.
     pub fn operations(&self) -> impl Iterator<Item = &Operation> {
-        std::iter::once(&self.startup)
-            .chain(&self.prefix)
-            .chain(std::iter::once(&self.target))
-            .chain(&self.children)
+        let head = once(&self.startup).chain(&self.prefix);
+        head.chain(once(&self.target)).chain(&self.children)
     }
 }
 

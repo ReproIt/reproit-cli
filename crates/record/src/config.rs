@@ -196,21 +196,18 @@ fn valid_name(name: &str) -> bool {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct Compare {
-    #[serde(default)]
     pub ignore: Vec<IgnoreRule>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct Redact {
     /// JSON paths in request and response bodies.
-    #[serde(default)]
     pub fields: Vec<JsonPath>,
     /// Environment variables with no secret whose values are stored and
     /// replayed as they are, because a library branches on them (a region).
-    #[serde(default)]
     pub keep_env: Vec<String>,
 }
 

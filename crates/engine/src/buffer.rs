@@ -76,9 +76,10 @@ struct State {
     pending: Vec<Pending>,
 }
 
+/// Finished operations within the prefix limits. The journal reader uses it too.
 #[derive(Clone, Default)]
-struct Ring {
-    ops: VecDeque<(Operation, usize)>,
+pub(crate) struct Ring {
+    pub(crate) ops: VecDeque<(Operation, usize)>,
     bytes: usize,
 }
 
@@ -328,16 +329,14 @@ impl Recorder {
                 state.startup = Some(operation);
                 return None;
             }
-            let mut settled = Vec::new();
-            if !state.pending.is_empty() {
-                settled = settle(&mut state.pending, Some(&operation), Instant::now());
-            }
+            let waiting = !state.pending.is_empty();
+            let settled = waiting.then(|| state.settle(Some(&operation), Instant::now()));
             // A task runs inside its parent in replay, so it is never a target. A
             // failing task shows up as a failure of its parent or as a child.
             let (status, error) = (operation.outcome.status, operation.outcome.error.as_ref());
             let captured = operation.kind() != OperationKind::Task
                 && self.wants(&operation.name, status, error, || shapes(&operation));
-            let target = (captured.then(|| state.startup.clone()).flatten()).map(|startup| {
+            let mut target = (captured.then(|| state.startup.clone()).flatten()).map(|startup| {
                 // Only open operations without a parent: children keep their handling.
                 let overlaps = |(_, op): &(&OperationId, &Open)| {
                     op.parent.is_none() && !matches!(op.input, Some(Input::Task {}))
@@ -353,13 +352,12 @@ impl Recorder {
                     deadline: Instant::now() + CAPTURE_WAIT,
                 }
             });
-            push_ring(&mut state.ring, operation);
-            let (mut now, later): (Vec<_>, _) =
-                target.into_iter().partition(|p| p.waiting.is_empty());
+            state.ring.push(operation);
+            let later = target.take_if(|p| !p.waiting.is_empty());
             state.pending.extend(later);
-            (now.pop(), settled)
+            (target, settled)
         };
-        for capture in settled {
+        for capture in settled.into_iter().flatten() {
             self.assemble_pending(capture);
         }
         self.assemble_pending(target?)
@@ -369,17 +367,14 @@ impl Recorder {
     /// capture is never lost when no other operation ends. The Rust SDK
     /// calls it once in record mode.
     pub fn watch_captures(&'static self) {
-        let watch = move || {
-            loop {
-                let state = self.state.lock().ok();
-                let next = state.and_then(|s| s.pending.iter().map(|p| p.deadline).min());
-                let wait = next.map_or(CAPTURE_WAIT, |at| {
-                    at.saturating_duration_since(Instant::now())
-                });
-                std::thread::sleep(wait);
-                let settle = std::panic::AssertUnwindSafe(|| self.settle_captures(false));
-                let _ = std::panic::catch_unwind(settle);
-            }
+        let watch = move || loop {
+            let state = self.state.lock().ok();
+            let next = state.and_then(|s| s.pending.iter().map(|p| p.deadline).min());
+            let now = Instant::now();
+            let wait = next.map_or(CAPTURE_WAIT, |at| at.saturating_duration_since(now));
+            std::thread::sleep(wait);
+            let settle = std::panic::AssertUnwindSafe(|| self.settle_captures(false));
+            let _ = std::panic::catch_unwind(settle);
         };
         let thread = std::thread::Builder::new().name("reproit-captures".into());
         self.waits
@@ -390,18 +385,15 @@ impl Recorder {
     /// (at shutdown: no deadline is later than now plus `CAPTURE_WAIT`).
     pub fn settle_captures(&self, all: bool) {
         let now = Instant::now() + if all { CAPTURE_WAIT } else { Duration::ZERO };
-        let due = self
-            .state
-            .lock()
-            .map(|mut s| settle(&mut s.pending, None, now));
+        let due = self.state.lock().map(|mut s| s.settle(None, now));
         for capture in due.unwrap_or_default() {
             self.assemble_pending(capture);
         }
     }
 
     fn assemble_pending(&self, capture: Pending) -> Option<CaptureId> {
-        let earlier = capture.ring.ops.into_iter().map(|(op, _)| op).collect();
         let (startup, target) = (capture.startup, capture.target);
+        let earlier = capture.ring.operations();
         self.submit(self.assemble(startup, earlier, target, capture.incomplete)?)
     }
 
@@ -580,34 +572,42 @@ pub fn capture_rules() -> &'static CaptureRules {
     })
 }
 
-fn push_ring(ring: &mut Ring, operation: Operation) {
-    let size = estimated_size(&operation);
-    ring.ops.push_back((operation, size));
-    ring.bytes += size;
-    while (ring.ops.len() > PREFIX_OPERATIONS || ring.bytes > PREFIX_BYTES)
-        && let Some((_, removed)) = ring.ops.pop_front()
-    {
-        ring.bytes -= removed;
+impl Ring {
+    pub(crate) fn push(&mut self, operation: Operation) {
+        let size = estimated_size(&operation);
+        self.ops.push_back((operation, size));
+        self.bytes += size;
+        while (self.ops.len() > PREFIX_OPERATIONS || self.bytes > PREFIX_BYTES)
+            && let Some((_, removed)) = self.ops.pop_front()
+        {
+            self.bytes -= removed;
+        }
+    }
+
+    pub(crate) fn operations(self) -> Vec<Operation> {
+        self.ops.into_iter().map(|(op, _)| op).collect()
     }
 }
 
-/// Adds `ended` to each capture that waits for it before its deadline, then
-/// takes the captures that wait for nothing more or whose time is up.
-fn settle(pending: &mut Vec<Pending>, ended: Option<&Operation>, now: Instant) -> Vec<Pending> {
-    for capture in pending.iter_mut().filter(|p| now < p.deadline) {
-        if let Some(op) = ended
-            && capture.waiting.remove(&op.id)
-        {
-            push_ring(&mut capture.ring, op.clone());
+impl State {
+    /// Adds `ended` to each capture that waits for it before its deadline,
+    /// then takes the captures that wait for nothing more or whose time is up.
+    fn settle(&mut self, ended: Option<&Operation>, now: Instant) -> Vec<Pending> {
+        for capture in self.pending.iter_mut().filter(|p| now < p.deadline) {
+            if let Some(op) = ended
+                && capture.waiting.remove(&op.id)
+            {
+                capture.ring.push(op.clone());
+            }
         }
+        let due = |p: &mut Pending| p.waiting.is_empty() || now >= p.deadline;
+        self.pending.extract_if(.., due).collect()
     }
-    let due = |p: &mut Pending| p.waiting.is_empty() || now >= p.deadline;
-    pending.extract_if(.., due).collect()
 }
 
 /// The encoded size of an operation, estimated without encoding it: record
 /// mode runs this for every request, and the ring limit needs no precision.
-fn estimated_size(operation: &Operation) -> usize {
+pub(crate) fn estimated_size(operation: &Operation) -> usize {
     let input = match &operation.input {
         Input::Http {
             path,
@@ -809,7 +809,7 @@ mod tests {
     fn ring_holds_at_most_the_prefix_limit() {
         let mut ring = Ring::default();
         for index in 0..PREFIX_OPERATIONS + 5 {
-            push_ring(&mut ring, operation(&format!("h{index}")));
+            ring.push(operation(&format!("h{index}")));
         }
         assert_eq!(ring.ops.len(), PREFIX_OPERATIONS);
         assert_eq!(ring.ops.front().unwrap().0.id.as_str(), "h5");
@@ -869,25 +869,27 @@ mod tests {
     #[test]
     fn the_wait_ends_at_its_limit_and_at_shutdown() {
         let now = Instant::now();
-        let pending = || {
-            vec![Pending {
+        let pending = || State {
+            pending: vec![Pending {
                 startup: operation("startup"),
                 ring: Ring::default(),
                 target: operation("target"),
                 incomplete: None,
                 waiting: HashSet::from([id("other")]),
                 deadline: now + CAPTURE_WAIT,
-            }]
+            }],
+            ..State::default()
         };
         let mut waiting = pending();
-        assert!(settle(&mut waiting, Some(&operation("x")), now).is_empty());
-        assert!(settle(&mut waiting, None, now + CAPTURE_WAIT / 2).is_empty());
+        assert!(waiting.settle(Some(&operation("x")), now).is_empty());
+        assert!(waiting.settle(None, now + CAPTURE_WAIT / 2).is_empty());
         let just_before = now + CAPTURE_WAIT.saturating_sub(std::time::Duration::from_micros(1));
-        let due = settle(&mut waiting, Some(&operation("other")), just_before);
-        assert_eq!((due.len(), due[0].ring.ops.len(), waiting.len()), (1, 1, 0));
+        let due = waiting.settle(Some(&operation("other")), just_before);
+        assert_eq!((due.len(), due[0].ring.ops.len()), (1, 1));
+        assert!(waiting.pending.is_empty());
         let beyond = now + CAPTURE_WAIT + std::time::Duration::from_millis(1);
         for late in [now + CAPTURE_WAIT, beyond] {
-            let due = settle(&mut pending(), Some(&operation("other")), late);
+            let due = pending().settle(Some(&operation("other")), late);
             assert_eq!((due.len(), due[0].ring.ops.len()), (1, 0), "{late:?}");
         }
         // Shutdown assembles a capture that still waits.
@@ -1078,7 +1080,7 @@ mod tests {
             reproit_record::CrashSource::Crashed,
             &CrashKind::Unknown,
             None,
-            &[],
+            None,
             recorder,
         )
         .pop()

@@ -21,6 +21,8 @@ pub(super) const OBJECT_BYTES: usize = reproit_record::limits::CAPTURE_BYTES;
 /// A credential response or a key file.
 pub(super) const CREDENTIAL_BYTES: usize = 64 * 1024;
 const REFRESH_BEFORE: Duration = Duration::from_secs(300);
+/// The instance metadata service of EC2 and Azure.
+pub(super) const IMDS: &str = "http://169.254.169.254";
 
 /// Reads an environment variable. Tests give a fixed map instead of the
 /// process environment.
@@ -56,20 +58,16 @@ pub(super) fn send(request: RequestBuilder, limit: usize) -> Response {
     let (status, mut body) = (response.status(), Vec::new());
     (response.take(limit as u64 + 1).read_to_end(&mut body))
         .map_err(|e| format!("cannot read the response: {}", e.kind()))?;
-    if body.len() > limit {
-        return Err(format!("the response is larger than {limit} bytes"));
-    }
-    Ok((status, body))
+    let fits = (body.len() <= limit).then_some((status, body));
+    fits.ok_or_else(|| format!("the response is larger than {limit} bytes"))
 }
 
 /// A credential request with the metadata timeout. Only the status goes
 /// into an error, because a credential body is secret.
 pub(super) fn credential(request: RequestBuilder) -> Result<Vec<u8>, String> {
     let (status, body) = send(request.timeout(METADATA_TIMEOUT), CREDENTIAL_BYTES)?;
-    if !status.is_success() {
-        return Err(format!("status {status}"));
-    }
-    Ok(body)
+    let body = status.is_success().then_some(body);
+    body.ok_or_else(|| format!("status {status}"))
 }
 
 /// A POST of a URL-encoded form, which STS and OAuth token endpoints take.
@@ -80,11 +78,14 @@ pub(super) fn post_form(url: String, form: String) -> Result<RequestBuilder, Str
 
 /// A URL from the environment or a key file must be HTTP or HTTPS.
 pub(super) fn http_url(name: &str, value: &str) -> Result<String, String> {
-    if value.starts_with("http://") || value.starts_with("https://") {
-        Ok(value.trim_end_matches('/').to_owned())
-    } else {
-        Err(format!("{name} is not an http:// or https:// URL"))
-    }
+    let url = value.starts_with("http://") || value.starts_with("https://");
+    let url = url.then(|| value.trim_end_matches('/').to_owned());
+    url.ok_or_else(|| format!("{name} is not an http:// or https:// URL"))
+}
+
+/// The URL in the variable `name`, or else `default`.
+pub(super) fn env_url(env: &Env, name: &str, default: &str) -> Result<String, String> {
+    http_url(name, env(name).as_deref().unwrap_or(default))
 }
 
 pub(super) fn endpoint(sink: &Sink, default: &str) -> Result<String, SinkError> {
@@ -98,33 +99,31 @@ pub(super) fn read_small(path: &str) -> Result<String, String> {
     let (mut file, mut text) = (file.take(CREDENTIAL_BYTES as u64 + 1), String::new());
     file.read_to_string(&mut text)
         .map_err(|e| format!("cannot read {path}: {e}"))?;
-    if text.len() > CREDENTIAL_BYTES {
-        return Err(format!("{path} is larger than {CREDENTIAL_BYTES} bytes"));
-    }
-    Ok(text)
+    let fits = (text.len() <= CREDENTIAL_BYTES).then_some(text);
+    fits.ok_or_else(|| format!("{path} is larger than {CREDENTIAL_BYTES} bytes"))
 }
 
 pub(super) type Expiring<T> = (T, Option<SystemTime>);
 /// A fetched credential and its expiry, or why it could not be fetched.
 pub(super) type Fetched<T> = Result<Expiring<T>, String>;
 
-/// The credential of one cloud, fetched again `REFRESH_BEFORE` it expires.
-/// An error names the cloud and never holds a secret.
-pub(super) struct Cached<T>(&'static str, Mutex<Option<Expiring<T>>>);
+/// One cloud's credential, fetched from `Env` again `REFRESH_BEFORE` it
+/// expires. An error names the cloud and never holds a secret.
+pub(super) struct Cached<T>(&'static str, Env, Mutex<Option<Expiring<T>>>);
 
 impl<T: Clone> Cached<T> {
-    pub(super) fn new(cloud: &'static str) -> Cached<T> {
-        Cached(cloud, Mutex::new(None))
+    pub(super) fn new(cloud: &'static str, env: Env) -> Cached<T> {
+        Cached(cloud, env, Mutex::new(None))
     }
 
-    pub(super) fn get(&self, fetch: impl FnOnce() -> Fetched<T>) -> Result<T, String> {
-        let mut cached = self.1.lock().unwrap_or_else(PoisonError::into_inner);
+    pub(super) fn get(&self, fetch: impl FnOnce(&Env) -> Fetched<T>) -> Result<T, String> {
+        let mut cached = self.2.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((value, expiry)) = cached.as_ref()
             && expiry.is_none_or(|at| at > SystemTime::now() + REFRESH_BEFORE)
         {
             return Ok(value.clone());
         }
-        let fresh = fetch().map_err(|e| format!("credentials: {}: {e}", self.0))?;
+        let fresh = fetch(&self.1).map_err(|e| format!("credentials: {}: {e}", self.0))?;
         Ok(cached.insert(fresh).0.clone())
     }
 }
@@ -141,11 +140,8 @@ pub(super) fn bearer_token(body: &[u8]) -> Fetched<String> {
     let token = (value["access_token"].as_str())
         .filter(|token| !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic()))
         .ok_or("the token response has no valid access_token")?;
-    let seconds = |field: &str| match &value[field] {
-        serde_json::Value::Number(n) => n.as_u64(),
-        serde_json::Value::String(s) => s.parse().ok(),
-        _ => None,
-    };
+    let text = |field: &str| value[field].as_str()?.parse().ok();
+    let seconds = |field: &str| value[field].as_u64().or_else(|| text(field));
     let expiry = match (seconds("expires_in"), seconds("expires_on")) {
         (Some(after), _) => SystemTime::now() + Duration::from_secs(after),
         (None, Some(at)) => UNIX_EPOCH + Duration::from_secs(at),
@@ -298,12 +294,12 @@ mod tests {
 
     #[test]
     fn cached_values_refresh_before_expiry() {
-        let cache = Cached::new("test");
+        let cache = Cached::new("test", stub::env(&[]));
         let mut fetches = 0;
         let soon = Some(SystemTime::now() + Duration::from_secs(60));
         for _ in 0..2 {
             cache
-                .get(|| {
+                .get(|_| {
                     fetches += 1;
                     Ok((1, soon))
                 })
@@ -311,8 +307,8 @@ mod tests {
         }
         assert_eq!(fetches, 2);
         let later = Some(SystemTime::now() + Duration::from_secs(3_600));
-        cache.get(|| Ok((2, later))).unwrap();
-        assert_eq!(cache.get(|| Ok((3, later))).unwrap(), 2);
+        cache.get(|_| Ok((2, later))).unwrap();
+        assert_eq!(cache.get(|_| Ok((3, later))).unwrap(), 2);
     }
 
     #[test]

@@ -14,16 +14,15 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 
 /// Headers that depend on the connection, on the wall clock of the server
-/// framework, or only on the body length. The body is compared anyway, and a
-/// framework can add `content-length` outside the layer that records.
+/// framework, or only on the body. The body is compared anyway. A framework
+/// can add `content-length` outside the layer that records, and Express
+/// computes `etag` over the unredacted body in record mode.
 pub(crate) const TRANSPORT_HEADERS: &[&str] = &[
     "date",
     "connection",
     "keep-alive",
     "transfer-encoding",
     "content-length",
-    // A digest of the body. Express computes it over the unredacted body in
-    // record mode, and the body itself is compared.
     "etag",
 ];
 
@@ -127,13 +126,11 @@ fn after_prefix_divergence(comparison: Comparison, reason: &str) -> Comparison {
         Verdict::Diverged | Verdict::Stale | Verdict::Incomplete | Verdict::Unsupported => {
             comparison
         }
-        other => Comparison::new(
-            Verdict::Diverged,
-            format!(
-                "{note}\nthe target gave {}, which that state can decide",
-                other.as_str()
-            ),
-        ),
+        other => {
+            let gave = other.as_str();
+            let detail = format!("{note}\nthe target gave {gave}, which that state can decide");
+            Comparison::new(Verdict::Diverged, detail)
+        }
     }
 }
 
@@ -162,16 +159,21 @@ fn out_of_memory(crash: Option<&Crash>, peak: u64) -> bool {
 
 fn compare_failure(capture: &Capture, actual: &Outcome, ignore: &[IgnoreRule]) -> Comparison {
     let original = &capture.target.outcome;
+    let status = format!("status {}", actual.status);
     if actual.is_failure() {
         let same = match (&original.error, &actual.error) {
             (Some(before), Some(after)) => before.same_identity(after),
             (None, None) => original.status == actual.status,
             _ => false,
         };
-        return Comparison::new(failure_verdict(same), describe_failure(actual));
+        let detail = match &actual.error {
+            Some(e) => format!("{status}: {} at {}: {}", e.error_type, e.frame, e.message),
+            None => status,
+        };
+        return Comparison::new(failure_verdict(same), detail);
     }
     if capture.expected.is_failure() {
-        return Comparison::new(Verdict::Fixed, format!("status {}", actual.status));
+        return Comparison::new(Verdict::Fixed, status);
     }
     match difference(&capture.expected, actual, ignore) {
         None => Comparison::new(Verdict::Fixed, "outcome is the kept fixed outcome"),
@@ -184,16 +186,6 @@ fn failure_verdict(same: bool) -> Verdict {
         Verdict::StillFails
     } else {
         Verdict::DifferentFailure
-    }
-}
-
-fn describe_failure(outcome: &Outcome) -> String {
-    match &outcome.error {
-        Some(error) => format!(
-            "status {}: {} at {}: {}",
-            outcome.status, error.error_type, error.frame, error.message
-        ),
-        None => format!("status {}", outcome.status),
     }
 }
 

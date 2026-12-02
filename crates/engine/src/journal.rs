@@ -5,17 +5,14 @@
 //! layout and the lock are in `docs/design.md`, decisions 48 to 51. Records
 //! are redacted before they are written (`redact::Redactor::journal`).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use memmap2::MmapMut;
-use reproit_record::limits::{
-    BODY_BYTES, JOURNAL_MIB_MAX, JOURNAL_MIN_BYTES, PREFIX_BYTES, PREFIX_OPERATIONS,
-    UPLOAD_CAPTURES,
-};
+use reproit_record::limits::{BODY_BYTES, JOURNAL_MIB_MAX, JOURNAL_MIN_BYTES, UPLOAD_CAPTURES};
 use reproit_record::{
     Body, Call, Capture, Crash, CrashKind, CrashSource, Effect, ErrorIdentity, Input, Operation,
     OperationId, OperationKind, Outcome, Revision,
@@ -23,7 +20,7 @@ use reproit_record::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::buffer::{Recorder, request_id};
+use crate::buffer::{Recorder, Ring, request_id};
 use crate::memory;
 
 /// Journals read in one scan of the directory.
@@ -295,9 +292,9 @@ pub struct Recovered {
     pub lossy: bool,
     pub startup: Option<Operation>,
     /// The last finished operations in the order they ended, startup
-    /// excluded, at most `PREFIX_OPERATIONS`, so a full journal is read in
+    /// excluded, within the prefix limits, so a full journal is read in
     /// bounded memory.
-    pub finished: VecDeque<Operation>,
+    pub(crate) finished: Ring,
     pub unfinished: Vec<Unfinished>,
     open: HashMap<OperationId, Open>,
     order: Vec<OperationId>,
@@ -345,7 +342,7 @@ pub fn find_request(bytes: &[u8], request_id: &str, recorder: &Recorder) -> Opti
     let (target, earlier, incomplete) = state.found?;
     let lossy = (get_u32(bytes, LOSSY_AT) != 0).then(|| "the journal was above its limit".into());
     let incomplete = incomplete.or(lossy);
-    let mut capture = recorder.assemble(state.startup?, ring(earlier), target, incomplete)?;
+    let mut capture = recorder.assemble(state.startup?, earlier, target, incomplete)?;
     capture.wanted = true;
     Some(capture)
 }
@@ -364,6 +361,7 @@ fn sized(len: u64) -> bool {
 }
 
 /// An operation with no `end` record yet, in the journal or in the buffer.
+#[derive(Default)]
 pub(crate) struct Open {
     pub name: String,
     pub parent: Option<OperationId>,
@@ -439,12 +437,10 @@ impl Recovered {
                 if op.kind() == OperationKind::Startup {
                     self.startup = Some(op);
                 } else if want.is_some() && want == request_id(&op.input).as_deref() {
-                    let earlier = self.finished.iter().cloned().collect();
+                    let earlier = self.finished.clone().operations();
                     self.found = Some((op, earlier, incomplete));
                 } else {
-                    self.finished.push_back(op);
-                    self.finished
-                        .drain(..self.finished.len().saturating_sub(PREFIX_OPERATIONS));
+                    self.finished.push(op);
                 }
             }
             Record::Fatal { id, error } => {
@@ -476,9 +472,7 @@ impl Open {
             name,
             parent,
             input,
-            effects: Vec::new(),
-            incomplete: None,
-            started_us: None,
+            ..Open::default()
         }
     }
 
@@ -529,12 +523,12 @@ pub(crate) fn input_of(mut value: Value) -> Option<Input> {
 /// `reported` ones, made by `recorder` with the revision and runtime of the
 /// process that recorded them. When a fatal error names an operation, only
 /// that one is captured: the others were stopped by it.
-pub fn crash_captures(
+pub(crate) fn crash_captures(
     recovered: Recovered,
     source: CrashSource,
     kind: &CrashKind,
     peak_bytes: Option<u64>,
-    reported: &[OperationId],
+    reported: Option<&HashSet<OperationId>>,
     recorder: &Recorder,
 ) -> Vec<Capture> {
     let meta = recovered.meta;
@@ -543,9 +537,9 @@ pub fn crash_captures(
     };
     let mut candidates = recovered.unfinished;
     candidates.retain(|item| item.operation.kind() != OperationKind::Task);
-    candidates.retain(|item| !reported.contains(&item.operation.id));
+    candidates.retain(|item| !reported.is_some_and(|r| r.contains(&item.operation.id)));
     let any_fatal = candidates.iter().any(|item| item.fatal.is_some());
-    let earlier = ring(recovered.finished.into());
+    let earlier = recovered.finished.operations();
     let killed = matches!(kind, CrashKind::Signal { name } if name == "SIGKILL");
     let reason = if recovered.lossy {
         Some("the journal was above its limit")
@@ -594,19 +588,6 @@ pub fn crash_captures(
             Some(capture)
         })
         .collect()
-}
-
-fn ring(mut finished: Vec<Operation>) -> Vec<Operation> {
-    finished.drain(..finished.len().saturating_sub(PREFIX_OPERATIONS));
-    let mut bytes = 0;
-    let mut kept: Vec<Operation> = (finished.into_iter().rev())
-        .take_while(|operation| {
-            bytes += serde_json::to_vec(operation).map_or(0, |json| json.len());
-            bytes <= PREFIX_BYTES
-        })
-        .collect();
-    kept.reverse();
-    kept
 }
 
 /// The journals in `dir` with their paths. With `ended`, only those of
@@ -669,10 +650,9 @@ impl CrashReporter {
         for (path, mut recovered) in scan(&self.dir, true) {
             let limit = &mut recovered.meta.memory_limit_bytes;
             *limit = limit.or(memory.limit_bytes);
-            let reported = self.reported.get(&path).into_iter().flatten().cloned();
-            let reported: Vec<OperationId> = reported.collect();
+            let reported = self.reported.get(&path);
             let (source, peak) = (CrashSource::Crashed, memory.peak_bytes);
-            let crashes = crash_captures(recovered, source, kind, peak, &reported, &self.recorder);
+            let crashes = crash_captures(recovered, source, kind, peak, reported, &self.recorder);
             queued += self.recorder.submit_all(crashes);
         }
         queued
@@ -690,7 +670,7 @@ impl CrashReporter {
                 .retain(|item| reported.insert(item.operation.id.clone()));
             let (source, kind) = (CrashSource::MemoryPressure, &CrashKind::OutOfMemory);
             let (peak, recorder) = (memory.peak_bytes, &self.recorder);
-            let crashes = crash_captures(recovered, source, kind, peak, &[], recorder);
+            let crashes = crash_captures(recovered, source, kind, peak, None, recorder);
             queued += self.recorder.submit_all(crashes);
         }
         queued
@@ -707,9 +687,10 @@ mod tests {
     use serde_json::json;
 
     use reproit_record::Replayability;
+    use reproit_record::limits::{PREFIX_BYTES, PREFIX_OPERATIONS};
 
     use super::*;
-    use crate::buffer::RecordSettings;
+    use crate::buffer::{RecordSettings, estimated_size};
     use crate::redact::Redactor;
     use crate::sink::{SPOOL_RETRY, Store, Uploader};
     use crate::test_support::http_input;
@@ -832,7 +813,7 @@ mod tests {
         let recovered = read(&bytes).unwrap();
         assert_eq!(recovered.meta, meta());
         assert!(!recovered.clean && !recovered.lossy);
-        assert_eq!(recovered.finished.len(), 1);
+        assert_eq!(recovered.finished.ops.len(), 1);
         assert_eq!(recovered.unfinished.len(), 1);
         assert_eq!(recovered.unfinished[0].operation.effects.len(), 1);
         let kind = CrashKind::Signal {
@@ -844,7 +825,7 @@ mod tests {
             CrashSource::Crashed,
             &kind,
             Some(9),
-            &[],
+            None,
             &recorder,
         );
         assert_eq!(captures.len(), 1);
@@ -893,7 +874,7 @@ mod tests {
             CrashSource::Crashed,
             &kind,
             None,
-            &[],
+            None,
             &recorder,
         );
         assert_eq!(captures.len(), 1);
@@ -912,7 +893,7 @@ mod tests {
             CrashSource::Crashed,
             &CrashKind::Unknown,
             None,
-            &[id("h2")],
+            Some(&HashSet::from([id("h2")])),
             &recorder,
         );
         assert_eq!(skipped.len(), 1);
@@ -1027,7 +1008,7 @@ mod tests {
     fn the_ring_keeps_the_older_half_and_drops_older_records() {
         let dir = tempfile::tempdir().unwrap();
         let journal = sample(dir.path());
-        let pad = "x".repeat(100_000);
+        let pad = "x".repeat(40_000);
         let request = |index: usize| {
             let mut input = http_input("GET", "/x", json!({"pad": pad}));
             if let Input::Http { headers, .. } = &mut input {
@@ -1036,7 +1017,7 @@ mod tests {
             input
         };
         // Fill well past two halves: the first operations are overwritten.
-        let count = 2 + 3 * journal.half_bytes() / 100_000;
+        let count = 2 + 3 * journal.half_bytes() / 40_000;
         for index in 2..count {
             let operation = id(&format!("h{index}"));
             begin(&journal, &operation, &request(index));
@@ -1045,9 +1026,9 @@ mod tests {
         let bytes = contents(&only_file(dir.path()));
         let recovered = read(&bytes).unwrap();
         assert!(recovered.startup.is_some(), "startup is never overwritten");
-        assert_eq!(recovered.finished.len(), PREFIX_OPERATIONS);
+        assert_eq!(recovered.finished.ops.len(), PREFIX_OPERATIONS);
         let last = format!("h{}", count - 1);
-        assert_eq!(recovered.finished.back().unwrap().id.as_str(), last);
+        assert_eq!(recovered.finished.ops.back().unwrap().0.id.as_str(), last);
         assert!(!recovered.lossy);
         // A request in the ring is found with what ran before it. One that
         // left the ring is not.
@@ -1077,14 +1058,13 @@ mod tests {
             outcome: Outcome::undigested(200, vec![], Body::Empty, None),
             span: None,
         };
-        let size = serde_json::to_vec(&operation(10)).unwrap().len();
+        let size = estimated_size(&operation(10));
         let fit = PREFIX_BYTES / size;
         assert!(fit < PREFIX_OPERATIONS, "the byte limit must bind first");
-        let kept = ring((10..60).map(operation).collect());
-        let total: usize = kept
-            .iter()
-            .map(|op| serde_json::to_vec(op).unwrap().len())
-            .sum();
+        let mut ring = Ring::default();
+        (10..60).for_each(|index| ring.push(operation(index)));
+        let kept = ring.operations();
+        let total: usize = kept.iter().map(estimated_size).sum();
         // At the limit: as many as fit. Beyond it: one more does not.
         assert_eq!(kept.len(), fit);
         assert!(total <= PREFIX_BYTES && total + size > PREFIX_BYTES);

@@ -179,11 +179,9 @@ impl Journaled {
         }
         // Capture redaction never masks SQL text (an environment value can
         // also be a table name), so the journal does not either.
-        let sql = (effect && has(br#""kind":"database""#)).then(|| string_span(json, br#""sql":"#));
-        let in_sql = |at| {
-            sql.flatten()
-                .is_some_and(|(start, end)| (start..end).contains(&at))
-        };
+        let database = effect && has(br#""kind":"database""#);
+        let sql = database.then(|| string_span(json, br#""sql":"#)).flatten();
+        let in_sql = |at| sql.is_some_and(|(start, end)| (start..end).contains(&at));
         let usable = |known: &Known| effect || !known.env_only;
         let known = |text: &String| {
             let long = text.chars().count() >= MIN_SCRUB_CHARS;
@@ -261,7 +259,6 @@ impl Journaled {
     }
 }
 
-/// The text of a JSON string that starts `bytes`, when it has no escapes.
 /// The byte range of the JSON string value after `key`, escapes included.
 fn string_span(json: &[u8], key: &[u8]) -> Option<(usize, usize)> {
     let start = memchr::memmem::find(json, key)? + key.len() + 1;
@@ -275,6 +272,7 @@ fn string_span(json: &[u8], key: &[u8]) -> Option<(usize, usize)> {
     None
 }
 
+/// The text of a JSON string that starts `bytes`, when it has no escapes.
 fn simple_string(bytes: &[u8]) -> Option<&str> {
     let rest = bytes.strip_prefix(b"\"")?;
     let end = memchr::memchr2(b'"', b'\\', rest)?;
