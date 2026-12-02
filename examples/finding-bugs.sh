@@ -28,6 +28,8 @@ PIDS=()
 
 # shellcheck source=/dev/null
 source "$DIR/acceptance-app.sh"
+# shellcheck source=/dev/null
+source "$EXAMPLES/test-key.sh"
 case "$APP" in
   todo-axum) APP_START=("$ROOT/target/debug/todo-axum") ;;
   todo-express) APP_START=(node src/server.ts) ;;
@@ -46,6 +48,7 @@ stop_all() {
 cleanup() {
   stop_all
   cp "$WORK/reproit.toml" "$DIR/reproit.toml"
+  restore_configs
   rm -rf "${WORK:?}"
 }
 
@@ -94,6 +97,7 @@ trap cleanup EXIT
 cd "$ROOT"
 cargo build -q -p reproit-cli
 build_app
+seal_config "$DIR/reproit.toml"
 cp "$DIR/reproit.toml" "$WORK/reproit.toml"
 "$EXAMPLES/services/dev" >/dev/null
 eval "$("$EXAMPLES/services/dev" env)"
@@ -195,6 +199,7 @@ want_on() { # KIND URL ENDPOINT
   {
     sed '/^\[sink\]/,$d' "$WORK/reproit.toml"
     printf '[sink]\nkind = "%s"\nurl = "%s"\n' "$1" "$2"
+    printf 'public_key = "%s"\n' "$PUBLIC_KEY"
     [ -n "$3" ] && printf 'endpoint = "%s"\n' "$3"
     printf '\n'
     sed -n '/^\[compare\]/,$p' "$WORK/reproit.toml"

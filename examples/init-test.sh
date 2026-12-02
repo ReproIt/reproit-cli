@@ -8,8 +8,10 @@
 # 2. `reproit init --dry-run` prints the edits and changes no file.
 # 3. `reproit init --yes` makes them. Clippy with the written ban list then
 #    reports nothing.
+#    It writes a public key in reproit.toml and prints the private key once.
 # 4. The app records a planted bug against the example services, and
-#    `reproit check` gives still_fails.
+#    `reproit check` gives still_fails with the private key
+#    that init printed.
 #
 # Usage: examples/init-test.sh   (the services stack is started or reused)
 set -euo pipefail
@@ -62,6 +64,7 @@ pass "the plain app builds and names no reproit"
 before="$(tree_hash)"
 "$REPROIT" init --dry-run --sdk-path "$ROOT/crates/sdk" > "$WORK/dry-run.diff"
 [ "$(tree_hash)" = "$before" ] || fail "init --dry-run changed a file"
+grep -q AGE-SECRET-KEY "$WORK/dry-run.diff" && fail "init --dry-run printed a private key"
 for edit in "+use reproit::sqlx::PgPool;" "+    reproit::serve(listener" "+    reproit::init!();"; do
   grep -qF -- "$edit" "$WORK/dry-run.diff" || fail "the dry-run diff has no $edit"
 done
@@ -70,6 +73,10 @@ pass "init --dry-run printed $(grep -c '^diff --git' "$WORK/dry-run.diff") file 
 # --- 3. init makes the edits; the ban list reports nothing --------------------
 "$REPROIT" init --yes --sdk-path "$ROOT/crates/sdk" > "$WORK/init.out"
 [ -f clippy.toml ] && [ -f build.rs ] && [ -f reproit.toml ] || fail "init wrote no setup files"
+grep -q '^public_key = "age1pq1' reproit.toml || fail "init wrote no public key in reproit.toml"
+# The line a user copies into the shell and the CI secret.
+eval "$(grep "^export REPROIT_PRIVATE_KEY='AGE-SECRET-KEY-PQ-1" "$WORK/init.out")"
+[ -n "${REPROIT_PRIVATE_KEY:-}" ] || fail "init printed no private key: $(cat "$WORK/init.out")"
 cargo clippy -q --all-targets -- -D warnings 2> "$WORK/clippy.out" \
   || fail "clippy after init: $(cat "$WORK/clippy.out")"
 grep -q disallowed "$WORK/clippy.out" && fail "clippy reports a bypass"

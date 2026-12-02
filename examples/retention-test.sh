@@ -6,6 +6,11 @@
 # is compared with the official client library and the Azure rule with the
 # Azure SDK model.
 #
+# Stored captures are sealed. An expired capture needs a capture time 31
+# days ago, which no recording gives, so the test seals the capture JSON with
+# the age tool (1.3 or later reads age1pq1 keys, built here with Go) to the
+# key pair that `reproit init` made.
+#
 #   examples/retention-test.sh
 set -euo pipefail
 EXAMPLES="$(cd "$(dirname "$0")" && pwd)"
@@ -21,6 +26,10 @@ pass() { echo "PASS $*"; }
 fail() { echo "FAIL $*" >&2; exit 1; }
 
 (cd "$ROOT" && cargo build -q -p reproit-cli)
+# shellcheck source=/dev/null
+source "$EXAMPLES/test-key.sh"
+new_key
+GOBIN="$WORK/bin" go install filippo.io/age/cmd/age@v1.3.1
 "$EXAMPLES/sinks-test.sh" buckets
 eval "$("$EXAMPLES/services/dev" env)"
 s3() { curl -sf --aws-sigv4 "aws:amz:$AWS_REGION:s3" --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" "$@"; }
@@ -42,11 +51,12 @@ prune_on() { # KIND URL
   mkdir -p "$project"
   printf '[app]\nstart = "x"\n\n[sink]\nkind = "%s"\nurl = "%s"\n' "$1" "$2" > "$project/reproit.toml"
   [ "$1" = s3 ] && printf 'endpoint = "%s"\nregion = "%s"\n' "$S3_ENDPOINT" "$AWS_REGION" >> "$project/reproit.toml"
-  put() { # KEY JSON
+  put() { # KIND KEY JSON: stores the JSON sealed
+    printf '%s' "$3" | "$WORK/bin/age" -r "$PUBLIC_KEY" > "$WORK/sealed"
     if [ "$1" = s3 ]; then
-      s3 -X PUT --data-binary "$3" "$S3_ENDPOINT/captures/${PREFIX}/$2" >/dev/null
+      s3 -X PUT --data-binary "@$WORK/sealed" "$S3_ENDPOINT/captures/${PREFIX}/$2" >/dev/null
     else
-      mkdir -p "$project/sink/$(dirname "$2")" && printf '%s' "$3" > "$project/sink/$2"
+      mkdir -p "$project/sink/$(dirname "$2")" && cp "$WORK/sealed" "$project/sink/$2"
     fi
   }
   now=$(($(date +%s) * 1000))

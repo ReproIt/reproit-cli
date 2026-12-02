@@ -31,6 +31,8 @@ URL="http://$SERVICE.reproit.localhost"
 
 # shellcheck source=/dev/null
 source "$DIR/acceptance-app.sh"
+# shellcheck source=/dev/null
+source "$EXAMPLES/test-key.sh"
 
 pass() { echo "PASS $*"; }
 fail() { echo "FAIL $*" >&2; "${COMPOSE[@]}" logs --tail 30 "$SERVICE" >&2 || true; exit 1; }
@@ -38,6 +40,7 @@ fail() { echo "FAIL $*" >&2; "${COMPOSE[@]}" logs --tail 30 "$SERVICE" >&2 || tr
 cleanup() {
   "${COMPOSE[@]}" down -v >/dev/null 2>&1 || true
   [ -f "$WORK/reproit.toml.saved" ] && cp "$WORK/reproit.toml.saved" "$DIR/reproit.toml"
+  restore_configs
   if [ -d "$WORK/src" ]; then
     rm -rf "${DIR:?}/src"
     cp -R "$WORK/src" "$DIR/src"
@@ -48,6 +51,9 @@ trap cleanup EXIT
 
 cd "$ROOT"
 cargo build -q -p reproit-cli
+# The image holds examples/crash/reproit-$SERVICE.toml, so it gets the key too.
+seal_config "$DIR/reproit.toml"
+seal_config "$EXAMPLES/crash/reproit-$SERVICE.toml"
 cp -R "$DIR/src" "$WORK/src"
 "$EXAMPLES/services/dev" >/dev/null
 eval "$("$EXAMPLES/services/dev" env)"
@@ -177,7 +183,8 @@ pass "docker kill -s KILL during a request: a crashed capture $ID at the next st
 "${COMPOSE[@]}" down -v >/dev/null 2>&1
 mkdir -p "$WORK/mounted"
 sed -e '/^\[sink\]/,/^$/d' "$EXAMPLES/crash/reproit-$SERVICE.toml" > "$WORK/mounted/container.toml"
-printf '[sink]\nkind = "dir"\nurl = "/captures"\n' >> "$WORK/mounted/container.toml"
+printf '[sink]\nkind = "dir"\nurl = "/captures"\npublic_key = "%s"\n' "$PUBLIC_KEY" \
+  >> "$WORK/mounted/container.toml"
 IMAGE="reproit-crash-$SERVICE"
 RUN=(docker run -d --network reproit-examples_default --memory 256m --init
   -v "$WORK/mounted:/captures" -e REPROIT_CONFIG=/captures/container.toml)

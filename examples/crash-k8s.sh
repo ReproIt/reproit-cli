@@ -23,18 +23,24 @@ KIND="${KIND:-kind}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/reproit-k8s.XXXXXX")"
 export KUBECONFIG="$WORK/kubeconfig"
 REVISION="$(cat "$ROOT/.reproit-revision" 2>/dev/null || git -C "$ROOT" rev-parse HEAD)"
+REPROIT="$ROOT/target/release/reproit"
+# shellcheck source=/dev/null
+source "$EXAMPLES/test-key.sh"
 
 pass() { echo "PASS $*"; }
 fail() { echo "FAIL $*" >&2; kubectl describe pod "todo-$SERVICE" | tail -20 >&2 || true; exit 1; }
 cleanup() {
   kubectl delete pod "todo-$SERVICE" --wait=false >/dev/null 2>&1 || true
   [ -n "${FORWARD:-}" ] && kill "$FORWARD" 2>/dev/null
+  restore_configs
   rm -rf "${WORK:?}"
 }
 trap cleanup EXIT
 
 "$KIND" get kubeconfig --name "$CLUSTER" > "$KUBECONFIG"
 (cd "$ROOT" && cargo build -q --release -p reproit-cli)
+# The image holds this config, and the CLI reads a copy of it.
+seal_config "$EXAMPLES/crash/reproit-$SERVICE.toml"
 REPROIT_REVISION="$REVISION" docker compose -f "$EXAMPLES/crash/compose.yml" build -q "$SERVICE"
 "$KIND" load docker-image --name "$CLUSTER" "reproit-crash-$SERVICE:latest" >/dev/null
 kubectl apply -f "$EXAMPLES/crash/k8s.yaml" >/dev/null
@@ -56,7 +62,7 @@ done
 mkdir -p "$WORK/project"
 sed "s|http://minio:9000|http://127.0.0.1:$PORT|" "$EXAMPLES/crash/reproit-$SERVICE.toml" \
   > "$WORK/project/reproit.toml"
-list() { (cd "$WORK/project" && "$ROOT/target/release/reproit" list --json); }
+list() { (cd "$WORK/project" && "$REPROIT" list --json); }
 
 kubectl delete pod "todo-$SERVICE" --ignore-not-found >/dev/null
 sed -e "s/APP/$SERVICE/g" -e "s/__REVISION__/$REVISION/" -e "s|__COMMAND__|$COMMAND|" "$EXAMPLES/crash/k8s-app.yaml" | kubectl apply -f - >/dev/null
