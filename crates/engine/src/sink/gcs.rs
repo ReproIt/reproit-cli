@@ -25,13 +25,20 @@ struct GcsStore {
 pub(super) fn open(sink: &Sink, bucket: String, env: Env) -> Opened {
     let scheme = |host: &str| if host.contains("://") { "" } else { "http://" };
     let emulator = env("STORAGE_EMULATOR_HOST").map(|host| format!("{}{host}", scheme(&host)));
+    let default = emulator
+        .as_deref()
+        .unwrap_or("https://storage.googleapis.com");
+    let (endpoint, origin) = http::endpoint(sink, &env, &[], default)?;
     let token = emulator.is_none().then(|| Cached::new("GCP", env));
-    let default = emulator.unwrap_or_else(|| "https://storage.googleapis.com".into());
-    Ok(Box::new(GcsStore {
-        endpoint: http::endpoint(sink, &default)?,
-        bucket,
-        token,
-    }))
+    let target = (format!("{endpoint}/{bucket}"), origin);
+    Ok((
+        Box::new(GcsStore {
+            endpoint,
+            bucket,
+            token,
+        }),
+        target,
+    ))
 }
 
 impl GcsStore {

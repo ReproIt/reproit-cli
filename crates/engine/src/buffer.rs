@@ -129,6 +129,7 @@ impl Recorder {
         };
         reporter.report_ended(&CrashKind::Unknown, Memory::default());
         let (dir, mut recorder) = (reporter.dir, reporter.recorder);
+        recorder.uploader.check_sink();
         let meta = Meta {
             revision: recorder.settings.revision.as_str().to_owned(),
             runtime: runtime.to_owned(),

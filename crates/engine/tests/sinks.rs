@@ -23,6 +23,16 @@ fn round_trip(store: &Store) {
     }
     assert_eq!(store.get(&a).unwrap(), None);
     assert_eq!(store.list("captures/").unwrap(), Vec::<String>::new());
+    let checked = store.check();
+    let failed: Vec<_> = checked
+        .iter()
+        .filter(|(_, result)| result.is_err())
+        .collect();
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(
+        checked.iter().map(|(step, _)| *step).collect::<Vec<_>>(),
+        ["write", "read", "list", "delete"]
+    );
 }
 
 fn sink(kind: SinkKind, url: String, endpoint: Option<String>) -> Sink {
@@ -71,6 +81,58 @@ fn s3_sink_round_trips_on_minio() {
     let url = format!("s3://captures/{}", run_prefix());
     let store = Store::open(Some(&sink(SinkKind::S3, url, Some(endpoint))), "/".as_ref());
     round_trip(&store.unwrap());
+}
+
+/// The S3 sink without `[sink] endpoint` reaches `MinIO` through
+/// `AWS_ENDPOINT_URL_S3` or `AWS_ENDPOINT_URL`, and a wrong secret gives an
+/// error that names the target. Each case runs in a child process, because
+/// a test cannot safely set the environment of its own process.
+#[test]
+fn s3_sink_takes_the_endpoint_from_the_environment() {
+    const NAME: &str = "s3_sink_takes_the_endpoint_from_the_environment";
+    let Some(endpoint) = emulator("REPROIT_TEST_S3_ENDPOINT") else {
+        return;
+    };
+    let url = format!("s3://captures/{}", run_prefix());
+    let open = || Store::open(Some(&sink(SinkKind::S3, url.clone(), None)), "/".as_ref());
+    match std::env::var("REPROIT_TEST_CHILD").as_deref() {
+        Ok("works") => return round_trip(&open().unwrap()),
+        Ok("denied") => {
+            let error = open()
+                .unwrap()
+                .put("captures/a.json", b"{}")
+                .unwrap_err()
+                .to_string();
+            let target = format!("S3 PUT {endpoint}/captures/test-");
+            let hint =
+                ": 403 SignatureDoesNotMatch. Check the access key and secret for this host.";
+            assert!(
+                error.starts_with(&target) && error.ends_with(hint),
+                "{error}"
+            );
+            return eprintln!("{error}");
+        }
+        _ => {}
+    }
+    let cases = [
+        ("AWS_ENDPOINT_URL_S3", "works", None),
+        ("AWS_ENDPOINT_URL", "works", None),
+        ("AWS_ENDPOINT_URL_S3", "denied", Some("wrong-secret")),
+    ];
+    for (variable, outcome, secret) in cases {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", NAME, "--nocapture"])
+            .env("REPROIT_TEST_CHILD", outcome);
+        child
+            .env_remove("AWS_ENDPOINT_URL_S3")
+            .env_remove("AWS_ENDPOINT_URL");
+        child.env(variable, &endpoint);
+        if let Some(secret) = secret {
+            child.env("AWS_SECRET_ACCESS_KEY", secret);
+        }
+        assert!(child.status().unwrap().success(), "{variable} {outcome}");
+    }
 }
 
 #[test]

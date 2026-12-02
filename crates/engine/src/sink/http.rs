@@ -1,14 +1,15 @@
 //! What the remote stores share: one HTTP client, bounded responses, the
 //! credential cache, and small parsers for metadata responses.
 
+use std::error::Error;
 use std::io::Read;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reproit_record::config::Sink;
-use reqwest::StatusCode;
 use reqwest::blocking::{Client, RequestBuilder};
 use reqwest::redirect::Policy;
+use reqwest::{Certificate, StatusCode};
 
 use super::SinkError;
 
@@ -33,39 +34,86 @@ pub(super) fn process_env() -> Env {
 }
 
 /// Made on first use: a blocking client must not be made on an async
-/// runtime thread, and the SDK opens the store during startup.
+/// runtime thread, and the SDK opens the store during startup. The Mozilla
+/// roots join the system roots, because a slim image has no CA package.
 pub(super) fn client() -> Result<&'static Client, String> {
     static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
     let made = CLIENT.get_or_init(|| {
+        let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter();
+        let roots = roots.filter_map(|der| Certificate::from_der(der).ok());
         let builder = Client::builder().connect_timeout(CONNECT_TIMEOUT);
         let builder = builder.timeout(REQUEST_TIMEOUT).redirect(Policy::none());
-        builder.build().map_err(|e| {
-            // Usually no CA certificates: TLS roots come from the OS.
+        builder.tls_certs_merge(roots).build().map_err(|e| {
             // Said once, because every capture then goes to the spool.
-            eprintln!("reproit: the sink client cannot start ({e}): install CA certificates");
-            e.to_string()
+            eprintln!("reproit: the sink client cannot start: {}", innermost(&e));
+            innermost(&e)
         })
     });
     made.as_ref().map_err(Clone::clone)
 }
 
-pub(super) type Response = Result<(StatusCode, Vec<u8>), String>;
+/// Why a request got no response, which selects the hint of the error.
+pub(super) enum Cause {
+    Connect,
+    Tls,
+    Other,
+}
+
+pub(super) struct Failure(pub(super) Cause, pub(super) String);
+
+impl From<String> for Failure {
+    fn from(text: String) -> Failure {
+        Failure(Cause::Other, text)
+    }
+}
+
+pub(super) type Response = Result<(StatusCode, Vec<u8>), Failure>;
+
+fn causes<'a>(error: &'a (dyn Error + 'static)) -> impl Iterator<Item = &'a (dyn Error + 'static)> {
+    std::iter::successors(Some(error), |&e| e.source())
+}
+
+/// The innermost cause names the problem, and not the URL.
+fn innermost(error: &(dyn Error + 'static)) -> String {
+    causes(error).last().unwrap_or(error).to_string()
+}
+
+/// A rustls error reaches the client as an `InvalidData` I/O error, which
+/// can sit inside another I/O error that hides it from `source`.
+fn is_tls(error: &(dyn Error + 'static)) -> bool {
+    let mut io = error.downcast_ref::<std::io::Error>();
+    while let Some(error) = io {
+        if error.kind() == std::io::ErrorKind::InvalidData {
+            return true;
+        }
+        io = error.get_ref().and_then(|inner| inner.downcast_ref());
+    }
+    false
+}
 
 /// Sends a request and reads at most `limit` body bytes. The error text
 /// never contains the URL, because a URL can hold a SAS token.
 pub(super) fn send(request: RequestBuilder, limit: usize) -> Response {
-    let response = request.send().map_err(|e| e.without_url().to_string())?;
+    let response = request.send().map_err(|e| {
+        let cause = match (causes(&e).any(is_tls), e.is_connect()) {
+            (true, _) => Cause::Tls,
+            (false, true) => Cause::Connect,
+            (false, false) => Cause::Other,
+        };
+        Failure(cause, innermost(&e.without_url()))
+    })?;
     let (status, mut body) = (response.status(), Vec::new());
     (response.take(limit as u64 + 1).read_to_end(&mut body))
         .map_err(|e| format!("cannot read the response: {}", e.kind()))?;
     let fits = (body.len() <= limit).then_some((status, body));
-    fits.ok_or_else(|| format!("the response is larger than {limit} bytes"))
+    Ok(fits.ok_or_else(|| format!("the response is larger than {limit} bytes"))?)
 }
 
 /// A credential request with the metadata timeout. Only the status goes
 /// into an error, because a credential body is secret.
 pub(super) fn credential(request: RequestBuilder) -> Result<Vec<u8>, String> {
-    let (status, body) = send(request.timeout(METADATA_TIMEOUT), CREDENTIAL_BYTES)?;
+    let sent = send(request.timeout(METADATA_TIMEOUT), CREDENTIAL_BYTES);
+    let (status, body) = sent.map_err(|failure| failure.1)?;
     let body = status.is_success().then_some(body);
     body.ok_or_else(|| format!("status {status}"))
 }
@@ -88,9 +136,33 @@ pub(super) fn env_url(env: &Env, name: &str, default: &str) -> Result<String, St
     http_url(name, env(name).as_deref().unwrap_or(default))
 }
 
-pub(super) fn endpoint(sink: &Sink, default: &str) -> Result<String, SinkError> {
-    let url = sink.endpoint.as_deref().unwrap_or(default);
-    http_url("[sink] endpoint", url).map_err(SinkError::Config)
+/// An endpoint URL, and the setting it came from: `None` for the default.
+pub(super) type Endpoint = (String, Option<&'static str>);
+
+/// `[sink] endpoint`, then the first variable in `names` that is set, then
+/// `default`. Errors show the URL, so it must have no user or query.
+pub(super) fn endpoint(
+    sink: &Sink,
+    env: &Env,
+    names: &[&'static str],
+    default: &str,
+) -> Result<Endpoint, SinkError> {
+    let set = names
+        .iter()
+        .find_map(|name| Some((env(name)?, Some(*name))));
+    let (url, origin) = match &sink.endpoint {
+        Some(url) => (url.clone(), Some("[sink] endpoint")),
+        None => set.unwrap_or_else(|| (default.to_owned(), None)),
+    };
+    let valid = |u: &reqwest::Url| {
+        let parts = u.username().is_empty() && u.password().is_none() && u.query().is_none();
+        parts && u.fragment().is_none() && matches!(u.scheme(), "http" | "https")
+    };
+    let name = origin.unwrap_or("the endpoint");
+    let error = format!("{name} is not an http:// or https:// URL without a user or query");
+    let parsed = reqwest::Url::parse(&url).ok().filter(valid);
+    parsed.ok_or(SinkError::Config(error))?;
+    Ok((url.trim_end_matches('/').to_owned(), origin))
 }
 
 /// A key file or token file, bounded like a credential response.

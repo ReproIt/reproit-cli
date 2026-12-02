@@ -5,7 +5,7 @@ mod spool;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -36,6 +36,8 @@ struct Shared {
     dropped: AtomicU64,
     uploaded: AtomicU64,
     spooled: AtomicU64,
+    /// The worker runs `Store::check` before its next upload.
+    check: AtomicBool,
 }
 
 #[derive(Default)]
@@ -64,6 +66,7 @@ enum Phase {
 }
 
 enum Next {
+    Check,
     Upload(Arc<Item>),
     RetrySpool,
     Stop,
@@ -146,6 +149,13 @@ impl Uploader {
         self.0.spool.probe()
     }
 
+    /// The worker checks the sink once and logs one line with the result.
+    /// The app never waits for it.
+    pub fn check_sink(&self) {
+        self.0.check.store(true, Relaxed);
+        self.0.changed.notify_all();
+    }
+
     /// No capture waits in the spool directory, from any process.
     pub fn spool_empty(&self) -> bool {
         self.0.spool.is_empty()
@@ -179,6 +189,9 @@ impl Shared {
         loop {
             if queue.phase == Phase::Stopped {
                 return Next::Stop;
+            }
+            if self.check.swap(false, Relaxed) {
+                return Next::Check;
             }
             if let Some(item) = queue.items.pop_front() {
                 queue.in_flight = Some(Arc::clone(&item));
@@ -232,6 +245,7 @@ fn run(shared: &Shared, store: &Store, retry: Duration, panic_in_thread: bool) {
     loop {
         match shared.next(spool_due) {
             Next::Stop => return,
+            Next::Check => eprintln!("reproit: sink {}", health(store)),
             Next::Upload(item) => {
                 assert!(!panic_in_thread, "injected fault: sink");
                 let put = || store.put(&item.0, &item.1).is_ok();
@@ -253,6 +267,18 @@ fn run(shared: &Shared, store: &Store, retry: Duration, panic_in_thread: bool) {
                 }
             },
         }
+    }
+}
+
+/// The result of `Store::check`: all steps passed, or the first error.
+fn health(store: &Store) -> String {
+    let checked = store.check();
+    let failed = checked
+        .iter()
+        .find_map(|(step, result)| Some((step, result.as_ref().err()?)));
+    match failed {
+        None => format!("{}: write, read, list, delete ok", store.describe()),
+        Some((step, error)) => format!("check: {step} failed: {error}"),
     }
 }
 

@@ -13,6 +13,7 @@ mod upload;
 
 use std::io::ErrorKind::NotFound;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use reproit_record::config::{Sink, SinkLocation};
 use reqwest::{Method, StatusCode};
@@ -25,11 +26,16 @@ pub enum SinkError {
     Config(String),
     #[error("local store {0}: {1}")]
     Io(String, #[source] std::io::Error),
-    /// The sink, the method, the key, and why. The text never holds a URL
-    /// or a secret.
-    #[error("{0} request {1} {2} failed: {3}")]
-    Request(&'static str, String, String, String),
+    /// The kind, the method, the object URL, why, and a hint that starts
+    /// with a space. The URL has no query, so the text holds no secret.
+    #[error("{0} {1} {2}: {3}.{4}")]
+    Request(&'static str, String, String, String, String),
+    #[error("{0}")]
+    Check(String),
 }
+
+/// The result of each step of `Store::check`.
+pub type Checked = Vec<(&'static str, Result<(), SinkError>)>;
 
 const LIST_PAGES: usize = 1_000;
 const NO_CLOUD: &str = "the Cloud sink is not available in this build: use kind = \"s3\", \
@@ -37,7 +43,8 @@ const NO_CLOUD: &str = "the Cloud sink is not available in this build: use kind 
 
 /// Names on one list page, and the token of the next page.
 type Page = (Vec<String>, Option<String>);
-type Opened = Result<Box<dyn Remote>, SinkError>;
+/// The requests, and the endpoint and bucket that errors name.
+type Opened = Result<(Box<dyn Remote>, http::Endpoint), SinkError>;
 type Found = Result<Option<Vec<u8>>, SinkError>;
 
 /// An object store, which only makes requests. Names are full object names.
@@ -57,9 +64,14 @@ pub enum Store {
     Remote(RemoteStore),
 }
 
-/// An S3, GCS, or Azure store: the kind name, the object prefix, and the
-/// requests.
-pub struct RemoteStore(&'static str, String, Box<dyn Remote>);
+/// An S3, GCS, or Azure store.
+pub struct RemoteStore {
+    kind: &'static str,
+    prefix: String,
+    remote: Box<dyn Remote>,
+    /// The endpoint and bucket, and the setting the endpoint came from.
+    target: http::Endpoint,
+}
 
 impl Store {
     /// The store from `[sink]`, or the local store under `project_root`.
@@ -73,7 +85,7 @@ impl Store {
     }
 
     fn remote(sink: &Sink, location: SinkLocation, env: http::Env) -> Result<Store, SinkError> {
-        let (kind, prefix, remote): (_, _, Box<dyn Remote>) = match location {
+        let (kind, prefix, (remote, target)) = match location {
             SinkLocation::S3 { bucket, prefix } => ("S3", prefix, s3::open(sink, &bucket, env)?),
             SinkLocation::Gcs { bucket, prefix } => ("GCS", prefix, gcs::open(sink, bucket, env)?),
             SinkLocation::Azure {
@@ -85,7 +97,53 @@ impl Store {
                 return Err(SinkError::Config(NO_CLOUD.into()));
             }
         };
-        Ok(Store::Remote(RemoteStore(kind, prefix, remote)))
+        let store = RemoteStore {
+            kind,
+            prefix,
+            remote,
+            target,
+        };
+        Ok(Store::Remote(store))
+    }
+
+    /// The kind and location, for a log line.
+    pub fn describe(&self) -> String {
+        match self {
+            Store::Local(root) => format!("dir {}", root.display()),
+            Store::Remote(store) => format!("{} {}", store.kind, store.target.0),
+        }
+    }
+
+    /// Writes, reads, lists, and deletes one test object under `check/`.
+    /// After a failed write, the other steps do not run.
+    pub fn check(&self) -> Checked {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let key = format!("check/{}-{}.json", now.as_nanos(), std::process::id());
+        let body = format!("{{\"check\":{}}}", now.as_nanos());
+        let failed = |what: &str| Err(SinkError::Check(format!("{}: {what}", self.describe())));
+        let steps = ["write", "read", "list", "delete"].into_iter();
+        let write = self.put(&key, body.as_bytes());
+        if write.is_err() {
+            let skip = || failed("not done, because the write failed");
+            return steps.zip([write, skip(), skip(), skip()]).collect();
+        }
+        let read = match self.get(&key) {
+            Ok(Some(read)) if read == body.as_bytes() => Ok(()),
+            Ok(Some(_)) => failed("the object read back is different"),
+            Ok(None) => failed("the object written is not found"),
+            Err(error) => Err(error),
+        };
+        let list = self.list("check/").map(|keys| keys.contains(&key));
+        let list = list.and_then(|found| {
+            if found {
+                Ok(())
+            } else {
+                failed("the list misses it")
+            }
+        });
+        steps.zip([write, read, list, self.delete(&key)]).collect()
     }
 
     pub fn put(&self, key: &str, bytes: &[u8]) -> Result<(), SinkError> {
@@ -146,63 +204,32 @@ impl Store {
         keys.sort();
         Ok(keys)
     }
-
-    /// Writes, reads, lists, and deletes one test object under `check/`, so
-    /// a sink problem shows at setup and not after the first bug.
-    pub fn check(&self) -> Vec<(&'static str, Result<(), SinkError>)> {
-        let mut random = [0_u8; 8];
-        let _ = getrandom::fill(&mut random);
-        let key = format!("check/{}.json", hex::encode(random));
-        let body = format!("{{\"check\":\"{key}\"}}");
-        let kind = match self {
-            Store::Local(_) => "dir",
-            Store::Remote(store) => store.0,
-        };
-        let fail = |method: &str, reason: &str| {
-            Err(SinkError::Request(
-                kind,
-                method.into(),
-                key.clone(),
-                reason.into(),
-            ))
-        };
-        let write = self.put(&key, body.as_bytes());
-        let read = match self.get(&key) {
-            Ok(Some(bytes)) if bytes == body.as_bytes() => Ok(()),
-            Ok(Some(_)) => fail("GET", "the object read back is not the object written"),
-            Ok(None) => fail("GET", "the object written is missing"),
-            Err(error) => Err(error),
-        };
-        let list = match self.list("check/") {
-            Ok(keys) if keys.contains(&key) => Ok(()),
-            Ok(_) => fail("LIST", "the list does not hold the object written"),
-            Err(error) => Err(error),
-        };
-        vec![
-            ("write", write),
-            ("read", read),
-            ("list", list),
-            ("delete", self.delete(&key)),
-        ]
-    }
 }
 
 impl RemoteStore {
     fn object(&self, method: &Method, key: &str, body: &[u8]) -> Found {
-        let result = self.2.object(method, &object_name(&self.1, key), body);
-        if *method != Method::PUT && matches!(result, Ok((StatusCode::NOT_FOUND, _))) {
+        let name = object_name(&self.prefix, key);
+        let result = self.remote.object(method, &name, body);
+        // A missing bucket is an error, also on a read or a delete.
+        let bucket = |code: String| ["NoSuchBucket", "ContainerNotFound"].contains(&code.as_str());
+        if let Ok((StatusCode::NOT_FOUND, body)) = &result
+            && *method != Method::PUT
+            && !error_code(body).is_some_and(bucket)
+        {
             return Ok(None);
         }
-        self.checked(method.as_str(), key, result).map(Some)
+        self.checked(method.as_str(), &name, result).map(Some)
     }
 
     fn list(&self, prefix: &str) -> Result<Vec<String>, SinkError> {
-        let (full, strip) = (object_name(&self.1, prefix), object_name(&self.1, ""));
+        let full = object_name(&self.prefix, prefix);
+        let strip = object_name(&self.prefix, "");
         let (mut keys, mut token) = (Vec::new(), None);
         for _ in 0..LIST_PAGES {
-            let page = self.checked("LIST", prefix, self.2.list(&full, token.as_deref()))?;
-            let invalid = || self.error("LIST", prefix, "the list response is not valid".into());
-            let (names, next) = self.2.parse(&page).ok_or_else(invalid)?;
+            let page = self.remote.list(&full, token.as_deref());
+            let page = self.checked("LIST", &full, page)?;
+            let invalid = || self.error("LIST", &full, "the list response is not valid", "");
+            let (names, next) = self.remote.parse(&page).ok_or_else(invalid)?;
             let relative = names.iter().filter_map(|name| name.strip_prefix(&strip));
             keys.extend(relative.map(Into::into));
             token = next;
@@ -211,23 +238,85 @@ impl RemoteStore {
                 return Ok(keys);
             }
         }
-        Err(self.error("LIST", prefix, format!("more than {LIST_PAGES} pages")))
+        Err(self.error("LIST", &full, &format!("more than {LIST_PAGES} pages"), ""))
     }
 
     /// The body of a response with a success status, or an error with the
-    /// status and the start of the body.
-    fn checked(&self, method: &str, key: &str, sent: http::Response) -> Result<Vec<u8>, SinkError> {
-        let (status, body) = sent.map_err(|reason| self.error(method, key, reason))?;
-        if !status.is_success() {
-            let text: String = String::from_utf8_lossy(&body).chars().take(300).collect();
-            return Err(self.error(method, key, format!("status {status}: {text}")));
-        }
-        Ok(body)
+    /// status, the provider's error code, and a hint.
+    fn checked(
+        &self,
+        method: &str,
+        name: &str,
+        sent: http::Response,
+    ) -> Result<Vec<u8>, SinkError> {
+        let host = self.target.0.split('/').nth(2).unwrap_or_default();
+        let (reason, hint) = match sent {
+            Ok((status, body)) if status.is_success() => return Ok(body),
+            Ok((status, body)) => {
+                let code = error_code(&body);
+                let hint = self.status_hint(status.as_u16(), code.as_deref().unwrap_or_default());
+                let text = code
+                    .as_deref()
+                    .or(status.canonical_reason())
+                    .unwrap_or_default();
+                (format!("{} {text}", status.as_u16()), hint)
+            }
+            Err(http::Failure(http::Cause::Connect, reason)) => {
+                let origin = self.target.1.unwrap_or("the network");
+                (
+                    format!("cannot connect to {host}: {reason}"),
+                    format!(" Check {origin}."),
+                )
+            }
+            Err(http::Failure(http::Cause::Tls, reason)) => {
+                (reason, format!(" Check the TLS certificate of {host}."))
+            }
+            Err(http::Failure(http::Cause::Other, reason)) => (reason, String::new()),
+        };
+        Err(self.error(method, name, &reason, &hint))
     }
 
-    fn error(&self, method: &str, key: &str, reason: String) -> SinkError {
-        SinkError::Request(self.0, method.into(), key.into(), reason)
+    /// One hint for the common cause of an error status.
+    fn status_hint(&self, status: u16, code: &str) -> String {
+        let (s3, aws) = (self.kind == "S3", self.target.1.is_none());
+        let bucket = self.target.0.rsplit('/').next().unwrap_or_default();
+        let word = if self.kind == "Azure" {
+            "container"
+        } else {
+            "bucket"
+        };
+        let hint = match (status, code) {
+            (404, _) => return format!(" Create the {word} {bucket}, or fix [sink] url."),
+            (301, _) | (_, "AuthorizationHeaderMalformed") => {
+                "Set [sink] region to the bucket region"
+            }
+            (401 | 403, _) if s3 && aws => {
+                "For MinIO or another S3-compatible store, set [sink] endpoint"
+            }
+            (401 | 403, _) if s3 => "Check the access key and secret for this host",
+            (401 | 403, _) => "Check the credentials for this host",
+            _ => return String::new(),
+        };
+        format!(" {hint}.")
     }
+
+    fn error(&self, method: &str, name: &str, reason: &str, hint: &str) -> SinkError {
+        let url = format!("{}/{name}", self.target.0);
+        SinkError::Request(self.kind, method.into(), url, reason.into(), hint.into())
+    }
+}
+
+/// The provider's error code: `<Code>` in S3 and Azure XML, or the reason
+/// in GCS JSON. Only a short word, because the body is not trusted.
+fn error_code(body: &[u8]) -> Option<String> {
+    let xml = http::xml_values(&String::from_utf8_lossy(body), "Code")
+        .into_iter()
+        .next();
+    let json = || serde_json::from_slice::<serde_json::Value>(body).ok();
+    let json = || Some(json()?["error"]["errors"][0]["reason"].as_str()?.to_owned());
+    let word = |code: &String| code.len() <= 64 && code.bytes().all(|b| b.is_ascii_alphanumeric());
+    xml.or_else(json)
+        .filter(|code| !code.is_empty() && word(code))
 }
 
 /// A key has segments that are not empty, `.`, or `..`, so it cannot leave
@@ -269,22 +358,205 @@ mod tests {
     }
 
     #[test]
-    fn check_writes_reads_lists_and_deletes_one_object() {
+    fn check_runs_four_steps_on_a_local_store() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::Local(dir.path().to_path_buf());
-        let steps = store.check();
-        let names: Vec<_> = steps.iter().map(|(name, _)| *name).collect();
-        assert_eq!(names, ["write", "read", "list", "delete"]);
-        assert!(steps.iter().all(|(_, result)| result.is_ok()), "{steps:?}");
-        assert_eq!(store.list("check/").unwrap(), [] as [String; 0]);
-        // A store that cannot be written fails each step that needs the object.
+        let checked = store.check();
+        let steps: Vec<_> = checked
+            .iter()
+            .map(|(step, result)| (*step, result.is_ok()))
+            .collect();
+        let ok = [
+            ("write", true),
+            ("read", true),
+            ("list", true),
+            ("delete", true),
+        ];
+        assert_eq!(steps, ok);
+        assert_eq!(store.list("check/").unwrap(), Vec::<String>::new());
+
+        // A store root that is a file: the write fails and nothing else runs.
         let file = dir.path().join("file");
-        std::fs::write(&file, "").unwrap();
-        let steps = Store::Local(file).check();
-        // Windows reports the missing object on delete, which is not an error.
+        std::fs::write(&file, b"").unwrap();
+        let checked = Store::Local(file).check();
         assert!(
-            steps[..3].iter().all(|(_, result)| result.is_err()),
-            "{steps:?}"
+            checked[0]
+                .1
+                .as_ref()
+                .unwrap_err()
+                .to_string()
+                .contains("local store")
         );
+        for (_, result) in &checked[1..] {
+            let text = result.as_ref().unwrap_err().to_string();
+            assert!(
+                text.ends_with("not done, because the write failed"),
+                "{text}"
+            );
+        }
+    }
+
+    fn s3(sink_endpoint: Option<&str>, region: Option<&str>, env: &[(&str, &str)]) -> Store {
+        let sink = Sink {
+            kind: reproit_record::config::SinkKind::S3,
+            url: "s3://caps/app".into(),
+            endpoint: sink_endpoint.map(Into::into),
+            region: region.map(Into::into),
+            retention_days: None,
+        };
+        let env = [
+            &[("AWS_ACCESS_KEY_ID", "KEY"), ("AWS_SECRET_ACCESS_KEY", "s")],
+            env,
+        ]
+        .concat();
+        Store::remote(&sink, sink.location().unwrap(), http::stub::env(&env)).unwrap()
+    }
+
+    #[test]
+    fn s3_endpoint_and_region_follow_the_order() {
+        let (s3_env, any_env) = (
+            ("AWS_ENDPOINT_URL_S3", "http://s3env:1"),
+            ("AWS_ENDPOINT_URL", "http://any:2/"),
+        );
+        let describe = |sink, env: &[(&str, &str)]| s3(sink, None, env).describe();
+        assert_eq!(
+            describe(Some("http://conf:3"), &[s3_env, any_env]),
+            "S3 http://conf:3/caps"
+        );
+        assert_eq!(describe(None, &[any_env, s3_env]), "S3 http://s3env:1/caps");
+        assert_eq!(describe(None, &[any_env]), "S3 http://any:2/caps");
+        let aws = |region, env: &[(&str, &str)]| s3(None, region, env).describe();
+        assert_eq!(aws(None, &[]), "S3 https://s3.us-east-1.amazonaws.com/caps");
+        let regions = [
+            ("AWS_REGION", "eu-west-1"),
+            ("AWS_DEFAULT_REGION", "ap-south-1"),
+        ];
+        assert_eq!(
+            aws(None, &regions[1..]),
+            "S3 https://s3.ap-south-1.amazonaws.com/caps"
+        );
+        assert_eq!(
+            aws(None, &regions),
+            "S3 https://s3.eu-west-1.amazonaws.com/caps"
+        );
+        assert_eq!(
+            aws(Some("us-west-2"), &regions),
+            "S3 https://s3.us-west-2.amazonaws.com/caps"
+        );
+        // The region signs requests to a custom endpoint too.
+        let stub = http::stub::serve(|_| (200, String::new()));
+        s3(Some(&stub.url), Some("eu-north-1"), &[])
+            .put("a.json", b"{}")
+            .unwrap();
+        assert!(stub.requests("put /caps/app/a.json")[0].contains("/eu-north-1/s3/aws4_request"));
+        let bad = ["http://user:pass@h", "http://h/?x=1", "ftp://h", "h:9000"];
+        for url in bad {
+            let sink = Sink {
+                endpoint: Some(url.into()),
+                ..s3_sink()
+            };
+            let error = Store::remote(&sink, sink.location().unwrap(), http::stub::env(&[]));
+            let text = error.err().unwrap().to_string();
+            assert!(
+                text.contains("[sink] endpoint is not") && !text.contains("pass"),
+                "{text}"
+            );
+        }
+    }
+
+    fn s3_sink() -> Sink {
+        Sink {
+            kind: reproit_record::config::SinkKind::S3,
+            url: "s3://caps/app".into(),
+            endpoint: None,
+            region: None,
+            retention_days: None,
+        }
+    }
+
+    fn put_error(store: &Store) -> String {
+        store.put("captures/a.json", b"{}").unwrap_err().to_string()
+    }
+
+    #[test]
+    fn errors_name_the_target_and_give_a_hint() {
+        let xml = |code: &str| format!("<?xml version=\"1.0\"?><Error><Code>{code}</Code></Error>");
+        let denied = xml("InvalidAccessKeyId");
+        let stub = http::stub::serve(move |_| (403, denied.clone()));
+        let env = [("AWS_ENDPOINT_URL_S3", stub.url.as_str())];
+        let custom = s3(None, None, &env);
+        let url = format!("{}/caps/app/captures/a.json", stub.url);
+        assert_eq!(
+            put_error(&custom),
+            format!(
+                "S3 PUT {url}: 403 InvalidAccessKeyId. Check the access key and secret for this host."
+            )
+        );
+        let mut aws = s3(None, None, &env);
+        if let Store::Remote(remote) = &mut aws {
+            remote.target.1 = None;
+        }
+        assert!(put_error(&aws).ends_with(
+            "403 InvalidAccessKeyId. For MinIO or another S3-compatible store, set [sink] endpoint."
+        ));
+
+        let missing = xml("NoSuchBucket");
+        let stub = http::stub::serve(move |_| (404, missing.clone()));
+        let store = s3(Some(&stub.url), None, &[]);
+        let text = store.get("captures/a.json").unwrap_err().to_string();
+        assert_eq!(
+            text,
+            format!(
+                "S3 GET {}/caps/app/captures/a.json: 404 NoSuchBucket. Create the bucket caps, or fix [sink] url.",
+                stub.url
+            )
+        );
+
+        let refused = s3(Some("http://127.0.0.1:1"), None, &[]);
+        let text = put_error(&refused);
+        assert!(text.starts_with("S3 PUT http://127.0.0.1:1/caps/app/captures/a.json: cannot connect to 127.0.0.1:1: "), "{text}");
+        assert!(text.ends_with(". Check [sink] endpoint."), "{text}");
+    }
+
+    #[test]
+    fn tls_errors_and_sas_tokens_stay_out_of_the_text() {
+        // A server that answers TLS with plain HTTP.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                use std::io::Write as _;
+                let _ = (&stream).write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+            }
+        });
+        let text = put_error(&s3(Some(&format!("https://{address}")), None, &[]));
+        assert!(
+            text.ends_with(&format!(". Check the TLS certificate of {address}.")),
+            "{text}"
+        );
+
+        let stub = http::stub::serve(|_| {
+            (
+                403,
+                "<Error><Code>AuthenticationFailed</Code></Error>".into(),
+            )
+        });
+        let sink = Sink {
+            kind: reproit_record::config::SinkKind::Azure,
+            url: "azure://acct/caps/app".into(),
+            endpoint: Some(stub.url.clone()),
+            ..s3_sink()
+        };
+        let env = http::stub::env(&[("AZURE_STORAGE_SAS_TOKEN", "sv=1&sig=SECRETSIG")]);
+        let store = Store::remote(&sink, sink.location().unwrap(), env).unwrap();
+        let text = store.list("captures/").unwrap_err().to_string();
+        assert_eq!(
+            text,
+            format!(
+                "Azure LIST {}/caps/app/captures/: 403 AuthenticationFailed. Check the credentials for this host.",
+                stub.url
+            )
+        );
+        assert!(stub.requests("get /caps?")[0].contains("sig=secretsig"));
     }
 }
