@@ -136,12 +136,9 @@ impl Recorded {
         operations.sort_by_key(|operation| operation.span.map(|span| span.start_us));
         let mut recorded = Recorded::default();
         for effect in operations.iter().flat_map(|operation| &operation.effects) {
-            let Some(result) = effect.result.get("ok") else {
-                continue;
-            };
-            match &effect.call {
-                Call::Database { sql, params } => recorded.database(sql, params, result),
-                Call::Cache { command, args } => recorded.cache(command, args, result),
+            match (&effect.call, effect.result.get("ok")) {
+                (Call::Database { sql, params }, Some(ok)) => recorded.database(sql, params, ok),
+                (Call::Cache { command, args }, Some(ok)) => recorded.cache(command, args, ok),
                 _ => {}
             }
         }
@@ -149,9 +146,8 @@ impl Recorded {
     }
 
     fn database(&mut self, sql: &str, params: &[Value], result: &Value) {
-        if let Some(version) = result["server_version_num"].as_u64() {
-            self.major.get_or_insert(version / 10_000);
-        }
+        let major = result["server_version_num"].as_u64().map(|v| v / 10_000);
+        self.major = self.major.or(major);
         let (origins, rows) = (items(&result["origins"]), items(&result["rows"]));
         let words = words(sql);
         if words.first().map(String::as_str) != Some("select") || origins.is_empty() {
@@ -216,8 +212,7 @@ impl Recorded {
                 row.entry(column.clone()).or_insert_with(|| value.clone());
             }
         }
-        let rows: usize = plan.seeded.values().map(BTreeMap::len).sum();
-        let count = rows + self.writes.len();
+        let count = self.writes.len() + plan.seeded.values().map(BTreeMap::len).sum::<usize>();
         if count > SEEDED_ROWS {
             plan.incomplete = Some(format!(
                 "the capture read {count} rows and cache keys, above the seeded limit of {SEEDED_ROWS}"
@@ -226,7 +221,7 @@ impl Recorded {
         }
         plan.sql = String::from("BEGIN;\nSET LOCAL session_replication_role = replica;\n");
         for (table, rows) in &plan.seeded {
-            let definition = &schema.tables[table];
+            let (definition, target) = (&schema.tables[table], table_ident(table));
             for columns in rows.values() {
                 match insert(definition, columns) {
                     Ok(statement) => plan.sql.push_str(&statement),
@@ -235,7 +230,6 @@ impl Recorded {
             }
             for sequence in definition.sequences.as_deref().unwrap_or_default() {
                 let (name, column) = (literal(&sequence.sequence), ident(&sequence.column));
-                let target = table_ident(table);
                 let _ = writeln!(
                     plan.sql,
                     "SELECT setval({name}, max({column})) FROM {target} HAVING max({column}) IS NOT NULL;"
@@ -270,10 +264,8 @@ impl Plan {
         let result = seeded.result.get("ok").unwrap_or(&Value::Null);
         let origins = items(&result["origins"]);
         let computed = origins.iter().any(|o| o["table"].is_null());
-        for table in schema.tables.keys().filter(|t| names_table(&words, t)) {
-            if self.full.contains(table) {
-                continue;
-            }
+        let partly_read = |t: &&String| names_table(&words, t) && !self.full.contains(*t);
+        for table in schema.tables.keys().filter(partly_read) {
             if computed {
                 return Some(format!(
                     "{summary}: a computed column over {table}, whose rows the capture read only in part"
@@ -362,18 +354,16 @@ fn insert(table: &Table, recorded: &Map<String, Value>) -> Result<String, String
         .filter(|name| !key.contains(name) && recorded.contains_key(*name))
         .map(|name| format!("{0} = EXCLUDED.{0}", ident(name)))
         .collect();
-    let conflict = if updates.is_empty() {
-        "DO NOTHING".to_owned()
-    } else {
-        format!("DO UPDATE SET {}", updates.join(", "))
+    let conflict = match updates.join(", ") {
+        set if set.is_empty() => "DO NOTHING".to_owned(),
+        set => format!("DO UPDATE SET {set}"),
     };
     let keys: Vec<String> = key.iter().map(|k| ident(k)).collect();
-    let (target, list) = (table_ident(&table.name), names.join(", "));
+    let (target, list, keys) = (table_ident(&table.name), names.join(", "), keys.join(", "));
     let json = literal(&Value::Object(values).to_string());
     Ok(format!(
         "INSERT INTO {target} ({list}) OVERRIDING SYSTEM VALUE SELECT {list} FROM \
-         jsonb_populate_record(NULL::{target}, {json}::jsonb) ON CONFLICT ({}) {conflict};\n",
-        keys.join(", ")
+         jsonb_populate_record(NULL::{target}, {json}::jsonb) ON CONFLICT ({keys}) {conflict};\n"
     ))
 }
 
@@ -454,9 +444,8 @@ fn words(sql: &str) -> Vec<String> {
             words.push(word.to_ascii_lowercase());
         } else if in_word(&c) || c == '$' {
             let mut word = c.to_string();
-            while let Some(&next) = chars.peek().filter(|n| in_word(n)) {
+            while let Some(next) = chars.next_if(in_word) {
                 word.push(next);
-                chars.next();
             }
             words.push(word.to_ascii_lowercase());
         }
@@ -514,16 +503,12 @@ fn literal(text: &str) -> String {
 /// A `redis-cli` argument: double quoted, with `\xHH` for every byte that is
 /// not plain printable ASCII.
 fn redis_quote(text: &str) -> String {
-    let mut quoted = String::from("\"");
-    for byte in text.bytes() {
-        let _ = match byte {
-            b'"' | b'\\' => write!(quoted, "\\{}", char::from(byte)),
-            0x20..=0x7e => write!(quoted, "{}", char::from(byte)),
-            _ => write!(quoted, "\\x{byte:02x}"),
-        };
-    }
-    quoted.push('"');
-    quoted
+    let escape = |byte: u8| match byte {
+        b'"' | b'\\' => format!("\\{}", char::from(byte)),
+        0x20..=0x7e => char::from(byte).to_string(),
+        _ => format!("\\x{byte:02x}"),
+    };
+    format!("\"{}\"", text.bytes().map(escape).collect::<String>())
 }
 
 /// RFC 3339 in UTC from Unix milliseconds.

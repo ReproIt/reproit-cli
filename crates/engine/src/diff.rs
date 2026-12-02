@@ -197,8 +197,7 @@ fn by_field(leaves: &[Leaf]) -> Fields<'_> {
 /// differ on every request, so only the presence of those effects counts.
 fn leaves(capture: &Capture) -> Vec<Leaf> {
     let mut out = Vec::new();
-    let request_id = capture.request_id.as_deref();
-    let plain = |value: Value| plain(value, request_id);
+    let plain = |value: Value| plain(value, capture.request_id.as_deref());
     let input = serde_json::to_value(&capture.target.input).unwrap_or_default();
     walk("input", &plain(input["input"].clone()), &mut out);
     let mut occurrences: HashMap<String, usize> = HashMap::new();
@@ -211,8 +210,7 @@ fn leaves(capture: &Capture) -> Vec<Leaf> {
             n => format!("effect#{n} {shape}"),
         };
         walk(&group, &json!("present"), &mut out);
-        let varies = [EffectKind::Clock, EffectKind::Random, EffectKind::Spawn];
-        if !varies.contains(&effect.kind()) {
+        if ![EffectKind::Clock, EffectKind::Random, EffectKind::Spawn].contains(&effect.kind()) {
             let call = serde_json::to_value(&effect.call).unwrap_or_default();
             let call = plain(call["call"].clone());
             walk(&format!("{group}: call"), &call, &mut out);

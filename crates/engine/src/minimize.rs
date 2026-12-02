@@ -21,9 +21,8 @@ pub fn ddmin<T: Clone>(
 ) -> Vec<T> {
     let mut current = items.to_vec();
     let mut chunks = 2_usize;
-    while current.len() >= 2 || (current.len() == 1 && chunks == 2) {
+    'shrink: while current.len() >= 2 || (current.len() == 1 && chunks == 2) {
         let size = current.len().div_ceil(chunks).max(1);
-        let mut reduced = false;
         for start in (0..current.len()).step_by(size) {
             if *budget == 0 {
                 return current;
@@ -34,16 +33,13 @@ pub fn ddmin<T: Clone>(
             if reproduces(&complement) {
                 current = complement;
                 chunks = chunks.saturating_sub(1).max(2);
-                reduced = true;
-                break;
+                continue 'shrink;
             }
         }
-        if !reduced {
-            if size == 1 {
-                break;
-            }
-            chunks = (chunks * 2).min(current.len());
+        if size == 1 {
+            break;
         }
+        chunks = (chunks * 2).min(current.len());
     }
     current
 }
@@ -78,10 +74,7 @@ fn collect_fields(value: &Value, pointer: &str, out: &mut Vec<String>) {
 
 pub fn without_fields(value: &Value, pointers: &[String]) -> Value {
     let mut copy = value.clone();
-    for pointer in pointers {
-        let Some((parent, key)) = pointer.rsplit_once('/') else {
-            continue;
-        };
+    for (parent, key) in pointers.iter().filter_map(|p| p.rsplit_once('/')) {
         let key = key.replace("~1", "/").replace("~0", "~");
         if let Some(Value::Object(map)) = copy.pointer_mut(parent) {
             map.remove(&key);
@@ -103,9 +96,8 @@ pub fn corpus_key(capture: &Capture) -> String {
 /// are kept with it by the caller, so only the driven kinds are listed.
 pub fn removable_prefix(capture: &Capture) -> Vec<usize> {
     let driven = [OperationKind::Http, OperationKind::Job, OperationKind::Cron];
-    let prefix = capture.prefix.iter().enumerate();
-    let removable = prefix.filter(|(_, operation)| driven.contains(&operation.kind()));
-    removable.map(|(index, _)| index).collect()
+    let removable = |&index: &usize| driven.contains(&capture.prefix[index].kind());
+    (0..capture.prefix.len()).filter(removable).collect()
 }
 
 #[cfg(test)]
