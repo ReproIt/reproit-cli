@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use reproit_record::decode_capture;
 use reproit_record::limits::{SPOOL_BYTES, UPLOAD_BYTES, UPLOAD_CAPTURES, UPLOAD_RETRIES};
 
 use self::spool::Spool;
@@ -285,7 +286,7 @@ fn run(shared: &Shared, store: &Store, retry: Duration, panic_in_thread: bool) {
             Next::Check => eprintln!("reproit: sink {}", health(store)),
             Next::Upload(item) => {
                 assert!(!panic_in_thread, "injected fault: sink");
-                let put = || store.put(&item.0, &item.1);
+                let put = || put_capture(store, &item.0, &item.1);
                 let sent = retried(put, || shared.lock().phase == Phase::Stopped);
                 shared.finish(sent.is_ok());
                 log(outage.note(&sent, false));
@@ -301,7 +302,7 @@ fn run(shared: &Shared, store: &Store, retry: Duration, panic_in_thread: bool) {
                     spool_due = Instant::now() + retry;
                     continue;
                 };
-                let sent = store.put(&claim.key, &claim.bytes);
+                let sent = put_capture(store, &claim.key, &claim.bytes);
                 log(outage.note(&sent, true));
                 if sent.is_ok() {
                     claim.done();
@@ -313,6 +314,25 @@ fn run(shared: &Shared, store: &Store, retry: Duration, panic_in_thread: bool) {
             }
         }
     }
+}
+
+/// The index object of one subject in one capture.
+pub fn subject_key(subject: &str, id: &str) -> String {
+    format!("subjects/{subject}/{id}.json")
+}
+
+/// Puts one empty index object for each subject of a capture, then the
+/// capture, so `remove --subject` finds it without reading the sink. An
+/// index object without its capture is harmless, the reverse is not.
+fn put_capture(store: &Store, key: &str, bytes: &[u8]) -> Result<(), SinkError> {
+    if key.starts_with("captures/")
+        && let Ok(capture) = decode_capture(bytes)
+    {
+        for subject in &capture.subjects {
+            store.put(&subject_key(subject, capture.id.as_str()), b"")?;
+        }
+    }
+    store.put(key, bytes)
 }
 
 /// The result of `Store::check`: all steps passed, or the first error.
