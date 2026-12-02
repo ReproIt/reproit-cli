@@ -45,10 +45,7 @@ pub const PLAIN_ENV: &[&str] = &["NODE_ENV", "RUST_LOG", "TZ"];
 /// True when `text` is a mask that this module made.
 pub fn is_masked(text: &str) -> bool {
     let body = match text.split_once("://") {
-        Some((scheme, rest)) if !scheme.is_empty() => match rest.strip_suffix(".invalid") {
-            Some(host) => host,
-            None => return false,
-        },
+        Some((scheme, rest)) if !scheme.is_empty() => rest.strip_suffix(".invalid").unwrap_or(""),
         _ => text.strip_suffix(MASK_DOMAIN).unwrap_or(text),
     };
     body.strip_prefix(MASK_PREFIX).is_some_and(|hex| {
@@ -56,9 +53,8 @@ pub fn is_masked(text: &str) -> bool {
     })
 }
 
-/// The digest of a secret crypto input or key. A masked value stays as it is,
-/// so replay (which only sees masks) computes the same digest as record after
-/// redaction.
+/// The digest of a secret crypto input or key. A mask stays as it is, so
+/// replay (which only sees masks) computes the digest that record redacted.
 pub fn crypto_digest(input: &[u8]) -> String {
     match std::str::from_utf8(input) {
         Ok(text) if is_masked(text) => text.to_owned(),
@@ -78,8 +74,7 @@ impl Redactor {
     pub fn new(fields: Vec<JsonPath>, keep_env: Vec<String>) -> Redactor {
         let mut key = [0_u8; 32];
         // Without OS randomness a fixed key still masks every value. Masks are
-        // then guessable by brute force, which is weaker but never unsafe for
-        // the app.
+        // then guessable by brute force: weaker, but never unsafe for the app.
         let _ = getrandom::fill(&mut key);
         let journaled = RwLock::new(Journaled::new(&fields));
         Redactor {
@@ -346,11 +341,21 @@ impl Scrub {
         // A message can hold a stack trace with home paths, and a kept check
         // is committed. The message is not part of the error identity.
         if let Some(error) = &mut outcome.error {
-            let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"));
             // A container's home is often `/`, which must stay as it is.
-            let home = home.ok().filter(|home| home.len() > 1);
-            let text = replace_all(&error.message, &self.everywhere);
-            error.message = home.map_or(text.clone(), |h| text.replace(&h, "~"));
+            let home = ["HOME", "USERPROFILE"]
+                .iter()
+                .find_map(|k| std::env::var(k).ok());
+            let home = home.filter(|h| h.len() > 1).map(|h| (h, "~".to_owned()));
+            // The SDK cuts a message at 1,000 characters, which can cut a
+            // secret or the home path in two: the start left at the end goes.
+            for (value, with) in self.everywhere.iter().chain(&home) {
+                let mut text = error.message.replace(value, with);
+                let cut = |n: &usize| value.is_char_boundary(*n) && text.ends_with(&value[..*n]);
+                if let Some(n) = (2..value.len()).rev().find(cut) {
+                    text.replace_range(text.len() - n.., with);
+                }
+                error.message = text;
+            }
         }
     }
 
@@ -389,13 +394,9 @@ impl Scrub {
 }
 
 fn replace_all(text: &str, pairs: &[(String, String)]) -> String {
-    let mut out = text.to_owned();
-    for (secret, mask) in pairs {
-        if out.contains(secret.as_str()) {
-            out = out.replace(secret.as_str(), mask);
-        }
-    }
-    out
+    pairs.iter().fold(text.to_owned(), |out, (secret, mask)| {
+        out.replace(secret, mask)
+    })
 }
 
 fn scrub_parts(headers: &mut [(String, String)], body: &mut Body, pairs: &[(String, String)]) {
@@ -476,6 +477,45 @@ mod tests {
             "{}",
             error.message
         );
+    }
+
+    /// Regression (step 12 trial 3): the SDK cut a message inside a
+    /// `file://` URL of the home path, and the start of the path stayed.
+    #[test]
+    fn a_message_cut_inside_a_home_path_or_secret_loses_the_start() {
+        let Ok(home) = std::env::var("HOME") else {
+            return;
+        };
+        let token = "tok-1234567890";
+        let cut_home = &home[..home.len().min(4)];
+        for (tail, kept) in [
+            (format!("at file://{cut_home}"), "at file://~"),
+            ("x tok-12".to_owned(), "x "),
+        ] {
+            let mut capture =
+                capture_with(http_input("GET", "/x", Value::Null), vec![], Value::Null);
+            capture.target.input = Input::Http {
+                method: "GET".into(),
+                path: "/x".into(),
+                headers: vec![("authorization".into(), format!("Bearer {token}"))],
+                body: Body::Empty,
+            };
+            capture.expected.error = Some(reproit_record::ErrorIdentity {
+                error_type: "error_log".into(),
+                frame: "server.js:1".into(),
+                route: "GET /x".into(),
+                message: tail,
+            });
+            let message = redactor().redact(capture).expected.error.unwrap().message;
+            assert!(
+                message.starts_with(kept) && !message.contains("tok-1"),
+                "{message}"
+            );
+            assert!(
+                !message.contains(cut_home) || cut_home.len() < 2,
+                "{message}"
+            );
+        }
     }
 
     #[test]

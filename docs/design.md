@@ -2157,3 +2157,20 @@ for each.
     `seeded.test.ts` looked for `replay_server` without `.exe`. On the
     Windows VM the suite now passes 29 of 31. The other 2 need Docker,
     which the VM does not have, and pass on macOS and Linux.
+124. **Trial 3, and a cut message keeps no part of a home path or secret.**
+    A fresh agent repeated the outside trial on the final product code
+    (tarball of `41e6751`) from the README and `--help` only. All five bugs
+    reached `fixed (seeded)`, the race and the stale summary over all 20
+    runs, after `still_fails` before each fix. Its friction log found one
+    privacy defect: the SDKs cut an error message at 1,000 characters
+    before the engine scrubs it, and a cut inside `file:///Users/...` left
+    the start of the home path, which the full-path replacement could not
+    match. The same cut can split a secret. The engine now also replaces
+    the start of the home path or of a secret when a message ends with it
+    (at least 2 characters). Fail closed: a message that happens to end
+    that way loses a few characters. The README now says that a wrong
+    result needs a new capture after the assertion is added. Other friction
+    stays in the backlog: line numbers in the error identity make older
+    captures `different_failure` after an edit above them, and `check` does
+    not say which call made it change to seeded replay. Three lines in
+    `redact.rs` and one in `serve.rs` were shortened to keep 11,500.

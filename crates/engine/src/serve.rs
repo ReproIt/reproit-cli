@@ -439,10 +439,9 @@ impl ControlChannel {
     pub fn next_outcome(&mut self, timeout: Duration) -> Result<(OperationId, Ran), ServeError> {
         self.0.set_read_timeout(Some(timeout))?;
         loop {
-            match read_frame::<SdkMessage>(&mut self.0)? {
-                Some(SdkMessage::Outcome(ran)) => return Ok((ran.operation_id.clone(), ran)),
-                Some(_) => {}
-                None => return Err(ServeError::Closed),
+            let message = read_frame::<SdkMessage>(&mut self.0)?.ok_or(ServeError::Closed)?;
+            if let SdkMessage::Outcome(ran) = message {
+                return Ok((ran.operation_id.clone(), ran));
             }
         }
     }

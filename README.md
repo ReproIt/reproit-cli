@@ -218,8 +218,10 @@ postgres = "/usr/lib/postgresql/17/bin"   # initdb, postgres, pg_ctl, psql
 redis = "/usr/bin/redis-server"
 ```
 
-A wrong result with no error: add an assertion, check that the old capture
-gives `still_fails`, fix the code, and check that it gives `fixed`. The first
+A wrong result with no error: add an assertion, then send the requests
+again. A capture from before the assertion is a success, so Repro It needs a
+new capture, which is a failure. Check that this capture gives
+`still_fails`, fix the code, and check that it gives `fixed`. The first
 check matters: seeded replay starts from the first value of each row the
 capture read, so a change from outside the app during the captured requests
 (a manual update, another service) makes the seeded state wrong, and then
