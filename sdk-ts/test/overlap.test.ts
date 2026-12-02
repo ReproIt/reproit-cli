@@ -3,10 +3,11 @@
 // the prefix missed it and seeded replay gave a false `fixed`. Drives the
 // buffer with the real engine in record mode. Needs `npm run build:native`.
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 
+import { localConfig, readCapture } from "./keys.ts";
 import { tempDir } from "./project.ts";
 
 import type { Finished } from "../src/buffer.ts";
@@ -18,6 +19,7 @@ interface Captured {
 
 const dir = tempDir("reproit-overlap-");
 process.chdir(dir);
+writeFileSync(join(dir, "reproit.toml"), localConfig);
 process.env.REPROIT_MODE = "record";
 // Before the SDK loads, so its saved real `setTimeout` is the mock.
 mock.timers.enable({ apis: ["setTimeout"] });
@@ -53,7 +55,7 @@ async function nextFailure(): Promise<Captured> {
     const found = files.find((file) => file.startsWith("f-") && !seen.has(file));
     if (found) {
       seen.add(found);
-      return JSON.parse(readFileSync(join(captures, found), "utf8")) as Captured;
+      return JSON.parse(await readCapture(join(captures, found))) as Captured;
     }
     await new Promise((resolve) => setImmediate(resolve));
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);

@@ -16,6 +16,7 @@ import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { localSink, readCapture, readSpooled, sinkKey } from "./keys.ts";
 import { projectWithApp } from "./project.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -80,12 +81,14 @@ after(() => {
   if (hasDocker) spawnSync("docker", ["rm", "-f", NAME], { stdio: "ignore" });
 });
 
+const SPOOL_SINK = `[sink]\nkind = "dir"\nurl = "reproit.toml"\n${sinkKey}`;
+
 /** The ID of the stored capture of each route. */
-function captures(dir: string): Map<string, string> {
+async function captures(dir: string): Promise<Map<string, string>> {
   const folder = join(dir, ".reproit", "captures");
   const found = new Map<string, string>();
   for (const path of files(folder).filter((f) => f.endsWith(".json"))) {
-    const capture = JSON.parse(readFileSync(path, "utf8")) as { id: string; target: { name: string } };
+    const capture = JSON.parse(await readCapture(path)) as { id: string; target: { name: string } };
     found.set(capture.target.name, capture.id);
   }
   return found;
@@ -122,7 +125,7 @@ async function record(dir: string, sink: string): Promise<string> {
     const me = await fetch(`${base}/me?access_token=${token}&page=1`, { headers: { "x-access-token": token, "x-session-id": SESSION } });
     assert.deepEqual(await me.json(), { email: EMAIL, sameToken: true, session: true });
     // The successes are uploaded before the exit (a new path each).
-    for (let attempt = 0; attempt < 200 && sink === "" && captures(dir).size < 2; attempt += 1) await pause(50);
+    for (let attempt = 0; attempt < 200 && sink === localSink && (await captures(dir)).size < 2; attempt += 1) await pause(50);
     await fetch(`${base}/quit`);
     assert.equal(await exited, 0);
     return token;
@@ -141,10 +144,10 @@ function assertNoSecret(label: string, text: string, token: string): void {
 void test("a login with a redacted email replays as same and stores no secret", { skip: SKIP }, async () => {
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
   const dir = projectWithApp(["pg"]);
-  const token = await record(dir, "");
+  const token = await record(dir, localSink);
   const folder = join(dir, ".reproit", "captures");
-  for (const path of files(folder)) assertNoSecret(path, readFileSync(path, "utf8"), token);
-  const routes = captures(dir);
+  for (const path of files(folder)) assertNoSecret(path, await readCapture(path), token);
+  const routes = await captures(dir);
   const ids = ["POST /login", "GET /me"].map((route) => routes.get(route) ?? `no capture of ${route}`);
   const result = spawnSync(cli, ["check", "--json", ...ids], { cwd: dir, encoding: "utf8" });
   const verdicts = JSON.parse(result.stdout) as { route: string; verdict: string; detail: string }[];
@@ -154,12 +157,15 @@ void test("a login with a redacted email replays as same and stores no secret", 
   // A sink that fails keeps the captures in the spool, and the spool keeps
   // the journal.
   const spooled = projectWithApp(["pg"]);
-  const second = await record(spooled, '[sink]\nkind = "dir"\nurl = "reproit.toml"\n');
+  const second = await record(spooled, SPOOL_SINK);
   const left = files(join(spooled, ".reproit", "journal"));
   assert.ok(left.some((name) => name.endsWith(".journal")), `a spool keeps the journal: ${left.join(" ")}`);
   assert.ok(left.some((name) => name.endsWith(".capture")), `the captures are spooled: ${left.join(" ")}`);
   for (const name of left) {
-    const text = readFileSync(name).toString("latin1");
+    const bytes = readFileSync(name);
+    // A sealed capture hides any secret, so the check reads it opened too.
+    const opened = name.endsWith(".capture") ? await readSpooled(bytes) : "";
+    const text = bytes.toString("latin1") + opened;
     assertNoSecret(name, text, second);
     if (name.endsWith(".journal")) assert.ok(text.includes("POST /login") && text.includes("jwt_sign"), "the requests are journaled");
   }
@@ -191,7 +197,7 @@ async function recordSignup(dir: string, sink: string): Promise<void> {
       headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "carol@corp.io", password: "hunter22-pw" }) });
     assert.equal((await post("/signup")).status, 201);
     assert.deepEqual(await (await post("/login")).json(), { valid: true });
-    for (let attempt = 0; attempt < 200 && sink === "" && captures(dir).size < 2; attempt += 1) await pause(50);
+    for (let attempt = 0; attempt < 200 && sink === localSink && (await captures(dir)).size < 2; attempt += 1) await pause(50);
     await fetch(`${base}/quit`);
     assert.equal(await exited, 0);
   } finally {
@@ -212,12 +218,13 @@ function storedSecrets(): string[] {
 // code, both bound as positional INSERT parameters, were stored.
 void test("a bcrypt hash and a positional reset code are masked, and replay gives same", { skip: SKIP }, async () => {
   const dir = projectWithApp(["pg", "bcrypt"]);
-  await recordSignup(dir, "");
+  await recordSignup(dir, localSink);
   const secrets = storedSecrets();
-  const stored = files(join(dir, ".reproit", "captures"));
-  for (const path of stored) for (const secret of secrets) assert.ok(!readFileSync(path, "utf8").includes(secret), `${secret} in ${path}`);
-  assert.ok(stored.some((path) => /\$2b\$04\$redacted/.test(readFileSync(path, "utf8"))), "the hash keeps its shape");
-  const routes = captures(dir);
+  const paths = files(join(dir, ".reproit", "captures"));
+  const stored = await Promise.all(paths.map(readCapture));
+  for (const [index, text] of stored.entries()) for (const secret of secrets) assert.ok(!text.includes(secret), `${secret} in ${paths[index]}`);
+  assert.ok(stored.some((text) => /\$2b\$04\$redacted/.test(text)), "the hash keeps its shape");
+  const routes = await captures(dir);
   const ids = ["POST /signup", "POST /login"].map((route) => routes.get(route) ?? `no capture of ${route}`);
   const result = spawnSync(cli, ["check", "--json", ...ids], { cwd: dir, encoding: "utf8" });
   const verdicts = JSON.parse(result.stdout) as { route: string; verdict: string; detail: string }[];
@@ -225,12 +232,14 @@ void test("a bcrypt hash and a positional reset code are masked, and replay give
   for (const verdict of verdicts) assert.equal(verdict.verdict, "same", `${verdict.route}: ${verdict.detail}`);
 
   const spooled = projectWithApp(["pg", "bcrypt"]);
-  await recordSignup(spooled, '[sink]\nkind = "dir"\nurl = "reproit.toml"\n');
+  await recordSignup(spooled, SPOOL_SINK);
   const left = files(join(spooled, ".reproit", "journal"));
   assert.ok(left.some((name) => name.endsWith(".capture")), `the captures are spooled: ${left.join(" ")}`);
   const all = storedSecrets();
   for (const name of left) {
-    const text = readFileSync(name).toString("latin1");
+    const bytes = readFileSync(name);
+    const opened = name.endsWith(".capture") ? await readSpooled(bytes) : "";
+    const text = bytes.toString("latin1") + opened;
     for (const secret of all) assert.ok(!text.includes(secret), `${secret} in ${name}`);
     if (name.endsWith(".journal")) assert.ok(text.includes("bcrypt_hash") && text.includes("INSERT INTO accounts"), "the requests are journaled");
   }

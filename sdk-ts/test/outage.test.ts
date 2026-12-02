@@ -13,6 +13,8 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { sinkKey } from "./keys.ts";
+
 const app = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "app.ts");
 
 async function freePort(): Promise<number> {
@@ -46,7 +48,7 @@ void test("a sink outage after startup logs one warning and one line when it end
   const sinkPort = await freePort();
   writeFileSync(
     join(dir, "reproit.toml"),
-    `[app]\nstart = "node app.ts"\n\n[sink]\nkind = "s3"\nurl = "s3://captures/test"\nendpoint = "http://127.0.0.1:${sinkPort}"\n`,
+    `[app]\nstart = "node app.ts"\n\n[sink]\nkind = "s3"\nurl = "s3://captures/test"\nendpoint = "http://127.0.0.1:${sinkPort}"\n${sinkKey}`,
   );
   const port = await freePort();
   const child = spawn(process.execPath, [app, "express"], {

@@ -5,12 +5,13 @@
 // reproit-cli` and `npm run build:native`.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { localSink, readCapture } from "./keys.ts";
 import { projectWithApp } from "./project.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -40,7 +41,7 @@ async function failureCapture(dir: string): Promise<string> {
 
 async function record(dir: string): Promise<string> {
   const app = join(dir, "test", "fixtures", "history.ts");
-  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n`);
+  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n${localSink}`);
   const port = await freePort();
   const env = { ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
   const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: "ignore" });
@@ -78,7 +79,7 @@ void test("prefix replay: a long history, and a prefix operation whose code chan
   const dir = projectWithApp();
   const id = await record(dir);
   const path = join(dir, ".reproit", "captures", `${id}.json`);
-  const capture = JSON.parse(readFileSync(path, "utf8")) as { prefix: unknown[]; expected: { error: { error_type: string; message: string } } };
+  const capture = JSON.parse(await readCapture(path)) as { prefix: unknown[]; expected: { error: { error_type: string; message: string } } };
   assert.equal(capture.prefix.length, 64, "the prefix ring is full");
   // An error in the last route reaches only the final handler of Express.
   assert.equal(capture.expected.error.error_type, "Error");

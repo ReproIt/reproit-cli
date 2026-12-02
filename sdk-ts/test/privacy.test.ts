@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { localSink, readSpooled, sinkKey } from "./keys.ts";
 import { tempDir } from "./project.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -99,7 +100,7 @@ async function run(config: string, work: (port: number, dir: string) => Promise<
 
 void test("the journal and the spool hold no secret", async () => {
   // The sink is a file, so every upload fails and the capture is spooled.
-  const config = `[app]\nstart = "x"\n[sink]\nkind = "dir"\nurl = "reproit.toml"\n${RULES}`;
+  const config = `[app]\nstart = "x"\n[sink]\nkind = "dir"\nurl = "reproit.toml"\n${sinkKey}${RULES}`;
   const left = await run(config, async (port) => {
     assert.equal((await login(port, false)).status, 200);
     assert.equal((await login(port, true)).status, 500);
@@ -108,7 +109,9 @@ void test("the journal and the spool hold no secret", async () => {
   assert.ok(names.some((name) => name.endsWith(".journal")), `a spool keeps the journal: ${names.join(" ")}`);
   assert.ok(names.some((name) => name.endsWith(".capture")), `the failure is spooled: ${names.join(" ")}`);
   for (const [name, bytes] of left) {
-    const text = bytes.toString("latin1");
+    // A sealed capture hides any secret, so the check reads it opened too.
+    const opened = name.endsWith(".capture") ? await readSpooled(bytes) : "";
+    const text = bytes.toString("latin1") + opened;
     const keyDigest = createHash("sha256").update(ENV_SECRET).digest("hex");
     for (const secret of [TOKEN, EMAIL, PASSWORD, ENV_SECRET, keyDigest]) assert.ok(!text.includes(secret), `${secret} in ${name}`);
     if (name.endsWith(".journal")) assert.ok(text.includes("POST /login") && text.includes("redacted-"), "the requests are journaled");
@@ -116,7 +119,7 @@ void test("the journal and the spool hold no secret", async () => {
 });
 
 void test("an exit with code 0 and nothing left deletes the journal", async () => {
-  const left = await run(`[app]\nstart = "x"\n${RULES}`, async (port, dir) => {
+  const left = await run(`[app]\nstart = "x"\n${localSink}${RULES}`, async (port, dir) => {
     assert.equal((await login(port, false)).status, 200);
     // The success is uploaded before the exit, so the spool stays empty.
     const captures = join(dir, ".reproit", "captures");

@@ -4,11 +4,12 @@
 // node_modules. Needs `npm run build:native`.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { localSink, readCapture } from "./keys.ts";
 import { projectWithApp } from "./project.ts";
 
 /** A `pg` whose Client keeps its query method under `method`. It answers the
@@ -69,7 +70,8 @@ async function run(dir: string, mode: string): Promise<Run> {
   }
   const store = join(dir, ".reproit", "captures");
   const names = existsSync(store) ? readdirSync(store).filter((name) => name.endsWith(".json")) : [];
-  const captures = names.map((name) => JSON.parse(readFileSync(join(store, name), "utf8")) as Record<string, unknown>);
+  const opened = await Promise.all(names.map((name) => readCapture(join(store, name))));
+  const captures = opened.map((text) => JSON.parse(text) as Record<string, unknown>);
   return { answers, stderr, captures };
 }
 
@@ -78,7 +80,7 @@ function project(method: string): string {
   mkdirSync(join(dir, "node_modules", "pg"), { recursive: true });
   writeFileSync(join(dir, "node_modules", "pg", "package.json"), JSON.stringify({ name: "pg", version: "99.0.0", main: "index.js" }));
   writeFileSync(join(dir, "node_modules", "pg", "index.js"), fakePg(method));
-  writeFileSync(join(dir, "reproit.toml"), '[app]\nstart = "x"\n');
+  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "x"\n${localSink}`);
   return dir;
 }
 

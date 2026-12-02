@@ -3,12 +3,13 @@
 // `npm run build:native`.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { localSink, readCapture } from "./keys.ts";
 import { projectWithApp } from "./project.ts";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -39,7 +40,7 @@ async function recordThenReplay(framework: string): Promise<void> {
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
   const dir = projectWithApp();
   const app = join(dir, "test", "fixtures", "app.ts");
-  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")} ${framework}"\n`);
+  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")} ${framework}"\n${localSink}`);
   const port = await freePort();
   const env = { ...process.env, PORT: String(port), FIXTURE_SECRET: "fixture-secret-value", REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
   const child = spawn(process.execPath, [app, framework], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
@@ -61,7 +62,8 @@ async function recordThenReplay(framework: string): Promise<void> {
     console.log(`${framework}: the app answered after ${(performance.now() - started).toFixed(0)} ms`);
     assert.deepEqual(statuses, [200, 500, 200], `app exit code ${child.exitCode}`);
     const ids = await waitForCaptures(dir, 3);
-    const stored = ids.map((id) => readFileSync(join(dir, ".reproit", "captures", `${id}.json`), "utf8")).join("");
+    const opened = await Promise.all(ids.map((id) => readCapture(join(dir, ".reproit", "captures", `${id}.json`))));
+    const stored = opened.join("");
     assert.ok(!stored.includes("fixture-secret-value"), "an environment value leaked");
     const checking = performance.now();
     const result = spawnSync(cli, ["check", "--json", ...ids], { cwd: dir, encoding: "utf8" });
