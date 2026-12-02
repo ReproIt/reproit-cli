@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # The install test of @reproit/sdk: a Node.js user with no Rust toolchain
-# installs the packed SDK, records a failing request, and replays it with
-# `npx reproit check`. It runs examples/install-test.mjs in clean node:22 and
-# node:22-alpine containers on strix (x64) and dgx (arm64), and with the
-# Node.js of the Windows VM. Hosts are reached with `on`.
+# installs the SDK from a registry, gets only the platform package of the
+# machine, records a failing request, and replays it with `npx reproit check`.
+# It runs examples/install-test.mjs in clean node:22 and node:22-alpine
+# containers on strix (x64) and dgx (arm64), with the Node.js of the Windows
+# VM, and with the Node.js of this Mac. Hosts are reached with `on`.
 #
-# Usage: examples/install-test.sh [strix] [dgx] [win]   (default: all)
-# Build the prebuilt binaries first: sdk-ts/scripts/prebuild.sh
-# Set TARBALL to test a packed SDK instead of packing sdk-ts.
+# Usage: REGISTRY=URL examples/install-test.sh [strix] [dgx] [win] [mac]
+#        (default: strix dgx win)
+# Publish to the registry first:
+#   sdk-ts/scripts/prebuild.sh
+#   examples/registry/registry.sh start dgx      (prints URL)
+#   examples/registry/registry.sh publish URL
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -17,15 +21,9 @@ trap 'rm -rf "${STAGE:?}"' EXIT
 HOSTS=("$@")
 [ ${#HOSTS[@]} -gt 0 ] || HOSTS=(strix dgx win)
 
+REGISTRY="${REGISTRY:?set REGISTRY to the URL that examples/registry/registry.sh start printed}"
 mkdir -p "$STAGE/install"
-if [ -n "${TARBALL:-}" ]; then
-  cp "$TARBALL" "$STAGE/install/reproit-sdk.tgz"
-else
-  (cd "$ROOT/sdk-ts" && npm pack --silent --pack-destination "$STAGE" >/dev/null)
-  mv "$STAGE"/reproit-sdk-*.tgz "$STAGE/install/reproit-sdk.tgz"
-fi
 cp "$ROOT/examples/install-test.mjs" "$STAGE/install/"
-echo "package: $(du -k "$STAGE/install/reproit-sdk.tgz" | cut -f1) KiB packed"
 
 # The guest sshd closes some connections before login when other sessions
 # are busy, and `on` then exits with 255. Only that exit is tried again.
@@ -49,9 +47,11 @@ for host in "${HOSTS[@]}"; do
       for image in node:22 node:22-alpine; do
         echo "== $host $image"
         # :z relabels the directory for SELinux hosts. The image has Node.js
-        # and npm, and the test stops if it finds a Rust toolchain.
-        on "$host" "docker run --rm --pull always -v ~/$WORK:/test:ro,z $image \
-          sh -c '! command -v cargo && ! command -v rustc && node /test/install-test.mjs /test/reproit-sdk.tgz /tmp/work'" \
+        # and npm, and the test stops if it finds a Rust toolchain. The host
+        # network needs no Docker bridge, which a firewalld fault can break.
+        on "$host" "docker run --rm --pull always --network host -e NPM_CONFIG_UPDATE_NOTIFIER=false \
+          -v ~/$WORK:/test:ro,z $image \
+          sh -c '! command -v cargo && ! command -v rustc && node /test/install-test.mjs $REGISTRY /tmp/work'" \
           || failed=1
       done
       ;;
@@ -67,8 +67,12 @@ for host in "${HOSTS[@]}"; do
       on_win "cd $local_dir\\install
         \$env:PATH = (\$env:PATH -split ';' | Where-Object { \$_ -notmatch 'cargo' }) -join ';'
         if (Get-Command cargo -ErrorAction SilentlyContinue) { exit 3 }
-        node install-test.mjs reproit-sdk.tgz $local_dir\\install\\work; \
+        node install-test.mjs $REGISTRY $local_dir\\install\\work; \
         exit \$LASTEXITCODE" || failed=1
+      ;;
+    mac)
+      echo "== mac"
+      node "$STAGE/install/install-test.mjs" "$REGISTRY" "$STAGE/work" || failed=1
       ;;
     *) echo "install-test: unknown host $host" >&2; exit 2 ;;
   esac
