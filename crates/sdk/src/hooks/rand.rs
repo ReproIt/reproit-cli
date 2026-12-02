@@ -8,12 +8,18 @@ use crate::mode::{self, HookError};
 
 /// Fills `dest` with random bytes.
 pub fn fill(dest: &mut [u8]) {
+    draw(dest, "reproit::rand::fill");
+}
+
+/// `api` names the caller, so `keep` can say which random value a check needs.
+fn draw(dest: &mut [u8], api: &str) {
     if mode::outside_operation_in_replay() {
         live_fill(dest);
         return;
     }
     let call = || Call::Random {
         bytes: u32::try_from(dest.len()).unwrap_or(u32::MAX),
+        api: Some(api.to_owned()),
     };
     let live = || {
         let mut bytes = vec![0_u8; dest.len()];
@@ -34,14 +40,14 @@ pub fn fill(dest: &mut [u8]) {
 /// A random `u64`.
 pub fn u64() -> u64 {
     let mut bytes = [0_u8; 8];
-    fill(&mut bytes);
+    draw(&mut bytes, "reproit::rand::u64");
     u64::from_le_bytes(bytes)
 }
 
 /// A random version 4 UUID.
 pub fn new_v4() -> uuid::Uuid {
     let mut bytes = [0_u8; 16];
-    fill(&mut bytes);
+    draw(&mut bytes, "reproit::uuid::new_v4");
     uuid::Builder::from_random_bytes(bytes).into_uuid()
 }
 

@@ -350,6 +350,11 @@ pub fn random_token() -> String {
     let mut bytes = [0_u8; 16];
     // Without OS randomness the token is predictable, but the socket lives in
     // a private temporary directory, so only this user can reach it.
-    let _ = getrandom::fill(&mut bytes);
+    let _ = fill_random(&mut bytes);
     hex::encode(bytes)
+}
+
+/// Fills `dest` from the OS random source.
+pub fn fill_random(dest: &mut [u8]) -> Result<(), CliError> {
+    getrandom::fill(dest).map_err(|e| CliError::Io("OS random source".into(), e.to_string()))
 }

@@ -2,20 +2,25 @@
 //! operations, then on the JSON fields of the target body. A step is kept
 //! only when replay still gives the verdict the check must hold
 //! (`still_fails` for a failure, `same` for a success), so a step that makes
-//! replay diverge is rejected. The replay budget is `MINIMIZER_REPLAYS`.
+//! replay diverge is rejected. The replay budget is `MINIMIZER_REPLAYS`,
+//! shared with the search for the random values a check needs.
 
 use std::collections::HashSet;
 
 use reproit_engine::minimize::{ddmin, removable_fields, removable_prefix, without_fields};
-use reproit_record::limits::MINIMIZER_REPLAYS;
 use reproit_record::{Body, Capture, Input, Operation, OperationId, Verdict};
 use serde_json::Value;
 
 use crate::app::Replay;
 use crate::error::CliError;
 
-pub fn shrink(replay: &Replay, capture: &Capture, holds: Verdict) -> Result<Capture, CliError> {
-    let mut budget = MINIMIZER_REPLAYS;
+/// `budget` is what is left of `MINIMIZER_REPLAYS` for this capture.
+pub fn shrink(
+    replay: &Replay,
+    capture: &Capture,
+    holds: Verdict,
+    budget: &mut usize,
+) -> Result<Capture, CliError> {
     let mut failure: Option<CliError> = None;
     let mut reproduces = |candidate: &Capture| match replay.run(candidate, None) {
         Ok((_, comparison, _)) => comparison.verdict == holds,
@@ -25,7 +30,7 @@ pub fn shrink(replay: &Replay, capture: &Capture, holds: Verdict) -> Result<Capt
         }
     };
     let indices = removable_prefix(capture);
-    let kept_indices = ddmin(&indices, &mut budget, &mut |subset| {
+    let kept_indices = ddmin(&indices, budget, &mut |subset| {
         reproduces(&with_prefix(capture, &indices, subset))
     });
     let mut smaller = with_prefix(capture, &indices, &kept_indices);
@@ -36,7 +41,7 @@ pub fn shrink(replay: &Replay, capture: &Capture, holds: Verdict) -> Result<Capt
     {
         let original = value.clone();
         let fields = removable_fields(&original);
-        let kept_fields = ddmin(&fields, &mut budget, &mut |subset| {
+        let kept_fields = ddmin(&fields, budget, &mut |subset| {
             reproduces(&with_body(&smaller, &original, &fields, subset))
         });
         smaller = with_body(&smaller, &original, &fields, &kept_fields);
