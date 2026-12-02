@@ -13,13 +13,15 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 
-use reproit_record::config::JsonPath;
-use reproit_record::effect::SECRET_HEADERS;
+use reproit_record::config::{JsonPath, Redact};
+use reproit_record::effect::{SECRET_HEADERS, SECRET_WORDS};
 use reproit_record::limits::JOURNAL_SECRETS;
-use reproit_record::{Call, Input, digest};
+use reproit_record::{Call, digest};
 use serde_json::Value;
 
-use super::{MIN_SCRUB_CHARS, Redactor, Secrets, header_secrets, is_masked, scrub_value};
+use super::{
+    MIN_SCRUB_CHARS, Redactor, Secrets, header_secrets, is_masked, replace_all, scrub_value,
+};
 use crate::journal::{Record, input_of};
 
 impl Redactor {
@@ -57,9 +59,7 @@ impl Redactor {
         match &mut record {
             Record::Begin { input, .. } | Record::Input { input, .. } => {
                 let mut input = input_of(input.take())?;
-                if let Input::Http { headers, body, .. } = &mut input {
-                    self.mask_parts(headers, body, &mut secrets);
-                }
+                self.mask_input(&mut input, &mut secrets);
                 parsed = Some(input);
             }
             Record::Effect { call, result, .. } => {
@@ -70,6 +70,10 @@ impl Redactor {
         }
         self.journaled.write().ok()?.learn(self, &secrets, from_env);
         let scrub = secrets.into_scrub(self);
+        // A Node.js name is the request line, with its query.
+        if let Record::Begin { name, .. } = &mut record {
+            *name = replace_all(name, &scrub.everywhere);
+        }
         match (&mut record, parsed) {
             (Record::Begin { input, .. } | Record::Input { input, .. }, Some(mut parsed)) => {
                 scrub.input(&mut parsed);
@@ -125,22 +129,56 @@ pub(super) struct Journaled {
 }
 
 impl Journaled {
-    pub(super) fn new(fields: &[JsonPath]) -> Journaled {
+    pub(super) fn new(rules: &Redact) -> Journaled {
         let mut patterns = Patterns {
             starts: vec![0; 1 << (HASH_BITS - 3)],
             ..Patterns::default()
         };
-        for name in fields.iter().filter_map(JsonPath::last_field) {
+        for name in rules.fields.iter().filter_map(JsonPath::last_field) {
             patterns.insert(json_text(name), Found::Field);
+            for query in [format!("?{name}="), format!("&{name}=")] {
+                patterns.insert(query, Found::Name);
+            }
         }
-        for name in SECRET_HEADERS {
+        let headers = rules.headers.iter().map(String::as_str);
+        for name in SECRET_HEADERS.iter().copied().chain(headers) {
             patterns.insert(json_text(name), Found::Header);
+        }
+        // Each word with `_`, `-`, or nothing between its parts. `session`
+        // alone is secret only as a whole name, so `session:<id>` cache keys
+        // do not make every request parse.
+        let forms = SECRET_WORDS
+            .iter()
+            .flat_map(|w| ["_", "-", ""].map(|by| w.replace('_', by)));
+        for word in forms.chain(["\"session\"".into(), "session=".into()]) {
+            if word.len() >= 4 {
+                patterns.insert(word, Found::Name);
+                continue;
+            }
+            // `cvv` and `cvc` are short: as a key's start or end, or a query name.
+            for pattern in [format!("\"{word}"), format!("{word}\""), format!("{word}=")] {
+                patterns.insert(pattern, Found::Name);
+            }
         }
         Journaled {
             patterns,
             secrets: HashMap::new(),
             order: VecDeque::new(),
-            blind_fields: fields.iter().any(|path| path.last_field().is_none()),
+            blind_fields: rules.fields.iter().any(|path| path.last_field().is_none()),
+        }
+    }
+
+    /// Replaces each string in `value` that is a known secret with its mask.
+    pub(super) fn mask_known(&self, value: &mut Value) {
+        match value {
+            Value::String(text) => {
+                if let Some(known) = self.secrets.get(text.as_str()) {
+                    text.clone_from(&known.mask);
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| self.mask_known(item)),
+            Value::Object(map) => map.values_mut().for_each(|item| self.mask_known(item)),
+            _ => {}
         }
     }
 
@@ -196,6 +234,7 @@ impl Journaled {
                     spans.push((at, pattern.len(), text));
                     continue;
                 }
+                Found::Name => return None,
                 // A record has no space around a colon. Without a colon the
                 // name is a value, which no rule masks.
                 Found::Field if !rest.starts_with(b":") || rest.starts_with(b":null") => continue,
@@ -299,6 +338,9 @@ enum Found {
     Field,
     /// A secret header name.
     Header,
+    /// A part of a secret name (`token`), or a field rule's query name: the
+    /// value is not at a known place.
+    Name,
     /// A known secret, or its digest.
     Secret(String),
 }
@@ -323,8 +365,12 @@ struct Patterns {
     changes: Option<Vec<String>>,
 }
 
+/// The hash ignores ASCII case, because a name is secret in any case: `| 0x20`
+/// folds letters with one instruction and also folds some rare punctuation
+/// pairs, which only costs a compare. A known secret matches only in its own
+/// case.
 fn roll(hash: u32, byte: u8) -> u32 {
-    ((hash << 5) ^ u32::from(byte)) & ((1 << HASH_BITS) - 1)
+    ((hash << 5) ^ u32::from(byte | 0x20)) & ((1 << HASH_BITS) - 1)
 }
 
 impl Patterns {
@@ -341,10 +387,13 @@ impl Patterns {
         self.meaning.insert(pattern, found);
     }
 
+    /// Removes a known secret's pattern. A rule's pattern stays, also when a
+    /// secret has the same text (a password `password`).
     fn remove(&mut self, pattern: &str) {
-        if self.meaning.remove(pattern).is_none() {
+        if !matches!(self.meaning.get(pattern), Some(Found::Secret(_))) {
             return;
         }
+        self.meaning.remove(pattern);
         let hash = pattern.bytes().take(4).fold(0, roll);
         if let Some(bucket) = self.buckets.get_mut(&hash) {
             bucket.retain(|other| other != pattern);
@@ -365,8 +414,12 @@ impl Patterns {
                 continue;
             }
             for pattern in self.buckets.get(&hash).into_iter().flatten() {
-                if bytes[index - 3..].starts_with(pattern.as_bytes()) {
-                    each((index - 3, pattern, &self.meaning[pattern]));
+                let at = bytes[index - 3..].get(..pattern.len()).unwrap_or_default();
+                if at.eq_ignore_ascii_case(pattern.as_bytes()) {
+                    let found = &self.meaning[pattern];
+                    if !matches!(found, Found::Secret(_)) || at == pattern.as_bytes() {
+                        each((index - 3, pattern, found));
+                    }
                 }
             }
         }
@@ -519,6 +572,98 @@ mod tests {
         assert!(matches!(unchanged, Some(Cow::Borrowed(_))));
     }
 
+    /// Regression (step 13 adoption trial): secret names, a signed token,
+    /// and a field rule's query parameter reached the journal in clear.
+    #[test]
+    fn journal_records_lose_secret_names_and_signed_tokens() {
+        let redactor = redactor();
+        let token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI3In0.c2lnbmF0dXJl";
+        // A Node.js name is the request line, with its query.
+        let path = "/me?access_token=qs_SECRET_token_abc123&email=bob%40corp.io";
+        let begin = json!({"t": "begin", "id": "h1", "name": format!("GET {path}"),
+            "parent": null, "input": {"kind": "http", "input": {"method": "GET", "path": path,
+            "headers": [["X-Access-Token", "hdr_SECRET_xaccess_999"]],
+            "body": {"encoding": "empty"}}}});
+        let records = [
+            (begin.to_string(), false),
+            (
+                effect(
+                    "database",
+                    json!({"sql": "SELECT * FROM users", "params": []}),
+                    json!({"ok": {"rows": [{"passwordHash": "$2b$10$hashhash", "id": 1}]}}),
+                ),
+                false,
+            ),
+            // The SDKs force a crypto record.
+            (
+                effect(
+                    "crypto",
+                    json!({"op": "jwt_sign", "input_digest": "sha256:00",
+                        "key_digest": "sha256:01"}),
+                    json!({"ok": {"output": token}}),
+                ),
+                true,
+            ),
+            (
+                effect(
+                    "cache",
+                    json!({"command": "SET", "args": [format!("jwt:{token}"), "1"]}),
+                    json!({"ok": "OK"}),
+                ),
+                false,
+            ),
+        ];
+        let mut written = String::new();
+        for (json, force) in records {
+            let out = redactor.journal(json.as_bytes(), force).unwrap();
+            assert_eq!(
+                redactor.journal(&out, force).unwrap().as_ref(),
+                out.as_ref()
+            );
+            written.push_str(std::str::from_utf8(&out).unwrap());
+        }
+        for secret in [
+            "qs_SECRET_token_abc123",
+            "bob%40corp.io",
+            "hdr_SECRET_xaccess_999",
+            "hashhash",
+            token,
+        ] {
+            assert!(!written.contains(secret), "{secret} leaked: {written}");
+        }
+        assert!(written.contains(&redactor.mask(token)), "{written}");
+    }
+
+    /// A secret with the text of a rule's pattern (the password `password`)
+    /// is forgotten at the bound, and the rule's pattern stays.
+    #[test]
+    fn a_forgotten_secret_leaves_the_rule_patterns() {
+        let redactor = redactor();
+        let begin = |token: &str| {
+            json!({"t": "begin", "id": "h1", "name": "GET /", "parent": null,
+                "input": {"kind": "http", "input": {"method": "GET", "path": "/",
+                "headers": [["authorization", format!("Bearer {token}")]],
+                "body": {"encoding": "empty"}}}})
+            .to_string()
+        };
+        for index in 0..=JOURNAL_SECRETS {
+            let token = if index == 0 {
+                "password".to_owned()
+            } else {
+                format!("t-{index:05}")
+            };
+            redactor.journal(begin(&token).as_bytes(), true);
+        }
+        assert!(!redactor.journal_changes().contains(&"-password".to_owned()));
+        let row = effect(
+            "database",
+            json!({"sql": "SELECT 1", "params": []}),
+            json!({"ok": {"rows": [{"password": "hunter2-pw"}]}}),
+        );
+        let out = redactor.journal(row.as_bytes(), false).unwrap();
+        assert!(!std::str::from_utf8(&out).unwrap().contains("hunter2-pw"));
+    }
+
     #[test]
     fn journal_secrets_hold_at_and_beyond_their_bound() {
         assert_eq!(JOURNAL_SECRETS, 4_096);
@@ -549,26 +694,29 @@ mod tests {
             json!({"ok": {"value": "env-key-01"}}),
         );
         redactor.journal(env.as_bytes(), true);
-        // The first call gives every pattern: the header names, field keys,
-        // and the environment value with its digest.
+        // The first call gives every pattern: the rules' patterns, and the
+        // environment value with its digest.
         let first = redactor.journal_changes();
-        assert_eq!(first.len(), SECRET_HEADERS.len() + 3 + 2, "{first:?}");
+        let rules = self::redactor().journal_changes();
+        assert!(SECRET_HEADERS.len() + 3 < rules.len());
+        assert_eq!(first.len(), rules.len() + 2, "{first:?}");
+        // No secret has a secret word, which would make every record parse.
         for index in 0..JOURNAL_SECRETS - 1 {
-            redactor.journal(begin(&format!("token-{index:05}")).as_bytes(), true);
+            redactor.journal(begin(&format!("tk-{index:05}")).as_bytes(), true);
         }
         assert!(
-            changed(cache("token-00000")),
+            changed(cache("tk-00000")),
             "at the bound every secret is known"
         );
-        redactor.journal(begin("token-extra").as_bytes(), true);
+        redactor.journal(begin("tk-extra").as_bytes(), true);
         assert!(
-            !changed(cache("token-00000")),
+            !changed(cache("tk-00000")),
             "beyond it the oldest request secret goes"
         );
-        assert!(changed(cache("token-00001")) && changed(cache("token-extra")));
+        assert!(changed(cache("tk-00001")) && changed(cache("tk-extra")));
         assert!(changed(cache("env-key-01")), "an environment secret stays");
         let log = redactor.journal_changes();
-        assert!(log.contains(&"-token-00000".to_owned()), "{log:?}");
-        assert!(log.contains(&"+token-extra".to_owned()));
+        assert!(log.contains(&"-tk-00000".to_owned()), "{log:?}");
+        assert!(log.contains(&"+tk-extra".to_owned()));
     }
 }

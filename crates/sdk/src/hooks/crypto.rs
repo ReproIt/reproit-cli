@@ -13,6 +13,7 @@ use argon2::password_hash::{
     self, PasswordHash, PasswordHashString, PasswordHasher, PasswordVerifier, Salt, SaltString,
 };
 use jsonwebtoken::{Header, TokenData, Validation};
+use reproit_engine::buffer::{Recorder, rules_redactor};
 use reproit_engine::redact::crypto_digest;
 use reproit_record::Call;
 use reproit_record::encode::to_canonical;
@@ -50,7 +51,12 @@ fn crypto_call(operation: &str, input: &[u8], key: &[u8]) -> Call {
 /// Signs a JWT. In replay it returns the recorded token.
 pub fn jwt_encode<T: Serialize>(header: &Header, claims: &T, key: &[u8]) -> Result<String, Error> {
     let signed = to_canonical(&json!({ "header": header, "claims": claims })).unwrap_or_default();
-    let call = || crypto_call("jwt_sign", signed.as_bytes(), key);
+    let redactor = mode::recorder().map_or_else(rules_redactor, Recorder::redactor);
+    let call = || Call::Crypto {
+        op: "jwt_sign".into(),
+        input_digest: redactor.crypto_json_digest(&signed),
+        key_digest: crypto_digest(key),
+    };
     let live = || {
         jsonwebtoken::encode(header, claims, &jsonwebtoken::EncodingKey::from_secret(key))
             .map(|token| json!({ "output": token }))

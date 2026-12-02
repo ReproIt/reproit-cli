@@ -13,6 +13,8 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+use crate::redact::is_masked;
+
 /// Headers that depend on the connection, on the wall clock of the server
 /// framework, or only on the body. The body is compared anyway. A framework
 /// can add `content-length` outside the layer that records, and Express
@@ -238,6 +240,11 @@ pub fn difference(expected: &Outcome, actual: &Outcome, ignore: &[IgnoreRule]) -
             }
             let mut differences = Vec::new();
             json_differences("$", Some(&before), Some(&after), &mut differences);
+            // A mask hides the recorded value, so any string matches it: the
+            // app can make a new session ID or token in replay.
+            let masked = |v: Option<&Value>| v.and_then(Value::as_str).is_some_and(is_masked);
+            differences
+                .retain(|(_, left, right)| !(masked(*left) && right.is_some_and(Value::is_string)));
             let (path, left, right) = differences.into_iter().next()?;
             Some(match (left, right) {
                 (None, _) => format!("{path} was added"),
@@ -516,5 +523,31 @@ mod tests {
             )
         };
         assert!(difference(&with("a", "x"), &with("b", "y"), &[]).is_none());
+        let custom = |value: &str| {
+            Outcome::new(
+                200,
+                vec![("x-session-id".into(), value.into())],
+                Body::Empty,
+                None,
+            )
+        };
+        assert!(difference(&custom("a"), &custom("b"), &[]).is_none());
+    }
+
+    /// A secret name masks a value the app makes itself (a new session ID),
+    /// and replay of unchanged code gives the real value: still `same`.
+    #[test]
+    fn a_masked_value_matches_any_string() {
+        let mask = "redacted-0123456789abcdef0123456789abcdef";
+        let expected = outcome(200, json!({"session_id": mask, "n": 1}));
+        let fresh = outcome(200, json!({"session_id": "6f1c-new", "n": 1}));
+        assert!(difference(&expected, &fresh, &[]).is_none());
+        let changed = outcome(200, json!({"session_id": "6f1c-new", "n": 2}));
+        assert_eq!(
+            difference(&expected, &changed, &[]).unwrap(),
+            "$.n: 1 became 2"
+        );
+        let missing = outcome(200, json!({"n": 1}));
+        assert!(difference(&expected, &missing, &[]).is_some());
     }
 }

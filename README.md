@@ -366,13 +366,18 @@ kind = "s3"                 # s3, gcs, azure, or dir
 url = "s3://acme-captures/api"
 
 [redact]
-fields = ["$.email", "$.password"]
+fields = ["$.email", "$.password", "$.token", "$.phone"]   # JSON paths
+headers = ["x-tenant"]      # more secret headers, besides the defaults
 ```
+
+`reproit init --redact '$.phone'` adds a rule to the defaults `$.email`,
+`$.password`, and `$.token`. It does not replace them. Secret names are
+redacted without a rule (see "What leaves your server").
 
 Each sink uses the standard credentials of its platform (the AWS chain, Google
 Application Default Credentials, an Azure SAS token, key, or managed
-identity). Credential headers, environment values, and the `[redact]` fields
-are masked before anything is written to disk or sent.
+identity). Credential headers, secret names, environment values, and the
+`[redact]` rules are masked before anything is written to disk or sent.
 
 MinIO or another S3-compatible store needs its endpoint:
 
@@ -439,18 +444,42 @@ never to Repro It):
   object under `check/` in the sink.
 
 **Redaction** runs in the engine before anything is written to disk or sent.
-It replaces the values of credential headers (`authorization`, `cookie`,
-`set-cookie`, `proxy-authorization`, `x-api-key`, `x-auth-token`,
-`x-csrf-token`, `x-amz-security-token`) and the `[redact] fields` of JSON
-bodies everywhere in the capture. It replaces the value of each environment
+It replaces these values everywhere in the capture:
+
+- The values of credential headers (`authorization`, `cookie`, `set-cookie`,
+  `proxy-authorization`, `x-api-key`, `x-auth-token`, `x-csrf-token`,
+  `x-amz-security-token`) and of the names in `[redact] headers`.
+- Each value under a secret name, with no rule: a JSON key in a body,
+  database row, cache value, or dependency result, a request or response
+  header (inbound and outbound), and a query parameter (inbound path and
+  outbound URL). A name is secret when it contains `password`, `passwd`,
+  `secret`, `token`, `api_key`, `access_key`, `private_key`, `credential`,
+  `session_id`, `signature`, `cvv`, or `cvc`, in any case and with or without
+  `-`, `_`, or `.` (`x-access-token`, `accessToken`, `password_hash`), or
+  when it is `session`. A name that ends in `type` (`token_type`) is not
+  secret. Under a JSON key, only strings are masked: numbers and booleans
+  stay (`max_tokens`).
+- The `[redact] fields`: the JSON path in request and response bodies, and
+  its last name at any depth in dependency results (database rows, cache
+  values, outbound HTTP bodies, and crypto results such as JWT claims) and as
+  a query parameter.
+- The token that a JWT sign call returns.
+
+It replaces the value of each environment
 variable the app reads, also inside dependency calls and results, except
 `NODE_ENV`, `TZ`, `RUST_LOG`, and the names in `[redact] keep_env`. It
 replaces the password in a connection URL. A mask is a keyed
 digest, for example `redacted-3f2a...` or `redacted-...@redacted.invalid`, so
 equal values still match in replay, and a mask cannot be reversed by
-guessing. Error messages lose your home directory and known secrets.
-`reproit keep` refuses to commit a check that still holds an email, token, or
-key.
+guessing. Error messages lose your home directory and known secrets. A JSON
+document stored as a string (a cache value) is masked only where it holds a
+secret that the capture shows in another place.
+
+`reproit keep` refuses to commit a check that still holds an email, a token,
+or a key, or an unmasked value under a secret name (a JSON key, a header, or
+a query parameter). An email at an example domain (`example.com`,
+`example.net`, `example.org`, and names that end in `.example`, `.test`,
+`.invalid`, or `.localhost`) is test data, and `keep` allows it.
 
 **Retention and deletion:**
 

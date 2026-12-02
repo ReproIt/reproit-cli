@@ -397,7 +397,7 @@
             "rows": [
               {
                 "id": 6,
-                "password_hash": "$argon2id$v=19$m=19456,t=2,p=1$UEM0lPo3J2+caYxZxUfM7w$QWNqxmd0p5ByJt4RS4GL81ed+oIzWvX1DiFjTn2NYDQ"
+                "password_hash": "redacted-286b3f5f61e8f121a258d241c36c487b"
               }
             ],
             "rows_affected": 1,
@@ -410,10 +410,10 @@
         "at_us": 1667908,
         "call": {
           "input_digest": "redacted-70d3423bc796830a37f7675d4bc176fe",
-          "key_digest": "sha256:90a11bad5e685ba5ceb7d6bea4efc0361a3540d22846d894240ba0a88cf35838",
+          "key_digest": "redacted-286b3f5f61e8f121a258d241c36c487b",
           "op": "argon2_verify"
         },
-        "call_key": "sha256:df2aebd0defb215190a36e1973457bb79f94625dfd560cc7f0ce9d4c3cc2c87c",
+        "call_key": "sha256:77ec5be862ce933610b484c5a37ffcd96ca8b6e59c0d562a31b8ed96147ec778",
         "kind": "crypto",
         "result": {
           "ok": {

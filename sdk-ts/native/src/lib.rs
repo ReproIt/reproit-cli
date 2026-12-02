@@ -472,6 +472,15 @@ pub fn crypto_digest(bytes: Buffer) -> String {
     engine_crypto_digest(&bytes)
 }
 
+/// The input digest of a crypto call over JSON (JWT claims), after
+/// redaction (`Redactor::crypto_json_digest`).
+#[napi]
+pub fn crypto_json_digest(json: String) -> String {
+    let redactor =
+        recorder().map_or_else(reproit_engine::buffer::rules_redactor, Recorder::redactor);
+    redactor.crypto_json_digest(&json)
+}
+
 /// Record-mode counters, for tests and diagnostics.
 #[napi]
 pub fn stats() -> String {

@@ -2548,7 +2548,7 @@
               {
                 "email": "redacted-0cbb0039fb9fbf8fc9cb40bd9742cb0b@redacted.invalid",
                 "id": "16",
-                "password_hash": "$argon2id$v=19$m=65536,t=3,p=4$vHV5thpDUIopr2LjgP3eKA$mCqnGkaDaQnK/IJCRdkPokeW18m+hB/x3gRx+RiCbjM"
+                "password_hash": "redacted-6c1b7e9ad57e08f11cb1515860534a89"
               }
             ],
             "server_version_num": 170011
@@ -2560,10 +2560,10 @@
         "at_us": 621560,
         "call": {
           "input_digest": "redacted-08c5b8734c25831ef552c2383db4ebca",
-          "key_digest": "sha256:b5f710cd2216e4703a82ef82b9659f96f8a2c3988d98de3b62bf242a4642a88f",
+          "key_digest": "redacted-6c1b7e9ad57e08f11cb1515860534a89",
           "op": "argon2_verify"
         },
-        "call_key": "sha256:d4eb2e19a26b38b22313e9fac2f1f6b224bc1a1ceca476faeb7532c105ffb6b3",
+        "call_key": "sha256:3914e8245e8670bfb18207cb739802efb27a8158997da878ed737f3d31216cd3",
         "kind": "crypto",
         "result": {
           "ok": {

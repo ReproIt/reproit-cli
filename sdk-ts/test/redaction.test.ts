@@ -1,0 +1,163 @@
+// Redaction defaults end to end (step 13 adoption trial). A login reads a
+// user row whose email `[redact] fields` masks, and signs a JWT with that
+// email. The unchanged app replays each capture as `same`, and the captures,
+// the journal, and the spool hold no raw email, token, password hash, reset
+// token, custom auth header, or query token. Only `$.email` is configured:
+// the secret names are redacted by default. Postgres runs in Docker, and the
+// test skips only when Docker is absent. Needs `npm run build:native`.
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { dirname, join } from "node:path";
+import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { projectWithApp } from "./project.ts";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const exe = process.platform === "win32" ? "reproit.exe" : "reproit";
+const target = process.env.CARGO_TARGET_DIR ?? join(here, "..", "..", "target");
+const cli = join(target, "debug", exe);
+const EMAIL = "alice@corp.io";
+const PASSWORD_HASH = "$2b$10$hashSECRETvalue000000000000000000000000000000000000";
+const RESET_TOKEN = "rst_live_SECRET42";
+const SESSION = "sess_SECRET_777";
+const JWT_SECRET = "jwt-key-SECRET-5150";
+const RULES = '[redact]\nfields = ["$.email"]\n';
+const NAME = `reproit-redaction-test-${process.pid}`;
+const hasDocker = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
+const SKIP = hasDocker ? false : "Docker is absent, so the Postgres test cannot run";
+let databaseUrl = "";
+
+const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+function docker(...args: string[]): string {
+  const result = spawnSync("docker", args, { encoding: "utf8" });
+  if (result.status !== 0) throw new Error(`docker ${args.join(" ")}: ${result.stderr}`);
+  return result.stdout.trim();
+}
+
+async function freePort(): Promise<number> {
+  return new Promise((resolve) => {
+    const server = createServer().listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
+    });
+  });
+}
+
+function files(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    return statSync(path).isDirectory() ? files(path) : [path];
+  });
+}
+
+before(async () => {
+  if (!hasDocker) return;
+  docker("run", "-d", "--rm", "--name", NAME, "-e", "POSTGRES_USER=reproit", "-e", "POSTGRES_DB=reproit",
+    "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-p", "127.0.0.1::5432", "postgres:17-alpine");
+  const port = Number(docker("port", NAME, "5432/tcp").split("\n")[0]?.split(":").pop());
+  databaseUrl = `postgres://reproit@127.0.0.1:${port}/reproit`;
+  // The image restarts the server after its init scripts. A TCP check
+  // passes only after the final start.
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    if (spawnSync("docker", ["exec", NAME, "pg_isready", "-h", "127.0.0.1", "-U", "reproit"]).status === 0) break;
+    await pause(250);
+  }
+  const sql = `CREATE TABLE users (id int PRIMARY KEY, email text, password_hash text, reset_token text);
+    INSERT INTO users VALUES (1, '${EMAIL}', '${PASSWORD_HASH}', '${RESET_TOKEN}');`;
+  docker("exec", NAME, "psql", "-h", "127.0.0.1", "-U", "reproit", "-v", "ON_ERROR_STOP=1", "-c", sql);
+});
+
+after(() => {
+  if (hasDocker) spawnSync("docker", ["rm", "-f", NAME], { stdio: "ignore" });
+});
+
+/** The ID of the stored capture of each route. */
+function captures(dir: string): Map<string, string> {
+  const folder = join(dir, ".reproit", "captures");
+  const found = new Map<string, string>();
+  for (const path of files(folder).filter((f) => f.endsWith(".json"))) {
+    const capture = JSON.parse(readFileSync(path, "utf8")) as { id: string; target: { name: string } };
+    found.set(capture.target.name, capture.id);
+  }
+  return found;
+}
+
+/** Runs the login app in record mode, logs in, calls `/me` with the token,
+ * then ends the app with code 0. Returns the token. */
+async function record(dir: string, sink: string): Promise<string> {
+  const app = join(dir, "test", "fixtures", "login.ts").replaceAll("\\", "/");
+  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${sink}${RULES}`);
+  const port = await freePort();
+  const env = { ...process.env, PORT: String(port), DATABASE_URL: databaseUrl, LOGIN_JWT_SECRET: JWT_SECRET,
+    REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record", REPROIT_CONFIG: join(dir, "reproit.toml") };
+  const child = spawn(process.execPath, [join(dir, "test", "fixtures", "login.ts")], { cwd: dir, env, stdio: "inherit" });
+  const exited = new Promise<number | null>((resolve) => child.on("exit", resolve));
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await fetch(`${base}/quit-not`);
+        break;
+      } catch (error) {
+        if (attempt > 300 || child.exitCode !== null) throw error;
+        await pause(100);
+      }
+    }
+    const login = await fetch(`${base}/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: EMAIL, password: "hunter22-pw" }),
+    });
+    assert.equal(login.status, 200);
+    const { token } = (await login.json()) as { token: string };
+    const me = await fetch(`${base}/me?access_token=${token}&page=1`, { headers: { "x-access-token": token, "x-session-id": SESSION } });
+    assert.deepEqual(await me.json(), { email: EMAIL, sameToken: true, session: true });
+    // The successes are uploaded before the exit (a new path each).
+    for (let attempt = 0; attempt < 200 && sink === "" && captures(dir).size < 2; attempt += 1) await pause(50);
+    await fetch(`${base}/quit`);
+    assert.equal(await exited, 0);
+    return token;
+  } finally {
+    child.kill();
+  }
+}
+
+function assertNoSecret(label: string, text: string, token: string): void {
+  const digest = (value: string): string => createHash("sha256").update(value).digest("hex");
+  for (const secret of [EMAIL, token, digest(token), PASSWORD_HASH, RESET_TOKEN, SESSION, JWT_SECRET, digest(JWT_SECRET)]) {
+    assert.ok(!text.includes(secret), `${secret} in ${label}`);
+  }
+}
+
+void test("a login with a redacted email replays as same and stores no secret", { skip: SKIP }, async () => {
+  assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
+  const dir = projectWithApp(["pg"]);
+  const token = await record(dir, "");
+  const folder = join(dir, ".reproit", "captures");
+  for (const path of files(folder)) assertNoSecret(path, readFileSync(path, "utf8"), token);
+  const routes = captures(dir);
+  const ids = ["POST /login", "GET /me"].map((route) => routes.get(route) ?? `no capture of ${route}`);
+  const result = spawnSync(cli, ["check", "--json", ...ids], { cwd: dir, encoding: "utf8" });
+  const verdicts = JSON.parse(result.stdout) as { route: string; verdict: string; detail: string }[];
+  assert.equal(verdicts.length, 2, result.stderr);
+  for (const verdict of verdicts) assert.equal(verdict.verdict, "same", `${verdict.route}: ${verdict.detail}`);
+
+  // A sink that fails keeps the captures in the spool, and the spool keeps
+  // the journal.
+  const spooled = projectWithApp(["pg"]);
+  const second = await record(spooled, '[sink]\nkind = "dir"\nurl = "reproit.toml"\n');
+  const left = files(join(spooled, ".reproit", "journal"));
+  assert.ok(left.some((name) => name.endsWith(".journal")), `a spool keeps the journal: ${left.join(" ")}`);
+  assert.ok(left.some((name) => name.endsWith(".capture")), `the captures are spooled: ${left.join(" ")}`);
+  for (const name of left) {
+    const text = readFileSync(name).toString("latin1");
+    assertNoSecret(name, text, second);
+    if (name.endsWith(".journal")) assert.ok(text.includes("POST /login") && text.includes("jwt_sign"), "the requests are journaled");
+  }
+});

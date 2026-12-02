@@ -2230,6 +2230,7 @@ dependencies = [
  "libc",
  "memchr",
  "memmap2",
+ "percent-encoding",
  "rand_core 0.6.4",
  "reproit-record",
  "reqwest",

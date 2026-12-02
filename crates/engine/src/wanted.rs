@@ -164,7 +164,11 @@ mod tests {
             SPOOL_RETRY,
             false,
         );
-        let mut recorder = Recorder::new(settings, Redactor::new(vec![], vec![]), uploader);
+        let mut recorder = Recorder::new(
+            settings,
+            Redactor::new(reproit_record::config::Redact::default()),
+            uploader,
+        );
         let meta = Meta {
             revision: "abcdef0".into(),
             runtime: "test".into(),

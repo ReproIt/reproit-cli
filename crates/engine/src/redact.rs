@@ -9,10 +9,12 @@
 //! email, a URL stays a URL), so input validation in the app still passes.
 //!
 //! Secrets come from:
-//! - the values of the credential headers (`SECRET_HEADERS`),
+//! - the values of the credential headers (`SECRET_HEADERS`, `[redact]
+//!   headers`) and of each header, JSON key, and query parameter with a
+//!   secret name (`is_secret_name`),
 //! - the `[redact] fields` JSON paths in bodies, and the same field names in
-//!   database and cache results,
-//! - environment values and the passwords in connection URLs.
+//!   dependency results and query parameters,
+//! - environment values, the passwords in connection URLs, and signed tokens.
 //!
 //! The journal is redacted one record at a time (`journal.rs`).
 
@@ -21,8 +23,9 @@ use std::iter::once;
 use std::sync::RwLock;
 
 use hmac::{Hmac, KeyInit, Mac};
-use reproit_record::config::JsonPath;
-use reproit_record::effect::is_secret_header;
+use reproit_record::config::{JsonPath, Redact};
+use reproit_record::effect::{is_secret_header, is_secret_name};
+use reproit_record::encode::to_canonical;
 use reproit_record::{Body, Call, Capture, EffectKind, Input, Operation, Outcome, digest};
 use serde_json::Value;
 use sha2::Sha256;
@@ -64,25 +67,44 @@ pub fn crypto_digest(input: &[u8]) -> String {
 
 pub struct Redactor {
     key: [u8; 32],
-    fields: Vec<JsonPath>,
-    keep_env: Vec<String>,
+    rules: Redact,
     journaled: RwLock<Journaled>,
 }
 
 impl Redactor {
     /// A redactor with a new random key. Masks are stable within a process.
-    pub fn new(fields: Vec<JsonPath>, keep_env: Vec<String>) -> Redactor {
+    pub fn new(rules: Redact) -> Redactor {
         let mut key = [0_u8; 32];
         // Without OS randomness a fixed key still masks every value. Masks are
         // then guessable by brute force: weaker, but never unsafe for the app.
         let _ = getrandom::fill(&mut key);
-        let journaled = RwLock::new(Journaled::new(&fields));
+        let journaled = RwLock::new(Journaled::new(&rules));
         Redactor {
             key,
-            fields,
-            keep_env,
+            rules,
             journaled,
         }
+    }
+
+    /// The input digest of a crypto call over JSON (JWT claims), taken after
+    /// redaction, so record (real values) and replay (masks) agree. A value
+    /// under a rule name becomes `redacted`, not a mask: masks differ between
+    /// processes, and the app can put a constant there. A known secret
+    /// becomes its mask, which the replayed app holds instead.
+    pub fn crypto_json_digest(&self, json: &str) -> String {
+        let Ok(mut value) = serde_json::from_str::<Value>(json) else {
+            return crypto_digest(json.as_bytes());
+        };
+        let mut hide = |found: &mut Value| {
+            if !found.is_null() {
+                *found = Value::String("redacted".into());
+            }
+        };
+        self.visit_result_fields(&mut value, &mut hide);
+        if let Ok(journaled) = self.journaled.read() {
+            journaled.mask_known(&mut value);
+        }
+        digest(to_canonical(&value).unwrap_or_default().as_bytes())
     }
 
     /// The mask of `secret`. It keeps the shape of emails and URLs.
@@ -115,9 +137,7 @@ impl Redactor {
         // First the rule-based masks, which also collect every secret value.
         let mut secrets = Secrets::default();
         for operation in operations_mut(&mut capture) {
-            if let Input::Http { headers, body, .. } = &mut operation.input {
-                self.mask_parts(headers, body, &mut secrets);
-            }
+            self.mask_input(&mut operation.input, &mut secrets);
             let outcome = &mut operation.outcome;
             self.mask_parts(&mut outcome.headers, &mut outcome.body, &mut secrets);
             for effect in &mut operation.effects {
@@ -134,19 +154,45 @@ impl Redactor {
         capture
     }
 
+    fn mask_input(&self, input: &mut Input, secrets: &mut Secrets) {
+        match input {
+            Input::Http {
+                path,
+                headers,
+                body,
+                ..
+            } => {
+                self.mask_url(path, secrets);
+                self.mask_parts(headers, body, secrets);
+            }
+            Input::Job { message } => self.mask_json(message, secrets),
+            _ => {}
+        }
+    }
+
     fn mask_effect(&self, call: &mut Call, result: &mut Value, secrets: &mut Secrets) {
         match call {
-            Call::Http { headers, body, .. } => {
+            Call::Http {
+                url, headers, body, ..
+            } => {
+                self.mask_url(url, secrets);
                 self.mask_parts(headers, body, secrets);
                 self.mask_http_result(result, secrets);
             }
-            Call::Database { .. } | Call::Cache { .. } => self.mask_result_fields(result, secrets),
             Call::Env { name }
-                if !PLAIN_ENV.contains(&name.as_str()) && !self.keep_env.contains(name) =>
+                if !PLAIN_ENV.contains(&name.as_str()) && !self.rules.keep_env.contains(name) =>
             {
                 self.mask_env_result(result, secrets);
             }
-            _ => {}
+            Call::Clock { .. } | Call::Random { .. } | Call::Env { .. } => {}
+            call => {
+                // A signed token is a credential.
+                let signed = matches!(call, Call::Crypto { op, .. } if op.ends_with("_sign"));
+                if let Some(output) = result.pointer_mut("/ok/output").filter(|_| signed) {
+                    self.mask_value(output, secrets);
+                }
+                self.visit_result_fields(result, &mut |found| self.mask_value(found, secrets));
+            }
         }
     }
 
@@ -168,7 +214,12 @@ impl Redactor {
     }
 
     fn mask_header(&self, name: &str, value: &mut String, secrets: &mut Secrets) {
-        if is_secret_header(name) {
+        let extra = self
+            .rules
+            .headers
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(name));
+        if is_secret_header(name) || extra {
             for secret in header_secrets(name, value) {
                 secrets.add(&secret, false);
                 *value = value.replace(&secret, &self.mask(&secret));
@@ -177,11 +228,46 @@ impl Redactor {
     }
 
     fn mask_body(&self, body: &mut Body, secrets: &mut Secrets) {
-        if let Body::Json { value } = body {
-            for path in &self.fields {
-                path.visit_mut(value, &mut |found| self.mask_value(found, secrets));
+        match body {
+            Body::Json { value } => self.mask_json(value, secrets),
+            // A form body has the shape of a query.
+            Body::Text { text } if !text.contains(char::is_whitespace) => {
+                *text = self.mask_pairs(text, secrets);
             }
+            _ => {}
         }
+    }
+
+    fn mask_json(&self, value: &mut Value, secrets: &mut Secrets) {
+        for path in &self.rules.fields {
+            path.visit_mut(value, &mut |found| self.mask_value(found, secrets));
+        }
+        secret_strings(value, false, &mut |found| self.mask_value(found, secrets));
+    }
+
+    fn mask_url(&self, url: &mut String, secrets: &mut Secrets) {
+        if let Some((base, query)) = url.split_once('?') {
+            *url = format!("{base}?{}", self.mask_pairs(query, secrets));
+        }
+    }
+
+    /// Masks each `name=value` pair whose name is secret or a field rule's
+    /// name. The mask is of the decoded value, so it matches the value
+    /// where the app passes it on.
+    fn mask_pairs(&self, pairs: &str, secrets: &mut Secrets) -> String {
+        let fields = &self.rules.fields;
+        let field = |name: &str| fields.iter().any(|f| f.last_field() == Some(name));
+        let masked = pairs.split('&').map(|pair| match pair.split_once('=') {
+            Some((name, value)) if !value.is_empty() && (is_secret_name(name) || field(name)) => {
+                let plus = value.replace('+', " ");
+                let decoded = percent_encoding::percent_decode_str(&plus).decode_utf8_lossy();
+                secrets.add(value, false);
+                secrets.add(&decoded, false);
+                format!("{name}={}", self.mask(&decoded))
+            }
+            _ => pair.to_owned(),
+        });
+        masked.collect::<Vec<_>>().join("&")
     }
 
     fn mask_http_result(&self, result: &mut Value, secrets: &mut Secrets) {
@@ -203,14 +289,16 @@ impl Redactor {
         }
     }
 
-    /// Database rows and cache values have no fixed shape, so a field rule
-    /// applies to its field name at any depth.
-    fn mask_result_fields(&self, result: &mut Value, secrets: &mut Secrets) {
-        for name in self.fields.iter().filter_map(JsonPath::last_field) {
+    /// Calls `visit` with each value that a rule hides in JSON with no fixed
+    /// shape (a database row, a cache value, JWT claims): any value under a
+    /// field rule's name and each string under a secret name, at any depth.
+    fn visit_result_fields(&self, value: &mut Value, visit: &mut dyn FnMut(&mut Value)) {
+        for name in self.rules.fields.iter().filter_map(JsonPath::last_field) {
             if let Ok(path) = JsonPath::try_from(format!("$..{name}")) {
-                path.visit_mut(result, &mut |found| self.mask_value(found, secrets));
+                path.visit_mut(value, visit);
             }
         }
+        secret_strings(value, false, visit);
     }
 
     fn mask_value(&self, value: &mut Value, secrets: &mut Secrets) {
@@ -240,6 +328,22 @@ fn header_secrets(name: &str, value: &str) -> Vec<String> {
     };
     let kept = |part: &&str| !part.is_empty() && !is_masked(part);
     parts.into_iter().filter(kept).map(str::to_owned).collect()
+}
+
+/// Calls `visit` with each string under a secret name, at any depth.
+/// Numbers and booleans stay: they hold no credential (`max_tokens`), and an
+/// app computes with them.
+fn secret_strings(value: &mut Value, inside: bool, visit: &mut dyn FnMut(&mut Value)) {
+    match value {
+        Value::Object(map) => map.iter_mut().for_each(|(key, child)| {
+            secret_strings(child, inside || is_secret_name(key), visit);
+        }),
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| secret_strings(item, inside, visit)),
+        Value::String(_) if inside => visit(value),
+        _ => {}
+    }
 }
 
 fn url_password(text: &str) -> Option<&str> {
@@ -306,6 +410,7 @@ struct Scrub {
 
 impl Scrub {
     fn operation(&self, operation: &mut Operation) {
+        operation.name = replace_all(&operation.name, &self.everywhere);
         self.input(&mut operation.input);
         self.outcome(&mut operation.outcome);
         for effect in &mut operation.effects {
@@ -420,13 +525,17 @@ impl Redactor {
     pub fn with_test_key(key: [u8; 32], fields: Vec<JsonPath>) -> Redactor {
         Redactor {
             key,
-            ..Redactor::new(fields, Vec::new())
+            ..Redactor::new(Redact {
+                fields,
+                ..Redact::default()
+            })
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use reproit_record::config::Redact;
     use reproit_record::{Effect, encode_capture};
     use serde_json::json;
 
@@ -616,6 +725,204 @@ mod tests {
             panic!("http call expected");
         };
         assert!(!url.contains("/attachments/"), "{url}");
+    }
+
+    fn effect(seq: u32, call: Call, result: Value) -> Effect {
+        Effect::new(seq, call, result)
+    }
+
+    /// Regression (step 13 adoption trial): `password_hash`, `reset_token`,
+    /// `x-access-token`, `x-session-id`, and `?access_token=` were stored,
+    /// and `[redact] fields` and headers had no effect on them.
+    #[test]
+    fn secret_names_are_masked_wherever_they_appear() {
+        let rules = Redact {
+            fields: vec![JsonPath::try_from("$.email".to_owned()).unwrap()],
+            headers: vec!["X-Tenant-Key".into()],
+            ..Redact::default()
+        };
+        let redactor = Redactor::new(rules);
+        let path = "/me?access_token=qs_SECRET_token_abc123&page=2&email=bob%40corp.io";
+        let mut input = http_input(
+            "POST",
+            path,
+            json!({"user": {"accessToken": "body-tok-1234"},
+            "token_count": 5}),
+        );
+        if let Input::Http { headers, .. } = &mut input {
+            headers.push(("x-access-token".into(), "hdr_SECRET_xaccess_999".into()));
+            headers.push(("X-Session-Id".into(), "sess_SECRET_777".into()));
+            headers.push(("x-tenant-key".into(), "tenant-key-3333".into()));
+        }
+        let row = json!({"id": 1, "password_hash": "$2b$10$hashhashhash", "email": "bob@corp.io",
+            "reset_token": "rst_live_abcdef"});
+        let http = Call::Http {
+            method: "POST".into(),
+            url: "https://pay.test/charge?api_key=out-key-4321&mode=live".into(),
+            headers: vec![("X-Api-Token".into(), "out-hdr-8765".into())],
+            body: Body::Json {
+                value: json!({"card": {"cvc": "321"}}),
+            },
+        };
+        let effects = vec![
+            effect(
+                0,
+                Call::Database {
+                    sql: "SELECT * FROM users".into(),
+                    params: vec![],
+                },
+                json!({"ok": {"rows": [row]}}),
+            ),
+            effect(
+                1,
+                Call::Cache {
+                    command: "HGETALL".into(),
+                    args: vec![json!("s")],
+                },
+                json!({"ok": {"Session": "cache-sess-5678"}}),
+            ),
+            effect(
+                2,
+                http,
+                json!({"ok": {"status": 200,
+                "headers": [["x-session-id", "resp-sess-1111"]],
+                "body": {"encoding": "json", "value": {"client_secret": "up-secret-2222"}}}}),
+            ),
+        ];
+        let mut capture = capture_with(
+            input,
+            effects,
+            json!({"token_type": "Bearer",
+            "reset_token": "rst_live_abcdef"}),
+        );
+        capture.target.outcome.headers =
+            vec![("x-access-token".into(), "hdr_SECRET_xaccess_999".into())];
+        // `reproit list` shows the name, which can be the request line.
+        capture.target.name = format!("GET {path}");
+        let redacted = redactor.redact(capture);
+        let text = String::from_utf8(encode_capture(&redacted).unwrap()).unwrap();
+        for secret in [
+            "qs_SECRET_token_abc123",
+            "hdr_SECRET_xaccess_999",
+            "sess_SECRET_777",
+            "tenant-key-3333",
+            "body-tok-1234",
+            "hashhashhash",
+            "rst_live_abcdef",
+            "bob%40corp.io",
+            "bob@corp.io",
+            "cache-sess-5678",
+            "out-key-4321",
+            "out-hdr-8765",
+            "\"321\"",
+            "resp-sess-1111",
+            "up-secret-2222",
+        ] {
+            assert!(!text.contains(secret), "{secret} leaked: {text}");
+        }
+        for kept in [
+            "\"token_type\":\"Bearer\"",
+            "\"token_count\":5",
+            "page=2",
+            "mode=live",
+        ] {
+            assert!(text.contains(kept), "{kept} changed: {text}");
+        }
+        let Input::Http { path, .. } = &redacted.target.input else {
+            panic!("http input expected");
+        };
+        let email = redactor.mask("bob@corp.io");
+        assert!(path.ends_with(&format!("&email={email}")), "{path}");
+        // The same email in the row gets the same mask, so replay matches.
+        assert_eq!(
+            redacted.target.effects[0].result["ok"]["rows"][0]["email"],
+            json!(email)
+        );
+    }
+
+    /// Regression (step 13 adoption trial): the email in `jwt.verify` claims
+    /// stayed raw when the token was issued before the process started.
+    #[test]
+    fn field_rules_apply_to_crypto_results() {
+        let crypto = Call::Crypto {
+            op: "jwt_verify".into(),
+            input_digest: digest(b"t"),
+            key_digest: digest(b"k"),
+        };
+        let claims = json!({"ok": {"claims": {"sub": "24", "email": "user24@corp.io"}}});
+        let input = http_input("GET", "/x", Value::Null);
+        let capture = capture_with(input, vec![effect(0, crypto, claims)], json!({"sub": "24"}));
+        let redacted = redactor().redact(capture);
+        let text = String::from_utf8(encode_capture(&redacted).unwrap()).unwrap();
+        assert!(!text.contains("user24@corp.io"), "{text}");
+        assert!(text.contains("\"sub\":\"24\""), "{text}");
+    }
+
+    /// Regression (step 13 adoption trial): a `jwt.sign` output, a live
+    /// credential, was stored when no rule named the field that held it.
+    #[test]
+    fn a_signed_token_is_masked_everywhere() {
+        let token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI3In0.c2lnbmF0dXJl";
+        let sign = Call::Crypto {
+            op: "jwt_sign".into(),
+            input_digest: digest(b"claims"),
+            key_digest: digest(b"k"),
+        };
+        let input = http_input("POST", "/login", Value::Null);
+        let effects = vec![effect(0, sign, json!({"ok": {"output": token}}))];
+        let mut capture = capture_with(input, effects, json!({"jwt": token}));
+        capture.target.outcome.headers =
+            vec![("set-cookie".into(), format!("auth={token}; Path=/"))];
+        let redactor = Redactor::new(Redact::default());
+        let redacted = redactor.redact(capture);
+        let text = String::from_utf8(encode_capture(&redacted).unwrap()).unwrap();
+        assert!(!text.contains(token), "{text}");
+        // The app gets the recorded mask in replay and returns it.
+        let mask = json!(redactor.mask(token));
+        assert_eq!(redacted.target.effects[0].result["ok"]["output"], mask);
+        let Body::Json { value } = &redacted.target.outcome.body else {
+            panic!("json body expected");
+        };
+        assert_eq!(value["jwt"], mask);
+    }
+
+    /// Regression (step 13 adoption trial): the JWT claims held the real
+    /// email in record and its mask in replay, so replay of unchanged code
+    /// diverged at `jwt_sign`.
+    #[test]
+    fn a_crypto_json_digest_is_the_same_in_record_and_replay() {
+        let fields = vec![JsonPath::try_from("$.email".to_owned()).unwrap()];
+        let rules = Redact {
+            fields,
+            ..Redact::default()
+        };
+        let record = Redactor::new(rules.clone());
+        let email = "alice@corp.io";
+        let row = json!({"t": "effect", "id": "h1", "call": {"kind": "database",
+            "call": {"sql": "SELECT 1", "params": []}},
+            "result": {"ok": {"rows": [{"email": email}]}}});
+        record.journal(row.to_string().as_bytes(), false).unwrap();
+        let claims = |email: &str| {
+            json!({"options": {"expiresIn": "1h"}, "payload": {"sub": 1, "email": email,
+                "alias": email, "session_id": "constant-in-code"}})
+            .to_string()
+        };
+        // Replay has no recorder: the rules alone, with another key.
+        let replay = Redactor::new(rules);
+        let masked = record.mask(email);
+        assert_eq!(
+            record.crypto_json_digest(&claims(email)),
+            replay.crypto_json_digest(&claims(&masked))
+        );
+        assert_ne!(
+            record.crypto_json_digest(&claims(email)),
+            record.crypto_json_digest(&claims("bob@corp.io").replace("\"sub\":1", "\"sub\":2"))
+        );
+        // Claims with nothing to redact keep their digest, so older
+        // captures still replay.
+        let plain = r#"{"options":{"noTimestamp":true},"payload":{"sid":"s-1","sub":"16"}}"#;
+        assert_eq!(record.crypto_json_digest(plain), digest(plain.as_bytes()));
+        assert_eq!(record.crypto_json_digest("not json"), digest(b"not json"));
     }
 
     #[test]
