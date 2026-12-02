@@ -2260,3 +2260,13 @@ for each.
     sandbox cannot start inside another one, so these checks ran with
     `--no-sandbox`, and the outer profile was the network boundary for the
     CLI, the app, and the servers.
+130. **Trial 6 on the final source.** A fresh agent repeated the outside
+    trial on the tarball of `a99c175` from the README and `--help` only.
+    All five bugs gave `still_fails` before the fix and `fixed` after it,
+    the race and the stale summary `fixed (seeded)` over all 20 runs, and
+    the kept checks held no raw home path. Its friction repeats earlier
+    trials and stays in the backlog: `init` writes `port = 8080` without
+    reading the app and no `[seeded] migrate` for Prisma, a kept check
+    holds every earlier request of the process, `diff` is noisy, `list`
+    prints multi-line errors, and a home path becomes `file://~/...`,
+    which is not a valid URL.
