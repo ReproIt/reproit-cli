@@ -466,13 +466,13 @@ pub struct ReplayClient {
     stream: Mutex<UnixStream>,
     next_id: AtomicU64,
     /// Where and how to connect again, for `turn`.
-    hello: (PathBuf, String, String, String),
+    hello: (PathBuf, [String; 3]),
 }
 
 impl ReplayClient {
     pub fn connect(path: &Path, token: &str, sdk: &str, version: &str) -> Result<Self, ServeError> {
-        let stream = connect(path, token, sdk, version, Channel::Effects)?;
-        let hello = (path.to_owned(), token.into(), sdk.into(), version.into());
+        let stream = connect(path, [token, sdk, version], Channel::Effects)?;
+        let hello = (path.to_owned(), [token, sdk, version].map(str::to_owned));
         Ok(ReplayClient {
             stream: Mutex::new(stream),
             next_id: AtomicU64::new(0),
@@ -484,8 +484,8 @@ impl ReplayClient {
     /// `operation` may run. It blocks, so it uses its own connection, and
     /// other operations go on meanwhile.
     pub fn turn(&self, operation: &OperationId) -> Result<(), ServeError> {
-        let (path, token, sdk, version) = &self.hello;
-        let mut stream = connect(path, token, sdk, version, Channel::Effects)?;
+        let (path, hello) = &self.hello;
+        let mut stream = connect(path, hello.each_ref().map(String::as_str), Channel::Effects)?;
         let operation_id = operation.clone();
         write_frame(&mut stream, &SdkMessage::Turn { operation_id })?;
         match read_frame::<CliMessage>(&mut stream)? {
@@ -552,7 +552,7 @@ pub struct ControlClient(UnixStream);
 
 impl ControlClient {
     pub fn connect(path: &Path, token: &str, sdk: &str, version: &str) -> Result<Self, ServeError> {
-        let stream = connect(path, token, sdk, version, Channel::Control)?;
+        let stream = connect(path, [token, sdk, version], Channel::Control)?;
         Ok(ControlClient(stream))
     }
 
@@ -593,18 +593,14 @@ impl ControlClient {
     }
 }
 
-fn connect(
-    path: &Path,
-    token: &str,
-    sdk: &str,
-    version: &str,
-    channel: Channel,
-) -> Result<UnixStream, ServeError> {
+/// Connects and says hello with the token, the SDK name, and its version.
+fn connect(path: &Path, hello: [&str; 3], channel: Channel) -> Result<UnixStream, ServeError> {
     let mut stream = UnixStream::connect(path)?;
+    let [token, sdk, version] = hello.map(str::to_owned);
     let hello = SdkMessage::Hello {
-        token: token.to_owned(),
-        sdk: sdk.to_owned(),
-        version: version.to_owned(),
+        token,
+        sdk,
+        version,
         channel,
     };
     write_frame(&mut stream, &hello)?;
