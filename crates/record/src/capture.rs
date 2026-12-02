@@ -145,6 +145,15 @@ pub struct Capture {
     /// outcome comes from the journal and holds the status only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wanted: bool,
+    /// The ID of the deployment key that made the masks
+    /// (`REPROIT_REDACT_KEY`), never the key. `None` for masks with a key
+    /// per process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_key: Option<String>,
+    /// The hex of each mask of a `[redact] fields` value, sorted: the
+    /// `subjects/<hex>/<id>` index that `remove --subject` reads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subjects: Vec<String>,
 }
 
 impl Capture {

@@ -2,7 +2,7 @@
 //! and an option, it sets the group's priority, assignee, or state in
 //! `triage/<identity>.json` in the sink.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::process::ExitCode;
 
 use reproit_engine::sink::Store;
@@ -35,6 +35,14 @@ pub struct Triage {
     pub priority: Option<String>,
     pub assignee: Option<String>,
     pub state: Option<String>,
+}
+
+impl Triage {
+    /// Whether the group keeps its captures from expiring: it is open. An
+    /// unknown state keeps them, so no capture is deleted by mistake.
+    pub fn holds_captures(&self) -> bool {
+        !matches!(self.state.as_deref(), Some("fixed" | "ignored"))
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -120,14 +128,14 @@ pub fn update(project: &Project, identity: &str, args: &Args) -> Result<Triage, 
     triage.state = args.state.clone().or(triage.state);
     let bytes = serde_json::to_vec_pretty(&triage).unwrap_or_default();
     store.put(&format!("triage/{identity}.json"), &bytes)?;
-    // The item references the group's captures, so no retention rule may
-    // expire them.
-    let triaged = HashSet::from([identity.to_owned()]);
-    prune::sweep(&store, &triaged, None, &mut sink::Keys::default())?;
+    // An open group keeps its captures out of the retention rules, and a
+    // fixed or ignored one gives them back.
+    let open = prune::open_groups(&store)?;
+    prune::sweep(&store, &open, None, &mut sink::Keys::default())?;
     Ok(triage)
 }
 
-fn read(store: &Store, identity: &str) -> Result<Triage, CliError> {
+pub(crate) fn read(store: &Store, identity: &str) -> Result<Triage, CliError> {
     let key = format!("triage/{identity}.json");
     let Some(bytes) = store.get(&key)? else {
         return Ok(Triage::default());

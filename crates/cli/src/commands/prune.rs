@@ -1,21 +1,24 @@
 //! `reproit prune`: deletes expired captures from any sink. A capture
-//! expires after `[sink] retention_days` (30 by default), unless a triage
-//! item references it: the failures of a triaged error identity move from
-//! `captures/` to `triaged/`, which no lifecycle rule expires. It also
+//! expires after `[sink] retention_days` (30 by default), unless an open
+//! triage group references it: the failures of its error identity move from
+//! `captures/` to `triaged/`, which no lifecycle rule expires. A bucket rule
+//! cannot read the state of a group, so when a group is fixed or ignored its
+//! failures move back to `captures/` and expire like the others. No capture
+//! stays longer than `RETENTION_DAYS_MAX`, open group or not. It also
 //! deletes wanted entries that `want` left behind. For `dir` it is the only
-//! method. For `s3`, `gcs`, and `azure` the bucket rule from `init` does the
-//! same for `captures/`.
+//! method. For `s3`, `gcs`, and `azure` the bucket rules from `init` do the
+//! same, counted from the last move.
 
 use std::collections::HashSet;
 use std::process::ExitCode;
 
 use reproit_engine::sink::Store;
 use reproit_engine::wanted::{self, Entry};
-use reproit_record::limits::RETENTION_DAYS;
+use reproit_record::limits::{RETENTION_DAYS, RETENTION_DAYS_MAX};
 use reproit_record::{ErrorIdentity, Label, decode_capture};
 use serde::Serialize;
 
-use crate::commands::print;
+use crate::commands::{print, triage};
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
@@ -29,6 +32,8 @@ pub struct Args {}
 pub struct Sweep {
     /// Captures moved to `triaged/`.
     pub moved: Vec<String>,
+    /// Captures of fixed or ignored groups moved back to `captures/`.
+    pub released: Vec<String>,
     /// Expired captures and wanted entries deleted.
     pub deleted: Vec<String>,
     pub kept: usize,
@@ -39,15 +44,11 @@ pub fn run(_args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let days = (project.config.sink.as_ref())
         .map_or(RETENTION_DAYS, reproit_record::config::Sink::retention_days);
     let store = project.store()?;
-    let triaged: HashSet<String> = sink::names(&store, "triage/")?.into_iter().collect();
     let now = now_ms();
-    let cutoff_ms = now.saturating_sub(u64::from(days) * DAY_MS);
-    let mut sweep = sweep(
-        &store,
-        &triaged,
-        Some(cutoff_ms),
-        &mut sink::Keys::default(),
-    )?;
+    let before = |days: u32| now.saturating_sub(u64::from(days) * DAY_MS);
+    let cutoffs = Some((before(days), before(RETENTION_DAYS_MAX)));
+    let keys = &mut sink::Keys::default();
+    let mut sweep = sweep(&store, &open_groups(&store)?, cutoffs, keys)?;
     for key in store.list("wanted/")? {
         let bytes = store.get(&key)?;
         let entry = bytes.and_then(|bytes| serde_json::from_slice::<Entry>(&bytes).ok());
@@ -58,40 +59,74 @@ pub fn run(_args: &Args, json: bool) -> Result<ExitCode, CliError> {
     }
     Ok(print(json, &sweep, |sweep| {
         let (moved, deleted, kept) = (sweep.moved.len(), sweep.deleted.len(), sweep.kept);
-        println!("deleted {deleted}, kept {kept}, moved {moved} triaged captures ({days} days)");
+        let released = sweep.released.len();
+        println!(
+            "deleted {deleted}, kept {kept}, moved {moved} captures of open triage groups to \
+             triaged/ and {released} of fixed or ignored groups back to captures/ ({days} days)"
+        );
     }))
 }
 
-/// Moves each failure under `captures/` whose error identity is in
-/// `triaged` to `triaged/`. With `cutoff_ms`, deletes the other captures
-/// that ended before it. A capture that opens but does not decode is kept.
+/// The error identities of open triage groups.
+pub fn open_groups(store: &Store) -> Result<HashSet<String>, CliError> {
+    let mut open = HashSet::new();
+    for identity in sink::names(store, "triage/")? {
+        if triage::read(store, &identity)?.holds_captures() {
+            open.insert(identity);
+        }
+    }
+    Ok(open)
+}
+
+/// Keeps the failures of the `open` error identities under `triaged/`, and
+/// all other captures under `captures/`. With `cutoffs_ms` (retention, and
+/// the most days), deletes the captures outside `open` that ended before the
+/// first, and every capture that ended before the second. A capture that
+/// opens but does not decode is kept.
 pub fn sweep(
     store: &Store,
-    triaged: &HashSet<String>,
-    cutoff_ms: Option<u64>,
-    keys: &mut sink::Keys,
+    open: &HashSet<String>,
+    cutoffs_ms: Option<(u64, u64)>,
+    sealed: &mut sink::Keys,
 ) -> Result<Sweep, CliError> {
     let mut sweep = Sweep::default();
-    for key in store.list("captures/")? {
+    // Listed first, so a moved capture is not seen twice.
+    let mut keys = store.list("captures/")?;
+    keys.extend(store.list("triaged/")?);
+    for key in keys {
         let Some(bytes) = store.get(&key)? else {
             continue;
         };
-        let Ok(capture) = decode_capture(&keys.open(&bytes, &key)?) else {
+        let plain = sealed.open(&bytes, &key)?;
+        let Ok(capture) = decode_capture(&plain) else {
             sweep.kept += 1;
             continue;
         };
-        let error = capture.target.outcome.error.as_ref();
-        let identity = error.map(ErrorIdentity::key);
-        if capture.label == Label::Failure && identity.is_some_and(|key| triaged.contains(&key)) {
-            // Written before the delete, so a failure in between loses nothing.
-            store.put(&format!("triaged/{}.json", capture.id), &bytes)?;
-            store.delete(&key)?;
-            sweep.moved.push(capture.id.to_string());
-        } else if cutoff_ms.is_some_and(|cutoff| capture.captured_at_ms < cutoff) {
-            store.delete(&key)?;
+        let identity = capture
+            .target
+            .outcome
+            .error
+            .as_ref()
+            .map(ErrorIdentity::key);
+        let held = capture.label == Label::Failure && identity.is_some_and(|i| open.contains(&i));
+        let to = if held { "triaged/" } else { "captures/" };
+        let (retention, most) = cutoffs_ms.unwrap_or_default();
+        let at = capture.captured_at_ms;
+        if (!held && at < retention) || at < most {
+            sink::delete_capture(store, &key, &plain)?;
             sweep.deleted.push(key);
-        } else {
+        } else if key.starts_with(to) {
             sweep.kept += 1;
+        } else {
+            // Written before the delete, so a failure in between loses nothing.
+            store.put(&format!("{to}{}.json", capture.id), &bytes)?;
+            store.delete(&key)?;
+            let moves = if held {
+                &mut sweep.moved
+            } else {
+                &mut sweep.released
+            };
+            moves.push(capture.id.to_string());
         }
     }
     Ok(sweep)
@@ -172,7 +207,7 @@ mod tests {
         let triaged_key = decode_capture(&opened).unwrap();
         let triaged_key = triaged_key.target.outcome.error.unwrap().key();
         let triaged = HashSet::from([triaged_key]);
-        let sweep = sweep(&store, &triaged, Some(cutoff), &mut keys()).unwrap();
+        let sweep = sweep(&store, &triaged, Some((cutoff, 0)), &mut keys()).unwrap();
         assert_eq!(sweep.moved, ["f-old"]);
         assert_eq!(sweep.deleted, ["captures/s-old.json"]);
         assert_eq!(sweep.kept, 2);
@@ -189,5 +224,64 @@ mod tests {
             text.contains("The key must match [sink] public_key"),
             "{text}"
         );
+    }
+
+    fn identity(frame: &str) -> String {
+        let opened = keys().open(&capture("x", 0, Some(frame)), "x").unwrap();
+        let capture = decode_capture(&opened).unwrap();
+        capture.target.outcome.error.unwrap().key()
+    }
+
+    /// Regression (step 13 adoption trial 8): an ignored group kept its
+    /// captures forever.
+    #[test]
+    fn only_open_triage_groups_hold_their_captures() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::Local(dir.path().to_path_buf());
+        let groups = [
+            ("open.rs:1", None),
+            ("open.rs:2", Some("open")),
+            ("odd.rs:1", Some("odd")),
+        ];
+        let closed = [
+            ("fixed.rs:1", Some("fixed")),
+            ("ignored.rs:1", Some("ignored")),
+        ];
+        for (frame, state) in groups.iter().chain(&closed) {
+            let item = serde_json::json!({"priority": null, "assignee": null, "state": state});
+            let key = format!("triage/{}.json", identity(frame));
+            store.put(&key, item.to_string().as_bytes()).unwrap();
+        }
+        let open = open_groups(&store).unwrap();
+        let expected: HashSet<String> = groups.iter().map(|(frame, _)| identity(frame)).collect();
+        assert_eq!(open, expected);
+        let cutoff = 10 * DAY_MS;
+        let put = |key: &str, at: u64, frame: &str| {
+            let id = key.split(['/', '.']).nth(1).unwrap();
+            store.put(key, &capture(id, at, Some(frame))).unwrap();
+        };
+        put("triaged/f-open.json", 0, "open.rs:1");
+        put("triaged/f-fixed-old.json", cutoff - 1, "fixed.rs:1");
+        put("triaged/f-ignored-at.json", cutoff, "ignored.rs:1");
+        // A triage update releases the captures and deletes none.
+        let update = sweep(&store, &open, None, &mut keys()).unwrap();
+        assert_eq!(update.released, ["f-fixed-old", "f-ignored-at"]);
+        assert_eq!(update.deleted, Vec::<String>::new());
+        put("triaged/f-late.json", cutoff, "ignored.rs:1");
+        put("triaged/f-late-old.json", cutoff - 1, "fixed.rs:1");
+        let pruned = sweep(&store, &open, Some((cutoff, 0)), &mut keys()).unwrap();
+        assert_eq!(pruned.released, ["f-late"]);
+        assert_eq!(
+            pruned.deleted,
+            ["captures/f-fixed-old.json", "triaged/f-late-old.json"]
+        );
+        assert_eq!(store.list("triaged/").unwrap(), ["triaged/f-open.json"]);
+        assert_eq!(
+            store.list("captures/").unwrap(),
+            ["captures/f-ignored-at.json", "captures/f-late.json"]
+        );
+        // The most days hold for an open group too.
+        let most = sweep(&store, &open, Some((0, 1)), &mut keys()).unwrap();
+        assert_eq!(most.deleted, ["triaged/f-open.json"]);
     }
 }

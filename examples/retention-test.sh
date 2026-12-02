@@ -115,11 +115,13 @@ import sys
 from google.cloud.storage.bucket import LifecycleRuleDelete
 
 given = json.load(open(sys.argv[1]))
-expected = {"rule": [dict(LifecycleRuleDelete(age=30, matches_prefix=["lifecycle/captures/"]))]}
+held = ["lifecycle/triaged/", "lifecycle/subjects/"]
+expected = {"rule": [dict(LifecycleRuleDelete(age=30, matches_prefix=["lifecycle/captures/"])),
+                     dict(LifecycleRuleDelete(age=365, matches_prefix=held))]}
 if given != expected:
     sys.exit(f"the GCS rule {given} is not the client's {expected}")
 PY
-pass "gcs: the init rule is the rule google-cloud-storage sends (Delete, age 30, lifecycle/captures/)"
+pass "gcs: the init rules are the rules google-cloud-storage sends (captures/ 30 days, triaged/ and subjects/ 365)"
 
 rule azure "azure://devstoreaccount1/captures/lifecycle" "" > "$WORK/azure.json"
 uv run --quiet --no-project --with azure-mgmt-storage python - "$WORK/azure.json" <<'PY'
@@ -129,18 +131,22 @@ import sys
 from azure.mgmt.storage import models as m
 
 given = json.load(open(sys.argv[1]))
-delete = m.DateAfterModification(days_after_modification_greater_than=30)
-actions = m.ManagementPolicyAction(base_blob=m.ManagementPolicyBaseBlob(delete=delete))
-filters = m.ManagementPolicyFilter(
-    blob_types=["blockBlob"], prefix_match=["captures/lifecycle/captures/"]
-)
-rule = m.ManagementPolicyRule(
-    enabled=True,
-    name="reproit-captures",
-    type="Lifecycle",
-    definition=m.ManagementPolicyDefinition(actions=actions, filters=filters),
-)
-expected = m.ManagementPolicySchema(rules=[rule]).as_dict()
+def rule(name, days, prefixes):
+    delete = m.DateAfterModification(days_after_modification_greater_than=days)
+    actions = m.ManagementPolicyAction(base_blob=m.ManagementPolicyBaseBlob(delete=delete))
+    filters = m.ManagementPolicyFilter(blob_types=["blockBlob"], prefix_match=prefixes)
+    return m.ManagementPolicyRule(
+        enabled=True,
+        name=name,
+        type="Lifecycle",
+        definition=m.ManagementPolicyDefinition(actions=actions, filters=filters),
+    )
+
+
+held = ["captures/lifecycle/triaged/", "captures/lifecycle/subjects/"]
+rules = [rule("reproit-captures", 30, ["captures/lifecycle/captures/"]),
+         rule("reproit-held", 365, held)]
+expected = m.ManagementPolicySchema(rules=rules).as_dict()
 if given != expected:
     sys.exit(f"the Azure rule {given} is not the model's {expected}")
 PY

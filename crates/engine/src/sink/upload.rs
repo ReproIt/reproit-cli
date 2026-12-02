@@ -57,8 +57,15 @@ struct Queue {
     worker_gone: bool,
 }
 
-/// The store key and the capture.
+/// The store key with the subjects of the capture after it, separated by
+/// spaces, and the sealed capture.
 type Item = (String, Vec<u8>);
+
+#[derive(Default, serde::Deserialize)]
+struct Subjects {
+    #[serde(default)]
+    subjects: Vec<String>,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 enum Phase {
@@ -101,13 +108,19 @@ impl Uploader {
 
     /// Queues one capture. Returns false when it was dropped. After a drain
     /// started, the capture goes to the spool at once.
-    pub fn submit(&self, key: String, bytes: Vec<u8>) -> bool {
+    pub fn submit(&self, key: String, bytes: &[u8]) -> bool {
         let shared = &self.0;
-        let Some(Ok(bytes)) = shared.seal.as_ref().map(|seal| seal.seal(&bytes)) else {
+        let Some(Ok(sealed)) = shared.seal.as_ref().map(|seal| seal.seal(bytes)) else {
             shared.dropped.fetch_add(1, Relaxed);
             return false;
         };
-        let item = Arc::new((key, bytes));
+        // The sealed capture hides its subjects, so they go in the key line.
+        let subjects = serde_json::from_slice::<Subjects>(bytes)
+            .unwrap_or_default()
+            .subjects;
+        let hex = |s: &String| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
+        let line = std::iter::once(key).chain(subjects.into_iter().filter(hex));
+        let item = Arc::new((line.collect::<Vec<_>>().join(" "), sealed));
         let mut queue = shared.lock();
         if queue.phase != Phase::Open {
             drop(queue);
@@ -303,7 +316,7 @@ fn run(shared: &Shared, store: &Store, retry: Duration, panic_in_thread: bool) {
             Next::Check => eprintln!("reproit: sink {}", health(store)),
             Next::Upload(item) => {
                 assert!(!panic_in_thread, "injected fault: sink");
-                let put = || store.put(&item.0, &item.1);
+                let put = || put_capture(store, &item.0, &item.1);
                 let sent = retried(put, || shared.lock().phase == Phase::Stopped);
                 shared.finish(sent.is_ok());
                 log(outage.note(&sent, false));
@@ -319,7 +332,7 @@ fn run(shared: &Shared, store: &Store, retry: Duration, panic_in_thread: bool) {
                     spool_due = Instant::now() + retry;
                     continue;
                 };
-                let sent = store.put(&claim.key, &claim.bytes);
+                let sent = put_capture(store, &claim.key, &claim.bytes);
                 log(outage.note(&sent, true));
                 if sent.is_ok() {
                     claim.done();
@@ -331,6 +344,28 @@ fn run(shared: &Shared, store: &Store, retry: Duration, panic_in_thread: bool) {
             }
         }
     }
+}
+
+/// The index object of one subject in one capture.
+pub fn subject_key(subject: &str, id: &str) -> String {
+    format!("subjects/{subject}/{id}.json")
+}
+
+/// Puts one empty index object for each subject in the key line, then the
+/// capture, so `remove --subject` finds it without reading the sink. An
+/// index object without its capture is harmless, the reverse is not.
+fn put_capture(store: &Store, line: &str, bytes: &[u8]) -> Result<(), SinkError> {
+    let mut words = line.split(' ');
+    let key = words.next().unwrap_or_default();
+    let id = key
+        .strip_prefix("captures/")
+        .and_then(|name| name.strip_suffix(".json"));
+    if let Some(id) = id {
+        for subject in words {
+            store.put(&subject_key(subject, id), b"")?;
+        }
+    }
+    store.put(key, bytes)
 }
 
 /// The result of `Store::check`: all steps passed, or the first error.
@@ -476,11 +511,11 @@ mod tests {
         uploader.drain(Duration::ZERO);
         let size = usize::try_from(SPOOL_BYTES / 4).unwrap();
         for index in 0..4 {
-            assert!(uploader.submit(format!("captures/{index}.json"), vec![0; size - 8192]));
+            assert!(uploader.submit(format!("captures/{index}.json"), &vec![0; size - 8192]));
         }
         assert!(!uploader.0.spool_full.load(Relaxed));
         // One more capture evicts the oldest.
-        assert!(uploader.submit("captures/4.json".into(), vec![0; size - 8192]));
+        assert!(uploader.submit("captures/4.json".into(), &vec![0; size - 8192]));
         assert!(uploader.0.spool_full.load(Relaxed));
         assert_eq!(uploader.dropped(), 1);
     }
@@ -496,7 +531,7 @@ mod tests {
             false,
             Some(keys().0.clone()),
         );
-        assert!(uploader.submit("captures/b.json".into(), b"{}".to_vec()));
+        assert!(uploader.submit("captures/b.json".into(), b"{}"));
         assert!(wait_until(Duration::from_secs(2), || uploader.uploaded() == 1));
         assert!(dir.path().join("captures/b.json").exists());
     }
@@ -512,7 +547,7 @@ mod tests {
             false,
             Some(keys().0.clone()),
         );
-        assert!(!uploader.submit("captures/big.json".into(), vec![0; UPLOAD_BYTES + 1]));
+        assert!(!uploader.submit("captures/big.json".into(), &vec![0; UPLOAD_BYTES + 1]));
         assert_eq!(uploader.dropped(), 1);
     }
 
@@ -523,7 +558,7 @@ mod tests {
         let spool = dir.path().join("spool");
         let retry = Duration::from_millis(100);
         let uploader = Uploader::start(store, spool.clone(), retry, false, Some(keys().0.clone()));
-        assert!(uploader.submit("captures/a.json".into(), b"{}".to_vec()));
+        assert!(uploader.submit("captures/a.json".into(), b"{}"));
         assert!(wait_until(Duration::from_secs(5), || uploader.spooled() == 1));
         assert_eq!((files(&spool), uploader.uploaded()), (1, 0));
         std::fs::remove_file(&root).unwrap();
@@ -539,7 +574,8 @@ mod tests {
         let spool = dir.path().join("spool");
         let seal = Some(keys().0.clone());
         let uploader = Uploader::start(store, spool.clone(), SPOOL_RETRY, false, seal);
-        assert!(uploader.submit("captures/a.json".into(), b"{\"token\":\"raw\"}".to_vec()));
+        let plain = b"{\"token\":\"raw\",\"subjects\":[\"ab12\",\"x y\"]}";
+        assert!(uploader.submit("captures/a.json".into(), plain));
         assert_eq!(uploader.drain(Duration::ZERO), 1);
         let file = std::fs::read_dir(&spool)
             .unwrap()
@@ -548,13 +584,15 @@ mod tests {
             .unwrap()
             .path();
         let text = std::fs::read(file).unwrap();
-        let sealed = text.strip_prefix(&b"captures/a.json\n"[..]).unwrap();
+        // The subjects stay readable for the index. A word that is not hex is dropped.
+        let sealed = text.strip_prefix(&b"captures/a.json ab12\n"[..]).unwrap();
         assert!(sealed.starts_with(b"age-encryption.org/v1\n"));
-        assert_eq!(keys().1.open(sealed).unwrap(), b"{\"token\":\"raw\"}");
+        assert_eq!(keys().1.open(sealed).unwrap(), plain);
 
         std::fs::remove_file(&root).unwrap();
         let again = Uploader::start(Store::Local(root.clone()), spool, SPOOL_RETRY, false, None);
         assert!(wait_until(Duration::from_secs(5), || again.uploaded() == 1));
+        assert!(root.join("subjects/ab12/a.json").is_file());
         let stored = std::fs::read(root.join("captures/a.json")).unwrap();
         assert_eq!(
             stored, sealed,
@@ -569,9 +607,9 @@ mod tests {
         let store = Store::Local(sink.clone());
         let uploader = Uploader::start(store, spool.clone(), SPOOL_RETRY, false, None);
         uploader.check_sink();
-        assert!(!uploader.submit("captures/a.json".into(), b"{}".to_vec()));
+        assert!(!uploader.submit("captures/a.json".into(), b"{}"));
         uploader.drain(Duration::from_millis(100));
-        assert!(!uploader.submit("captures/b.json".into(), b"{}".to_vec()));
+        assert!(!uploader.submit("captures/b.json".into(), b"{}"));
         assert_eq!((uploader.dropped(), uploader.uploaded()), (2, 0));
         assert_eq!(
             (files(&sink), files(&spool)),
@@ -592,7 +630,7 @@ mod tests {
             false,
             Some(keys().0.clone()),
         );
-        assert!(first.submit("captures/a.json".into(), b"{}".to_vec()));
+        assert!(first.submit("captures/a.json".into(), b"{}"));
         assert_eq!(first.drain(Duration::ZERO), 1);
         std::fs::remove_file(&root).unwrap();
         let second = Uploader::start(
@@ -619,7 +657,7 @@ mod tests {
             Some(keys().0.clone()),
         );
         for index in 0..UPLOAD_CAPTURES {
-            assert!(uploader.submit(format!("captures/{index}.json"), b"{}".to_vec()));
+            assert!(uploader.submit(format!("captures/{index}.json"), b"{}"));
         }
         let started = Instant::now();
         assert_eq!(uploader.drain(UPLOAD_DRAIN), 0);
@@ -630,7 +668,7 @@ mod tests {
         );
         assert_eq!(uploader.uploaded(), UPLOAD_CAPTURES as u64);
         // After the drain, a capture goes to the spool, not the store.
-        assert!(uploader.submit("captures/late.json".into(), b"{}".to_vec()));
+        assert!(uploader.submit("captures/late.json".into(), b"{}"));
         assert_eq!((files(&spool), uploader.spooled()), (1, 1));
     }
 
@@ -647,7 +685,7 @@ mod tests {
             Some(keys().0.clone()),
         );
         for index in 0..UPLOAD_CAPTURES {
-            assert!(uploader.submit(format!("captures/{index}.json"), b"{}".to_vec()));
+            assert!(uploader.submit(format!("captures/{index}.json"), b"{}"));
         }
         let started = Instant::now();
         uploader.drain(UPLOAD_DRAIN);
@@ -689,8 +727,8 @@ mod tests {
             true,
             Some(keys().0.clone()),
         );
-        assert!(uploader.submit("captures/a.json".into(), b"{}".to_vec()));
-        assert!(uploader.submit("captures/b.json".into(), b"{}".to_vec()));
+        assert!(uploader.submit("captures/a.json".into(), b"{}"));
+        assert!(uploader.submit("captures/b.json".into(), b"{}"));
         std::thread::sleep(Duration::from_millis(100));
         let started = Instant::now();
         assert_eq!(uploader.drain(UPLOAD_DRAIN), 2);

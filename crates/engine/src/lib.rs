@@ -95,6 +95,8 @@ pub(crate) mod test_support {
             ported: None,
             crash: None,
             wanted: false,
+            mask_key: None,
+            subjects: vec![],
         }
     }
 }

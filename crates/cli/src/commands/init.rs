@@ -12,6 +12,7 @@ use std::process::ExitCode;
 
 use reproit_engine::sink::seal::{PRIVATE_KEY, PUBLIC_KEY, generate};
 use reproit_record::config::{Config, FILE_NAME, JsonPath, Sink, SinkLocation};
+use reproit_record::limits::RETENTION_DAYS_MAX;
 use serde_json::{Value, json};
 
 use crate::commands::{coverage, print, rust_edits};
@@ -163,6 +164,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     if start.is_none() && written.iter().any(|path| path.ends_with(FILE_NAME)) {
         notes.push(NO_START);
     }
+    notes.push(REDACT_KEY);
     let config = Config::load(&dir.join(FILE_NAME)).ok();
     let rule = config.and_then(|config| config.sink.as_ref().and_then(lifecycle));
     let report = json!({
@@ -176,7 +178,8 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
             println!(
                 "Lifecycle rule for the sink bucket. Save it as reproit-lifecycle.json:\n{rule}\n\
                  Apply it with: {apply}\nThis replaces the rules the bucket has. Merge them \
-                 first. The rule does not cover triaged/, so captures of a triaged failure stay."
+                 first. triaged/ holds the failures of open triage groups. When a group is fixed \
+                 or ignored, they move back to captures/ and expire."
             );
         }
         let why = "does I/O that Repro It does not record. Replay reports it as diverged";
@@ -197,45 +200,67 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     }))
 }
 
-/// The bucket rule that deletes `captures/` objects after the retention
-/// days, and the command that applies it. `None` for `dir`, which uses
+/// The bucket rules, and the command that applies them: `captures/`
+/// expires after the retention days, and `triaged/` (open triage groups) and
+/// the `subjects/` index after the most days. `None` for `dir`, which uses
 /// `reproit prune`.
 pub fn lifecycle(sink: &Sink) -> Option<(Value, String)> {
-    let days = sink.retention_days();
-    let under = |p: &str| format!("{p}/captures/").trim_start_matches('/').to_owned();
+    let (days, most) = (sink.retention_days(), RETENTION_DAYS_MAX);
+    let under = |p: &str, dir: &str| format!("{p}/{dir}").trim_start_matches('/').to_owned();
+    let held = ["triaged/", "subjects/"];
     let file = "reproit-lifecycle.json";
     match sink.location().ok()? {
-        SinkLocation::S3 { bucket, prefix } => Some((
-            json!({ "Rules": [{ "ID": "reproit-captures", "Status": "Enabled",
-                "Filter": { "Prefix": under(&prefix) }, "Expiration": { "Days": days } }] }),
-            format!(
+        SinkLocation::S3 { bucket, prefix } => {
+            let rule = |dir: &str, days| {
+                json!({ "ID": format!("reproit-{}", dir.trim_end_matches('/')), "Status": "Enabled",
+                    "Filter": { "Prefix": under(&prefix, dir) }, "Expiration": { "Days": days } })
+            };
+            let rules = [
+                rule("captures/", days),
+                rule(held[0], most),
+                rule(held[1], most),
+            ];
+            let apply = format!(
                 "aws s3api put-bucket-lifecycle-configuration --bucket {bucket} \
                  --lifecycle-configuration file://{file}"
-            ),
-        )),
-        SinkLocation::Gcs { bucket, prefix } => Some((
-            json!({ "rule": [{ "action": { "type": "Delete" },
-                "condition": { "age": days, "matchesPrefix": [under(&prefix)] } }] }),
-            format!("gcloud storage buckets update gs://{bucket} --lifecycle-file={file}"),
-        )),
+            );
+            Some((json!({ "Rules": rules }), apply))
+        }
+        SinkLocation::Gcs { bucket, prefix } => {
+            let rule = |dirs: &[&str], days| {
+                let dirs: Vec<String> = dirs.iter().map(|dir| under(&prefix, dir)).collect();
+                json!({ "action": { "type": "Delete" },
+                    "condition": { "age": days, "matchesPrefix": dirs } })
+            };
+            let rules = json!({ "rule": [rule(&["captures/"], days), rule(&held, most)] });
+            let apply =
+                format!("gcloud storage buckets update gs://{bucket} --lifecycle-file={file}");
+            Some((rules, apply))
+        }
         SinkLocation::Azure {
             account,
             container,
             prefix,
-        } => Some((
-            json!({ "rules": [{
-                "enabled": true, "name": "reproit-captures", "type": "Lifecycle",
-                "definition": {
+        } => {
+            let rule = |name: &str, dirs: &[&str], days| {
+                let dirs: Vec<String> = dirs
+                    .iter()
+                    .map(|dir| format!("{container}/{}", under(&prefix, dir)))
+                    .collect();
+                json!({ "enabled": true, "name": name, "type": "Lifecycle", "definition": {
                     "actions": { "baseBlob": { "delete": { "daysAfterModificationGreaterThan": days } } },
-                    "filters": { "blobTypes": ["blockBlob"],
-                        "prefixMatch": [format!("{container}/{}", under(&prefix))] },
-                },
-            }] }),
-            format!(
+                    "filters": { "blobTypes": ["blockBlob"], "prefixMatch": dirs } } })
+            };
+            let rules = [
+                rule("reproit-captures", &["captures/"], days),
+                rule("reproit-held", &held, most),
+            ];
+            let apply = format!(
                 "az storage account management-policy create --account-name {account} \
                  --resource-group <group> --policy @{file}"
-            ),
-        )),
+            );
+            Some((json!({ "rules": rules }), apply))
+        }
         SinkLocation::Dir(_) | SinkLocation::Cloud => None,
     }
 }
@@ -265,6 +290,11 @@ fn redact_fields(given: &[String]) -> Result<Vec<String>, CliError> {
     }
     Ok(fields)
 }
+
+const REDACT_KEY: &str = "Set REPROIT_REDACT_KEY in the app's environment to a random secret of \
+                          32 or more bytes, kept out of the sink and the repository. Without it, \
+                          masks use a key per process, and `reproit remove --subject` cannot \
+                          find a person's captures";
 
 const NO_START: &str = "reproit.toml has no start command: add start = \"<the command that \
                         starts your server>\" under [app]";
@@ -595,6 +625,16 @@ mod tests {
         let filters = &azure["rules"][0]["definition"]["filters"];
         assert_eq!(filters["prefixMatch"], json!(["caps/p/captures/"]));
         assert!(lifecycle(&sink("kind = \"dir\"\nurl = \"caps\"")).is_none());
+        // Open triage groups and the subject index expire after the most days.
+        assert_eq!(s3["Rules"][1]["Filter"]["Prefix"], "todo/triaged/");
+        assert_eq!(s3["Rules"][2]["Expiration"]["Days"], RETENTION_DAYS_MAX);
+        let held = json!({"age": RETENTION_DAYS_MAX, "matchesPrefix": ["triaged/", "subjects/"]});
+        assert_eq!(gcs["rule"][1]["condition"], held);
+        let filters = &azure["rules"][1]["definition"]["filters"];
+        assert_eq!(
+            filters["prefixMatch"],
+            json!(["caps/p/triaged/", "caps/p/subjects/"])
+        );
     }
 
     #[test]
