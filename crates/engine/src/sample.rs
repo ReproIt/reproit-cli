@@ -37,14 +37,12 @@ pub fn path_digest(route: &str, status: u16, shapes: &str) -> u64 {
 impl Sampler {
     /// True when a failure with this identity key may be captured now.
     pub fn allow_failure(&mut self, identity_key: &str, now: Instant) -> bool {
-        if let Some(last) = self.failures.get(identity_key)
-            && now.duration_since(*last) < FAILURE_INTERVAL
-        {
+        let recent = |last: &Instant| now.duration_since(*last) < FAILURE_INTERVAL;
+        if self.failures.get(identity_key).is_some_and(recent) {
             return false;
         }
         if self.failures.len() >= TRACKED_KEYS {
-            self.failures
-                .retain(|_, last| now.duration_since(*last) < FAILURE_INTERVAL);
+            self.failures.retain(|_, last| recent(last));
         }
         self.failures.insert(identity_key.to_owned(), now);
         true

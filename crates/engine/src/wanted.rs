@@ -57,11 +57,10 @@ pub fn expired(entry: &Entry, now_ms: u64) -> bool {
 
 /// The check interval: `WANTED_INTERVAL`, or a valid `ENV_INTERVAL` value.
 pub fn interval(setting: Option<&str>) -> Duration {
-    let given = setting
-        .and_then(|text| text.parse().ok())
-        .map(Duration::from_millis);
     let valid = |every: &Duration| (SHORTEST_INTERVAL..=WANTED_INTERVAL).contains(every);
-    given.filter(valid).unwrap_or(WANTED_INTERVAL)
+    let ms = setting.and_then(|text| text.parse().ok());
+    let given = ms.map(Duration::from_millis).filter(valid);
+    given.unwrap_or(WANTED_INTERVAL)
 }
 
 impl Recorder {
@@ -95,9 +94,7 @@ impl Recorder {
         let (Some(store), Some(journal)) = (&self.wanted_store, self.journal()) else {
             return 0;
         };
-        let Ok(mut open) = store.list("wanted/") else {
-            return 0;
-        };
+        let mut open = store.list("wanted/").unwrap_or_default();
         open.retain(|key| !remembered.contains(key));
         open.truncate(WANTED_ENTRIES);
         let mut answered = 0;

@@ -44,12 +44,10 @@ impl Matcher {
 
     /// The recorded position and result for `call`, or the divergence reason.
     pub fn answer(&mut self, operation: &OperationId, call: &Call) -> Result<(u32, Value), String> {
-        let Some(slots) = self.operations.get_mut(operation) else {
-            return Err(format!(
-                "{} in operation {operation}, which the capture does not contain",
-                call.summary()
-            ));
-        };
+        let slots = self.operations.get_mut(operation).ok_or_else(|| {
+            let summary = call.summary();
+            format!("{summary} in operation {operation}, which the capture does not contain")
+        })?;
         let (kind, key) = (call.kind(), call.key());
         // A timer's key is its kind only, so it also needs the same delay: a
         // driver's idle timer (pg's pool) must not take the app's timer.
@@ -78,10 +76,7 @@ impl Matcher {
                 let latest = latest.ok_or_else(|| call.summary())?;
                 Ok((u32::MAX, latest.effect.result.clone()))
             }
-            None => {
-                let nearest = nearest_difference(call, slots.iter().filter(|s| !s.used));
-                Err(format!("{}{nearest}", call.summary()))
-            }
+            None => Err(call.summary() + &nearest_difference(call, slots)),
         }
     }
 
@@ -97,10 +92,11 @@ impl Matcher {
 
 /// The first field in which the closest unused recording of the same kind
 /// differs from `call`, so a divergence names the exact change.
-fn nearest_difference<'a>(call: &Call, unused: impl Iterator<Item = &'a Slot>) -> String {
+fn nearest_difference(call: &Call, slots: &[Slot]) -> String {
     let live = serde_json::to_value(call).unwrap_or(Value::Null);
     let mut best: Option<(usize, String)> = None;
-    for slot in unused.filter(|slot| slot.effect.kind() == call.kind()) {
+    let unused = |s: &&Slot| !s.used && s.effect.kind() == call.kind();
+    for slot in slots.iter().filter(unused) {
         let recorded = serde_json::to_value(&slot.effect.call).unwrap_or(Value::Null);
         let mut differences = Vec::new();
         json_differences("", Some(&recorded), Some(&live), &mut differences);
