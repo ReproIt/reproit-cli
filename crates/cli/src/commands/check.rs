@@ -85,10 +85,9 @@ pub fn check_one(
 pub type Decided = (Option<ReplayEnd>, Comparison, bool);
 
 /// The replay that decides a capture: strict replay, or seeded replay when a
-/// database or cache call changed, for any strict verdict. A changed write
-/// in the prefix (a cache delete) leaves the target reading recorded state
-/// that the current code no longer makes, so even `still_fails` can be
-/// wrong.
+/// database or cache call changed, for any strict verdict. A changed write in
+/// the prefix (a cache delete) leaves the target reading recorded state that
+/// the current code no longer makes, so even `still_fails` can be wrong.
 pub fn decide(replay: &Replay, capture: &Capture, force_seeded: bool) -> Result<Decided, CliError> {
     if !force_seeded {
         let (end, comparison, at_state) = replay.run(capture, None)?;

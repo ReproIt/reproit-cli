@@ -163,20 +163,15 @@ impl Replay<'_> {
         wrapped.push(sandboxed.get_program());
         wrapped.extend(sandboxed.get_args());
         let mut command = Command::new(wrapped[0]);
-        command.args(&wrapped[1..]);
+        command.args(&wrapped[1..]).current_dir(&self.project.root);
         // The app sees only what it needs to start. A hooked read returns the
         // recorded mask, and an unhooked read finds no real secret.
         let kept_env = KEPT_ENV.split_whitespace();
         let kept_env = kept_env.filter_map(|name| Some((name, std::env::var_os(name)?)));
-        command
-            .env_clear()
-            .envs(kept_env)
-            .current_dir(&self.project.root)
-            .env(ENV_MODE, "replay")
-            .env(ENV_SOCKET, dir.join("r.sock"))
-            .env(ENV_TOKEN, token)
-            .envs(seeded.iter().map(|(name, value)| (*name, value)))
-            .env_remove("REPROIT_FAULT");
+        command.env_clear().envs(kept_env).env(ENV_MODE, "replay");
+        command.env(ENV_SOCKET, dir.join("r.sock"));
+        command.envs(seeded.iter().map(|(name, value)| (*name, value)));
+        command.env(ENV_TOKEN, token).env_remove("REPROIT_FAULT");
         if !self.interactive {
             let file =
                 File::create(dir.join("app.log")).map_err(|e| CliError::io("app log", &e))?;
@@ -218,23 +213,18 @@ fn drive_strict(
             let reason = format!("target {}: {error}", capture.target.id);
             let status = wait_up_to(child, EXIT_GRACE);
             let kind = status.and_then(|status| crash::kind_of(status.into(), false));
-            match kind {
-                Some(kind) if server.divergence_since(before).is_none() => ReplayEnd::Exited {
-                    kind,
-                    detail: with_log(&reason, log),
-                },
-                _ => crashed(server, before, &reason, log),
+            let detail = with_log(&reason, log);
+            match kind.filter(|_| server.divergence_since(before).is_none()) {
+                Some(kind) => ReplayEnd::Exited { kind, detail },
+                None => crashed(server, before, &reason, log),
             }
         }
     };
     let diverged = server.divergence_since(before);
-    let end = diverged.map_or(end, ReplayEnd::Diverged);
+    let end = Box::new(diverged.map_or(end, ReplayEnd::Diverged));
     match prefix_divergence {
-        Some(reason) => ReplayEnd::AfterPrefixDivergence {
-            reason,
-            end: Box::new(end),
-        },
-        None => end,
+        Some(reason) => ReplayEnd::AfterPrefixDivergence { reason, end },
+        None => *end,
     }
 }
 
@@ -268,7 +258,7 @@ fn drive_seeded(
                 server.finished(&id);
                 running.retain(|op| op.id != id);
                 if id == capture.target.id {
-                    target = Some(ran);
+                    target = Some(outcome(ran));
                 }
             });
         }
@@ -277,11 +267,9 @@ fn drive_seeded(
             running.push(next);
         }
     }
-    if let Some(reason) = server.divergence() {
-        return ReplayEnd::Diverged(reason);
-    }
+    // A call without a recording decides first, also over an outcome.
     match (result, target) {
-        (Ok(()), Some(ran)) => outcome(ran),
+        (Ok(()), Some(end)) => server.divergence().map_or(end, ReplayEnd::Diverged),
         (Err(error), _) => crashed(server, 0, &format!("seeded replay: {error}"), log),
         (Ok(()), None) => crashed(server, 0, "seeded replay: the target gave no outcome", log),
     }

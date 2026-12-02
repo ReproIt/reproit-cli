@@ -151,10 +151,9 @@ impl Run<'_> {
         let redis = dir.join("redis.sock");
         #[cfg(unix)]
         {
-            let pg_relay =
-                relay::Relay::start(&postgres.join(".s.PGSQL.5432"), &self.servers.postgres);
+            let pg = relay::Relay::start(&postgres.join(".s.PGSQL.5432"), &self.servers.postgres);
             let redis_relay = relay::Relay::start(&redis, &self.servers.redis)?;
-            self.relays.extend([pg_relay?, redis_relay]);
+            self.relays.extend([pg?, redis_relay]);
         }
         let text = |path: &Path| path.to_string_lossy().into_owned();
         Ok(vec![

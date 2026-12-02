@@ -213,10 +213,9 @@ const NO_START: &str = "reproit.toml has no start command: add start = \"<the co
 /// `reproit.toml`. Without a start command it has no `start` line, so the
 /// user adds the right one instead of finding a wrong guess later.
 fn config_text(build: Option<&str>, start: Option<&str>, fields: &[String]) -> String {
-    let line = |key: &str, value: Option<&str>| {
-        value.map_or_else(String::new, |value| {
-            format!("{key} = {}\n", toml::Value::from(value))
-        })
+    let line = |key: &str, value: Option<&str>| match value {
+        Some(value) => format!("{key} = {}\n", toml::Value::from(value)),
+        None => String::new(),
     };
     let (build, start) = (line("build", build), line("start", start));
     let fields = toml::Value::from(fields.to_vec());
@@ -234,8 +233,8 @@ fn rust_start(dir: &Path, manifest: &str) -> Result<Option<String>, CliError> {
     let bins = table.get("bin").and_then(toml::Value::as_array);
     let name = match bins.map(Vec::as_slice) {
         Some([bin]) => bin.get("name"),
-        None if dir.join("src").join("main.rs").is_file() => {
-            table.get("package").and_then(|package| package.get("name"))
+        None if dir.join("src/main.rs").is_file() => {
+            table.get("package").and_then(|p| p.get("name"))
         }
         // Several binaries, or none.
         _ => None,
@@ -283,9 +282,8 @@ fn init_rust(dir: &Path, manifest: &str, fields: &[String]) -> Result<Init, CliE
 
 /// The rows of a ban table as [path, crate, replacement].
 fn bans(table: &str) -> impl Iterator<Item = [&str; 3]> {
-    table
-        .lines()
-        .filter_map(|line| line.split_whitespace().collect::<Vec<_>>().try_into().ok())
+    let lines = table.lines();
+    lines.filter_map(|line| line.split_whitespace().collect::<Vec<_>>().try_into().ok())
 }
 
 /// The ban list, limited to crates the app depends on: clippy rejects a path

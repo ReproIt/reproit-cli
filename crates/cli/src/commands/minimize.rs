@@ -2,14 +2,13 @@
 //! operations, then on the JSON fields of the target body. A step is kept
 //! only when replay still gives the verdict the check must hold
 //! (`still_fails` for a failure, `same` for a success), so a step that makes
-//! replay diverge is rejected. The replay budget is
-//! `MINIMIZER_REPLAYS`.
+//! replay diverge is rejected. The replay budget is `MINIMIZER_REPLAYS`.
 
 use std::collections::HashSet;
 
 use reproit_engine::minimize::{ddmin, removable_fields, removable_prefix, without_fields};
 use reproit_record::limits::MINIMIZER_REPLAYS;
-use reproit_record::{Body, Capture, Input, OperationId, Verdict};
+use reproit_record::{Body, Capture, Input, Operation, OperationId, Verdict};
 use serde_json::Value;
 
 use crate::app::Replay;
@@ -56,9 +55,8 @@ fn with_prefix(capture: &Capture, removable: &[usize], kept: &[usize]) -> Captur
     smaller.prefix = prefix.map(|(_, operation)| operation.clone()).collect();
     let mut present: HashSet<&OperationId> = smaller.prefix.iter().map(|op| &op.id).collect();
     present.extend([&smaller.target.id, &smaller.startup.id]);
-    smaller
-        .children
-        .retain(|child| child.parent.as_ref().is_some_and(|p| present.contains(p)));
+    let has_parent = |child: &Operation| child.parent.as_ref().is_some_and(|p| present.contains(p));
+    smaller.children.retain(has_parent);
     smaller
 }
 
