@@ -34,6 +34,11 @@ fn kept() -> std::path::PathBuf {
 const ARCHIVED: &str = "effect database SELECT done, archived FROM todos WHERE user_id = $1: \
                         $.ok.rows[0].archived";
 
+/// A key pair made at run time, so no private key is committed.
+static KEYS: std::sync::LazyLock<(String, String)> =
+    std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
+
+/// The kept checks as sealed captures in the local store, as the SDK writes them.
 fn project() -> tempfile::TempDir {
     let kept = kept();
     let dir = tempfile::tempdir().unwrap();
@@ -42,16 +47,28 @@ fn project() -> tempfile::TempDir {
     std::fs::create_dir_all(&captures).unwrap();
     for id in IDS.iter() {
         let name = format!("{id}.json");
-        std::fs::copy(kept.join(&name), captures.join(&name)).unwrap();
+        let seal = reproit_engine::sink::seal::Seal::parse(&KEYS.0).unwrap();
+        let sealed = seal
+            .seal(&std::fs::read(kept.join(&name)).unwrap())
+            .unwrap();
+        std::fs::write(captures.join(&name), sealed).unwrap();
     }
     dir
 }
 
 fn diff(project: &tempfile::TempDir, target: &str) -> Output {
+    diff_with(project, target, Some(&KEYS.1))
+}
+
+fn diff_with(project: &tempfile::TempDir, target: &str, key: Option<&str>) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_reproit"));
     command
         .args(["--json", "diff", target])
-        .current_dir(project.path());
+        .current_dir(project.path())
+        .env_remove("REPROIT_PRIVATE_KEY");
+    if let Some(key) = key {
+        command.env("REPROIT_PRIVATE_KEY", key);
+    }
     command.output().unwrap()
 }
 
@@ -81,11 +98,7 @@ fn a_failure_prefix_diffs_against_the_success_of_its_route() {
 #[test]
 fn an_error_identity_diffs_all_its_failures() {
     let project = project();
-    let bytes = std::fs::read(
-        project
-            .path()
-            .join(format!(".reproit/captures/{}.json", IDS[0])),
-    );
+    let bytes = std::fs::read(kept().join(format!("{}.json", IDS[0])));
     let capture = reproit_record::decode_capture(&bytes.unwrap()).unwrap();
     let identity = capture.target.outcome.error.unwrap().key();
     let diff = json(&diff(&project, &identity));
@@ -109,4 +122,24 @@ fn bad_targets_are_clear_errors() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains(message), "{stderr}");
     }
+}
+
+#[test]
+fn sealed_captures_need_the_matching_private_key() {
+    let project = project();
+    let stderr = |output: Output| {
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let missing = stderr(diff_with(&project, &IDS[0], None));
+    assert!(
+        missing.contains("REPROIT_PRIVATE_KEY is not set"),
+        "{missing}"
+    );
+    let other = reproit_engine::sink::seal::generate().1;
+    let wrong = stderr(diff_with(&project, &IDS[0], Some(&other)));
+    assert!(
+        wrong.contains("The key must match [sink] public_key"),
+        "{wrong}"
+    );
 }

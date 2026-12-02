@@ -52,6 +52,8 @@ REPROIT_TEST_S3_ENDPOINT="$S3_ENDPOINT" \
 # --- Replay from each sink ----------------------------------------------------
 # todo-axum records into each sink kind. A segfault gives a capture at the
 # next start, and `reproit check` reads it from the sink and replays it.
+# Each capture is sealed to the public key of a new key pair, and the CLI
+# opens it with the private key.
 DIR="$ROOT/examples/todo-axum"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/reproit-sinks.XXXXXX")"
 cp "$DIR/reproit.toml" "$WORK/reproit.toml"
@@ -63,6 +65,9 @@ cleanup() {
 }
 trap cleanup EXIT
 cargo build -q -p reproit-cli -p todo-axum
+# shellcheck source=/dev/null
+source "$ROOT/examples/test-key.sh"
+new_key
 export STORAGE_EMULATOR_HOST="$GCS" AZURE_STORAGE_KEY="$AZURITE_KEY" EXAMPLE_CRASH_ROUTES=1
 PORT=18293
 
@@ -81,6 +86,7 @@ check_kind() { # kind url endpoint
   {
     sed '/^\[sink\]/,$d' "$WORK/reproit.toml"
     printf '[sink]\nkind = "%s"\nurl = "%s"\n' "$1" "$2"
+    printf 'public_key = "%s"\n' "$PUBLIC_KEY"
     [ -n "$3" ] && printf 'endpoint = "%s"\n' "$3"
     printf '\n'
     sed -n '/^\[compare\]/,$p' "$WORK/reproit.toml"
@@ -99,11 +105,15 @@ check_kind() { # kind url endpoint
   done
   kill "$APP_PID"; wait "$APP_PID" 2>/dev/null || true; APP_PID=""
   [ -n "$id" ] || { echo "FAIL $1: no capture in the sink" >&2; exit 1; }
+  if [ "$1" = dir ] && [ "$(head -c 21 "$2/captures/$id.json")" != "age-encryption.org/v1" ]; then
+    echo "FAIL dir: $id is not sealed" >&2
+    exit 1
+  fi
   local verdict
   verdict="$(cd "$DIR" && "$ROOT/target/debug/reproit" check --json "$id" | jq -r '.[0].verdict')" || true
   [ "$verdict" = still_fails ] || { echo "FAIL $1: $id gave $verdict" >&2; exit 1; }
   (cd "$DIR" && "$ROOT/target/debug/reproit" remove "$id" >/dev/null)
-  echo "PASS $1: capture $id stored in the sink, read back, and replayed as still_fails"
+  echo "PASS $1: capture $id stored in the sink sealed, opened with the private key, and replayed as still_fails"
 }
 
 check_kind s3 "s3://captures/sinks-$RANDOM" "$S3_ENDPOINT"

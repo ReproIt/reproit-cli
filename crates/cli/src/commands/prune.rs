@@ -47,7 +47,8 @@ pub fn run(_args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let now = now_ms();
     let before = |days: u32| now.saturating_sub(u64::from(days) * DAY_MS);
     let cutoffs = Some((before(days), before(RETENTION_DAYS_MAX)));
-    let mut sweep = sweep(&store, &open_groups(&store)?, cutoffs)?;
+    let keys = &mut sink::Keys::default();
+    let mut sweep = sweep(&store, &open_groups(&store)?, cutoffs, keys)?;
     for key in store.list("wanted/")? {
         let bytes = store.get(&key)?;
         let entry = bytes.and_then(|bytes| serde_json::from_slice::<Entry>(&bytes).ok());
@@ -81,11 +82,12 @@ pub fn open_groups(store: &Store) -> Result<HashSet<String>, CliError> {
 /// all other captures under `captures/`. With `cutoffs_ms` (retention, and
 /// the most days), deletes the captures outside `open` that ended before the
 /// first, and every capture that ended before the second. A capture that
-/// does not decode is kept.
+/// opens but does not decode is kept.
 pub fn sweep(
     store: &Store,
     open: &HashSet<String>,
     cutoffs_ms: Option<(u64, u64)>,
+    sealed: &mut sink::Keys,
 ) -> Result<Sweep, CliError> {
     let mut sweep = Sweep::default();
     // Listed first, so a moved capture is not seen twice.
@@ -95,7 +97,8 @@ pub fn sweep(
         let Some(bytes) = store.get(&key)? else {
             continue;
         };
-        let Ok(capture) = decode_capture(&bytes) else {
+        let plain = sealed.open(&bytes, &key)?;
+        let Ok(capture) = decode_capture(&plain) else {
             sweep.kept += 1;
             continue;
         };
@@ -110,7 +113,7 @@ pub fn sweep(
         let (retention, most) = cutoffs_ms.unwrap_or_default();
         let at = capture.captured_at_ms;
         if (!held && at < retention) || at < most {
-            sink::delete_capture(store, &key, &bytes)?;
+            sink::delete_capture(store, &key, &plain)?;
             sweep.deleted.push(key);
         } else if key.starts_with(to) {
             sweep.kept += 1;
@@ -136,9 +139,19 @@ pub fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
+    use reproit_engine::sink::seal::{Opener, Seal, generate};
     use reproit_record::{Body, Capture, ErrorIdentity, Outcome, encode_capture};
 
     use super::*;
+
+    /// A key pair made at run time, so no private key is committed.
+    static KEYS: LazyLock<(String, String)> = LazyLock::new(generate);
+
+    fn keys() -> sink::Keys {
+        sink::Keys(Some(Opener::parse(Some(&KEYS.1)).unwrap()))
+    }
 
     fn capture(id: &str, at_ms: u64, error: Option<&str>) -> Vec<u8> {
         // Any kept check of the example works as a base.
@@ -166,7 +179,8 @@ mod tests {
             Label::Success
         };
         capture.target.outcome = Outcome::new(500, vec![], Body::Empty, error);
-        encode_capture(&capture).unwrap()
+        let seal = Seal::parse(&KEYS.0).unwrap();
+        seal.seal(&encode_capture(&capture).unwrap()).unwrap()
     }
 
     #[test]
@@ -189,9 +203,11 @@ mod tests {
                 &capture("f-new", cutoff, Some("b.rs:2")),
             )
             .unwrap();
-        let triaged_key = decode_capture(&capture("x", 0, Some("a.rs:1"))).unwrap();
+        let opened = keys().open(&capture("x", 0, Some("a.rs:1")), "x").unwrap();
+        let triaged_key = decode_capture(&opened).unwrap();
         let triaged_key = triaged_key.target.outcome.error.unwrap().key();
-        let sweep = sweep(&store, &HashSet::from([triaged_key]), Some((cutoff, 0))).unwrap();
+        let triaged = HashSet::from([triaged_key]);
+        let sweep = sweep(&store, &triaged, Some((cutoff, 0)), &mut keys()).unwrap();
         assert_eq!(sweep.moved, ["f-old"]);
         assert_eq!(sweep.deleted, ["captures/s-old.json"]);
         assert_eq!(sweep.kept, 2);
@@ -200,10 +216,19 @@ mod tests {
             ["captures/f-new.json", "captures/s-at.json"]
         );
         assert_eq!(store.list("triaged/").unwrap(), ["triaged/f-old.json"]);
+
+        let other = Opener::parse(Some(&generate().1)).unwrap();
+        let swept = super::sweep(&store, &triaged, None, &mut sink::Keys(Some(other)));
+        let text = swept.unwrap_err().to_string();
+        assert!(
+            text.contains("The key must match [sink] public_key"),
+            "{text}"
+        );
     }
 
     fn identity(frame: &str) -> String {
-        let capture = decode_capture(&capture("x", 0, Some(frame))).unwrap();
+        let opened = keys().open(&capture("x", 0, Some(frame)), "x").unwrap();
+        let capture = decode_capture(&opened).unwrap();
         capture.target.outcome.error.unwrap().key()
     }
 
@@ -239,12 +264,12 @@ mod tests {
         put("triaged/f-fixed-old.json", cutoff - 1, "fixed.rs:1");
         put("triaged/f-ignored-at.json", cutoff, "ignored.rs:1");
         // A triage update releases the captures and deletes none.
-        let update = sweep(&store, &open, None).unwrap();
+        let update = sweep(&store, &open, None, &mut keys()).unwrap();
         assert_eq!(update.released, ["f-fixed-old", "f-ignored-at"]);
         assert_eq!(update.deleted, Vec::<String>::new());
         put("triaged/f-late.json", cutoff, "ignored.rs:1");
         put("triaged/f-late-old.json", cutoff - 1, "fixed.rs:1");
-        let pruned = sweep(&store, &open, Some((cutoff, 0))).unwrap();
+        let pruned = sweep(&store, &open, Some((cutoff, 0)), &mut keys()).unwrap();
         assert_eq!(pruned.released, ["f-late"]);
         assert_eq!(
             pruned.deleted,
@@ -256,7 +281,7 @@ mod tests {
             ["captures/f-ignored-at.json", "captures/f-late.json"]
         );
         // The most days hold for an open group too.
-        let most = sweep(&store, &open, Some((0, 1))).unwrap();
+        let most = sweep(&store, &open, Some((0, 1)), &mut keys()).unwrap();
         assert_eq!(most.deleted, ["triaged/f-open.json"]);
     }
 }

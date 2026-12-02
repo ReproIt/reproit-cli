@@ -698,6 +698,7 @@ mod tests {
     use crate::redact::Redactor;
     use crate::sink::{SPOOL_RETRY, Store, Uploader};
     use crate::test_support::http_input;
+    use crate::test_support::keys;
 
     /// A recorder that makes crash captures with its own revision, which the
     /// journal's revision must replace.
@@ -713,6 +714,7 @@ mod tests {
             dir.join("spool"),
             SPOOL_RETRY,
             false,
+            Some(keys().0.clone()),
         );
         Recorder::new(
             settings,

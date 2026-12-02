@@ -9,6 +9,7 @@ mod azure;
 mod gcs;
 mod http;
 mod s3;
+pub mod seal;
 mod upload;
 
 use std::io::ErrorKind::NotFound;
@@ -32,6 +33,8 @@ pub enum SinkError {
     Request(&'static str, String, String, String, String),
     #[error("{0}")]
     Check(String),
+    #[error("{0}")]
+    Seal(String),
 }
 
 /// The result of each step of `Store::check`.
@@ -403,6 +406,7 @@ mod tests {
             endpoint: sink_endpoint.map(Into::into),
             region: region.map(Into::into),
             retention_days: None,
+            public_key: None,
         };
         let env = [
             &[("AWS_ACCESS_KEY_ID", "KEY"), ("AWS_SECRET_ACCESS_KEY", "s")],
@@ -471,6 +475,7 @@ mod tests {
             endpoint: None,
             region: None,
             retention_days: None,
+            public_key: None,
         }
     }
 

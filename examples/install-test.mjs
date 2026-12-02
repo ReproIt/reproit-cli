@@ -1,13 +1,15 @@
 // The install test of @reproit/sdk, run in a clean Node.js environment with
 // no Rust toolchain. It installs the SDK from a registry into a tiny Express
 // app, checks that npm installed only this platform's package, records a
-// request that fails, and replays it with `npx reproit check`.
+// request that fails, and replays it with `npx reproit check`. `reproit init`
+// makes the key pair that seals the capture, and check opens it with the
+// private key that init printed.
 // examples/install-test.sh runs it on each platform, and
 // examples/registry/registry.sh starts the registry.
 //
 // Usage: node install-test.mjs REGISTRY_URL [WORK_DIR]
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -89,6 +91,14 @@ const loaded = spawnSync(
 );
 if (loaded.status !== 0) throw new Error(`import("@reproit/sdk") failed: ${loaded.stderr}`);
 step(`import("@reproit/sdk") loaded the addon: ${loaded.stdout.trim()}`);
+const [initialized, report] = npm("npx", ["--no-install", "reproit", "init", "--json", "--redact", "$.email"]);
+if (initialized !== 0) throw new Error(`npx reproit init exited with ${initialized}`);
+const privateKey = JSON.parse(report).private_key;
+if (!privateKey?.startsWith("AGE-SECRET-KEY-PQ-1")) throw new Error("reproit init printed no private key");
+if (!readFileSync(join(app, "reproit.toml"), "utf8").includes("public_key = \"age1pq1")) {
+  throw new Error("reproit init wrote no public key");
+}
+step("npx reproit init wrote [sink] public_key and printed the private key");
 
 const env = { ...process.env, PORT: String(port), REPROIT_MODE: "record", REPROIT_REVISION: "0123456789abcdef0123456789abcdef01234567" };
 // Express prints the stack of the planted error. It is shown only on a failure.
@@ -114,7 +124,9 @@ try {
     if (!id) await new Promise((done) => setTimeout(done, 100));
   }
   if (!id) throw new Error(`no capture in ${captures}`);
-  step(`capture ${id} in .reproit/captures`);
+  const head = readFileSync(join(captures, `${id}.json`)).subarray(0, 21).toString();
+  if (head !== "age-encryption.org/v1") throw new Error(`capture ${id} is not sealed: ${head}`);
+  step(`capture ${id} in .reproit/captures, sealed`);
 } catch (error) {
   console.error(serverErrors);
   throw error;
@@ -122,6 +134,8 @@ try {
   server.kill();
 }
 
+// The user exports the private key that init printed.
+process.env.REPROIT_PRIVATE_KEY = privateKey;
 // A check that still fails blocks, so the CLI exits with 1.
 const [code, output] = npm("npx", ["--no-install", "reproit", "check", id, "--json"]);
 const [result] = JSON.parse(output);

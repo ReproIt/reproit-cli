@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { localConfig, localSink, readCapture } from "./keys.ts";
 import { projectWithApp, tempDir } from "./project.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -50,10 +51,12 @@ async function freePort(): Promise<number> {
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** A directory for an app run, with the SDK's dependencies. */
+/** A directory for an app run, with the SDK's dependencies, that keeps
+ * captures in the local store. */
 function appDir(name: string): string {
   const dir = tempDir(`reproit-${name}-`);
   symlinkSync(join(here, "..", "node_modules"), join(dir, "node_modules"), "junction");
+  writeFileSync(join(dir, "reproit.toml"), localConfig);
   return dir;
 }
 
@@ -79,10 +82,24 @@ async function captures(dir: string, count: number): Promise<Capture[]> {
   const folder = join(dir, ".reproit", "captures");
   for (let attempt = 0; attempt < 200; attempt += 1) {
     const files = existsSync(folder) ? readdirSync(folder).filter((f) => f.endsWith(".json")) : [];
-    if (files.length >= count) return files.map((f) => JSON.parse(readFileSync(join(folder, f), "utf8")) as Capture);
+    if (files.length >= count) return Promise.all(files.map(async (f) => JSON.parse(await readCapture(join(folder, f))) as Capture));
     await pause(50);
   }
   throw new Error(`fewer than ${count} captures in ${folder}`);
+}
+
+/** A plain copy in `dir` of the stored capture of `storeDir` that `wanted`
+ * picks, for the replay server, which reads no sealed file. */
+async function opened(storeDir: string, dir: string, wanted: (capture: Capture) => boolean): Promise<string> {
+  const folder = join(storeDir, ".reproit", "captures");
+  for (const name of readdirSync(folder)) {
+    const text = await readCapture(join(folder, name));
+    if (!wanted(JSON.parse(text) as Capture)) continue;
+    const path = join(dir, "opened-capture.json");
+    writeFileSync(path, text);
+    return path;
+  }
+  throw new Error(`no wanted capture in ${folder}`);
 }
 
 function captureOf(all: Capture[], name: string): Capture {
@@ -144,12 +161,9 @@ void test("operations started together run at the same time, with spans", async 
   assert.match(journal, /"t":"begin","id":"h0",.*?"at_us":\d+\}/);
   assert.match(journal, /"t":"end","id":"h0",.*?"at_us":\d+\}/);
 
-  const folder = join(dir, ".reproit", "captures");
-  const file = readdirSync(folder).find((f) => (JSON.parse(readFileSync(join(folder, f), "utf8")) as Capture).prefix.length === 2);
-  assert.ok(file);
   // One at a time, the first route waits for the second forever. Together,
   // both finish.
-  const replayed = await replay(dir, "overlap.ts", join(folder, file), "together");
+  const replayed = await replay(dir, "overlap.ts", await opened(dir, dir, (capture) => capture.prefix.length === 2), "together");
   // The prefix also holds the probe that waited for the app (a 404).
   assert.deepEqual(replayed.outcomes.map((o) => o.status).sort(), [200, 200, 404]);
   assert.equal(replayed.divergence, null);
@@ -247,15 +261,12 @@ void test("pg results record the table and column of each field", { skip: SKIP }
 
 void test("seeded replay runs database and cache calls live", { skip: SKIP }, async () => {
   const capture = captureOf(stored, "GET /todo/:id");
-  const folder = join(storeDir, ".reproit", "captures");
-  const file = readdirSync(folder).find((f) => readFileSync(join(folder, f), "utf8").includes('"name":"GET /todo/:id"'));
-  assert.ok(file);
   const dir = tempDir("reproit-seeded-");
   const postgres = relay(join(dir, ".s.PGSQL.5432"), pgPort);
   const redis = relay(join(dir, "redis.sock"), redisPort);
   try {
     const env = { REPROIT_SEEDED_POSTGRES: dir, REPROIT_SEEDED_DATABASE: "reproit", REPROIT_SEEDED_REDIS: join(dir, "redis.sock") };
-    const replayed = await replay(storeDir, "store.ts", join(folder, file), "serial", env);
+    const replayed = await replay(storeDir, "store.ts", await opened(storeDir, dir, (found) => found.target.id === capture.target.id), "serial", env);
     assert.equal(replayed.divergence, null);
     assert.equal(replayed.outcomes.at(-1)?.status, 200);
     assert.ok(postgres.connections() > 0 && redis.connections() > 0, "the app used the seeded sockets");
@@ -285,7 +296,7 @@ void test("replayed pg rows keep their column order", { skip: SKIP }, async () =
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
   const dir = projectWithApp(["pg", "redis"]);
   const app = join(dir, "test", "fixtures", "products.ts");
-  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n`);
+  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n${localSink}`);
   const port = await freePort();
   const env = {
     ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record",

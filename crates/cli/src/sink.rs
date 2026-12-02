@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use reproit_engine::sink::seal::Opener;
 use reproit_engine::sink::{Store, subject_key};
 use reproit_record::{Capture, decode_capture, encode_capture};
 
@@ -26,7 +27,8 @@ pub fn load(project: &Project, id: &str) -> Result<(Capture, Source), CliError> 
     }
     let store = project.store()?;
     if let Some((_, bytes)) = stored_key(&store, id)? {
-        return Ok((decode(&bytes, id)?, Source::Store));
+        let plain = Keys::default().open(&bytes, id)?;
+        return Ok((decode(&plain, id)?, Source::Store));
     }
     let checks = kept(project)?;
     let mut ids: BTreeSet<String> = checks.iter().map(|(_, c)| c.id.to_string()).collect();
@@ -88,11 +90,11 @@ pub fn stored_key(store: &Store, id: &str) -> Result<Option<(String, Vec<u8>)>, 
 
 pub fn stored(project: &Project) -> Result<Vec<Capture>, CliError> {
     let store = project.store()?;
-    let mut captures = Vec::new();
+    let (mut captures, mut keys) = (Vec::new(), Keys::default());
     for prefix in PREFIXES {
         for key in store.list(prefix)? {
             if let Some(bytes) = store.get(&key)? {
-                captures.push(decode(&bytes, &key)?);
+                captures.push(decode(&keys.open(&bytes, &key)?, &key)?);
             }
         }
     }
@@ -100,7 +102,25 @@ pub fn stored(project: &Project) -> Result<Vec<Capture>, CliError> {
     Ok(captures)
 }
 
-/// Deletes a raw capture and the subject index objects that name it.
+/// Opens sealed captures with `REPROIT_PRIVATE_KEY`. It reads the key at the
+/// first capture, so a command that finds no capture needs no key.
+#[derive(Default)]
+pub struct Keys(pub Option<Opener>);
+
+impl Keys {
+    pub fn open(&mut self, sealed: &[u8], id: &str) -> Result<Vec<u8>, CliError> {
+        let opener = match &mut self.0 {
+            Some(opener) => opener,
+            empty => empty.insert(Opener::from_env()?),
+        };
+        opener
+            .open(sealed)
+            .map_err(|error| CliError::capture(id, error))
+    }
+}
+
+/// Deletes a raw capture and the subject index objects that name it. `bytes`
+/// is the opened capture, because the sealed one hides its subjects.
 pub fn delete_capture(store: &Store, key: &str, bytes: &[u8]) -> Result<(), CliError> {
     if let Ok(capture) = decode_capture(bytes) {
         for subject in &capture.subjects {

@@ -130,7 +130,8 @@ pub fn update(project: &Project, identity: &str, args: &Args) -> Result<Triage, 
     store.put(&format!("triage/{identity}.json"), &bytes)?;
     // An open group keeps its captures out of the retention rules, and a
     // fixed or ignored one gives them back.
-    prune::sweep(&store, &prune::open_groups(&store)?, None)?;
+    let open = prune::open_groups(&store)?;
+    prune::sweep(&store, &open, None, &mut sink::Keys::default())?;
     Ok(triage)
 }
 

@@ -58,7 +58,14 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         let key = deployment_key().map_err(CliError::Usage)?;
         let key = key.ok_or(CliError::Usage(missing.into()))?;
         let redactor = Redactor::with_key(project.config.redact.clone(), Some(key));
-        let report = remove_subject(&project, &redactor, subject, args.dry_run, SUBJECT_CAPTURES)?;
+        let report = remove_subject(
+            &project,
+            &redactor,
+            subject,
+            args.dry_run,
+            SUBJECT_CAPTURES,
+            &mut crate::sink::Keys::default(),
+        )?;
         return Ok(print(json, &report, |report| {
             let verb = if report.dry_run {
                 "would remove"
@@ -109,7 +116,8 @@ pub fn remove_one(project: &Project, args: &Args) -> Result<RemoveReport, CliErr
         std::fs::remove_file(&kept_path).map_err(|e| CliError::io(kept_path.display(), &e))?;
     }
     if let Some((key, bytes)) = &stored {
-        crate::sink::delete_capture(&store, key, bytes)?;
+        let plain = crate::sink::Keys::default().open(bytes, key)?;
+        crate::sink::delete_capture(&store, key, &plain)?;
     }
     Ok(RemoveReport {
         id: id.to_owned(),
@@ -128,6 +136,7 @@ pub fn remove_subject(
     value: &str,
     dry_run: bool,
     limit: usize,
+    sealed: &mut crate::sink::Keys,
 ) -> Result<SubjectReport, CliError> {
     let mask = (!value.trim().is_empty()).then(|| redactor.mask(value));
     let hex = mask.as_deref().and_then(mask_hex).map(str::to_owned);
@@ -147,7 +156,8 @@ pub fn remove_subject(
         // A capture that expired or was removed leaves its index entry.
         if let Some((key, bytes)) = crate::sink::stored_key(&store, id.unwrap_or_default())? {
             if !dry_run {
-                crate::sink::delete_capture(&store, &key, &bytes)?;
+                let plain = sealed.open(&bytes, &key)?;
+                crate::sink::delete_capture(&store, &key, &plain)?;
             }
             removed.push(key);
         }
@@ -189,7 +199,17 @@ mod tests {
         let mut capture: Capture = decode_capture(&std::fs::read(path).unwrap()).unwrap();
         capture.id = id.to_owned().try_into().unwrap();
         capture.subjects = subjects.iter().map(|s| (*s).to_owned()).collect();
-        encode_capture(&capture).unwrap()
+        let seal = reproit_engine::sink::seal::Seal::parse(&KEYS.0).unwrap();
+        seal.seal(&encode_capture(&capture).unwrap()).unwrap()
+    }
+
+    /// A key pair made at run time, so no private key is committed.
+    static KEYS: std::sync::LazyLock<(String, String)> =
+        std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
+
+    fn keys() -> crate::sink::Keys {
+        let opener = reproit_engine::sink::seal::Opener::parse(Some(&KEYS.1)).unwrap();
+        crate::sink::Keys(Some(opener))
     }
 
     #[test]
@@ -227,14 +247,15 @@ mod tests {
         store.put(&subject_key(&other, "c"), b"").unwrap();
         std::fs::create_dir_all(project.kept_dir()).unwrap();
         std::fs::write(project.kept_path("k"), format!("{{\"email\": \"{ann}\"}}")).unwrap();
-        let refused = remove_subject(&project, &redactor, "ann@corp.io", false, 1);
+        let refused = remove_subject(&project, &redactor, "ann@corp.io", false, 1, &mut keys());
         assert!(matches!(refused, Err(CliError::Usage(m)) if m.contains("2 captures")));
         assert_eq!(
             store.list("captures/").unwrap().len(),
             2,
             "nothing is deleted"
         );
-        let report = remove_subject(&project, &redactor, "ANN@corp.io", false, 2).unwrap();
+        let report =
+            remove_subject(&project, &redactor, "ANN@corp.io", false, 2, &mut keys()).unwrap();
         assert_eq!(
             report.removed,
             ["captures/a.json", "triaged/b.json", "reproit/kept/k.json"]
@@ -251,6 +272,6 @@ mod tests {
             [subject_key(&other, "c")],
             "the other subject loses a only"
         );
-        assert!(remove_subject(&project, &redactor, " ", false, 2).is_err());
+        assert!(remove_subject(&project, &redactor, " ", false, 2, &mut keys()).is_err());
     }
 }

@@ -10,6 +10,8 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { localConfig, sinkKey } from "./keys.ts";
+
 const here = dirname(fileURLToPath(import.meta.url));
 
 interface Ended {
@@ -117,7 +119,7 @@ void test("SIGTERM (Windows: a clean exit) with a stopped sink spools the queue,
     const sinkPort = await freePort();
     writeFileSync(
       join(dir, "reproit.toml"),
-      `[app]\nstart = "node app.ts"\n\n[sink]\nkind = "s3"\nurl = "s3://captures/test"\nendpoint = "http://127.0.0.1:${sinkPort}"\n`,
+      `[app]\nstart = "node app.ts"\n\n[sink]\nkind = "s3"\nurl = "s3://captures/test"\nendpoint = "http://127.0.0.1:${sinkPort}"\n${sinkKey}`,
     );
     const port = await freePort();
     const env = { REPROIT_MODE: "record", PORT: String(port), FIXTURE_SECRET: "fixture-secret-value", AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "test" };
@@ -132,8 +134,8 @@ void test("SIGTERM (Windows: a clean exit) with a stopped sink spools the queue,
     assert.ok(ended.elapsed < 5_500, `${ended.elapsed} ms`);
     assert.equal(spooled(dir).length, 3);
 
-    // The sink works again: the local store, with no reproit.toml.
-    rmSync(join(dir, "reproit.toml"));
+    // The sink works again: the local store, with only the key in [sink].
+    writeFileSync(join(dir, "reproit.toml"), localConfig);
     const nextPort = await freePort();
     const next = start("app.ts", ["express"], dir, { ...env, PORT: String(nextPort) });
     await listening(nextPort);

@@ -121,11 +121,16 @@ fn record(dir: &Path, key: Option<&str>, logins: &[(&str, bool)]) {
     }
 }
 
+/// A key pair made at run time, so no private key is committed.
+static SEAL: std::sync::LazyLock<(String, String)> =
+    std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
+
 fn reproit(dir: &Path, args: &[&str]) -> Output {
     let output = Command::new(env!("CARGO_BIN_EXE_reproit"))
         .args(args)
         .current_dir(dir)
         .env("REPROIT_REDACT_KEY", KEY)
+        .env("REPROIT_PRIVATE_KEY", &SEAL.1)
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -144,7 +149,9 @@ fn stored(dir: &Path) -> Vec<(String, Capture)> {
         let entries = std::fs::read_dir(dir.join("sink").join(prefix)).into_iter();
         for path in entries.flatten().map(|entry| entry.unwrap().path()) {
             if path.extension().is_some_and(|ext| ext == "json") {
-                let capture = decode_capture(&std::fs::read(&path).unwrap()).unwrap();
+                let opener = reproit_engine::sink::seal::Opener::parse(Some(&SEAL.1)).unwrap();
+                let plain = opener.open(&std::fs::read(&path).unwrap()).unwrap();
+                let capture = decode_capture(&plain).unwrap();
                 let name = path.file_name().unwrap().to_string_lossy();
                 found.push((format!("{prefix}/{name}"), capture));
             }
@@ -175,8 +182,11 @@ fn now_ms() -> u64 {
 fn remove_subject_deletes_every_capture_that_holds_the_person_and_no_other() {
     let project = tempfile::tempdir().unwrap();
     let dir = project.path();
-    let config = "[app]\nstart = \"x\"\n\n[sink]\nkind = \"dir\"\nurl = \"sink\"\n\n\
-                  [redact]\nfields = [\"$.email\"]\n";
+    let config = format!(
+        "[app]\nstart = \"x\"\n\n[sink]\nkind = \"dir\"\nurl = \"sink\"\npublic_key = \"{}\"\n\n\
+         [redact]\nfields = [\"$.email\"]\n",
+        SEAL.0
+    );
     std::fs::write(dir.join("reproit.toml"), config).unwrap();
     // Alice's success is in the prefix of Bob's failure. Each process also
     // uploads the new success path of /quit, whose prefix holds the logins.
@@ -203,8 +213,8 @@ fn remove_subject_deletes_every_capture_that_holds_the_person_and_no_other() {
     // failures to triaged/.
     std::fs::create_dir_all(dir.join("reproit/kept")).unwrap();
     let kept = format!("reproit/kept/{}.json", bob.id);
-    let bob_key = format!("captures/{}.json", bob.id);
-    std::fs::copy(dir.join("sink").join(&bob_key), dir.join(&kept)).unwrap();
+    let bob_json = reproit_record::encode_capture(bob).unwrap();
+    std::fs::write(dir.join(&kept), bob_json).unwrap();
     let identity = json(&reproit(dir, &["triage", "--json"]))[0]["identity"].clone();
     reproit(
         dir,

@@ -7,7 +7,9 @@
 #
 # 1. Record against live services (Postgres, Redis, MinIO, Mailpit). The SDK
 #    uploads captures to the S3 sink in MinIO.
-# 2. Check that no secret is in any uploaded capture.
+# 2. Each uploaded capture is sealed to the key that `reproit init` made,
+#    and the opened capture holds no secret. `reproit list` without the
+#    private key fails.
 # 3. An injected SDK fault never changes an app response.
 # 4. Keep the three planted failures and one success per route. keep shrinks
 #    each one, and it refuses a capture with an unredacted email.
@@ -33,12 +35,15 @@ PORT="${PORT:-18190}"
 
 # shellcheck source=/dev/null
 source "$DIR/acceptance-app.sh"
+# shellcheck source=/dev/null
+source "$EXAMPLES/test-key.sh"
 
 pass() { echo "PASS $*"; }
 fail() { echo "FAIL $*" >&2; exit 1; }
 
 cleanup() {
   stop_app
+  restore_configs
   if [ -d "$WORK/src" ]; then
     rm -rf "${DIR:?}/src"
     cp -R "$WORK/src" "$DIR/src"
@@ -49,6 +54,7 @@ trap cleanup EXIT
 
 cd "$ROOT"
 cargo build -q -p reproit-cli
+seal_config "$DIR/reproit.toml"
 cp -R "$DIR/src" "$WORK/src"
 cd "$DIR"
 
@@ -63,7 +69,6 @@ for _ in $(seq 1 50); do
   sleep 0.2
 done
 rm -rf reproit/kept .reproit
-"$REPROIT" list --json | jq -r '.[].id' | while read -r id; do "$REPROIT" remove "$id" >/dev/null; done
 build_app
 
 export EMAIL="acceptance-$RANDOM@example.test" PASSWORD="acceptance-password-1"
@@ -96,18 +101,31 @@ FAIL_C="$(capture_id "POST /todos/undo-archive" 500 failure)"
 [ -n "$FAIL_A" ] && [ -n "$FAIL_B" ] && [ -n "$FAIL_C" ] || fail "a planted failure was not captured"
 pass "captured bug A ($FAIL_A), bug B assertion ($FAIL_B), bug C ($FAIL_C)"
 
-# --- 2. No secret in any uploaded capture -------------------------------------
-mkdir -p "$WORK/uploaded"
+# --- 2. Sealed uploads, and no secret in an opened capture --------------------
+# The raw object is ciphertext, so the secrets are looked for in the capture
+# that the CLI opens with the private key (the MCP get tool).
+mkdir -p "$WORK/uploaded" "$WORK/opened"
 jq -r '.[].id' "$WORK/list.json" | while read -r id; do
   curl -s --aws-sigv4 "aws:amz:$AWS_REGION:s3" --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
-    "$S3_ENDPOINT/captures/$APP/captures/$id.json" > "$WORK/uploaded/$id.json"
+    "$S3_ENDPOINT/captures/$APP/$RUN_PREFIX/captures/$id.json" > "$WORK/uploaded/$id.json"
+  [ "$(head -c 21 "$WORK/uploaded/$id.json")" = "age-encryption.org/v1" ] ||
+    fail "the uploaded capture $id is not sealed: $(head -c 80 "$WORK/uploaded/$id.json")"
+  printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get","arguments":{"id":"%s"}}}\n' \
+    "$id" | "$REPROIT" mcp | jq -r '.result | select(.isError == false) | .content[0].text' \
+    > "$WORK/opened/$id.json"
+  jq -e --arg id "$id" '.id == $id' "$WORK/opened/$id.json" >/dev/null || fail "cannot open $id"
 done
 for secret in "$EMAIL" "$PASSWORD" "$JWT_SECRET" "$S3_SECRET_KEY" "todo-dev-password" "eyJ"; do
-  if grep -rlF -- "$secret" "$WORK/uploaded" >/dev/null; then
+  if grep -rlF -- "$secret" "$WORK/opened" >/dev/null; then
     fail "an uploaded capture holds a secret: $secret"
   fi
 done
-pass "no redacted value appears in the $(ls "$WORK/uploaded" | wc -l | tr -d ' ') uploaded captures"
+pass "the $(ls "$WORK/uploaded" | wc -l | tr -d ' ') uploaded captures are sealed, and no redacted value appears in them when opened"
+if env -u REPROIT_PRIVATE_KEY "$REPROIT" list > "$WORK/no-key.txt" 2>&1; then
+  fail "reproit list without REPROIT_PRIVATE_KEY read the sealed captures"
+fi
+grep -q REPROIT_PRIVATE_KEY "$WORK/no-key.txt" || fail "reproit list without the key: $(cat "$WORK/no-key.txt")"
+pass "reproit list without the private key fails: $(head -1 "$WORK/no-key.txt" | cut -c1-90)"
 
 # --- 3. An SDK fault never changes an app response -----------------------------
 for fault in begin effect end sink; do
@@ -120,7 +138,7 @@ pass "injected faults (begin, effect, end, sink) left every smoke response uncha
 
 # --- 4. Keep checks -----------------------------------------------------------
 "$REPROIT" keep "$FAIL_A" "$FAIL_B" "$FAIL_C" >/dev/null
-PREFIX_BEFORE="$(jq '.prefix | length' "$WORK/uploaded/$FAIL_C.json")"
+PREFIX_BEFORE="$(jq '.prefix | length' "$WORK/opened/$FAIL_C.json")"
 PREFIX_AFTER="$(jq '.prefix | length' "reproit/kept/$FAIL_C.json")"
 [ "$PREFIX_AFTER" -lt "$PREFIX_BEFORE" ] || fail "bug C did not shrink ($PREFIX_BEFORE operations)"
 pass "kept the 3 failures; bug C shrank from $PREFIX_BEFORE to $PREFIX_AFTER prefix operations"
@@ -175,8 +193,9 @@ fix_a; fix_b; fix_c
 verdicts > "$WORK/verdicts"
 for id in $FAIL_A $FAIL_B $FAIL_C; do expect "$id" fixed; done
 for id in $SUCCESSES; do expect "$id" same; done
-"$REPROIT" check --no-build >/dev/null || fail "check failed after the fixes"
-pass "after the fixes: 3 fixed, every success same, check exits 0"
+# Kept checks are plain files, so CI checks them with no private key.
+env -u REPROIT_PRIVATE_KEY "$REPROIT" check --no-build >/dev/null || fail "check failed after the fixes"
+pass "after the fixes: 3 fixed, every success same, check exits 0 with no private key"
 
 # --- 6. Behavior change, new call, API rename ---------------------------------
 change_behavior

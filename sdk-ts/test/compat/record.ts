@@ -3,11 +3,12 @@
 // does not run them: their libraries are not dev dependencies.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { localSink, readCapture } from "../keys.ts";
 import { projectWithApp } from "../project.ts";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -36,13 +37,13 @@ async function get(url: string, deadline: number): Promise<number> {
 
 /** Starts `test/fixtures/<fixture>` in record mode in a temporary project
  * with `packages` and `args`, requests `path`, replays the capture with the real CLI,
- * and returns the stored capture. The replay must give `same`. */
+ * and returns the stored capture, opened. The replay must give `same`. */
 export async function recordThenCheck(fixture: string, packages: string[], path: string, run: { args?: string[]; env?: Record<string, string> } = {}): Promise<string> {
   const args = run.args ?? [];
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
   const dir = projectWithApp(packages);
   const app = join(dir, "test", "fixtures", fixture);
-  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${[app.replaceAll("\\", "/"), ...args].join(" ")}"\n`);
+  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${[app.replaceAll("\\", "/"), ...args].join(" ")}"\n${localSink}`);
   const port = await freePort();
   const childEnv = { ...process.env, ...run.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
   const child = spawn(process.execPath, [app, ...args], { cwd: dir, env: childEnv, stdio: ["ignore", "ignore", "inherit"] });
@@ -58,7 +59,7 @@ export async function recordThenCheck(fixture: string, packages: string[], path:
     const result = spawnSync(cli, ["check", "--json", file.replace(/\.json$/, "")], { cwd: dir, encoding: "utf8" });
     const [verdict] = JSON.parse(result.stdout) as { verdict: string; detail: string }[];
     assert.equal(verdict?.verdict, "same", verdict?.detail);
-    return readFileSync(join(folder, file), "utf8");
+    return await readCapture(join(folder, file));
   } finally {
     const exited = new Promise((resolve) => child.once("exit", resolve));
     if (child.exitCode === null && child.signalCode === null && child.kill()) await exited;

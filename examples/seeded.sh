@@ -53,6 +53,8 @@ esac
 
 # shellcheck source=/dev/null
 source "$DIR/acceptance-app.sh"
+# shellcheck source=/dev/null
+source "$EXAMPLES/test-key.sh"
 
 pass() { echo "PASS $*"; }
 fail() { echo "FAIL $*" >&2; exit 1; }
@@ -67,6 +69,7 @@ cleanup() {
     cp -R "$WORK/src" "$DIR/src"
   fi
   [ -f "$WORK/reproit.toml" ] && cp "$WORK/reproit.toml" "$DIR/reproit.toml"
+  restore_configs
   rm -rf "${WORK:?}"
 }
 trap cleanup EXIT
@@ -179,6 +182,7 @@ cd "$ROOT"
 cargo build -q -p reproit-cli
 build_app
 cp -R "$DIR/src" "$WORK/src"
+seal_config "$DIR/reproit.toml"
 cp "$DIR/reproit.toml" "$WORK/reproit.toml"
 
 # --- 1. Record ----------------------------------------------------------------

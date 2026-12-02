@@ -6,9 +6,10 @@
 #   examples/bench.sh todo-axum|todo-express [ROUNDS] [REQUESTS] [CONCURRENCY] [RATE]
 #
 # With RATE (requests per second) the load is open-loop; see bench.mjs.
-# It also prints the median process CPU per request of each mode, which is
-# steadier than p99 (see "CPU cost" in docs/design.md). The CPU time comes
-# from `ps`, which macOS gives to 10 ms.
+# Record mode seals and uploads its captures, with a key pair made for the
+# run. It also prints the median process CPU per request of each mode,
+# which is steadier than p99 (see "CPU cost" in docs/design.md). The CPU
+# time comes from `ps`, which macOS gives to 10 ms.
 set -euo pipefail
 
 APP="${1:?usage: bench.sh todo-axum|todo-express [ROUNDS] [REQUESTS] [CONCURRENCY]}"
@@ -32,12 +33,16 @@ PORT="${PORT:-18290}"
 fail() { echo "FAIL $*" >&2; exit 1; }
 # shellcheck source=/dev/null
 source "$DIR/acceptance-app.sh"
-trap 'stop_app; rm -rf "${WORK:?}"' EXIT
+# shellcheck source=/dev/null
+source "$EXAMPLES/test-key.sh"
+trap 'stop_app; restore_configs; rm -rf "${WORK:?}"' EXIT
 
 "$EXAMPLES/services/dev" >/dev/null
 eval "$("$EXAMPLES/services/dev" env)"
 curl -s -o /dev/null --aws-sigv4 "aws:amz:$AWS_REGION:s3" \
   --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" -X PUT "$S3_ENDPOINT/captures"
+(cd "$ROOT" && cargo build -q -p reproit-cli)
+seal_config "$DIR/reproit.toml"
 cd "$DIR"
 RELEASE=1 build_app
 

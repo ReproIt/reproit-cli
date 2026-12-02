@@ -45,12 +45,14 @@ reproit init
 ```
 
 `reproit init` writes `reproit.toml` with the start command from
-`package.json` or `Cargo.toml`. For Node.js it adds the register import and
-the middleware to your entry file. For Rust it makes the code edits (see
-"Rust (Axum)"). `reproit init --check` then lists each dependency as hooked,
-outside the tested versions, or not hooked, and tests the sink. It exits
-non-zero when a dependency does I/O that Repro It does not record, or when
-the sink fails, so you can run it in CI.
+`package.json` or `Cargo.toml`, and a new key pair: the public key goes in
+`[sink] public_key`, and the private key is printed one time only (see
+"Sealed captures"). For Node.js it adds the register import and the
+middleware to your entry file. For Rust it makes the code edits (see "Rust
+(Axum)"). `reproit init --check` then lists each dependency as hooked,
+outside the tested versions, or not hooked, and tests the sink and the key.
+It exits non-zero when a dependency does I/O that Repro It does not record,
+or when the sink fails, so you can run it in CI.
 
 ## First capture
 
@@ -70,16 +72,23 @@ the output to expect. Rust works the same way with `reproit` in place of
    wrote ./reproit.toml
    wrote server.js
    wrote .gitignore
+   wrote [sink] public_key in reproit.toml. The SDK seals each capture to it.
+   The private key opens the captures. It is shown only now and is not saved:
+   export REPROIT_PRIVATE_KEY='AGE-SECRET-KEY-PQ-1...'
+   Keep it in a secret store and in the CI secret REPROIT_PRIVATE_KEY. Never commit it.
    ```
 
    `init` added the register import, `import * as reproit from
    "@reproit/sdk"`, and `app.use(reproit.express())` right after
-   `const app = express()`.
+   `const app = express()`. Run the `export` line in your shell, and put the
+   key in your secret store. The commands that read captures need it.
 
-2. Choose the sink. In `reproit.toml`, set `[sink]`. For MinIO:
+2. Choose the sink. In `reproit.toml`, add the sink under the public key that
+   `init` wrote. For MinIO:
 
    ```toml
    [sink]
+   public_key = "age1pq1..."
    kind = "s3"
    url = "s3://captures/shop"
    endpoint = "http://minio:9000"
@@ -100,7 +109,14 @@ the output to expect. Rust works the same way with `reproit` in place of
      read    ok
      list    ok
      delete  ok
+     seal    ok
+     unseal  ok
    ```
+
+   `seal` writes a sealed test object, reads it back, and deletes it. It
+   fails when `public_key` is not set or not valid. `unseal` opens that
+   object with `REPROIT_PRIVATE_KEY`. When the variable is not set, the line
+   is `unseal  not tested: REPROIT_PRIVATE_KEY is not set`.
 
 3. Start the app as usual (`node server.js`). The first line is the sink
    test of the running app:
@@ -109,7 +125,8 @@ the output to expect. Rust works the same way with `reproit` in place of
    reproit: sink S3 http://minio:9000/captures: write, read, list, delete ok
    ```
 
-   Send a request that fails. The failure goes to the sink at once:
+   Send a request that fails. The failure goes to the sink at once, sealed.
+   `list` opens the captures with `REPROIT_PRIVATE_KEY`:
 
    ```sh
    npx reproit list
@@ -119,6 +136,12 @@ the output to expect. Rust works the same way with `reproit` in place of
    f-1796211026461-1e693dbb8  failure  500 POST /checkout  TypeError at server.js:11: Cannot read properties of undefined (reading 'reduce')
    s-1796211026449-03850cede  success  200 POST /checkout
    2 captures
+   ```
+
+   Without the key, `list`, `check <id>`, and `keep` stop with this error:
+
+   ```text
+   error: sink: REPROIT_PRIVATE_KEY is not set. Captures in the sink are sealed: set it to the private key that `reproit init` printed
    ```
 
 4. Replay it on your machine. No database, network, or secret is needed:
@@ -157,7 +180,8 @@ the output to expect. Rust works the same way with `reproit` in place of
        expected response $.total = 0
    ```
 
-6. Run every kept check in CI. It needs no sink and no credentials, and it
+6. Run every kept check in CI. A kept check is a plain file in the
+   repository, so this needs no sink, no credentials, and no private key. It
    exits non-zero when a kept check fails:
 
    ```yaml
@@ -178,6 +202,16 @@ the output to expect. Rust works the same way with `reproit` in place of
    ok   fixed              f-1796211026461-1e693dbb8  POST /checkout
           outcome is the kept fixed outcome
    1 checked, 0 failed
+   ```
+
+   Only a job that reads the sink (`list`, `check <id>`, `keep`, `triage`,
+   `diff`, `want`, `prune`, `remove`) needs the key and the sink credentials. Give it
+   the secret:
+
+   ```yaml
+         - run: npx reproit list
+           env:
+             REPROIT_PRIVATE_KEY: ${{ secrets.REPROIT_PRIVATE_KEY }}
    ```
 
    A lockfile made on macOS works on a Linux runner: npm installs only the
@@ -365,7 +399,8 @@ minute.
 [app]
 start = "node server.js"   # from package.json scripts.start or main
 
-[sink]                      # where captures go. Without it: .reproit/captures/
+[sink]                      # where captures go. Without kind: .reproit/captures/
+public_key = "age1pq1..."   # written by init. The SDK seals each capture to it
 kind = "s3"                 # s3, gcs, azure, or dir
 url = "s3://acme-captures/api"
 
@@ -377,6 +412,12 @@ headers = ["x-tenant"]      # more secret headers, besides the defaults
 `reproit init --redact '$.phone'` adds a rule to the defaults `$.email`,
 `$.password`, and `$.token`. It does not replace them. Secret names are
 redacted without a rule (see "What leaves your server").
+
+Without `public_key`, record mode still keeps the journal, but it writes and
+uploads no capture and prints `reproit: [sink] public_key is not set:
+captures are not uploaded or written`. A key that is not valid turns record
+mode off. Run `reproit init` again to add a key: it keeps a key that is
+there and then prints no private key.
 
 Each sink uses the standard credentials of its platform (the AWS chain, Google
 Application Default Credentials, an Azure SAS token, key, or managed
@@ -442,9 +483,9 @@ signal N ends the app. When the supervisor itself is killed, for example by
   them. Old requests are overwritten. The file is allocated when it is made.
   After a clean exit with no crash, it is deleted.
 - The spool (`spool/` in the same directory, so `.reproit/journal/spool/` by
-  default): at most 64 MiB of captures that could not be uploaded yet. The
-  SDK uploads them later and then deletes them. When it is full, the oldest
-  capture is deleted.
+  default): at most 64 MiB of sealed captures that could not be uploaded
+  yet. The SDK uploads them later and then deletes them. When it is full,
+  the oldest capture is deleted.
 
 Both hold only redacted data, and only the app user can read them (mode
 `0600`, or an owner-only ACL on Windows). When the disk is full, the SDK
@@ -465,6 +506,34 @@ never to Repro It):
   same process (at most 64, 4 MiB).
 - At startup, record mode also writes, reads, lists, and deletes one test
   object under `check/` in the sink.
+
+**Sealed captures:** the SDK encrypts each capture before it writes or
+uploads it: to every sink kind, to `.reproit/captures/`, and to the spool.
+It seals to `[sink] public_key` with age (`age-encryption.org/v1`) and its
+hybrid post-quantum recipient (ML-KEM-768 and X25519). The public key starts
+with `age1pq1`, and the private key with `AGE-SECRET-KEY-PQ-1`. A capture
+holds the clock and random values that replay needs, so a person with read
+access to the bucket could make valid tokens from a plain capture. With the
+seal, only a holder of the private key can read it. The CLI opens captures
+with `REPROIT_PRIVATE_KEY`. A capture is a standard age file, so `age -d -i
+key.txt` (age 1.3 or later) also opens it.
+
+Without the private key, a person with read access to the sink can see only:
+
+- The object names `captures/<id>.json` and `triaged/<id>.json`. The ID
+  holds the label (`f` for a failure, `s` for a success) and the capture
+  time in milliseconds.
+- The triage items `triage/<error identity>.json`, with their state and
+  assignee.
+- The requests of `reproit want` under `wanted/`, and the test objects
+  under `check/`.
+- The empty index objects `subjects/<mask>/<id>.json`. Their names are masks
+  of person identifiers. A spool file on the server also starts with the
+  object name and these masks, so that the upload can write the index.
+- The size and the time of each object.
+
+Kept checks in `reproit/kept/` are plain JSON, because you review them
+before you commit them.
 
 **Redaction** runs in the engine before anything is written to disk or sent.
 It replaces these values everywhere in the capture:
@@ -563,6 +632,7 @@ no index entry for the value: delete it by ID or let it expire.
 ## Fix a bug
 
 ```sh
+export REPROIT_PRIVATE_KEY='AGE-SECRET-KEY-PQ-1...'   # from reproit init: opens the captures
 reproit list                  # captures in the sink (npx reproit with Node.js)
 reproit diff <id>             # what separates this failure from a success
 reproit check <id>            # replay with your current code
