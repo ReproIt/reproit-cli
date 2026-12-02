@@ -1,9 +1,10 @@
 //! `reproit init`: detects the framework and writes `reproit.toml`. For Rust
 //! it also writes `clippy.toml` (the ban list that makes the compiler enforce
 //! complete capture), `build.rs` (the git revision), and offline `sqlx`
-//! builds. For TypeScript it adds the register import. It lists the
-//! dependencies it knows the SDK does not hook. For an `s3`, `gcs`, or
-//! `azure` sink it prints the bucket lifecycle rule that expires captures.
+//! builds. For TypeScript it adds the register import and the middleware of
+//! the framework. It lists the dependencies it knows the SDK does not hook.
+//! For an `s3`, `gcs`, or `azure` sink it prints the bucket lifecycle rule
+//! that expires captures.
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -316,12 +317,111 @@ fn init_node(dir: &Path, package: &str, fields: &[String]) -> Result<Init, CliEr
     };
     let entry_path = dir.join(&entry);
     let source = read(&entry_path)?;
-    if !source.contains("@reproit/sdk/register") {
-        let updated = format!("import \"@reproit/sdk/register\";\n{source}");
+    let mut updated = source.clone();
+    if !source.contains(REGISTER) {
+        updated = format!("import \"{REGISTER}\";\n{source}");
+    }
+    let used = || {
+        FRAMEWORKS
+            .iter()
+            .filter(|f| value["dependencies"].get(f.package).is_some())
+    };
+    // An app that depends on two frameworks gets the middleware of the one it creates.
+    let notes = match used().find_map(|f| with_middleware(&updated, f)) {
+        Some(text) => {
+            updated = text;
+            Vec::new()
+        }
+        None => used().map(|f| f.note).collect(),
+    };
+    if updated != source {
         std::fs::write(&entry_path, updated).map_err(|e| CliError::io(&entry, &e))?;
         written.push(entry);
     }
-    Ok((start, written, Vec::new()))
+    Ok((start, written, notes))
+}
+
+const REGISTER: &str = "@reproit/sdk/register";
+const IMPORT_SDK: &str = "import * as reproit from \"@reproit/sdk\"";
+
+/// The middleware init adds for a framework in package.json `dependencies`.
+struct Framework {
+    package: &'static str,
+    /// The calls that create the app.
+    makers: &'static [&'static str],
+    call: &'static str,
+    note: &'static str,
+}
+
+/// The SDK reads the request body as the parser receives it, so the
+/// middleware goes right after the app is created, before any body parser.
+const FRAMEWORKS: [Framework; 2] = [
+    Framework {
+        package: "express",
+        makers: &["express("],
+        call: "{app}.use(reproit.express());",
+        note: "add app.use(reproit.express()); right after the line that creates the Express \
+               app, and import * as reproit from \"@reproit/sdk\"; after the register import",
+    },
+    Framework {
+        package: "fastify",
+        makers: &["Fastify(", "fastify("],
+        call: "await {app}.register(reproit.fastify);",
+        note: "add await app.register(reproit.fastify); right after the line that creates the \
+               Fastify app, and import * as reproit from \"@reproit/sdk\"; after the register \
+               import",
+    },
+];
+
+/// The entry with the SDK import and the middleware after the one statement
+/// that creates the app. Unchanged when the middleware is there. `None` when
+/// there is not exactly one such statement.
+fn with_middleware(source: &str, framework: &Framework) -> Option<String> {
+    let (_, marker) = framework.call.split_once('(')?;
+    if source.contains(marker.trim_end_matches(')')) {
+        return Some(source.to_owned());
+    }
+    let mut lines: Vec<String> = source.split_inclusive('\n').map(str::to_owned).collect();
+    let app = |(i, line): (usize, &String)| Some((i, app_name(line, framework.makers)?));
+    let found: Vec<_> = lines.iter().enumerate().filter_map(app).collect();
+    let [(start, ref name)] = found[..] else {
+        return None;
+    };
+    // The statement ends on the line that closes its parentheses.
+    let (mut opened, mut closed) = (0, 0);
+    let end = start
+        + lines[start..].iter().position(|line| {
+            opened += line.matches('(').count();
+            closed += line.matches(')').count();
+            closed >= opened
+        })?;
+    if !lines[end].ends_with('\n') {
+        lines[end].push('\n');
+    }
+    let indent = lines[start].len() - lines[start].trim_start().len();
+    let call = framework.call.replace("{app}", name);
+    lines.insert(end + 1, format!("{}{call}\n", &lines[start][..indent]));
+    if !source.contains(IMPORT_SDK) {
+        let register = lines.iter().position(|line| line.contains(REGISTER));
+        lines.insert(register.map_or(0, |i| i + 1), format!("{IMPORT_SDK};\n"));
+    }
+    Some(lines.concat())
+}
+
+/// The name `app` in `const app = express();`, `let app: T = Fastify({`, or
+/// `export const app = ...`, when the line calls one of `makers`.
+fn app_name(line: &str, makers: &[&str]) -> Option<String> {
+    let (declared, value) = line.split_once('=')?;
+    let value = value.trim_start();
+    if !makers.iter().any(|maker| value.starts_with(maker)) {
+        return None;
+    }
+    let declared = declared.trim().trim_start_matches("export ");
+    let keywords = ["const ", "let ", "var "];
+    let name = keywords.iter().find_map(|k| declared.strip_prefix(k))?;
+    let name = name.split(':').next()?.trim();
+    let identifier = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    (!name.is_empty() && name.chars().all(identifier)).then(|| name.to_owned())
 }
 
 fn ignore_local_store(dir: &Path) -> Result<Vec<String>, CliError> {
@@ -485,5 +585,74 @@ mod tests {
         assert_eq!(dependencies_in(prisma, UNHOOKED_NODE), ["@prisma/client"]);
         let adapter = r#"{"dependencies": {"@prisma/client": "7", "@prisma/adapter-pg": "7"}}"#;
         assert_eq!(dependencies_in(adapter, UNHOOKED_NODE), [] as [&str; 0]);
+    }
+
+    /// Runs init on a project with `dependencies` and `server.js`, and
+    /// returns the entry it left and the notes.
+    fn init_entry(dependencies: &Value, entry: &str) -> (String, Vec<&'static str>) {
+        let dir = tempfile::tempdir().unwrap();
+        let package = json!({ "main": "server.js", "dependencies": dependencies });
+        let package = package.to_string();
+        std::fs::write(dir.path().join("server.js"), entry).unwrap();
+        let (_, _, notes) = init_node(dir.path(), &package, &[]).unwrap();
+        (
+            std::fs::read_to_string(dir.path().join("server.js")).unwrap(),
+            notes,
+        )
+    }
+
+    #[test]
+    fn init_adds_the_express_middleware_right_after_the_app_is_created() {
+        let entry = "import express from \"express\";\n\nconst app = express();\n\
+                     app.use(express.json());\n";
+        let (entry, notes) = init_entry(&json!({ "express": "^5.1.0" }), entry);
+        assert_eq!(
+            entry,
+            "import \"@reproit/sdk/register\";\nimport * as reproit from \"@reproit/sdk\";\n\
+             import express from \"express\";\n\nconst app = express();\n\
+             app.use(reproit.express());\napp.use(express.json());\n"
+        );
+        assert_eq!(notes, [] as [&str; 0]);
+    }
+
+    #[test]
+    fn init_adds_the_fastify_plugin_after_a_creation_over_several_lines() {
+        let entry = "import \"@reproit/sdk/register\";\nimport Fastify from \"fastify\";\n\n\
+                     async function main() {\n  const server: FastifyInstance = Fastify({\n    \
+                     logger: true,\n  });\n  server.get(\"/\", () => \"ok\");\n}";
+        let (dependencies, express) = (json!({ "fastify": "5", "express": "5" }), "express(");
+        let (entry, notes) = init_entry(&dependencies, entry);
+        assert_eq!(
+            entry,
+            "import \"@reproit/sdk/register\";\nimport * as reproit from \"@reproit/sdk\";\n\
+             import Fastify from \"fastify\";\n\nasync function main() {\n  \
+             const server: FastifyInstance = Fastify({\n    logger: true,\n  });\n  \
+             await server.register(reproit.fastify);\n  server.get(\"/\", () => \"ok\");\n}"
+        );
+        assert!(notes.is_empty() && !entry.contains(express));
+    }
+
+    #[test]
+    fn init_never_adds_the_middleware_twice() {
+        let entry = "import \"@reproit/sdk/register\";\nimport * as reproit from \"@reproit/sdk\";\n\
+                     const app = express();\napp.use(reproit.express());\n";
+        let (once, notes) = init_entry(&json!({ "express": "5" }), entry);
+        assert_eq!((once.as_str(), notes), (entry, Vec::new()));
+    }
+
+    #[test]
+    fn init_writes_no_middleware_without_exactly_one_app_creation() {
+        let (express, fastify) = (json!({ "express": "5" }), json!({ "fastify": "5" }));
+        let none = "import { app } from \"./app.js\";\napp.listen(3000);\n";
+        let (entry, notes) = init_entry(&express, none);
+        assert_eq!(entry, format!("import \"@reproit/sdk/register\";\n{none}"));
+        assert_eq!(notes, [FRAMEWORKS[0].note]);
+        let two = "const a = Fastify();\nconst b = fastify();\n";
+        let (entry, notes) = init_entry(&fastify, two);
+        assert!(!entry.contains("reproit.fastify") && notes == [FRAMEWORKS[1].note]);
+        let unclosed = "const app = express(\n";
+        assert!(!init_entry(&express, unclosed).0.contains("reproit.express"));
+        let (entry, notes) = init_entry(&json!({ "koa": "2" }), none);
+        assert!(!entry.contains("@reproit/sdk\"") && notes.is_empty());
     }
 }
