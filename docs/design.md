@@ -944,7 +944,9 @@ Done when:
   form, or native per-call bookkeeping, measured as CPU per request.
 - Move the per-call bookkeeping of the Node.js record path into native code,
   and measure it against the decision 47 baseline (Express +10.2% p99, about
-  500 us, at concurrency 8 on Node.js 26).
+  500 us, at concurrency 8 on Node.js 26). Include the journal redaction
+  calls (decision 120): fewer native calls per request, with the masking
+  still in the engine (decision 111).
 
 ## Decisions log
 
@@ -2123,6 +2125,10 @@ for each.
     journal privacy requirement. Further cuts need a design change, for
     example masking known secrets in JavaScript with masks the engine gives,
     which decision 111 rules out today.
+    **Closed.** The owner accepted about 27 us for Express. The reason is
+    journal privacy. Decision 111 stays: redaction lives in one place, the
+    engine. The backlog item for native Node.js bookkeeping now also covers
+    the journal redaction calls.
 121. **The prefix regression test runs in the project, as decision 102
     asks.** On Windows, `test/prefix.test.ts` (decision 89) replayed its
     fixture from `sdk-ts/test`, which the AppContainer cannot read, so it
