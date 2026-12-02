@@ -84,9 +84,17 @@ impl Response {
     }
 }
 
-impl Client {
-    pub fn new(inner: reqwest::Client) -> Client {
+/// A configured `reqwest` client, for example one with timeouts.
+impl From<reqwest::Client> for Client {
+    fn from(inner: reqwest::Client) -> Client {
         Client { inner }
+    }
+}
+
+impl Client {
+    /// As `reqwest::Client::new`, so `init` can change only the path.
+    pub fn new() -> Client {
+        Client::default()
     }
 
     pub fn builder() -> ClientBuilder {

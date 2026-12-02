@@ -19,7 +19,7 @@ impl Mailer {
             .timeout(REQUEST_TIMEOUT)
             .build()?;
         Ok(Self {
-            http: Client::new(inner),
+            http: Client::from(inner),
             base_url,
         })
     }

@@ -66,7 +66,7 @@ impl Storage {
         secret_key: &str,
     ) -> Result<Self, reqwest::Error> {
         Ok(Self {
-            http: Client::new(
+            http: Client::from(
                 reqwest::Client::builder()
                     .timeout(REQUEST_TIMEOUT)
                     .build()?,

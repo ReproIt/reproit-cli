@@ -24,7 +24,7 @@ const ENV_SECRET: &str = "env-api-5ecret-42";
 async fn login(headers: HeaderMap, body: String) -> (StatusCode, String) {
     let api = reproit::env::var("PRIVACY_API_TOKEN").unwrap_or_default();
     let upstream = reproit::env::var("PRIVACY_UPSTREAM").unwrap_or_default();
-    let client = reproit::http::Client::new(reqwest::Client::new());
+    let client = reproit::http::Client::from(reqwest::Client::new());
     let url = format!("{upstream}/check?key={api}");
     let response = client
         .request(reqwest::Method::GET, &url)

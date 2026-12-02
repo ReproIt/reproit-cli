@@ -12,15 +12,21 @@ database, or secrets, and tells you `still_fails` or `fixed`.
 
 ## Install
 
-Node.js 22.18 or later. The package carries the engine and the `reproit`
-command, prebuilt for Linux (x64 and arm64, glibc and musl), macOS (x64 and
-arm64), and Windows (x64), so no Rust toolchain is needed. Until the first
-release is on npm, install the packed file:
+Node.js 22.18 or later:
 
 ```sh
-npm install ./reproit-sdk-0.1.0.tgz
+npm install @reproit/sdk
 npx reproit init
 ```
+
+npm installs the engine and the `reproit` command for your platform only
+(Linux x64 and arm64 with glibc or musl, macOS x64 and arm64, Windows x64),
+so no Rust toolchain is needed. They come in an optional dependency,
+`@reproit/sdk-<platform>`, of about 16 to 19 MiB. If you install with
+`--omit=optional`, or copy `node_modules` from another platform, run `npm
+install --include=optional`. Until the first release is on npm, install
+from the registry that your team was given: `npm install @reproit/sdk
+--registry <url>`.
 
 Rust. The crate is not on crates.io yet:
 
@@ -35,14 +41,20 @@ reproit init
 ```
 
 `reproit init` writes `reproit.toml` with the start command from
-`package.json` or `Cargo.toml`. For Node.js it adds the register import to
-your entry file. For Rust it writes `clippy.toml` and a `build.rs`.
+`package.json` or `Cargo.toml`. For Node.js it adds the register import and
+the middleware to your entry file. For Rust it makes the code edits (see
+"Rust (Axum)"). `reproit init --check` then lists each dependency as hooked,
+outside the tested versions, or not hooked, and tests the sink. It exits
+non-zero when a dependency does I/O that Repro It does not record, or when
+the sink fails, so you can run it in CI.
 
 ## Node.js (Express or Fastify)
 
 The SDK is an ES module (`"type": "module"` in your `package.json`). Import
-it first in your entry file, then add the middleware. Recording is the
-default mode once the SDK loads. `REPROIT_MODE=off` turns it off.
+it first in your entry file, then add the middleware right after you create
+the app, before `express.json()` or any other body parser. Otherwise Repro It
+records an empty request body. `reproit init` adds these lines. Recording is
+the default mode once the SDK loads. `REPROIT_MODE=off` turns it off.
 
 ```ts
 import "@reproit/sdk/register";
@@ -64,11 +76,28 @@ import { PrismaPg } from "@prisma/adapter-pg";
 const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }) });
 ```
 
+When a hooked library changes so that the SDK cannot patch it, the app runs
+unchanged. The SDK logs one warning, for example `reproit: warning: pg 9.0.0
+is not hooked: it has no Client.prototype.query. Captures are incomplete.`,
+and marks the captures `incomplete`.
+
 ## Rust (Axum)
 
-Every call that leaves the process goes through a `reproit` wrapper.
-`reproit init` writes a `clippy.toml` that bans the raw calls, so
-`cargo clippy` shows each one you missed.
+Every call that leaves the process goes through a `reproit` wrapper. Run
+`reproit init` in the project directory. It adds the `reproit` dependency,
+`build.rs`, and `clippy.toml`, puts `reproit::init!()` first in `main`, and
+adds `reproit::log::Layer` to your tracing subscriber. Then it changes each
+call that the clippy ban list reports to its wrapper: the `sqlx`, `redis`,
+`reqwest`, `jsonwebtoken`, and `argon2` types, `std::env::var`,
+`tokio::spawn`, `axum::serve`, and the clock and randomness. The wrappers
+have the same names as the raw crates, so the rest of your code stays as it
+is.
+
+`init` shows the diff and asks before it changes a file. `--dry-run` only
+shows the diff, and `--yes` applies it without a question. It lists each
+call that it cannot change, by file and line, and exits non-zero: edit those
+yourself. After that, `cargo clippy` shows each new call that goes around a
+hook. The result looks like this:
 
 ```rust
 use reproit::{redis, sqlx};
@@ -78,20 +107,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     reproit::init!();
     tracing_subscriber::registry().with(reproit::log::Layer).init();
     let db = sqlx::PgPool::connect(&reproit::env::var("DATABASE_URL")?).await?;
-    let cache = redis::Client::open(&reproit::env::var("REDIS_URL")?)?.connection().await?;
+    let cache = redis::Client::open(reproit::env::var("REDIS_URL")?.as_str())?
+        .get_multiplexed_async_connection()
+        .await?;
     let http = reproit::http::Client::default();
     let app = Router::new()
         .route("/items", get(list))
-        .with_state(AppState { db, cache, http })
-        .layer(reproit::Layer::new());
-    reproit::serve("0.0.0.0:8080", app).await?;
+        .with_state(AppState { db, cache, http });
+    // Adds reproit::Layer. In replay it binds no port.
+    let listener = reproit::net::TcpListener::bind("0.0.0.0:8080").await?;
+    reproit::serve(listener, app).await?;
     Ok(())
 }
 
 async fn list(State(state): State<AppState>) -> Result<Json<Vec<Item>>, AppError> {
-    let items = sqlx::query("SELECT id, name, stock FROM items WHERE stock > $1")
+    let items = sqlx::query_as::<_, Item>("SELECT id, name, stock FROM items WHERE stock > $1")
         .bind(0_i64)
-        .fetch_all::<Item>(&state.db)
+        .fetch_all(&state.db)
         .await?;
     Ok(Json(items))
 }
@@ -99,16 +131,17 @@ async fn list(State(state): State<AppState>) -> Result<Json<Vec<Item>>, AppError
 
 | Instead of | Use |
 |---|---|
-| `sqlx::PgPool`, `sqlx::query` | `reproit::sqlx::PgPool`, `reproit::sqlx::query(..).bind(..).fetch_all::<T>(&pool)` (rows decode with `serde`) |
-| `redis::Client` | `reproit::redis::Client`, `reproit::redis::cmd("GET").arg(key).query::<T>(&mut conn)` |
+| `sqlx::PgPool`, `query`, `query_as`, `PgRow` | `reproit::sqlx::...` with the same names. `query_as::<_, T>` decodes rows with `serde`, and `PgRow::get` takes a column name |
+| `redis::Client`, `redis::cmd` | `reproit::redis::Client`, `reproit::redis::cmd(..).arg(..).query_async::<T>(&mut conn)` |
 | `reqwest::Client` | `reproit::http::Client` |
+| `tokio::net::TcpListener` | `reproit::net::TcpListener` |
 | `std::env::var` | `reproit::env::var` |
 | `SystemTime::now`, `Instant::now`, `chrono::Utc::now` | `reproit::time::now`, `reproit::time::Instant::now`, `reproit::time::utc` |
 | `tokio::time::sleep`, `interval`, `timeout` | `reproit::time::sleep`, `interval`, `timeout` |
 | `rand`, `Uuid::new_v4` | `reproit::rand::u64`, `reproit::rand::fill`, `reproit::uuid::new_v4` |
 | `tokio::spawn` | `reproit::spawn` |
-| `jsonwebtoken`, `argon2` | `reproit::crypto::jwt_encode`, `jwt_decode`, `argon2_hash`, `argon2_verify` |
-| `axum::serve` | `reproit::serve` |
+| `jsonwebtoken`, `argon2` | `reproit::crypto::encode`, `decode`, `EncodingKey`, `DecodingKey`, `Argon2` |
+| `axum::serve` | `reproit::serve` (it adds `reproit::Layer`) |
 
 ## Supported libraries
 
@@ -207,6 +240,30 @@ Each sink uses the standard credentials of its platform (the AWS chain, Google
 Application Default Credentials, an Azure SAS token, key, or managed
 identity). Credential headers, environment values, and the `[redact]` fields
 are masked before anything is written to disk or sent.
+
+MinIO or another S3-compatible store needs its endpoint:
+
+```toml
+[sink]
+kind = "s3"
+url = "s3://captures/myapp"
+endpoint = "http://minio:9000"   # or set AWS_ENDPOINT_URL_S3 or AWS_ENDPOINT_URL
+```
+
+Set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. The region comes from
+`[sink] region`, then `AWS_REGION`, then `AWS_DEFAULT_REGION`, else
+`us-east-1`. `AWS_ENDPOINT_URL_S3` is the standard AWS variable, so the AWS
+SDK in your app reads it too. The engine carries the Mozilla root
+certificates, so a slim image needs no CA package for an HTTPS sink.
+
+At startup, record mode tests the sink once in the background and prints one
+line, for example `reproit: sink S3 http://minio:9000/captures: write, read,
+list, delete ok`. A sink error names the host, the bucket, the operation,
+and the status, with a hint:
+
+```text
+S3 LIST https://s3.us-east-1.amazonaws.com/captures/myapp/captures/: 403 InvalidAccessKeyId. For MinIO or another S3-compatible store, set [sink] endpoint.
+```
 
 To keep crashes that kill the process, start the app with the supervisor:
 

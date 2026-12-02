@@ -778,7 +778,7 @@ diff --color -ruN a/src/mail.rs b/src/mail.rs
 -            .timeout(REQUEST_TIMEOUT)
 -            .build()?;
          Ok(Self {
--            http: Client::new(inner),
+-            http: Client::from(inner),
 +            http: reqwest::Client::builder()
 +                .timeout(REQUEST_TIMEOUT)
 +                .build()?,
@@ -983,7 +983,7 @@ diff --color -ruN a/src/storage.rs b/src/storage.rs
          secret_key: &str,
      ) -> Result<Self, reqwest::Error> {
          Ok(Self {
--            http: Client::new(
+-            http: Client::from(
 -                reqwest::Client::builder()
 -                    .timeout(REQUEST_TIMEOUT)
 -                    .build()?,
