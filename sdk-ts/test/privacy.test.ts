@@ -4,13 +4,14 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+
+import { tempDir } from "./project.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TOKEN = "tok-auth-9f8e7d6c";
@@ -59,7 +60,7 @@ function files(dir: string): string[] {
 /** Runs the app with `config`, sends `work`, then ends it with code 0.
  * Returns the files left in the journal directory with their bytes. */
 async function run(config: string, work: (port: number, dir: string) => Promise<void>): Promise<Map<string, Buffer>> {
-  const dir = mkdtempSync(join(tmpdir(), "reproit-privacy-"));
+  const dir = tempDir("reproit-privacy-");
   writeFileSync(join(dir, "reproit.toml"), config);
   const port = await freePort();
   const stub = await upstream();

@@ -390,11 +390,20 @@ mod tests {
         let started = Instant::now();
         uploader.drain(UPLOAD_DRAIN);
         let elapsed = started.elapsed();
-        eprintln!("drain of a stopped sink took {elapsed:?}");
+        // After the wait, the drain writes each capture to the spool. The
+        // design bounds the wait, not the disk: on the Windows VM one spool
+        // file with its owner-only ACL took about 40 ms (decision 122).
+        let other = Spool::new(dir.path().join("timing"));
+        let writing = Instant::now();
+        for index in 0..UPLOAD_CAPTURES {
+            assert!(other.write(&format!("captures/{index}.json"), b"{}").0);
+        }
+        let writing = writing.elapsed();
+        eprintln!("drain of a stopped sink took {elapsed:?}, spool writes {writing:?}");
         assert!(elapsed >= UPLOAD_DRAIN, "{elapsed:?}");
         assert!(
-            elapsed < UPLOAD_DRAIN + Duration::from_millis(300),
-            "{elapsed:?}"
+            elapsed < UPLOAD_DRAIN + writing + Duration::from_millis(300),
+            "{elapsed:?}, spool writes {writing:?}"
         );
         assert_eq!(files(&spool), UPLOAD_CAPTURES);
         assert_eq!(uploader.spooled(), UPLOAD_CAPTURES as u64);

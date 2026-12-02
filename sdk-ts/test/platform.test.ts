@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
+
+import { tempDir } from "./project.ts";
 
 import { binary, platform, PLATFORMS } from "../src/platform.ts";
 
@@ -18,7 +17,7 @@ void test("the developer build has the addon and the CLI for this platform", () 
 });
 
 void test("a missing binary gives one error that names the platform", () => {
-  const empty = mkdtempSync(join(tmpdir(), "reproit-platform-"));
+  const empty = tempDir("reproit-platform-");
   assert.throws(() => binary("addon", empty), (error: Error) => {
     assert.match(error.message, new RegExp(`no engine addon for ${platform()}\\.`));
     assert.match(error.message, /Prebuilt platforms: linux-x64-gnu, .*win32-x64\./);

@@ -6,16 +6,19 @@
 // (`sdk-ts/native/examples/replay_server.rs`). Needs `npm run build:native`.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
 import { connect, createServer, type Server } from "node:net";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { tempDir } from "./project.ts";
+
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..");
-const server = join(root, "target", "debug", "examples", "replay_server");
+const target = process.env.CARGO_TARGET_DIR ?? join(root, "target");
+const exe = process.platform === "win32" ? ".exe" : "";
+const server = join(target, "debug", "examples", `replay_server${exe}`);
 const TOKEN = "seeded-test-token";
 
 /** A call in the record format: `{kind, call}`. */
@@ -49,7 +52,7 @@ const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
 /** A directory for an app run, with the SDK's dependencies. */
 function appDir(name: string): string {
-  const dir = mkdtempSync(join(tmpdir(), `reproit-${name}-`));
+  const dir = tempDir(`reproit-${name}-`);
   symlinkSync(join(here, "..", "node_modules"), join(dir, "node_modules"), "junction");
   return dir;
 }
@@ -247,7 +250,7 @@ void test("seeded replay runs database and cache calls live", { skip: SKIP }, as
   const folder = join(storeDir, ".reproit", "captures");
   const file = readdirSync(folder).find((f) => readFileSync(join(folder, f), "utf8").includes('"name":"GET /todo/:id"'));
   assert.ok(file);
-  const dir = mkdtempSync(join(tmpdir(), "reproit-seeded-"));
+  const dir = tempDir("reproit-seeded-");
   const postgres = relay(join(dir, ".s.PGSQL.5432"), pgPort);
   const redis = relay(join(dir, "redis.sock"), redisPort);
   try {

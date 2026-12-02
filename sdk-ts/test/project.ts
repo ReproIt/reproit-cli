@@ -1,12 +1,34 @@
 // A temporary project for the tests that replay with the real CLI. The
 // Windows AppContainer reads only the project (decision 43), so the fixture
 // app, the SDK, and the packages it imports are copied into it.
-import { cpSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+const made: string[] = [];
+
+/** A temporary directory that is deleted when the test process exits. Each
+ * app run leaves a 256 MiB journal there, which Windows allocates in full,
+ * so the folders the tests left filled the disk of the Windows VM. */
+export function tempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  made.push(dir);
+  return dir;
+}
+
+process.on("exit", () => {
+  // Windows cannot delete the working directory of a live process.
+  process.chdir(tmpdir());
+  for (const dir of made) {
+    // A linked `node_modules` is the SDK's own: remove the link, not its files.
+    const link = join(dir, "node_modules");
+    if (existsSync(link) && lstatSync(link).isSymbolicLink()) unlinkSync(link);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
 
 /** The installed package directories that `names` need at run time, from
  * their `dependencies` and the optional ones that are installed. Each one is
@@ -41,7 +63,7 @@ function packageClosure(names: string[]): Set<string> {
  * AppContainer reads only the project (decision 43), so nothing may load
  * from outside it. */
 export function projectWithApp(): string {
-  const dir = mkdtempSync(join(tmpdir(), "reproit-sdk-project-"));
+  const dir = tempDir("reproit-sdk-project-");
   for (const part of ["package.json", "src", "native", join("test", "fixtures")]) {
     cpSync(join(sdk, part), join(dir, part), { recursive: true });
   }

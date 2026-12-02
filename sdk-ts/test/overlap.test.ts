@@ -3,10 +3,11 @@
 // the prefix missed it and seeded replay gave a false `fixed`. Drives the
 // buffer with the real engine in record mode. Needs `npm run build:native`.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { mock, test } from "node:test";
+
+import { tempDir } from "./project.ts";
 
 import type { Finished } from "../src/buffer.ts";
 
@@ -15,7 +16,7 @@ interface Captured {
   target: { id: string; span: { start_us: number; end_us: number } };
 }
 
-const dir = mkdtempSync(join(tmpdir(), "reproit-overlap-"));
+const dir = tempDir("reproit-overlap-");
 process.chdir(dir);
 process.env.REPROIT_MODE = "record";
 // Before the SDK loads, so its saved real `setTimeout` is the mock.

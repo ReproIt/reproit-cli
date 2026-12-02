@@ -2136,3 +2136,24 @@ for each.
     the fixtures, and the needed packages into the temporary project is now
     `test/project.ts`, used by both tests, and the prefix test waits up to
     60 seconds for a fresh copy to start.
+122. **The drain test allows for the time the spool writes take.** On the
+    Windows VM, `drain_spools_what_cannot_upload_after_the_limit` took 5.62
+    to 5.77 s in three runs alone, against 5.3 s (the 5 s drain plus a
+    300 ms margin). Those runs had a nearly full disk (decision 123). The
+    wait itself ends at 5 s as specified. What follows it is the spool
+    writes, one new file with an owner-only ACL (decision 112) for each
+    capture left, and "Upload" bounds the wait, not the disk. The test now
+    times the same 16 writes to another spool and adds that time to its
+    bound, so it still fails if the drain waits past its limit. With free
+    disk the three runs alone took 5.04 to 5.05 s, with 40 to 42 ms of
+    spool writes. The product is unchanged.
+123. **The TypeScript tests delete their temporary folders, and find the
+    test server on Windows.** Each app run in a test leaves a 256 MiB
+    journal (decision 84), which Windows allocates in full. Six test files
+    left their folders, so repeated runs filled the disk of the Windows VM,
+    and the journal and seeded tests then failed with "not enough space".
+    `tempDir` in `test/project.ts` now makes each folder and deletes it when
+    the test process exits, and removes a linked `node_modules` as a link.
+    `seeded.test.ts` looked for `replay_server` without `.exe`. On the
+    Windows VM the suite now passes 29 of 31. The other 2 need Docker,
+    which the VM does not have, and pass on macOS and Linux.

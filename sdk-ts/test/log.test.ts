@@ -3,13 +3,14 @@
 // frames are never the app's. Needs `npm run build:native`.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { tempDir } from "./project.ts";
 
 import pino from "pino";
 import winston from "winston";
@@ -18,7 +19,7 @@ import { install } from "../src/hooks/log.ts";
 import { failureFor, newContext, operations, type OpContext } from "../src/mode.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const dir = mkdtempSync(join(tmpdir(), "reproit-log-"));
+const dir = tempDir("reproit-log-");
 const APP = "export function fromApp(work) { return work(); }\n";
 writeFileSync(join(dir, "app.mjs"), APP);
 // A library the app installed: not app code either.
@@ -153,9 +154,9 @@ function noted(cwd: string): unknown {
 }
 
 void test("register installs the log hooks unless [capture] error_logs is false", () => {
-  const on = mkdtempSync(join(tmpdir(), "reproit-log-on-"));
+  const on = tempDir("reproit-log-on-");
   assert.equal((noted(on) as { error_type: string }).error_type, "error_log");
-  const off = mkdtempSync(join(tmpdir(), "reproit-log-off-"));
+  const off = tempDir("reproit-log-off-");
   writeFileSync(join(off, "reproit.toml"), '[app]\nstart = "node app.ts"\n\n[capture]\nerror_logs = false\n');
   assert.equal(noted(off), null);
 });
