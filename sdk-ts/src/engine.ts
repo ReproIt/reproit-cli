@@ -37,12 +37,22 @@ interface Native {
 
 export const SDK_VERSION = "0.1.0";
 
-function load(): Native {
-  const require = createRequire(import.meta.url);
-  return require(binary("addon")) as Native;
+/** The addon, or why it did not load. A missing optional platform package
+ * must not stop the app: `init` then turns recording off. Any call to the
+ * stand-in throws, so a path that `init` missed fails loudly. */
+function load(): { native: Native; addonError?: string } {
+  try {
+    return { native: createRequire(import.meta.url)(binary("addon")) as Native };
+  } catch (error) {
+    const addonError = (error as Error).message;
+    const fail = (): never => {
+      throw new Error(addonError);
+    };
+    return { native: new Proxy({} as Native, { get: () => fail }), addonError };
+  }
 }
 
-export const native: Native = load();
+export const { native, addonError } = load();
 
 export type Mode = "record" | "replay" | "off";
 
