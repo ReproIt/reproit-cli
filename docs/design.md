@@ -1020,8 +1020,6 @@ Done when:
   to the hooked list.
 - Run `.github/workflows/compat.yml` on GitHub. Every entry passed locally
   with the same runner, but the workflow itself has not run.
-- A mask with the shape of a password hash string, so a Rust app that
-  parses a masked `password_hash` row with `PasswordHash::new` replays.
 - Triage groups by error identity, which holds the line, so an edit above
   the throw starts a new group. Decide whether `triage` merges them
   (decision 162).
