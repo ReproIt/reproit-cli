@@ -249,6 +249,13 @@ fn redact_fields(given: &[String]) -> Result<Vec<String>, CliError> {
 const NO_START: &str = "reproit.toml has no start command: add start = \"<the command that \
                         starts your server>\" under [app]";
 
+/// Without `[sink]` captures stay in `.reproit/captures/`, which a server
+/// in a container loses, so the file shows where to set one.
+const SINK_EXAMPLE: &str = "# Where captures go. Without [sink]: .reproit/captures/ on this machine.\n\
+                            # [sink]\n# kind = \"s3\"   # s3, gcs, azure, or dir\n\
+                            # url = \"s3://my-bucket/my-app\"\n\
+                            # endpoint = \"http://minio:9000\"   # MinIO and other S3 stores\n\n";
+
 /// `reproit.toml`. Without a start command it has no `start` line, so the
 /// user adds the right one instead of finding a wrong guess later.
 fn config_text(build: Option<&str>, start: Option<&str>, fields: &[String]) -> String {
@@ -259,7 +266,7 @@ fn config_text(build: Option<&str>, start: Option<&str>, fields: &[String]) -> S
     let (build, start) = (line("build", build), line("start", start));
     let fields = toml::Value::from(fields.to_vec());
     format!(
-        "[app]\n{build}{start}port = 8080\n\n[compare]\nignore = []\n\n[redact]\n\
+        "[app]\n{build}{start}\n{SINK_EXAMPLE}[compare]\nignore = []\n\n[redact]\n\
          fields = {fields}\n"
     )
 }
@@ -609,13 +616,18 @@ mod tests {
         };
         assert_eq!(run(&args, true).unwrap(), ExitCode::SUCCESS);
         let config = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
-        assert!(config.starts_with("[app]\nport = 8080\n"), "{config}");
+        assert!(
+            config.starts_with("[app]\n\n# Where captures go."),
+            "{config}"
+        );
         let with_start = config.replace("[app]\n", "[app]\nstart = \"node app.js\"\n");
         assert!(Config::parse(&with_start, "t").is_ok());
         assert_eq!(
             config_text(Some("cargo build"), Some("./target/debug/a \"b\""), &[]),
-            "[app]\nbuild = \"cargo build\"\nstart = './target/debug/a \"b\"'\nport = 8080\n\n\
-             [compare]\nignore = []\n\n[redact]\nfields = []\n"
+            format!(
+                "[app]\nbuild = \"cargo build\"\nstart = './target/debug/a \"b\"'\n\n\
+                 {SINK_EXAMPLE}[compare]\nignore = []\n\n[redact]\nfields = []\n"
+            )
         );
     }
 
