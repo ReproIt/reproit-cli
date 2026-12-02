@@ -51,7 +51,12 @@ impl Matcher {
             ));
         };
         let (kind, key) = (call.kind(), call.key());
-        let free = |s: &&mut Slot| !s.used && s.effect.kind() == kind && s.effect.call_key == key;
+        // A timer's key is its kind only, so it also needs the same delay: a
+        // driver's idle timer (pg's pool) must not take the app's timer.
+        let same = |s: &Slot| kind != EffectKind::Timer || s.effect.call == *call;
+        let free = |s: &&mut Slot| {
+            !s.used && s.effect.kind() == kind && s.effect.call_key == key && same(s)
+        };
         match slots.iter_mut().find(free) {
             Some(slot) => {
                 slot.used = true;
@@ -152,6 +157,28 @@ mod tests {
         assert!(error.contains("SELECT * FROM todos"), "{error}");
         let unknown = OperationId::try_from("h99".to_owned()).unwrap();
         assert!(matcher.answer(&unknown, &query(1)).is_err());
+    }
+
+    /// Regression (step 12): pg's pool arms a 10 s idle timer inside the
+    /// app's operation. It took the app's recorded 300 ms timer, and the
+    /// app's own timer then never fired, so replay hung.
+    #[test]
+    fn a_timer_takes_only_a_recording_with_its_delay() {
+        let timer = |delay_ms| Call::Timer { delay_ms };
+        let effects = vec![Effect::new(
+            0,
+            timer(300),
+            json!({ "ok": { "fired": true } }),
+        )];
+        let capture = capture_with(http_input("GET", "/", Value::Null), effects, Value::Null);
+        let mut matcher = Matcher::new(&capture);
+        let target = capture.target.id.clone();
+        let idle = matcher.answer(&target, &timer(10_000)).unwrap();
+        assert_eq!(idle.1, json!({ "ok": { "fired": false } }));
+        assert_eq!(
+            matcher.answer(&target, &timer(300)).unwrap(),
+            (0, json!({ "ok": { "fired": true } }))
+        );
     }
 
     #[test]

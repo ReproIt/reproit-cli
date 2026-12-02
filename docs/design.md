@@ -2005,3 +2005,53 @@ for each.
     (decision 92), and the `minio/minio` image can no longer be pulled from
     Docker Hub, so the example services need a MinIO image that is already
     present on a new Linux host.
+115. **A capture waits for the operations that overlapped its target.** In
+    the step 12 outside trial, the order that took the last unit ended after
+    the failing order. A prefix held only operations that ended before the
+    target, so it missed that order, and seeded replay gave a false `fixed
+    (seeded)`. Now, when a capture is chosen while other operations with no
+    parent are open, the SDK waits for them, and each joins the prefix when
+    it ends. An operation that starts after the target ended does not join.
+    The wait ends after `CAPTURE_WAIT` (5 seconds) or at shutdown, within the
+    prefix limits, and the capture goes with what has ended. In Rust the
+    thread `reproit-captures` ends a wait by time. In Node.js the saved real
+    `setTimeout`, unref'd, ends it, and a `SIGTERM` drain sends waiting
+    captures at once. Record mode adds one list check (Rust) or one counter
+    change (Node.js) per request. Known limit: a Node.js request that a
+    client stops before the response ends stays counted as open, so later
+    captures wait the full 5 seconds.
+116. **A replayed timer needs the same delay.** A timer's call key is its
+    kind only (recorded order decides). The `pg` pool arms a 10 second idle
+    timer inside the app's operation when it releases a client. In record
+    mode it never fired during the request, so it was never recorded. In
+    replay it took the app's recorded 300 ms timer, the app's own timer then
+    had no recording and never fired (decision 35), and replay hung until the
+    operation limit. The matcher now gives a timer only a recording with the
+    same `delay_ms`.
+117. **The step 12 outside trial (Fastify, Prisma 7 with the pg adapter,
+    Redis).** A fresh agent built the app from `README.md` and `--help`
+    only. Crashes, caught and logged errors, and dependency responses worked
+    as designed. Its findings and the decisions:
+    - Fixed: a false race proof (decision 115). `keep` now decides with the
+      same strict then seeded replay as `check`, so a fix that changes a
+      database or cache call can be kept. The minimizer replays strictly, so
+      a check decided by seeded replay is kept unshrunk. `[seeded] migrate`
+      runs once per `check` into a template database that each run copies,
+      because Prisma's migration took most of each run's time. A table that
+      the capture read but the seeded schema lacks stops seeded replay with a
+      message that names `[seeded] migrate` (it showed only `clock wall`).
+      The help shows `reproit`, not the platform binary name. `init` does not
+      call `@prisma/client` unhooked when `@prisma/adapter-pg` is a
+      dependency. The README now says that recording is the default, that a
+      revision needs a git commit or `REPROIT_REVISION`, that the SDK is an ES
+      module, when `[seeded] migrate` is needed, how `want` and the capture
+      rate limit behave, and that `diverged` proves nothing and does not
+      block unless `[check] block` lists it.
+    - Kept as designed: `diverged` does not block by default (`[check]
+      block`), one failure capture per error identity per minute, and an
+      error identity with a line number (a moved line gives
+      `different_failure`).
+    - Backlog: multi-line errors in `list` and `triage` tables, `diff` for
+      concurrency and for masks of one value from two processes, `keep`
+      stopping at the first failure of several IDs, and `init` adding the
+      middleware.
