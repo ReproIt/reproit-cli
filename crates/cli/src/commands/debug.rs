@@ -26,6 +26,7 @@ use crate::sink;
 
 #[derive(clap::Args, Debug)]
 pub struct Args {
+    /// A capture or kept check ID.
     pub id: String,
     /// Change one recorded effect: `effect.<seq>.result=<json>`.
     #[arg(long = "set")]

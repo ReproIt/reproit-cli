@@ -12,6 +12,7 @@ use crate::error::CliError;
 
 #[derive(clap::Args, Debug, serde::Deserialize)]
 pub struct Args {
+    /// A capture or kept check ID.
     pub id: String,
     /// Why a kept check goes. Required for a kept check.
     #[arg(long)]
