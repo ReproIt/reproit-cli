@@ -221,8 +221,10 @@ redis = "/usr/bin/redis-server"
 A wrong result with no error: add an assertion, then send the requests
 again. A capture from before the assertion is a success, so Repro It needs a
 new capture, which is a failure. Check that this capture gives
-`still_fails`, fix the code, and check that it gives `fixed`. The first
-check matters: seeded replay starts from the first value of each row the
+`still_fails` with `reproit check --seeded <id>`, fix the code, and check
+that it gives `fixed`. The first check must be seeded: a plain check before
+the fix replays the recorded answers, so it fails even when seeded replay
+cannot bring the bug back. The first check matters: seeded replay starts from the first value of each row the
 capture read, so a change from outside the app during the captured requests
 (a manual update, another service) makes the seeded state wrong, and then
 the old capture does not fail.

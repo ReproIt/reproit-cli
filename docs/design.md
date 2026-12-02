@@ -947,6 +947,9 @@ Done when:
   500 us, at concurrency 8 on Node.js 26). Include the journal redaction
   calls (decision 120): fewer native calls per request, with the masking
   still in the engine (decision 111).
+- Seeded replay of a race with many concurrent requests (decision 125):
+  find why a 20-request race capture did not fail in seeded replay, and make
+  such a capture fail or report that seeded replay cannot reproduce it.
 
 ## Decisions log
 
@@ -2174,3 +2177,16 @@ for each.
     captures `different_failure` after an edit above them, and `check` does
     not say which call made it change to seeded replay. Three lines in
     `redact.rs` and one in `serve.rs` were shortened to keep 11,500.
+125. **Trial 4: the first check of a wrong result must be seeded.** A fresh
+    agent repeated the outside trial on the final tarball (`4be1a43`). All
+    five bugs reached `fixed (seeded)`, and the kept checks held no home
+    path in any form. One gap: a capture of a 20-request race gave
+    `fixed (seeded)` on the unfixed code. Its plain check before the fix
+    gave `still_fails`, but that is strict replay of the recorded answers,
+    so it does not show that seeded replay brings the bug back. A capture
+    of 2 concurrent orders gave `still_fails (seeded)` before the fix and
+    `fixed (seeded)` after. The README now tells the user to run the first
+    check with `--seeded`. Why seeded replay did not reproduce the larger
+    race is not yet known and is in the backlog. Other friction from trial
+    4 (slow seeded checks, large kept files, seeded replay for fixes that
+    change no database call) repeats earlier reports.
