@@ -56,7 +56,9 @@ pub struct Recorder {
     sampler: Mutex<Sampler>,
     state: Mutex<State>,
     uploader: Uploader,
-    pub(crate) journal: Option<Journal>,
+    pub(crate) journal: OnceLock<Journal>,
+    /// Where and how `open_journal` creates the journal.
+    pub(crate) journal_spec: Option<(PathBuf, Meta, usize)>,
     /// The sink that `wanted/` entries are read from and answered in.
     pub(crate) wanted_store: Option<Store>,
     captures: AtomicU64,
@@ -136,10 +138,8 @@ impl Recorder {
             memory_limit_bytes: Cgroup::of_self().and_then(|cgroup| cgroup.limit_bytes()),
         };
         let bytes = journal::size_for(meta.memory_limit_bytes, capture_rules().journal_mib);
-        match Journal::create(&dir, &meta, bytes) {
-            Ok(journal) => recorder.journal = Some(journal),
-            Err(error) => eprintln!("reproit: no crash journal in {}: {error}", dir.display()),
-        }
+        recorder.journal_spec = Some((dir, meta, bytes));
+        recorder.open_journal(None);
         Ok(recorder)
     }
 
@@ -176,7 +176,8 @@ impl Recorder {
             sampler: Mutex::new(Sampler::default()),
             state: Mutex::new(State::default()),
             uploader,
-            journal: None,
+            journal: OnceLock::new(),
+            journal_spec: None,
             wanted_store: None,
             captures: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
@@ -187,12 +188,21 @@ impl Recorder {
     }
 
     pub fn journal(&self) -> Option<&Journal> {
-        self.journal.as_ref()
+        self.journal.get()
+    }
+
+    /// Whether the startup operation runs, and the finished one.
+    pub(crate) fn startup(&self) -> (bool, Option<Operation>) {
+        let Ok(state) = self.state.lock() else {
+            return (true, None);
+        };
+        let running = state.open.contains_key(&OperationId::startup());
+        (running, state.startup.clone())
     }
 
     /// The record is made only when there is a journal. See `journal_json`.
     fn journal_write(&self, record: impl FnOnce() -> JournalRecord) {
-        if self.journal.is_some()
+        if self.journal().is_some()
             && let Ok(json) = serde_json::to_vec(&record())
         {
             self.journal_json(&json, false);
@@ -203,7 +213,7 @@ impl Recorder {
     /// scan hit or with `force`. The Node.js SDK sends the records that it
     /// must not write itself here.
     pub fn journal_json(&self, json: &[u8], force: bool) {
-        if let Some(journal) = &self.journal
+        if let Some(journal) = self.journal()
             && let Some(redacted) = self.redactor.journal(json, force)
         {
             journal.write_json(&redacted);
@@ -225,7 +235,7 @@ impl Recorder {
 
     /// The process ends cleanly: its journal holds no crash.
     pub fn mark_clean(&self) {
-        if let Some(journal) = &self.journal {
+        if let Some(journal) = self.journal() {
             journal.mark_clean();
         }
     }
@@ -238,7 +248,7 @@ impl Recorder {
         self.mark_clean();
         let open = self.state.lock().map_or(true, |s| !s.open.is_empty());
         let keep = keep || open || self.fatal_seen.load(Ordering::Relaxed);
-        if let Some(journal) = &self.journal
+        if let Some(journal) = self.journal()
             && !keep
             && self.uploader.spool_empty()
         {
@@ -247,8 +257,10 @@ impl Recorder {
     }
 
     /// Queues captures made elsewhere, such as crash captures from a journal.
-    /// Returns how many were queued.
+    /// Returns how many were queued. The supervisor has no wanted thread, so
+    /// its spool is retried here.
     pub fn submit_all(&self, captures: Vec<Capture>) -> usize {
+        self.retry_disk();
         captures.into_iter().filter_map(|c| self.submit(c)).count()
     }
 
@@ -280,8 +292,9 @@ impl Recorder {
         self.inject(Fault::Effect);
         // Serialized and redacted before the lock, so concurrent requests do
         // not wait on it. An environment value is a secret no scan knows yet.
-        let json =
-            (self.journal.as_ref()).and_then(|_| journal::effect_json(operation, &call, &result));
+        let json = self
+            .journal()
+            .and_then(|_| journal::effect_json(operation, &call, &result));
         let json = json.as_ref().and_then(|json| match call.kind() {
             // No text that a rule masks, and capture redaction never changes them.
             EffectKind::Clock | EffectKind::Random | EffectKind::Timer | EffectKind::Spawn => {
@@ -299,7 +312,7 @@ impl Recorder {
             open.incomplete = Some(format!("more than {EFFECTS_PER_OPERATION} effects"));
             return;
         }
-        if let (Some(journal), Some(json)) = (&self.journal, &json) {
+        if let (Some(journal), Some(json)) = (self.journal(), &json) {
             journal.write_json(json);
         }
         open.push(call, result, Some(elapsed_us()));
@@ -318,7 +331,7 @@ impl Recorder {
             error: outcome.error.clone(),
             at_us: Some(ended_us),
         });
-        if let (Some(journal), true) = (&self.journal, id.as_str() == OperationId::STARTUP) {
+        if let (Some(journal), true) = (self.journal(), id.as_str() == OperationId::STARTUP) {
             journal.end_startup();
         }
         let (target, settled) = {
@@ -955,7 +968,8 @@ mod tests {
             started_at_ms: 1,
             memory_limit_bytes: None,
         };
-        recorder.journal = Some(Journal::create(&dir.join("journal"), &meta, 32 << 20).unwrap());
+        recorder.journal =
+            OnceLock::from(Journal::create(&dir.join("journal"), &meta, 32 << 20).unwrap());
         recorder.begin(id("startup"), "startup".into(), None, Input::Startup {});
         recorder.end(&id("startup"), Outcome::new(200, vec![], Body::Empty, None));
         recorder

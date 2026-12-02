@@ -21,6 +21,46 @@ pub fn map_read(file: &File) -> std::io::Result<memmap2::Mmap> {
     unsafe { memmap2::Mmap::map(file) }
 }
 
+/// Sets the file's length to `bytes` with its disk blocks allocated. A write
+/// through a mapping to a page with no block raises `SIGBUS` on a full disk,
+/// which kills the app. Allocation instead fails here, where it can be handled.
+#[cfg(target_os = "linux")]
+pub fn allocate(file: &File, bytes: u64) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let len = libc::off_t::try_from(bytes).map_err(std::io::Error::other)?;
+    // SAFETY: a plain call on a descriptor that `file` keeps open.
+    match unsafe { libc::posix_fallocate(file.as_raw_fd(), 0, len) } {
+        0 => Ok(()),
+        // musl does not write blocks itself when the file system has no
+        // fallocate (NFS v3): the file stays sparse, as before.
+        libc::EOPNOTSUPP => file.set_len(bytes),
+        code => Err(std::io::Error::from_raw_os_error(code)),
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn allocate(file: &File, bytes: u64) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let mut store = libc::fstore_t {
+        fst_flags: libc::F_ALLOCATEALL,
+        fst_posmode: libc::F_PEOFPOSMODE,
+        fst_offset: 0,
+        fst_length: libc::off_t::try_from(bytes).map_err(std::io::Error::other)?,
+        fst_bytesalloc: 0,
+    };
+    // SAFETY: `F_PREALLOCATE` reads and writes one `fstore_t`.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_PREALLOCATE, &raw mut store) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    file.set_len(bytes)
+}
+
+/// NTFS allocates the whole length of a file that is not sparse.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn allocate(file: &File, bytes: u64) -> std::io::Result<()> {
+    file.set_len(bytes)
+}
+
 /// Replaces the file's ACL with one entry: full access for the user of this
 /// process. The ACL is protected, so the directory's entries do not apply.
 #[cfg(windows)]
@@ -179,6 +219,30 @@ mod tests {
     fn peak_memory_is_known() {
         let peak = peak_bytes().unwrap();
         assert!(peak > 1024 * 1024, "peak {peak}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn allocated_files_have_their_blocks() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("allocated");
+        let mut options = File::options();
+        let file = options
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .unwrap();
+        let bytes = 8 << 20;
+        allocate(&file, bytes).unwrap();
+        let metadata = file.metadata().unwrap();
+        assert_eq!(metadata.len(), bytes);
+        assert!(
+            metadata.blocks() * 512 >= bytes,
+            "{} blocks",
+            metadata.blocks()
+        );
     }
 
     #[test]

@@ -13,6 +13,7 @@ use reproit_record::limits::{UPLOAD_BYTES, UPLOAD_CAPTURES, UPLOAD_RETRIES};
 
 use self::spool::Spool;
 use super::Store;
+use crate::disk::Disk;
 
 const RETRY_BASE: Duration = Duration::from_millis(200);
 pub const SPOOL_RETRY: Duration = Duration::from_secs(30);
@@ -31,6 +32,7 @@ struct Shared {
     queue: Mutex<Queue>,
     changed: Condvar,
     spool: Spool,
+    disk: Disk,
     dropped: AtomicU64,
     uploaded: AtomicU64,
     spooled: AtomicU64,
@@ -135,6 +137,15 @@ impl Uploader {
         self.0.spooled.load(Relaxed)
     }
 
+    /// Whether the journal directory can be written: the spool shares it.
+    pub fn disk(&self) -> &Disk {
+        &self.0.disk
+    }
+
+    pub(crate) fn probe_spool(&self) -> std::io::Result<()> {
+        self.0.spool.probe()
+    }
+
     /// No capture waits in the spool directory, from any process.
     pub fn spool_empty(&self) -> bool {
         self.0.spool.is_empty()
@@ -146,8 +157,17 @@ impl Shared {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// While writing is stopped, the capture is dropped without a write.
     fn spool_item(&self, (key, bytes): &Item) -> bool {
-        let (stored, evicted) = self.spool.write(key, bytes);
+        let (stored, evicted) = if self.disk.stopped() {
+            (Ok(false), 0)
+        } else {
+            self.spool.write(key, bytes)
+        };
+        let stored = stored.unwrap_or_else(|error| {
+            self.disk.stop("spool", self.spool.dir(), &error);
+            false
+        });
         self.dropped.fetch_add(evicted, Relaxed);
         let counter = if stored { &self.spooled } else { &self.dropped };
         counter.fetch_add(1, Relaxed);
@@ -396,7 +416,12 @@ mod tests {
         let other = Spool::new(dir.path().join("timing"));
         let writing = Instant::now();
         for index in 0..UPLOAD_CAPTURES {
-            assert!(other.write(&format!("captures/{index}.json"), b"{}").0);
+            assert!(
+                other
+                    .write(&format!("captures/{index}.json"), b"{}")
+                    .0
+                    .unwrap()
+            );
         }
         let writing = writing.elapsed();
         eprintln!("drain of a stopped sink took {elapsed:?}, spool writes {writing:?}");

@@ -58,12 +58,16 @@ impl Spool {
 
     /// Writes one capture. When the spool would grow above `SPOOL_BYTES`,
     /// the oldest captures are deleted first. Returns whether the capture
-    /// was stored, and the number of older captures deleted.
-    pub(super) fn write(&self, key: &str, bytes: &[u8]) -> (bool, u64) {
+    /// was stored (not when it is above the bound), or why the directory
+    /// cannot be written, and the number of older captures deleted.
+    pub(super) fn write(&self, key: &str, bytes: &[u8]) -> (std::io::Result<bool>, u64) {
         let size = (key.len() + 1 + bytes.len()) as u64;
-        let valid = !key.contains('\n') && size <= SPOOL_BYTES;
-        let Some(files) = valid.then(|| self.scan()).and_then(Result::ok) else {
-            return (false, 0);
+        if key.contains('\n') || size > SPOOL_BYTES {
+            return (Ok(false), 0);
+        }
+        let files = match self.scan() {
+            Ok(files) => files,
+            Err(error) => return (Err(error), 0),
         };
         let (mut total, mut evicted) = (files.iter().map(|file| file.len).sum::<u64>(), 0);
         for file in files.iter().filter(|file| file.pending) {
@@ -74,22 +78,35 @@ impl Spool {
             total -= file.len;
         }
         if total + size > SPOOL_BYTES {
-            return (false, evicted);
+            return (Ok(false), evicted);
         }
-        let ms = UNIX_EPOCH.elapsed().map_or(0, |time| time.as_millis());
-        let (pid, sequence) = (std::process::id(), self.1.fetch_add(1, Relaxed));
-        let partial = format!("{ms:013}-{pid}-{sequence:06}.{PARTIAL}");
-        let partial = self.0.join(partial);
-        // Only the app user can read it, like the journal.
+        let partial = self.partial();
         let content = [key.as_bytes(), b"\n", bytes].concat();
-        let written = crate::journal::create_private(&partial)
-            .and_then(|mut file| std::io::Write::write_all(&mut file, &content));
-        let stored =
-            written.is_ok() && std::fs::rename(&partial, partial.with_extension(PENDING)).is_ok();
-        if !stored {
+        let written = write_private(&partial, &content)
+            .and_then(|()| std::fs::rename(&partial, partial.with_extension(PENDING)));
+        if written.is_err() {
             let _ = std::fs::remove_file(&partial);
         }
-        (stored, evicted)
+        (written.map(|()| true), evicted)
+    }
+
+    /// Whether the directory takes new data again, from a one-byte file.
+    pub(super) fn probe(&self) -> std::io::Result<()> {
+        let partial = self.partial();
+        let written = write_private(&partial, b"\n");
+        let _ = std::fs::remove_file(&partial);
+        written
+    }
+
+    pub(super) fn dir(&self) -> &Path {
+        &self.0
+    }
+
+    fn partial(&self) -> PathBuf {
+        let ms = UNIX_EPOCH.elapsed().map_or(0, |time| time.as_millis());
+        let (pid, sequence) = (std::process::id(), self.1.fetch_add(1, Relaxed));
+        self.0
+            .join(format!("{ms:013}-{pid}-{sequence:06}.{PARTIAL}"))
     }
 
     /// No pending or claimed capture. A directory that cannot be read is
@@ -156,6 +173,12 @@ impl Spool {
     }
 }
 
+/// Only the app user can read it, like the journal.
+fn write_private(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    let mut file = crate::journal::create_private(path)?;
+    std::io::Write::write_all(&mut file, content)
+}
+
 fn has_extension(path: &Path, extension: &str) -> bool {
     path.extension().is_some_and(|ext| ext == extension)
 }
@@ -182,12 +205,12 @@ mod tests {
         let spool = Spool::new(dir.path().to_path_buf());
         let file_bytes = SPOOL_BYTES / 8;
         let body = |size: u64| vec![b'x'; usize::try_from(size).unwrap() - KEY.len() - 1];
-        let mut results = Vec::new();
-        for _ in 0..7 {
-            results.push(spool.write(KEY, &body(file_bytes)));
-        }
-        let last = file_bytes.checked_add_signed(extra).unwrap();
-        results.push(spool.write(KEY, &body(last)));
+        let write = |size| {
+            let (stored, evicted) = spool.write(KEY, &body(size));
+            (stored.unwrap(), evicted)
+        };
+        let mut results: Vec<_> = (0..7).map(|_| write(file_bytes)).collect();
+        results.push(write(file_bytes.checked_add_signed(extra).unwrap()));
         (dir, spool, results)
     }
 
@@ -217,7 +240,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let first = Spool::new(dir.path().to_path_buf());
         let second = Spool::new(dir.path().to_path_buf());
-        assert!(first.write(KEY, b"{}").0);
+        assert!(first.write(KEY, b"{}").0.unwrap());
         let claim = first.claim().unwrap();
         assert_eq!(
             (claim.key.as_str(), claim.bytes.as_slice()),

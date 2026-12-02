@@ -489,8 +489,8 @@ pub fn stats() -> String {
 
 /// The crash journal as a Buffer over its memory map, or null without one.
 /// The SDK writes each record into it before the hook returns, with no addon
-/// call per record (decision 82). Call it once: the map lives as long as the
-/// process.
+/// call per record (decision 82). The map lives as long as the process. When
+/// the engine makes the journal later (a full disk), the SDK calls again.
 #[napi]
 pub fn journal_buffer(env: &Env) -> Result<Option<BufferSlice<'_>>> {
     let Some((data, len)) = recorder()

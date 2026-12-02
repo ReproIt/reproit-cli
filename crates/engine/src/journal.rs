@@ -147,7 +147,11 @@ impl Journal {
         let path = dir.join(format!("{started}-{pid}-{random}.journal"));
         let file = create_private(&path)?;
         file.try_lock().map_err(std::io::Error::other)?;
-        file.set_len(bytes as u64)?;
+        if let Err(error) = memory::allocate(&file, bytes as u64) {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(error);
+        }
         let mut map = memory::map(&file)?;
         let meta = serde_json::to_vec(meta).map_err(std::io::Error::other)?;
         let Some(slot) = map.get_mut(META_AT + 4..META_AT + 4 + meta.len()) else {
