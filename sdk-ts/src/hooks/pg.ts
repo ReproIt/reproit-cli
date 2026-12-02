@@ -232,9 +232,26 @@ async function liveQuery(client: unknown, realQuery: Query, shape: unknown[]): P
   return { recorded: new Lazy(() => resultJson(result, catalog)), value: result };
 }
 
+/** The row with its keys in column order. A capture is canonical JSON, which
+ * sorts object keys, but the app can see the order, for example in
+ * `JSON.stringify(row)`. `fields` keeps it. */
+function inColumnOrder(row: unknown, rank: Map<string, number>): unknown {
+  if (!row || typeof row !== "object" || Array.isArray(row)) return row;
+  const at = (key: string): number => rank.get(key) ?? rank.size;
+  return Object.fromEntries(Object.entries(row).sort(([left], [right]) => at(left) - at(right)));
+}
+
 function resultOf(recorded: unknown): unknown {
   const value = recorded as { command: string; rowCount: number; rows: unknown; fields: unknown[] };
-  return { command: value.command, rowCount: value.rowCount, rows: decodeValue(value.rows), fields: value.fields, oid: null };
+  const rank = new Map<string, number>();
+  for (const field of Array.isArray(value.fields) ? value.fields : []) {
+    const name = (field as Field | null)?.name;
+    // A repeated name keeps its first position, as in pg's row object.
+    if (typeof name === "string" && !rank.has(name)) rank.set(name, rank.size);
+  }
+  const rows = decodeValue(value.rows);
+  const ordered = Array.isArray(rows) ? rows.map((row) => inColumnOrder(row, rank)) : rows;
+  return { command: value.command, rowCount: value.rowCount, rows: ordered, fields: value.fields, oid: null };
 }
 
 function hookedQuery(realQuery: Query): Query {
