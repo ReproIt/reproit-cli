@@ -156,7 +156,7 @@ impl Recorder {
         let fault = std::env::var("REPROIT_FAULT").ok().map(Value::String);
         let fault: Option<Fault> = fault.and_then(|name| serde_json::from_value(name).ok());
         let redact = config.map(|c| c.redact).unwrap_or_default();
-        let redactor = Redactor::new(redact.fields, redact.keep_env);
+        let redactor = Redactor::new(redact);
         let settings = RecordSettings {
             revision,
             runtime: runtime.to_owned(),
@@ -579,11 +579,22 @@ fn config_path() -> PathBuf {
 pub fn capture_rules() -> &'static CaptureRules {
     static RULES: OnceLock<CaptureRules> = OnceLock::new();
     RULES.get_or_init(|| {
-        let path = config_path();
-        (path.exists().then(|| Config::load(&path).ok()).flatten())
+        project_config()
             .map(|config| config.capture)
             .unwrap_or_default()
     })
+}
+
+/// A redactor with the `[redact]` rules and no known secrets, for the crypto
+/// digests of replay, which has no recorder.
+pub fn rules_redactor() -> &'static Redactor {
+    static REDACTOR: OnceLock<Redactor> = OnceLock::new();
+    REDACTOR.get_or_init(|| Redactor::new(project_config().map(|c| c.redact).unwrap_or_default()))
+}
+
+fn project_config() -> Option<Config> {
+    let path = config_path();
+    path.exists().then(|| Config::load(&path).ok()).flatten()
 }
 
 impl Ring {
@@ -719,10 +730,14 @@ mod tests {
             sdk_version: "0".into(),
             fault: None,
         };
-        let email = vec![JsonPath::try_from("$.email".to_owned()).unwrap()];
+        let fields = vec![JsonPath::try_from("$.email".to_owned()).unwrap()];
+        let rules = reproit_record::config::Redact {
+            fields,
+            ..Default::default()
+        };
         Recorder::new(
             settings,
-            Redactor::new(email, Vec::new()),
+            Redactor::new(rules),
             Uploader::start(
                 Store::Local(dir.to_path_buf()),
                 dir.join("spool"),

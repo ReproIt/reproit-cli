@@ -8,7 +8,9 @@
 //! so it also becomes a positive check.
 //!
 //! Kept checks are committed to git, so keep scans each one for unredacted
-//! emails, tokens, and keys, refuses a match, and prints the stored fields.
+//! emails, tokens, and keys, and for an unmasked value under a secret name (a
+//! JSON key, header, or query parameter). It refuses a match and prints the
+//! stored fields. An email at a reserved example domain is test data.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -18,6 +20,7 @@ use regex::Regex;
 use reproit_engine::compare::ReplayEnd;
 use reproit_engine::minimize::corpus_key;
 use reproit_engine::redact::is_masked;
+use reproit_record::effect::{is_secret_header, is_secret_name};
 use reproit_record::limits::KEPT_CHECKS;
 use reproit_record::{Body, Capture, Input, Label, Verdict};
 use serde::Serialize;
@@ -206,10 +209,17 @@ static DETECTORS: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
     .collect()
 });
 
-/// Domains reserved for examples and tests (RFC 2606, RFC 6761). An address
-/// there cannot belong to a person.
-const RESERVED_DOMAINS: &str =
-    ".test .example .invalid .localhost example.com example.net example.org";
+/// Domains reserved for examples and tests (RFC 2606, RFC 6761), with their
+/// subdomains. An address there cannot belong to a person.
+const RESERVED_DOMAINS: &[&str] = &[
+    ".test",
+    ".example",
+    ".invalid",
+    ".localhost",
+    ".example.com",
+    ".example.net",
+    ".example.org",
+];
 
 /// Writes a kept check. Kept checks are committed to git, so a capture that
 /// holds data that looks secret is refused.
@@ -235,14 +245,46 @@ fn scan(value: &Value) -> Vec<String> {
                 findings.push(format!("  {pointer}: {name}"));
             }
         }
+        if let Some(name) = unmasked_name(value, pointer, text) {
+            findings.push(format!("  {pointer}: a value under the secret name {name}"));
+        }
     });
     findings
 }
 
+/// The secret name of `text` at `pointer` when `text` is not masked: a query
+/// parameter in it, its header name, or a JSON key above it.
+fn unmasked_name<'a>(root: &'a Value, pointer: &'a str, text: &'a str) -> Option<&'a str> {
+    let unmasked = |value: &str| !value.is_empty() && !value.contains("redacted-");
+    let pairs = text
+        .split_once('?')
+        .map_or("", |(_, query)| query)
+        .split('&');
+    let query = pairs.filter_map(|pair| pair.split_once('='));
+    if let Some((name, _)) = query
+        .into_iter()
+        .find(|(n, v)| is_secret_name(n) && unmasked(v))
+    {
+        return Some(name);
+    }
+    // A header is a `[name, value]` pair.
+    let pair = pointer
+        .strip_suffix("/1")
+        .and_then(|p| root.pointer(&format!("{p}/0")));
+    let header = pair
+        .and_then(Value::as_str)
+        .filter(|name| is_secret_header(name));
+    let key = || pointer.split('/').find(|key| is_secret_name(key));
+    header.or_else(key).filter(|_| unmasked(text))
+}
+
 fn allowed(kind: &str, found: &str) -> bool {
     let token = found.split_whitespace().last().unwrap_or(found);
-    let lower = found.to_ascii_lowercase();
-    let reserved = kind == "email" && RESERVED_DOMAINS.split(' ').any(|end| lower.ends_with(end));
+    let domain = found
+        .rsplit_once('@')
+        .map(|(_, d)| format!(".{}", d.to_ascii_lowercase()));
+    let reserved = kind == "email"
+        && domain.is_some_and(|d| RESERVED_DOMAINS.iter().any(|end| d.ends_with(end)));
     is_masked(token) || found.contains("redacted-") || reserved
 }
 
@@ -356,5 +398,72 @@ mod tests {
             findings_in("postgres://redacted-0123456789abcdef0123456789abcdef.invalid"),
             Vec::<String>::new()
         );
+    }
+
+    /// The README calls these domains test data: an address there is kept,
+    /// and a domain that only ends with the same letters is not.
+    #[test]
+    fn example_domains_are_test_data() {
+        for email in [
+            "probe.person@corp.example",
+            "a@b.test",
+            "a@x.invalid",
+            "a@localhost.localhost",
+            "a@example.com",
+            "a@mail.example.org",
+            "a@EXAMPLE.NET",
+        ] {
+            assert_eq!(findings_in(email), Vec::<String>::new(), "{email}");
+        }
+        for email in ["a@notexample.com", "a@example.com.evil.io", "a@testing.io"] {
+            assert_eq!(findings_in(email).len(), 1, "{email}");
+        }
+    }
+
+    /// Regression (step 13 adoption trial): keep wrote a check with
+    /// `qs_SECRET_token_abc123`, `hdr_SECRET_xaccess_999`, `sess_SECRET_777`,
+    /// and a raw `password_hash`, which have no email, token, or key shape.
+    #[test]
+    fn unmasked_values_under_secret_names_are_refused() {
+        let mask = "redacted-0123456789abcdef0123456789abcdef";
+        let capture = |query: &str, header: &str, session: &str, hash: &str| {
+            serde_json::json!({"input": {"path": format!("/me?page=2&access_token={query}"),
+                "headers": [["x-access-token", header], ["X-Session-Id", session],
+                    ["accept", "*/*"]]},
+                "rows": [{"id": 1, "password_hash": hash, "token_count": 3}]})
+        };
+        let raw = capture(
+            "qs_SECRET_token_abc123",
+            "hdr_SECRET_xaccess_999",
+            "sess_SECRET_777",
+            "$2b$10$abc",
+        );
+        let findings = scan(&raw);
+        assert_eq!(findings.len(), 4, "{findings:?}");
+        for name in [
+            "access_token",
+            "x-access-token",
+            "X-Session-Id",
+            "password_hash",
+        ] {
+            assert!(
+                findings.iter().any(|f| f.ends_with(name)),
+                "{name}: {findings:?}"
+            );
+        }
+        assert_eq!(scan(&capture(mask, mask, mask, mask)), Vec::<String>::new());
+    }
+
+    /// The committed example checks pass the scan.
+    #[test]
+    fn the_example_checks_hold_no_secret() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        for app in ["todo-axum", "todo-express"] {
+            for entry in std::fs::read_dir(root.join(app).join("reproit/kept")).unwrap() {
+                let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+                let findings = scan(&serde_json::from_str(&text).unwrap());
+                assert_eq!(findings, Vec::<String>::new());
+            }
+        }
     }
 }

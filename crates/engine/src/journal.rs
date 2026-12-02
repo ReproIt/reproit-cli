@@ -714,7 +714,11 @@ mod tests {
             SPOOL_RETRY,
             false,
         );
-        Recorder::new(settings, Redactor::new(vec![], vec![]), uploader)
+        Recorder::new(
+            settings,
+            Redactor::new(reproit_record::config::Redact::default()),
+            uploader,
+        )
     }
 
     fn incomplete(capture: &Capture) -> Option<&str> {

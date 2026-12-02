@@ -4,10 +4,12 @@
 // In replay each call returns the recorded result, so the real key and the
 // real password are never needed. The call key holds digests of the input
 // and the key. A masked value from a redacted capture is its own digest, so
-// the replayed app makes the same call key with only masks.
+// the replayed app makes the same call key with only masks. JWT claims are
+// digested after redaction in the engine, so a claim read from a redacted
+// row gives the same digest in both modes.
 
 import { fits } from "../drift.ts";
-import { cryptoDigest } from "../engine.ts";
+import { cryptoDigest, native } from "../engine.ts";
 import { currentMode, effect, effectSync, errorFromJson, HookError } from "../mode.ts";
 
 type Method = (...args: unknown[]) => unknown;
@@ -18,8 +20,8 @@ function bytesOf(value: unknown): string | Uint8Array {
   return JSON.stringify(value ?? null);
 }
 
-function cryptoCall(op: string, input: unknown, key: unknown): { kind: "crypto"; call: Record<string, unknown> } {
-  return { kind: "crypto", call: { op, input_digest: cryptoDigest(bytesOf(input)), key_digest: cryptoDigest(bytesOf(key)) } };
+function cryptoCall(op: string, input: unknown, key: unknown, inputDigest?: string): { kind: "crypto"; call: Record<string, unknown> } {
+  return { kind: "crypto", call: { op, input_digest: inputDigest ?? cryptoDigest(bytesOf(input)), key_digest: cryptoDigest(bytesOf(key)) } };
 }
 
 /** JSON with sorted keys, so the same claims give the same digest. */
@@ -64,7 +66,7 @@ function installJsonwebtoken(require: NodeJS.Require): void {
     const [settings, done] = typeof options === "function" ? [undefined, options] : [options, callback];
     const run = (): string =>
       effectSync(
-        () => cryptoCall("jwt_sign", canonical({ payload, options: settings ?? null }), key),
+        () => cryptoCall("jwt_sign", null, key, native.cryptoJsonDigest(canonical({ payload, options: settings ?? null }))),
         () => {
           const token = realSign(payload, key, settings ?? {}) as string;
           return { recorded: { output: token }, value: token };

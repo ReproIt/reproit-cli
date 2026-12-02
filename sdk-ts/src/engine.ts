@@ -22,6 +22,7 @@ interface Native {
   captureBody(bytes: Buffer, contentType: string | null): string;
   bodyBytes(bodyJson: string): Buffer | null;
   cryptoDigest(bytes: Buffer): string;
+  cryptoJsonDigest(json: string): string;
   stats(): string;
   journalBuffer(): Buffer | null;
   seededTurn(operation: string): Promise<void>;

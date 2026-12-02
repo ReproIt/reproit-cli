@@ -115,7 +115,10 @@ impl Recorder {
         let json = |record: &Record| Some((serde_json::to_string(record).ok()?, false));
         let effects = op.effects.iter().map(|effect| {
             let json = journal::effect_json(id, &effect.call, &effect.result)?;
-            Some((json, matches!(effect.call, Call::Env { .. })))
+            Some((
+                json,
+                matches!(effect.call, Call::Env { .. } | Call::Crypto { .. }),
+            ))
         });
         let records = std::iter::once(json(&begin))
             .chain(effects)
@@ -155,7 +158,11 @@ mod tests {
             fault: None,
         };
         let uploader = Uploader::start(Store::Local(sink.into()), spool, SPOOL_RETRY, false);
-        Recorder::new(settings, Redactor::new(vec![], vec![]), uploader)
+        Recorder::new(
+            settings,
+            Redactor::new(reproit_record::config::Redact::default()),
+            uploader,
+        )
     }
 
     /// A temporary directory with a regular file `blocked`, so that nothing

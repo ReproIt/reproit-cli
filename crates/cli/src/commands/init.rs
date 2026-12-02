@@ -18,8 +18,10 @@ use crate::error::CliError;
 
 #[derive(clap::Args, Debug)]
 pub struct Args {
-    /// A body field rule to redact, for example `$.email`. Repeat it. Without
-    /// it, init asks, or uses `$.email`, `$.password`, and `$.token`.
+    /// A body field rule to redact, for example `$.phone`. Repeat it. The
+    /// rules add to the defaults `$.email`, `$.password`, and `$.token`.
+    /// Without it, init asks. Secret names (password, token, secret, and
+    /// others) are redacted in any case.
     #[arg(long = "redact")]
     pub redact: Vec<String>,
     /// The project directory.
@@ -227,19 +229,26 @@ pub fn lifecycle(sink: &Sink) -> Option<(Value, String)> {
     }
 }
 
+/// The defaults and the given rules. A rule list that replaced the defaults
+/// dropped `$.token`, and live tokens were stored (step 13 trial).
 fn redact_fields(given: &[String]) -> Result<Vec<String>, CliError> {
-    let mut fields = given.to_vec();
-    if fields.is_empty() && std::io::stdin().is_terminal() {
-        print!("Body fields to redact [{}]: ", DEFAULT_FIELDS.join(", "));
+    let mut more = given.to_vec();
+    if more.is_empty() && std::io::stdin().is_terminal() {
+        print!(
+            "More body fields to redact, besides {}: ",
+            DEFAULT_FIELDS.join(", ")
+        );
         let _ = std::io::stdout().flush();
         let mut line = String::new();
         let _ = std::io::stdin().lock().read_line(&mut line);
         let parts = line.split([',', ' ']);
-        fields = parts.filter(|f| !f.is_empty()).map(str::to_owned).collect();
+        more = parts.filter(|f| !f.is_empty()).map(str::to_owned).collect();
     }
-    if fields.is_empty() {
-        fields = DEFAULT_FIELDS.map(str::to_owned).to_vec();
-    }
+    let mut fields = DEFAULT_FIELDS.map(str::to_owned).to_vec();
+    fields.extend(
+        more.into_iter()
+            .filter(|f| !DEFAULT_FIELDS.contains(&f.as_str())),
+    );
     for field in &fields {
         JsonPath::try_from(field.clone()).map_err(CliError::Usage)?;
     }
@@ -629,6 +638,18 @@ mod tests {
                  {SINK_EXAMPLE}[compare]\nignore = []\n\n[redact]\nfields = []\n"
             )
         );
+    }
+
+    /// Regression (step 13 adoption trial): `--redact` replaced the defaults,
+    /// so `$.token` was dropped and live JWTs were stored.
+    #[test]
+    fn redact_rules_add_to_the_defaults() {
+        let given = ["$.phone".to_owned(), "$.email".to_owned()];
+        assert_eq!(
+            redact_fields(&given).unwrap(),
+            ["$.email", "$.password", "$.token", "$.phone"]
+        );
+        assert!(redact_fields(&["email".to_owned()]).is_err());
     }
 
     #[test]

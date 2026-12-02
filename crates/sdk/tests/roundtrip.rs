@@ -25,7 +25,9 @@ async fn work() -> axum::Json<Value> {
     let random = reproit::rand::u64();
     let id = reproit::uuid::new_v4();
     let secret = reproit::env::var("ROUNDTRIP_SECRET").unwrap_or_default();
-    let claims = json!({ "sub": "7", "exp": 4_102_444_800_u64 });
+    // Replay reads the environment value as a mask: the claims are digested
+    // after redaction, so `jwt_sign` still matches (step 13 trial).
+    let claims = json!({ "sub": "7", "exp": 4_102_444_800_u64, "email": secret });
     let header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256);
     let token = reproit::crypto::jwt_encode(&header, &claims, KEY).unwrap_or_default();
     let validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
@@ -208,7 +210,8 @@ fn replay(dir: &Path, capture: &Capture) -> ReplayEnd {
 #[test]
 fn record_then_replay() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("reproit.toml"), "[app]\nstart = \"x\"\n").unwrap();
+    let config = "[app]\nstart = \"x\"\n[redact]\nfields = [\"$.email\"]\n";
+    std::fs::write(dir.path().join("reproit.toml"), config).unwrap();
     let port = free_port();
     let mut app = spawn_app(
         dir.path(),

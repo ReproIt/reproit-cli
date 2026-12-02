@@ -204,8 +204,11 @@ pub struct Compare {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Redact {
-    /// JSON paths in request and response bodies.
+    /// JSON paths in request and response bodies. The last name also applies
+    /// at any depth in dependency results and as a query parameter.
     pub fields: Vec<JsonPath>,
+    /// More secret header names, besides the defaults, in any case.
+    pub headers: Vec<String>,
     /// Environment variables with no secret whose values are stored and
     /// replayed as they are, because a library branches on them (a region).
     pub keep_env: Vec<String>,

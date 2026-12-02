@@ -26,7 +26,35 @@ pub const SECRET_HEADERS: &[&str] = &[
 ];
 
 pub fn is_secret_header(name: &str) -> bool {
-    listed(SECRET_HEADERS, name)
+    listed(SECRET_HEADERS, name) || is_secret_name(name)
+}
+
+/// The words of a secret name, with `_` where a name can have a separator.
+pub const SECRET_WORDS: &[&str] = &[
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "api_key",
+    "access_key",
+    "private_key",
+    "credential",
+    "session_id",
+    "signature",
+    "cvv",
+    "cvc",
+];
+
+/// A JSON key, header, or query parameter name that holds a secret: it
+/// contains a `SECRET_WORDS` word in any case, with or without `-`, `_`, or
+/// `.`, or it is `session`. A name that ends in `type` (`token_type`) names
+/// a kind, not a secret.
+pub fn is_secret_name(name: &str) -> bool {
+    let compact: String = (name.chars().filter(|c| !matches!(c, '-' | '_' | '.')))
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let word = |w: &&str| compact.contains(&w.replace('_', ""));
+    (compact == "session" || SECRET_WORDS.iter().any(word)) && !compact.ends_with("type")
 }
 
 fn listed(names: &[&str], name: &str) -> bool {
@@ -230,11 +258,16 @@ pub fn collapse_whitespace(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Secret parameters stay out, as secret headers do: the app can make them
+/// from a constant that redaction masked.
 fn sorted_query(url: &str) -> String {
     let Some((base, query)) = url.split_once('?') else {
         return url.to_owned();
     };
-    let mut pairs: Vec<&str> = query.split('&').filter(|pair| !pair.is_empty()).collect();
+    let kept = |pair: &&str| {
+        !pair.is_empty() && !is_secret_name(&pair[..pair.find('=').unwrap_or(pair.len())])
+    };
+    let mut pairs: Vec<&str> = query.split('&').filter(kept).collect();
     pairs.sort_unstable();
     format!("{base}?{}", pairs.join("&"))
 }
@@ -319,6 +352,58 @@ mod tests {
             call("http://s3/a?b=2&a=1", "one").key(),
             call("http://s3/a?a=1&b=2", "two").key()
         );
+        assert_eq!(
+            call("http://s3/a?a=1&access_token=x", "one").key(),
+            call("http://s3/a?access_token=y&a=1", "one").key()
+        );
+        let custom = |value: &str| Call::Http {
+            method: "get".into(),
+            url: "http://s3/a".into(),
+            headers: vec![("X-Session-Id".into(), value.into())],
+            body: Body::Empty,
+        };
+        assert_eq!(custom("one").key(), custom("two").key());
+    }
+
+    /// Regression (step 13 adoption trial): `password_hash`, `reset_token`,
+    /// `x-access-token`, `x-session-id`, and `?access_token=` were stored.
+    #[test]
+    fn secret_names_are_found_in_any_case_and_form() {
+        for name in [
+            "password_hash",
+            "reset_token",
+            "x-access-token",
+            "X-Session-Id",
+            "accessToken",
+            "API_KEY",
+            "apiKey",
+            "AWS_SECRET_ACCESS_KEY",
+            "aws.access.key",
+            "privateKey",
+            "client_secret",
+            "credentials",
+            "session",
+            "X-Amz-Signature",
+            "card_cvc",
+            "cvv",
+            "Passwd",
+        ] {
+            assert!(is_secret_name(name) && is_secret_header(name), "{name}");
+        }
+        for name in [
+            "email",
+            "token_type",
+            "id",
+            "sessions",
+            "session_started_at",
+            "keyboard",
+            "author",
+            "content-type",
+            "x-request-id",
+            "description",
+        ] {
+            assert!(!is_secret_name(name), "{name}");
+        }
     }
 
     #[test]
