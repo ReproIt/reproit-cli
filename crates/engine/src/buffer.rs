@@ -1080,7 +1080,7 @@ mod tests {
             reproit_record::CrashSource::Crashed,
             &CrashKind::Unknown,
             None,
-            &[],
+            None,
             recorder,
         )
         .pop()

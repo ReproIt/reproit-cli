@@ -523,12 +523,12 @@ pub(crate) fn input_of(mut value: Value) -> Option<Input> {
 /// `reported` ones, made by `recorder` with the revision and runtime of the
 /// process that recorded them. When a fatal error names an operation, only
 /// that one is captured: the others were stopped by it.
-pub fn crash_captures(
+pub(crate) fn crash_captures(
     recovered: Recovered,
     source: CrashSource,
     kind: &CrashKind,
     peak_bytes: Option<u64>,
-    reported: &[OperationId],
+    reported: Option<&HashSet<OperationId>>,
     recorder: &Recorder,
 ) -> Vec<Capture> {
     let meta = recovered.meta;
@@ -537,7 +537,7 @@ pub fn crash_captures(
     };
     let mut candidates = recovered.unfinished;
     candidates.retain(|item| item.operation.kind() != OperationKind::Task);
-    candidates.retain(|item| !reported.contains(&item.operation.id));
+    candidates.retain(|item| !reported.is_some_and(|r| r.contains(&item.operation.id)));
     let any_fatal = candidates.iter().any(|item| item.fatal.is_some());
     let earlier = recovered.finished.operations();
     let killed = matches!(kind, CrashKind::Signal { name } if name == "SIGKILL");
@@ -650,10 +650,9 @@ impl CrashReporter {
         for (path, mut recovered) in scan(&self.dir, true) {
             let limit = &mut recovered.meta.memory_limit_bytes;
             *limit = limit.or(memory.limit_bytes);
-            let reported = self.reported.get(&path).into_iter().flatten().cloned();
-            let reported: Vec<OperationId> = reported.collect();
+            let reported = self.reported.get(&path);
             let (source, peak) = (CrashSource::Crashed, memory.peak_bytes);
-            let crashes = crash_captures(recovered, source, kind, peak, &reported, &self.recorder);
+            let crashes = crash_captures(recovered, source, kind, peak, reported, &self.recorder);
             queued += self.recorder.submit_all(crashes);
         }
         queued
@@ -671,7 +670,7 @@ impl CrashReporter {
                 .retain(|item| reported.insert(item.operation.id.clone()));
             let (source, kind) = (CrashSource::MemoryPressure, &CrashKind::OutOfMemory);
             let (peak, recorder) = (memory.peak_bytes, &self.recorder);
-            let crashes = crash_captures(recovered, source, kind, peak, &[], recorder);
+            let crashes = crash_captures(recovered, source, kind, peak, None, recorder);
             queued += self.recorder.submit_all(crashes);
         }
         queued
@@ -826,7 +825,7 @@ mod tests {
             CrashSource::Crashed,
             &kind,
             Some(9),
-            &[],
+            None,
             &recorder,
         );
         assert_eq!(captures.len(), 1);
@@ -875,7 +874,7 @@ mod tests {
             CrashSource::Crashed,
             &kind,
             None,
-            &[],
+            None,
             &recorder,
         );
         assert_eq!(captures.len(), 1);
@@ -894,7 +893,7 @@ mod tests {
             CrashSource::Crashed,
             &CrashKind::Unknown,
             None,
-            &[id("h2")],
+            Some(&HashSet::from([id("h2")])),
             &recorder,
         );
         assert_eq!(skipped.len(), 1);
