@@ -8,6 +8,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 
+import { fits, probe } from "../drift.ts";
 import { deferredBody, rawBody, type RawOutcome } from "../engine.ts";
 import {
   beginOperation,
@@ -132,36 +133,37 @@ function httpInput(request: ExpressRequest): unknown {
   };
 }
 
-type Patchable = { prototype: Record<string, unknown> };
+type Patchable = { prototype?: Record<string, unknown> };
+type Method = (...args: unknown[]) => unknown;
 
 /** Express 5 passes a thrown error to the error handlers through the
  * router's Layer, and to its final handler when no layer is left (an error in
  * the last route). Noting it in both places gives the failure its error type
  * and the app frame that threw. */
 export function install(require: NodeJS.Require): void {
-  let Layer: Patchable;
-  let Router: Patchable;
+  let express: string;
   try {
-    const router = require.resolve("router", { paths: [require.resolve("express")] });
-    Layer = require(router.replace(/index\.js$/, "lib/layer.js")) as Patchable;
-    Router = require(router) as Patchable;
+    express = require.resolve("express");
   } catch {
     return;
   }
-  const realHandle = Router.prototype.handle as ((...args: unknown[]) => unknown) | undefined;
-  if (realHandle) {
-    Router.prototype.handle = function handle(this: unknown, req: unknown, res: unknown, done: unknown): unknown {
-      if (typeof done !== "function") return realHandle.call(this, req, res, done);
-      return realHandle.call(this, req, res, (error?: unknown) => {
-        const context = error ? operations.getStore() : undefined;
-        if (context) noteError(context, error);
-        return (done as (error?: unknown) => unknown)(error);
-      });
-    };
-  }
-  const realHandleError = Layer.prototype.handleError as ((...args: unknown[]) => unknown) | undefined;
-  if (!realHandleError) return;
-  Layer.prototype.handleError = function handleError(this: unknown, error: unknown, ...rest: unknown[]): unknown {
+  // Express 4 has no `router` package, so it gets the warning too.
+  const router = probe(() => require.resolve("router", { paths: [express] }));
+  const Router = router ? probe(() => (require(router) as Patchable).prototype) : undefined;
+  const Layer = router ? probe(() => (require(router.replace(/index\.js$/, "lib/layer.js")) as Patchable).prototype) : undefined;
+  const realHandle = Router?.handle as Method | undefined;
+  const realHandleError = Layer?.handleError as Method | undefined;
+  const shape = { "router Router.prototype.handle": realHandle, "router Layer.prototype.handleError": realHandleError };
+  if (!fits(require, "express", shape, false) || !Router || !Layer || !realHandle || !realHandleError) return;
+  Router.handle = function handle(this: unknown, req: unknown, res: unknown, done: unknown): unknown {
+    if (typeof done !== "function") return realHandle.call(this, req, res, done);
+    return realHandle.call(this, req, res, (error?: unknown) => {
+      const context = error ? operations.getStore() : undefined;
+      if (context) noteError(context, error);
+      return (done as (error?: unknown) => unknown)(error);
+    });
+  };
+  Layer.handleError = function handleError(this: unknown, error: unknown, ...rest: unknown[]): unknown {
     const context = operations.getStore();
     if (context) noteError(context, error);
     return realHandleError.call(this, error, ...rest);
