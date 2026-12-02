@@ -205,7 +205,7 @@ the output to expect. Rust works the same way with `reproit` in place of
    ```
 
    Only a job that reads the sink (`list`, `check <id>`, `keep`, `triage`,
-   `diff`, `want`, `prune`) needs the key and the sink credentials. Give it
+   `diff`, `want`, `prune`, `remove`) needs the key and the sink credentials. Give it
    the secret:
 
    ```yaml
@@ -528,7 +528,8 @@ Without the private key, a person with read access to the sink can see only:
 - The requests of `reproit want` under `wanted/`, and the test objects
   under `check/`.
 - The empty index objects `subjects/<mask>/<id>.json`. Their names are masks
-  of person identifiers.
+  of person identifiers. A spool file on the server also starts with the
+  object name and these masks, so that the upload can write the index.
 - The size and the time of each object.
 
 Kept checks in `reproit/kept/` are plain JSON, because you review them
