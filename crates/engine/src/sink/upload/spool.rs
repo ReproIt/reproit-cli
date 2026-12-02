@@ -61,10 +61,8 @@ impl Spool {
     /// was stored, and the number of older captures deleted.
     pub(super) fn write(&self, key: &str, bytes: &[u8]) -> (bool, u64) {
         let size = (key.len() + 1 + bytes.len()) as u64;
-        if key.contains('\n') || size > SPOOL_BYTES {
-            return (false, 0);
-        }
-        let Ok(files) = self.scan() else {
+        let valid = !key.contains('\n') && size <= SPOOL_BYTES;
+        let Some(files) = valid.then(|| self.scan()).and_then(Result::ok) else {
             return (false, 0);
         };
         let (mut total, mut evicted) = (files.iter().map(|file| file.len).sum::<u64>(), 0);
