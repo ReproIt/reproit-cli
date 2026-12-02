@@ -124,6 +124,10 @@ fn text(lockfile: &Path, dependencies: &[Dependency], store: &str, steps: &[Valu
 fn classify(sdk: &Sdk, found: Vec<(String, String)>) -> Vec<Dependency> {
     let covers = |(name, _): &(String, String)| sdk.hooked.get(name)?.covers.clone();
     let covered: Vec<String> = found.iter().filter_map(covers).collect();
+    // The SDK itself is neither a hooked library nor an unknown one.
+    let found = found
+        .into_iter()
+        .filter(|(name, _)| !matches!(name.as_str(), "@reproit/sdk" | "reproit"));
     let dependency = |(name, version): (String, String)| {
         let hooked = sdk.hooked.get(&name);
         let status = match hooked {
@@ -392,6 +396,7 @@ mod tests {
             ("redis", "3.1.2"),
             ("mongoose", "8.0.0"),
             ("ms", "2.1.3"),
+            ("@reproit/sdk", "0.1.0"),
         ];
         let statuses: Vec<_> = classify(&compat.node, found(&node))
             .iter()
