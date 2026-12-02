@@ -48,7 +48,7 @@ struct State {
 }
 
 async fn rows(state: &State, sql: &str) -> Value {
-    let rows: Vec<Value> = reproit::sqlx::query(sql)
+    let rows: Vec<Value> = reproit::sqlx::query_as::<_, Value>(sql)
         .fetch_all(&state.pool)
         .await
         .unwrap();
@@ -70,9 +70,11 @@ async fn join(axum::extract::State(state): axum::extract::State<State>) -> axum:
 }
 
 async fn cache(axum::extract::State(mut state): axum::extract::State<State>) -> String {
-    let set = reproit::redis::cmd("SET").arg("seeded:key").arg("v1");
+    let mut set = reproit::redis::cmd("SET");
+    set.arg("seeded:key").arg("v1");
     set.execute(&mut state.redis).await.unwrap();
-    let get = reproit::redis::cmd("GET").arg("seeded:key");
+    let mut get = reproit::redis::cmd("GET");
+    get.arg("seeded:key");
     get.query::<String>(&mut state.redis).await.unwrap()
 }
 
@@ -105,7 +107,7 @@ fn app() {
             .execute(&pool)
             .await
             .unwrap();
-        let redis = reproit::redis::Client::open(&reproit::env::var("REDIS_URL").unwrap()).unwrap();
+        let redis = reproit::redis::Client::open(reproit::env::var("REDIS_URL").unwrap()).unwrap();
         let redis = redis.connection().await.unwrap();
         let router = Router::new()
             .route("/list", get(list))

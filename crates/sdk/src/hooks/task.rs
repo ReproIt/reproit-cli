@@ -19,15 +19,17 @@ use serde_json::{Value, json};
 
 use crate::mode::{self, Mode, OPERATION, OpContext};
 
-/// Spawns a task that keeps the operation context. Outside an operation it is
-/// `tokio::spawn`.
+/// Spawns a task that keeps the operation context. A task spawned outside an
+/// operation, or during startup, is a background task (a worker or poll
+/// loop that outlives startup): it belongs to no operation (decision 17).
 pub fn spawn<F>(future: F) -> tokio::task::JoinHandle<F::Output>
 where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    let Some(parent) = mode::current() else {
-        return tokio::spawn(future);
+    let parent = mode::current().filter(|parent| parent.id != OperationId::startup());
+    let Some(parent) = parent else {
+        return tokio::spawn(mode::detached(future));
     };
     let child = OpContext::new(parent.next_task_id(), format!("task of {}", parent.name));
     let call = || Call::Spawn {

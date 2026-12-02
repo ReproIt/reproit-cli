@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use reproit::sqlx::{Error, PgPool, query, raw_sql};
+use reproit::sqlx::{Error, PgPool, query, query_as, raw_sql};
 use serde::{Deserialize, Serialize};
 
 // Idempotent, so every start can run it against a database that already exists.
@@ -142,27 +142,27 @@ pub async fn insert_user(
     password_hash: &str,
     created_at: DateTime<Utc>,
 ) -> Result<Option<i64>, Error> {
-    let row = query(
+    let row = query_as::<_, Id>(
         "INSERT INTO users (email, password_hash, created_at) VALUES ($1, $2, $3) \
          ON CONFLICT (email) DO NOTHING RETURNING id",
     )
     .bind(email)
     .bind(password_hash)
     .bind(created_at)
-    .fetch_optional::<Id>(pool)
+    .fetch_optional(pool)
     .await?;
     Ok(row.map(|r| r.id))
 }
 
 pub async fn find_coupon(pool: &PgPool, code: &str) -> Result<Option<Coupon>, Error> {
-    query("SELECT code, discount FROM coupons WHERE code = $1")
+    query_as("SELECT code, discount FROM coupons WHERE code = $1")
         .bind(code)
         .fetch_optional(pool)
         .await
 }
 
 pub async fn find_user_by_email(pool: &PgPool, email: &str) -> Result<Option<User>, Error> {
-    query("SELECT id, password_hash FROM users WHERE email = $1")
+    query_as("SELECT id, password_hash FROM users WHERE email = $1")
         .bind(email)
         .fetch_optional(pool)
         .await
@@ -174,7 +174,7 @@ pub async fn insert_todo(
     title: &str,
     created_at: DateTime<Utc>,
 ) -> Result<Todo, Error> {
-    query(
+    query_as(
         "INSERT INTO todos (user_id, title, created_at) VALUES ($1, $2, $3) \
          RETURNING id, title, done, created_at",
     )
@@ -186,7 +186,7 @@ pub async fn insert_todo(
 }
 
 pub async fn list_todos(pool: &PgPool, user_id: i64) -> Result<Vec<Todo>, Error> {
-    query(
+    query_as(
         "SELECT id, title, done, created_at FROM todos \
          WHERE user_id = $1 AND archived = FALSE ORDER BY id",
     )
@@ -202,7 +202,7 @@ pub async fn set_done(
     todo_id: i64,
     done: bool,
 ) -> Result<Option<Todo>, Error> {
-    query(
+    query_as(
         "UPDATE todos SET done = $3 WHERE id = $1 AND user_id = $2 \
          RETURNING id, title, done, created_at",
     )
@@ -226,20 +226,22 @@ pub async fn set_archived(
         .bind(archived)
         .execute(pool)
         .await?;
-    Ok(updated > 0)
+    Ok(updated.rows_affected() > 0)
 }
 
 pub async fn todo_belongs_to(pool: &PgPool, user_id: i64, todo_id: i64) -> Result<bool, Error> {
-    let row = query("SELECT EXISTS(SELECT 1 FROM todos WHERE id = $1 AND user_id = $2) AS found")
-        .bind(todo_id)
-        .bind(user_id)
-        .fetch_one::<Found>(pool)
-        .await?;
+    let row = query_as::<_, Found>(
+        "SELECT EXISTS(SELECT 1 FROM todos WHERE id = $1 AND user_id = $2) AS found",
+    )
+    .bind(todo_id)
+    .bind(user_id)
+    .fetch_one(pool)
+    .await?;
     Ok(row.found)
 }
 
 pub async fn todo_counts(pool: &PgPool, user_id: i64) -> Result<Counts, Error> {
-    let flags: Vec<Flags> = query(TODO_FLAGS).bind(user_id).fetch_all(pool).await?;
+    let flags: Vec<Flags> = query_as(TODO_FLAGS).bind(user_id).fetch_all(pool).await?;
     let total = flags.iter().filter(|todo| !todo.archived).count();
     let done = flags.iter().filter(|todo| todo.done).count(); // BUG B
     Ok(Counts {
@@ -255,7 +257,7 @@ pub async fn insert_attachment(
     content_type: Option<&str>,
     size: i64,
 ) -> Result<i64, Error> {
-    let row = query(
+    let row = query_as::<_, Id>(
         "INSERT INTO attachments (todo_id, object_key, content_type, size) \
          VALUES ($1, $2, $3, $4) RETURNING id",
     )
@@ -263,7 +265,7 @@ pub async fn insert_attachment(
     .bind(object_key)
     .bind(content_type)
     .bind(size)
-    .fetch_one::<Id>(pool)
+    .fetch_one(pool)
     .await?;
     Ok(row.id)
 }
@@ -275,7 +277,7 @@ pub async fn find_attachment(
     todo_id: i64,
     attachment_id: i64,
 ) -> Result<Option<Attachment>, Error> {
-    query(
+    query_as(
         "SELECT a.object_key, a.content_type FROM attachments a \
          JOIN todos t ON t.id = a.todo_id \
          WHERE a.id = $1 AND a.todo_id = $2 AND t.user_id = $3",
@@ -292,7 +294,7 @@ pub async fn todo_notice(
     todo_id: i64,
     user_id: i64,
 ) -> Result<Option<TodoNotice>, Error> {
-    query(
+    query_as(
         "SELECT u.email, t.title FROM todos t JOIN users u ON u.id = t.user_id \
          WHERE t.id = $1 AND t.user_id = $2",
     )
@@ -304,13 +306,13 @@ pub async fn todo_notice(
 
 /// Every item. No filter, so a capture of this query holds the whole table.
 pub async fn list_items(pool: &PgPool) -> Result<Vec<Item>, Error> {
-    query("SELECT id, name, stock FROM items ORDER BY id")
+    query_as("SELECT id, name, stock FROM items ORDER BY id")
         .fetch_all(pool)
         .await
 }
 
 pub async fn find_item(pool: &PgPool, item_id: i64) -> Result<Option<ItemStock>, Error> {
-    query("SELECT id, stock FROM items WHERE id = $1")
+    query_as("SELECT id, stock FROM items WHERE id = $1")
         .bind(item_id)
         .fetch_optional(pool)
         .await
@@ -318,17 +320,17 @@ pub async fn find_item(pool: &PgPool, item_id: i64) -> Result<Option<ItemStock>,
 
 /// The stock after the order. `None` means the update matched no row.
 pub async fn take_stock(pool: &PgPool, item_id: i64, quantity: i32) -> Result<Option<i32>, Error> {
-    let row = query(TAKE_STOCK)
+    let row = query_as::<_, Stock>(TAKE_STOCK)
         .bind(quantity)
         .bind(item_id)
-        .fetch_optional::<Stock>(pool)
+        .fetch_optional(pool)
         .await?;
     Ok(row.map(|r| r.stock))
 }
 
 pub async fn total_stock(pool: &PgPool) -> Result<i64, Error> {
-    let row = query("SELECT sum(stock) AS total FROM items")
-        .fetch_one::<Total>(pool)
+    let row = query_as::<_, Total>("SELECT sum(stock) AS total FROM items")
+        .fetch_one(pool)
         .await?;
     Ok(row.total.unwrap_or(0))
 }

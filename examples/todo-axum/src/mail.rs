@@ -32,10 +32,7 @@ impl Mailer {
             "Text": title,
         });
         self.http
-            .request(
-                reqwest::Method::POST,
-                &format!("{}/api/v1/send", self.base_url),
-            )
+            .post(format!("{}/api/v1/send", self.base_url))
             .json(&body)
             .send()
             .await?

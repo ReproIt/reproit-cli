@@ -26,12 +26,17 @@ mod hooks;
 
 pub use hooks::task::spawn;
 pub use hooks::{crypto, env, http, log, rand, redis, sqlx, time};
-pub use layer::{Layer, Service, serve, serve_with_shutdown};
+pub use layer::{Layer, Listen, Serve, Service, serve};
 pub use mode::{Mode, fail, init_with_revision, mode, shutdown};
 
 /// Jobs: one queue message per operation.
 pub mod job {
     pub use crate::hooks::task::{dispatch, envelope, register, spawn_worker};
+}
+
+/// `tokio::net` names.
+pub mod net {
+    pub use crate::layer::TcpListener;
 }
 
 /// UUIDs from recorded randomness.

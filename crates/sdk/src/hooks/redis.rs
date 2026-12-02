@@ -1,9 +1,11 @@
-//! Redis. Replaces `redis::Client::open` and `redis::cmd(..).query_async`.
+//! Redis. Replaces `redis::Client`, `redis::aio::MultiplexedConnection`, and
+//! `redis::cmd(..).query_async`, with the same names and paths.
 //!
 //! Each command records its name, its arguments, and its reply as JSON. In
 //! replay the client opens no connection. In a seeded replay each command
 //! runs live on the seeded Redis, and the SDK reports it to the CLI.
 
+use std::any::TypeId;
 use std::time::Duration;
 
 use reproit_record::Call;
@@ -11,6 +13,13 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::mode::{self, HookError};
+
+/// The `redis::aio` names.
+pub mod aio {
+    pub use super::Connection as MultiplexedConnection;
+}
+
+pub use Error as RedisError;
 
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("redis error: {message}")]
@@ -38,14 +47,14 @@ impl Client {
     /// Parses the URL. It opens no connection, so it is not an effect. In a
     /// seeded replay the client goes to the seeded Redis socket, because the
     /// app's URL is then a mask.
-    pub fn open(url: &str) -> Result<Client, Error> {
+    pub fn open(url: impl AsRef<str>) -> Result<Client, Error> {
         let opened = match (mode::mode(), mode::seeded()) {
             (mode::Mode::Replay, None) => return Ok(Client { inner: None }),
             (mode::Mode::Replay, Some(seeded)) => {
                 let address = redis::ConnectionAddr::Unix(seeded.redis_socket.clone());
                 redis::Client::open(address)
             }
-            _ => redis::Client::open(url),
+            _ => redis::Client::open(url.as_ref()),
         };
         opened
             .map(|inner| Client { inner: Some(inner) })
@@ -57,6 +66,17 @@ impl Client {
     /// A multiplexed connection with the default reply timeout.
     pub async fn connection(&self) -> Result<Connection, Error> {
         self.connect(redis::AsyncConnectionConfig::new()).await
+    }
+
+    pub async fn get_multiplexed_async_connection(&self) -> Result<Connection, Error> {
+        self.connection().await
+    }
+
+    pub async fn get_multiplexed_async_connection_with_config(
+        &self,
+        config: &redis::AsyncConnectionConfig,
+    ) -> Result<Connection, Error> {
+        self.connect(config.clone()).await
     }
 
     /// A connection that waits for replies as long as `reply_timeout` says.
@@ -111,10 +131,23 @@ pub fn cmd(name: &str) -> Cmd {
 
 impl Cmd {
     /// Adds a string or number argument.
-    #[must_use]
-    pub fn arg(mut self, value: impl Into<Arg>) -> Cmd {
+    pub fn arg(&mut self, value: impl Into<Arg>) -> &mut Cmd {
         self.args.push(value.into().0);
         self
+    }
+
+    /// `query`, by the name `redis` uses. `()` takes any reply.
+    pub async fn query_async<T: DeserializeOwned + 'static>(
+        &self,
+        connection: &mut Connection,
+    ) -> Result<T, Error> {
+        if TypeId::of::<T>() == TypeId::of::<()>() {
+            self.run(connection).await?;
+            return serde_json::from_value(Value::Null).map_err(|error| Error {
+                message: error.to_string(),
+            });
+        }
+        self.query(connection).await
     }
 
     /// Runs the command and decodes the reply. Bulk strings decode as
