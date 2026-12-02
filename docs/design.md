@@ -2250,3 +2250,13 @@ for each.
     is a limit of replay across platforms, now in the backlog. The sandbox,
     the relays, and the server start are unchanged since the passing Linux
     run on `374826e`, which recorded and replayed on the same host.
+129. **Network-off seeded replay on the final source.** On the Mac, with
+    record and replay on the same platform, `reproit check --seeded` ran
+    inside a `sandbox-exec` profile that denies every outbound IP
+    connection except loopback (`fetch` gave EPERM, `curl` failed), with
+    local Postgres 17 and Redis binaries. The race and the stale summary of
+    `todo-express` gave `still_fails (seeded)` before the fix and `fixed
+    (seeded)` over all 20 runs after the two fix edits. The product's own
+    sandbox cannot start inside another one, so these checks ran with
+    `--no-sandbox`, and the outer profile was the network boundary for the
+    CLI, the app, and the servers.
