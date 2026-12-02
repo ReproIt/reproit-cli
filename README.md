@@ -26,7 +26,9 @@ so no Rust toolchain is needed. They come in an optional dependency,
 `--omit=optional`, or copy `node_modules` from another platform, the app
 still starts and runs, but nothing is recorded. The SDK prints one warning
 that names the missing package. Run `npm install --include=optional` to fix
-it. The `reproit` command needs the package and stops with the same message.
+it. `reproit run -- <command>` prints the same warning and starts the command
+with no supervisor. Other `reproit` commands need the package and stop with
+the same message.
 Until the first release is on npm, install from the registry that your team
 was given: `npm install @reproit/sdk --registry <url>`.
 
@@ -422,6 +424,11 @@ CMD ["reproit", "run", "--", "node", "server.js"]
 
 Do not use `npx` in `CMD`. It does not pass `SIGTERM` on, so the uploads
 cannot drain when the container stops.
+
+The supervisor exits with the exit code of the app, or with 128 + N when
+signal N ends the app. When the supervisor itself is killed, for example by
+`SIGKILL`, the app ends too (on Linux), and the container exits with 137, so
+`restart: on-failure` starts it again.
 
 ## What leaves your server
 

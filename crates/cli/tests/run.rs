@@ -113,6 +113,30 @@ mod unix {
             .unwrap();
         assert_eq!(wait_code(&mut child), 143);
     }
+
+    /// Trial 8: the app ran on with no supervisor after a `SIGKILL` of it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_killed_supervisor_takes_the_child_with_it() {
+        let journal = tempfile::tempdir().unwrap();
+        let pid_file = journal.path().join("child.pid");
+        let script = format!(
+            "echo $$ > {}; echo ready; while :; do sleep 0.02; done",
+            pid_file.display()
+        );
+        let mut supervisor = start_ready(&mut supervisor(&sh(&script), &journal));
+        let child = std::fs::read_to_string(&pid_file).unwrap();
+        supervisor.kill().unwrap();
+        supervisor.wait().unwrap();
+        let stat_path = format!("/proc/{}/stat", child.trim());
+        // Gone, or a zombie that its new parent has not reaped yet.
+        let ended = || std::fs::read_to_string(&stat_path).map_or(true, |s| s.contains(") Z "));
+        let start = Instant::now();
+        while !ended() && start.elapsed() < DEADLINE {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(ended(), "the child outlived the supervisor");
+    }
 }
 
 #[cfg(windows)]
