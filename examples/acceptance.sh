@@ -147,10 +147,16 @@ pass "keep refused $LEAK, which holds an unredacted email"
 cp -R reproit/kept "$WORK/kept"
 
 # --- 5. Offline: no database, network, or secrets ------------------------------
-"$EXAMPLES/services/dev" down >/dev/null 2>&1
+# SHARED_SERVICES=1 leaves a stack that other runs use. Replay still gets no
+# service address or secret, and its sandbox blocks the network.
+[ -n "${SHARED_SERVICES:-}" ] || "$EXAMPLES/services/dev" down >/dev/null 2>&1
 unset DATABASE_URL REDIS_URL S3_ENDPOINT S3_BUCKET S3_ACCESS_KEY S3_SECRET_KEY MAIL_URL JWT_SECRET \
   AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
-pass "stopped every service and removed their network"
+if [ -n "${SHARED_SERVICES:-}" ]; then
+  pass "unset every service address and secret (the shared stack stays up)"
+else
+  pass "stopped every service and removed their network"
+fi
 
 verdicts() { # prints "id verdict" lines; the exit code is check's
   "$REPROIT" check --json "$@" > "$WORK/check.json" || true
