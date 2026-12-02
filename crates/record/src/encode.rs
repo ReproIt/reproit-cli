@@ -11,7 +11,7 @@ use sha2::{Digest as _, Sha256};
 use crate::capture::{Capture, Replayability};
 use crate::limits::{
     BODY_BYTES, CAPTURE_BYTES, CHILD_OPERATIONS, EFFECTS_PER_OPERATION, PREFIX_OPERATIONS,
-    TEXT_CHARS,
+    SUBJECTS_PER_CAPTURE, TEXT_CHARS,
 };
 use crate::operation::{Input, Operation, OperationKind};
 
@@ -97,6 +97,7 @@ fn validate_capture(capture: &Capture) -> Result<(), String> {
     let (prefix, children) = (capture.prefix.len(), capture.children.len());
     at_most("prefix", prefix, "operations", PREFIX_OPERATIONS)?;
     at_most("capture", children, "child operations", CHILD_OPERATIONS)?;
+    validate_subjects(capture)?;
     let mut seen = std::collections::HashSet::new();
     for operation in capture.operations() {
         if !seen.insert(&operation.id) {
@@ -118,6 +119,23 @@ fn validate_capture(capture: &Capture) -> Result<(), String> {
         && capture.replayability == Replayability::Complete
     {
         return Err("target body is stored as a digest only, so capture is incomplete".into());
+    }
+    Ok(())
+}
+
+/// Subjects are 32 lowercase hex characters, sorted, with no repeat. They
+/// become object keys, so the shape is checked.
+fn validate_subjects(capture: &Capture) -> Result<(), String> {
+    let subjects = &capture.subjects;
+    at_most("capture", subjects.len(), "subjects", SUBJECTS_PER_CAPTURE)?;
+    let hex = |text: &String, len| {
+        text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    if !subjects.iter().all(|s| hex(s, 32)) || !subjects.windows(2).all(|w| w[0] < w[1]) {
+        return Err("subjects must be sorted, distinct, 32 lowercase hex characters".into());
+    }
+    if capture.mask_key.as_ref().is_some_and(|key| !hex(key, 16)) {
+        return Err("mask_key must be 16 lowercase hex characters".into());
     }
     Ok(())
 }
@@ -210,6 +228,8 @@ pub(crate) mod tests {
             ported: None,
             crash: None,
             wanted: false,
+            mask_key: None,
+            subjects: vec![],
         }
     }
 
@@ -227,6 +247,32 @@ pub(crate) mod tests {
         let capture = sample_capture();
         let bytes = encode_capture(&capture).unwrap();
         assert_eq!(decode_capture(&bytes).unwrap(), capture);
+    }
+
+    #[test]
+    fn subjects_hold_their_limit_and_shape() {
+        let mut capture = sample_capture();
+        let hexes = |n: usize| (0..n).map(|i| format!("{i:032x}")).collect::<Vec<_>>();
+        capture.subjects = hexes(SUBJECTS_PER_CAPTURE);
+        capture.mask_key = Some("0123456789abcdef".into());
+        let bytes = encode_capture(&capture).unwrap();
+        assert_eq!(decode_capture(&bytes).unwrap(), capture);
+        capture.subjects = hexes(SUBJECTS_PER_CAPTURE + 1);
+        assert!(encode_capture(&capture).is_err());
+        let a = "a".repeat(32);
+        for bad in [
+            vec!["b".repeat(32), a.clone()],
+            vec![a.clone(), a],
+            vec!["A".repeat(32)],
+        ] {
+            capture.subjects = bad;
+            assert!(encode_capture(&capture).is_err());
+        }
+        capture.subjects = vec!["../x".into()];
+        assert!(encode_capture(&capture).is_err());
+        capture.subjects = vec![];
+        capture.mask_key = Some("key".into());
+        assert!(encode_capture(&capture).is_err());
     }
 
     #[test]

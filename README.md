@@ -499,9 +499,17 @@ variable the app reads, also inside dependency calls and results, except
 replaces the password in a connection URL. A mask is a keyed
 digest, for example `redacted-3f2a...` or `redacted-...@redacted.invalid`, so
 equal values still match in replay, and a mask cannot be reversed by
-guessing. The mask of a bcrypt or argon2 hash is a hash string of the same
-kind whose salt starts with `redacted`, so the app can still parse it in
-replay. In replay, a recorded mask in a database parameter matches any
+guessing. The key is `REPROIT_REDACT_KEY`, a random secret of 32 or more
+bytes that you set in the app's environment (`openssl rand -hex 32`) and keep
+in your secret store, never in the sink or the repository. With it, masks are
+the same in every process, and an email is trimmed and lowercased before it is
+masked. Without it, or with a shorter value, each process uses a new random
+key and prints one warning, and captures get no subject index (see "Deletion
+by person"). `check` reads the same variable: when a capture's masks come from
+the same key, a masked response value is compared exactly. Otherwise a mask
+matches any string. The mask of a bcrypt or argon2 hash is a hash string of
+the same kind whose salt starts with `redacted`, so the app can still parse it
+in replay. In replay, a recorded mask in a database parameter matches any
 string, because the app can make that value itself (a reset code from
 recorded randomness). Error messages lose your home directory and known secrets. A JSON
 document stored as a string (a cache value) is masked only where it holds a
@@ -515,18 +523,42 @@ a query parameter). An email at an example domain (`example.com`,
 
 **Retention and deletion:**
 
-- A capture in the sink expires after 30 days (`[sink] retention_days`).
-  `reproit init` prints the bucket lifecycle rule for S3, GCS, and Azure.
-  `reproit prune` deletes expired captures from any sink.
-- A capture of a failure that you triage with `reproit triage` does not
-  expire. Its captures move from `captures/` to `triaged/` in the sink, and
-  neither the lifecycle rule nor `reproit prune` deletes them. To delete
-  them, find their IDs with `reproit list` and run `reproit remove <id>` for
-  each.
-- `reproit remove <id>` deletes one capture now, for a deletion request.
+- A capture in the sink expires after 30 days (`[sink] retention_days`, at
+  most 365). `reproit init` prints the bucket lifecycle rules for S3, GCS,
+  and Azure. `reproit prune` deletes expired captures from any sink.
+- While a triage group is open, its failures do not expire with the
+  retention days. They move from `captures/` to `triaged/` in the sink. When
+  you set the group to `fixed` or `ignored` with `reproit triage <identity>
+  --state ignored`, they move back to `captures/` and expire like the others.
+- No capture stays longer than 365 days, also in an open group. `reproit
+  prune` counts from the time of the capture. The bucket rules count from the
+  last move between `captures/` and `triaged/`, so without `prune` a capture
+  can stay up to 365 days after it was triaged.
+- `reproit remove <id>` deletes one capture now.
   `reproit remove <id> --reason <text>` deletes a kept check.
 - Kept checks are files in your repository (`reproit/kept/`), deleted like
-  any file.
+  any file. Git history still holds a deleted file.
+
+**Deletion by person:** one person's data can be in many captures, also in
+the earlier requests that another user's capture carries. With
+`REPROIT_REDACT_KEY` set, the SDK writes an index when it uploads a capture:
+one empty object `subjects/<mask>/<capture id>.json` for each value that a
+`[redact] fields` rule masked (an email, a phone number), from the target
+request and every earlier request in the capture. Values under a secret
+name, such as a token, are not indexed. A capture with more than 4,096 such
+values is not uploaded.
+
+```sh
+REPROIT_REDACT_KEY=... reproit remove --subject alice@corp.io --dry-run
+REPROIT_REDACT_KEY=... reproit remove --subject alice@corp.io
+```
+
+It masks the value with the key, reads the index, and deletes each listed
+capture in `captures/` and `triaged/` (also in an open triage group), each
+kept check that holds the mask, and the index. It prints each one and the
+count. It stops before it deletes anything when more than 100,000 captures
+hold the value. A capture recorded without the key, or with another key, has
+no index entry for the value: delete it by ID or let it expire.
 
 ## Fix a bug
 

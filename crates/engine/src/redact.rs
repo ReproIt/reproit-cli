@@ -26,6 +26,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use reproit_record::config::{JsonPath, Redact};
 use reproit_record::effect::{is_secret_header, is_secret_name};
 use reproit_record::encode::to_canonical;
+use reproit_record::limits::REDACT_KEY_MIN_BYTES;
 use reproit_record::{Body, Call, Capture, EffectKind, Input, Operation, Outcome, digest};
 use serde_json::Value;
 use sha2::Sha256;
@@ -52,13 +53,51 @@ pub fn is_masked(text: &str) -> bool {
     if hash::is_mask(text) {
         return true;
     }
+    mask_hex(text).is_some()
+}
+
+/// The hex digest inside a mask. A password hash mask has none.
+pub fn mask_hex(text: &str) -> Option<&str> {
     let body = match text.split_once("://") {
         Some((scheme, rest)) if !scheme.is_empty() => rest.strip_suffix(".invalid").unwrap_or(""),
         _ => text.strip_suffix(MASK_DOMAIN).unwrap_or(text),
     };
-    body.strip_prefix(MASK_PREFIX).is_some_and(|hex| {
-        hex.len() == MASK_HEX_CHARS && hex.chars().all(|c| c.is_ascii_hexdigit())
-    })
+    body.strip_prefix(MASK_PREFIX)
+        .filter(|hex| hex.len() == MASK_HEX_CHARS && hex.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// `REPROIT_REDACT_KEY`, the secret of the deployment that makes masks
+/// stable across processes, as the HMAC key (its SHA-256). It never comes
+/// from configuration, so a mask cannot be made again from the repository.
+pub fn deployment_key() -> Result<Option<[u8; 32]>, String> {
+    let Some(key) = std::env::var_os("REPROIT_REDACT_KEY") else {
+        return Ok(None);
+    };
+    checked_key(&key.into_encoded_bytes())
+}
+
+pub fn checked_key(key: &[u8]) -> Result<Option<[u8; 32]>, String> {
+    if key.len() < REDACT_KEY_MIN_BYTES {
+        let has = key.len();
+        return Err(format!(
+            "REPROIT_REDACT_KEY has {has} bytes, below {REDACT_KEY_MIN_BYTES}"
+        ));
+    }
+    Ok(Some(<Sha256 as sha2::Digest>::digest(key).into()))
+}
+
+/// The warning for record mode when there is no valid deployment key.
+pub fn key_warning() -> Option<String> {
+    let problem = match deployment_key() {
+        Ok(Some(_)) => return None,
+        Ok(None) => "REPROIT_REDACT_KEY is not set".to_owned(),
+        Err(error) => error,
+    };
+    Some(format!(
+        "reproit: {problem}. Masks use a random key per process, so captures get no \
+         subject index for `reproit remove --subject`. Set it to a random secret of \
+         {REDACT_KEY_MIN_BYTES} or more bytes, for example from `openssl rand -hex 32`"
+    ))
 }
 
 /// The digest of a secret crypto input or key. A mask stays as it is, so
@@ -72,23 +111,42 @@ pub fn crypto_digest(input: &[u8]) -> String {
 
 pub struct Redactor {
     key: [u8; 32],
+    /// Set for a deployment key: an ID that names the key, not the key.
+    key_id: Option<String>,
     rules: Redact,
     journaled: RwLock<Journaled>,
 }
 
 impl Redactor {
-    /// A redactor with a new random key. Masks are stable within a process.
+    /// A redactor with the deployment key, else (with `key_warning`) a new
+    /// random key, whose masks are stable only within the process.
     pub fn new(rules: Redact) -> Redactor {
+        Redactor::with_key(rules, deployment_key().ok().flatten())
+    }
+
+    pub fn with_key(rules: Redact, deployment: Option<[u8; 32]>) -> Redactor {
         let mut key = [0_u8; 32];
         // Without OS randomness a fixed key still masks every value. Masks are
         // then guessable by brute force: weaker, but never unsafe for the app.
         let _ = getrandom::fill(&mut key);
+        let key = deployment.unwrap_or(key);
         let journaled = RwLock::new(Journaled::new(&rules));
-        Redactor {
+        let mut redactor = Redactor {
             key,
+            key_id: None,
             rules,
             journaled,
-        }
+        };
+        let id = deployment.map(|_| redactor.mask("reproit key id"));
+        redactor.key_id = id
+            .as_deref()
+            .and_then(mask_hex)
+            .map(|hex| hex[..16].to_owned());
+        redactor
+    }
+
+    pub fn key_id(&self) -> Option<&str> {
+        self.key_id.as_deref()
     }
 
     /// The input digest of a crypto call over JSON (JWT claims), taken after
@@ -113,33 +171,43 @@ impl Redactor {
     }
 
     /// The mask of `secret`. It keeps the shape of emails, URLs, and password
-    /// hashes.
+    /// hashes. An email is trimmed and lowercased first, so `remove --subject`
+    /// finds it in any case.
     pub fn mask(&self, secret: &str) -> String {
         if is_masked(secret) {
             return secret.to_owned();
         }
+        let scheme_char = |c: char| c.is_ascii_alphanumeric() || c == '+';
+        let scheme = secret.split_once("://").map(|(scheme, _)| scheme);
+        let scheme = scheme.filter(|s| !s.is_empty() && s.chars().all(scheme_char));
+        let email = scheme.is_none()
+            && secret
+                .trim()
+                .split_once('@')
+                .is_some_and(|(local, domain)| {
+                    !local.is_empty()
+                        && domain.contains('.')
+                        && !domain.contains(char::is_whitespace)
+                });
         let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&self.key)
             .expect("HMAC accepts any key length");
-        mac.update(secret.as_bytes());
+        let text = if email {
+            secret.trim().to_lowercase()
+        } else {
+            secret.to_owned()
+        };
+        mac.update(text.as_bytes());
         let mac = mac.finalize().into_bytes();
         if let Some(masked) = hash::mask(secret, &mac) {
             return masked;
         }
         let hex = hex::encode(mac);
         let name = format!("{MASK_PREFIX}{}", &hex[..MASK_HEX_CHARS]);
-        let scheme_char = |c: char| c.is_ascii_alphanumeric() || c == '+';
-        if let Some((scheme, _)) = secret.split_once("://")
-            && !scheme.is_empty()
-            && scheme.chars().all(scheme_char)
-        {
-            return format!("{scheme}://{name}.invalid");
+        match scheme {
+            Some(scheme) => format!("{scheme}://{name}.invalid"),
+            None if email => format!("{name}{MASK_DOMAIN}"),
+            None => name,
         }
-        if secret.split_once('@').is_some_and(|(local, domain)| {
-            !local.is_empty() && domain.contains('.') && !domain.contains(char::is_whitespace)
-        }) {
-            return format!("{name}{MASK_DOMAIN}");
-        }
-        name
     }
 
     /// Returns the capture with every secret masked.
@@ -156,6 +224,13 @@ impl Redactor {
         }
         let expected = &mut capture.expected;
         self.mask_parts(&mut expected.headers, &mut expected.body, &mut secrets);
+        // A crash or wanted capture comes from the journal of a process whose
+        // key is not known here.
+        let journaled = capture.crash.is_some() || capture.wanted;
+        capture.mask_key = self.key_id.clone().filter(|_| !journaled);
+        if self.key_id.is_some() {
+            capture.subjects = std::mem::take(&mut secrets.subjects).into_iter().collect();
+        }
         let scrub = secrets.into_scrub(self);
         for operation in operations_mut(&mut capture) {
             scrub.operation(operation);
@@ -205,6 +280,9 @@ impl Redactor {
                 if let Some(output) = result.pointer_mut("/ok/output").filter(|_| signed) {
                     self.mask_value(output, secrets);
                 }
+                any_depth(&self.rules.fields, result, &mut |f| {
+                    self.mask_subject(f, secrets);
+                });
                 self.visit_result_fields(result, &mut |found| self.mask_value(found, secrets));
             }
         }
@@ -271,7 +349,7 @@ impl Redactor {
 
     fn mask_json(&self, value: &mut Value, secrets: &mut Secrets) {
         for path in &self.rules.fields {
-            path.visit_mut(value, &mut |found| self.mask_value(found, secrets));
+            path.visit_mut(value, &mut |found| self.mask_subject(found, secrets));
         }
         secret_strings(value, false, &mut |found| self.mask_value(found, secrets));
     }
@@ -294,7 +372,13 @@ impl Redactor {
                 let decoded = percent_encoding::percent_decode_str(&plus).decode_utf8_lossy();
                 secrets.add(value, false);
                 secrets.add(&decoded, false);
-                format!("{name}={}", self.mask(&decoded))
+                let masked = self.mask(&decoded);
+                if field(name) {
+                    secrets
+                        .subjects
+                        .extend(mask_hex(&masked).map(str::to_owned));
+                }
+                format!("{name}={masked}")
             }
             _ => pair.to_owned(),
         });
@@ -324,12 +408,19 @@ impl Redactor {
     /// shape (a database row, a cache value, JWT claims): any value under a
     /// field rule's name and each string under a secret name, at any depth.
     fn visit_result_fields(&self, value: &mut Value, visit: &mut dyn FnMut(&mut Value)) {
-        for name in self.rules.fields.iter().filter_map(JsonPath::last_field) {
-            if let Ok(path) = JsonPath::try_from(format!("$..{name}")) {
-                path.visit_mut(value, visit);
-            }
-        }
+        any_depth(&self.rules.fields, value, visit);
         secret_strings(value, false, visit);
+    }
+
+    /// Masks a value that a `[redact] fields` rule hides: an identity, such
+    /// as an email. Secret names (tokens) are not identities.
+    fn mask_subject(&self, value: &mut Value, secrets: &mut Secrets) {
+        self.mask_value(value, secrets);
+        let hex = value
+            .as_str()
+            .and_then(mask_hex)
+            .filter(|h| !h.contains(char::is_uppercase));
+        secrets.subjects.extend(hex.map(str::to_owned));
     }
 
     fn mask_value(&self, value: &mut Value, secrets: &mut Secrets) {
@@ -341,6 +432,16 @@ impl Redactor {
         };
         secrets.add(&text, false);
         *value = Value::String(self.mask(&text));
+    }
+}
+
+/// Calls `visit` with each value under the last name of each path, at any
+/// depth.
+fn any_depth(paths: &[JsonPath], value: &mut Value, visit: &mut dyn FnMut(&mut Value)) {
+    for name in paths.iter().filter_map(JsonPath::last_field) {
+        if let Ok(path) = JsonPath::try_from(format!("$..{name}")) {
+            path.visit_mut(value, visit);
+        }
     }
 }
 
@@ -396,6 +497,8 @@ struct Secrets {
     /// and results, because a short value such as a bucket name can also be a
     /// word in a request path.
     env: BTreeSet<String>,
+    /// The mask hex of each value a field rule hid: the subject index.
+    subjects: BTreeSet<String>,
 }
 
 impl Secrets {
@@ -556,6 +659,7 @@ impl Redactor {
     pub fn with_test_key(key: [u8; 32], fields: Vec<JsonPath>) -> Redactor {
         Redactor {
             key,
+            key_id: None,
             ..Redactor::new(Redact {
                 fields,
                 ..Redact::default()
@@ -963,5 +1067,77 @@ mod tests {
             Some("pw-123")
         );
         assert_eq!(url_password("http://host/path"), None);
+    }
+
+    fn keyed(fields: &[&str]) -> Redactor {
+        let fields = fields
+            .iter()
+            .map(|f| JsonPath::try_from((*f).to_owned()).unwrap());
+        let rules = Redact {
+            fields: fields.collect(),
+            ..Redact::default()
+        };
+        Redactor::with_key(rules, checked_key(&[9; 32]).unwrap())
+    }
+
+    #[test]
+    fn a_deployment_key_makes_masks_stable_and_is_checked() {
+        let (one, two) = (keyed(&[]), keyed(&[]));
+        assert_eq!(one.mask("Bob@Corp.io "), two.mask("bob@corp.io"));
+        assert_eq!(one.key_id(), two.key_id());
+        assert_eq!(one.key_id().unwrap().len(), 16);
+        let process = Redactor::with_key(Redact::default(), None);
+        assert_eq!(process.key_id(), None);
+        assert_ne!(process.mask("bob@corp.io"), one.mask("bob@corp.io"));
+        assert!(checked_key(&[1; REDACT_KEY_MIN_BYTES - 1]).is_err());
+        assert!(checked_key(&[1; REDACT_KEY_MIN_BYTES]).unwrap().is_some());
+        // Only emails are normalized: other values keep their case.
+        assert_ne!(one.mask("ABC-123"), one.mask("abc-123"));
+    }
+
+    /// Regression (step 13 adoption trial 8): nothing mapped a person to the
+    /// captures that hold them, also through another user's prefix.
+    #[test]
+    fn subjects_are_the_field_rule_masks_of_the_whole_capture() {
+        let input = http_input(
+            "POST",
+            "/login?email=carol%40corp.io",
+            json!({"email": "bob@corp.io"}),
+        );
+        let row = json!({"ok": {"rows": [{"email": "dan@corp.io", "session_id": "s-123456"}]}});
+        let call = Call::Database {
+            sql: "SELECT 1".into(),
+            params: vec![],
+        };
+        let mut capture = capture_with(input, vec![Effect::new(0, call, row)], Value::Null);
+        let mut earlier = capture.target.clone();
+        earlier.id = "h0".to_owned().try_into().unwrap();
+        earlier.input = http_input("POST", "/login", json!({"email": "alice@corp.io"}));
+        earlier.effects = vec![];
+        capture.prefix.push(earlier);
+        let redactor = keyed(&["$.email"]);
+        let redacted = redactor.redact(capture.clone());
+        let hex = |value: &str| mask_hex(&redactor.mask(value)).unwrap().to_owned();
+        let mut expected: Vec<String> = [
+            "alice@corp.io",
+            "bob@corp.io",
+            "carol@corp.io",
+            "dan@corp.io",
+        ]
+        .map(hex)
+        .to_vec();
+        expected.sort();
+        assert_eq!(redacted.subjects, expected, "a secret name is no subject");
+        assert_eq!(redacted.mask_key.as_deref(), redactor.key_id());
+        encode_capture(&redacted).unwrap();
+        // The journal holds masks: they are still subjects, but the key that
+        // made them is not known.
+        let mut journaled = redacted.clone();
+        journaled.wanted = true;
+        let again = redactor.redact(journaled);
+        assert_eq!((again.subjects, again.mask_key), (expected, None));
+        // A key per process gives no index.
+        let process = Redactor::with_key(redactor.rules.clone(), None).redact(capture);
+        assert_eq!((process.subjects, process.mask_key), (vec![], None));
     }
 }

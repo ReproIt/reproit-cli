@@ -24,6 +24,11 @@ tempfile = "3.27.0"
 thiserror.workspace = true
 toml.workspace = true
 
+[dev-dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+reproit.workspace = true
+tokio = { version = "1.53.1", features = ["rt-multi-thread", "net", "sync"] }
+
 [lints]
 workspace = true
 

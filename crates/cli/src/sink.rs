@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use reproit_engine::sink::Store;
+use reproit_engine::sink::{Store, subject_key};
 use reproit_record::{Capture, decode_capture, encode_capture};
 
 use crate::config::Project;
@@ -49,21 +49,27 @@ pub fn not_found(id: &str) -> CliError {
 }
 
 pub fn kept(project: &Project) -> Result<Vec<(PathBuf, Capture)>, CliError> {
+    let mut checks = Vec::new();
+    for path in kept_paths(project)? {
+        let id = path.file_stem().unwrap_or_default().to_string_lossy();
+        checks.push((path.clone(), read_file(&path, &id)?));
+    }
+    checks.sort_by(|a, b| a.1.id.cmp(&b.1.id));
+    Ok(checks)
+}
+
+/// The `.json` files in `reproit/kept/`.
+pub fn kept_paths(project: &Project) -> Result<Vec<PathBuf>, CliError> {
     let dir = project.kept_dir();
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(CliError::io(dir.display(), &error)),
     };
-    let mut checks = Vec::new();
-    for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
-        if path.extension().is_some_and(|ext| ext == "json") {
-            let id = path.file_stem().unwrap_or_default().to_string_lossy();
-            checks.push((path.clone(), read_file(&path, &id)?));
-        }
-    }
-    checks.sort_by(|a, b| a.1.id.cmp(&b.1.id));
-    Ok(checks)
+    let paths = entries.filter_map(Result::ok).map(|entry| entry.path());
+    Ok(paths
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect())
 }
 
 /// Where raw captures are stored.
@@ -92,6 +98,16 @@ pub fn stored(project: &Project) -> Result<Vec<Capture>, CliError> {
     }
     captures.sort_by_key(|capture| std::cmp::Reverse(capture.captured_at_ms));
     Ok(captures)
+}
+
+/// Deletes a raw capture and the subject index objects that name it.
+pub fn delete_capture(store: &Store, key: &str, bytes: &[u8]) -> Result<(), CliError> {
+    if let Ok(capture) = decode_capture(bytes) {
+        for subject in &capture.subjects {
+            store.delete(&subject_key(subject, capture.id.as_str()))?;
+        }
+    }
+    Ok(store.delete(key)?)
 }
 
 /// Writes a kept check atomically.

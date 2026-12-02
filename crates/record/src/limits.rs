@@ -48,8 +48,16 @@ pub const WANT_WAIT_MIN: Duration = Duration::from_secs(10);
 pub const WANTED_ENTRIES: usize = 64;
 /// Days a capture stays in the sink unless a triage item references it.
 pub const RETENTION_DAYS: u32 = 30;
-/// The largest `[sink] retention_days`.
-pub const RETENTION_DAYS_MAX: u32 = 3_650;
+/// The largest `[sink] retention_days`, and the age at which every capture
+/// expires, also one that an open triage group holds.
+pub const RETENTION_DAYS_MAX: u32 = 365;
+/// Subjects (masked identity values) indexed for one capture. A capture
+/// with more is dropped, because `remove --subject` could not find it.
+pub const SUBJECTS_PER_CAPTURE: usize = 4_096;
+/// Captures that one `reproit remove --subject` deletes.
+pub const SUBJECT_CAPTURES: usize = 100_000;
+/// The shortest `REPROIT_REDACT_KEY`, in bytes.
+pub const REDACT_KEY_MIN_BYTES: usize = 32;
 /// Success paths a process remembers as uploaded. When full, it forgets
 /// them all, which can only allow an extra upload.
 pub const SUCCESS_PATHS: usize = 4_096;

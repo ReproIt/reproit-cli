@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use reproit_record::config::{Sink, SinkLocation};
 use reqwest::{Method, StatusCode};
 
-pub use upload::{SPOOL_RETRY, Uploader};
+pub use upload::{SPOOL_RETRY, Uploader, subject_key};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SinkError {
