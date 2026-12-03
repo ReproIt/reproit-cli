@@ -9,8 +9,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use reproit_engine::journal::seal::{self, JournalKey};
-use reproit_engine::journal::{self, CrashReporter, Memory};
+use reproit_engine::journal::{self, CrashReporter, Ended, Memory};
 use reproit_engine::memory::Cgroup;
+use reproit_record::CrashKind;
 use reproit_record::limits::UPLOAD_DRAIN;
 
 use crate::crash::{self, Ending};
@@ -81,7 +82,10 @@ pub fn run(args: &Args) -> Result<ExitCode, CliError> {
     let oom_kills_after = group.as_ref().and_then(Cgroup::oom_kills);
     let out_of_memory = oom_kills_before.is_some() && oom_kills_after > oom_kills_before;
     if let Some(kind) = crash::kind_of(ending, out_of_memory) {
-        guard(&mut reporter, |r| r.report_ended(&kind, memory));
+        guard(&mut reporter, |r| {
+            let ended = r.report_ended(&kind, memory);
+            eprintln!("reproit run: {}", crash_line(&kind, ended));
+        });
     }
     let finished = reporter.map(|r| catch_unwind(AssertUnwindSafe(|| r.finish(UPLOAD_DRAIN))));
     if matches!(finished, Some(Err(_))) {
@@ -124,6 +128,27 @@ fn guard<T>(reporter: &mut Option<CrashReporter>, call: impl FnOnce(&mut CrashRe
     }
 }
 
+/// The one line of every crash that the supervisor sees, also with no
+/// capture: a crash is never silent (trial 12).
+fn crash_line(kind: &CrashKind, ended: Ended) -> String {
+    let how = match kind {
+        CrashKind::Signal { name } => name.clone(),
+        CrashKind::ExitCode { code } => format!("exit code {code}"),
+        CrashKind::OutOfMemory => "out of memory".to_owned(),
+        CrashKind::Unknown => "an unknown cause".to_owned(),
+    };
+    let what = if ended.journals == 0 {
+        let dir = journal::dir();
+        format!(
+            "it left no journal in {}, so there is no crash capture",
+            dir.display()
+        )
+    } else {
+        ended.summary()
+    };
+    format!("the app ended with {how}: {what}")
+}
+
 fn warn(message: &str) {
     eprintln!("reproit run: warning: {message}");
 }
@@ -141,7 +166,6 @@ fn exit_code(ending: Ending) -> i32 {
 mod tests {
     use super::*;
     use crash::kind_of as crash_kind;
-    use reproit_record::CrashKind;
 
     #[cfg(unix)]
     fn signal(name: &str) -> CrashKind {

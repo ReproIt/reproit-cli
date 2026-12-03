@@ -13,6 +13,9 @@
 #    at the next start, from the journal on the volume.
 # 3. `docker kill -s KILL` during a request: a `crashed` capture at the next
 #    start.
+# 4. SIGKILL of the app process only, with `reproit run` alive: a
+#    `crashed:SIGKILL` capture during a request, no capture when idle, and
+#    one supervisor line each time.
 set -euo pipefail
 
 APP="${1:?usage: crash.sh todo-axum|todo-express}"
@@ -178,6 +181,47 @@ TYPE="$("$REPROIT" list --json | jq -r --arg id "$ID" '.[] | select(.id == $id) 
 # Decision 178: a crash with no fatal error is crashed:<kind>.
 [ "$TYPE" = crashed:unknown ] || fail "docker kill gave $ID with error type $TYPE, want crashed:unknown"
 pass "docker kill -s KILL during a request: a crashed capture $ID at the next start"
+# --- SIGKILL of the app process only, as trial 12 did -------------------------
+# The supervisor stays up. A request in flight gives a crashed:SIGKILL
+# capture, and an idle app gives no capture. Each kill gives one line.
+kill_app() {
+  # The app is the child of `reproit run`. The match reads the argv of the
+  # parent. The pattern is built from `$r`, so the argv of this shell does
+  # not match it, and its own helpers live.
+  "${COMPOSE[@]}" exec -T "$SERVICE" sh -c 'r=reproit; for p in /proc/[0-9]*; do
+    parent=$(cut -d" " -f4 "$p/stat" 2>/dev/null) || continue
+    argv=$(tr "\0" " " < "/proc/$parent/cmdline" 2>/dev/null) || continue
+    case "$argv" in "$r run "*|*"/$r run "*) kill -9 "${p#/proc/}";; esac
+  done'
+}
+crash_line() { # the supervisor line of the last crash
+  "${COMPOSE[@]}" logs "$SERVICE" 2>&1 | grep -o 'reproit run: the app ended with .*' | tail -1
+}
+"${COMPOSE[@]}" down -v >/dev/null 2>&1
+clear_captures
+start supervised
+curl -s -m 30 -o /dev/null "$URL/crash/slow" &
+sleep 2
+kill_app
+wait || true
+wait_stopped
+LINE="$(crash_line)"
+[ "$LINE" = "reproit run: the app ended with SIGKILL: 1 crash capture" ] ||
+  fail "a kill of the app during a request printed: ${LINE:-no line}"
+ID="$(wait_capture slow)"
+TYPE="$("$REPROIT" list --json | jq -r --arg id "$ID" '.[] | select(.id == $id) | (.error // "") | split(" at ")[0]')"
+[ "$TYPE" = crashed:SIGKILL ] || fail "a kill of the app gave $ID with error type $TYPE"
+pass "SIGKILL of the app during a request: capture $ID ($TYPE) and one line"
+"${COMPOSE[@]}" start "$SERVICE" >/dev/null
+wait_up
+# The last health check of wait_up must end before the kill.
+sleep 1
+kill_app
+wait_stopped
+LINE="$(crash_line)"
+IDLE="reproit run: the app ended with SIGKILL: no operation was in flight, so there is no crash capture"
+[ "$LINE" = "$IDLE" ] || fail "a kill of the idle app printed: ${LINE:-no line}"
+pass "SIGKILL of the idle app: no capture and one line"
 # --- A dir sink on a mounted volume ------------------------------------------
 # The container writes captures to a host directory mounted at /captures, and
 # the host replays them from that directory.
