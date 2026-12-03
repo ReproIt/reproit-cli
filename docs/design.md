@@ -907,11 +907,6 @@ All limits are explicit and tested at the boundary. Initial values:
   replay, such as a constant, is masked in the capture. Replay matches it
   only in cache arguments and database parameters. In an outbound HTTP
   text body it gives `diverged` (decision 180).
-- A card number joined to other digits by a separator of another kind,
-  such as `4111 1111 1111 1111 12/25`, is not masked, because a number
-  that mixes separators is not a card. A card in a URL path followed by
-  `/` and digits (`/cards/4111111111111111/2`) is not masked either
-  (decision 187).
 - A Node.js app that holds a 17 to 19 digit card number as a JSON number
   writes other digits, because JavaScript changes the last digits above
   2^53. Those digits can stay in clear (decision 179).
@@ -4004,8 +3999,8 @@ for each.
     blocker is a common real-world form that leaks. A rare or made-up
     form goes into Known limits, not into the blockers. The prompt applies
     the same bar to a fault that stops the core workflow (capture, check,
-    keep, CI): it is a blocker only in a common real-world case. This part
-    was added to the owner's words, so that a rare workflow case cannot
-    keep the loop open either. The trial prompt states the rule, and asks
+    keep, CI): it is a blocker only in a common real-world case. The owner
+    accepted this part: a fault that stops a common adoption path is a
+    blocker, and a rare one goes into Known limits. The trial prompt states the rule, and asks
     why each blocker is common in real services.
     Step 13 ends with the first trial that, by this bar, has no blocker.
