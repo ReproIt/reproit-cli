@@ -60,6 +60,8 @@ pub struct Args {
 pub struct PortReport {
     pub id: String,
     pub verdict: Verdict,
+    /// The verdict comes from seeded replay against a real database.
+    pub seeded: bool,
     pub detail: String,
     pub changes: Vec<PortChange>,
     pub path: String,
@@ -73,7 +75,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
     let replay = args.replay.prepare(&project)?;
     Ok(print(json, &port_one(&replay, args)?, |report| {
-        let verdict = answer::verdict_text(report.verdict, false, &report.answered);
+        let verdict = answer::verdict_text(report.verdict, report.seeded, &report.answered);
         let (id, path) = (&report.id, &report.path);
         println!("ported {id}: {verdict} -> {path}");
         for change in &report.changes {
@@ -108,7 +110,7 @@ pub fn port_one(replay: &Replay, args: &Args) -> Result<PortReport, CliError> {
     if changes_of(&before, &ported).is_empty() && answers.is_empty() {
         return Err(CliError::Usage("the port changes nothing".into()));
     }
-    let (end, Comparison { verdict, detail }, _) =
+    let (end, Comparison { verdict, detail }, seeded) =
         replay_answered(replay, &mut ported, &mut answers)?;
     if matches!(
         verdict,
@@ -131,6 +133,7 @@ pub fn port_one(replay: &Replay, args: &Args) -> Result<PortReport, CliError> {
     Ok(PortReport {
         id: ported.id.to_string(),
         verdict,
+        seeded,
         detail,
         changes,
         path,
