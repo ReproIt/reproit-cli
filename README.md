@@ -527,8 +527,27 @@ writes the journal. This costs CPU. At saturation (`examples/bench.sh`,
 The Axum app does not use all its CPU at this load, so its throughput
 changes less than its CPU. On a host that is busy, the CPU per request
 shows the cost. We recommend `sample = 0.1` for a service that is busy.
-At 0.0, a request costs 15 to 30 us of CPU more than off mode, for its
-journal records.
+
+The cost grows with the number of dependency calls (database, cache, HTTP,
+crypto) in a request. To find it, `BENCH_ROUTE=/health` (no calls) and
+`BENCH_ROUTE=/todos` (3 calls) loaded one route each, at 8 concurrent
+requests on an Apple M1 Ultra. The cost of a call is the difference between
+the two routes, divided by 3:
+
+| App | Mode | CPU per request, with no calls | CPU per dependency call |
+|---|---|---|---|
+| todo-axum | `sample = 1.0` | 40 us | 65 to 76 us |
+| todo-axum | `sample = 0.1` | 12 us | about 6 us |
+| todo-axum | `sample = 0.0` | 2 us | about 7 us |
+| todo-express | `sample = 1.0` | 73 to 80 us | 31 to 42 us |
+| todo-express | `sample = 0.1` | 43 us | about 7 us |
+| todo-express | `sample = 0.0` | 28 us | about 5 us |
+
+So a request with 5 calls costs about 400 us of CPU more in a Rust app and
+about 250 us more in a Node.js app at `sample = 1.0`. At `sample = 0.1` the
+cost is about 45 us and 80 us. Use these figures with your own count of
+calls per request. Measure your own app with `examples/bench.sh`: CPU per
+request is steadier than latency.
 
 To lower the cost, record only a part of the requests:
 
