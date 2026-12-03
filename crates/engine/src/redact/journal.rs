@@ -20,7 +20,7 @@ use reproit_record::{Call, digest};
 use serde_json::Value;
 
 use super::{
-    MIN_SCRUB_CHARS, Redactor, Secrets, header_secrets, is_masked, replace_all, scrub_value,
+    MIN_SCRUB_CHARS, Redactor, Secrets, header_secrets, is_masked, pii, replace_all, scrub_value,
 };
 use crate::journal::{Record, input_of};
 
@@ -32,7 +32,9 @@ impl Redactor {
     /// Node.js an HTTP call, whose header names can have capitals).
     pub fn journal<'a>(&self, json: &'a [u8], force: bool) -> Option<Cow<'a, [u8]>> {
         let journaled = self.journaled.read().ok()?;
-        let parse = force || journaled.unscannable(json);
+        // Personal data has no fixed pattern to substitute: only a parse finds
+        // it, so `substitute` never sees a record that holds some.
+        let parse = force || journaled.unscannable(json) || pii::has_any(json);
         let mut hits = Vec::new();
         journaled.patterns.search(json, |hit| hits.push(hit));
         if hits.is_empty() && !parse {
@@ -55,23 +57,30 @@ impl Redactor {
     /// Parses the record and redacts it with the capture rules.
     fn rewrite(&self, json: &[u8], mut secrets: Secrets) -> Option<Vec<u8>> {
         let mut record: Record = serde_json::from_slice(json).ok()?;
-        let (mut parsed, mut from_env) = (None, false);
+        let (mut parsed, mut other, mut from_env) = (None, None, false);
         match &mut record {
-            Record::Begin { input, .. } | Record::Input { input, .. } => {
+            Record::Begin { input, name, .. } | Record::Input { input, name, .. } => {
                 let mut input = input_of(input.take())?;
                 self.mask_input(&mut input, &mut secrets);
+                self.pii_url(name, &mut secrets);
+                self.pii_input(&input, &mut secrets);
                 parsed = Some(input);
             }
             Record::Effect { call, result, .. } => {
                 from_env = matches!(call, Call::Env { .. });
                 self.mask_effect(call, result, &mut secrets);
+                self.pii_effect(call, result, &mut secrets);
             }
-            _ => {}
+            _ => {
+                let value: Value = serde_json::from_slice(json).ok()?;
+                self.pii_json(&value, &mut secrets);
+                other = Some(value);
+            }
         }
         self.journaled.write().ok()?.learn(self, &secrets, from_env);
         let scrub = secrets.into_scrub(self);
         // A Node.js name is the request line, with its query.
-        if let Record::Begin { name, .. } = &mut record {
+        if let Record::Begin { name, .. } | Record::Input { name, .. } = &mut record {
             *name = replace_all(name, &scrub.everywhere);
         }
         match (&mut record, parsed) {
@@ -83,7 +92,7 @@ impl Redactor {
             // An end, fatal, or incomplete record: its error text can hold a
             // secret that a request carried.
             _ => {
-                let mut value: Value = serde_json::from_slice(json).ok()?;
+                let mut value = other?;
                 scrub_value(&mut value, &scrub.everywhere);
                 return serde_json::to_vec(&value).ok();
             }
@@ -207,7 +216,7 @@ impl Journaled {
         let Ok(body) = base64::engine::general_purpose::STANDARD.decode(raw) else {
             return true;
         };
-        let mut hit = memchr::memchr(b'\\', &body).is_some();
+        let mut hit = memchr::memchr(b'\\', &body).is_some() || pii::has_any(&body);
         self.patterns.search(&body, |_| hit = true);
         hit
     }
@@ -277,14 +286,19 @@ impl Journaled {
     }
 
     fn learn(&mut self, redactor: &Redactor, secrets: &Secrets, from_env: bool) {
+        // An alias has its own mask, the value's mask in the alias's encoding.
+        // It goes first, because a rule can also add the alias as a value.
+        for (alias, mask) in &secrets.aliases {
+            self.add(alias, mask.clone(), false, from_env);
+        }
         for (set, env_only) in [(&secrets.everywhere, false), (&secrets.env, true)] {
             for text in set {
-                self.add(redactor, text, env_only, from_env || env_only);
+                self.add(text, redactor.mask(text), env_only, from_env || env_only);
             }
         }
     }
 
-    fn add(&mut self, redactor: &Redactor, text: &str, env_only: bool, from_env: bool) {
+    fn add(&mut self, text: &str, mask: String, env_only: bool, from_env: bool) {
         if let Some(known) = self.secrets.get_mut(text) {
             known.env_only &= env_only;
             return;
@@ -303,7 +317,7 @@ impl Journaled {
             self.patterns
                 .insert(pattern, Found::Secret(text.to_owned()));
         }
-        let (text, mask) = (text.to_owned(), redactor.mask(text));
+        let text = text.to_owned();
         self.order.push_back((text.clone(), from_env));
         self.secrets.insert(text, Known { env_only, mask });
     }

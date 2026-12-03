@@ -225,7 +225,8 @@ mod tests {
             .iter()
             .map(|p| p.as_str().is_some_and(is_masked))
             .collect();
-        assert_eq!(masked, [false, true, true, false]);
+        // The email has no rule, but it is personal data (trial 9).
+        assert_eq!(masked, [true, true, true, false]);
         assert_eq!(
             redacted.target.effects[0].call_key,
             redacted.target.effects[0].call.key()
