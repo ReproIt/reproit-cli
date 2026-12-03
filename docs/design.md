@@ -3963,16 +3963,12 @@ for each.
     - **One kind.** A number uses one kind of separator throughout, or
       none. One space and a run of 2 or 3 spaces are different kinds. A
       number that mixes kinds, such as `4111 1111-1111.1111`, is not a
-      card and stays in clear. The run is still maximal, so a card joined
-      to other digits by a separator of another kind
-      (`4111 1111 1111 1111 12/25`) is not masked.
+      card and stays in clear.
     - **Shape.** With one space or `-`, or with no separator, the groups
       are free, as before. With `.`, `/`, or 2 or 3 spaces, the groups
       must have the shape of a card: groups of 4 with a last group of 1 to
       4 digits, or 4-6-5 and 4-6-4. So the date `2024/01/15`, the version
-      `1.2.3.4`, IP addresses, and decimals in text do not match. A card in
-      a URL path followed by `/` and digits (`/cards/4111111111111111/2`)
-      is not masked, because its groups are 16 and 1.
+      `1.2.3.4`, IP addresses, and decimals in text do not match.
     - **Luhn, brand, and length.** "Luhn, brand, and length rules stay" is
       read as the rules that the code had: 13 to 19 digits and a valid
       Luhn digit. Decision 179 removed the brand check, and this decision
@@ -3986,6 +3982,42 @@ for each.
       189-byte record went from 127.6 to 128.2 ns to 130.5 to 131.0 ns. On
       a 10 KB record it went from 8.95 to 8.99 us to 8.86 to 8.89 us (M1
       Ultra, release, best of 7, load average 3.8 to 4.5).
+    - **Sub-runs (owner's decision).** The first version rejected a run
+      that failed the rule as a whole. So `4111 1111 1111 1111 12/25` and
+      `/cards/4111111111111111/2` stayed in clear. A card with an expiry
+      date is a common real-world form (decision 188). Now a run that fails
+      is not rejected whole. A sub-run is whole groups of the run, next to
+      each other, with one kind of separator between them, or one group
+      alone. Each sub-run is tested with the card rules: 13 to 19 digits,
+      the Luhn check, the card shape after `.`, `/`, or 2 or 3 spaces, and
+      no letter or `_` next to it. Each sub-run that passes is masked, and
+      the other bytes of the run stay. Two passes pick the cards, each from
+      left to right with no overlap, and each takes the longest card that a
+      group starts. The first pass takes sub-runs with the groups of a
+      card, and the second takes the others in the gaps. So
+      `4111 1111 1111 1111 12/25` keeps `12/25`,
+      `/cards/4111111111111111/2` keeps the path, and a date or a version
+      in a long run stays in clear (`pii/card/sub_run.rs`).
+    - **Bound and cost.** A run of n groups costs one read and at most 2 x
+      19 x n window steps. A run with fewer than 13 digits, or with one
+      group, costs nothing more. The prefilter tests every group start in
+      one pass with no left boundary, so it finds a superset of what
+      `find` finds. `has_any` and `find` on the 189-byte and 10 KB records
+      did not change. A failing run of 13 or more digits costs about 80 ns
+      in the prefilter and 130 ns in `find`.
+    - **More false positives.** A long run now has many windows, and each
+      passes the Luhn check 1 time in 10. In random data, a list of ten
+      4-digit numbers with one space is partly masked 52% of the time, and
+      three 13-digit times with one space 27% of the time. Lists with `/`
+      or `.` are masked under 1% of the time, unless their groups have the
+      card shape. The error is on the side of masking, so nothing leaks,
+      but such lists lose detail in captures.
+    Tests: `a_card_inside_a_longer_run_is_found`,
+    `a_card_inside_a_longer_run_is_masked_in_the_capture`,
+    `a_card_inside_a_longer_run_is_masked_in_the_journal`,
+    `a_card_inside_a_longer_run_is_refused` (keep and port), the extended
+    `the_prefilter_finds_each_card_at_each_offset`, and the port test
+    `a_port_masks_card_numbers_refuses_keys_and_lists_the_stored_fields`.
     Tests: `trial_11_dotted_cards_and_more_brands_are_found` (the trial 13
     forms, `2024/01/15`, `1.2.3.4`, and mixed forms that stay raw),
     `the_prefilter_finds_each_card_at_each_offset`,
