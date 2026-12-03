@@ -1,4 +1,4 @@
-use reproit_record::{Effect, OperationId};
+use reproit_record::{Effect, OperationId, Span};
 
 use super::*;
 use crate::test_support::{capture_with, http_input};
@@ -549,4 +549,266 @@ fn a_recorded_read_by_a_column_that_is_not_a_key_says_what_to_change() {
         "{}",
         stop.reason
     );
+}
+
+// Decision 186 (trial 13): reads that can reach no unread row, although no
+// seeded row has their key.
+
+/// A capture that read user 7, so `users` is known only in part.
+fn user_seven() -> Recorded {
+    let user = query(
+        "SELECT id, email FROM users WHERE id = $1",
+        json!([7]),
+        json!({"rows": [[7, "a@example.test"]],
+               "origins": [origin("id", Some("users")), origin("email", Some("users"))]}),
+    );
+    Recorded::of(&capture(vec![user]))
+}
+
+fn no_user() -> Value {
+    json!({"rows": [], "origins": [origin("name", Some("users"))]})
+}
+
+fn stops(plan: &Plan, schema: &Schema, call: SeededCall) -> bool {
+    plan.incomplete(schema, &[call]).is_some()
+}
+
+fn at(operation: &str, call: SeededCall) -> SeededCall {
+    let operation_id = OperationId::try_from(operation.to_owned()).unwrap();
+    SeededCall {
+        operation_id,
+        ..call
+    }
+}
+
+/// Trial 13: `/users/does-not-matter` parsed the id to null. `id = NULL` is
+/// never true, so the read matches no row. A null that does not sit in a
+/// term that every row must meet proves nothing.
+#[test]
+fn a_key_term_with_a_null_parameter_reads_no_row() {
+    let schema = schema();
+    let plan = user_seven().plan(&schema);
+    let read = |sql: &str, params: Value| live(sql, params, no_user());
+    let by_id = "SELECT id, name FROM users WHERE id = $1";
+    assert!(!stops(&plan, &schema, read(by_id, json!([null]))));
+    let both = "SELECT name FROM users u WHERE (u.id = $1 AND name IS NOT NULL)";
+    assert!(!stops(&plan, &schema, read(both, json!([null]))));
+    assert!(stops(&plan, &schema, read(by_id, json!([8]))));
+    for sql in [
+        "SELECT name FROM users WHERE (id = $1) IS NULL",
+        "SELECT name FROM users WHERE id = $1 OR email = $2",
+        "SELECT name FROM users WHERE id IS NOT DISTINCT FROM $1",
+    ] {
+        let params = json!([null, "b@example.test"]);
+        assert!(stops(&plan, &schema, read(sql, params)), "{sql}");
+    }
+}
+
+/// `users` and `tokens`, whose key is a UUID.
+fn with_tokens() -> Schema {
+    let column = |name: &str, kind: &str| {
+        json!({"name": name, "type": kind, "not_null": true, "has_default": false,
+               "generated": false, "enum_first": null})
+    };
+    let tokens = json!({"name": "tokens", "columns": [column("id", "uuid"),
+        column("owner", "text")], "primary_key": ["id"], "unique_keys": [["id"]],
+        "sequences": null});
+    let mut tables: Vec<Value> = schema().tables.values().map(table_json).collect();
+    tables.push(tokens);
+    Schema::parse(&Value::Array(tables).to_string()).unwrap()
+}
+
+fn table_json(table: &Table) -> Value {
+    let columns = table.columns.iter().map(|c| {
+        json!({"name": c.name, "type": c.type_name, "not_null": c.not_null,
+               "has_default": c.has_default, "generated": c.generated, "enum_first": null})
+    });
+    json!({"name": table.name, "columns": columns.collect::<Vec<_>>(),
+           "primary_key": table.primary_key, "unique_keys": table.unique_keys, "sequences": null})
+}
+
+/// A parameter that the column type refuses stops the statement when it is
+/// bound, before it reads a row. Only text with no digit for an integer, and
+/// text that is not a UUID for a UUID, count.
+#[test]
+fn a_parameter_that_the_key_type_refuses_reads_no_row() {
+    let schema = with_tokens();
+    let token = query(
+        "SELECT owner FROM tokens WHERE id = $1",
+        json!(["6f1c1a2e-0000-4000-8000-000000000001"]),
+        json!({"rows": [["ann"]], "origins": [origin("owner", Some("tokens"))]}),
+    );
+    let mut recorded = user_seven();
+    recorded
+        .rows
+        .extend(Recorded::of(&capture(vec![token])).rows);
+    let plan = recorded.plan(&schema);
+    let user = |param: Value| {
+        live(
+            "SELECT name FROM users WHERE id = $1",
+            json!([param]),
+            no_user(),
+        )
+    };
+    let owner = |param: Value| {
+        let none = json!({"rows": [], "origins": [origin("owner", Some("tokens"))]});
+        live(
+            "SELECT owner FROM tokens WHERE id = $1",
+            json!([param]),
+            none,
+        )
+    };
+    let refused = [
+        user(json!("does-not-matter")),
+        user(json!(true)),
+        owner(json!("abc")),
+        owner(json!(42)),
+    ];
+    for call in refused {
+        assert!(!stops(&plan, &schema, call));
+    }
+    let mask = format!("redacted-{}", "0a".repeat(16));
+    let email = live(
+        "SELECT id FROM users WHERE email = $1",
+        json!(["nope"]),
+        no_user(),
+    );
+    for (name, call) in [
+        ("digits", user(json!("12abc"))),
+        ("a number", user(json!(8))),
+        ("a mask", user(json!(mask))),
+        (
+            "a UUID",
+            owner(json!("{6F1C1A2E-0000-4000-8000-000000000002}")),
+        ),
+        ("text", email),
+    ] {
+        assert!(stops(&plan, &schema, call), "{name}");
+    }
+}
+
+/// A capture whose target read a user with `sql` and found no row at 10
+/// us. With `write_us`, a prefix operation that started then deletes rows.
+fn empty_read(sql: &str, write_us: Option<u64>) -> Recorded {
+    let mut capture = capture(vec![query(sql, json!([9]), no_user())]);
+    capture.target.span = Some(Span {
+        start_us: 5,
+        end_us: 20,
+    });
+    capture.target.effects[0].at_us = Some(10);
+    if let Some(start_us) = write_us {
+        let delete = query(
+            "DELETE FROM orgs WHERE id = $1",
+            json!([3]),
+            json!({"rows": []}),
+        );
+        let mut write = capture.target.clone();
+        write.id = OperationId::try_from("h0".to_owned()).unwrap();
+        write.span = Some(Span {
+            start_us,
+            end_us: start_us + 30,
+        });
+        write.effects = vec![Effect::new(0, delete.0, delete.1)];
+        capture.prefix.push(write);
+    }
+    let mut recorded = Recorded::of(&capture);
+    recorded.rows.extend(user_seven().rows);
+    recorded
+}
+
+/// A read by a full key that found no row, before any write that could
+/// remove one, shows that no row has that key. A new read by that key
+/// then reads no unread row.
+#[test]
+fn an_empty_read_by_a_key_shows_that_no_row_has_it() {
+    let schema = schema();
+    let by_id = "SELECT id, name FROM users WHERE id = $1";
+    let new_read = |id: i64| {
+        live(
+            "SELECT email FROM users WHERE id = $1",
+            json!([id]),
+            no_user(),
+        )
+    };
+    let plan = empty_read(by_id, None).plan(&schema);
+    assert!(!stops(&plan, &schema, new_read(9)));
+    assert!(stops(&plan, &schema, new_read(10)));
+    // A write that can have run first (a cascade or a trigger can delete a
+    // user) leaves the absence unknown. A write after the read does not.
+    let plan = empty_read(by_id, Some(8)).plan(&schema);
+    assert!(stops(&plan, &schema, new_read(9)));
+    let plan = empty_read(by_id, Some(11)).plan(&schema);
+    assert!(!stops(&plan, &schema, new_read(9)));
+    // Another condition, a limit, or an offset can hide a row with the key.
+    for sql in [
+        "SELECT id, name FROM users WHERE id = $1 AND name = 'x'",
+        "SELECT id, name FROM users WHERE id = $1 LIMIT 0",
+        "SELECT id, name FROM users WHERE id = $1 OFFSET 2",
+    ] {
+        let plan = empty_read(sql, None).plan(&schema);
+        assert!(stops(&plan, &schema, new_read(9)), "{sql}");
+    }
+}
+
+/// A recorded read that replay makes again at its place, with its recorded
+/// result, showed the app what production showed it. Trial 13: a prefix
+/// request read `users` with a key that no seeded row has.
+#[test]
+fn a_recorded_read_with_its_recorded_result_needs_no_seeded_key() {
+    let schema = schema();
+    let by_name = |rows: Value| {
+        let origins = json!([origin("id", Some("items")), origin("stock", Some("items"))]);
+        as_live(query(
+            "SELECT id, stock FROM items WHERE name = $1",
+            json!(["widget"]),
+            json!({"rows": rows, "origins": origins}),
+        ))
+    };
+    let recorded = by_name(json!([[1, 4]]));
+    let capture = capture(vec![(recorded.call, recorded.result)]);
+    let plan = Recorded::of(&capture).plan(&schema);
+    let same = || at("h1", by_name(json!([[1, 4]])));
+    assert_eq!(plan.incomplete(&schema, &[same()]), None);
+    // Another result, another operation, or a second call has no recorded
+    // result to match.
+    assert!(stops(
+        &plan,
+        &schema,
+        at("h1", by_name(json!([[1, 4], [2, 9]])))
+    ));
+    assert!(stops(
+        &plan,
+        &schema,
+        at("startup", by_name(json!([[1, 4]])))
+    ));
+    assert!(plan.incomplete(&schema, &[same(), same()]).is_some());
+}
+
+/// A long prefix holds unrelated requests, so the reason names the one
+/// whose call stopped replay.
+#[test]
+fn an_incomplete_read_names_its_operation() {
+    let schema = schema();
+    let mut capture = capture(vec![]);
+    let mut earlier = capture.target.clone();
+    earlier.id = OperationId::try_from("h0".to_owned()).unwrap();
+    earlier.name = "GET /users/:id".into();
+    capture.prefix.push(earlier);
+    capture.target.name = "POST /orders".into();
+    let mut recorded = Recorded::of(&capture);
+    recorded.rows.extend(user_seven().rows);
+    let plan = recorded.plan(&schema);
+    let read = || {
+        live(
+            "SELECT name FROM users WHERE id = $1",
+            json!([8]),
+            no_user(),
+        )
+    };
+    let reason = plan.incomplete(&schema, &[at("h0", read())]).unwrap();
+    let place = "in the prefix operation h0 (GET /users/:id), before the target:";
+    assert!(reason.reason.contains(place), "{}", reason.reason);
+    let reason = plan.incomplete(&schema, &[at("h1", read())]).unwrap();
+    let place = "in the target h1 (POST /orders):";
+    assert!(reason.reason.contains(place), "{}", reason.reason);
 }

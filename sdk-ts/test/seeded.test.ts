@@ -561,3 +561,65 @@ void test("a read by a key that it does not select is seeded, and the fix is pro
   assert.equal(kept.status, 0, kept.out);
   assert.match(kept.out, fixed);
 });
+
+// Adoption trial 13 (Fastify and pg): a long-running process served an
+// unrelated request before the failing order. Its id parsed to null, so the
+// app read `WHERE id = $1` with null. Seeded replay said `incomplete`,
+// because no seeded row had that key, although `id = NULL` matches no row.
+// So the fix could not be proven from the real capture (decision 186).
+void test("a prefix read by a null key does not make seeded replay incomplete", { skip: SKIP }, async () => {
+  const cli = join(target, "debug", `reproit${exe}`);
+  assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
+  const dir = projectWithApp(["pg"]);
+  const app = join(dir, "test", "fixtures", "members.ts");
+  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n${localSink}`);
+  const port = await freePort();
+  const env = {
+    ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record",
+    DATABASE_URL: `postgres://reproit@127.0.0.1:${pgPort}/reproit`,
+  };
+  const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
+  const folder = join(dir, ".reproit", "captures");
+  let failure = "";
+  try {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      try {
+        await fetch(`http://127.0.0.1:${port}/ready`);
+        break;
+      } catch {
+        await pause(100);
+      }
+    }
+    // The member comes from outside the app, as in production.
+    docker("exec", `${NAME}-pg`, "psql", "-U", "reproit", "-d", "reproit", "-c",
+      "INSERT INTO members VALUES (1, 'Ann') ON CONFLICT DO NOTHING");
+    assert.equal((await fetch(`http://127.0.0.1:${port}/members/does-not-matter`)).status, 404);
+    const body = JSON.stringify({ member_id: 1, cents: 1200, currency: "SEK" });
+    const headers = { "content-type": "application/json" };
+    assert.equal((await fetch(`http://127.0.0.1:${port}/orders`, { method: "POST", headers, body })).status, 500);
+    for (let attempt = 0; attempt < 200 && !failure; attempt += 1) {
+      const files = existsSync(folder) ? readdirSync(folder) : [];
+      failure = files.find((f) => f.startsWith("f-") && f.endsWith(".json"))?.slice(0, -5) ?? "";
+      if (!failure) await pause(50);
+    }
+    assert.ok(failure, "the order made a failure capture");
+  } finally {
+    child.kill();
+  }
+  // The capture holds the unrelated request and its read by a null key.
+  const capture = JSON.parse(await readCapture(join(folder, `${failure}.json`))) as Capture;
+  type Read = Effect & { call: { params?: unknown[] } };
+  const reads = capture.prefix.flatMap((op) => op.effects) as Read[];
+  const byNull = reads.find((e) => e.call.sql?.startsWith("SELECT id, name FROM members") && e.call.params?.[0] === null);
+  assert.ok(byNull, "the prefix holds the read by a null key");
+  const run = (...args: string[]): { status: number | null; out: string } => {
+    const result = spawnSync(cli, args, { cwd: dir, encoding: "utf8" });
+    return { status: result.status, out: result.stdout + result.stderr };
+  };
+  const before = run("check", "--seeded", failure);
+  assert.match(before.out, /still_fails \(seeded\)/, before.out);
+  writeFileSync(join(dir, "fixed"), "");
+  const after = run("check", failure);
+  assert.equal(after.status, 0, after.out);
+  assert.match(after.out, /ok {3}fixed \(seeded\)/, after.out);
+});

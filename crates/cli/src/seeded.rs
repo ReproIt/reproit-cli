@@ -51,7 +51,13 @@ pub fn check(
     }
     let recorded = Recorded::of(capture);
     let major = recorded.major.unwrap_or(DEFAULT_MAJOR);
-    let servers = Servers::start(&replay.project.config.seeded, major, true)?;
+    let machine = std::env::var_os(ENV_POSTGRES_BIN);
+    let machine = (machine, std::env::var_os(ENV_REDIS_SERVER));
+    // A machine that names its binaries means them, also where Docker runs
+    // but cannot serve the CLI (a CLI in a container with the host socket).
+    let containers = machine.0.is_none() && machine.1.is_none();
+    let seeded = with_machine_paths(&replay.project.config.seeded, machine)?;
+    let servers = Servers::start(&seeded, major, containers)?;
     // The schema command runs once, into the template every run copies.
     servers.psql("postgres", &format!("CREATE DATABASE {TEMPLATE};"))?;
     if let Some(command) = &replay.project.config.seeded.migrate {
@@ -83,6 +89,46 @@ pub fn check(
         _ => format!("{detail} (seeded, {passed} of {runs} runs in the {limit} s limit)"),
     };
     Ok((Some(end), Comparison { detail, ..last }))
+}
+
+/// The `[seeded]` binaries of one machine. CI and a developer's machine
+/// keep them in other places, so these take the place of the values in the
+/// committed `reproit.toml` (decision 186).
+pub const ENV_POSTGRES_BIN: &str = "REPROIT_SEEDED_POSTGRES_BIN";
+pub const ENV_REDIS_SERVER: &str = "REPROIT_SEEDED_REDIS_SERVER";
+
+/// `file` with the paths that `ENV_POSTGRES_BIN` and `ENV_REDIS_SERVER`
+/// give, as (Postgres, Redis). A value must be an absolute path to a
+/// directory (Postgres) or a file (Redis). An empty or wrong value is an
+/// error, never a silent fallback to the file.
+fn with_machine_paths(
+    file: &config::Seeded,
+    (postgres, redis): (Option<OsString>, Option<OsString>),
+) -> Result<config::Seeded, CliError> {
+    let checked = |name: &str, value: Option<OsString>, directory: bool| {
+        let Some(path) = value.map(PathBuf::from) else {
+            return Ok(None);
+        };
+        let kind = if directory { "a directory" } else { "a file" };
+        let fits = if directory {
+            path.is_dir()
+        } else {
+            path.is_file()
+        };
+        if path.is_absolute() && fits {
+            return Ok(Some(path));
+        }
+        let shown = path.display();
+        let reason = format!("{name} must be the absolute path of {kind}, not \"{shown}\"");
+        Err(CliError::Usage(reason))
+    };
+    let postgres = checked(ENV_POSTGRES_BIN, postgres, true)?;
+    let redis = checked(ENV_REDIS_SERVER, redis, false)?;
+    Ok(config::Seeded {
+        postgres: postgres.or_else(|| file.postgres.clone()),
+        redis: redis.or_else(|| file.redis.clone()),
+        migrate: file.migrate.clone(),
+    })
 }
 
 /// The database that `[seeded] migrate` fills once and each run copies.
@@ -180,7 +226,7 @@ fn outage(
         "the seeded database or cache failed during the run, so the run proves nothing \
          about the code: {cause}. Check that the CLI can reach the containers that it \
          starts (a CLI in a container that uses the host's Docker socket cannot reach their \
-         sockets), or set [seeded] postgres and redis in reproit.toml"
+         sockets), or set {ENV_POSTGRES_BIN} and {ENV_REDIS_SERVER} to local binaries"
     ))
 }
 
@@ -338,9 +384,12 @@ impl Servers {
             (Some(tool), _, _) => run_containers(tool, major, dir)?,
             (None, Some(bin), Some(redis)) => local(bin, redis, dir)?,
             _ => {
-                let reason = "seeded replay needs Docker or Podman, or [seeded] postgres and \
-                              redis in reproit.toml";
-                return Err(CliError::Replay(reason.into()));
+                let reason = format!(
+                    "seeded replay needs Docker or Podman, or local Postgres and Redis \
+                     binaries: set {ENV_POSTGRES_BIN} and {ENV_REDIS_SERVER} on this machine, \
+                     or [seeded] postgres and redis in reproit.toml"
+                );
+                return Err(CliError::Replay(reason));
             }
         };
         servers.wait_ready()?;

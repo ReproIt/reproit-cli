@@ -244,7 +244,7 @@ impl Turns {
 }
 
 /// A result without the fields that a new server changes.
-fn state_of(result: &Value) -> Value {
+pub(crate) fn state_of(result: &Value) -> Value {
     let mut result = result.clone();
     if let Some(ok) = result.get_mut("ok").and_then(Value::as_object_mut) {
         for field in SERVER_FIELDS {

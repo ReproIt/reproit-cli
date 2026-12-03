@@ -280,3 +280,36 @@ fn local_servers_seed_and_relay() {
     let ended = servers.stop();
     assert!(ended[0].success(), "postgres ended with {}", ended[0]);
 }
+
+/// Trial 13: the CI machine and the developer's machine keep Postgres and
+/// Redis in other places, and `reproit.toml` is committed. The machine's
+/// variables take the place of the file's paths, and a wrong value is an
+/// error that names the variable.
+#[test]
+fn machine_paths_take_the_place_of_the_file_and_are_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let redis = dir.path().join("redis-server");
+    std::fs::write(&redis, "").unwrap();
+    let file = config::Seeded {
+        postgres: Some("/file/pg".into()),
+        redis: Some("/file/redis-server".into()),
+        migrate: Some("migrate".into()),
+    };
+    let os = |path: &Path| Some(path.as_os_str().to_owned());
+    let machine = with_machine_paths(&file, (os(dir.path()), os(&redis))).unwrap();
+    assert_eq!(machine.postgres.as_deref(), Some(dir.path()));
+    assert_eq!(machine.redis.as_deref(), Some(redis.as_path()));
+    assert_eq!(machine.migrate.as_deref(), Some("migrate"));
+    let only_file = with_machine_paths(&file, (None, None)).unwrap();
+    assert_eq!(only_file.postgres.as_deref(), Some(Path::new("/file/pg")));
+    let wrong = [
+        (Some(OsString::new()), None, ENV_POSTGRES_BIN),
+        (os(&redis), None, ENV_POSTGRES_BIN),
+        (None, os(dir.path()), ENV_REDIS_SERVER),
+        (None, Some("redis-server".into()), ENV_REDIS_SERVER),
+    ];
+    for (postgres, redis, name) in wrong {
+        let error = with_machine_paths(&file, (postgres, redis)).unwrap_err();
+        assert!(error.to_string().starts_with(name), "{error}");
+    }
+}
