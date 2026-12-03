@@ -2,6 +2,8 @@
 //
 // - record (the default): hooks call the real system and the engine records
 //   each call. An SDK fault never reaches the app: the capture is dropped.
+//   `[record] sample` can leave a request out: its hooks then run as in off
+//   mode, and only a failure in it is reported.
 // - replay: hooks never call a real system. Each call gets its recorded
 //   result from the CLI. A call with no recording stops the replay.
 // - off: hooks call the real system and nothing else happens.
@@ -13,7 +15,7 @@ import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { finish, type Finished, finishedStartup, Lazy, opened } from "./buffer.ts";
+import { captureUnsampled, finish, type Finished, finishedStartup, Lazy, opened } from "./buffer.ts";
 import { type JournalWriter, openJournal } from "./journal.ts";
 import { redacted } from "./redact.ts";
 import { addonError, type Call, EMPTY_BODY, type ErrorIdentity, type Mode, native, type RawOutcome, SDK_VERSION } from "./engine.ts";
@@ -37,6 +39,9 @@ export interface OpContext {
   incomplete: string | null;
   /** When the operation started, on the span clock (`nowUs`). */
   startedUs: number;
+  /** False for a request that `[record] sample` left out: its hooks run as in
+   * off mode, and only a failure is reported. */
+  sampled: boolean;
 }
 
 export const operations = new AsyncLocalStorage<OpContext>();
@@ -86,8 +91,8 @@ export const real = {
   setImmediate: globalThis.setImmediate,
 };
 
-export function newContext(id: string, name: string, parent: string | null = null): OpContext {
-  if (mode === "record" && parent === null && id !== "startup") opened();
+export function newContext(id: string, name: string, parent: string | null = null, sampled = true): OpContext {
+  if (mode === "record" && parent === null && id !== "startup" && sampled) opened();
   return {
     id,
     name,
@@ -102,6 +107,7 @@ export function newContext(id: string, name: string, parent: string | null = nul
     effects: [],
     incomplete: drifted,
     startedUs: nowUs(),
+    sampled,
   };
 }
 
@@ -263,6 +269,7 @@ function journaled(result: unknown): unknown {
 }
 
 export function markIncomplete(context: OpContext, reason: string): void {
+  if (!context.sampled) return;
   if (context.incomplete === null) journal({ t: "incomplete", id: context.id, reason });
   context.incomplete ??= reason;
 }
@@ -295,6 +302,67 @@ export function finishOperation(
     response,
   };
   guarded(() => finish(finished));
+}
+
+/** Whether a request records in full (`[record] sample`), decided once at
+ * its start, before any hook runs. `name` is the route template when the
+ * framework knows it at the start, else the method and the path without the
+ * query. Outside record mode, and on an engine fault, every request records. */
+export function sampleRequest(name: string): boolean {
+  if (mode !== "record") return true;
+  try {
+    return native.sample(name);
+  } catch {
+    return true;
+  }
+}
+
+/** Record mode: journals the start of a request that `[record] sample` left
+ * out, so a crash during it still gives a capture. The record holds only the
+ * ID and the method, which hold no personal data, so it skips redaction. The
+ * engine writes the same record for Rust (`Recorder::begin_unsampled`). */
+export function beginUnsampled(context: OpContext, method: string): void {
+  if (mode !== "record" || !journalWriter) return;
+  const token = /^[A-Z]{1,16}$/.test(method) ? method : "OTHER";
+  const input = `{"kind":"http","input":{"method":"${token}","path":"","headers":[],"body":{"encoding":"empty"}}}`;
+  const at = context.startedUs;
+  unfinished.add(context.id);
+  const id = JSON.stringify(context.id);
+  const json = `{"t":"begin","id":${id},"name":"${token}","parent":null,"input":${input},"at_us":${at},"unsampled":true}`;
+  guarded(() => journalWriter?.append(json));
+}
+
+/** The request line of a failed request that was not sampled. */
+export interface UnsampledRequest {
+  method: string;
+  path: string;
+  request_id: string | null;
+}
+
+/** Record mode: ends a request that `[record] sample` left out. A failure
+ * goes to the engine, which captures it as incomplete and makes its route
+ * record every request in full. `request` is read only for a failure. */
+export function endUnsampled(context: OpContext, status: number, error: ErrorIdentity | null, request: () => UnsampledRequest): void {
+  if (mode !== "record") return;
+  const endUs = nowUs();
+  journal({ t: "end", id: context.id, status, error, at_us: endUs });
+  if (status < 500 && error === null) return;
+  guarded(() => {
+    if (!native.allowUnsampled(context.name, status, error ? JSON.stringify(error) : null)) return;
+    const { method, path, request_id: requestId } = request();
+    const headers: [string, string][] = requestId === null ? [] : [["x-request-id", requestId]];
+    captureUnsampled({
+      id: context.id,
+      name: context.name,
+      parent: null,
+      input: { kind: "http", input: { method, path, headers, body: EMPTY_BODY } },
+      effects: [],
+      outcome: { status, headers: [], body: EMPTY_BODY, error },
+      span: { start_us: context.startedUs, end_us: endUs },
+      request: NO_BYTES,
+      response: NO_BYTES,
+    });
+  });
 }
 
 export function nextHttpId(): string {
@@ -375,8 +443,15 @@ function pathOf(): Path {
   const context = current();
   if (context?.suppressed || quietDepth > 0) return { kind: "live" };
   if (mode === "replay") return { kind: "replay", context };
-  if (mode === "record" && context) return { kind: "record", context };
+  if (mode === "record" && context?.sampled) return { kind: "record", context };
   return { kind: "live" };
+}
+
+/** True when hooks call the real system and do nothing else: off mode, or
+ * a request that `[record] sample` left out. A hook checks it first, so such
+ * a request pays almost nothing for the hook. */
+export function passThrough(): boolean {
+  return mode === "off" || (mode === "record" && current()?.sampled === false);
 }
 
 /** True for clock, randomness, and timers outside any operation in replay:

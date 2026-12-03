@@ -259,6 +259,40 @@ pub fn should_capture(
     wanted
 }
 
+/// Whether an inbound request records in full (`[record] sample`). `name` is
+/// its method and path, without the query. The SDK asks once, before any
+/// hook runs. Outside record mode every request records.
+#[napi]
+pub fn sample(name: String) -> bool {
+    let Some(recorder) = recorder() else {
+        return true;
+    };
+    let mut sampled = true;
+    guarded(|| {
+        sampled = recorder.sample(&name);
+        Ok(())
+    });
+    sampled
+}
+
+/// Whether the failure of a request that was not sampled is captured, as
+/// incomplete, within the rate limit. When it is, its route records every
+/// request in full from now on, and the SDK sends the capture.
+#[napi]
+pub fn allow_unsampled(name: String, status: u32, error_json: Option<String>) -> bool {
+    let Some(recorder) = recorder() else {
+        return false;
+    };
+    let error: Option<ErrorIdentity> = error_json.and_then(|json| serde_json::from_str(&json).ok());
+    let status = u16::try_from(status).unwrap_or(u16::MAX);
+    let mut allowed = false;
+    guarded(|| {
+        allowed = recorder.allow_unsampled(&name, status, error.as_ref());
+        Ok(())
+    });
+    allowed
+}
+
 #[derive(serde::Deserialize)]
 struct Captured {
     startup: Finished,
@@ -320,7 +354,8 @@ pub fn error_logs() -> bool {
     reproit_engine::buffer::capture_rules().error_logs
 }
 
-/// The limits the SDK's ring of recent operations keeps, as JSON.
+/// The limits that the SDK's ring of recent operations keeps, and the reason
+/// that a capture of a request that was not sampled is incomplete, as JSON.
 #[napi]
 pub fn limits() -> String {
     json!({
@@ -328,6 +363,8 @@ pub fn limits() -> String {
         "prefix_bytes": PREFIX_BYTES,
         "effects_per_operation": EFFECTS_PER_OPERATION,
         "capture_wait_ms": u64::try_from(CAPTURE_WAIT.as_millis()).unwrap_or(u64::MAX),
+        // Why the capture of a request that was not sampled is incomplete.
+        "not_sampled": reproit_engine::sample::NOT_SAMPLED,
     })
     .to_string()
 }

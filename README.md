@@ -408,7 +408,14 @@ url = "s3://acme-captures/api"
 [redact]
 fields = ["$.email", "$.password", "$.token", "$.phone"]   # JSON paths
 headers = ["x-tenant"]      # more secret headers, besides the defaults
+
+[record]
+sample = 1.0                # the part of requests to record, 0.0 to 1.0
 ```
+
+`[record] sample` is optional. The default is 1.0: every request records.
+A value that is not a number from 0.0 to 1.0 turns record mode off, and
+the SDK prints why. See "Cost and sampling".
 
 `reproit init --redact '$.phone'` adds a rule to the defaults `$.email`,
 `$.password`, and `$.token`. It does not replace them. Secret names are
@@ -471,6 +478,51 @@ The supervisor exits with the exit code of the app, or with 128 + N when
 signal N ends the app. When the supervisor itself is killed, for example by
 `SIGKILL`, the app ends too (on Linux), and the container exits with 137, so
 `restart: on-failure` starts it again.
+
+## Cost and sampling
+
+Record mode records each call of each request, and redacts it before it
+writes the journal. This costs CPU. At saturation (`examples/bench.sh`,
+32 concurrent requests, on an Apple M1 Ultra):
+
+| App | Off | `sample = 1.0` | `sample = 0.1` | `sample = 0.0` |
+|---|---|---|---|---|
+| todo-express, requests/s | 5,689 | 3,602 (-37%) | 5,184 (-9%) | 5,209 (-8%) |
+| todo-express, CPU per request | 303 us | 501 us | 366 us | 331 us |
+| todo-axum, requests/s | 3,229 | 3,068 (-5%) | 3,145 (-3%) | 3,185 (-1%) |
+| todo-axum, CPU per request | 351 us | 538 us | 396 us | 366 us |
+
+The Axum app does not use all its CPU at this load, so its throughput
+changes less than its CPU. On a host that is busy, the CPU per request
+shows the cost. We recommend `sample = 0.1` for a service that is busy.
+At 0.0, a request costs 15 to 30 us of CPU more than off mode, for its
+journal records.
+
+To lower the cost, record only a part of the requests:
+
+```toml
+[record]
+sample = 0.1
+```
+
+The SDK decides once, when a request starts. A request that is not sampled
+runs its hooks as in off mode. It writes only its ID and method to the
+journal, with no data. These rules do not change:
+
+- A failure is always captured. When a request that is not sampled fails,
+  crashes, or logs an error, you get a capture of it. The capture has the
+  request line, the status, and the error, but no calls, so it is marked
+  `incomplete` and `reproit check` cannot replay it.
+- The failure also makes its route record every request in full, for 10
+  minutes or until a failure on that route is captured in full. The next
+  failure there is a full capture that replays. At most 64 routes do this
+  at the same time.
+- Startup, jobs, and scheduled tasks always record. The sample applies only
+  to inbound HTTP requests and the tasks they start.
+
+Sampling has limits. The requests before a failure in its capture are only
+sampled ones. `reproit want` finds only sampled requests. A failure that
+occurs only once gives an incomplete capture.
 
 ## What leaves your server
 

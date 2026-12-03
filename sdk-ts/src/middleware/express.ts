@@ -12,7 +12,9 @@ import { fits, probe } from "../drift.ts";
 import { deferredBody, rawBody, type RawOutcome } from "../engine.ts";
 import {
   beginOperation,
+  beginUnsampled,
   currentMode,
+  endUnsampled,
   failureFor,
   finishOperation,
   journalInput,
@@ -21,6 +23,7 @@ import {
   noteError,
   type OpContext,
   operations,
+  sampleRequest,
 } from "../mode.ts";
 import { OPERATION_HEADER, NAME_HEADER, reportOutcome } from "../serve.ts";
 
@@ -88,6 +91,7 @@ export function express(): (request: ExpressRequest, response: ServerResponse, n
   return function reproit(request, response, next): void {
     const mode = currentMode();
     if (mode === "off") return next();
+    if (mode === "record" && !sampleRequest(startName(request))) return notSampled(request, response, next);
     const replayed = mode === "replay" ? request.headers[OPERATION_HEADER] : undefined;
     const id = typeof replayed === "string" ? replayed : nextHttpId();
     const name = String(request.headers[NAME_HEADER] ?? `${request.method} ${request.url}`);
@@ -107,6 +111,32 @@ export function express(): (request: ExpressRequest, response: ServerResponse, n
     });
     operations.run(context, () => next());
   };
+}
+
+/** The method and the path without the query. The route is known only at the
+ * end of a request, so `[record] sample` decides on this name. */
+function startName(request: ExpressRequest): string {
+  const url = request.originalUrl ?? request.url ?? "/";
+  const query = url.indexOf("?");
+  return `${request.method ?? "GET"} ${query < 0 ? url : url.slice(0, query)}`;
+}
+
+/** A request that `[record] sample` left out. It runs as in off mode, in a
+ * context, so a thrown error, an error log, or `reproit.fail` still fails it.
+ * Its body and response are not watched. */
+function notSampled(request: ExpressRequest, response: ServerResponse, next: Next): void {
+  const context = newContext(nextHttpId(), startName(request), null, false);
+  beginUnsampled(context, request.method ?? "GET");
+  response.once("finish", () => {
+    context.name = routeName(request);
+    const status = response.statusCode;
+    endUnsampled(context, status, failureFor(context, status), () => {
+      const requestId = request.headers["x-request-id"];
+      const path = request.originalUrl ?? request.url ?? "/";
+      return { method: request.method ?? "GET", path, request_id: typeof requestId === "string" ? requestId : null };
+    });
+  });
+  operations.run(context, () => next());
 }
 
 /** Journals the request when it arrives, and again with its body once the

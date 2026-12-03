@@ -145,10 +145,14 @@ fn login_request(fail: bool) -> String {
 /// Runs the app with `config`, sends the requests, and ends it cleanly.
 /// Returns every file left in the journal directory.
 fn run(config: &str, requests: &[String]) -> Vec<PathBuf> {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("reproit.toml"), config).unwrap();
+    run_in(tempfile::tempdir().unwrap().path(), config, requests)
+}
+
+/// `run` in `dir`, which keeps what the app wrote there.
+fn run_in(dir: &Path, config: &str, requests: &[String]) -> Vec<PathBuf> {
+    std::fs::write(dir.join("reproit.toml"), config).unwrap();
     let port = free_port();
-    let mut app = spawn_app(dir.path(), port);
+    let mut app = spawn_app(dir, port);
     for request in requests {
         send(port, request);
     }
@@ -162,7 +166,7 @@ fn run(config: &str, requests: &[String]) -> Vec<PathBuf> {
         std::thread::sleep(Duration::from_millis(50));
     }
     let mut files = Vec::new();
-    let mut dirs = vec![dir.path().join("journal")];
+    let mut dirs = vec![dir.join("journal")];
     while let Some(next) = dirs.pop() {
         for entry in std::fs::read_dir(next).into_iter().flatten().flatten() {
             let path = entry.path();
@@ -248,4 +252,52 @@ fn a_clean_exit_with_nothing_left_deletes_the_journal() {
     let files = run(&config, &[login_request(false)]);
     let journals = files.iter().filter(|p| p.extension().unwrap() == "journal");
     assert_eq!(journals.count(), 0, "{files:?}");
+}
+
+fn open(path: &Path) -> (reproit_record::Capture, String) {
+    let opener = reproit_engine::sink::seal::Opener::parse(Some(&KEYS.1)).unwrap();
+    let bytes = opener.open(&std::fs::read(path).unwrap()).unwrap();
+    let capture = reproit_record::decode_capture(&bytes).unwrap();
+    (capture, String::from_utf8(bytes).unwrap())
+}
+
+/// At `[record] sample = 0.0` the first request does not record, and a
+/// failure is still captured: incomplete, with no effects and no secret.
+/// Then its route records in full, so the next request is a new success path.
+#[test]
+fn at_sample_zero_a_failure_is_still_captured() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = format!(
+        "[app]\nstart = \"x\"\n[sink]\nkind = \"dir\"\nurl = \"caps\"\npublic_key = \"{}\"\n\
+         [record]\nsample = 0.0\n{RULES}",
+        KEYS.0
+    );
+    let requests = [
+        login_request(false),
+        login_request(true),
+        login_request(false),
+    ];
+    run_in(dir.path(), &config, &requests);
+    let captures = std::fs::read_dir(dir.path().join("caps/captures")).unwrap();
+    let mut captures: Vec<PathBuf> = captures.map(|entry| entry.unwrap().path()).collect();
+    captures.sort();
+    let [failure, success] = &captures[..] else {
+        panic!("the failure and one success: {captures:?}");
+    };
+    let (capture, text) = open(failure);
+    assert_eq!(capture.label, reproit_record::Label::Failure);
+    let reason = reproit_engine::sample::NOT_SAMPLED.to_owned();
+    let incomplete = reproit_record::Replayability::Incomplete { reason };
+    assert_eq!(capture.replayability, incomplete);
+    assert_eq!(capture.target.name, "POST /login");
+    assert_eq!(capture.expected.status, 500);
+    assert!(capture.target.effects.is_empty() && capture.prefix.is_empty());
+    for secret in [TOKEN, EMAIL, PASSWORD, ENV_SECRET] {
+        assert!(!text.contains(secret), "{secret} in the capture");
+    }
+    let (capture, _) = open(success);
+    assert_eq!(capture.label, reproit_record::Label::Success);
+    let complete = reproit_record::Replayability::Complete;
+    assert_eq!(capture.replayability, complete);
+    assert_ne!(capture.target.effects.len(), 0);
 }

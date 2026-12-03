@@ -11,7 +11,7 @@
 
 import { Lazy } from "../buffer.ts";
 import { fits } from "../drift.ts";
-import { bindCaller, currentMode, driverWork, effect, errorFromJson, HookError, type Seeded, seeded } from "../mode.ts";
+import { bindCaller, currentMode, driverWork, effect, errorFromJson, HookError, passThrough, type Seeded, seeded } from "../mode.ts";
 
 type Query = (...args: unknown[]) => unknown;
 
@@ -257,7 +257,7 @@ function resultOf(recorded: unknown): unknown {
 function hookedQuery(realQuery: Query): Query {
   return function query(this: unknown, ...args: unknown[]): unknown {
     const parsed = queryArguments(args);
-    if (!parsed || currentMode() === "off") return realQuery.apply(this, args);
+    if (!parsed || passThrough()) return realQuery.apply(this, args);
     const { config, callback } = parsed;
     const run = effect(
       () => ({ kind: "database", call: { sql: config.text, params: encodeValue(config.values ?? []) } }),

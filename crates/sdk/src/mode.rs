@@ -2,7 +2,8 @@
 //!
 //! - `record` (the default): hooks call the real system and the engine
 //!   records each call. An SDK fault never reaches the app: the capture is
-//!   dropped and counted.
+//!   dropped and counted. `[record] sample` can leave a request out: its
+//!   hooks then run as in `off` mode, and only a failure in it is reported.
 //! - `replay`: hooks never call a real system. Each call gets its recorded
 //!   result from the CLI over the replay socket. A call with no recording
 //!   stops the replay. Seeded replay is the exception: database and cache
@@ -98,10 +99,23 @@ pub(crate) struct OpContext {
     failure: Mutex<Option<ErrorIdentity>>,
     /// Set when a route or job handler took the operation's input.
     handled: AtomicBool,
+    /// False for a request that `[record] sample` left out: its hooks run as
+    /// in `off` mode, and only a failure is reported.
+    pub(crate) sampled: bool,
 }
 
 impl OpContext {
     pub(crate) fn new(id: OperationId, name: String) -> Arc<OpContext> {
+        OpContext::with_sample(id, name, true)
+    }
+
+    /// The context of a request that `[record] sample` left out, or of a
+    /// task that such a request spawned.
+    pub(crate) fn not_sampled(id: OperationId, name: String) -> Arc<OpContext> {
+        OpContext::with_sample(id, name, false)
+    }
+
+    fn with_sample(id: OperationId, name: String, sampled: bool) -> Arc<OpContext> {
         Arc::new(OpContext {
             id,
             name,
@@ -110,6 +124,7 @@ impl OpContext {
             next_job: AtomicU32::new(0),
             failure: Mutex::new(None),
             handled: AtomicBool::new(false),
+            sampled,
         })
     }
 
@@ -339,7 +354,7 @@ where
             report_seeded(client, context.as_deref(), &call, &result)?;
             result.map_err(HookError::Failed)
         }
-        (Some(Runtime::Record(recorder)), Some(context)) => {
+        (Some(Runtime::Record(recorder)), Some(context)) if context.sampled => {
             let call = call();
             let result = live().await;
             record(recorder, &context, call, &result);
@@ -372,7 +387,7 @@ where
             report_seeded(client, context.as_deref(), &call, &recorded_part(&outcome))?;
             outcome.map(|(_, app)| app).map_err(HookError::Failed)
         }
-        (Some(Runtime::Record(recorder)), Some(context)) => {
+        (Some(Runtime::Record(recorder)), Some(context)) if context.sampled => {
             let call = call();
             let outcome = live().await;
             record(recorder, &context, call, &recorded_part(&outcome));
@@ -384,7 +399,9 @@ where
 
 /// Marks the current operation incomplete in record mode.
 pub(crate) fn mark_incomplete(reason: &str) {
-    if let (Some(recorder), Some(context)) = (recorder(), current()) {
+    if let (Some(recorder), Some(context)) = (recorder(), current())
+        && context.sampled
+    {
         guarded(|| recorder.mark_incomplete(&context.id, reason));
     }
 }
@@ -397,7 +414,7 @@ pub(crate) fn effect_sync(
 ) -> Result<Value, HookError> {
     match (RUNTIME.get(), current()) {
         (Some(Runtime::Replay(client)), context) => replay(client, context, &call()),
-        (Some(Runtime::Record(recorder)), Some(context)) => {
+        (Some(Runtime::Record(recorder)), Some(context)) if context.sampled => {
             let call = call();
             let result = live();
             record(recorder, &context, call, &result);

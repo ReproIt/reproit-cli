@@ -27,6 +27,73 @@ pub struct Config {
     pub capture: CaptureRules,
     #[serde(default)]
     pub seeded: Seeded,
+    #[serde(default)]
+    pub record: RecordRules,
+}
+
+/// `[record]`: how much of the traffic record mode records.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RecordRules {
+    /// The part of inbound requests that record in full.
+    pub sample: SampleRate,
+}
+
+/// A part of the inbound requests, from 0.0 to 1.0. Record mode records a
+/// request in full when the request is in this part. A request that is not
+/// in it runs as in `off` mode, but a failure in it is still captured.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(try_from = "f64", into = "f64")]
+pub struct SampleRate(f64);
+
+impl SampleRate {
+    pub const ALL: SampleRate = SampleRate(1.0);
+
+    pub fn value(self) -> f64 {
+        self.0
+    }
+
+    /// True when every request records in full.
+    pub fn is_all(self) -> bool {
+        self.0 >= 1.0
+    }
+
+    /// True when a request with this uniform random number records in full.
+    pub fn admits(self, random: u64) -> bool {
+        // The cast saturates. 1.0 is handled first, because `u64::MAX` would
+        // refuse one value.
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss
+        )]
+        let threshold = (self.0 * (u64::MAX as f64)) as u64;
+        self.is_all() || random < threshold
+    }
+}
+
+impl Default for SampleRate {
+    fn default() -> SampleRate {
+        SampleRate::ALL
+    }
+}
+
+impl TryFrom<f64> for SampleRate {
+    type Error = String;
+
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        if !(0.0..=1.0).contains(&value) {
+            return Err(format!("[record] sample must be 0.0 to 1.0, not {value}"));
+        }
+        // -0.0 is in the range. It is stored as 0.0.
+        Ok(SampleRate(value.abs()))
+    }
+}
+
+impl From<SampleRate> for f64 {
+    fn from(value: SampleRate) -> f64 {
+        value.0
+    }
 }
 
 /// `[seeded]`: the local servers for seeded replay when there is no Docker
@@ -596,6 +663,43 @@ fields = ["$.email", "$.password"]
         assert_eq!(parse(16_384).unwrap(), JOURNAL_MIB_MAX);
         assert!(parse(63).is_err());
         assert!(parse(16_385).is_err());
+    }
+
+    #[test]
+    fn record_sample_holds_at_and_beyond_its_bounds() {
+        let parse = |value: &str| {
+            let text = format!("[app]\nstart = \"x\"\n[record]\nsample = {value}\n");
+            Config::parse(&text, "t").map(|config| config.record.sample.value())
+        };
+        let default = Config::parse("[app]\nstart = \"x\"\n", "t").unwrap();
+        assert_eq!(default.record.sample, SampleRate::ALL);
+        assert_eq!(parse("0.0").unwrap(), 0.0);
+        assert_eq!(parse("1.0").unwrap(), 1.0);
+        // TOML integers are numbers too.
+        assert_eq!(parse("0").unwrap(), 0.0);
+        assert_eq!(parse("1").unwrap(), 1.0);
+        assert_eq!(parse("0.25").unwrap(), 0.25);
+        assert!(parse("-0.0").unwrap().is_sign_positive());
+        for bad in [
+            "nan", "-nan", "inf", "-inf", "-0.01", "1.000001", "2", "-1", "\"0.5\"",
+        ] {
+            let error = parse(bad).unwrap_err().to_string();
+            assert!(error.contains("sample"), "{bad}: {error}");
+        }
+        let unknown = "[app]\nstart = \"x\"\n[record]\nsampel = 0.5\n";
+        assert!(Config::parse(unknown, "t").is_err());
+    }
+
+    #[test]
+    fn a_sample_rate_admits_its_part_of_the_random_numbers() {
+        let rate = |value: f64| SampleRate::try_from(value).unwrap();
+        for random in [0, 1, u64::MAX / 2, u64::MAX - 1, u64::MAX] {
+            assert!(rate(1.0).admits(random));
+            assert!(!rate(0.0).admits(random));
+        }
+        assert!(rate(0.5).admits(u64::MAX / 2 - 1));
+        assert!(!rate(0.5).admits(u64::MAX / 2 + 1));
+        assert!(SampleRate::ALL.is_all() && !rate(0.999).is_all());
     }
 
     #[test]

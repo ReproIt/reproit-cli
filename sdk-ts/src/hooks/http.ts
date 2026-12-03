@@ -22,6 +22,7 @@ import {
   errorJson,
   HookError,
   markIncomplete,
+  passThrough,
   recordEffect,
   replayLookup,
   suppressed,
@@ -73,7 +74,7 @@ function responseOf(recorded: Recorded): Response {
 
 async function hookedFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
   const mode = currentMode();
-  if (mode === "off") return realFetch(input, init);
+  if (passThrough()) return realFetch(input, init);
   const request = new Request(input, init);
   const body = new Uint8Array(await request.clone().arrayBuffer());
   const call = httpCall(request.method, request.url, sortedHeaders(request.headers), body);
@@ -144,7 +145,7 @@ function chunkBytes(chunk: unknown, encoding?: unknown): Buffer {
  * are recorded when the response ends. */
 function recordedRequest(real: RequestFunction, defaultProtocol: string, args: unknown[]): http.ClientRequest {
   const context = current();
-  if (!context || context.suppressed) return (real as (...a: unknown[]) => http.ClientRequest)(...args);
+  if (!context || context.suppressed || !context.sampled) return (real as (...a: unknown[]) => http.ClientRequest)(...args);
   const { options } = requestArguments(args);
   const request = suppressed(context, () => (real as (...a: unknown[]) => http.ClientRequest)(...args));
   const sent: Buffer[] = [];
