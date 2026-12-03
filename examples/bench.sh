@@ -15,6 +15,12 @@
 # run. It also prints the median process CPU per request of each mode,
 # which is steadier than p99 (see "CPU cost" in docs/design.md). The CPU
 # time comes from `ps`, which macOS gives to 10 ms.
+#
+# A run counts only on a quiet machine (decision 181). Before the first
+# round the 1-minute load average must fall to QUIET_LOAD (default: one
+# fifth of the CPUs) within QUIET_WAIT_S (default 600), with no compiler
+# running. A compiler that starts during the run also ends it. A run that
+# is not quiet exits 3 and gives no result.
 set -euo pipefail
 
 APP="${1:?usage: bench.sh todo-axum|todo-express [ROUNDS] [REQUESTS] [CONCURRENCY]}"
@@ -36,6 +42,25 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/reproit-bench.XXXXXX")"
 PORT="${PORT:-18290}"
 
 fail() { echo "FAIL $*" >&2; exit 1; }
+not_quiet() { echo "NOT QUIET $*: this run does not count" >&2; exit 3; }
+CPUS="$(getconf _NPROCESSORS_ONLN)"
+QUIET_LOAD="${QUIET_LOAD:-$(( CPUS / 5 ))}"
+QUIET_WAIT_S="${QUIET_WAIT_S:-600}"
+[[ "$QUIET_LOAD" =~ ^[0-9]+$ && "$QUIET_WAIT_S" =~ ^[0-9]+$ ]] \
+  || fail "QUIET_LOAD and QUIET_WAIT_S must be whole numbers"
+load_1m() { uptime | sed -E 's/.*load averages?: *([0-9.]+).*/\1/'; }
+# Another build on the machine moves p99 by more than the target.
+compiling() { pgrep -x 'rustc|cc|clang|ld|cargo|tsc|esbuild' >/dev/null; }
+wait_quiet() {
+  local waited=0
+  while compiling || ! awk -v l="$(load_1m)" -v q="$QUIET_LOAD" 'BEGIN { exit !(l <= q) }'; do
+    (( waited < QUIET_WAIT_S )) \
+      || not_quiet "load $(load_1m) above $QUIET_LOAD, or a compiler runs, after ${QUIET_WAIT_S}s"
+    sleep 10
+    waited=$(( waited + 10 ))
+  done
+  echo "bench: quiet, load $(load_1m) (limit $QUIET_LOAD) after ${waited}s"
+}
 # shellcheck source=/dev/null
 source "$DIR/acceptance-app.sh"
 # shellcheck source=/dev/null
@@ -69,8 +94,10 @@ for sample in ${SAMPLES:-}; do
   MODES+=("sample-$sample")
 done
 
+wait_quiet
 for round in $(seq 1 "$ROUNDS"); do
   for mode in "${MODES[@]}"; do
+    ! compiling || not_quiet "a compiler started in round $round"
     cp "$WORK/$mode.toml" "$DIR/reproit.toml"
     app_mode="record"
     [ "$mode" = off ] && app_mode="off"
@@ -93,6 +120,7 @@ OFF="$(median_p99 off)"
 RECORD="$(median_p99 record)"
 ADDED="$(jq -n --argjson off "$OFF" --argjson record "$RECORD" '(($record - $off) / $off * 100 * 100 | round) / 100')"
 ADDED_US="$(jq -n --argjson off "$OFF" --argjson record "$RECORD" '($record - $off) * 1000 | round')"
+echo "bench: load at the end $(load_1m) (the bench itself adds load)"
 echo "median p99: off ${OFF} ms, record ${RECORD} ms, added ${ADDED}% (${ADDED_US} us; target <= ${TARGET_PERCENT}%)"
 echo "median CPU per request: off $(median off cpu_us) us, record $(median record cpu_us) us"
 for mode in "${MODES[@]}"; do

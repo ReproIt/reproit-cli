@@ -3506,3 +3506,24 @@ for each.
     `crates/engine/src/redact.rs` is 1,368 lines, over the limit of 1,000
     for a file. Decisions 179 and 180 added only calls there, and the new
     logic is in `json_text.rs`. Step 14 splits `redact.rs`.
+181. **A p99 gate run counts only on a quiet machine.** After decision 178
+    the Axum p99 gate gave +5.9% (fail) right after the example scripts,
+    and +2.7% (pass) on a rerun. Both runs ended at a load average of about
+    9.4 on the 20-CPU Mac, and that load includes the bench itself. So the
+    log does not show which run was quiet, and neither result can settle
+    the gate. The owner set the rule: only a run on a quiet machine counts.
+    `examples/bench.sh` now checks this:
+    - Before the first round, the 1-minute load average must fall to
+      `QUIET_LOAD` (default: one fifth of the CPUs, 4 on the Mac), with no
+      compiler running (`rustc`, `cc`, `clang`, `ld`, `cargo`, `tsc`,
+      `esbuild`). The bench waits for this for at most `QUIET_WAIT_S`
+      (default 600 s).
+    - The bench runs no other check during the rounds, because its own app
+      and load raise the load average. Before each run, it checks again
+      that no compiler runs, because a build of another task moves p99 by
+      more than the target.
+    - A run that is not quiet exits 3 with `NOT QUIET ...: this run does
+      not count`, and gives no result. Exit 1 stays a gate failure.
+    - The bench prints the load at the start and at the end.
+    - The gate result for step 13 is the first quiet run on the final
+      source. The +5.9% and +2.7% runs do not count.
