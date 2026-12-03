@@ -549,8 +549,10 @@ It replaces these values everywhere in the capture:
   `secret`, `token`, `api_key`, `access_key`, `private_key`, `credential`,
   `session_id`, `signature`, `cvv`, or `cvc`, in any case and with or without
   `-`, `_`, or `.` (`x-access-token`, `accessToken`, `password_hash`), or
-  when it is `session`. A name that ends in `type` (`token_type`) is not
-  secret. Under a JSON key, only strings are masked: numbers and booleans
+  when it is `session` or `sid` (the session claim of a JWT). A name that
+  ends in `type` (`token_type`) is not secret. A value that a random call of
+  the same capture made (a session UUID) stays raw, because replay needs it,
+  and `keep` gives it a fresh value or a mask. Under a JSON key, only strings are masked: numbers and booleans
   stay (`max_tokens`).
 - The `[redact] fields`: the JSON path in request and response bodies, and
   its last name at any depth in dependency results (database rows, cache

@@ -104,6 +104,9 @@ pub struct Recorded {
     writes: Vec<String>,
     /// Every cache key a command used so far.
     touched: BTreeSet<String>,
+    /// The rows an `INSERT ... RETURNING` of the capture made. Replay makes
+    /// them again, so they are not seeded.
+    created: Vec<(String, Map<String, Value>)>,
     /// The recorded Postgres major version.
     pub major: Option<u64>,
 }
@@ -122,6 +125,8 @@ pub struct Plan {
     full: BTreeSet<String>,
     /// For each table, each seeded row by its primary key.
     seeded: BTreeMap<String, BTreeMap<Vec<String>, Map<String, Value>>>,
+    /// For each table, the rows that the replayed inserts make.
+    created: BTreeMap<String, Vec<Map<String, Value>>>,
 }
 
 /// Words that make a query read only part of a table. `where`, `limit`, and
@@ -150,6 +155,23 @@ impl Recorded {
         self.major = self.major.or(major);
         let (origins, rows) = (items(&result["origins"]), items(&result["rows"]));
         let words = words(sql);
+        // An upsert can return a row that was there before.
+        let upsert = words.iter().any(|word| word == "update");
+        if words.first().map(String::as_str) == Some("insert") && !upsert {
+            let mut made: Vec<_> = rows.iter().flat_map(|r| row_columns(origins, r)).collect();
+            // A one-row insert also gives the columns of its parameters, so
+            // a later read by one of them (an email) finds the row.
+            if let [(_, columns)] = made.as_mut_slice() {
+                for (index, column) in crate::redact::sql::param_names(sql) {
+                    if let Some(value) = params.get(index) {
+                        columns
+                            .entry(column.to_owned())
+                            .or_insert_with(|| seed_value(value));
+                    }
+                }
+            }
+            self.created.extend(made);
+        }
         if words.first().map(String::as_str) != Some("select") || origins.is_empty() {
             return;
         }
@@ -199,6 +221,14 @@ impl Recorded {
             full: self.full.clone(),
             ..Plan::default()
         };
+        for (table, columns) in &self.created {
+            let rows = plan.created.entry(table.clone()).or_default();
+            rows.push(columns.clone());
+        }
+        let made = self.created.iter();
+        let made: BTreeSet<(&String, Vec<String>)> = made
+            .filter_map(|(t, c)| Some((t, schema.row_key(t, c)?)))
+            .collect();
         for (table, columns) in &self.rows {
             if !schema.tables.contains_key(table) {
                 plan.missing.get_or_insert_with(|| table.clone());
@@ -206,6 +236,9 @@ impl Recorded {
             let Some(key) = schema.row_key(table, columns) else {
                 continue;
             };
+            if made.contains(&(table, key.clone())) {
+                continue;
+            }
             let row = plan.seeded.entry(table.clone()).or_default();
             let row = row.entry(key).or_default();
             for (column, value) in columns {
@@ -234,6 +267,20 @@ impl Recorded {
                     plan.sql,
                     "SELECT setval({name}, max({column})) FROM {target} HAVING max({column}) IS NOT NULL;"
                 );
+            }
+        }
+        // Replay makes the rows the capture inserted, so each sequence gives
+        // the first recorded value next.
+        for (table, definition) in &schema.tables {
+            for sequence in definition.sequences.as_deref().unwrap_or_default() {
+                let values = self.created.iter().filter(|(t, _)| t == table);
+                // Node.js gives a bigint as a string.
+                let number = |v: &Value| v.as_i64().or_else(|| v.as_str()?.parse().ok());
+                let values = values.filter_map(|(_, c)| number(c.get(&sequence.column)?));
+                if let Some(first) = values.min().filter(|first| *first > 0) {
+                    let name = literal(&sequence.sequence);
+                    let _ = writeln!(plan.sql, "SELECT setval({name}, {first}, false);");
+                }
             }
         }
         plan.sql.push_str("COMMIT;\n");
@@ -273,7 +320,9 @@ impl Plan {
             }
             let unique = &schema.tables[table].unique_keys;
             let rows = self.seeded.get(table).map(BTreeMap::values);
-            let addressed = rows.into_iter().flatten().any(|row| {
+            let made = self.created.get(table);
+            let rows = rows.into_iter().flatten().chain(made.into_iter().flatten());
+            let addressed = rows.into_iter().any(|row| {
                 let mut keys = unique.iter().flatten();
                 keys.any(|key| key.iter().all(|c| row.get(c).is_some_and(is_param)))
             });
@@ -618,6 +667,50 @@ mod tests {
             call,
             result,
         }
+    }
+
+    /// Regression (step 13 acceptance): a capture that registered user 474
+    /// and then read it seeded the row, so the replayed `INSERT` made user
+    /// 475 and the login signed a token for the wrong user.
+    #[test]
+    fn a_row_the_capture_inserted_is_not_seeded() {
+        let inserted = query(
+            "INSERT INTO items (name, stock) VALUES ($1, $2) RETURNING id",
+            json!(["widget", 4]),
+            json!({"rows": [{"id": "474"}], "origins": [origin("id", Some("items"))]}),
+        );
+        let read = query(
+            "SELECT id, name, stock FROM items WHERE id = $1",
+            json!([474]),
+            json!({"rows": [[474, "widget", 4]], "origins": [origin("id", Some("items")),
+                   origin("name", Some("items")), origin("stock", Some("items"))]}),
+        );
+        let plan = Recorded::of(&capture(vec![inserted, read.clone()])).plan(&schema());
+        assert!(!plan.sql.contains(r#""id":474"#), "{}", plan.sql);
+        // The replayed insert gets the recorded ID.
+        assert!(
+            plan.sql
+                .contains("SELECT setval('public.items_id_seq', 474, false);"),
+            "{}",
+            plan.sql
+        );
+        // A replayed read of the inserted row by a parameter of the insert
+        // finds the row the replayed insert makes.
+        let by_name = live(
+            "SELECT id FROM items WHERE name = $1",
+            json!(["widget"]),
+            json!({"rows": [[474]], "origins": [origin("id", Some("items"))]}),
+        );
+        let mut unique_name = schema();
+        let items = unique_name.tables.get_mut("items").unwrap();
+        items
+            .unique_keys
+            .get_or_insert_with(Vec::new)
+            .push(vec!["name".into()]);
+        assert_eq!(plan.incomplete(&unique_name, &[by_name]), None);
+        // A row read with no insert before it is still seeded.
+        let plan = Recorded::of(&capture(vec![read])).plan(&schema());
+        assert!(plan.sql.contains(r#""id":474"#), "{}", plan.sql);
     }
 
     #[test]

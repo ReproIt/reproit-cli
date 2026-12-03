@@ -2679,7 +2679,8 @@ for each.
     contains `password`, `passwd`, `secret`, `token`, `api_key`,
     `access_key`, `private_key`, `credential`, `session_id`, `signature`,
     `cvv`, or `cvc`, without regard to case, `-`, `_`, and `.`. The name
-    `session` alone is secret, and a name that ends in `type` is not. The
+    `session` alone is secret, `sid` alone is too (decision 173), and a
+    name that ends in `type` is not. The
     rule applies to JSON keys at any depth in bodies, job messages, and
     dependency results, to headers in both directions, to query
     parameters, and to form bodies. Under a JSON key only strings are
@@ -2959,24 +2960,35 @@ for each.
     (-3.5%, target 5%), and a median CPU of 370 and 545 us per request.
     Round p99 swung from 6.7 to 14.3 ms in both modes. These blockers are
     the input to the next owner decision.
-173. **The earlier acceptance scripts on the final source.** Retention,
-    sinks, seeded, finding bugs, crash, init, and install pass on both
-    apps. `acceptance.sh` fails on both apps, with three faults that the
-    trial 8 fixes caused and that no earlier run showed:
+173. **The earlier acceptance scripts on the final source.** The rerun of
+    `acceptance.sh` after the trial 8 fixes failed on both apps, with
+    faults that no earlier run showed. Each is fixed with a regression test:
     - An environment value replaced an equal table name in the column
       origins of a database result (the bucket and the table are both
-      `attachments`), so seeded replay found no table. Fixed: a database
-      result keeps its `origins` and `fields`, with a regression test.
-    - `keep` with fresh random values (decision 167) refuses the login
+      `attachments`), so seeded replay found no table. A database result
+      now keeps its `origins` and `fields`: they are schema, not data.
+    - `keep` with fresh random values (decision 167) refused the login
       success. The session UUID is in the JWT claims, which a capture
-      stores only as a digest, so a fresh UUID changes the `jwt_sign`
-      input. Making `sid` a secret name (a session ID is a credential)
-      removes it from the digest. That change is not committed, because it
-      changes the committed kept checks, and acceptance must write them
-      again first.
-    - With the first two fixed, seeded replay of bug A diverges at the
-      `jwt_sign` of the prefix login, and the Node.js bug C does not
-      shrink. The cause is not found.
+      stores only as a digest, so a fresh UUID changed the `jwt_sign`
+      input. `sid`, the session claim of a JWT, is now a secret name, like
+      `session`, so its value is not in the digest.
+    - A secret equal to a random result of the same capture (the session
+      UUID) stays raw. Its mask in the cache key did not match the raw
+      value that replay gives, so strict replay diverged and every check
+      fell back to seeded replay. `keep` gives it a fresh value. When the
+      shrink drops the call that drew it, `keep` puts a mask in its place,
+      which only has to match itself, and replays once more.
+    - `keep` gives fresh values before it shrinks, while every random
+      call is in the capture.
+    - Seeded replay seeded a row that an `INSERT ... RETURNING` of the
+      capture made, so the replayed insert made the next ID (475 for 474)
+      and the login signed a token for that user. Such a row is no longer
+      seeded. Its sequence is set so the replayed insert gets the recorded
+      ID (Node.js gives a `bigint` as a string), and a read by a column of
+      the insert finds the row.
 
-    Step 13 stops here as the owner said. These faults go with the trial 9
-    blockers to the next step.
+    The example kept checks are written again by `acceptance.sh`, so they
+    hold no raw `sid`. Captures recorded before this change with a `sid`
+    claim have another `jwt_sign` digest and do not replay, which is
+    acceptable before the first release. The trial 9 blockers stay for
+    the next owner decision.

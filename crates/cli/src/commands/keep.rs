@@ -12,6 +12,7 @@
 //! JSON key, header, or query parameter). It refuses a match and prints the
 //! stored fields. An email at a reserved example domain is test data.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::LazyLock;
@@ -19,7 +20,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use reproit_engine::compare::ReplayEnd;
 use reproit_engine::minimize::corpus_key;
-use reproit_engine::redact::is_masked;
+use reproit_engine::redact::{is_masked, random_forms};
 use reproit_record::effect::{is_secret_header, is_secret_name};
 use reproit_record::limits::{KEPT_CHECKS, MINIMIZER_REPLAYS};
 use reproit_record::{Body, Capture, Input, Label, Verdict};
@@ -101,10 +102,9 @@ pub fn keep_one(replay: &Replay, id: &str, shrink: bool) -> Result<KeepReport, C
         }
     };
     let mut budget = MINIMIZER_REPLAYS;
-    // The minimizer replays strictly, so it cannot shrink a seeded check.
-    if shrink && !seeded {
-        capture = minimize::shrink(replay, &capture, holds, &mut budget)?;
-    }
+    // Fresh values first, while the capture still has the operation that
+    // drew each one: shrinking can drop a login whose session ID a later
+    // operation still holds.
     let draws = fresh::draws(&capture, app::fill_random)?;
     // A strict check must stay strict: seeded replay proves less.
     let mut verdict_of = |c: &Capture| {
@@ -116,6 +116,15 @@ pub fn keep_one(replay: &Replay, id: &str, shrink: bool) -> Result<KeepReport, C
         compared.map(|comparison| comparison.verdict)
     };
     capture = fresh::fresh(&capture, &draws, holds, &mut budget, &mut verdict_of)?;
+    // The minimizer replays strictly, so it cannot shrink a seeded check.
+    if shrink && !seeded {
+        let smaller = minimize::shrink(replay, &capture, holds, &mut budget)?;
+        let masked = fresh::mask_orphans(&smaller, &capture)?;
+        capture = match verdict_of(&masked)? {
+            verdict if verdict == holds => masked,
+            _ => smaller,
+        };
+    }
     if is_new && !room_for_another(sink::kept(project)?.len()) {
         return Err(CliError::Usage(format!(
             "this repository already has {KEPT_CHECKS} kept checks: remove some first"
@@ -236,7 +245,8 @@ const RESERVED_DOMAINS: &[&str] = &[
 /// Writes a kept check. Kept checks are committed to git, so a capture that
 /// holds data that looks secret is refused.
 pub fn write(project: &Project, capture: &Capture) -> Result<PathBuf, CliError> {
-    let findings = scan(&serde_json::to_value(capture).unwrap_or(Value::Null));
+    let value = serde_json::to_value(capture).unwrap_or(Value::Null);
+    let findings = scan_with(&value, &random_forms(capture));
     if findings.is_empty() {
         return sink::write_kept(project, capture);
     }
@@ -248,7 +258,14 @@ pub fn write(project: &Project, capture: &Capture) -> Result<PathBuf, CliError> 
 }
 
 /// Every string in `value` that looks secret, as `pointer: kind`.
+#[cfg(test)]
 fn scan(value: &Value) -> Vec<String> {
+    scan_with(value, &BTreeSet::new())
+}
+
+/// As `scan`, but a value in `random` passes under a secret name: it is a
+/// fresh random value that `keep` made (a session ID).
+fn scan_with(value: &Value, random: &BTreeSet<String>) -> Vec<String> {
     let mut findings = Vec::new();
     walk(value, "", JSON_POINTER, &mut |pointer, leaf| {
         let Some(text) = leaf.as_str() else { return };
@@ -257,7 +274,7 @@ fn scan(value: &Value) -> Vec<String> {
                 findings.push(format!("  {pointer}: {name}"));
             }
         }
-        if let Some(name) = unmasked_name(value, pointer, text) {
+        if let Some(name) = unmasked_name(value, pointer, text).filter(|_| !random.contains(text)) {
             findings.push(format!("  {pointer}: a value under the secret name {name}"));
         }
     });
@@ -484,8 +501,10 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
         for app in ["todo-axum", "todo-express"] {
             for entry in std::fs::read_dir(root.join(app).join("reproit/kept")).unwrap() {
-                let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
-                let findings = scan(&serde_json::from_str(&text).unwrap());
+                let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+                let kept = reproit_record::decode_capture(&bytes).unwrap();
+                let value = serde_json::to_value(&kept).unwrap();
+                let findings = scan_with(&value, &random_forms(&kept));
                 assert_eq!(findings, Vec::<String>::new());
             }
         }

@@ -5,7 +5,8 @@
 //! matches. It stores them only when replay still gives the same verdict.
 
 use reproit_engine::minimize::ddmin;
-use reproit_engine::redact::scrub_value;
+use reproit_engine::redact::{Redactor, random_forms, scrub_value};
+use reproit_record::config::Redact;
 use reproit_record::{Capture, EffectKind, Verdict};
 use serde_json::{Value, json};
 
@@ -53,21 +54,50 @@ pub fn refreshed(capture: &Capture, chosen: &[Draw]) -> Result<Capture, CliError
             pairs.push((uuid(&draw.old), uuid(&draw.new)));
         }
     }
-    let mut value = serde_json::to_value(capture).unwrap_or(Value::Null);
-    scrub_value(&mut value, &pairs);
-    let mut fresh: Capture = serde_json::from_value(value)
-        .map_err(|e| CliError::capture(&capture.id, format!("new random values: {e}")))?;
+    let mut fresh = replaced(capture, &pairs)?;
     for (index, operation) in fresh.operations_mut().enumerate() {
         for (at, effect) in operation.effects.iter_mut().enumerate() {
             if let Some(draw) = chosen.iter().find(|d| d.at == (index, at)) {
                 effect.result = json!({ "ok": hex::encode(&draw.new) });
+                effect.call_key = effect.call.key();
             }
+        }
+    }
+    Ok(fresh)
+}
+
+/// `capture` with each `(old, new)` text of `pairs` replaced everywhere, and
+/// its call keys and body digests made again.
+fn replaced(capture: &Capture, pairs: &[(String, String)]) -> Result<Capture, CliError> {
+    let mut value = serde_json::to_value(capture).unwrap_or(Value::Null);
+    scrub_value(&mut value, pairs);
+    let mut out: Capture = serde_json::from_value(value)
+        .map_err(|e| CliError::capture(&capture.id, format!("new random values: {e}")))?;
+    for operation in out.operations_mut() {
+        for effect in &mut operation.effects {
             effect.call_key = effect.call.key();
         }
         operation.outcome.body_digest = operation.outcome.body.digest();
     }
-    fresh.expected.body_digest = fresh.expected.body.digest();
-    Ok(fresh)
+    out.expected.body_digest = out.expected.body.digest();
+    Ok(out)
+}
+
+/// `kept` with a mask in place of each random value of `drawn_from` whose
+/// random call the shrink removed. Nothing draws it any more, so it only
+/// has to match itself, and a kept check holds no session ID.
+pub fn mask_orphans(kept: &Capture, drawn_from: &Capture) -> Result<Capture, CliError> {
+    let left = random_forms(kept);
+    let orphans = random_forms(drawn_from)
+        .into_iter()
+        .filter(|f| !left.contains(f));
+    let orphans = orphans.filter(|f| f.len() >= 2 * MIN_REPLACED_BYTES);
+    let masker = Redactor::new(Redact::default());
+    let pairs: Vec<(String, String)> = orphans.map(|f| (f.clone(), masker.mask(&f))).collect();
+    if pairs.is_empty() {
+        return Ok(kept.clone());
+    }
+    replaced(kept, &pairs)
 }
 
 /// `capture` with new random values when `verdict_of` it still gives
@@ -142,7 +172,7 @@ mod tests {
     /// key of a cache `SET`.
     fn login() -> Capture {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/todo-axum/reproit/kept/s-1796210625449-5dec8312e.json");
+            .join("../../examples/todo-axum/reproit/kept/s-1796278597680-5506d23bd.json");
         decode_capture(&std::fs::read(path).unwrap()).unwrap()
     }
 
@@ -162,8 +192,26 @@ mod tests {
         set.unwrap().as_str().unwrap().to_owned()
     }
 
-    const OLD: &str = "73d8a7c3531de049ef96cbf7e13c2770";
-    const OLD_UUID: &str = "73d8a7c3-531d-4049-af96-cbf7e13c2770";
+    const OLD: &str = "212f63869ce50abbe10672b48b5bf67c";
+    const OLD_UUID: &str = "212f6386-9ce5-4abb-a106-72b48b5bf67c";
+
+    /// Regression (step 13 acceptance): the shrink dropped the login that drew
+    /// the session UUID, a later operation still held it, and keep refused
+    /// the raw value under `sid`.
+    #[test]
+    fn a_random_value_whose_call_is_gone_becomes_a_mask() {
+        let login = login();
+        let mut shrunk = login.clone();
+        let random = |e: &reproit_record::Effect| matches!(e.call, Call::Random { .. });
+        shrunk.target.effects.retain(|e| !random(e));
+        let masked = mask_orphans(&shrunk, &login).unwrap();
+        let text = serde_json::to_string(&masked).unwrap();
+        assert!(!text.contains(OLD) && !text.contains(OLD_UUID), "{text}");
+        assert!(session_key(&masked).starts_with("session:redacted-"));
+        // A random value whose call is still there stays as it is.
+        let kept = mask_orphans(&login, &login).unwrap();
+        assert_eq!(session_key(&kept), session_key(&login));
+    }
 
     #[test]
     fn a_refresh_keeps_the_length_and_the_uuid_form() {

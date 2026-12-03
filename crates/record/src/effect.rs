@@ -47,14 +47,15 @@ pub const SECRET_WORDS: &[&str] = &[
 
 /// A JSON key, header, or query parameter name that holds a secret: it
 /// contains a `SECRET_WORDS` word in any case, with or without `-`, `_`, or
-/// `.`, or it is `session`. A name that ends in `type` (`token_type`) names
-/// a kind, not a secret.
+/// `.`, or it is `session` or `sid`, the session claim of a JWT. A name that
+/// ends in `type` (`token_type`) names a kind, not a secret.
 pub fn is_secret_name(name: &str) -> bool {
     let compact: String = (name.chars().filter(|c| !matches!(c, '-' | '_' | '.')))
         .map(|c| c.to_ascii_lowercase())
         .collect();
     let word = |w: &&str| compact.contains(&w.replace('_', ""));
-    (compact == "session" || SECRET_WORDS.iter().any(word)) && !compact.ends_with("type")
+    (matches!(compact.as_str(), "session" | "sid") || SECRET_WORDS.iter().any(word))
+        && !compact.ends_with("type")
 }
 
 fn listed(names: &[&str], name: &str) -> bool {
@@ -389,6 +390,7 @@ mod tests {
             "client_secret",
             "credentials",
             "session",
+            "sid",
             "X-Amz-Signature",
             "card_cvc",
             "cvv",
@@ -401,6 +403,7 @@ mod tests {
             "token_type",
             "id",
             "sessions",
+            "side",
             "session_started_at",
             "keyboard",
             "author",

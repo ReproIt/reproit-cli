@@ -34,7 +34,7 @@ use self::journal::Journaled;
 
 mod hash;
 mod journal;
-mod sql;
+pub(crate) mod sql;
 
 const MASK_PREFIX: &str = "redacted-";
 const MASK_DOMAIN: &str = "@redacted.invalid";
@@ -212,7 +212,10 @@ impl Redactor {
     /// Returns the capture with every secret masked.
     pub fn redact(&self, mut capture: Capture) -> Capture {
         // First the rule-based masks, which also collect every secret value.
-        let mut secrets = Secrets::default();
+        let mut secrets = Secrets {
+            random: random_forms(&capture),
+            ..Secrets::default()
+        };
         for operation in capture.operations_mut() {
             self.mask_input(&mut operation.input, &mut secrets);
             let outcome = &mut operation.outcome;
@@ -424,6 +427,7 @@ impl Redactor {
 
     fn mask_value(&self, value: &mut Value, secrets: &mut Secrets) {
         let text = match &*value {
+            Value::String(text) if secrets.random.contains(text) => return,
             Value::String(text) => text.clone(),
             Value::Number(number) => number.to_string(),
             Value::Null => return,
@@ -477,6 +481,32 @@ fn secret_strings(value: &mut Value, inside: bool, visit: &mut dyn FnMut(&mut Va
     }
 }
 
+/// The hex form of each random result of `capture`, and the version 4 UUID
+/// form of each 16-byte one, as both SDKs make it.
+pub fn random_forms(capture: &Capture) -> BTreeSet<String> {
+    let mut forms = BTreeSet::new();
+    let effects = capture
+        .operations()
+        .flat_map(|operation| &operation.effects);
+    for effect in effects.filter(|e| matches!(e.call, Call::Random { .. })) {
+        let Some(text) = effect.result.get("ok").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Ok(mut bytes) = hex::decode(text)
+            && bytes.len() == 16
+        {
+            (bytes[6], bytes[8]) = (bytes[6] & 0x0f | 0x40, bytes[8] & 0x3f | 0x80);
+            let mut uuid = hex::encode(bytes);
+            for at in [20, 16, 12, 8] {
+                uuid.insert(at, '-');
+            }
+            forms.insert(uuid);
+        }
+        forms.insert(text.to_owned());
+    }
+    forms
+}
+
 fn url_password(text: &str) -> Option<&str> {
     let authority = text.split_once("://")?.1.split(['/', '?', '#']).next()?;
     let (userinfo, _) = authority.rsplit_once('@')?;
@@ -493,12 +523,17 @@ struct Secrets {
     env: BTreeSet<String>,
     /// The mask hex of each value a field rule hid: the subject index.
     subjects: BTreeSet<String>,
+    /// The hex and UUID forms of the capture's random results. Replay needs
+    /// them raw, and `keep` gives them fresh values, so a secret equal to one
+    /// (a session ID) stays raw too, or replay sees the raw value where the
+    /// capture has its mask.
+    random: BTreeSet<String>,
 }
 
 impl Secrets {
     /// Adds a secret that is not a mask yet, to `env` when `env_only`.
     fn add(&mut self, text: &str, env_only: bool) {
-        if !text.is_empty() && !is_masked(text) {
+        if !text.is_empty() && !is_masked(text) && !self.random.contains(text) {
             let set = if env_only {
                 &mut self.env
             } else {
@@ -1064,8 +1099,15 @@ mod tests {
         );
         // Claims with nothing to redact keep their digest, so older
         // captures still replay.
-        let plain = r#"{"options":{"noTimestamp":true},"payload":{"sid":"s-1","sub":"16"}}"#;
+        let plain = r#"{"options":{"noTimestamp":true},"payload":{"role":"admin","sub":"16"}}"#;
         assert_eq!(record.crypto_json_digest(plain), digest(plain.as_bytes()));
+        // A session ID is a credential and often random: its value does not
+        // change the digest, so a kept check can get a fresh one.
+        let session = |sid: &str| format!(r#"{{"payload":{{"sid":"{sid}","sub":"16"}}}}"#);
+        assert_eq!(
+            record.crypto_json_digest(&session("73d8a7c3-531d-4049-af96-cbf7e13c2770")),
+            record.crypto_json_digest(&session("abababab-abab-4bab-abab-abababababab"))
+        );
         assert_eq!(record.crypto_json_digest("not json"), digest(b"not json"));
     }
 
@@ -1181,5 +1223,56 @@ mod tests {
             result["rows"], rows,
             "an environment value in a row is still masked"
         );
+    }
+
+    /// Regression (step 13 acceptance): the login's session UUID came from a
+    /// raw random result, but its mask replaced it in the cache key, so strict
+    /// replay of the unchanged app diverged at the cache `SET`.
+    #[test]
+    fn a_session_id_from_a_random_result_stays_raw() {
+        let random = Call::Random {
+            bytes: 16,
+            api: Some("crypto.randomUUID".into()),
+        };
+        let uuid = "239c442a-fbb5-42c2-85d1-a273747a705f";
+        let key = format!("session:{uuid}");
+        let set = Call::Cache {
+            command: "SET".into(),
+            args: vec![json!(key), json!("474")],
+        };
+        let verify = Call::Crypto {
+            op: "jwt_verify".into(),
+            input_digest: "sha256:x".into(),
+            key_digest: "sha256:y".into(),
+        };
+        let claims = json!({"ok": {"claims": {"sid": uuid, "sub": "474"}}});
+        let effects = vec![
+            effect(0, random, json!({"ok": "239c442afbb502c245d1a273747a705f"})),
+            effect(1, set.clone(), json!({"ok": "OK"})),
+            effect(2, verify.clone(), claims.clone()),
+        ];
+        let capture = capture_with(
+            http_input("POST", "/login", Value::Null),
+            effects,
+            Value::Null,
+        );
+        let redacted = Redactor::new(Redact::default()).redact(capture);
+        assert_eq!(redacted.target.effects[1].call, set);
+        assert_eq!(redacted.target.effects[2].result, claims);
+        // With no random result in the capture, the session ID is masked.
+        let effects = vec![
+            effect(0, set, json!({"ok": "OK"})),
+            effect(1, verify, claims),
+        ];
+        let capture = capture_with(
+            http_input("GET", "/todos", Value::Null),
+            effects,
+            Value::Null,
+        );
+        let text = String::from_utf8(
+            encode_capture(&Redactor::new(Redact::default()).redact(capture)).unwrap(),
+        )
+        .unwrap();
+        assert!(!text.contains(uuid), "{text}");
     }
 }

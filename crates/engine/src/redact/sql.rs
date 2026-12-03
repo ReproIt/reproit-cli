@@ -17,7 +17,7 @@ enum Token<'a> {
 }
 
 /// The column of each parameter that has one, as (index from 0, name).
-pub(super) fn param_names(sql: &str) -> Vec<(usize, &str)> {
+pub(crate) fn param_names(sql: &str) -> Vec<(usize, &str)> {
     let Some(tokens) = tokens(sql) else {
         return Vec::new();
     };
