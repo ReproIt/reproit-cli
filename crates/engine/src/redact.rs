@@ -590,8 +590,22 @@ impl Scrub {
 
     fn effect(&self, call: &mut Call, result: &mut Value) {
         let pairs = &self.in_effects;
+        // Table and column names in a database result are schema, not data:
+        // an environment value such as a bucket name can equal a table name,
+        // and seeded replay needs the real name.
+        let database = matches!(call.kind(), EffectKind::Database);
+        let schema = ["origins", "fields"].map(|key| {
+            if !database {
+                return None;
+            }
+            let ok = result.get_mut("ok").and_then(Value::as_object_mut);
+            ok.and_then(|ok| ok.remove(key)).map(|value| (key, value))
+        });
         if !matches!(call.kind(), EffectKind::Random | EffectKind::Clock) {
             scrub_value(result, pairs);
+        }
+        if let Some(ok) = result.get_mut("ok").and_then(Value::as_object_mut) {
+            ok.extend(schema.into_iter().flatten().map(|(k, v)| (k.to_owned(), v)));
         }
         match call {
             Call::Http {
@@ -1134,5 +1148,38 @@ mod tests {
         // A key per process gives no index.
         let process = Redactor::with_key(redactor.rules.clone(), None).redact(capture);
         assert_eq!((process.subjects, process.mask_key), (vec![], None));
+    }
+
+    /// Regression (step 13 acceptance): the bucket name `attachments` from the
+    /// environment replaced the table name `attachments` in the column origins
+    /// of a database result, so seeded replay found no such table.
+    #[test]
+    fn an_environment_value_leaves_table_names_in_database_results() {
+        let env = Call::Env {
+            name: "S3_BUCKET".into(),
+        };
+        let database = Call::Database {
+            sql: "SELECT object_key FROM attachments".into(),
+            params: vec![],
+        };
+        let origins =
+            json!([{"column": "object_key", "name": "object_key", "table": "attachments"}]);
+        let rows = json!([["attachments/1"]]);
+        let effects = vec![
+            effect(0, env, json!({"ok": {"value": "attachments"}})),
+            effect(
+                1,
+                database,
+                json!({"ok": {"origins": origins, "rows": rows}}),
+            ),
+        ];
+        let capture = capture_with(http_input("GET", "/x", Value::Null), effects, Value::Null);
+        let redacted = Redactor::new(Redact::default()).redact(capture);
+        let result = &redacted.target.effects[1].result["ok"];
+        assert_eq!(result["origins"], origins);
+        assert_ne!(
+            result["rows"], rows,
+            "an environment value in a row is still masked"
+        );
     }
 }

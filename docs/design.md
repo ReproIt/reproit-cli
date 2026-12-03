@@ -2959,3 +2959,24 @@ for each.
     (-3.5%, target 5%), and a median CPU of 370 and 545 us per request.
     Round p99 swung from 6.7 to 14.3 ms in both modes. These blockers are
     the input to the next owner decision.
+173. **The earlier acceptance scripts on the final source.** Retention,
+    sinks, seeded, finding bugs, crash, init, and install pass on both
+    apps. `acceptance.sh` fails on both apps, with three faults that the
+    trial 8 fixes caused and that no earlier run showed:
+    - An environment value replaced an equal table name in the column
+      origins of a database result (the bucket and the table are both
+      `attachments`), so seeded replay found no table. Fixed: a database
+      result keeps its `origins` and `fields`, with a regression test.
+    - `keep` with fresh random values (decision 167) refuses the login
+      success. The session UUID is in the JWT claims, which a capture
+      stores only as a digest, so a fresh UUID changes the `jwt_sign`
+      input. Making `sid` a secret name (a session ID is a credential)
+      removes it from the digest. That change is not committed, because it
+      changes the committed kept checks, and acceptance must write them
+      again first.
+    - With the first two fixed, seeded replay of bug A diverges at the
+      `jwt_sign` of the prefix login, and the Node.js bug C does not
+      shrink. The cause is not found.
+
+    Step 13 stops here as the owner said. These faults go with the trial 9
+    blockers to the next step.
