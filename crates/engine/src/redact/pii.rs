@@ -278,7 +278,29 @@ fn email(bytes: &[u8], at: usize, kind: Kind, mode: Mode) -> Option<Found> {
     })
 }
 
+/// Domains reserved for tests and examples (RFC 2606 and RFC 6761), with
+/// their subdomains. An address there cannot belong to a person, and an app
+/// can use one as its own sender, so it stays in clear.
+pub const RESERVED_DOMAINS: &[&str] = &[
+    ".test",
+    ".example",
+    ".invalid",
+    ".localhost",
+    ".example.com",
+    ".example.net",
+    ".example.org",
+];
+
+/// True when `domain` is a reserved domain or under one.
+pub fn is_reserved_domain(domain: &str) -> bool {
+    let domain = format!(".{}", domain.to_ascii_lowercase());
+    RESERVED_DOMAINS.iter().any(|end| domain.ends_with(end))
+}
+
 fn valid_domain(domain: &str) -> bool {
+    if is_reserved_domain(domain) {
+        return false;
+    }
     let labels: Vec<&str> = domain.split('.').collect();
     let Some(last) = labels.last().filter(|_| labels.len() >= 2) else {
         return false;

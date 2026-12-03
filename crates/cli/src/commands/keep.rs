@@ -20,6 +20,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use reproit_engine::compare::ReplayEnd;
 use reproit_engine::minimize::corpus_key;
+use reproit_engine::redact::pii::RESERVED_DOMAINS;
 use reproit_engine::redact::{is_masked, random_forms};
 use reproit_record::effect::{is_secret_header, is_secret_name};
 use reproit_record::limits::{KEPT_CHECKS, MINIMIZER_REPLAYS};
@@ -229,18 +230,6 @@ static DETECTORS: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
     .map(|(name, pattern)| (name, Regex::new(pattern).expect("detector patterns are valid")))
     .collect()
 });
-
-/// Domains reserved for examples and tests (RFC 2606, RFC 6761), with their
-/// subdomains. An address there cannot belong to a person.
-const RESERVED_DOMAINS: &[&str] = &[
-    ".test",
-    ".example",
-    ".invalid",
-    ".localhost",
-    ".example.com",
-    ".example.net",
-    ".example.org",
-];
 
 /// Writes a kept check. Kept checks are committed to git, so a capture that
 /// holds data that looks secret is refused.

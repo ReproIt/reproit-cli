@@ -88,6 +88,11 @@ fn timestamps_ids_prices_versions_and_masks_are_not_found() {
         "pkg@1.2.3",
         "@types/node",
         "user@localhost",
+        // Regression (step 13 acceptance): the app's own sender address was
+        // masked in its outbound mail, so replay of a success diverged.
+        "todo@example.test",
+        "ops@mail.example.com",
+        "Ann@Example.ORG",
         "a@b.c",
         "carol@corp.io_x",
         "postgres://app:pw@db.corp.io/x",

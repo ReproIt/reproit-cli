@@ -34,7 +34,7 @@ use self::journal::Journaled;
 
 mod hash;
 mod journal;
-mod pii;
+pub mod pii;
 pub(crate) mod sql;
 
 const MASK_PREFIX: &str = "redacted-";
