@@ -4042,7 +4042,41 @@ for each.
       before this change, and its findings are the step 14 backlog. They
       are not fixed in step 13. Step 14 is the readability pass with a
       hard line target. The next adoption trial runs after step 14, as one
-      check and not a loop. The trial prompt states the rule, and asks
+      check and not a loop.
+    - **Trial 14 findings, the step 14 backlog.** Trial 14 (Fastify, pg,
+      ioredis, Node.js 24) ended with no blocker by this bar, and the
+      verdict "adopt with conditions". It ran on packages from before the
+      card sub-run fix and the record CPU fix, so it does not count for
+      card masking or cost. Its findings are not fixed in step 13:
+      - The `$.name` rule masks the `name` field of every Postgres error
+        (`"error"`), so each database error replays as
+        `different_failure` before the fix. The mask then also replaces the
+        word `error` inside other text, such as the Redis `INFO` reply.
+      - A new environment variable read at startup makes every kept check
+        `diverged` in CI until each one is ported with the same answer.
+      - Card forms in clear: `+` and `%20` between groups in a form body
+        (the README says URL-encoded values are masked), a tab, and an
+        encoded `=` before the number (`%3D`). `keep` accepts them.
+      - The review list is 300 to 740 lines for one check. About 200 lines
+        are `NODE_V8_COVERAGE` env reads, and one is a whole Redis `INFO`
+        reply.
+      - A field rule hides the clue in `diff` (both names show as
+        redacted), and outbound hosts show as `redacted-<hash>.invalid`
+        when their URL comes from the environment.
+      - A message after a field rule changed the code path named an
+        unrecorded clock call, not the mask that caused it.
+      - Cost on Docker Desktop (2 CPUs, 16 concurrent): +540 us per request
+        at `sample = 1.0` and +172 us at 0.1, about 2.5 times the README
+        estimate. The README figures come from the DGX.
+      - Failures of open triage groups keep personal data for up to 365
+        days, not the 30 days of `retention_days`.
+      - `remove --reason` on a kept check also deletes the raw capture,
+        and `--help` does not say so.
+      - Not reproduced: no "space returned" line after a full disk, and one
+        failure 16 s after a crash restart that gave no capture.
+      - The README is 1,200 lines, and the limits are spread over several
+        sections. The trial report is in
+        `~/code/reproit-adoption-trial/REPORT.md`. The trial prompt states the rule, and asks
     why each blocker is common in real services.
     Step 13 ends with the first trial that, by this bar, has no blocker.
 189. **The record cost of a secret of digits in a request.** After
