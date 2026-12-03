@@ -640,12 +640,18 @@ It replaces these values everywhere in the capture:
   bcrypt or argon2 hash call returns.
 - Personal data with a known shape, in any text and with no rule: an email,
   a phone number in E.164 form (`+1 212 555 0199`) or a North American form
-  (`(212) 555-0199`, `212-555-0199`, `212.555.0199`), and a US Social
-  Security number (`078-05-1120`). This includes free text such as a gift
+  (`(212) 555-0199`, `212-555-0199`, `212.555.0199`), a US Social
+  Security number (`078-05-1120`), and a payment card number: 13 to 19
+  digits, bare or in groups (`4111 1111 1111 1111`), with a card brand
+  prefix and a valid Luhn check digit. This includes free text such as a gift
   message, SQL text, error messages, and URL-encoded values in a path, a URL,
   or a form body (`carol%40corp.io`, `%2B1+212+555+0199`). Bare digit runs,
   dates, times, UUIDs, prices, versions, and file names such as
-  `icon@2x.png` are not masked.
+  `icon@2x.png` are not masked. `reproit keep` refuses a capture that
+  still holds a card number.
+- A `[redact] fields` rule never masks the column names in a database
+  result. So a rule for `$.name` masks the value of a `name` column, but
+  not the word `name` as a key in a cached JSON value.
 
 Values with no shape and no rule stay in clear: a name, a street address,
 or the last four digits of a card (`card_last4`). PCI DSS allows the last
@@ -713,8 +719,8 @@ cannot be replaced, so `keep` refuses such a check.
 the earlier requests that another user's capture carries. With
 `REPROIT_REDACT_KEY` set, the SDK writes an index when it uploads a capture:
 one empty object `subjects/<mask>/<capture id>.json` for each value that a
-`[redact] fields` rule masked, and for each email, phone number, and SSN
-that redaction found by its shape, from the target
+`[redact] fields` rule masked, and for each email, phone number, SSN, and
+card number that redaction found by its shape, from the target
 request and every earlier request in the capture. Values under a secret
 name, such as a token, are not indexed. A capture with more than 4,096 such
 values is not uploaded.
@@ -724,7 +730,8 @@ REPROIT_REDACT_KEY=... reproit remove --subject alice@corp.io --dry-run
 REPROIT_REDACT_KEY=... reproit remove --subject alice@corp.io
 ```
 
-A phone number or an SSN finds its captures in any of the forms above. It
+A phone number, an SSN, or a card number finds its captures in any of the
+forms above. It
 masks the value with the key, reads the index, and deletes each listed
 capture in `captures/` and `triaged/` (also in an open triage group), each
 kept check that holds the mask, and the index. It prints each one and the

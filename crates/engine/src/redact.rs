@@ -287,10 +287,12 @@ impl Redactor {
                 if let Some(output) = result.pointer_mut("/ok/output").filter(|_| signed) {
                     self.mask_value(output, secrets);
                 }
-                any_depth(&self.rules.fields, result, &mut |f| {
-                    self.mask_subject(f, secrets);
+                without_schema(call, result, |rows| {
+                    any_depth(&self.rules.fields, rows, &mut |f| {
+                        self.mask_subject(f, secrets);
+                    });
+                    self.visit_result_fields(rows, &mut |found| self.mask_value(found, secrets));
                 });
-                self.visit_result_fields(result, &mut |found| self.mask_value(found, secrets));
             }
         }
     }
@@ -440,6 +442,27 @@ impl Redactor {
         };
         secrets.add(&text, false);
         *value = Value::String(self.mask(&text));
+    }
+}
+
+/// Runs `f` on a result with the column metadata of a database result
+/// (`fields`, `origins`) taken out. Table and column names are schema, not
+/// data. A rule for `$.name` must not mask the column called `name`, or the
+/// scrub replaces that word in every cached JSON key (trial 10). An
+/// environment value such as a bucket name can equal a table name, and
+/// seeded replay needs the real names.
+fn without_schema(call: &Call, result: &mut Value, f: impl FnOnce(&mut Value)) {
+    let database = matches!(call.kind(), EffectKind::Database);
+    let schema = ["origins", "fields"].map(|key| {
+        if !database {
+            return None;
+        }
+        let ok = result.get_mut("ok").and_then(Value::as_object_mut);
+        ok.and_then(|ok| ok.remove(key)).map(|value| (key, value))
+    });
+    f(result);
+    if let Some(ok) = result.get_mut("ok").and_then(Value::as_object_mut) {
+        ok.extend(schema.into_iter().flatten().map(|(k, v)| (k.to_owned(), v)));
     }
 }
 
@@ -646,22 +669,8 @@ impl Scrub {
 
     fn effect(&self, call: &mut Call, result: &mut Value) {
         let pairs = &self.in_effects;
-        // Table and column names in a database result are schema, not data:
-        // an environment value such as a bucket name can equal a table name,
-        // and seeded replay needs the real name.
-        let database = matches!(call.kind(), EffectKind::Database);
-        let schema = ["origins", "fields"].map(|key| {
-            if !database {
-                return None;
-            }
-            let ok = result.get_mut("ok").and_then(Value::as_object_mut);
-            ok.and_then(|ok| ok.remove(key)).map(|value| (key, value))
-        });
         if !matches!(call.kind(), EffectKind::Random | EffectKind::Clock) {
-            scrub_value(result, pairs);
-        }
-        if let Some(ok) = result.get_mut("ok").and_then(Value::as_object_mut) {
-            ok.extend(schema.into_iter().flatten().map(|(k, v)| (k.to_owned(), v)));
+            without_schema(call, result, |rows| scrub_value(rows, pairs));
         }
         match call {
             Call::Http {
@@ -1249,6 +1258,41 @@ mod tests {
             result["rows"], rows,
             "an environment value in a row is still masked"
         );
+    }
+
+    /// Regression (trial 10): a `$.name` rule masked the column called
+    /// `name` in the `fields` metadata of a `pg` result. The scrub then put
+    /// that mask in place of every `"name"` key in a cached JSON value, so
+    /// replay of the unchanged app diverged at the cache `SET`.
+    #[test]
+    fn a_field_rule_leaves_column_names_and_cached_json_keys() {
+        let database = Call::Database {
+            sql: "SELECT sku, name FROM products".into(),
+            params: vec![],
+        };
+        let fields = json!([{"dataTypeID": 25, "name": "sku"}, {"dataTypeID": 25, "name": "name"}]);
+        let rows = json!([{"sku": "MUG-01", "name": "Ann Example"}]);
+        let cached = r#"{"sku":"MUG-01","name":"Ann Example"}"#;
+        let set = Call::Cache {
+            command: "SET".into(),
+            args: vec![json!("product:MUG-01"), json!(cached)],
+        };
+        let effects = vec![
+            effect(0, database, json!({"ok": {"fields": fields, "rows": rows}})),
+            effect(1, set, json!({"ok": "OK"})),
+        ];
+        let capture = capture_with(http_input("GET", "/x", Value::Null), effects, Value::Null);
+        let rule = JsonPath::try_from("$.name".to_owned()).unwrap();
+        let redacted = Redactor::with_test_key([7; 32], vec![rule]).redact(capture);
+        let result = &redacted.target.effects[0].result["ok"];
+        assert_eq!(result["fields"], fields);
+        assert_ne!(result["rows"][0]["name"], json!("Ann Example"));
+        let Call::Cache { args, .. } = &redacted.target.effects[1].call else {
+            panic!("a cache call");
+        };
+        let arg = args[1].as_str().unwrap();
+        assert!(arg.contains(r#""name":"#), "{arg}");
+        assert!(!arg.contains("Ann Example"), "{arg}");
     }
 
     /// Regression (step 13 acceptance): the login's session UUID came from a

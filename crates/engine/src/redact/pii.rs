@@ -1,13 +1,16 @@
 //! Pattern masking of personal data in text that no field rule names:
-//! emails, phone numbers, and US social security numbers. Trial 9 found them
-//! in clear in free text (`"gift_message"`) and in URL-encoded queries.
+//! emails, phone numbers, US social security numbers, and payment card
+//! numbers. Trial 9 found them in clear in free text (`"gift_message"`) and
+//! in URL-encoded queries, and trial 10 found a card number in clear.
 //!
 //! The detector is one pass over bytes with no backtracking beyond a few
 //! bytes. Each match must stand alone: the byte before it is not ASCII
 //! alphanumeric and not `-`, `_`, `.`, or `/`, and the byte after it is not
 //! alphanumeric, `-`, or `_`, and not `.` before a digit. So IDs, versions,
 //! dates, and IP addresses do not match. A bare run of digits never matches,
-//! because IDs and timestamps have that shape. An email is the exception at
+//! because IDs and timestamps have that shape, except a card number: 13 to
+//! 19 digits with a card brand prefix and a valid Luhn check digit. A
+//! timestamp starts with `1`, which no brand has. An email is the exception at
 //! the start: its local part takes all the bytes it can, so it also matches
 //! after `/` (`/users/carol@corp.io`).
 
@@ -42,6 +45,8 @@ pub enum Kind {
     EncodedEmail,
     Phone,
     Ssn,
+    /// A payment card number (PAN). PCI DSS forbids it in clear.
+    Card,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,7 +109,7 @@ pub fn normal_form(value: &str) -> Option<String> {
     }
     let digits: String = text.chars().filter(char::is_ascii_digit).collect();
     match kind {
-        Kind::Ssn => Some(digits),
+        Kind::Ssn | Kind::Card => Some(digits),
         Kind::Phone if !text.starts_with('+') && digits.len() == 10 => Some(format!("+1{digits}")),
         Kind::Phone => Some(format!("+{digits}")),
         Kind::Email | Kind::EncodedEmail => None,
@@ -167,6 +172,7 @@ fn may_match(bytes: &[u8]) -> bool {
     };
     let three = |at: usize| at >= 3 && (1..=3).all(|n| digit(at - n)) && word(at - 3);
     memchr::memchr(b'@', bytes).is_some()
+        || has_card(bytes)
         || memchr::memchr_iter(b'%', bytes).any(|at| bytes[at + 1..].starts_with(b"40"))
         || memchr::memchr_iter(b'+', bytes).any(plus)
         || memchr::memchr3_iter(b' ', b'-', b'.', bytes)
@@ -331,6 +337,8 @@ fn in_authority(bytes: &[u8], start: usize) -> bool {
 fn number(bytes: &[u8], at: usize) -> Option<Found> {
     let (end, kind) = if bytes[at] == b'+' {
         (e164(bytes, at + 1)?, Kind::Phone)
+    } else if let Some(end) = card(bytes, at) {
+        (end, Kind::Card)
     } else if let Some(end) = ssn(bytes, at).filter(|&end| ends_word(bytes, end)) {
         (end, Kind::Ssn)
     } else {
@@ -358,6 +366,119 @@ fn ssn(bytes: &[u8], at: usize) -> Option<usize> {
     let (area, group, serial) = (&text[..3], &text[4..6], &text[7..]);
     let valid = area != b"000" && area != b"666" && area[0] != b'9';
     (shape && valid && group != b"00" && serial != b"0000").then_some(at + 11)
+}
+
+const CARD_DIGITS: std::ops::RangeInclusive<usize> = 13..=19;
+
+/// True when `bytes` holds a card number at a word start. Each card has a
+/// run of 4 or more digits, so the loop looks at every fourth byte and reads
+/// a run only where it finds a digit.
+fn has_card(bytes: &[u8]) -> bool {
+    let mut at = 0;
+    while at < bytes.len() {
+        if !bytes[at].is_ascii_digit() {
+            at += 4;
+            continue;
+        }
+        let mut start = at;
+        while start > 0 && is_card_byte(bytes[start - 1]) {
+            start -= 1;
+        }
+        // A run can start with a separator: skip to its first digit.
+        while start < at && !bytes[start].is_ascii_digit() {
+            start += 1;
+        }
+        let word = start == 0 || class(bytes[start - 1]) & JOINED == 0 || escaped_at(bytes, start);
+        if word && card(bytes, start).is_some() {
+            return true;
+        }
+        at = (start..bytes.len())
+            .find(|&i| !is_card_byte(bytes[i]))
+            .unwrap_or(bytes.len())
+            + 1;
+    }
+    false
+}
+
+fn is_card_byte(byte: u8) -> bool {
+    byte.is_ascii_digit() || byte == b' ' || byte == b'-'
+}
+
+/// True when a JSON escape such as `\n` ends at `at`.
+fn escaped_at(bytes: &[u8], at: usize) -> bool {
+    [2, 6].iter().any(|&len| {
+        at >= len && bytes[at - len] == b'\\' && escape_bytes(&bytes[at - len..]) == len
+    })
+}
+
+/// A card number at `at`: 13 to 19 digits, bare or in groups with one kind
+/// of separator (a space or `-`), with a brand prefix and a valid Luhn
+/// check digit, and not followed by more digits or a word.
+fn card(bytes: &[u8], at: usize) -> Option<usize> {
+    // No brand starts with 0, 1, 7, 8, or 9, and IDs and timestamps do.
+    if !matches!(bytes.get(at)?, b'2'..=b'6') {
+        return None;
+    }
+    let mut digits = [0u8; 19];
+    let (mut len, mut separator, mut end) = (0, None, at);
+    while let Some(&byte) = bytes.get(end) {
+        if byte.is_ascii_digit() {
+            *digits.get_mut(len)? = byte - b'0';
+            len += 1;
+            end += 1;
+        } else if matches!(byte, b' ' | b'-')
+            && bytes.get(end + 1).is_some_and(u8::is_ascii_digit)
+            && *separator.get_or_insert(byte) == byte
+        {
+            end += 1;
+        } else {
+            break;
+        }
+    }
+    let digits = &digits[..len];
+    let valid = CARD_DIGITS.contains(&len) && brand(digits) && luhn(digits);
+    (valid && ends_word(bytes, end)).then_some(end)
+}
+
+/// The issuer prefixes of Visa, Mastercard, American Express, Discover,
+/// JCB, Diners Club, and Union Pay, with the lengths each one issues.
+fn brand(digits: &[u8]) -> bool {
+    let prefix = |n: usize| {
+        digits[..n]
+            .iter()
+            .fold(0u32, |acc, d| acc * 10 + u32::from(*d))
+    };
+    let len = digits.len();
+    match digits[0] {
+        4 => matches!(len, 13 | 16 | 19),
+        5 => (51..=55).contains(&prefix(2)) && len == 16,
+        2 => (2221..=2720).contains(&prefix(4)) && len == 16,
+        3 => match prefix(2) {
+            34 | 37 => len == 15,
+            35 => (16..=19).contains(&len),
+            30 | 36 | 38 | 39 => (14..=19).contains(&len),
+            _ => false,
+        },
+        6 => (prefix(4) == 6011 || prefix(2) == 65 || prefix(2) == 62) && (16..=19).contains(&len),
+        _ => false,
+    }
+}
+
+fn luhn(digits: &[u8]) -> bool {
+    let sum: u32 = digits
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(index, &d)| {
+            let d = u32::from(d);
+            match index % 2 {
+                0 => d,
+                _ if d * 2 > 9 => d * 2 - 9,
+                _ => d * 2,
+            }
+        })
+        .sum();
+    sum.is_multiple_of(10)
 }
 
 /// `NXX` where N is 2 to 9: an area code or an exchange.

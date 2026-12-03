@@ -169,11 +169,23 @@ mod tests {
     use super::*;
 
     /// A real kept login check: a random session UUID that only feeds the
-    /// key of a cache `SET`.
+    /// key of a cache `SET`. It is found by its route, because acceptance
+    /// writes the kept checks again with new IDs.
     fn login() -> Capture {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/todo-axum/reproit/kept/s-1796278597680-5506d23bd.json");
-        decode_capture(&std::fs::read(path).unwrap()).unwrap()
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/todo-axum/reproit/kept");
+        let captures = std::fs::read_dir(dir).unwrap().map(|entry| {
+            let path = entry.unwrap().path();
+            decode_capture(&std::fs::read(path).unwrap()).unwrap()
+        });
+        let mut logins = captures.filter(|c| c.target.name == "POST /login");
+        logins.next().expect("a kept login check")
+    }
+
+    /// The random bytes of the login, in hex and in their UUID form.
+    fn old(capture: &Capture) -> (String, String) {
+        let hex = capture.target.effects[2].result["ok"].as_str().unwrap();
+        (hex.to_owned(), uuid(&hex::decode(hex).unwrap()))
     }
 
     fn filled_with(byte: u8) -> impl FnMut(&mut [u8]) -> Result<(), CliError> {
@@ -192,21 +204,19 @@ mod tests {
         set.unwrap().as_str().unwrap().to_owned()
     }
 
-    const OLD: &str = "212f63869ce50abbe10672b48b5bf67c";
-    const OLD_UUID: &str = "212f6386-9ce5-4abb-a106-72b48b5bf67c";
-
     /// Regression (step 13 acceptance): the shrink dropped the login that drew
     /// the session UUID, a later operation still held it, and keep refused
     /// the raw value under `sid`.
     #[test]
     fn a_random_value_whose_call_is_gone_becomes_a_mask() {
         let login = login();
+        let (old, old_uuid) = old(&login);
         let mut shrunk = login.clone();
         let random = |e: &reproit_record::Effect| matches!(e.call, Call::Random { .. });
         shrunk.target.effects.retain(|e| !random(e));
         let masked = mask_orphans(&shrunk, &login).unwrap();
         let text = serde_json::to_string(&masked).unwrap();
-        assert!(!text.contains(OLD) && !text.contains(OLD_UUID), "{text}");
+        assert!(!text.contains(&old) && !text.contains(&old_uuid), "{text}");
         assert!(session_key(&masked).starts_with("session:redacted-"));
         // A random value whose call is still there stays as it is.
         let kept = mask_orphans(&login, &login).unwrap();
@@ -216,12 +226,13 @@ mod tests {
     #[test]
     fn a_refresh_keeps_the_length_and_the_uuid_form() {
         let capture = login();
-        assert_eq!(uuid(&hex::decode(OLD).unwrap()), OLD_UUID);
+        let (old, old_uuid) = old(&capture);
+        assert!(session_key(&capture).ends_with(&old_uuid));
         let draws = draws(&capture, filled_with(0xab)).unwrap();
         let fresh = refreshed(&capture, &draws).unwrap();
         let text = serde_json::to_string(&fresh).unwrap();
         assert!(
-            !text.contains(OLD) && !text.contains(OLD_UUID),
+            !text.contains(&old) && !text.contains(&old_uuid),
             "an old value is left"
         );
         let random = &fresh.target.effects[2];

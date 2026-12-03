@@ -401,3 +401,57 @@ fn journal_records_with_no_personal_data_stay_borrowed() {
         assert!(matches!(out, Cow::Borrowed(_)), "{json}");
     }
 }
+
+/// Regression (trial 10): a Luhn-valid card number went to the sink and to a
+/// kept check in clear, because no rule named its field (`$.card.pan`).
+#[test]
+fn trial_10_card_numbers_are_found_by_shape() {
+    for (text, value) in [
+        ("5555555555554444", "5555555555554444"),
+        ("pay with 4111 1111 1111 1111 now", "4111 1111 1111 1111"),
+        ("4111-1111-1111-1111.", "4111-1111-1111-1111"),
+        ("amex 378282246310005", "378282246310005"),
+        ("card:2223003122003222", "2223003122003222"),
+        ("6011111111111117", "6011111111111117"),
+        ("4000000000000000006", "4000000000000000006"),
+        ("4222222222222", "4222222222222"),
+    ] {
+        assert_eq!(found(text), [(value, Kind::Card)], "{text}");
+    }
+    for text in [
+        // Timestamps and IDs: no brand starts with 1, 7, 8, or 9.
+        "1796286916351",
+        "1796286916351234",
+        "9999999999999995",
+        // A wrong check digit, too many digits, mixed separators.
+        "4111111111111112",
+        "41111111111111111111",
+        "4111 1111-1111 1111",
+        // Inside a word or a longer digit run.
+        "x5555555555554444",
+        "order-5555555555554444",
+        "5555555555554444a",
+        // A Mastercard prefix with a Visa length.
+        "5555555555555",
+    ] {
+        assert_eq!(found(text), [], "{text}");
+    }
+    for text in ["5555555555554444", "card\n4111 1111 1111 1111"] {
+        let json = serde_json::to_vec(&json!({"t": "end", "message": text})).unwrap();
+        assert!(has_any(&json), "{text}");
+    }
+    let timestamps = br#"{"t":"effect","at_us":1796286916351234,"id":"1796286916351"}"#;
+    assert!(!has_any(timestamps));
+    let a = normal_form("4111 1111 1111 1111");
+    assert_eq!(a.as_deref(), Some("4111111111111111"));
+    assert_eq!(a, normal_form("4111-1111-1111-1111"));
+}
+
+#[test]
+fn trial_10_a_card_number_in_a_body_is_masked_in_the_capture() {
+    let body = json!({"card": {"pan": "5555555555554444", "note": "or 4111 1111 1111 1111"}});
+    let capture = capture_with(http_input("POST", "/orders", body), vec![], Value::Null);
+    let text = text_of(&keyed().redact(capture));
+    assert!(!text.contains("5555555555554444"), "{text}");
+    assert!(!text.contains("4111 1111 1111 1111"), "{text}");
+}

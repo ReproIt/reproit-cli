@@ -20,7 +20,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use reproit_engine::compare::ReplayEnd;
 use reproit_engine::minimize::corpus_key;
-use reproit_engine::redact::pii::RESERVED_DOMAINS;
+use reproit_engine::redact::pii::{self, RESERVED_DOMAINS};
 use reproit_engine::redact::{is_masked, random_forms};
 use reproit_record::effect::{is_secret_header, is_secret_name};
 use reproit_record::limits::{KEPT_CHECKS, MINIMIZER_REPLAYS};
@@ -257,7 +257,16 @@ fn scan(value: &Value) -> Vec<String> {
 fn scan_with(value: &Value, random: &BTreeSet<String>) -> Vec<String> {
     let mut findings = Vec::new();
     walk(value, "", JSON_POINTER, &mut |pointer, leaf| {
+        // A card number can also be a JSON number.
+        if let Some(number) = leaf.as_u64().map(|n| n.to_string())
+            && pii::find(&number).iter().any(|f| f.kind == pii::Kind::Card)
+        {
+            findings.push(format!("  {pointer}: card number"));
+        }
         let Some(text) = leaf.as_str() else { return };
+        if pii::find(text).iter().any(|f| f.kind == pii::Kind::Card) {
+            findings.push(format!("  {pointer}: card number"));
+        }
         for (name, pattern) in DETECTORS.iter() {
             if pattern.find_iter(text).any(|m| !allowed(name, m.as_str())) {
                 findings.push(format!("  {pointer}: {name}"));
@@ -392,6 +401,17 @@ mod tests {
 
     fn findings_in(text: &str) -> Vec<String> {
         scan(&Value::String(text.to_owned()))
+    }
+
+    /// Regression (trial 10): keep wrote `$.card.pan = 5555555555554444` to a
+    /// kept check and only listed it for review.
+    #[test]
+    fn a_card_number_is_refused_as_text_and_as_a_number() {
+        assert_eq!(findings_in("5555555555554444"), ["  : card number"]);
+        assert_eq!(findings_in("pay 4111 1111 1111 1111"), ["  : card number"]);
+        let number = serde_json::json!({"pan": 5_555_555_555_554_444_u64});
+        assert_eq!(scan(&number), ["  /pan: card number"]);
+        assert_eq!(findings_in("order 1796286916351234"), Vec::<String>::new());
     }
 
     #[test]

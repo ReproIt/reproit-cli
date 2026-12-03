@@ -100,7 +100,7 @@ impl Redactor {
             };
             match found.kind {
                 Kind::EncodedEmail => self.pii_alias(raw, &raw.replacen("%40", "@", 1), secrets),
-                Kind::Email | Kind::Phone | Kind::Ssn => self.pii_value(raw, secrets),
+                Kind::Email | Kind::Phone | Kind::Ssn | Kind::Card => self.pii_value(raw, secrets),
             }
         }
     }
@@ -166,7 +166,7 @@ impl Redactor {
                         Kind::EncodedEmail => {
                             self.mask(&raw.replacen("%40", "@", 1)).replace('@', "%40")
                         }
-                        Kind::Email | Kind::Phone | Kind::Ssn => self.mask(raw),
+                        Kind::Email | Kind::Phone | Kind::Ssn | Kind::Card => self.mask(raw),
                     };
                     text.replace_range(found.span.clone(), &mask);
                 }
