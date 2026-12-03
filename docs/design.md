@@ -715,6 +715,11 @@ All limits are explicit and tested at the boundary. Initial values:
 
 ## Known limits
 
+- Accepted gaps of step 13 (owner, decision 178): the slim image test
+  (`node:22-bookworm-slim` with no `ca-certificates`) proves only the HTTPS
+  connection to real AWS S3, with test keys and a 403 answer. No object was
+  uploaded. Record, engine, and the CLI are 16,934 lines against the budget
+  of 11,500 (decision 149). Step 14 brings them back.
 - A fix that makes a new HTTP call, reads an environment variable that the
   capture did not read, or makes another new non-database call cannot be
   checked by replay. The result is `diverged: <new call>`, for example
