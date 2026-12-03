@@ -5,6 +5,7 @@
 //! from stored captures only: `diff`. Each module says what it does.
 
 pub mod buffer;
+mod crash_limit;
 pub mod disk;
 pub mod journal;
 pub mod memory;

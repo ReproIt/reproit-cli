@@ -309,6 +309,7 @@ mod tests {
                 error_type: "panic".into(),
                 frame: "src/checkout.rs:40".into(),
                 route: "GET /x".into(),
+                function: String::new(),
                 message: "discount is null".into(),
             });
         }

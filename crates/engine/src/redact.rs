@@ -783,6 +783,7 @@ mod tests {
             error_type: "error_log".into(),
             frame: "server.js:1".into(),
             route: "GET /x".into(),
+            function: String::new(),
             message,
         });
         let error = redactor().redact(capture).expected.error.unwrap();
@@ -823,6 +824,7 @@ mod tests {
                 error_type: "error_log".into(),
                 frame: "server.js:1".into(),
                 route: "GET /x".into(),
+                function: String::new(),
                 message: tail,
             });
             let message = redactor().redact(capture).expected.error.unwrap().message;

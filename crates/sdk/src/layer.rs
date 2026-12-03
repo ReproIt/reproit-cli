@@ -197,6 +197,7 @@ fn server_error(context: &OpContext, status: u16) -> Option<ErrorIdentity> {
         error_type: format!("http_{status}"),
         frame: String::new(),
         route: context.name.clone(),
+        function: String::new(),
         message: String::new(),
     })
 }
@@ -211,6 +212,7 @@ fn failure_of(context: &OpContext, error_type: &str) -> ErrorIdentity {
         error_type: error_type.into(),
         frame: String::new(),
         route: context.name.clone(),
+        function: String::new(),
         message: String::new(),
     })
 }

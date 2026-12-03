@@ -394,8 +394,22 @@ one warning that names `REPROIT_REVISION`.
   its `x-request-id` header in the running instances. Each instance looks
   every 30 seconds, and `want` waits up to 2 minutes.
 
-Each error (its type, place, and route) gives at most one capture per
-minute.
+Each error group gives at most one capture per minute. A group is the
+error type, the file and function where it occurred, and the route. The
+line is shown, but it is not part of the group, so an edit above the error
+keeps the group. A crash group is the signal or exit code (for example
+`crashed:SIGKILL`) and the route, and the function when the app saw a fatal
+error. The limit applies to crashes too, also when the app restarts after
+each crash: the journal directory keeps the time of each crash group.
+
+In Rust the function comes from a backtrace, which needs line tables. The
+release profile has none by default, so a Rust error then groups by its
+file. To get the function, add this to `Cargo.toml`:
+
+```toml
+[profile.release]
+debug = "line-tables-only"
+```
 
 ## Configure
 
@@ -476,8 +490,10 @@ oldest captures.
 
 To keep crashes that kill the process, start the app with the supervisor.
 It reports the crash at once, with the signal or exit code and the memory
-use. Without it, the app reports the crash at its next start, as `crashed`
-(see "What leaves your server").
+use. Without it, the app reports the crash at its next start, as
+`crashed:unknown` (see "What leaves your server"). Each crash gives at most
+one capture per crash group per minute. The limit holds across restarts
+when the journal directory stays, for example with `restart: on-failure`.
 npm does not put `reproit` on `PATH`, so add `node_modules/.bin` to it:
 
 ```dockerfile
@@ -493,7 +509,7 @@ The supervisor exits with the exit code of the app, or with 128 + N when
 signal N ends the app. When the supervisor itself is killed, for example by
 `SIGKILL`, the app ends too (on Linux), and the container exits with 137, so
 `restart: on-failure` starts it again. The requests that ran at that time give
-a `crashed` capture at the next start.
+a `crashed:unknown` capture at the next start, one for each crash group.
 
 ## Cost and sampling
 
@@ -563,8 +579,10 @@ occurs only once gives an incomplete capture.
   own key.
 - The header also holds the record key, sealed to `[sink] public_key`. When
   the journal key is gone (no supervisor, or the container was killed with
-  the supervisor), the next start uploads the sealed records of each
-  unfinished request, with the sealed record key, as one sealed crash object.
+  the supervisor), the next start uploads the sealed records of the
+  first unfinished request, with the sealed record key, as one sealed crash
+  object. Its route is sealed too, so all such crashes are one crash group:
+  at most one sealed crash object per minute.
   Only `REPROIT_PRIVATE_KEY` opens it: `reproit list`, `check`, and the other
   commands make the crash capture from it. Without `public_key`, the next
   start prints one line, reports no crash, and deletes the journal.
@@ -583,8 +601,9 @@ this time, but a capture that fails to upload is dropped.
 **Uploaded**, only to the sink in `reproit.toml` (your bucket or directory,
 never to Repro It):
 
-- A capture of each failure (at most one per error per minute), each success
-  with a new path, each crash, and each request you ask for with `reproit
+- A capture of each failure (at most one per error group per minute), each
+  crash (also at most one per group per minute), each success
+  with a new path, and each request you ask for with `reproit
   want`. Nothing else leaves the server.
 - A capture holds the request (method, path, headers, and the body up to 256
   KiB), the response, each dependency call with its result (SQL with its
@@ -719,6 +738,11 @@ cannot be replaced, so `keep` refuses such a check.
   retention days. They move from `captures/` to `triaged/` in the sink. When
   you set the group to `fixed` or `ignored` with `reproit triage <identity>
   --state ignored`, they move back to `captures/` and expire like the others.
+- A triage group is an error group (see "What is captured"). Captures made
+  before groups used the function have no function, so they form their own
+  group by file. A triage item that was set under an older identity (with
+  the line) still applies to the captures with that line, until you set the
+  item of the new group.
 - No capture stays longer than 365 days, also in an open group. `reproit
   prune` counts from the time of the capture. The bucket rules count from the
   last move between `captures/` and `triaged/`, so without `prune` a capture

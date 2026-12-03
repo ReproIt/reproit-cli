@@ -28,6 +28,8 @@ use reproit_record::limits::UPLOAD_DRAIN;
 use reproit_record::{Body, Call, EffectKind, ErrorIdentity, Input, OperationId, Outcome};
 use serde_json::{Value, json};
 
+use crate::function::function_at;
+
 pub const SDK_NAME: &str = "reproit-rust";
 pub const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -547,6 +549,7 @@ pub fn fail(message: &str) {
             error_type: "assertion".into(),
             frame: frame(location.file(), location.line()),
             route: context.name.clone(),
+            function: function_at(location.file(), location.line()),
             message: message.chars().take(1_000).collect(),
         });
     }
@@ -563,6 +566,7 @@ pub(crate) fn error_log(file: &str, line: u32, message: &str) {
             error_type: "error_log".into(),
             frame: frame(file, line),
             route: context.name.clone(),
+            function: function_at(file, line),
             message: message.to_owned(),
         });
     }
@@ -574,10 +578,11 @@ fn install_panic_hook() {
         if !IN_SDK.with(std::cell::Cell::get)
             && let Some(context) = current()
         {
-            let frame = info
-                .location()
+            let location = info.location();
+            let frame = location
                 .map(|l| frame(l.file(), l.line()))
                 .unwrap_or_default();
+            let function = (location.map(|l| function_at(l.file(), l.line()))).unwrap_or_default();
             let message = info
                 .payload()
                 .downcast_ref::<&str>()
@@ -588,6 +593,7 @@ fn install_panic_hook() {
                 error_type: "panic".into(),
                 frame,
                 route: context.name.clone(),
+                function,
                 message: message.chars().take(1_000).collect(),
             };
             // The panic may abort the process (`panic = "abort"`, or a panic

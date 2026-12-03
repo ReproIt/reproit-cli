@@ -130,12 +130,8 @@ impl Recorder {
             eprintln!("{warning}");
         }
         let key = key.map_err(|error| eprintln!("reproit: no crash journal: {error}"));
-        let reporter = CrashReporter {
-            dir: journal::dir(),
-            recorder: Recorder::configured(revision, runtime, sdk)?,
-            reported: HashMap::new(),
-            key: key.clone().ok(),
-        };
+        let recorder = Recorder::configured(revision, runtime, sdk)?;
+        let reporter = CrashReporter::new(journal::dir(), recorder, key.clone().ok());
         // Here and not in `configured`: `reproit run` reads the same
         // settings as its app, and the README promises one line each.
         if reporter.recorder.uploader.seal().is_none() {
