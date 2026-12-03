@@ -6,6 +6,7 @@
 #   examples/bench.sh todo-axum|todo-express [ROUNDS] [REQUESTS] [CONCURRENCY] [RATE]
 #
 # With RATE (requests per second) the load is open-loop; see bench.mjs.
+# BENCH_ROUTE=/health (an env variable) loads one GET route only.
 # SAMPLES (for example SAMPLES="0.1 0.01") adds one record-mode run with
 # `[record] sample` at each value to every round. Each mode also prints its
 # median throughput. At a high CONCURRENCY (32) the closed-loop load

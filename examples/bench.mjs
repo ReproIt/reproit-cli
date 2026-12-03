@@ -41,11 +41,18 @@ for (let i = 0; i < 20; i += 1) {
   ids.push((await response.json()).id);
 }
 
-const mix = [
-  () => call("GET", "/todos", token),
-  () => call("GET", "/stats", token),
-  (i) => call("PATCH", `/todos/${ids[i % ids.length]}`, token, { done: i % 2 === 0 }),
-];
+// BENCH_ROUTE (for example /health) loads one GET route only, so the cost of
+// record mode can be compared between routes with a different number of
+// dependency calls.
+const route = process.env.BENCH_ROUTE;
+if (route !== undefined && !/^\/[A-Za-z0-9/_-]{0,200}$/.test(route)) throw new Error(`bad BENCH_ROUTE: ${route}`);
+const mix = route
+  ? [() => call("GET", route, token)]
+  : [
+      () => call("GET", "/todos", token),
+      () => call("GET", "/stats", token),
+      (i) => call("PATCH", `/todos/${ids[i % ids.length]}`, token, { done: i % 2 === 0 }),
+    ];
 
 async function run(count) {
   const latencies = [];
