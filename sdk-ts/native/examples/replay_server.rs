@@ -6,9 +6,10 @@
 //! Usage: `replay_server SOCKET TOKEN CAPTURE serial|together`
 //!
 //! It prints `ready` when the socket listens. Then it runs the prefix and the
-//! target: one at a time (`serial`), or all started at once (`together`). It
-//! prints one JSON line per outcome, `{"id", "status"}`, and at the end
-//! `{"seeded": [...], "divergence": ...}`.
+//! target: one at a time (`serial`), or all started at once (`together`).
+//! Started together, live state calls keep their recorded order, as in
+//! `reproit check`. It prints one JSON line per outcome, `{"id", "status"}`,
+//! and at the end `{"seeded": [...], "divergence": ..., "stalled": ...}`.
 
 use std::io::Write as _;
 use std::path::Path;
@@ -35,11 +36,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let operations: Vec<_> = capture.prefix.iter().chain([&capture.target]).collect();
     let mut outcomes = Vec::new();
     if how == "together" {
+        server.keep_order(&operations);
         for operation in &operations {
             control.start(operation)?;
         }
         for _ in &operations {
-            outcomes.push(control.next_outcome(WAIT)?);
+            let (id, ran) = control.next_outcome(WAIT)?;
+            server.finished(&id);
+            outcomes.push((id, ran));
         }
     } else {
         for operation in &operations {
@@ -56,7 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     writeln!(
         out,
         "{}",
-        json!({"seeded": calls, "divergence": server.divergence_since(0)})
+        json!({"seeded": calls, "divergence": server.divergence_since(0), "stalled": seeded.stalled})
     )?;
     control.shutdown();
     Ok(())

@@ -694,7 +694,11 @@ capture read, so a change from outside the app during the captured requests
 the old capture does not fail.
 
 `diverged` means the replay met a call it cannot answer, so it proves
-nothing. It does not fail `check` by default. Add it to `[check] block` in
+nothing. The message names the call and, when it is not the replayed
+request, its operation: `env PAYMENTS_URL` for an environment variable that
+the capture did not read, `http POST http://payments/charges` for a new
+request, or `h0 (POST /signup): clock wall`. It does not fail `check` by
+default. Add it to `[check] block` in
 `reproit.toml` to make CI fail on it.
 
 `reproit --help` and `reproit <command> --help` list every option. Agents can
