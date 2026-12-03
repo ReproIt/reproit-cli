@@ -5,6 +5,13 @@ use std::time::Duration;
 
 /// A request or response body that is stored in full.
 pub const BODY_BYTES: usize = 256 * 1024;
+/// A string that redaction reads as JSON text, to apply the field rules
+/// inside it (a cached row). Longer JSON text that holds a rule's key is
+/// masked whole.
+pub const JSON_TEXT_BYTES: usize = BODY_BYTES;
+/// Nesting depth of JSON text that redaction reads. Deeper JSON text that
+/// holds a rule's key is masked whole.
+pub const JSON_TEXT_DEPTH: usize = 64;
 /// Effects recorded for one operation.
 pub const EFFECTS_PER_OPERATION: usize = 1_024;
 /// Operations in the prefix ring buffer of one process.

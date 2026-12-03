@@ -703,6 +703,14 @@ It replaces these values everywhere in the capture:
 - A `[redact] fields` rule never masks the column names in a database
   result. So a rule for `$.name` masks the value of a `name` column, but
   not the word `name` as a key in a cached JSON value.
+- JSON stored as text: a cache value or argument, a string in a database
+  row or parameter, a body sent as text, and a string inside a JSON body.
+  Each field rule applies there by its last name at any depth, and each
+  secret name masks the strings under it. Only the bytes of the value
+  change, so a row that the app cached with `JSON.stringify` or serde_json
+  holds the same mask as the row itself, and replay matches. Text over
+  256 KiB or 64 levels deep, or text that starts as JSON but is not valid,
+  is masked whole when it holds the quoted key of a rule.
 
 Values with no shape and no rule stay in clear: a name, a street address,
 or the last four digits of a card (`card_last4`). PCI DSS allows the last
@@ -728,9 +736,9 @@ matches any string. The mask of a bcrypt or argon2 hash is a hash string of
 the same kind whose salt starts with `redacted`, so the app can still parse it
 in replay. In replay, a recorded mask in a database parameter matches any
 string, because the app can make that value itself (a reset code from
-recorded randomness). Error messages lose your home directory and known secrets. A JSON
-document stored as a string (a cache value) is masked only where it holds a
-secret that the capture shows in another place.
+recorded randomness). A recorded mask inside JSON text (a cache argument or
+a database parameter) matches any value at its place, for the same reason.
+Error messages lose your home directory and known secrets.
 
 `reproit keep` refuses to commit a check that still holds an email, a token,
 or a key, or an unmasked value under a secret name (a JSON key, a header, or

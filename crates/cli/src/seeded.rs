@@ -20,9 +20,10 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use reproit_engine::compare::{Comparison, ReplayEnd};
+use reproit_engine::matcher::first_left;
 use reproit_engine::seed::{Plan, Recorded, SCHEMA_QUERY, Schema};
 use reproit_engine::serve::{
-    ENV_SEEDED_DATABASE, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS, SeededCalls,
+    ENV_SEEDED_DATABASE, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS, SeededCall, SeededCalls, Unrecorded,
 };
 use reproit_engine::turns::Turns;
 use reproit_record::limits::{SEEDED_RUNS, SEEDED_TIME};
@@ -134,7 +135,7 @@ fn one_run(
     let stalled = calls
         .stalled
         .filter(|_| matches!(v, Verdict::Fixed | Verdict::Same));
-    match (incomplete.filter(|_| !decided), stalled) {
+    let (end, comparison) = match (incomplete.filter(|_| !decided), stalled) {
         // The end names the read where seeded replay stopped, so the output
         // can print the `port --answer` command for it.
         (Some(found), _) => {
@@ -144,11 +145,44 @@ fn one_run(
             } else {
                 end
             };
-            Ok((end, verdict(Verdict::Incomplete, detail)))
+            (end, verdict(Verdict::Incomplete, detail))
         }
-        (None, Some(id)) => Ok((end, verdict(Verdict::Diverged, format!("{STALLED} ({id})")))),
-        (None, None) => Ok((end, comparison)),
+        (None, Some(id)) => (end, verdict(Verdict::Diverged, format!("{STALLED} ({id})"))),
+        (None, None) => (end, comparison),
+    };
+    Ok(name_first_left(capture, &calls.calls, end, comparison))
+}
+
+/// An unproven seeded run also names the first call where it left the
+/// recording, when it stopped somewhere else. A stop at a call that the
+/// capture holds is not the cause, so the first call that left becomes the
+/// stop (trial 11).
+fn name_first_left(
+    capture: &Capture,
+    calls: &[SeededCall],
+    end: ReplayEnd,
+    mut comparison: Comparison,
+) -> (ReplayEnd, Comparison) {
+    let unproven = matches!(comparison.verdict, Verdict::Incomplete | Verdict::Diverged);
+    let Some(left) = first_left(capture, calls).filter(|_| unproven) else {
+        return (end, comparison);
+    };
+    let stop = end.unrecorded();
+    let at = |u: Option<&Unrecorded>| u.map(|u| (u.operation.clone(), u.call.key()));
+    if at(stop) == at(left.unrecorded.as_ref()) {
+        return (end, comparison);
     }
+    let held = |u: &Unrecorded| {
+        let key = u.call.key();
+        let mut effects = capture.operations().flat_map(|op| &op.effects);
+        effects.any(|e| e.call_key == key)
+    };
+    let (detail, reason) = (&comparison.detail, &left.reason);
+    comparison.detail = format!("{detail}\nreplay first left the recording at {reason}");
+    if stop.is_none_or(held) {
+        return (ReplayEnd::Diverged(left), comparison);
+    }
+    (end, comparison)
 }
 
 const STALLED: &str = "seeded replay could not keep the recorded order of the overlapping requests";
@@ -669,6 +703,56 @@ mod tests {
         let mut reply = [0_u8; 7];
         std::io::Read::read_exact(&mut redis, &mut reply).unwrap();
         assert_eq!(&reply, b"$1\r\n7\r\n");
+    }
+
+    /// Trial 11: seeded replay ran a changed cache write live, then stopped
+    /// at a read that the capture holds, and the output named only the read
+    /// ("the app made it once more"). The changed write is the cause.
+    #[test]
+    fn an_unproven_run_names_the_first_call_that_left_the_recording() {
+        use reproit_engine::serve::Divergence;
+        use reproit_record::Call;
+
+        let mut capture = capture();
+        for effect in &mut capture.target.effects {
+            effect.call_key = effect.call.key();
+        }
+        let id = capture.target.id.clone();
+        let read = capture.target.effects[0].call.clone();
+        let args = vec![json!("session:1"), json!("8")];
+        let write = Call::Cache {
+            command: "SET".into(),
+            args,
+        };
+        let live = |seq, call: &Call| SeededCall {
+            operation_id: id.clone(),
+            seq,
+            call: call.clone(),
+            result: json!({"ok": "OK"}),
+        };
+        let calls = [live(0, &read), live(1, &write), live(2, &read)];
+        let operation = id.clone();
+        let stop = Unrecorded {
+            operation,
+            call: read,
+            table: None,
+        };
+        let reason = "the read".to_owned();
+        let unrecorded = Some(stop);
+        let end = ReplayEnd::Diverged(Divergence { reason, unrecorded });
+        let incomplete = verdict(Verdict::Incomplete, "the read".into());
+        let (named, comparison) = name_first_left(&capture, &calls, end.clone(), incomplete);
+        assert_eq!(named.unrecorded().map(|u| &u.call), Some(&write));
+        let first = "the read\nreplay first left the recording at cache SET [\"session:1\",\"8\"]";
+        assert!(
+            comparison.detail.starts_with(first),
+            "{}",
+            comparison.detail
+        );
+        // A proven verdict stays as it is.
+        let fixed = verdict(Verdict::Fixed, "fixed".into());
+        let (_, same) = name_first_left(&capture, &calls, end, fixed.clone());
+        assert_eq!(same, fixed);
     }
 
     #[test]

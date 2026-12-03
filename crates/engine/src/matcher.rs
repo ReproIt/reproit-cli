@@ -5,13 +5,15 @@
 //! wins. A call with no match is a divergence: replay never uses a live
 //! system.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use reproit_record::{Call, Capture, Effect, EffectKind, Operation, OperationId};
 use serde_json::{Value, json};
 
 use crate::compare::{json_differences, shown};
 use crate::redact::is_masked;
+use crate::redact::json_text::masked_text_matches;
+use crate::serve::{Divergence, SeededCall, Unrecorded, is_ordered_state_call};
 
 pub struct Matcher {
     operations: HashMap<OperationId, Vec<Slot>>,
@@ -78,7 +80,7 @@ impl Matcher {
         // driver's idle timer (pg's pool) must not take the app's timer.
         let same = |s: &Slot| kind != EffectKind::Timer || s.effect.call == *call;
         let free = |s: &&mut Slot| {
-            let keyed = s.effect.call_key == key || masked_params_match(&s.effect, call);
+            let keyed = s.effect.call_key == key || masked_match(&s.effect, call);
             !s.used && s.effect.kind() == kind && keyed && same(s)
         };
         match slots.iter_mut().find(free) {
@@ -114,31 +116,70 @@ impl Matcher {
     }
 }
 
-/// A recorded mask in a database parameter matches any live string. The app
-/// can make the value itself from recorded randomness (a reset code), so
-/// replay holds the real value where the recording holds its mask.
-fn masked_params_match(recorded: &Effect, live: &Call) -> bool {
-    let (Call::Database { params: masks, .. }, Call::Database { sql, params }) =
-        (&recorded.call, live)
-    else {
-        return false;
-    };
-    let masked = |value: &Value| value.as_str().is_some_and(is_masked);
-    if masks.len() != params.len() || !masks.iter().any(masked) {
-        return false;
-    }
-    let pick = |(mask, value): (&Value, &Value)| {
-        if masked(mask) && value.is_string() {
-            mask.clone()
-        } else {
-            value.clone()
-        }
-    };
-    let params = masks.iter().zip(params).map(pick).collect();
-    let sql = sql.clone();
-    Call::Database { sql, params }.key() == recorded.call_key
+/// Seeded replay: the first live database or cache call of a driven
+/// operation that the recording does not hold, named as strict replay names
+/// a divergence. Seeded replay runs these calls live, so a later stop can
+/// come from this one: in trial 11 a changed cache write in the prefix made
+/// a later read `incomplete`, and the output named only that read. An
+/// answered read is not in the recording by design, so it does not count.
+pub fn first_left(capture: &Capture, calls: &[SeededCall]) -> Option<Divergence> {
+    let mut matcher = Matcher::new(capture);
+    let effects = capture.operations().flat_map(|op| &op.effects);
+    let answered: HashSet<&str> = effects
+        .filter(|e| e.answered)
+        .map(|e| e.call_key.as_str())
+        .collect();
+    let mut driven = calls.iter().filter(|c| {
+        c.operation_id != capture.startup.id
+            && is_ordered_state_call(&c.call)
+            && !answered.contains(c.call.key().as_str())
+    });
+    driven.find_map(|seeded| {
+        let reason = matcher.answer(&seeded.operation_id, &seeded.call).err()?;
+        let unrecorded = Some(Unrecorded {
+            operation: seeded.operation_id.clone(),
+            call: seeded.call.clone(),
+            table: None,
+        });
+        Some(Divergence { reason, unrecorded })
+    })
 }
 
+/// A recorded mask in a database parameter or a cache argument matches any
+/// live string, and a mask inside recorded JSON text matches any live value
+/// at its place. The app can make the value itself from recorded randomness
+/// (a reset code), or from a constant that a rule hides in JSON text, so
+/// replay holds the real value where the recording holds its mask.
+fn masked_match(recorded: &Effect, live: &Call) -> bool {
+    let (masks, values) = match (&recorded.call, live) {
+        (Call::Database { params: masks, .. }, Call::Database { params, .. }) => (masks, params),
+        (Call::Cache { args: masks, .. }, Call::Cache { args, .. }) => (masks, args),
+        _ => return false,
+    };
+    let masked = |mask: &Value, value: &Value| match (mask.as_str(), value.as_str()) {
+        (Some(mask), Some(value)) => is_masked(mask) || masked_text_matches(mask, value),
+        _ => false,
+    };
+    let pairs = || masks.iter().zip(values);
+    if masks.len() != values.len() || !pairs().any(|(m, v)| masked(m, v)) {
+        return false;
+    }
+    let pick =
+        |(mask, value): (&Value, &Value)| if masked(mask, value) { mask } else { value }.clone();
+    let picked: Vec<Value> = pairs().map(pick).collect();
+    let rebuilt = match live {
+        Call::Database { sql, .. } => Call::Database {
+            sql: sql.clone(),
+            params: picked,
+        },
+        Call::Cache { command, .. } => Call::Cache {
+            command: command.clone(),
+            args: picked,
+        },
+        _ => return false,
+    };
+    rebuilt.key() == recorded.call_key
+}
 /// The first field in which the closest unused recording of the same kind
 /// differs from `call`, so a divergence names the exact change.
 fn nearest_difference(call: &Call, slots: &[Slot]) -> String {
@@ -383,5 +424,63 @@ mod tests {
             .answer(&target, &insert(json!("fydn42sv"), 1))
             .unwrap();
         assert_eq!(answer, (0, json!("ok")));
+    }
+
+    fn set(key: &str, text: &str) -> Call {
+        let args = vec![json!(key), json!(text)];
+        let command = "SET".into();
+        Call::Cache { command, args }
+    }
+
+    /// A mask in cached JSON text matches any live value at its place: the
+    /// app can write a hidden value that it did not get from a masked input.
+    #[test]
+    fn a_mask_in_cached_json_text_matches_any_live_value() {
+        let mask = "redacted-0123456789abcdef0123456789abcdef";
+        let recorded = format!(r#"{{"id":1,"name":"{mask}"}}"#);
+        let effects = vec![Effect::new(0, set("mug:1", &recorded), json!({"ok": "OK"}))];
+        let capture = capture_with(http_input("GET", "/", Value::Null), effects, Value::Null);
+        let target = capture.target.id.clone();
+        let mut matcher = Matcher::new(&capture);
+        let other_key = set("mug:2", r#"{"id":1,"name":"Mug"}"#);
+        assert!(matcher.answer(&target, &other_key).is_err());
+        let other_id = set("mug:1", r#"{"id":2,"name":"Mug"}"#);
+        assert!(matcher.answer(&target, &other_id).is_err());
+        let live = set("mug:1", r#"{"id":1,"name":"Mug"}"#);
+        assert_eq!(matcher.answer(&target, &live).unwrap().0, 0);
+    }
+
+    /// Trial 11: seeded replay ran a changed cache write in the prefix live,
+    /// then stopped at a later read. The first call that left the recording
+    /// is the changed write, named with its operation.
+    #[test]
+    fn the_first_seeded_call_that_left_the_recording_is_named() {
+        let effects = vec![
+            Effect::new(0, query(1), json!({"ok": {"rows": []}})),
+            Effect::new(1, set("mug:1", r#"{"name":"a"}"#), json!({"ok": "OK"})),
+        ];
+        let capture = capture_with(http_input("GET", "/", Value::Null), effects, Value::Null);
+        let live = |seq, call| SeededCall {
+            operation_id: capture.target.id.clone(),
+            seq,
+            call,
+            result: json!({"ok": "OK"}),
+        };
+        let same = [live(0, query(1)), live(1, set("mug:1", r#"{"name":"a"}"#))];
+        assert_eq!(first_left(&capture, &same), None);
+        let changed = [
+            live(0, query(1)),
+            live(1, set("mug:1", r#"{"name":"b"}"#)),
+            live(2, query(1)),
+        ];
+        let left = first_left(&capture, &changed).unwrap();
+        let unrecorded = left.unrecorded.unwrap();
+        assert_eq!(unrecorded.call, set("mug:1", r#"{"name":"b"}"#));
+        assert!(left.reason.contains("cache SET"), "{}", left.reason);
+        assert!(
+            left.reason.contains("nearest recording differs"),
+            "{}",
+            left.reason
+        );
     }
 }
