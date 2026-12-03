@@ -13,7 +13,8 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-use crate::redact::{Redactor, is_masked};
+use crate::redact::Redactor;
+use crate::redact::mask_match::matches_mask;
 use crate::serve::{Divergence, Unrecorded};
 
 /// Headers that depend on the connection, on the wall clock of the server
@@ -236,9 +237,10 @@ fn masker(capture: &Capture) -> Option<&'static Redactor> {
 }
 
 /// The first difference between two outcomes after the ignore rules, or
-/// `None` when they are the same. With `masker`, a recorded mask is compared
-/// with the mask of the replayed value. Without it, a mask hides the
-/// recorded value, so any string matches it (decision 158).
+/// `None` when they are the same. A recorded mask is read by `matches_mask`:
+/// with `masker`, it is compared with the mask of the replayed value.
+/// Without it, a mask hides the recorded value, so any string, or any card
+/// number that redaction masks to a string, matches it (decision 158).
 pub fn difference(
     expected: &Outcome,
     actual: &Outcome,
@@ -275,14 +277,9 @@ pub fn difference(
             }
             let mut differences = Vec::new();
             json_differences("$", Some(&before), Some(&after), &mut differences);
-            differences.retain(|(_, left, right)| {
-                let (Some(Value::String(mask)), Some(Value::String(now))) = (left, right) else {
-                    return true;
-                };
-                if !is_masked(mask) {
-                    return true;
-                }
-                masker.is_some_and(|masker| &masker.mask(now) != mask)
+            differences.retain(|(_, left, right)| match (left, right) {
+                (Some(mask), Some(now)) => !matches_mask(mask, now, masker),
+                _ => true,
             });
             let (path, left, right) = differences.into_iter().next()?;
             Some(match (left, right) {
@@ -634,5 +631,32 @@ mod tests {
         let other = outcome(200, json!({"email": "bo@corp.io"}));
         assert!(difference(&expected, &other, &[], Some(&masker)).is_some());
         assert!(difference(&expected, &other, &[], None).is_none());
+    }
+
+    /// Regression (sdk-ts "fastify: record, then replay each capture"): the
+    /// app returned `now: Date.now()`, a time that passes the Luhn check.
+    /// The card rule stored it as a string mask, and replay of the same
+    /// time gave `$.now: "redacted-..." became 1796315793713`.
+    #[test]
+    fn a_masked_time_from_a_json_number_is_not_a_change() {
+        const STAMP: u64 = 1_796_315_793_713;
+        let key = crate::redact::checked_key(&[3; 32]).unwrap();
+        let masker = Redactor::with_key(reproit_record::config::Redact::default(), key);
+        let mask = masker.mask(&STAMP.to_string());
+        let expected = outcome(200, json!({"now": mask, "text": mask}));
+        let replayed = outcome(200, json!({"now": STAMP, "text": STAMP.to_string()}));
+        assert_eq!(difference(&expected, &replayed, &[], Some(&masker)), None);
+        assert_eq!(difference(&expected, &replayed, &[], None), None);
+        // A real change of the time is found when the key is the same.
+        let later = outcome(200, json!({"now": STAMP + 8, "text": STAMP.to_string()}));
+        let found = difference(&expected, &later, &[], Some(&masker)).unwrap();
+        assert!(found.starts_with("$.now: "), "{found}");
+        let later_text = outcome(200, json!({"now": STAMP, "text": (STAMP + 8).to_string()}));
+        let found = difference(&expected, &later_text, &[], Some(&masker)).unwrap();
+        assert!(found.starts_with("$.text: "), "{found}");
+        // A kept fixed failure compares the same way: `fixed`, not `changed`.
+        let mut capture = failure(500, None);
+        capture.expected = expected;
+        assert_eq!(verdict(&capture, replayed, &[]), Verdict::Fixed);
     }
 }

@@ -19,7 +19,7 @@ use reproit_record::{Operation, OperationId};
 use serde_json::Value;
 
 use crate::compare::json_differences;
-use crate::redact::is_masked;
+use crate::redact::mask_match::matches_mask;
 use crate::serve::{SeededCall, is_ordered_state_call};
 
 /// The calls and groups that change place after one run, how many
@@ -254,14 +254,15 @@ fn state_of(result: &Value) -> Value {
     result
 }
 
-/// Equal, where a recorded mask matches any string and a missing field is null.
+/// Equal, where a recorded mask matches any value that redaction masks
+/// (`matches_mask`) and a missing field is null.
 fn same(recorded: &Value, live: &Value) -> bool {
     let mut differences = Vec::new();
     json_differences("$", Some(recorded), Some(live), &mut differences);
     differences
         .iter()
         .all(|(_, left, right)| match (left, right) {
-            (Some(Value::String(mask)), Some(Value::String(_))) => is_masked(mask),
+            (Some(mask), Some(now)) if matches_mask(mask, now, None) => true,
             _ => left.unwrap_or(&Value::Null) == right.unwrap_or(&Value::Null),
         })
 }
@@ -404,7 +405,7 @@ mod tests {
     #[test]
     fn server_fields_masks_and_changed_calls_do_not_differ() {
         let mask = format!("redacted-{}", "0".repeat(32));
-        assert!(is_masked(&mask));
+        assert!(crate::redact::is_masked(&mask));
         let recorded = json!({"ok": {"rows": [{"email": mask}], "fields": [{"dataTypeID": 1}]}});
         let mut operation = order("ha", [3, 2], [10, 20]);
         operation.effects[0].result = recorded;
@@ -419,6 +420,11 @@ mod tests {
             json!({"ok": {"rows": [{"email": "a@b.example"}], "server_version_num": 1}});
         let seen = turns.seen(&[live(query(READ), new_server)]);
         assert!(same(&turns.calls[0].result, seen[0].as_ref().unwrap()));
+        // A time that passes the Luhn check was masked as a card: the live
+        // number is the same value, and a number that is not a card is not.
+        let at = |value: Value| json!({"ok": {"rows": [{"at": value}]}});
+        assert!(same(&at(json!(mask)), &at(json!(1_796_315_793_713_u64))));
+        assert!(!same(&at(json!(mask)), &at(json!(1_796_315_793_714_u64))));
         let seen = turns.seen(&[live(query(READ), json!({"ok": {"rows": []}}))]);
         assert!(!same(&turns.calls[0].result, seen[0].as_ref().unwrap()));
         let seen = turns.seen(&[live(query(TAKE), json!({"ok": {"rows": []}}))]);
