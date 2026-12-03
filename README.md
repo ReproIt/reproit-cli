@@ -813,15 +813,21 @@ It replaces these values everywhere in the capture:
   `%2B1+212+555+0199`). Digit runs that are not cards, dates, times,
   UUIDs, prices, versions, IP addresses, and file names such as
   `icon@2x.png` are not masked.
-- A payment card number is any run of 13 to 19 digits that passes the
-  Luhn check. The brand is not checked. The digits can have a space, a `.`,
-  or a `-` between them, in any mix and in any groups:
-  `4111111111111111`, `4111 1111 1111 1111`, `4111.1111.1111.1111`, and
-  `4111 1111-1111.1111` are all masked. The run is all the digits that
-  follow each other with at most one separator between two digits. A run of
-  12 digits or of 20 digits is not a card. A run that touches a letter or
+- A payment card number is a number of 13 to 19 digits that passes the
+  Luhn check. The brand is not checked. The digits can have separators
+  between them: one space, `-`, `.`, `/`, or a run of 2 or 3 spaces. A
+  number uses one kind of separator, or none. With one space or `-`, the
+  groups of digits are free. With `.`, `/`, or 2 or 3 spaces, the groups
+  must have the shape of a card: groups of 4 with a last group of 1 to 4
+  digits (`4111.1111.1111.1111`, `4111/1111/1111/1111`,
+  `4111  1111  1111  1111`), or 4-6-5 and 4-6-4 (`3782/822463/10005`). So
+  a date (`2024/01/15`), a version (`1.2.3.4`), or an IP address is not
+  masked. A number that mixes separators, such as `4111 1111-1111.1111`,
+  is not a card and stays in clear. The number is all the digits that
+  follow each other with a separator between two digits. A run of 12
+  digits or of 20 digits is not a card. A run that touches a letter or
   `_`, such as a run in a hex digest, is part of a word and is not a card.
-  A `-` before the run and a separator after it are not part of it.
+  A `-` before the number and a separator after it are not part of it.
 - A card can also be a JSON number: `{"pan": 4111111111111111}` becomes the
   mask, as a string. A negative number is not a card. An integer is read
   exactly. A number with a fraction or an exponent (`4111111111111111.0`)
@@ -835,8 +841,8 @@ It replaces these values everywhere in the capture:
   number at the place of a mask is read as its digits, so `Date.now()` that
   replay gives again matches its mask, as a number or as text. Times and
   IDs that Repro It writes itself (the capture time, operation times, call
-  keys) and clock and random results are never read. JavaScript holds a number above 2^53 with changed last
-  digits, so a Node.js app that keeps a 17 to 19 digit card as a number
+  keys) and clock and random results are never read. JavaScript holds a
+  number above 2^53 with changed last digits, so a Node.js app that keeps a 17 to 19 digit card as a number
   writes other digits, which can stay in clear. Keep card numbers as
   strings. `reproit keep` and `reproit port` refuse a check that still
   holds a card number in any of these forms.

@@ -467,7 +467,8 @@ fn trial_10_a_card_number_in_a_body_is_masked_in_the_capture() {
 }
 
 /// Regression (trial 11): a dotted card and a Maestro card stayed in clear.
-/// The rule of decision 179 finds every card form with no brand table.
+/// The rule of decision 179 finds every card form with no brand table, and
+/// decision 187 allows one kind of separator in a number.
 #[test]
 fn trial_11_dotted_cards_and_more_brands_are_found() {
     for text in [
@@ -485,10 +486,16 @@ fn trial_11_dotted_cards_and_more_brands_are_found() {
         "8170123456789012",
         "2200123456789019",
         "6500021234567890127",
-        // Any mix of separators, in any groups.
-        "4111 1111-1111.1111",
-        "4.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1",
-        "41.11111111.111111",
+        // Regression (trial 13): `/` and a run of 2 or 3 spaces, in the
+        // groups of a card.
+        "4111/1111/1111/1111",
+        "3782/822463/10005",
+        "4111  1111  1111  1111",
+        "4111   1111   1111   1111",
+        "3782  822463  10005",
+        // With one space or `-`, the groups are free.
+        "411 1111 1111 11111",
+        "41-11111111-111111",
         // No brand: the Luhn check is the whole rule.
         "7012345678901232",
         "9012345678901238",
@@ -502,10 +509,9 @@ fn trial_11_dotted_cards_and_more_brands_are_found() {
         normal_form("4111.1111.1111.1111").as_deref(),
         Some("4111111111111111")
     );
-    assert_eq!(
-        normal_form("4111 1111-1111.1111").as_deref(),
-        Some("4111111111111111")
-    );
+    for text in ["4111/1111/1111/1111", "4111  1111  1111  1111"] {
+        assert_eq!(normal_form(text).as_deref(), Some("4111111111111111"));
+    }
     for text in [
         // Prices, decimals, versions, IP addresses, and dates: fewer than 13
         // digits.
@@ -525,16 +531,28 @@ fn trial_11_dotted_cards_and_more_brands_are_found() {
         "5018.1234.5673",
         "12345678901234567894",
         "1234 5678 9012 3456 7894",
+        // Decision 187: a date, a version, and numbers that mix separators.
+        "2024/01/15",
+        "1.2.3.4",
+        "4111 1111-1111.1111",
+        "4111 1111  1111 1111",
+        "4111/1111-1111/1111",
+        // `.`, `/`, or 2 or 3 spaces with groups that no card has. Each one
+        // passes the Luhn check.
+        "4.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1",
+        "41.11111111.111111",
+        "41/11/1111/1111/1111",
+        "41111  11111  111111",
+        // 4 spaces are not one separator: these are four short runs.
+        "4111    1111    1111    1111",
     ] {
         assert_eq!(found(text), [], "{text}");
         let json = serde_json::to_vec(&json!({"t": "end", "message": text})).unwrap();
         assert!(!has_any(&json), "{text}");
     }
-    // A decimal in text is a run of digits like any other.
-    assert_eq!(
-        found("4111111111111111.3"),
-        [("4111111111111111.3", Kind::Card)]
-    );
+    // A decimal in text has groups that no card has. The prefilter of raw
+    // JSON cannot tell a string from a number, so it costs a parse.
+    assert_eq!(found("4111111111111111.3"), []);
 }
 
 /// A run is maximal: a word of digits with one space before a card joins
@@ -578,9 +596,13 @@ fn the_prefilter_finds_each_card_at_each_offset() {
     ];
     let texts = [
         "4111111111111111",
-        "4.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1",
-        "41.11.11.11.11.11.11.11",
-        "4111 1111-1111.1111",
+        "4111 1111 1111 1111",
+        "41-11-11-11-11-11-11-11",
+        "4111.1111.1111.1111",
+        "4111/1111/1111/1111",
+        "4111  1111  1111  1111",
+        "4111   1111   1111   1111",
+        "3782   822463   10005",
     ];
     for pad in 0..8 {
         let key = "k".repeat(pad + 1);
@@ -604,7 +626,7 @@ fn the_prefilter_finds_each_card_at_each_offset() {
         usize::try_from(state >> 33).unwrap() % bound
     };
     // Mostly digits, so that many texts hold a card.
-    let alphabet = b"01234567890123456789012345678901234567890123456789 .-x\n";
+    let alphabet = b"01234567890123456789012345678901234567890123456789  ./-x\n";
     let mut cards = 0;
     for _ in 0..20_000 {
         let len = 10 + next(30);
@@ -617,7 +639,7 @@ fn the_prefilter_finds_each_card_at_each_offset() {
             assert!(has_any(&json), "{text:?}");
         }
     }
-    assert!(cards > 500, "{cards} texts with a card");
+    assert!(cards > 200, "{cards} texts with a card");
 }
 
 /// Regression (trial 11): `{"pan": 4111111111111111}` stayed in clear,
@@ -688,27 +710,35 @@ fn trial_11_a_card_as_a_json_number_is_found() {
 
 /// The trial 11 forms, a 19-digit Maestro card, mixed separators, and
 /// numbers that must stay raw: a run that fails the Luhn check, a run of
-/// 12 digits, and a run of 20 digits, each one Luhn-valid but for the first.
+/// 12 digits, a run of 20 digits, and a number that mixes separators, each
+/// one Luhn-valid but for the first. Also the trial 13 forms, with `/` and
+/// with 2 spaces, and a date and a version.
 fn luhn_rule_body() -> Value {
     json!({"pan": 4_111_111_111_111_111_u64, "dotted": "4111.1111.1111.1111",
         "maestro": "6759649826438453", "maestro_19": "6759649826438453003",
-        "mixed": "5555 5555-5555.4444", "wrong": "card 6759649826438454",
+        "slashed": "5555/5555/5555/4444", "spaced": "4012  8888  8888  1881",
+        "mixed": "5105 1051-0510.5100", "wrong": "card 6759649826438454",
         "short": "411111111117", "long": "12345678901234567894",
+        "date": "2024/01/15", "version": "1.2.3.4",
         "id": 1_796_286_916_351_234_u64})
 }
 
 /// Values that redaction must mask, and values that must stay raw.
-const LUHN_MASKED: [&str; 5] = [
+const LUHN_MASKED: [&str; 6] = [
     "4111111111111111",
     "4111.1111.1111.1111",
     "6759649826438453",
-    "5555 5555-5555.4444",
+    "5555/5555/5555/4444",
+    "4012  8888  8888  1881",
     "6759649826438453003",
 ];
-const LUHN_RAW: [&str; 4] = [
+const LUHN_RAW: [&str; 7] = [
     "6759649826438454",
     "411111111117",
     "12345678901234567894",
+    "5105 1051-0510.5100",
+    "2024/01/15",
+    "1.2.3.4",
     "1796286916351234",
 ];
 

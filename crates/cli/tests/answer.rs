@@ -357,18 +357,22 @@ fn a_port_masks_card_numbers_refuses_keys_and_lists_the_stored_fields() {
     assert!(shown.contains("/value/note: AWS access key"), "{shown}");
     assert!(!dir.join(format!("reproit/kept/{id}.json")).exists());
 
-    // Each card form in the answer is masked. A card is any run of 13 to 19
-    // digits that passes the Luhn check. A run that fails the Luhn check,
-    // and Luhn-valid runs of 12 and 20 digits, are not cards.
+    // Each card form in the answer is masked. A card is a number of 13 to
+    // 19 digits that passes the Luhn check, with one kind of separator. A
+    // run that fails the Luhn check, Luhn-valid runs of 12 and 20 digits, a
+    // number that mixes separators, a date, and a version are not cards.
     let cards = [
         "4111.1111.1111.1111",
         "6759649826438453",
         "8170123456789012",
         "6759649826438453003",
-        "4111 1111-1111.1111",
+        "5555/5555/5555/4444",
+        "4012  8888  8888  1881",
     ];
     let value = json!({"pan": 4_111_111_111_111_111_u64, "dotted": cards[0],
-        "maestro": cards[1], "rupay": cards[2], "maestro_19": cards[3], "mixed": cards[4],
+        "maestro": cards[1], "rupay": cards[2], "maestro_19": cards[3],
+        "slashed": cards[4], "spaced": cards[5], "mixed": "5105 1051-0510.5100",
+        "date": "2024/01/15", "version": "1.2.3.4",
         "paid": true, "price": 4111.11, "ref": "6759649826438454",
         "short": 411_111_111_117_u64, "long": "12345678901234567894"});
     let ported = reproit(dir, &[&port[..], &[&answer("cards.json", value)]].concat());
@@ -383,7 +387,16 @@ fn a_port_masks_card_numbers_refuses_keys_and_lists_the_stored_fields() {
         assert!(!kept.contains(card), "the kept check holds {card}");
     }
     let place = "effect 1 http (answered) result $.ok.body.value";
-    for name in ["pan", "dotted", "maestro", "rupay", "maestro_19", "mixed"] {
+    let masked = [
+        "pan",
+        "dotted",
+        "maestro",
+        "rupay",
+        "maestro_19",
+        "slashed",
+        "spaced",
+    ];
+    for name in masked {
         assert!(
             shown.contains(&format!("{place}.{name} = (redacted)")),
             "{name}: {shown}"
@@ -393,6 +406,9 @@ fn a_port_masks_card_numbers_refuses_keys_and_lists_the_stored_fields() {
         ("ref", "\"6759649826438454\""),
         ("short", "411111111117"),
         ("long", "\"12345678901234567894\""),
+        ("mixed", "\"5105 1051-0510.5100\""),
+        ("date", "\"2024/01/15\""),
+        ("version", "\"1.2.3.4\""),
         ("price", "4111.11"),
     ] {
         assert!(

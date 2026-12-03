@@ -639,8 +639,9 @@ mod tests {
     }
 
     /// Regression (trial 11): keep accepted a dotted card, a Maestro card,
-    /// and the brands that the detector did not know. Now (decision 179) a
-    /// card is any run of 13 to 19 digits that passes the Luhn check.
+    /// and the brands that the detector did not know. Now (decisions 179
+    /// and 187) a card is a number of 13 to 19 digits that passes the Luhn
+    /// check, with one kind of separator.
     #[test]
     fn every_card_form_is_refused() {
         let card = ["  : card number"];
@@ -648,7 +649,9 @@ mod tests {
             "4111.1111.1111.1111",
             "6759649826438453",
             "6759649826438453003",
-            "4111 1111-1111.1111",
+            // Regression (trial 13): `/` and 2 spaces.
+            "4111/1111/1111/1111",
+            "4111  1111  1111  1111",
             "5018123456789014",
             "8170123456789012",
             "6500021234567890127",
@@ -675,6 +678,10 @@ mod tests {
             // A Luhn-valid run of 12 digits and one of 20.
             "411111111117",
             "12345678901234567894",
+            // A date, a version, and a number that mixes separators.
+            "2024/01/15",
+            "1.2.3.4",
+            "4111 1111-1111.1111",
         ] {
             assert_eq!(findings_in(text), Vec::<String>::new(), "{text}");
         }
