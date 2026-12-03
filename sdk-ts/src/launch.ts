@@ -18,7 +18,11 @@ const GROUP: NodeJS.Signals[] = ["SIGINT", "SIGHUP", "SIGQUIT"];
 /** Runs `reproit ARGS`. When the CLI is missing, `reproit run -- COMMAND`
  * runs COMMAND with no supervisor, because a missing engine package must
  * not stop the app (decision 160). Other commands fail. */
-export function launch(args: string[], findCli: () => string = () => binary("cli")): void {
+export function launch(
+  args: string[],
+  findCli: () => string = () => binary("cli"),
+  findAddon: () => string = () => binary("addon"),
+): void {
   let cli: string;
   try {
     cli = findCli();
@@ -29,7 +33,9 @@ export function launch(args: string[], findCli: () => string = () => binary("cli
       console.error(`reproit: ${message}`);
       process.exit(1);
     }
-    console.warn(`reproit: ${message} Until then, nothing is recorded.`);
+    // The CLI and the addon come in one package. When both are missing, the
+    // SDK in the app prints the one warning, so this one would be a second.
+    if (found(findAddon)) console.warn(`reproit: ${message} Until then, nothing is recorded.`);
     supervise(command[0]!, command.slice(1));
     return;
   }
@@ -42,6 +48,15 @@ export function launch(args: string[], findCli: () => string = () => binary("cli
     }
   }
   supervise(cli, args);
+}
+
+function found(find: () => string): boolean {
+  try {
+    find();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Runs PROGRAM with this process's stdio, passes signals on, and exits as

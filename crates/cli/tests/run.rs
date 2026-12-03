@@ -68,6 +68,22 @@ mod unix {
     }
 
     #[test]
+    fn the_supervisor_leaves_the_setup_warnings_to_the_app() {
+        // With no public key and no redaction key, the app prints one line
+        // for each. The supervisor reads the same settings and printed them
+        // a second time.
+        let journal = tempfile::tempdir().unwrap();
+        let output = supervisor(&sh("exit 0"), &journal)
+            .env_remove("REPROIT_REDACT_KEY")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.contains("public_key is not set"), "{stderr}");
+        assert!(!stderr.contains("REPROIT_REDACT_KEY"), "{stderr}");
+    }
+
+    #[test]
     fn the_exit_code_passes_through() {
         assert_eq!(exit_code(&sh("exit 0")), 0);
         assert_eq!(exit_code(&sh("exit 1")), 1);

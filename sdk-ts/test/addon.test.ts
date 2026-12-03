@@ -92,6 +92,19 @@ void test("without the addon no hook is installed", () => {
   assert.equal(ran.stderr.trim(), WARNING);
 });
 
+void test("without the platform package, reproit run and the app warn once in total", () => {
+  // Trial 10: `npm install --omit=optional` gave two warnings, one from the
+  // launcher and one from the SDK in the app.
+  const dir = withoutAddon();
+  const launch = pathToFileURL(join(dir, "src", "launch.ts")).href;
+  const register = pathToFileURL(join(dir, "src", "register.ts")).href;
+  const app = [process.execPath, "--input-type=module", "-e", `await import(${JSON.stringify(register)});`];
+  const script = `import { launch } from ${JSON.stringify(launch)}; launch(${JSON.stringify(["run", "--", ...app])});`;
+  const ran = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: dir, env: env("record"), encoding: "utf8", timeout: 30_000 });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(ran.stderr.trim(), WARNING);
+});
+
 void test("without the addon replay fails closed", () => {
   const dir = withoutAddon();
   const app = join(dir, "test", "fixtures", "app.ts");

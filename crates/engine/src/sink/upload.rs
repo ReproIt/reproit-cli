@@ -252,23 +252,26 @@ impl Shared {
     }
 
     /// The worker is done with its item. A failed item goes to the spool,
-    /// unless a drain took it first.
-    fn finish(&self, sent: bool) {
+    /// unless a drain took it first. Returns false when a failed item was
+    /// dropped because the spool did not take it.
+    fn finish(&self, sent: bool) -> bool {
         let mut queue = self.lock();
         let Some(item) = queue.in_flight.take() else {
-            return;
+            return true;
         };
         queue.bytes -= item.1.len();
+        let mut kept = true;
         if sent {
             self.uploaded.fetch_add(1, Relaxed);
         } else {
             queue.spooling = true;
             drop(queue);
-            self.spool_item(&item);
+            kept = self.spool_item(&item);
             queue = self.lock();
             queue.spooling = false;
         }
         self.changed.notify_all();
+        kept
     }
 }
 
@@ -283,32 +286,85 @@ impl Drop for Alive<'_> {
     }
 }
 
+/// What this process saw of the sink since its last line. In an outage,
+/// `kept` is what the last warning said: failed captures wait in the spool.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum SinkState {
+    #[default]
+    Working,
+    Failing {
+        kept: bool,
+    },
+    /// The sink took a capture after a failure. A new failure before the
+    /// spool is empty is the same outage.
+    Recovered {
+        kept: bool,
+    },
+}
+
 /// Uploads that fail after their retries, until the sink takes a capture
 /// again and the spool is empty: one line when it starts and one when it
-/// ends, never one per capture. It holds whether the sink took a capture
-/// after the last failure, and the spooled captures sent since the start.
+/// ends, never one per capture. Several processes share one spool (the app
+/// and `reproit run`), so the process that sends the spooled captures can be
+/// one that saw no failure. It prints the end line too (trial 10 saw none).
 #[derive(Default)]
-struct Outage(Option<(bool, u64)>);
+struct Outage {
+    state: SinkState,
+    /// Spooled captures this process sent since its last end line.
+    sent: u64,
+}
 
 impl Outage {
-    /// The line to log for one upload result, if any.
-    fn note(&mut self, result: &Result<(), SinkError>, spooled: bool) -> Option<String> {
-        let sent = self.0.map(|(_, sent)| sent);
+    /// The line to log for one upload result, if any. `kept` is whether the
+    /// failed capture is in the spool. One warning starts the outage. One
+    /// more comes when the spool stops taking captures (a full disk), so no
+    /// line says that captures wait while they are dropped.
+    fn note(
+        &mut self,
+        result: &Result<(), SinkError>,
+        spooled: bool,
+        kept: bool,
+    ) -> Option<String> {
         let Err(error) = result else {
-            self.0 = sent.map(|sent| (true, sent + u64::from(spooled)));
+            self.sent += u64::from(spooled);
+            if let SinkState::Failing { kept } = self.state {
+                self.state = SinkState::Recovered { kept };
+            }
             return None;
         };
-        self.0 = Some((false, sent.unwrap_or(0)));
-        let line = "reproit: uploads to the sink fail, captures wait in the spool";
-        sent.is_none().then(|| format!("{line}: {error}"))
+        let said = match self.state {
+            SinkState::Failing { kept } | SinkState::Recovered { kept } => Some(kept),
+            SinkState::Working => None,
+        };
+        let warn = said.is_none() || said == Some(true) && !kept;
+        self.state = SinkState::Failing {
+            kept: if warn { kept } else { said.unwrap_or(kept) },
+        };
+        let line = if kept {
+            "reproit: uploads to the sink fail, captures wait in the spool"
+        } else {
+            "reproit: uploads to the sink fail and the spool cannot take captures: \
+             captures are dropped"
+        };
+        warn.then(|| format!("{line}: {error}"))
     }
 
+    /// The spool is empty. The outage ends when the sink took a capture
+    /// after it, or when this process sent spooled captures.
     fn spool_empty(&mut self) -> Option<String> {
-        let (_, sent) = self.0.filter(|(working, _)| *working)?;
-        self.0 = None;
-        Some(format!(
-            "reproit: uploads to the sink work again, {sent} spooled captures sent"
-        ))
+        let recovered = matches!(self.state, SinkState::Recovered { .. });
+        let sent_now = self.sent > 0 && self.state == SinkState::Working;
+        if !recovered && !sent_now {
+            return None;
+        }
+        let sent = std::mem::take(&mut self.sent);
+        self.state = SinkState::Working;
+        let line = "reproit: uploads to the sink work again";
+        Some(match sent {
+            0 => line.to_owned(),
+            1 => format!("{line}, 1 spooled capture sent"),
+            sent => format!("{line}, {sent} spooled captures sent"),
+        })
     }
 }
 
@@ -324,8 +380,8 @@ fn run(shared: &Shared, store: &Store, retry: Duration, panic_in_thread: bool) {
                 assert!(!panic_in_thread, "injected fault: sink");
                 let put = || put_capture(store, &item.0, &item.1);
                 let sent = retried(put, || shared.lock().phase == Phase::Stopped);
-                shared.finish(sent.is_ok());
-                log(outage.note(&sent, false));
+                let kept = shared.finish(sent.is_ok());
+                log(outage.note(&sent, false, kept));
                 if sent.is_ok() {
                     spool_due = Instant::now();
                 }
@@ -339,7 +395,8 @@ fn run(shared: &Shared, store: &Store, retry: Duration, panic_in_thread: bool) {
                     continue;
                 };
                 let sent = put_capture(store, &claim.key, &claim.bytes);
-                log(outage.note(&sent, true));
+                // A failed spool upload leaves the capture in the spool.
+                log(outage.note(&sent, true, true));
                 if sent.is_ok() {
                     claim.done();
                     shared.uploaded.fetch_add(1, Relaxed);
@@ -470,9 +527,10 @@ mod tests {
         );
         let (mut outage, ok, failed) = (Outage::default(), Ok(()), Err(error));
         assert_eq!(outage.spool_empty(), None, "no outage, no line");
-        assert_eq!(outage.note(&ok, true), None);
+        assert_eq!(outage.note(&ok, false, true), None);
+        assert_eq!(outage.spool_empty(), None, "no spooled capture, no line");
         assert_eq!(
-            outage.note(&failed, false).as_deref(),
+            outage.note(&failed, false, true).as_deref(),
             Some(
                 "reproit: uploads to the sink fail, captures wait in the spool: S3 PUT \
                  http://minio:9000/captures/captures/a.json: 503 SlowDown. Check [sink] endpoint"
@@ -480,26 +538,104 @@ mod tests {
         );
         for spooled in [false, true].repeat(50) {
             assert_eq!(
-                outage.note(&failed, spooled),
+                outage.note(&failed, spooled, true),
                 None,
                 "one warning per outage"
             );
         }
         assert_eq!(outage.spool_empty(), None, "the sink still fails");
-        assert_eq!(outage.note(&ok, true), None);
-        assert_eq!(outage.note(&ok, true), None);
+        assert_eq!(outage.note(&ok, true, true), None);
+        assert_eq!(outage.note(&ok, true, true), None);
         // The sink failed again while the spool drained: the same outage.
-        assert_eq!(outage.note(&failed, true), None);
+        assert_eq!(outage.note(&failed, true, true), None);
         assert_eq!(outage.spool_empty(), None);
-        assert_eq!(outage.note(&ok, false), None);
-        assert_eq!(outage.note(&ok, true), None);
+        assert_eq!(outage.note(&ok, false, true), None);
+        assert_eq!(outage.note(&ok, true, true), None);
         let ended = outage.spool_empty();
         let line = "reproit: uploads to the sink work again, 3 spooled captures sent";
         assert_eq!(ended.as_deref(), Some(line));
         assert_eq!(outage.spool_empty(), None);
         assert!(
-            outage.note(&failed, false).is_some(),
+            outage.note(&failed, false, true).is_some(),
             "a new outage warns again"
+        );
+    }
+
+    fn slow_down() -> Result<(), SinkError> {
+        Err(SinkError::Check("503 SlowDown".into()))
+    }
+
+    #[test]
+    fn a_process_that_sends_spooled_captures_says_so_also_without_the_outage() {
+        // Trial 10: the app saw the outage and spooled 4 captures. Then
+        // `reproit run`, which shares the spool and saw no failure, sent
+        // them, and no line said so.
+        let mut supervisor = Outage::default();
+        for _ in 0..4 {
+            assert_eq!(supervisor.note(&Ok(()), true, true), None);
+        }
+        let line = "reproit: uploads to the sink work again, 4 spooled captures sent";
+        assert_eq!(supervisor.spool_empty().as_deref(), Some(line));
+        assert_eq!(supervisor.spool_empty(), None);
+        // The app sees the sink work again, with an empty spool.
+        let mut app = Outage::default();
+        assert!(app.note(&slow_down(), false, true).is_some());
+        assert_eq!(app.note(&Ok(()), false, true), None);
+        let line = "reproit: uploads to the sink work again";
+        assert_eq!(app.spool_empty().as_deref(), Some(line));
+        let mut one = Outage::default();
+        assert_eq!(one.note(&Ok(()), true, true), None);
+        let line = "reproit: uploads to the sink work again, 1 spooled capture sent";
+        assert_eq!(one.spool_empty().as_deref(), Some(line));
+    }
+
+    #[test]
+    fn an_outage_with_a_spool_that_cannot_be_written_says_captures_are_dropped() {
+        let dropped = "reproit: uploads to the sink fail and the spool cannot take captures: \
+                       captures are dropped: 503 SlowDown";
+        let mut full = Outage::default();
+        assert_eq!(
+            full.note(&slow_down(), false, false).as_deref(),
+            Some(dropped)
+        );
+        assert_eq!(full.note(&slow_down(), false, true), None);
+        assert_eq!(full.note(&slow_down(), false, false), None);
+        // The disk fills during the outage: one more warning, then no more.
+        let mut later = Outage::default();
+        let line = later.note(&slow_down(), false, true).unwrap();
+        assert!(line.contains("captures wait in the spool"), "{line}");
+        assert_eq!(later.note(&Ok(()), false, true), None);
+        assert_eq!(
+            later.note(&slow_down(), false, false).as_deref(),
+            Some(dropped)
+        );
+        for kept in [true, false].repeat(10) {
+            assert_eq!(later.note(&slow_down(), true, kept), None);
+        }
+    }
+
+    #[test]
+    fn a_failed_capture_that_the_spool_does_not_take_is_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = Shared {
+            spool: Spool::new(dir.path().join("spool")),
+            ..Shared::default()
+        };
+        let in_flight = |shared: &Shared| {
+            let item = Arc::new(("captures/a.json".to_owned(), b"{}".to_vec()));
+            let mut queue = shared.lock();
+            queue.bytes += item.1.len();
+            queue.in_flight = Some(item);
+        };
+        in_flight(&shared);
+        assert!(shared.finish(false), "the spool took it");
+        let error = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        shared.disk.stop("spool", dir.path(), &error);
+        in_flight(&shared);
+        assert!(!shared.finish(false), "the disk is full");
+        assert_eq!(
+            (shared.spooled.load(Relaxed), shared.dropped.load(Relaxed)),
+            (1, 1)
         );
     }
 
