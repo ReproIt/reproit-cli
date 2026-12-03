@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { localConfig, localSink, readCapture } from "./keys.ts";
+import { localConfig, localSink, readCapture, readJournal } from "./keys.ts";
 import { projectWithApp, tempDir } from "./project.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -158,7 +158,8 @@ void test("operations started together run at the same time, with spans", async 
   }
   // The journal of the killed process keeps the span clock too.
   const journals = join(dir, ".reproit", "journal");
-  const journal = readdirSync(journals).map((f) => readFileSync(join(journals, f)).toString("latin1")).join("");
+  const names = readdirSync(journals).filter((f) => f.endsWith(".journal"));
+  const journal = names.map((f) => readJournal(readFileSync(join(journals, f))).join("\n")).join("");
   assert.match(journal, /"t":"begin","id":"h0",.*?"at_us":\d+\}/);
   assert.match(journal, /"t":"end","id":"h0",.*?"at_us":\d+\}/);
 

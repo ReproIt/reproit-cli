@@ -11,7 +11,7 @@
 //! capture rules.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use reproit_record::config::{JsonPath, Redact};
 use reproit_record::effect::{SECRET_HEADERS, SECRET_WORDS};
@@ -20,8 +20,10 @@ use reproit_record::{Call, digest};
 use serde_json::Value;
 
 use super::{
-    MIN_SCRUB_CHARS, Redactor, Secrets, header_secrets, is_masked, replace_all, scrub_value,
+    MASK_HEX_CHARS, MASK_PREFIX, MIN_SCRUB_CHARS, Redactor, Secrets, header_secrets, is_masked,
+    pii, replace_all, scrub_value,
 };
+use crate::journal::SUBJECT_BYTES;
 use crate::journal::{Record, input_of};
 
 impl Redactor {
@@ -32,7 +34,9 @@ impl Redactor {
     /// Node.js an HTTP call, whose header names can have capitals).
     pub fn journal<'a>(&self, json: &'a [u8], force: bool) -> Option<Cow<'a, [u8]>> {
         let journaled = self.journaled.read().ok()?;
-        let parse = force || journaled.unscannable(json);
+        // Personal data has no fixed pattern to substitute: only a parse finds
+        // it, so `substitute` never sees a record that holds some.
+        let parse = force || journaled.unscannable(json) || pii::has_any(json);
         let mut hits = Vec::new();
         journaled.patterns.search(json, |hit| hits.push(hit));
         if hits.is_empty() && !parse {
@@ -52,26 +56,62 @@ impl Redactor {
         self.rewrite(json, secrets).map(Cow::Owned)
     }
 
+    /// The subject masks in a journal record that `journal` redacted, for
+    /// the clear frame of the record (decision 176). Only the masks that
+    /// this redaction made for a subject count, and only with a deployment
+    /// key, as in `redact`. Most records hold no mask, and one search finds
+    /// that.
+    pub fn journal_subjects(&self, redacted: &[u8]) -> Vec<[u8; SUBJECT_BYTES]> {
+        if self.key_id.is_none() {
+            return Vec::new();
+        }
+        let masks = memchr::memmem::find_iter(redacted, MASK_PREFIX.as_bytes()).filter_map(|at| {
+            let start = at + MASK_PREFIX.len();
+            subject_bytes(redacted.get(start..start + MASK_HEX_CHARS)?)
+        });
+        let masks: Vec<_> = masks.collect();
+        if masks.is_empty() {
+            return masks;
+        }
+        let Ok(journaled) = self.journaled.read() else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for mask in masks {
+            if journaled.subjects.contains(&mask) && !found.contains(&mask) {
+                found.push(mask);
+            }
+        }
+        found
+    }
+
     /// Parses the record and redacts it with the capture rules.
     fn rewrite(&self, json: &[u8], mut secrets: Secrets) -> Option<Vec<u8>> {
         let mut record: Record = serde_json::from_slice(json).ok()?;
-        let (mut parsed, mut from_env) = (None, false);
+        let (mut parsed, mut other, mut from_env) = (None, None, false);
         match &mut record {
-            Record::Begin { input, .. } | Record::Input { input, .. } => {
+            Record::Begin { input, name, .. } | Record::Input { input, name, .. } => {
                 let mut input = input_of(input.take())?;
                 self.mask_input(&mut input, &mut secrets);
+                self.pii_url(name, &mut secrets);
+                self.pii_input(&input, &mut secrets);
                 parsed = Some(input);
             }
             Record::Effect { call, result, .. } => {
                 from_env = matches!(call, Call::Env { .. });
                 self.mask_effect(call, result, &mut secrets);
+                self.pii_effect(call, result, &mut secrets);
             }
-            _ => {}
+            _ => {
+                let value: Value = serde_json::from_slice(json).ok()?;
+                self.pii_json(&value, &mut secrets);
+                other = Some(value);
+            }
         }
         self.journaled.write().ok()?.learn(self, &secrets, from_env);
         let scrub = secrets.into_scrub(self);
         // A Node.js name is the request line, with its query.
-        if let Record::Begin { name, .. } = &mut record {
+        if let Record::Begin { name, .. } | Record::Input { name, .. } = &mut record {
             *name = replace_all(name, &scrub.everywhere);
         }
         match (&mut record, parsed) {
@@ -83,7 +123,7 @@ impl Redactor {
             // An end, fatal, or incomplete record: its error text can hold a
             // secret that a request carried.
             _ => {
-                let mut value: Value = serde_json::from_slice(json).ok()?;
+                let mut value = other?;
                 scrub_value(&mut value, &scrub.everywhere);
                 return serde_json::to_vec(&value).ok();
             }
@@ -92,9 +132,10 @@ impl Redactor {
     }
 
     /// The scan patterns that changed since the last call, as `+pattern` and
-    /// `-pattern`. The first call returns every pattern. The Node.js SDK
-    /// keeps its own scan with these, because it writes records itself
-    /// (decision 82).
+    /// `-pattern`. The first call returns every pattern. Tests use it to see
+    /// the scan. The Node.js SDK had its own scan, until each record went
+    /// to the engine to be sealed (decision 176).
+    #[cfg(test)]
     pub fn journal_changes(&self) -> Vec<String> {
         let Ok(mut journaled) = self.journaled.write() else {
             return Vec::new();
@@ -126,6 +167,10 @@ pub(super) struct Journaled {
     /// A field rule ends in an index or a wildcard, so no key finds it: every
     /// HTTP body is parsed.
     blind_fields: bool,
+    /// The subject masks this redaction made, at most `JOURNAL_SECRETS`, the
+    /// oldest forgotten first. A record's frame names the ones it holds.
+    subjects: HashSet<[u8; SUBJECT_BYTES]>,
+    subject_order: VecDeque<[u8; SUBJECT_BYTES]>,
 }
 
 impl Journaled {
@@ -174,6 +219,8 @@ impl Journaled {
             secrets: HashMap::new(),
             order: VecDeque::new(),
             blind_fields: rules.fields.iter().any(|path| path.last_field().is_none()),
+            subjects: HashSet::new(),
+            subject_order: VecDeque::new(),
         }
     }
 
@@ -207,7 +254,7 @@ impl Journaled {
         let Ok(body) = base64::engine::general_purpose::STANDARD.decode(raw) else {
             return true;
         };
-        let mut hit = memchr::memchr(b'\\', &body).is_some();
+        let mut hit = memchr::memchr(b'\\', &body).is_some() || pii::has_any(&body);
         self.patterns.search(&body, |_| hit = true);
         hit
     }
@@ -277,14 +324,35 @@ impl Journaled {
     }
 
     fn learn(&mut self, redactor: &Redactor, secrets: &Secrets, from_env: bool) {
+        // Masks with a key per process name no subject (as in `redact`).
+        let subjects = secrets
+            .subjects
+            .iter()
+            .filter(|_| redactor.key_id.is_some());
+        for subject in subjects.filter_map(|hex| subject_bytes(hex.as_bytes())) {
+            if !self.subjects.insert(subject) {
+                continue;
+            }
+            self.subject_order.push_back(subject);
+            if self.subject_order.len() > JOURNAL_SECRETS
+                && let Some(old) = self.subject_order.pop_front()
+            {
+                self.subjects.remove(&old);
+            }
+        }
+        // An alias has its own mask, the value's mask in the alias's encoding.
+        // It goes first, because a rule can also add the alias as a value.
+        for (alias, mask) in &secrets.aliases {
+            self.add(alias, mask.clone(), false, from_env);
+        }
         for (set, env_only) in [(&secrets.everywhere, false), (&secrets.env, true)] {
             for text in set {
-                self.add(redactor, text, env_only, from_env || env_only);
+                self.add(text, redactor.mask(text), env_only, from_env || env_only);
             }
         }
     }
 
-    fn add(&mut self, redactor: &Redactor, text: &str, env_only: bool, from_env: bool) {
+    fn add(&mut self, text: &str, mask: String, env_only: bool, from_env: bool) {
         if let Some(known) = self.secrets.get_mut(text) {
             known.env_only &= env_only;
             return;
@@ -303,10 +371,17 @@ impl Journaled {
             self.patterns
                 .insert(pattern, Found::Secret(text.to_owned()));
         }
-        let (text, mask) = (text.to_owned(), redactor.mask(text));
+        let text = text.to_owned();
         self.order.push_back((text.clone(), from_env));
         self.secrets.insert(text, Known { env_only, mask });
     }
+}
+
+/// The bytes of a subject mask's hex, which is lowercase.
+fn subject_bytes(hex_text: &[u8]) -> Option<[u8; SUBJECT_BYTES]> {
+    let mut subject = [0_u8; SUBJECT_BYTES];
+    let lower = hex_text.iter().all(|b| !b.is_ascii_uppercase());
+    (lower && hex::decode_to_slice(hex_text, &mut subject).is_ok()).then_some(subject)
 }
 
 /// The byte range of the JSON string value after `key`, escapes included.
@@ -365,8 +440,7 @@ type Hit<'p> = (usize, &'p str, &'p Found);
 const HASH_BITS: u32 = 18;
 
 /// Finds many patterns in one pass: a rolling hash of the last four bytes
-/// selects the few patterns to compare. `src/redact.ts` in the Node.js SDK
-/// does the same over UTF-16 units.
+/// selects the few patterns to compare.
 #[derive(Default)]
 struct Patterns {
     /// One bit for each hash that a pattern starts with. A bitmap stays in
@@ -374,7 +448,7 @@ struct Patterns {
     starts: Vec<u8>,
     buckets: HashMap<u32, Vec<String>>,
     meaning: HashMap<String, Found>,
-    /// Pattern changes for the Node.js SDK, once it asked for them.
+    /// Pattern changes, once a test asked for them.
     changes: Option<Vec<String>>,
 }
 
@@ -731,5 +805,49 @@ mod tests {
         let log = redactor.journal_changes();
         assert!(log.contains(&"-tk-00000".to_owned()), "{log:?}");
         assert!(log.contains(&"+tk-extra".to_owned()));
+    }
+
+    /// The frame of a record names its subject masks, so the index finds a
+    /// sealed crash (decision 176). A secret's mask is no subject, and masks
+    /// with a key per process name none, as in capture redaction.
+    #[test]
+    fn journal_subjects_are_the_subject_masks_of_the_record() {
+        let rules = reproit_record::config::Redact {
+            fields: vec![JsonPath::try_from("$.email".to_owned()).unwrap()],
+            ..reproit_record::config::Redact::default()
+        };
+        let key = super::super::checked_key(&[9; 32]).unwrap();
+        let keyed = Redactor::with_key(rules.clone(), key);
+        let begin = |email: &str| {
+            let body = json!({"email": email, "token": "tk-secret-1", "note": "x"});
+            let input = crate::test_support::http_input("POST", "/a", body);
+            json!({"t": "begin", "id": "h1", "name": "POST /a", "parent": null, "input": input})
+                .to_string()
+        };
+        let record = begin("carol@corp.io");
+        let out = keyed
+            .journal(record.as_bytes(), false)
+            .unwrap()
+            .into_owned();
+        let mask = keyed.mask("carol@corp.io");
+        let hex = super::super::mask_hex(&mask).unwrap();
+        let subjects = keyed.journal_subjects(&out);
+        assert_eq!(subjects.iter().map(hex::encode).collect::<Vec<_>>(), [hex]);
+        // A known subject replaced with no parse is still named.
+        let again = keyed
+            .journal(record.as_bytes(), false)
+            .unwrap()
+            .into_owned();
+        assert_eq!(keyed.journal_subjects(&again), subjects);
+        assert_eq!(
+            keyed.journal_subjects(b"{\"t\":\"end\"}"),
+            Vec::<[u8; 16]>::new()
+        );
+        let process = Redactor::with_key(rules, None);
+        let out = process
+            .journal(record.as_bytes(), false)
+            .unwrap()
+            .into_owned();
+        assert_eq!(process.journal_subjects(&out), Vec::<[u8; 16]>::new());
     }
 }

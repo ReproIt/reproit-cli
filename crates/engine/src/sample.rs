@@ -615,7 +615,10 @@ mod tests {
             revision: "abcdef0".into(),
             ..Default::default()
         };
-        let journal = crate::journal::Journal::create(dir.path(), &meta, 8 << 20).unwrap();
+        let key = crate::journal::seal::JournalKey::random().unwrap();
+        let seal = Some(&crate::test_support::keys().0);
+        let journal = crate::journal::Journal::create(dir.path(), &meta, 8 << 20, &key, seal);
+        let journal = journal.unwrap();
         recorder.journal = std::sync::OnceLock::from(journal);
         let startup = OperationId::startup();
         recorder.begin(startup.clone(), "startup".into(), None, Input::Startup {});
@@ -624,7 +627,7 @@ mod tests {
         recorder.end_unsampled(&id("h1"), 200, None, || unreachable!());
         recorder.begin_unsampled(&id("h2"), "get /a@b.io");
         let bytes = recorder.journal().unwrap().view().unwrap();
-        let recovered = crate::journal::read(&bytes).unwrap();
+        let recovered = crate::journal::read(&bytes, Some(&key)).unwrap();
         // The finished request is not in the prefix: replay has nothing of it.
         assert!(recovered.finished.ops.is_empty());
         let [crashed] = &recovered.unfinished[..] else {
@@ -633,5 +636,21 @@ mod tests {
         assert_eq!(crashed.incomplete.as_deref(), Some(NOT_SAMPLED));
         assert_eq!(crashed.operation.name, "OTHER");
         assert!(!bytes.windows(6).any(|w| w == b"a@b.io"));
+        // When the key is gone, the next start sends a sealed crash object,
+        // and the CLI marks it incomplete from the sealed begin record.
+        let objects = crate::journal::sealed_crash::objects(&bytes, &recorder).unwrap();
+        let [(_, object)] = &objects[..] else {
+            panic!("one sealed crash");
+        };
+        let private = &crate::test_support::keys().1;
+        let capture = crate::journal::sealed_crash::open(object, private);
+        let capture = capture.unwrap().unwrap();
+        assert_eq!(capture.target.id.as_str(), "h2");
+        assert_eq!(
+            capture.replayability,
+            Replayability::Incomplete {
+                reason: NOT_SAMPLED.to_owned()
+            }
+        );
     }
 }

@@ -57,10 +57,10 @@ impl Recorder {
     /// startup operation first, because a crash capture needs it. When the
     /// journal cannot be created, writing stops until `retry_disk`.
     pub(crate) fn open_journal(&self, startup: Option<&Operation>) {
-        let Some((dir, meta, bytes)) = &self.journal_spec else {
+        let Some((dir, meta, bytes, key)) = &self.journal_spec else {
             return;
         };
-        match Journal::create(dir, meta, *bytes) {
+        match Journal::create(dir, meta, *bytes, key, self.uploader().seal()) {
             Ok(journal) => {
                 if let Some(startup) = startup {
                     self.journal_operation(&journal, startup);
@@ -126,7 +126,8 @@ impl Recorder {
             .chain([json(&end)]);
         for (record, force) in records.flatten() {
             if let Some(redacted) = self.redactor().journal(record.as_bytes(), force) {
-                journal.write_json(&redacted);
+                let subjects = self.redactor().journal_subjects(&redacted);
+                journal.write_record(&redacted, &subjects);
             }
         }
     }
@@ -204,7 +205,8 @@ mod tests {
             pid: 1,
             ..Meta::default()
         };
-        recorder.journal_spec = Some((blocked.join("journal"), meta, 8 << 20));
+        let key = crate::journal::seal::JournalKey::random().unwrap();
+        recorder.journal_spec = Some((blocked.join("journal"), meta, 8 << 20, key));
         recorder.open_journal(None);
         assert!(recorder.journal().is_none() && recorder.uploader().disk().stopped());
         let ok = Outcome::new(200, vec![], Body::Empty, None);
@@ -239,8 +241,9 @@ mod tests {
             None,
             http_input("GET", "/b", Value::Null),
         );
-        let view = recorder.journal().unwrap().view().unwrap();
-        let recovered = journal::read(&view).unwrap();
+        let journal = recorder.journal().unwrap();
+        let view = journal.view().unwrap();
+        let recovered = journal::read(&view, Some(journal.key())).unwrap();
         assert_eq!(recovered.startup.unwrap().effects.len(), 1);
         let unfinished: Vec<_> = recovered
             .unfinished

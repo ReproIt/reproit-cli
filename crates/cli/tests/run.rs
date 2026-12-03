@@ -80,6 +80,29 @@ mod unix {
         assert_eq!(exit_code(&sh("kill -SEGV $$")), 128 + 11);
     }
 
+    /// The child gets a new journal key from each supervisor (decision
+    /// 176), also when the environment of the supervisor has one.
+    #[test]
+    fn each_supervisor_gives_its_child_a_new_journal_key() {
+        let key = |given: &str| {
+            let journal = tempfile::tempdir().unwrap();
+            let script = sh(r#"printf %s "$REPROIT_JOURNAL_KEY" > key"#);
+            let status = supervisor(&script, &journal)
+                .env("REPROIT_JOURNAL_KEY", given)
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(0));
+            std::fs::read_to_string(journal.path().join("key")).unwrap()
+        };
+        let (first, second) = (key(&"ab".repeat(32)), key(""));
+        for value in [&first, &second] {
+            assert_eq!(value.len(), 64, "{value}");
+            assert!(value.bytes().all(|b| b.is_ascii_hexdigit()), "{value}");
+        }
+        assert_ne!(first, second);
+        assert_ne!(first, "ab".repeat(32));
+    }
+
     #[test]
     fn a_missing_program_gives_127() {
         assert_eq!(exit_code(&["/nonexistent/reproit-test-program"]), 127);

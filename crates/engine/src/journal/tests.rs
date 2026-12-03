@@ -1,0 +1,428 @@
+//! Tests of the journal: writing, reading, the size limits, and scans.
+
+use serde_json::json;
+
+use reproit_record::Replayability;
+use reproit_record::limits::{PREFIX_BYTES, PREFIX_OPERATIONS};
+
+use super::*;
+use crate::buffer::{RecordSettings, estimated_size};
+use crate::redact::Redactor;
+use crate::sink::{SPOOL_RETRY, Store, Uploader};
+use crate::test_support::http_input;
+use crate::test_support::keys;
+
+/// A recorder that makes crash captures with its own revision, which the
+/// journal's revision must replace.
+fn recorder(dir: &Path) -> Recorder {
+    let settings = RecordSettings {
+        revision: Revision::try_from("1234567".to_owned()).unwrap(),
+        runtime: "other".into(),
+        sdk_version: "9".into(),
+        fault: None,
+    };
+    let uploader = Uploader::start(
+        Store::Local(dir.join("sink")),
+        dir.join("spool"),
+        SPOOL_RETRY,
+        false,
+        Some(keys().0.clone()),
+    );
+    Recorder::new(
+        settings,
+        Redactor::new(reproit_record::config::Redact::default()),
+        uploader,
+    )
+}
+
+fn incomplete(capture: &Capture) -> Option<&str> {
+    match &capture.replayability {
+        Replayability::Incomplete { reason } => Some(reason),
+        _ => None,
+    }
+}
+
+fn meta() -> Meta {
+    Meta {
+        revision: "abcdef0".into(),
+        runtime: "rust".into(),
+        sdk_version: "0".into(),
+        pid: 7,
+        started_at_ms: 1,
+        memory_limit_bytes: Some(256 << 20),
+    }
+}
+
+/// A fixed key, so each test reads what it wrote.
+fn key() -> JournalKey {
+    JournalKey::parse(&"11".repeat(32)).unwrap()
+}
+
+fn write(journal: &Journal, record: &Record) {
+    journal.write_json(&serde_json::to_vec(record).unwrap());
+}
+
+fn id(text: &str) -> OperationId {
+    OperationId::try_from(text.to_owned()).unwrap()
+}
+
+fn begin(journal: &Journal, operation: &OperationId, input: &Input) {
+    write(
+        journal,
+        &Record::Begin {
+            id: operation.clone(),
+            name: "GET /x".into(),
+            parent: None,
+            input: serde_json::to_value(input).unwrap(),
+            at_us: Some(1),
+            unsampled: false,
+        },
+    );
+}
+
+fn end(journal: &Journal, operation: &OperationId) {
+    write(
+        journal,
+        &Record::End {
+            id: operation.clone(),
+            status: 200,
+            error: None,
+            at_us: Some(2),
+        },
+    );
+}
+
+/// A journal with startup done, `h0` finished, and `h1` open with one
+/// effect.
+fn sample(dir: &Path) -> Journal {
+    let journal = Journal::create(dir, &meta(), 32 << 20, &key(), None).unwrap();
+    let startup = OperationId::startup();
+    begin(&journal, &startup, &Input::Startup {});
+    end(&journal, &startup);
+    journal.end_startup();
+    let input = http_input("GET", "/x", Value::Null);
+    begin(&journal, &id("h0"), &input);
+    end(&journal, &id("h0"));
+    begin(&journal, &id("h1"), &input);
+    write(
+        &journal,
+        &Record::Effect {
+            id: id("h1"),
+            call: Call::Clock {
+                source: "wall".into(),
+            },
+            result: json!({"ok": 5}),
+        },
+    );
+    journal
+}
+
+/// The bytes of a journal, also a live one: on Windows the writer's lock
+/// blocks reads through another handle, but not a mapping.
+fn contents(path: &Path) -> Vec<u8> {
+    let file = File::open(path).unwrap();
+    memory::map_read(&file).unwrap().to_vec()
+}
+
+fn only_file(dir: &Path) -> PathBuf {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+}
+
+#[test]
+fn unfinished_operations_survive_and_become_crash_captures() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = sample(dir.path());
+    let bytes = contents(&only_file(dir.path()));
+    let recovered = read(&bytes, Some(&key())).unwrap();
+    assert_eq!(recovered.meta, meta());
+    assert!(!recovered.clean && !recovered.lossy);
+    assert_eq!(recovered.finished.ops.len(), 1);
+    assert_eq!(recovered.unfinished.len(), 1);
+    assert_eq!(recovered.unfinished[0].operation.effects.len(), 1);
+    let kind = CrashKind::Signal {
+        name: "SIGSEGV".into(),
+    };
+    let recorder = recorder(&dir.path().join("r"));
+    let captures = crash_captures(
+        recovered,
+        CrashSource::Crashed,
+        &kind,
+        Some(9),
+        None,
+        &recorder,
+    );
+    assert_eq!(captures.len(), 1);
+    let error = captures[0].target.outcome.error.clone().unwrap();
+    assert_eq!(error.error_type, "crashed:SIGSEGV");
+    assert_eq!(error.route, "GET /x");
+    assert_eq!(captures[0].prefix.len(), 1);
+    let crash = captures[0].crash.as_ref().unwrap();
+    assert_eq!(crash.memory_limit_bytes, Some(256 << 20));
+    assert_eq!(crash.peak_memory_bytes, Some(9));
+    assert_eq!(captures[0].revision.as_str(), "abcdef0");
+    assert_eq!(captures[0].runtime, "rust");
+    assert_eq!(captures[0].sdk_version, "0");
+    assert!(incomplete(&captures[0]).is_none());
+    journal.mark_clean();
+    assert!(
+        read(&contents(&only_file(dir.path())), Some(&key()))
+            .unwrap()
+            .clean
+    );
+}
+
+#[test]
+fn a_fatal_error_selects_its_operation_and_sigkill_is_incomplete() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = sample(dir.path());
+    begin(&journal, &id("h2"), &http_input("GET", "/y", Value::Null));
+    let error = ErrorIdentity {
+        error_type: "panic".into(),
+        frame: "src/routes.rs:9".into(),
+        route: "GET /x".into(),
+        message: "boom".into(),
+    };
+    let bytes = contents(&only_file(dir.path()));
+    assert_eq!(read(&bytes, Some(&key())).unwrap().unfinished.len(), 2);
+    write(
+        &journal,
+        &Record::Fatal {
+            id: Some(id("h2")),
+            error: error.clone(),
+        },
+    );
+    let bytes = contents(&only_file(dir.path()));
+    let kind = CrashKind::Signal {
+        name: "SIGKILL".into(),
+    };
+    let recorder = recorder(&dir.path().join("r"));
+    let captures = crash_captures(
+        read(&bytes, Some(&key())).unwrap(),
+        CrashSource::Crashed,
+        &kind,
+        None,
+        None,
+        &recorder,
+    );
+    assert_eq!(captures.len(), 1);
+    assert_eq!(captures[0].target.id.as_str(), "h2");
+    assert_eq!(
+        captures[0].target.outcome.error.as_ref().unwrap().frame,
+        "src/routes.rs:9"
+    );
+    assert!(
+        incomplete(&captures[0])
+            .unwrap()
+            .contains("killed from outside")
+    );
+    let skipped = crash_captures(
+        read(&bytes, Some(&key())).unwrap(),
+        CrashSource::Crashed,
+        &CrashKind::Unknown,
+        None,
+        Some(&HashSet::from([id("h2")])),
+        &recorder,
+    );
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].target.id.as_str(), "h1");
+}
+
+#[test]
+fn a_node_raw_body_is_encoded_and_a_torn_record_is_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = sample(dir.path());
+    let raw = json!({"t": "begin", "id": "h9", "name": "POST /n", "parent": null,
+        "input": {"kind": "http", "input": {"method": "POST", "path": "/n",
+        "headers": [], "body": {"raw": "eyJhIjoxfQ==", "content_type": "application/json"}}}});
+    journal.write_json(raw.to_string().as_bytes());
+    let path = only_file(dir.path());
+    let mut bytes = contents(&path);
+    let recovered = read(&bytes, Some(&key())).unwrap();
+    let node = &recovered.unfinished[1].operation;
+    let Input::Http { body, .. } = &node.input else {
+        panic!("not http");
+    };
+    assert_eq!(
+        *body,
+        Body::Json {
+            value: json!({"a": 1})
+        }
+    );
+    // A length that runs past the area, as a torn write leaves it.
+    let at = HEADER_BYTES + STARTUP_BYTES;
+    let mut position = at;
+    while get_u32(&bytes, position) != 0 {
+        position += 4 + get_u32(&bytes, position);
+    }
+    let half = half_bytes(bytes.len());
+    put_u32(&mut bytes, position, half);
+    assert_eq!(read(&bytes, Some(&key())).unwrap().unfinished.len(), 2);
+}
+
+#[test]
+fn the_journal_size_holds_at_and_beyond_its_bounds() {
+    use reproit_record::limits::{JOURNAL_MIB, JOURNAL_MIB_MIN};
+    const MIB: u64 = 1 << 20;
+    let bytes = |mib: u32| usize::try_from(u64::from(mib) * MIB).unwrap();
+    assert_eq!(JOURNAL_MIB, 256);
+    assert_eq!(size_for(None, JOURNAL_MIB), 256 << 20);
+    // `[capture] journal_mib` at its bounds. Config rejects values beyond
+    // them, and the size rule still holds the maximum.
+    assert_eq!(size_for(None, JOURNAL_MIB_MIN), bytes(64));
+    assert_eq!(size_for(None, JOURNAL_MIB_MAX), bytes(16_384));
+    assert_eq!(size_for(None, JOURNAL_MIB_MAX + 1), bytes(16_384));
+    // At most an eighth of the cgroup memory limit.
+    let configured = u64::from(JOURNAL_MIB_MAX) * MIB;
+    assert_eq!(
+        size_for(Some(8 * configured), JOURNAL_MIB_MAX),
+        bytes(16_384)
+    );
+    assert_eq!(
+        size_for(Some(8 * configured - 8), JOURNAL_MIB_MAX),
+        bytes(16_384) - 1
+    );
+    assert_eq!(size_for(Some(8 * 256 * MIB + 8), JOURNAL_MIB), 256 << 20);
+    assert_eq!(size_for(Some(256 << 20), 1024), 32 << 20);
+    // And at least the minimum.
+    assert_eq!(size_for(Some(8 * JOURNAL_MIN_BYTES), 64), 8 << 20);
+    assert_eq!(size_for(Some(8 * JOURNAL_MIN_BYTES - 8), 64), 8 << 20);
+    assert!(sized(JOURNAL_MIN_BYTES) && !sized(JOURNAL_MIN_BYTES - 1));
+    assert!(sized(configured) && !sized(configured + 1));
+    let journal = |len: usize| {
+        let mut bytes = vec![0; len];
+        bytes[..PLAIN_MAGIC.len()].copy_from_slice(PLAIN_MAGIC);
+        put_u32(&mut bytes, META_AT, 2);
+        bytes[META_AT + 4..META_AT + 6].copy_from_slice(b"{}");
+        match header(&bytes, None) {
+            Err(Unreadable::NotAJournal(error)) => Err(error.contains("not a journal")),
+            _ => Ok(()),
+        }
+    };
+    // The metadata is not valid, so a size that passes gives Err(false).
+    let min = usize::try_from(JOURNAL_MIN_BYTES).unwrap();
+    assert_eq!(journal(min), Err(false));
+    assert_eq!(journal(min - 1), Err(true));
+}
+
+/// A sealed record with no ID (as these are) has a frame of 3 bytes.
+const FRAMED: usize = OVERHEAD + 3;
+
+#[test]
+fn the_journal_limit_holds_at_and_beyond_its_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = Journal::create(dir.path(), &meta(), 32 << 20, &key(), None).unwrap();
+    let length = std::fs::metadata(only_file(dir.path())).unwrap().len();
+    assert_eq!(length, 32 << 20);
+    let half = journal.half_bytes();
+    assert_eq!(half, half_bytes(32 << 20));
+    // The startup area takes a record that fills it exactly.
+    journal.write_json(&vec![b' '; STARTUP_BYTES - 4 - FRAMED]);
+    let bytes = contents(&only_file(dir.path()));
+    assert_eq!(get_u32(&bytes, LOSSY_AT), 0);
+    journal.write_json(b"1");
+    let bytes = contents(&only_file(dir.path()));
+    assert_eq!(
+        get_u32(&bytes, LOSSY_AT),
+        1,
+        "one byte beyond the startup area"
+    );
+    // In the ring, a record of a whole half fits, and one byte more does not.
+    let journal = Journal::create(&dir.path().join("b"), &meta(), 32 << 20, &key(), None).unwrap();
+    journal.end_startup();
+    journal.write_json(&vec![b' '; half - 4 - FRAMED]);
+    journal.write_json(&vec![b' '; half - 3 - FRAMED]);
+    let path = only_file(&dir.path().join("b"));
+    let bytes = contents(&path);
+    assert_eq!(get_u32(&bytes, HEADER_BYTES + STARTUP_BYTES), half - 4);
+    assert_eq!(get_u32(&bytes, LOSSY_AT), 1);
+}
+
+#[test]
+fn the_ring_keeps_the_older_half_and_drops_older_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = sample(dir.path());
+    let pad = "x".repeat(40_000);
+    let request = |index: usize| {
+        let mut input = http_input("GET", "/x", json!({"pad": pad}));
+        if let Input::Http { headers, .. } = &mut input {
+            headers.push(("x-request-id".into(), format!("req-{index}-end")));
+        }
+        input
+    };
+    // Fill well past two halves: the first operations are overwritten.
+    let count = 2 + 3 * journal.half_bytes() / 40_000;
+    for index in 2..count {
+        let operation = id(&format!("h{index}"));
+        begin(&journal, &operation, &request(index));
+        end(&journal, &operation);
+    }
+    let bytes = contents(&only_file(dir.path()));
+    let recovered = read(&bytes, Some(&key())).unwrap();
+    assert!(recovered.startup.is_some(), "startup is never overwritten");
+    assert_eq!(recovered.finished.ops.len(), PREFIX_OPERATIONS);
+    let last = format!("h{}", count - 1);
+    assert_eq!(recovered.finished.ops.back().unwrap().0.id.as_str(), last);
+    assert!(!recovered.lossy);
+    // A request in the ring is found with what ran before it. One that
+    // left the ring is not.
+    let recorder = recorder(&dir.path().join("r"));
+    let find = |id: &str| {
+        let found = find_requests(&bytes, &key(), &[id.to_owned()], &recorder);
+        found.into_iter().next().map(|(_, capture)| capture)
+    };
+    let wanted = find(&format!("req-{}-end", count - 2)).unwrap();
+    assert!(wanted.wanted);
+    assert_eq!(wanted.target.id.as_str(), format!("h{}", count - 2));
+    assert_eq!(
+        wanted.prefix.last().unwrap().id.as_str(),
+        format!("h{}", count - 3)
+    );
+    assert_eq!(wanted.startup.id.as_str(), "startup");
+    assert!(find("req-2-end").is_none());
+    assert!(find("req-unknown").is_none());
+}
+
+#[test]
+fn the_prefix_holds_at_most_the_prefix_bytes() {
+    assert_eq!(PREFIX_BYTES, 4 * 1024 * 1024);
+    let operation = |index: usize| Operation {
+        id: id(&format!("h{index}")),
+        name: "GET /x".into(),
+        parent: None,
+        input: http_input("GET", "/x", json!({"pad": "x".repeat(100_000)})),
+        effects: vec![],
+        outcome: Outcome::undigested(200, vec![], Body::Empty, None),
+        span: None,
+    };
+    let size = estimated_size(&operation(10));
+    let fit = PREFIX_BYTES / size;
+    assert!(fit < PREFIX_OPERATIONS, "the byte limit must bind first");
+    let mut ring = Ring::default();
+    (10..60).for_each(|index| ring.push(operation(index)));
+    let kept = ring.operations();
+    let total: usize = kept.iter().map(estimated_size).sum();
+    // At the limit: as many as fit. Beyond it: one more does not.
+    assert_eq!(kept.len(), fit);
+    assert!(total <= PREFIX_BYTES && total + size > PREFIX_BYTES);
+    assert_eq!(kept.last().unwrap().id.as_str(), "h59");
+}
+
+#[test]
+fn scan_reads_only_ended_journals_and_deletes_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = sample(dir.path());
+    assert!(
+        scan(dir.path(), true, Some(&key())).is_empty(),
+        "a live journal is locked"
+    );
+    assert_eq!(scan(dir.path(), false, Some(&key())).len(), 1);
+    drop(journal);
+    let ended = scan(dir.path(), true, Some(&key()));
+    assert_eq!(ended.len(), 1);
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+}

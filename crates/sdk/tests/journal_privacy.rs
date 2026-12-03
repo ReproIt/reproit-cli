@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
+use reproit_engine::journal::seal::{self, JournalKey};
 
 const TOKEN: &str = "tok-auth-9f8e7d6c";
 const EMAIL: &str = "alice@corp.example";
@@ -109,6 +110,7 @@ fn spawn_app(dir: &Path, port: u16) -> Child {
         .env("REPROIT_MODE", "record")
         .env("REPROIT_CONFIG", dir.join("reproit.toml"))
         .env("REPROIT_JOURNAL_DIR", dir.join("journal"))
+        .env(seal::ENV_KEY, JOURNAL_KEY.to_hex())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -195,11 +197,21 @@ const RULES: &str = "[redact]\nfields = [\"$.email\", \"$.password\"]\n";
 static KEYS: std::sync::LazyLock<(String, String)> =
     std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
 
+/// The key that the test gives the app, as `reproit run` does.
+static JOURNAL_KEY: std::sync::LazyLock<JournalKey> =
+    std::sync::LazyLock::new(|| JournalKey::random().unwrap());
+
 /// The file as text. A spool file is the store key, a newline, and the sealed
-/// capture, so the check reads the opened capture too.
+/// capture, so the check reads the opened capture too. A journal is sealed,
+/// so the check reads its opened records too.
 fn plain(path: &PathBuf) -> String {
     let bytes = std::fs::read(path).unwrap();
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if path.extension().is_some_and(|ext| ext == "journal") {
+        assert!(!text.contains("POST /login"), "the journal is sealed");
+        let records = reproit_engine::journal::record_texts(&bytes, &JOURNAL_KEY).unwrap();
+        text.push_str(&records.concat());
+    }
     if path.extension().is_some_and(|ext| ext == "capture") {
         let at = bytes.iter().position(|b| *b == b'\n').unwrap() + 1;
         let opener = reproit_engine::sink::seal::Opener::parse(Some(&KEYS.1)).unwrap();

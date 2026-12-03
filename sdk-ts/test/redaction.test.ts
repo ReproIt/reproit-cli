@@ -16,7 +16,7 @@ import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { localSink, readCapture, readSpooled, sinkKey } from "./keys.ts";
+import { localSink, readCapture, readJournal, readSpooled, sinkKey } from "./keys.ts";
 import { projectWithApp } from "./project.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -165,7 +165,8 @@ void test("a login with a redacted email replays as same and stores no secret", 
     const bytes = readFileSync(name);
     // A sealed capture hides any secret, so the check reads it opened too.
     const opened = name.endsWith(".capture") ? await readSpooled(bytes) : "";
-    const text = bytes.toString("latin1") + opened;
+    const journaled = name.endsWith(".journal") ? readJournal(bytes).join("\n") : "";
+    const text = bytes.toString("latin1") + opened + journaled;
     assertNoSecret(name, text, second);
     if (name.endsWith(".journal")) assert.ok(text.includes("POST /login") && text.includes("jwt_sign"), "the requests are journaled");
   }
@@ -239,7 +240,8 @@ void test("a bcrypt hash and a positional reset code are masked, and replay give
   for (const name of left) {
     const bytes = readFileSync(name);
     const opened = name.endsWith(".capture") ? await readSpooled(bytes) : "";
-    const text = bytes.toString("latin1") + opened;
+    const journaled = name.endsWith(".journal") ? readJournal(bytes).join("\n") : "";
+    const text = bytes.toString("latin1") + opened + journaled;
     for (const secret of all) assert.ok(!text.includes(secret), `${secret} in ${name}`);
     if (name.endsWith(".journal")) assert.ok(text.includes("bcrypt_hash") && text.includes("INSERT INTO accounts"), "the requests are journaled");
   }

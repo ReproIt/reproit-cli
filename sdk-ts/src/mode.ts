@@ -17,7 +17,6 @@ import { fileURLToPath } from "node:url";
 
 import { captureUnsampled, finish, type Finished, finishedStartup, Lazy, opened } from "./buffer.ts";
 import { type JournalWriter, openJournal } from "./journal.ts";
-import { redacted } from "./redact.ts";
 import { addonError, type Call, EMPTY_BODY, type ErrorIdentity, type Mode, native, type RawOutcome, SDK_VERSION } from "./engine.ts";
 
 export interface OpContext {
@@ -150,15 +149,14 @@ export function seeded(): Seeded | null {
 }
 
 /** Record mode: appends one record to the crash journal, before the hook
- * returns, so a crash keeps it. Redaction runs first (see redact.ts). */
+ * returns, so a crash keeps it. The engine redacts and seals it. */
 function journal(record: { t: string; [field: string]: unknown }): void {
   if (!journalWriter) return;
   if (record.t === "begin") unfinished.add(record.id);
   if (record.t === "end") unfinished.delete(record.id);
   if (record.t === "fatal") fatalJournaled = true;
   try {
-    const json = redacted(record, JSON.stringify(record));
-    if (json !== null) journalWriter.append(json);
+    journalWriter.append(record, JSON.stringify(record));
   } catch {
     // The record is lost; the app is not affected.
   }
@@ -329,7 +327,7 @@ export function beginUnsampled(context: OpContext, method: string): void {
   unfinished.add(context.id);
   const id = JSON.stringify(context.id);
   const json = `{"t":"begin","id":${id},"name":"${token}","parent":null,"input":${input},"at_us":${at},"unsampled":true}`;
-  guarded(() => journalWriter?.append(json));
+  guarded(() => journalWriter?.appendPlain(json));
 }
 
 /** The request line of a failed request that was not sampled. */

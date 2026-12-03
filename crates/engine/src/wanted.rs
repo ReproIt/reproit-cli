@@ -99,19 +99,32 @@ impl Recorder {
         let mut open = store.list("wanted/").unwrap_or_default();
         open.retain(|key| !remembered.contains(key));
         open.truncate(WANTED_ENTRIES);
-        let mut answered = 0;
+        let mut entries = Vec::new();
         for key in open {
             let bytes = store.get(&key).ok().flatten().unwrap_or_default();
-            let Ok(mut entry) = serde_json::from_slice::<Entry>(&bytes) else {
+            let Ok(entry) = serde_json::from_slice::<Entry>(&bytes) else {
                 continue;
             };
             if entry.capture.is_some() || expired(&entry, now_ms()) {
                 remember(remembered, key);
                 continue;
             }
-            let view = journal.view().ok();
-            let found = view.and_then(|view| journal::find_request(&view, &entry.request_id, self));
-            let Some(id) = found.and_then(|capture| self.submit(capture)) else {
+            entries.push((key, entry));
+        }
+        if entries.is_empty() {
+            return 0;
+        }
+        // One pass over the journal for all entries: each record must be
+        // opened, which costs more than the search did on plain records.
+        let ids: Vec<String> = entries.iter().map(|(_, e)| e.request_id.clone()).collect();
+        let view = journal.view().ok();
+        let view = view.as_deref().unwrap_or_default();
+        let mut found = journal::find_requests(view, journal.key(), &ids, self);
+        let mut answered = 0;
+        for (key, mut entry) in entries {
+            let at = found.iter().position(|(id, _)| *id == entry.request_id);
+            let capture = at.map(|at| found.swap_remove(at).1);
+            let Some(id) = capture.and_then(|capture| self.submit(capture)) else {
                 continue;
             };
             entry.capture = Some(id);
@@ -179,8 +192,9 @@ mod tests {
             started_at_ms: 1,
             memory_limit_bytes: None,
         };
-        recorder.journal =
-            OnceLock::from(Journal::create(&dir.join("journal"), &meta, 32 << 20).unwrap());
+        let key = crate::journal::seal::JournalKey::random().unwrap();
+        let journal = Journal::create(&dir.join("journal"), &meta, 32 << 20, &key, None).unwrap();
+        recorder.journal = OnceLock::from(journal);
         recorder.wanted_store = Some(Store::Local(sink));
         let ok = || Outcome::new(200, vec![], Body::Empty, None);
         recorder.begin(id("startup"), "startup".into(), None, Input::Startup {});
