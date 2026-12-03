@@ -202,8 +202,9 @@ fn drive_strict(
             let reason = format!("prefix operation {named}: {error}");
             return crashed(server, before, &reason, log);
         }
+        // The reason names its operation (see `Matcher::answer`).
         if let Some(reason) = server.divergence_since(before) {
-            prefix_divergence.get_or_insert(format!("{named}: {reason}"));
+            prefix_divergence.get_or_insert(reason);
         }
     }
     let before = server.divergence_count();

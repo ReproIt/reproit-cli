@@ -2,14 +2,18 @@
 //
 // Record mode returns the real value, and the capture stores its mask. Replay
 // returns the mask, so an unhooked call never has a real host, password, or
-// token. Writes, deletes, and key listing go to the real environment.
+// token. A read with no recording stops replay with `diverged: env NAME`.
+// Writes, deletes, and key listing go to the real environment.
 
-import { effectSync, HookError, outsideOperationInReplay } from "../mode.ts";
+import { calledByRuntime, currentMode, effectSync, HookError, outsideOperationInReplay } from "../mode.ts";
 
 function read(target: NodeJS.ProcessEnv, name: string): string | undefined {
   // Outside any operation nothing is recorded, and the replay environment is
-  // the minimal one the CLI passes.
+  // the minimal one the CLI passes. Node.js reads variables depending on the
+  // terminal, and `reproit debug` runs the app on one, so its own reads are
+  // not the app's calls.
   if (outsideOperationInReplay()) return target[name];
+  if (currentMode() === "replay" && calledByRuntime(new Error().stack)) return target[name];
   return effectSync(
     () => ({ kind: "env", call: { name } }),
     () => {

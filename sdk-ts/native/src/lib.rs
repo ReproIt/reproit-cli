@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use napi::bindgen_prelude::{AsyncTask, Buffer, BufferSlice};
+use napi::bindgen_prelude::{AsyncTask, Buffer, BufferSlice, Object, ToNapiValue};
 use napi::{Env, Error, Result, Task};
 use napi_derive::napi;
 use reproit_engine::buffer::Recorder;
@@ -346,6 +346,14 @@ pub fn replay_effect(operation: String, seq: u32, call_json: String) -> Result<S
     }
 }
 
+/// The text that names `call` in a `diverged` message, for example
+/// `env PAYMENTS_URL`. One summary serves both SDKs and the CLI.
+#[napi]
+pub fn call_summary(call_json: String) -> Result<String> {
+    let call: Call = parse("call", &call_json)?;
+    Ok(call.summary())
+}
+
 /// Seeded replay: reports a database or cache call that ran live, with its
 /// result in the record format. The CLI does not reply.
 #[napi]
@@ -360,30 +368,42 @@ pub fn seeded(operation: String, seq: u32, call_json: String, result_json: Strin
         .map_err(|e| failure(e.to_string()))
 }
 
-pub struct Turn(OperationId);
+/// The value that a promise of `waited` resolves with.
+type Resolver<T> = Box<dyn FnOnce(Env) -> Result<T>>;
 
-impl Task for Turn {
-    type Output = ();
-    type JsValue = ();
-
-    /// Waits on a worker thread, so other operations go on meanwhile.
-    fn compute(&mut self) -> Result<()> {
-        let Some(Runtime::Replay(client)) = RUNTIME.get() else {
-            return Err(failure("turn outside replay mode"));
-        };
-        client.turn(&self.0).map_err(|e| failure(e.to_string()))
-    }
-
-    fn resolve(&mut self, _env: Env, (): ()) -> Result<()> {
-        Ok(())
-    }
+/// Runs `wait` on a new thread and gives a promise of its result. A replay
+/// wait blocks until another operation goes on. On a thread of the libuv
+/// pool (four by default, and the wait for the next operation holds one),
+/// three waiting operations took every thread. The operation they waited
+/// for then could not ask for its turn, so each wait stalled (trial 9).
+fn waited<'env, T, F>(env: &'env Env, name: &str, wait: F) -> Result<Object<'env>>
+where
+    T: ToNapiValue + 'static,
+    F: FnOnce() -> Result<T> + Send + 'static,
+{
+    let (deferred, promise) = env.create_deferred::<T, Resolver<T>>()?;
+    let thread = std::thread::Builder::new().name(name.into());
+    let spawned = thread.spawn(move || match wait() {
+        Ok(value) => deferred.resolve(Box::new(move |_| Ok(value))),
+        Err(error) => deferred.reject(error),
+    });
+    spawned.map_err(|e| failure(format!("cannot start the {name} thread: {e}")))?;
+    Ok(promise)
 }
 
 /// Seeded replay: resolves when the next database or cache call of the
-/// operation may run, in the recorded order (decision 104).
-#[napi]
-pub fn seeded_turn(operation: String) -> Result<AsyncTask<Turn>> {
-    Ok(AsyncTask::new(Turn(operation_id(&operation)?)))
+/// operation may run, in the recorded order (decision 104). Each operation
+/// waits for one turn at a time, so there are at most as many threads as
+/// operations that run at the same time.
+#[napi(ts_return_type = "Promise<void>")]
+pub fn seeded_turn(env: &Env, operation: String) -> Result<Object<'_>> {
+    let id = operation_id(&operation)?;
+    waited(env, "reproit-seeded-turn", move || {
+        let Some(Runtime::Replay(client)) = RUNTIME.get() else {
+            return Err(failure("turn outside replay mode"));
+        };
+        client.turn(&id).map_err(|e| failure(e.to_string()))
+    })
 }
 
 /// Opens the control channel. Replay calls it once startup is done.
@@ -399,14 +419,12 @@ pub fn connect_control(version: String) -> Result<()> {
     Ok(())
 }
 
-pub struct NextOperation;
-
-impl Task for NextOperation {
-    type Output = Option<String>;
-    type JsValue = Option<String>;
-
-    /// Waits on a worker thread, so the event loop keeps running.
-    fn compute(&mut self) -> Result<Option<String>> {
+/// The next recorded operation to run, as JSON, or null when the CLI is done.
+/// It waits on its own thread for the whole replay, so it keeps no thread of
+/// the libuv pool.
+#[napi(ts_return_type = "Promise<string | null>")]
+pub fn next_operation(env: &Env) -> Result<Object<'_>> {
+    waited(env, "reproit-next-operation", || {
         let mut guard = CONTROL.lock().map_err(|_| failure("control lock"))?;
         let control = guard
             .as_mut()
@@ -416,17 +434,7 @@ impl Task for NextOperation {
             .map_err(|e| failure(e.to_string()))?;
         next.map(|operation| serde_json::to_string(&operation).map_err(|e| failure(e.to_string())))
             .transpose()
-    }
-
-    fn resolve(&mut self, _env: Env, output: Option<String>) -> Result<Option<String>> {
-        Ok(output)
-    }
-}
-
-/// The next recorded operation to run, as JSON, or null when the CLI is done.
-#[napi]
-pub fn next_operation() -> AsyncTask<NextOperation> {
-    AsyncTask::new(NextOperation)
+    })
 }
 
 /// Replay: ends the control channel when the app exits. The worker thread

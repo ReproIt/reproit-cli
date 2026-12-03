@@ -43,6 +43,8 @@ export const operations = new AsyncLocalStorage<OpContext>();
 
 /** The SDK's own directory: its frames are never the app's. */
 const SDK_ROOT = `${dirname(dirname(fileURLToPath(import.meta.url))).replaceAll("\\", "/")}/`;
+/** The directory of the SDK's code (`src` or `dist`), hooks included. */
+const SDK_CODE = `${dirname(fileURLToPath(import.meta.url)).replaceAll("\\", "/")}/`;
 
 let mode: Mode = "off";
 let journalWriter: JournalWriter | null = null;
@@ -387,7 +389,7 @@ export function outsideOperationInReplay(): boolean {
  * DivergedError when there is no recording, or HookError for a recorded
  * failure. */
 export function replayLookup(context: OpContext | undefined, call: Call): { position: number; value: unknown } {
-  if (!context) throw new DivergedError(`${call.kind} call outside any operation`);
+  if (!context) throw new DivergedError(`${summary(call)} outside any operation`);
   const seq = context.seq;
   context.seq += 1;
   let answer: { position: number; result: { ok?: unknown; error?: unknown } };
@@ -398,6 +400,11 @@ export function replayLookup(context: OpContext | undefined, call: Call): { posi
   }
   if ("ok" in answer.result) return { position: answer.position, value: answer.result.ok };
   throw new HookError(answer.result.error);
+}
+
+/** How a divergence names a call, for example `env PAYMENTS_URL`. */
+export function summary(call: Call): string {
+  return native.callSummary(JSON.stringify(call));
 }
 
 function record(context: OpContext, call: Call, wire: { ok: unknown } | { error: unknown }): void {
@@ -459,7 +466,7 @@ async function seededCall<T>(
     try {
       await native.seededTurn(context.id);
     } catch (error) {
-      throw new DivergedError(`seeded ${call.kind} call has no turn: ${(error as Error).message}`);
+      throw new DivergedError(`${summary(call)}: no seeded turn: ${(error as Error).message}`);
     }
   }
   let result: { recorded: unknown; value: T };
@@ -484,7 +491,7 @@ function reportSeeded(context: OpContext, seq: number, call: Call, result: objec
   try {
     native.seeded(context.id, seq, JSON.stringify(call), JSON.stringify(result));
   } catch (error) {
-    throw new DivergedError(`seeded ${call.kind} call not reported: ${(error as Error).message}`);
+    throw new DivergedError(`${summary(call)}: seeded call not reported: ${(error as Error).message}`);
   }
 }
 
@@ -538,17 +545,33 @@ export function rethrow(error: unknown): never {
  * the working directory, with `/` separators. */
 export function appFrame(stack: string | undefined): string {
   const cwd = process.cwd().replaceAll("\\", "/");
-  for (const line of (stack ?? "").split("\n").slice(1)) {
-    const match = /\(?((?:file:\/\/)?[^()\s]+):(\d+):\d+\)?$/.exec(line.trim());
-    if (!match?.[1]) continue;
-    // A file URL on Windows is file:///C:/..., which fileURLToPath turns into C:\....
-    const location = match[1].startsWith("file:") ? fileURLToPath(match[1]) : match[1];
-    const file = location.replaceAll("\\", "/");
+  for (const { file, line } of frames(stack)) {
     if (file.includes("/node_modules/") || file.startsWith("node:") || file.startsWith(SDK_ROOT)) continue;
     const relative = file.startsWith(`${cwd}/`) ? file.slice(cwd.length + 1) : file;
-    return `${relative}:${match[2]}`;
+    return `${relative}:${line}`;
   }
   return "";
+}
+
+/** True when the first stack frame outside the SDK's code is in Node.js
+ * itself. Node.js reads the environment depending on the terminal
+ * (`FORCE_COLOR` when it prints to one), which is not the app's doing. */
+export function calledByRuntime(stack: string | undefined): boolean {
+  for (const { file } of frames(stack)) {
+    if (!file.startsWith(SDK_CODE)) return file.startsWith("node:");
+  }
+  return false;
+}
+
+/** The file, with `/` separators, and the line of each frame of `stack`. */
+function* frames(stack: string | undefined): Generator<{ file: string; line: string }> {
+  for (const text of (stack ?? "").split("\n").slice(1)) {
+    const match = /\(?((?:file:\/\/)?[^()\s]+):(\d+):\d+\)?$/.exec(text.trim());
+    if (!match?.[1] || !match[2]) continue;
+    // A file URL on Windows is file:///C:/..., which fileURLToPath turns into C:\....
+    const location = match[1].startsWith("file:") ? fileURLToPath(match[1]) : match[1];
+    yield { file: location.replaceAll("\\", "/"), line: match[2] };
+  }
 }
 
 /** Marks the current operation as failed, for a bug that does not raise an

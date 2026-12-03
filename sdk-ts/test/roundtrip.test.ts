@@ -74,7 +74,10 @@ async function recordThenReplay(framework: string): Promise<void> {
       assert.equal(verdict.verdict, want, `${verdict.route}: ${verdict.detail}`);
     }
     assert.equal(verdicts.length, 3);
-    if (framework === "express") await keepWithFreshRandom(dir, ids);
+    if (framework === "express") {
+      await keepWithFreshRandom(dir, ids);
+      newEnvReadDiverges(dir, ids, app);
+    }
   } finally {
     // Windows cannot remove the files of a process that still runs.
     const exited = new Promise((resolve) => child.once("exit", resolve));
@@ -128,6 +131,20 @@ async function keepWithFreshRandom(dir: string, ids: string[]): Promise<void> {
   assert.equal(randomHex(text).length, recorded.length);
   const check = spawnSync(cli, ["check", "--json", id], { cwd: dir, encoding: "utf8" });
   assert.equal((JSON.parse(check.stdout) as { verdict: string }[])[0]?.verdict, "same", check.stderr);
+}
+
+/** Regression (trial 9): a fix read an environment variable that the
+ * capture never read. Replay gave `undefined`, so the app failed with
+ * `different_failure`. Now replay stops with `diverged` and names the read. */
+function newEnvReadDiverges(dir: string, ids: string[], app: string): void {
+  const config = readFileSync(join(dir, "reproit.toml"), "utf8");
+  writeFileSync(join(dir, "reproit.toml"), config.replace(" express\"", " express fixed\""));
+  const result = spawnSync(cli, ["check", "--json", ...ids], { cwd: dir, encoding: "utf8" });
+  const verdicts = JSON.parse(result.stdout) as { route: string; verdict: string; detail: string }[];
+  const boom = verdicts.find((verdict) => verdict.route === "GET /boom");
+  assert.ok(boom, `no check of GET /boom in ${app}: ${result.stdout}`);
+  assert.equal(boom.verdict, "diverged", boom.detail);
+  assert.match(boom.detail, /^env PAYMENTS_URL/);
 }
 
 void test("express: record, then replay each capture", async () => recordThenReplay("express"));
