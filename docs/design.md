@@ -3398,55 +3398,72 @@ for each.
       fixed part is 2 us (Axum) and 28 us (Express), plus about 5 to 7 us
       per call.
 179. **Trial 11: card numbers in every form.** Trial 11 found card numbers
-    in clear in three forms, and a `port` with no review list. Five changes
+    in clear in three forms, and a `port` with no review list. These changes
     close this:
+    - **One card rule (owner's decision, replaces the brand rule of
+      decision 177).** A card is any run of 13 to 19 digits that passes the
+      Luhn check, in a string or a JSON number. The brand is not checked. A
+      run is maximal: digits, with one space, `.`, or `-` only between two
+      digits, in any mix and in any groups. So `4111.1111.1111.1111`,
+      Maestro `6759649826438453`, and `4111 1111-1111.1111` match. A `-`
+      before the run and a separator after it are not part of it. One
+      condition was added to the owner's rule: a run that touches an ASCII
+      letter or `_` is part of a word (a hex digest, a mask, a call key) and
+      does not match. Without it, masking a mask changes it again, and
+      `keep` refuses every capture for its call keys. So
+      `x4111111111111111` stays raw. A word of digits joined to a card by
+      one space makes one longer run (`qty 1 4111 1111 1111 1111`), which
+      counts as a whole. About 1 in 10 runs of this length that are not
+      cards passes the Luhn check, such as microsecond timestamps and
+      19-digit IDs, and redaction masks them. A masked ID only changes the
+      capture, but a card in clear is a PCI DSS breach.
     - **A card can be a JSON number.** Redaction replaces it with the mask
       of its digits, as a string, in captures and in journal records. So it
-      gets the same mask as the card as text. An integer is read exactly
-      (`serde_json` holds each integer up to 19 digits) and must meet the
-      text rule. A negative number is not a card. A number with a fraction
-      or an exponent counts only when its value is a whole number. Up to
-      2^53 the value is exact and must meet the text rule. Above 2^53 its
-      last digits are not the digits the sender wrote, so a brand prefix and
-      a valid length are enough. The number must also show 13 digits before
-      its exponent. The journal prefilter also finds `4111111111111111.0`
-      and `4.111111111111111e15` in raw JSON. A journal record where a known
-      secret is all digits is always parsed, because a mask inside the bytes
-      of a JSON number is not valid JSON. JavaScript changes the last digits
-      of a number above 2^53. So a Node.js app that holds a 17 to 19 digit
-      card as a number writes other digits, and those can stay in clear. The
-      README tells users to keep cards as strings.
-    - **`.` is a card separator.** It is used the same way in the whole
-      number, like a space and `-`. With `.` the groups have 4 digits and a
-      last group of 1 to 4, or the forms 4-6-5 and 4-6-4. So prices,
-      decimals, versions, IP addresses, and dotted dates do not match.
-    - **More brands.** The brands add Maestro (50, 56 to 58, 6304, 6759,
-      6761 to 6763, 13 to 19 digits), RuPay (60, 65, 508, and 81 and 82
-      with 16 digits only), Mir (2200 to 2204), Discover 644 to 649, and
-      InterPayment 636. Verve, Elo, and Dankort fall in these ranges. No
-      brand starts with 0, 1, 7, or 9, so Troy 9792 is not matched. About 1
-      in 450 random 16-digit IDs starts with 81 or 82 and has a valid Luhn
-      digit, and these IDs are masked. A masked ID only changes the capture,
-      but a card in clear is a PCI DSS breach. A 12-digit Maestro card is
-      not matched, because 12-digit IDs are common.
-    - **Prefilter fix.** The prefilter read only the start of a run of
-      digits and separators, so it missed a card after a word of digits
-      (`qty 1 4111 1111 1111 1111`). It now reads each word start after a
-      space, and it skips runs shorter than 13 bytes. `has_any` on a
-      189-byte record went from 110 to 114 ns to 115 to 117 ns. On a 10 KB
-      record it went from 10.4 to 10.7 us to 8.8 to 9.1 us (M1 Ultra,
-      release, best of 7).
+      gets the same mask as the card as text. A JSON number is a card when
+      it is not negative and its value is a whole number of 13 to 19 digits
+      that pass the Luhn check. `serde_json` holds each integer up to 19
+      digits exactly. A number with a fraction or an exponent is read as an
+      f64, whose digits above 2^53 can differ from the digits the sender
+      wrote. The journal prefilter also finds `4111111111111111.0` and
+      `4.111111111111111e15` in raw JSON. A journal record where a known
+      secret is all digits is always parsed, because a mask inside the
+      bytes of a JSON number is not valid JSON. JavaScript changes the last
+      digits of a number above 2^53. So a Node.js app that holds a 17 to 19
+      digit card as a number writes other digits, and those can stay in
+      clear. The README tells users to keep cards as strings.
+    - **Recorder fields are never read.** A time of 13 digits or more
+      passes the Luhn check 1 time in 10. The journal does not read `t`,
+      `id`, `status`, and `at_us` of an end, fatal, or incomplete record,
+      because a mask in `at_us` breaks the record. `keep` and `port` share
+      one scan (`keep::findings`), which fails closed. It does not read the
+      capture ID, the capture time, spans, effect times, call keys,
+      subjects, `mask_key`, `crash`, and clock and random results. A clock
+      result in a committed example check passed the Luhn check. Capture
+      redaction already skipped these fields.
+    - **Prefilter.** The prefilter reads every fourth byte, plus the byte
+      after a separator, `e`, or a sign. It reads a run of digits and
+      separators only from a digit, and goes on 4 bytes after the end of
+      the run. A test checks at each offset, and on 20,000 seeded random
+      texts, that it finds every card that the rule finds. `has_any` on a
+      189-byte record went from 117 to 118 ns to 125 to 129 ns. On a 10 KB
+      record it went from 9.05 to 9.23 us to 8.9 to 9.1 us (M1 Ultra,
+      release, best of 7, load 8 to 19).
     - **`port` reviews what it writes.** `port` already wrote through the
       scan of `keep`. Now it also prints the stored fields that `keep`
       prints, and its JSON output has `fields`. The `--answer` help names
       the database read where seeded replay stopped. Tests:
+      `trial_10_card_numbers_are_found_by_shape`,
       `trial_11_dotted_cards_and_more_brands_are_found`,
       `trial_11_a_card_as_a_json_number_is_found`,
-      `trial_11_card_forms_are_masked_in_the_capture`,
-      `trial_11_card_forms_are_masked_in_the_journal`,
-      `a_card_after_a_word_of_digits_is_found`,
-      `every_card_form_is_refused`, and
-      `a_port_refuses_card_numbers_and_lists_the_stored_fields`.
+      `the_luhn_rule_masks_cards_in_the_capture`,
+      `the_luhn_rule_masks_cards_in_the_journal`,
+      `the_prefilter_finds_each_card_at_each_offset`,
+      `every_card_form_is_refused`,
+      `times_and_ids_of_the_recorder_are_not_scanned`, and
+      `a_port_refuses_card_numbers_and_lists_the_stored_fields`. They cover
+      the three trial 11 forms, the 19-digit Maestro `6759649826438453003`,
+      mixed separators, and raw `6759649826438454` (fails Luhn), 12 digits,
+      and 20 digits.
 180. **Trial 11: field rules apply inside JSON text, and an unproven seeded
     run names where it left the recording.** Trial 11 (Express, pg,
     node-redis) set `[redact] fields = ["$.name", ...]`. The app read a
