@@ -2737,10 +2737,13 @@ for each.
     After the trial 9 blockers (decisions 174 to 176), record, engine, and
     the CLI are 16,804 lines (record 1,753, engine 9,282, CLI 5,769), and
     16,934 after decision 177 (engine 9,412), and 18,389 after decision
-    178 (record 1,940, engine 9,985, CLI 6,464). Decision 178 added about
-    1,455: `port --answer` and database answers (about 640), the order of
-    seeded turns (`turns.rs`, about 250), the crash limit and the function
-    in the error identity (about 330), and the file read scan (about 230).
+    178 (record 1,940, engine 9,985, CLI 6,464). Decision 178 added 1,455
+    net. Its largest new parts (counted lines): `port --answer`
+    (`cli/answer.rs` 309, `record/answer.rs` 123) and database answers
+    (`seed.rs` from 579 to 739), the order of seeded turns (`turns.rs`
+    268), the crash limit (`crash_limit.rs` 137, `journal/reporter.rs` 122,
+    partly moved from `journal.rs`), and the file read scan
+    (`file_reads.rs` 206).
     The Rust SDK is 3,207 lines and `sdk-ts/src` 3,510. The
     engine grew by about 2,100: pattern masks (`redact/pii.rs` and its
     redactor, about 650), the sealed journal and sealed crash objects
