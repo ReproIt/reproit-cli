@@ -498,7 +498,9 @@ holds the recorded state.
   still come from the recording, matched by call key. A new call of these
   kinds gives `diverged`.
 - **Concurrency:** operations that overlapped in the recording run at the
-  same time, in recorded start order. Scheduling varies, so a capture with
+  same time, and their database and cache calls run one at a time. The
+  first run uses the order in which the app got the replies. Each later run
+  corrects that order from the live results (decision 178). A capture with
   overlap runs 20 times. The result is `fixed` only when every run passes,
   and `still_fails` when any run fails.
 - **Verdict:** the same labels as strict replay, marked `seeded`, so an agent
@@ -737,6 +739,9 @@ All limits are explicit and tested at the boundary. Initial values:
   database read in seeded replay that can find rows the capture never read
   takes rows as its answer. A write, a cache read, and a new crypto, clock,
   random, timer, or spawn call take no answer (decision 178).
+- Seeded replay learns the database order of overlapping calls from their
+  results. A race whose calls give equal results in any order, or that
+  needs more corrections than 20 runs allow, can pass every run.
 - A database answer adds rows to one table only, the table of the read
   where seeded replay stopped, and that table needs a primary key. A read
   that joins other new tables stops again at the next one. A computed
@@ -3338,3 +3343,37 @@ for each.
       With no platform package, only the app warns. The supervisor no
       longer repeats the `public_key` and `REPROIT_REDACT_KEY` warnings of
       its app.
+    - **Seeded runs learn the database order of a race (changes decision
+      104).** In the compat matrix on the DGX, the sdk-ts test "seeded
+      replay of a recorded race still fails" gave `fixed (seeded, all 20
+      runs)` in 2 of 3 runs, also with ioredis 5.2.5, so the library
+      version was not the cause. The capture held the race: the results of
+      the takes give the database order. But `at_us` is when the app got
+      the reply, not when the database ran the call. In one capture the
+      database took the stock for h2, h1, h3, then the target (results 2,
+      1, 0, -1). The reply to h1 came 11 ms late. The gate ran the takes in
+      `at_us` order, so the target took the stock from 1 to 0 in every run.
+      Under load a backend can stop between its commit and its reply, so no
+      time that the client records gives the database order. Now the first
+      run uses the `at_us` order (`crates/engine/src/turns.rs`). After each
+      run, equal calls (the same SQL and parameters, or the same cache
+      command) change places among their operations, so each place goes to
+      an operation whose recorded result is the live result there. A call
+      whose live result still differs moves one step, nearest first. A call
+      moves only before a call that was not done when it was sent, and each
+      operation keeps its own order, so each order could have occurred. A
+      changed call, server fields, masks, and answered reads are not
+      compared or ordered. Bounds: 64 moves per run, 64 positions, groups
+      of 256 calls. On the DGX the test then passed 20 of 20 runs. On 4 of
+      those captures the earlier CLI gave `fixed`, and the new CLI gave
+      `still_fails` in seeded run 2. The race fixture now makes its first
+      four orders read before any takes in record mode, because on a loaded
+      host fewer than four orders sometimes took the stock and the
+      recording held no race.
+    - **Record cost per call.** The README gives the CPU of record mode per
+      dependency call, from `BENCH_ROUTE=/health` and `/todos` (M1 Ultra, 8
+      concurrent requests): at `sample = 1.0`, 65 to 76 us per call in the
+      Axum app and 31 to 42 us in the Express app, and about 5 to 7 us at
+      0.1 and 0.0. The README said a request at 0.0 costs 15 to 30 us. The
+      fixed part is 2 us (Axum) and 28 us (Express), plus about 5 to 7 us
+      per call.
