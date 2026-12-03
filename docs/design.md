@@ -3722,3 +3722,42 @@ for each.
     (seeded)` before the fix and `fixed (seeded, 1 answered call: GET
     tax.test/rate)` after it. With the key rule turned off, it gives
     `incomplete`.
+184. **Trial 12: the record cost of a realistic Node.js service.** Trial
+    12 measured 2 to 3 times the README cost on a Fastify, pg, ioredis, and
+    fetch service. A copy of that service on the DGX (2 CPUs, the cgroup
+    total of the container with the supervisor, 5 interleaved rounds of
+    20,000 requests, load 2 to 6) and CPU profiles found these causes:
+    - **Fastify begin record.** The plugin wrote no begin record for a
+      sampled request, so its journal work was wasted on a crash. Decision
+      182 fixes this with the shared helper. This branch had the same fix,
+      and the merge kept the helper.
+    - **fetch.** The fetch hook cloned each Request and read the stream of
+      the clone, about 70 us of CPU per call. A string or byte body is now
+      read from `init`. `Request` still normalizes the method, URL, and
+      headers, so the call keys do not change. Streams, forms, and Request
+      inputs keep the old path. The gain is about 44 us per call.
+    - **Journal scan with a `$.name` rule.** The scan found the rule key in
+      the record's own `name` and in the column metadata (`fields`,
+      `origins`) of each database result, and parsed the record (about 8
+      us each). Capture redaction never masks those parts, so the scan now
+      ignores rule hits there (`redact/shape.rs`, a bounded byte walk).
+      Known secrets there are still replaced, and a record that is not
+      valid falls back to a full parse. A first version also skipped hits
+      on column names outside the SQL text. A test showed that it left a
+      `passwordHash` row value in clear, so that part was removed.
+    - **Supervisor.** The supervisor costs less than 1 us per request.
+
+    On Node.js 22 the added CPU per request went from 255 to 206 us at
+    `sample = 1.0`, and from 92 to 86 us at `sample = 0.1`. On Node.js 24
+    it went from 201 to 173 us, and from 54 to 55 us. The cost that stays
+    at 0.1 is mostly the request context: with recording on, Node.js 22
+    runs an async hook on each promise (+152 us for `POST /orders` at 0.1,
+    against +77 us on Node.js 24). The SDK's own work for a request that
+    is not sampled is about 3 us. The redaction parses of HTTP calls,
+    cached personal data, and card numbers stay, because privacy needs
+    them. So the cost is not reduced to the earlier README figures.
+    Instead the README now gives the measured figures for this service,
+    per route and for the mix, on Node.js 22 and 24, with the method. It
+    tells users to measure the whole container, and recommends Node.js 24
+    or later for a busy service. Decision 47 targets the reference
+    scenario and does not change.
