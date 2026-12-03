@@ -20,8 +20,10 @@ use serde_json::{Map, Value, json};
 use crate::serve::{Divergence, SeededCall, Unrecorded};
 
 mod keys;
+mod outage;
 
 use keys::{KeyIndex, Read};
+pub use outage::server_failure;
 
 /// The tables of the seeded database as one JSON array. The CLI runs it with
 /// `psql` after the app's startup has created the schema.

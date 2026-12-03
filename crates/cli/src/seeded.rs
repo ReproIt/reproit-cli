@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use reproit_engine::compare::{Comparison, ReplayEnd};
 use reproit_engine::matcher::first_left;
-use reproit_engine::seed::{Plan, Recorded, SCHEMA_QUERY, Schema};
+use reproit_engine::seed::{Plan, Recorded, SCHEMA_QUERY, Schema, server_failure};
 use reproit_engine::serve::{
     ENV_SEEDED_DATABASE, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS, SeededCall, SeededCalls, Unrecorded,
 };
@@ -119,9 +119,20 @@ fn one_run(
         seeded: None,
         calls: SeededCalls::default(),
         order: turns.order(),
+        fault: None,
     };
     let (end, comparison, _) = replay.run(capture, Some(&mut run))?;
-    let Run { seeded, calls, .. } = run;
+    let Run {
+        seeded,
+        calls,
+        fault,
+        ..
+    } = run;
+    // The app sees a failed server as an error of its own, so the verdict
+    // would be about the code. Check the servers before any verdict.
+    if let Some(cause) = outage(fault, servers.alive(), &calls.calls) {
+        return Err(CliError::Replay(cause));
+    }
     turns.learn(&calls.calls);
     let incomplete = match seeded {
         Some(Err(reason)) => return Err(CliError::Replay(format!("seeded replay: {reason}"))),
@@ -151,6 +162,26 @@ fn one_run(
         (None, None) => (end, comparison),
     };
     Ok(name_first_left(capture, &calls.calls, end, comparison))
+}
+
+/// Why a seeded run proves nothing about the code, when its servers or the
+/// connections to them failed (decision 183): a relay could not reach a
+/// server, a server stopped answering, or a live call failed on its
+/// connection.
+fn outage(
+    relay_fault: Option<String>,
+    alive: Result<(), CliError>,
+    calls: &[SeededCall],
+) -> Option<String> {
+    let cause = relay_fault
+        .or_else(|| alive.err().map(|error| error.to_string()))
+        .or_else(|| server_failure(calls))?;
+    Some(format!(
+        "the seeded database or cache failed during the run, so the run proves nothing \
+         about the code: {cause}. Check that the CLI can reach the containers that it \
+         starts (a CLI in a container that uses the host's Docker socket cannot reach their \
+         sockets), or set [seeded] postgres and redis in reproit.toml"
+    ))
 }
 
 /// An unproven seeded run also names the first call where it left the
@@ -200,6 +231,8 @@ pub struct Run<'a> {
     calls: SeededCalls,
     /// The order of the live state calls in this run (`Turns::order`).
     order: Vec<(OperationId, usize)>,
+    /// The first failure of a relay to reach a server.
+    fault: Option<String>,
 }
 
 impl Run<'_> {
@@ -211,8 +244,9 @@ impl Run<'_> {
         let redis = dir.join("redis.sock");
         #[cfg(unix)]
         {
-            let pg = relay::Relay::start(&postgres.join(".s.PGSQL.5432"), &self.servers.postgres);
-            let redis_relay = relay::Relay::start(&redis, &self.servers.redis)?;
+            let socket = postgres.join(".s.PGSQL.5432");
+            let pg = relay::Relay::start("Postgres", &socket, &self.servers.postgres);
+            let redis_relay = relay::Relay::start("Redis", &redis, &self.servers.redis)?;
             self.relays.extend([pg?, redis_relay]);
         }
         let text = |path: &Path| path.to_string_lossy().into_owned();
@@ -257,7 +291,10 @@ impl Run<'_> {
     pub fn finish(&mut self, calls: SeededCalls) {
         self.calls = calls;
         #[cfg(unix)]
-        self.relays.clear();
+        {
+            self.fault = self.relays.iter().find_map(relay::Relay::fault);
+            self.relays.clear();
+        }
     }
 }
 
@@ -326,6 +363,15 @@ impl Servers {
             Some(line) => Err(CliError::Replay(format!("redis-cli: {line}"))),
             None => Ok(()),
         }
+    }
+
+    /// `Ok` when both servers still answer.
+    fn alive(&self) -> Result<(), CliError> {
+        let postgres = self.psql("postgres", "SELECT 1;");
+        let postgres = postgres.map_err(|e| CliError::Replay(format!("Postgres: {e}")));
+        postgres?;
+        let redis = self.redis("PING\n");
+        redis.map_err(|e| CliError::Replay(format!("Redis: {e}")))
     }
 
     /// A `DATABASE_URL` for `[seeded] migrate`.
@@ -529,13 +575,13 @@ fn output(command: &mut Command, input: &str, what: &str) -> Result<String, CliE
 /// needs no network.
 #[cfg(unix)]
 mod relay {
-    use std::io::{self, ErrorKind};
+    use std::io::{self, ErrorKind, Read as _, Write as _};
     use std::net::{Shutdown, TcpStream};
     use std::os::fd::OwnedFd;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::Path;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::thread::JoinHandle;
     use std::time::Duration;
 
@@ -545,36 +591,71 @@ mod relay {
     /// ten, and each one costs two threads.
     pub const RELAYED: usize = 64;
 
+    /// The first failure on the way to a server, shared by the relay
+    /// threads. The app sees such a failure as an error of its own, so the
+    /// run must report it apart (decision 183).
+    #[derive(Clone, Default)]
+    pub struct Fault(Arc<Mutex<Option<String>>>);
+
+    impl Fault {
+        fn record(&self, text: String) {
+            if let Ok(mut slot) = self.0.lock() {
+                slot.get_or_insert(text);
+            }
+        }
+    }
+
     pub struct Relay {
         stop: Arc<AtomicBool>,
         thread: Option<JoinHandle<()>>,
+        fault: Fault,
     }
 
     impl Relay {
-        pub fn start(at: &Path, to: &Address) -> Result<Relay, String> {
+        /// `server` names the server in a fault.
+        pub fn start(server: &str, at: &Path, to: &Address) -> Result<Relay, String> {
             let listener =
                 UnixListener::bind(at).map_err(|e| format!("relay {}: {e}", at.display()))?;
             listener.set_nonblocking(true).map_err(|e| e.to_string())?;
             let (stop, to) = (Arc::new(AtomicBool::new(false)), to.clone());
             let (active, stopped) = (Arc::new(AtomicUsize::new(0)), Arc::clone(&stop));
+            let (fault, server) = (Fault::default(), server.to_owned());
+            let found = fault.clone();
             let thread = std::thread::Builder::new().name("reproit-seeded-relay".into());
             let thread = thread.spawn(move || {
                 while !stopped.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((client, _)) if active.load(Ordering::Relaxed) < 2 * RELAYED => {
                             let _ = client.set_nonblocking(false);
-                            let _ = pipe(client, &to, &active);
+                            if let Err(error) = pipe(client, &to, &active, &found, &server) {
+                                found.record(format!("cannot reach the seeded {server}: {error}"));
+                            }
                         }
-                        Ok(_) => {}
+                        Ok(_) => found.record(format!(
+                            "the app opened more than {RELAYED} connections to the seeded \
+                             {server} at once"
+                        )),
                         Err(error) if error.kind() == ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(5));
                         }
-                        Err(_) => return,
+                        Err(error) => {
+                            found.record(format!("the relay to the seeded {server}: {error}"));
+                            return;
+                        }
                     }
                 }
             });
             let thread = Some(thread.map_err(|e| e.to_string())?);
-            Ok(Relay { stop, thread })
+            Ok(Relay {
+                stop,
+                thread,
+                fault,
+            })
+        }
+
+        /// The first failure on the way to the server, if any.
+        pub fn fault(&self) -> Option<String> {
+            self.fault.0.lock().ok()?.clone()
         }
     }
 
@@ -590,22 +671,54 @@ mod relay {
     /// A server that refuses the connection closes the app's side too. A TCP
     /// server's socket is held as a `UnixStream`, because the relay only
     /// reads, writes, and shuts down, which work the same on any socket.
-    fn pipe(client: UnixStream, to: &Address, active: &Arc<AtomicUsize>) -> io::Result<()> {
+    fn pipe(
+        client: UnixStream,
+        to: &Address,
+        active: &Arc<AtomicUsize>,
+        fault: &Fault,
+        server_name: &str,
+    ) -> io::Result<()> {
         let server = match to {
             Address::Unix(path) => UnixStream::connect(path)?,
             Address::Tcp(address) => UnixStream::from(OwnedFd::from(TcpStream::connect(address)?)),
         };
         let (client_copy, server_copy) = (client.try_clone()?, server.try_clone()?);
         active.fetch_add(2, Ordering::Relaxed);
-        copy(client, server_copy, Arc::clone(active));
-        copy(server, client_copy, Arc::clone(active));
+        copy(client, server_copy, Arc::clone(active), None);
+        let from_server = (fault.clone(), server_name.to_owned());
+        copy(server, client_copy, Arc::clone(active), Some(from_server));
         Ok(())
     }
 
-    fn copy(mut from: UnixStream, mut to: UnixStream, active: Arc<AtomicUsize>) {
+    /// Copies until the end of `from`. A read error on the server side is a
+    /// fault: the server broke the connection. A read error on the app side
+    /// and a write error are the end of the connection, as when the app
+    /// process ends.
+    fn copy(
+        mut from: UnixStream,
+        mut to: UnixStream,
+        active: Arc<AtomicUsize>,
+        server: Option<(Fault, String)>,
+    ) {
         let pipe = std::thread::Builder::new().name("reproit-seeded-pipe".into());
         let _ = pipe.spawn(move || {
-            let _ = io::copy(&mut from, &mut to);
+            let mut buffer = vec![0_u8; 64 * 1024];
+            loop {
+                let read = match from.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => read,
+                    Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                    Err(error) => {
+                        if let Some((fault, name)) = &server {
+                            fault.record(format!("the seeded {name} broke a connection: {error}"));
+                        }
+                        break;
+                    }
+                };
+                if to.write_all(&buffer[..read]).is_err() {
+                    break;
+                }
+            }
             let _ = to.shutdown(Shutdown::Write);
             active.fetch_sub(1, Ordering::Relaxed);
         });
@@ -678,9 +791,14 @@ mod tests {
         assert_eq!(next.unwrap().trim(), "3");
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("pg")).unwrap();
-        let _pg =
-            relay::Relay::start(&dir.path().join("pg/.s.PGSQL.5432"), &servers.postgres).unwrap();
-        let _redis = relay::Relay::start(&dir.path().join("redis.sock"), &servers.redis).unwrap();
+        let _pg = relay::Relay::start(
+            "Postgres",
+            &dir.path().join("pg/.s.PGSQL.5432"),
+            &servers.postgres,
+        )
+        .unwrap();
+        let _redis =
+            relay::Relay::start("Redis", &dir.path().join("redis.sock"), &servers.redis).unwrap();
         if Command::new("psql").arg("--version").output().is_ok() {
             let count = run(Command::new("psql")
                 .arg("-h")
@@ -755,10 +873,98 @@ mod tests {
         assert_eq!(same, fixed);
     }
 
+    /// Waits a bounded time for the relay to record a fault.
+    fn fault_of(relay: &relay::Relay) -> Option<String> {
+        for _ in 0..200 {
+            if let Some(fault) = relay.fault() {
+                return Some(fault);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        None
+    }
+
+    /// Opens one app connection through a new relay to `to`, and gives the
+    /// fault that the relay records.
+    fn connect_through_relay(to: &Address) -> Option<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("relay.sock");
+        let relay = relay::Relay::start("Postgres", &socket, to).unwrap();
+        let mut app = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        let _ = app.write_all(b"\0\0\0\x08\x04\xd2\x16\x2f");
+        let mut reply = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut app, &mut reply);
+        fault_of(&relay)
+    }
+
+    /// Trial 12: the CLI in a container could not reach the sockets of the
+    /// seeded containers. The app got `ECONNRESET`, and the run gave
+    /// `different_failure`, a verdict about the code.
+    #[test]
+    fn a_relay_that_cannot_reach_its_server_records_a_fault() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = Address::Unix(dir.path().join("no-server.sock"));
+        let fault = connect_through_relay(&gone).expect("a fault");
+        assert!(
+            fault.contains("cannot reach the seeded Postgres"),
+            "{fault}"
+        );
+    }
+
+    #[test]
+    fn an_outage_is_an_error_and_never_a_verdict() {
+        let reset = SeededCall {
+            operation_id: OperationId::startup(),
+            seq: 0,
+            call: reproit_record::Call::Database {
+                sql: "SELECT 1".into(),
+                params: Vec::new(),
+            },
+            result: json!({"error": {"name": "Error", "message": "read ECONNRESET",
+                "code": "ECONNRESET"}}),
+        };
+        let down = Err(CliError::Replay("psql failed".into()));
+        for (fault, alive, calls, cause) in [
+            (
+                Some("cannot reach".to_owned()),
+                Ok(()),
+                &[][..],
+                "cannot reach",
+            ),
+            (None, down, &[][..], "psql failed"),
+            (
+                None,
+                Ok(()),
+                std::slice::from_ref(&reset),
+                "read ECONNRESET",
+            ),
+        ] {
+            let text = outage(fault, alive, calls).expect("an outage");
+            assert!(text.contains(cause), "{text}");
+            assert!(text.contains("proves nothing about the code"), "{text}");
+        }
+        let mut sql_error = reset.clone();
+        sql_error.result = json!({"error": {"code": "23505", "message": "duplicate key"}});
+        assert_eq!(outage(None, Ok(()), &[sql_error]), None);
+    }
+
+    /// Stops the servers, as when the temporary database dies during a run.
+    /// The run must then fail as an outage.
+    fn a_stopped_server_is_an_outage(servers: &mut Servers) {
+        servers.stop();
+        let cause = outage(None, servers.alive(), &[]).expect("an outage");
+        assert!(cause.contains("Postgres"), "{cause}");
+        let fault = connect_through_relay(&servers.postgres).expect("a fault");
+        assert!(fault.contains("seeded Postgres"), "{fault}");
+    }
+
     #[test]
     fn container_servers_seed_and_relay() {
         match Servers::start(&config::Seeded::default(), DEFAULT_MAJOR, true) {
-            Ok(servers) => seeds_and_relays(&servers),
+            Ok(mut servers) => {
+                seeds_and_relays(&servers);
+                a_stopped_server_is_an_outage(&mut servers);
+            }
             Err(error) if error.to_string().contains("needs Docker") => {
                 eprintln!("skipped: no Docker or Podman");
             }
