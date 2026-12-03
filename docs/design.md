@@ -3487,6 +3487,30 @@ for each.
       1796315793721. Before this change it gave `diverged`. The sdk-ts
       test "fastify: record, then replay each capture", which failed once
       on this, passed 10 of 10 runs.
+    - **Keep masks the new expected outcome.** Keep of a `fixed` failure
+      or a `changed` success stored the raw replayed outcome. A time from
+      the recorded clock that passes the Luhn check then made keep refuse
+      it as a card number. Keep now masks the new outcome, and the outcome
+      of a wanted request, as record masks the expected outcome of a
+      capture (`Redactor::redact_outcome`). It does this before the replays
+      of fresh values and before the scan. It uses the redactor of compare
+      (`buffer::rules_redactor`). When that redactor has the key that made
+      the capture's masks (`compare::masker`), the new masks are the masks
+      of record, their subjects join the index, and `check` compares them
+      exactly. Without that key, for example in CI with no
+      `REPROIT_REDACT_KEY`, a new mask comes from a key of that process
+      only. Keep then removes `mask_key`, so each mask of the kept check
+      matches any string or card number (decision 158). The check passes,
+      a change in an unmasked value is found, and a change in a masked
+      value is not. When the outcome needs no new mask, `mask_key` stays.
+      A card number that the app writes into the new outcome is masked
+      before the scan, so it is never stored in clear, and the scan has
+      nothing to refuse. The scan still runs for what redaction does not
+      mask. Tests: `a_new_outcome_gets_the_masks_of_record`,
+      `a_new_expected_outcome_is_masked_before_the_scan`, and the sdk-ts
+      stamp test. That test keeps the `fixed` failure without the key and
+      the `changed` success with it, then gives `fixed`, `same`, and
+      `changed` for the old time.
     - **Prefilter.** The prefilter reads every fourth byte, plus the byte
       after a separator, `e`, or a sign. It reads a run of digits and
       separators only from a digit, and goes on 4 bytes after the end of
