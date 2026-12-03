@@ -45,6 +45,7 @@ interface Limits {
   prefix_operations: number;
   prefix_bytes: number;
   capture_wait_ms: number;
+  not_sampled: string;
 }
 
 // Read at first use: importing the SDK must work without the addon.
@@ -115,6 +116,13 @@ export function finish(finished: Finished): void {
     else wait({ startup, earlier: ring.slice(), bytes: ringBytes, target: finished, waiting: open });
   }
   ringBytes = keep(ring, ringBytes, finished);
+}
+
+/** Sends the capture of a failed request that `[record] sample` left out:
+ * the startup operation and the request alone, with no prefix, marked
+ * incomplete. The engine allowed it first (`allowUnsampled`). */
+export function captureUnsampled(target: Omit<Finished, "incomplete">): void {
+  if (startup) sendCapture(startup, [], { ...target, incomplete: limits().not_sampled });
 }
 
 function wait(capture: Pending): void {

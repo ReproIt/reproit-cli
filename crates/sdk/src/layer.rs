@@ -14,6 +14,7 @@ use axum::extract::MatchedPath;
 use axum::http::{HeaderMap, Request, Response};
 use futures_util::FutureExt as _;
 use http_body_util::BodyExt as _;
+use reproit_engine::buffer::Recorder;
 use reproit_engine::serve::{ControlClient, RunOperation, ServeError};
 use reproit_record::limits::BODY_BYTES;
 use reproit_record::{Body, ErrorIdentity, Input, OperationId, Outcome};
@@ -97,8 +98,12 @@ where
         return inner.oneshot(request).await;
     };
     let (parts, body) = request.into_parts();
-    let (stored, body) = buffer_request(body, content_type(&parts.headers)).await;
     let name = route_name(parts.method.as_str(), &parts.extensions, parts.uri.path());
+    // Decided once, before any hook runs (`[record] sample`).
+    if !mode::guarded(|| recorder.sample(&name)).unwrap_or(true) {
+        return not_sampled(inner, Request::from_parts(parts, body), name, recorder).await;
+    }
+    let (stored, body) = buffer_request(body, content_type(&parts.headers)).await;
     let context = OpContext::new(mode::next_http_id(), name.clone());
     let input = Input::Http {
         method: parts.method.to_string(),
@@ -197,14 +202,76 @@ fn server_error(context: &OpContext, status: u16) -> Option<ErrorIdentity> {
 }
 
 fn failed_outcome(context: &OpContext, error_type: &str) -> Outcome {
-    let error = context.failure().unwrap_or_else(|| ErrorIdentity {
+    let error = failure_of(context, error_type);
+    Outcome::new(500, Vec::new(), Body::Empty, Some(error))
+}
+
+fn failure_of(context: &OpContext, error_type: &str) -> ErrorIdentity {
+    context.failure().unwrap_or_else(|| ErrorIdentity {
         error_type: error_type.into(),
         frame: String::new(),
         route: context.name.clone(),
         message: String::new(),
-    });
-    Outcome::new(500, Vec::new(), Body::Empty, Some(error))
+    })
 }
+
+/// A request that `[record] sample` left out. It runs as in `off` mode, in
+/// a context, so a panic, `fail`, or an error log still fails it. Only its
+/// ID and method go to the journal. A failure gives an incomplete capture
+/// with the request line, the request ID header, and the outcome.
+async fn not_sampled<S>(
+    inner: S,
+    request: Request<AxumBody>,
+    name: String,
+    recorder: &'static Recorder,
+) -> Result<Response<AxumBody>, S::Error>
+where
+    S: tower::Service<Request<AxumBody>, Response = Response<AxumBody>> + Send,
+    S::Future: Send,
+{
+    let context = OpContext::not_sampled(mode::next_http_id(), name);
+    let (method, uri) = (request.method().clone(), request.uri().clone());
+    let request_id = request.headers().get(REQUEST_ID).cloned();
+    mode::guarded(|| recorder.begin_unsampled(&context.id, method.as_str()));
+    let call = AssertUnwindSafe(inner.oneshot(request)).catch_unwind();
+    let result = OPERATION.scope(Arc::clone(&context), call).await;
+    let (status, error) = match &result {
+        Ok(Ok(response)) => {
+            let status = response.status().as_u16();
+            (
+                status,
+                context.failure().or_else(|| server_error(&context, status)),
+            )
+        }
+        Ok(Err(_)) => (500, Some(failure_of(&context, "service_error"))),
+        Err(_) => (500, Some(failure_of(&context, "panic"))),
+    };
+    let failed = || {
+        let path = uri
+            .path_and_query()
+            .map_or_else(|| uri.path().to_owned(), ToString::to_string);
+        let value =
+            |v: &axum::http::HeaderValue| String::from_utf8_lossy(v.as_bytes()).into_owned();
+        let headers = request_id.iter().map(|v| (REQUEST_ID.to_owned(), value(v)));
+        let body = Body::Empty;
+        let method = method.to_string();
+        let input = Input::Http {
+            method,
+            path,
+            headers: headers.collect(),
+            body,
+        };
+        (context.name.clone(), input)
+    };
+    mode::guarded(|| recorder.end_unsampled(&context.id, status, error, failed));
+    match result {
+        Ok(response) => response,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+/// The request ID header that `reproit want` looks for.
+const REQUEST_ID: &str = "x-request-id";
 
 fn route_name(method: &str, extensions: &axum::http::Extensions, path: &str) -> String {
     let route = extensions

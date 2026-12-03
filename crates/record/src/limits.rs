@@ -63,6 +63,13 @@ pub const REDACT_KEY_MIN_BYTES: usize = 32;
 pub const SUCCESS_PATHS: usize = 4_096;
 /// One failure capture per error identity in this interval.
 pub const FAILURE_INTERVAL: Duration = Duration::from_secs(60);
+/// How long a route records every request in full after a failure in a
+/// request that was not sampled (`[record] sample`), unless a failure there
+/// is captured in full first.
+pub const SAMPLE_BOOST: Duration = Duration::from_mins(10);
+/// Routes that record every request in full at the same time. When full, the
+/// route whose time ends first gives its place.
+pub const BOOSTED_ROUTES: usize = 64;
 /// Successes uploaded per route and status in one sampling interval.
 pub const SUCCESS_BUDGET: u32 = 2;
 /// The success sampling interval.

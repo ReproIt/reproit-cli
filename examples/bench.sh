@@ -6,6 +6,10 @@
 #   examples/bench.sh todo-axum|todo-express [ROUNDS] [REQUESTS] [CONCURRENCY] [RATE]
 #
 # With RATE (requests per second) the load is open-loop; see bench.mjs.
+# SAMPLES (for example SAMPLES="0.1 0.01") adds one record-mode run with
+# `[record] sample` at each value to every round. Each mode also prints its
+# median throughput. At a high CONCURRENCY (32) the closed-loop load
+# saturates the app, so that throughput is the peak.
 # Record mode seals and uploads its captures, with a key pair made for the
 # run. It also prints the median process CPU per request of each mode,
 # which is steadier than p99 (see "CPU cost" in docs/design.md). The CPU
@@ -52,9 +56,24 @@ cpu_ms() {
     awk -F: '{ s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; printf "%d", s * 1000 }'
 }
 
+# One config for each mode: the sealed one, and one more for each sample.
+# Each run copies its config into place. restore_configs puts the committed
+# file back at exit.
+MODES=(off record)
+cp "$DIR/reproit.toml" "$WORK/off.toml"
+cp "$DIR/reproit.toml" "$WORK/record.toml"
+for sample in ${SAMPLES:-}; do
+  [[ "$sample" =~ ^(0(\.[0-9]+)?|1(\.0+)?)$ ]] || fail "SAMPLES: $sample is not 0.0 to 1.0"
+  printf '\n[record]\nsample = %s\n' "$sample" | cat "$WORK/record.toml" - > "$WORK/sample-$sample.toml"
+  MODES+=("sample-$sample")
+done
+
 for round in $(seq 1 "$ROUNDS"); do
-  for mode in off record; do
-    RELEASE=1 start_app "$mode" "$PORT"
+  for mode in "${MODES[@]}"; do
+    cp "$WORK/$mode.toml" "$DIR/reproit.toml"
+    app_mode="record"
+    [ "$mode" = off ] && app_mode="off"
+    RELEASE=1 start_app "$app_mode" "$PORT"
     before="$(cpu_ms "$APP_PID")"
     node "$EXAMPLES/bench.mjs" "http://127.0.0.1:$PORT" "$REQUESTS" "$CONCURRENCY" "$RATE" > "$WORK/$mode-$round.load"
     used="$(( $(cpu_ms "$APP_PID") - before ))"
@@ -75,6 +94,9 @@ ADDED="$(jq -n --argjson off "$OFF" --argjson record "$RECORD" '(($record - $off
 ADDED_US="$(jq -n --argjson off "$OFF" --argjson record "$RECORD" '($record - $off) * 1000 | round')"
 echo "median p99: off ${OFF} ms, record ${RECORD} ms, added ${ADDED}% (${ADDED_US} us; target <= ${TARGET_PERCENT}%)"
 echo "median CPU per request: off $(median off cpu_us) us, record $(median record cpu_us) us"
+for mode in "${MODES[@]}"; do
+  echo "median $mode: $(median "$mode" rps) requests/s, CPU $(median "$mode" cpu_us) us, p99 $(median "$mode" p99) ms"
+done
 jq -n -e --argjson added "$ADDED" --argjson target "$TARGET_PERCENT" '$added <= $target' >/dev/null \
   || fail "record mode adds ${ADDED}% to p99 latency"
 echo "bench: record-mode overhead is within the target for $APP"

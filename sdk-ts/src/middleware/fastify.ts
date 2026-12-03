@@ -5,7 +5,19 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { deferredBody, rawBody, type RawOutcome } from "../engine.ts";
-import { currentMode, failureFor, finishOperation, newContext, nextHttpId, noteError, type OpContext, operations } from "../mode.ts";
+import {
+  beginUnsampled,
+  currentMode,
+  endUnsampled,
+  failureFor,
+  finishOperation,
+  newContext,
+  nextHttpId,
+  noteError,
+  type OpContext,
+  operations,
+  sampleRequest,
+} from "../mode.ts";
 import { NAME_HEADER, OPERATION_HEADER, reportOutcome } from "../serve.ts";
 
 interface FastifyRequest {
@@ -73,9 +85,12 @@ function onRequest(request: FastifyRequest, _reply: FastifyReply, done: Done): v
   const id = typeof replayed === "string" ? replayed : nextHttpId();
   const recordedName = request.headers[NAME_HEADER];
   const name = typeof recordedName === "string" ? recordedName : `${request.method} ${request.routeOptions?.url ?? request.url}`;
-  const context = newContext(id, name);
+  // Fastify knows the route before this hook, so the sample decides on it.
+  const sampled = sampleRequest(name);
+  const context = newContext(id, name, null, sampled);
   const received: Buffer[] = [];
-  if (mode === "record") {
+  if (!sampled) beginUnsampled(context, request.method);
+  if (mode === "record" && sampled) {
     const push = request.raw.push.bind(request.raw);
     request.raw.push = ((chunk: unknown, encoding?: BufferEncoding) => {
       if (chunk !== null && chunk !== undefined) received.push(Buffer.from(chunk as Uint8Array));
@@ -90,7 +105,7 @@ function onRequest(request: FastifyRequest, _reply: FastifyReply, done: Done): v
 
 function onSend(request: FastifyRequest, _reply: FastifyReply, payload: unknown, done: Done): void {
   const state = states.get(request);
-  if (state) state.sent = payloadBytes(payload);
+  if (state?.context.sampled) state.sent = payloadBytes(payload);
   done(null, payload);
 }
 
@@ -104,6 +119,14 @@ function onResponse(request: FastifyRequest, reply: FastifyReply, done: Done): v
   const state = states.get(request);
   if (!state) return done();
   const { context } = state;
+  if (!context.sampled) {
+    const status = reply.statusCode;
+    endUnsampled(context, status, failureFor(context, status), () => {
+      const requestId = request.headers["x-request-id"];
+      return { method: request.method, path: request.url, request_id: typeof requestId === "string" ? requestId : null };
+    });
+    return done();
+  }
   context.handled = request.is404 !== true;
   const outcome = outcomeOf(state, reply);
   if (currentMode() === "replay") {

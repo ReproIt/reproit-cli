@@ -1,6 +1,6 @@
 // Load for the record-mode overhead benchmark: a logged-in user reads and
 // updates todos with a fixed concurrency. Prints the latency percentiles in
-// milliseconds as JSON.
+// milliseconds and the throughput in requests per second as JSON.
 //
 //   node bench.mjs BASE_URL REQUESTS CONCURRENCY [RATE]
 //
@@ -90,6 +90,10 @@ async function runAtRate(count) {
 
 const measure = rate > 0 ? runAtRate : run;
 await measure(Math.min(500, requests));
+const measuredFrom = performance.now();
 const latencies = await measure(requests);
+// Requests per second over the measured run. In closed-loop mode at a high
+// concurrency, this is the throughput at saturation.
+const rps = Math.round((latencies.length * 1000) / (performance.now() - measuredFrom));
 const at = (q) => latencies[Math.min(latencies.length - 1, Math.floor(q * latencies.length))];
-console.log(JSON.stringify({ p50: at(0.5), p99: at(0.99), requests: latencies.length }));
+console.log(JSON.stringify({ p50: at(0.5), p99: at(0.99), requests: latencies.length, rps }));

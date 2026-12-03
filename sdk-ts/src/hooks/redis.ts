@@ -8,7 +8,7 @@
 // and each command runs live.
 
 import { fits, probe } from "../drift.ts";
-import { currentMode, driverWork, effect, errorFromJson, HookError, quietly, seeded } from "../mode.ts";
+import { currentMode, driverWork, effect, errorFromJson, HookError, passThrough, quietly, seeded } from "../mode.ts";
 import { decodeValue, encodeValue } from "./pg.ts";
 
 type Method = (...args: unknown[]) => unknown;
@@ -75,7 +75,7 @@ function installNodeRedis(require: NodeJS.Require): void {
   if (!fits(require, "redis", { ...shape, ...factory }) || !client || !proto || !connectOwner) return;
   const realSend = proto.sendCommand as Method;
   proto.sendCommand = function sendCommand(this: unknown, args: unknown[], options?: unknown): Promise<unknown> {
-    if (currentMode() === "off" || !Array.isArray(args)) return realSend.call(this, args, options) as Promise<unknown>;
+    if (passThrough() || !Array.isArray(args)) return realSend.call(this, args, options) as Promise<unknown>;
     const [name, ...rest] = args;
     return effect(
       () => commandCall(name, rest),
@@ -126,7 +126,7 @@ function installIoredis(require: NodeJS.Require): void {
   if (!fits(require, "ioredis", Object.fromEntries(methods) as Record<string, unknown>)) return;
   const realSend = proto.sendCommand as Method;
   proto.sendCommand = function sendCommand(this: unknown, command: IoredisCommand, stream?: unknown): unknown {
-    if (currentMode() === "off") return realSend.call(this, command, stream);
+    if (passThrough()) return realSend.call(this, command, stream);
     effect(
       () => commandCall(command.name, command.args),
       async () => {

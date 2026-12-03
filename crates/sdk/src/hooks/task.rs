@@ -31,6 +31,12 @@ where
     let Some(parent) = parent else {
         return tokio::spawn(mode::detached(future));
     };
+    if !parent.sampled {
+        // A task of a request that was not sampled is not recorded either. It
+        // keeps a context, so `fail` and a panic in it still have one.
+        let child = OpContext::not_sampled(parent.next_task_id(), parent.name.clone());
+        return tokio::spawn(OPERATION.scope(child, future));
+    }
     let child = OpContext::new(parent.next_task_id(), format!("task of {}", parent.name));
     let call = || Call::Spawn {
         child: child.id.clone(),
