@@ -3386,3 +3386,53 @@ for each.
       0.1 and 0.0. The README said a request at 0.0 costs 15 to 30 us. The
       fixed part is 2 us (Axum) and 28 us (Express), plus about 5 to 7 us
       per call.
+179. **Trial 11: card numbers in every form.** Trial 11 found card numbers
+    in clear in three forms, and a `port` with no review list. Five changes
+    close this:
+    - **A card can be a JSON number.** Redaction replaces it with the mask
+      of its digits, as a string, in captures and in journal records. So it
+      gets the same mask as the card as text. An integer is read exactly
+      (`serde_json` holds each integer up to 19 digits) and must meet the
+      text rule. A negative number is not a card. A number with a fraction
+      or an exponent counts only when its value is a whole number. Up to
+      2^53 the value is exact and must meet the text rule. Above 2^53 its
+      last digits are not the digits the sender wrote, so a brand prefix and
+      a valid length are enough. The number must also show 13 digits before
+      its exponent. The journal prefilter also finds `4111111111111111.0`
+      and `4.111111111111111e15` in raw JSON. A journal record where a known
+      secret is all digits is always parsed, because a mask inside the bytes
+      of a JSON number is not valid JSON. JavaScript changes the last digits
+      of a number above 2^53. So a Node.js app that holds a 17 to 19 digit
+      card as a number writes other digits, and those can stay in clear. The
+      README tells users to keep cards as strings.
+    - **`.` is a card separator.** It is used the same way in the whole
+      number, like a space and `-`. With `.` the groups have 4 digits and a
+      last group of 1 to 4, or the forms 4-6-5 and 4-6-4. So prices,
+      decimals, versions, IP addresses, and dotted dates do not match.
+    - **More brands.** The brands add Maestro (50, 56 to 58, 6304, 6759,
+      6761 to 6763, 13 to 19 digits), RuPay (60, 65, 508, and 81 and 82
+      with 16 digits only), Mir (2200 to 2204), Discover 644 to 649, and
+      InterPayment 636. Verve, Elo, and Dankort fall in these ranges. No
+      brand starts with 0, 1, 7, or 9, so Troy 9792 is not matched. About 1
+      in 450 random 16-digit IDs starts with 81 or 82 and has a valid Luhn
+      digit, and these IDs are masked. A masked ID only changes the capture,
+      but a card in clear is a PCI DSS breach. A 12-digit Maestro card is
+      not matched, because 12-digit IDs are common.
+    - **Prefilter fix.** The prefilter read only the start of a run of
+      digits and separators, so it missed a card after a word of digits
+      (`qty 1 4111 1111 1111 1111`). It now reads each word start after a
+      space, and it skips runs shorter than 13 bytes. `has_any` on a
+      189-byte record went from 110 to 114 ns to 115 to 117 ns. On a 10 KB
+      record it went from 10.4 to 10.7 us to 8.8 to 9.1 us (M1 Ultra,
+      release, best of 7).
+    - **`port` reviews what it writes.** `port` already wrote through the
+      scan of `keep`. Now it also prints the stored fields that `keep`
+      prints, and its JSON output has `fields`. The `--answer` help names
+      the database read where seeded replay stopped. Tests:
+      `trial_11_dotted_cards_and_more_brands_are_found`,
+      `trial_11_a_card_as_a_json_number_is_found`,
+      `trial_11_card_forms_are_masked_in_the_capture`,
+      `trial_11_card_forms_are_masked_in_the_journal`,
+      `a_card_after_a_word_of_digits_is_found`,
+      `every_card_form_is_refused`, and
+      `a_port_refuses_card_numbers_and_lists_the_stored_fields`.
