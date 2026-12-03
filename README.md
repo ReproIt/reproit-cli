@@ -121,7 +121,10 @@ the output to expect. Rust works the same way with `reproit` in place of
    `seal` writes a sealed test object, reads it back, and deletes it. It
    fails when `public_key` is not set or not valid. `unseal` opens that
    object with `REPROIT_PRIVATE_KEY`. When the variable is not set, the line
-   is `unseal  not tested: REPROIT_PRIVATE_KEY is not set`.
+   is `unseal  not tested: REPROIT_PRIVATE_KEY is not set`. For an `s3`,
+   `gcs`, or `azure` sink, the output then shows the bucket lifecycle rule
+   that expires old captures, and the command that applies it (see
+   "Retention and deletion").
 
 3. Start the app as usual (`node server.js`). The first line is the sink
    test of the running app:
@@ -483,10 +486,11 @@ disk is full), the warning says
 `the spool cannot take captures: captures are dropped` instead. When the
 sink works again and the spool is empty, it prints
 `reproit: uploads to the sink work again, N spooled captures sent`. The app
-and `reproit run` share the spool, so the process that sent the spooled
-captures prints the number, and a process that sent none prints the line
-without it. When the spool is full, it prints one warning and drops the
-oldest captures.
+and `reproit run` share the spool. Only the app sends the spooled captures,
+so one outage gives one warning. When several app processes share the
+spool, the process that sent the spooled captures prints the number, and a
+process that sent none prints the line without it. When the spool is full,
+it prints one warning and drops the oldest captures.
 
 To keep crashes that kill the process, start the app with the supervisor.
 It reports the crash at once, with the signal or exit code and the memory
@@ -494,16 +498,38 @@ use. Without it, the app reports the crash at its next start, as
 `crashed:unknown` (see "What leaves your server"). Each crash gives at most
 one capture per crash group per minute. The limit holds across restarts
 when the journal directory stays, for example with `restart: on-failure`.
-npm does not put `reproit` on `PATH`, so add `node_modules/.bin` to it:
+npm does not put `reproit` on `PATH`, so add `node_modules/.bin` to it.
+The app user must be able to write the journal directory. When the app does
+not run as root, make the directory and give it to the app user:
 
 ```dockerfile
 WORKDIR /app
 ENV PATH=/app/node_modules/.bin:$PATH
+ENV REPROIT_JOURNAL_DIR=/var/reproit
+RUN mkdir -p /var/reproit && chown node:node /var/reproit
+USER node
 CMD ["reproit", "run", "--", "node", "server.js"]
 ```
 
+Mount a volume at `/var/reproit` to keep the journal and the crash limit
+across restarts. A new named volume takes the owner of the directory in the
+image. A directory that the app cannot write gives one warning, and the app
+runs with no journal and no crash capture.
+
 Do not use `npx` in `CMD`. It does not pass `SIGTERM` on, so the uploads
 cannot drain when the container stops.
+
+Each crash that the supervisor sees gives one line, also when it gives no
+capture, for example:
+
+```text
+reproit run: the app ended with SIGKILL: 1 crash capture, 15 held back by the crash limit (one capture per crash group per minute)
+reproit run: the app ended with SIGKILL: no operation was in flight, so there is no crash capture
+```
+
+When a process ended with no supervisor, or the whole container was killed,
+the next start prints the same summary once, for example `reproit: an
+earlier process ended without a clean exit: 1 crash capture`.
 
 The supervisor exits with the exit code of the app, or with 128 + N when
 signal N ends the app. When the supervisor itself is killed, for example by
@@ -782,8 +808,10 @@ cannot be replaced, so `keep` refuses such a check.
 **Retention and deletion:**
 
 - A capture in the sink expires after 30 days (`[sink] retention_days`, at
-  most 365). `reproit init` prints the bucket lifecycle rules for S3, GCS,
-  and Azure. `reproit prune` deletes expired captures from any sink.
+  most 365). When `[sink] kind` is `s3`, `gcs`, or `azure`, `reproit init`
+  and `reproit init --check` print the bucket lifecycle rules. `init` writes
+  no `kind`, so run `reproit init --check` after you set the sink. `reproit
+  prune` deletes expired captures from any sink.
 - While a triage group is open, its failures do not expire with the
   retention days. They move from `captures/` to `triaged/` in the sink. When
   you set the group to `fixed` or `ignored` with `reproit triage <identity>
