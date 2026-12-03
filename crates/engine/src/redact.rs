@@ -36,6 +36,7 @@ mod hash;
 mod journal;
 pub mod json_text;
 pub mod mask_match;
+mod outcome;
 pub mod pii;
 mod shape;
 pub(crate) mod sql;

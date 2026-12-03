@@ -18,13 +18,14 @@ use std::process::ExitCode;
 use std::sync::LazyLock;
 
 use regex::Regex;
-use reproit_engine::compare::ReplayEnd;
+use reproit_engine::buffer;
+use reproit_engine::compare::{self, ReplayEnd};
 use reproit_engine::minimize::corpus_key;
 use reproit_engine::redact::pii::{self, RESERVED_DOMAINS};
 use reproit_engine::redact::{is_masked, random_forms};
 use reproit_record::effect::{is_secret_header, is_secret_name};
 use reproit_record::limits::{KEPT_CHECKS, MINIMIZER_REPLAYS};
-use reproit_record::{Body, Capture, Input, Label, Verdict};
+use reproit_record::{Body, Capture, Input, Label, Outcome, Verdict};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -86,14 +87,15 @@ pub fn keep_one(replay: &Replay, id: &str, shrink: bool) -> Result<KeepReport, C
     if capture.wanted
         && let ReplayEnd::Outcome { outcome, .. } = &end
     {
-        (capture.expected, capture.wanted) = (outcome.clone(), false);
+        capture.wanted = false;
+        set_expected(&mut capture, outcome);
     }
     // The verdict the kept check must hold from now on.
     let holds = match (capture.label, comparison.verdict, &end) {
         (Label::Success, Verdict::Same, _) => Verdict::Same,
         (Label::Failure, Verdict::StillFails, _) => Verdict::StillFails,
         (label, Verdict::Changed | Verdict::Fixed, ReplayEnd::Outcome { outcome, .. }) => {
-            capture.expected = outcome.clone();
+            set_expected(&mut capture, outcome);
             if label == Label::Failure {
                 Verdict::Fixed
             } else {
@@ -150,6 +152,29 @@ pub fn keep_one(replay: &Replay, id: &str, shrink: bool) -> Result<KeepReport, C
         prefix_after: capture.prefix.len(),
         answered: answer::answered(&capture),
     })
+}
+
+/// Stores the replayed `outcome` as the expected one, masked as record
+/// masks it. The replayed app can make a value that record masks (a time
+/// that passes the Luhn check, decision 179), and a kept check is committed.
+/// The masks come from the redactor that compare uses: with the key that
+/// made the capture's masks, they are the masks record makes, and later
+/// replay compares them exactly. Without that key (CI with no
+/// `REPROIT_REDACT_KEY`), a new mask is from a key of this process only, so
+/// the capture no longer names a key, and each mask matches any value that
+/// redaction masks (decision 158).
+fn set_expected(capture: &mut Capture, outcome: &Outcome) {
+    let same_key = compare::masker(capture).is_some();
+    let redactor = buffer::rules_redactor();
+    let (masked, subjects) = redactor.redact_outcome(outcome.clone(), random_forms(capture));
+    let new_masks = masked.headers != outcome.headers || masked.body != outcome.body;
+    if same_key {
+        let all: BTreeSet<String> = capture.subjects.iter().cloned().chain(subjects).collect();
+        capture.subjects = all.into_iter().collect();
+    } else if new_masks {
+        capture.mask_key = None;
+    }
+    capture.expected = masked;
 }
 
 fn print_report(report: &KeepReport) {
@@ -473,6 +498,47 @@ mod tests {
         assert!(room_for_another(KEPT_CHECKS - 1));
         assert!(!room_for_another(KEPT_CHECKS));
         assert!(!room_for_another(KEPT_CHECKS + 1));
+    }
+
+    /// Regression: keep of a `fixed` failure or a `changed` success stored
+    /// the raw replayed outcome, and a time that passes the Luhn check made
+    /// keep refuse it as a card number. Without the key that made the
+    /// capture's masks, the new mask is from this process only, so the
+    /// capture stops naming the key.
+    #[test]
+    fn a_new_expected_outcome_is_masked_before_the_scan() {
+        const STAMP: u64 = 1_796_315_793_713;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/todo-axum/reproit/kept");
+        let path = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
+        let text = std::fs::read_to_string(path.path()).unwrap();
+        let mut capture = reproit_record::decode_capture(text.as_bytes()).unwrap();
+        let other_key = Some("0123456789abcdef".to_owned());
+        let body = |value: Value| Body::Json { value };
+        let plain = Outcome::new(200, vec![], body(serde_json::json!({"n": 1})), None);
+        capture.mask_key = other_key.clone();
+        set_expected(&mut capture, &plain);
+        assert_eq!(capture.mask_key, other_key, "no new mask, so the key stays");
+        assert_eq!(capture.expected.body, plain.body);
+        let stamped = serde_json::json!({"at": STAMP, "text": STAMP.to_string(), "n": 1});
+        let replayed = Outcome::new(200, vec![], body(stamped), None);
+        set_expected(&mut capture, &replayed);
+        assert_eq!(capture.mask_key, None);
+        let Body::Json { value } = &capture.expected.body else {
+            panic!("{:?}", capture.expected.body);
+        };
+        assert!(is_masked(value["at"].as_str().unwrap()), "{value}");
+        assert!(is_masked(value["text"].as_str().unwrap()), "{value}");
+        assert_eq!(findings(&capture).unwrap(), Vec::<String>::new());
+        // The next check: the same time is the same, a real change is found.
+        let masker = compare::masker(&capture);
+        let difference = |now: &Outcome| {
+            reproit_engine::compare::difference(&capture.expected, now, &[], masker)
+        };
+        assert_eq!(difference(&replayed), None);
+        let changed = serde_json::json!({"at": STAMP, "text": STAMP.to_string(), "n": 2});
+        let changed = Outcome::new(200, vec![], body(changed), None);
+        assert_eq!(difference(&changed).unwrap(), "$.n: 1 became 2");
     }
 
     fn findings_in(text: &str) -> Vec<String> {
