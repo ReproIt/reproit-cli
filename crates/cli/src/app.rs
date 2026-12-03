@@ -244,7 +244,7 @@ fn drive_seeded(
     }
     let mut operations: Vec<&Operation> = driven(capture).chain([&capture.target]).collect();
     operations.sort_by_key(|operation| operation.span.map(|span| span.start_us));
-    server.keep_order(&operations);
+    server.keep_order(seeding.order());
     let mut running: Vec<&Operation> = Vec::new();
     let (mut target, mut result) = (None, Ok(()));
     // Before the next operation starts, the running ones that do not overlap

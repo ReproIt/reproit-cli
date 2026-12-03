@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use reproit_engine::matcher::Matcher;
 use reproit_engine::serve::ReplayServer;
+use reproit_engine::turns::Turns;
 use reproit_record::encode::decode_capture;
 use serde_json::json;
 
@@ -36,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let operations: Vec<_> = capture.prefix.iter().chain([&capture.target]).collect();
     let mut outcomes = Vec::new();
     if how == "together" {
-        server.keep_order(&operations);
+        server.keep_order(Turns::of(&operations).order());
         for operation in &operations {
             control.start(operation)?;
         }

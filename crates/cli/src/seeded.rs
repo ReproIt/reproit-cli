@@ -8,7 +8,8 @@
 //! sandbox and reaches the servers only through relays on Unix sockets in
 //! the replay directory. After its startup the CLI writes the recorded state,
 //! then runs the operations, the ones that overlapped at the same time. A
-//! capture with overlap runs `SEEDED_RUNS` times.
+//! capture with overlap runs `SEEDED_RUNS` times, and each run after the
+//! first moves the calls whose live result differed (`Turns`, decision 178).
 
 use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
@@ -23,8 +24,9 @@ use reproit_engine::seed::{Plan, Recorded, SCHEMA_QUERY, Schema};
 use reproit_engine::serve::{
     ENV_SEEDED_DATABASE, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS, SeededCalls,
 };
+use reproit_engine::turns::Turns;
 use reproit_record::limits::{SEEDED_RUNS, SEEDED_TIME};
-use reproit_record::{Capture, Verdict, config};
+use reproit_record::{Capture, OperationId, Verdict, config};
 
 use crate::app::{self, Replay};
 use crate::error::CliError;
@@ -57,10 +59,13 @@ pub fn check(
         output(&mut migrate, "", "[seeded] migrate")?;
     }
     let runs = if overlaps(capture) { SEEDED_RUNS } else { 1 };
+    let operations: Vec<_> = app::driven(capture).chain([&capture.target]).collect();
+    let mut turns = Turns::of(&operations);
     let started = Instant::now();
     let (mut passed, mut last) = (0, None);
     while passed < runs && started.elapsed() < SEEDED_TIME {
-        let (end, mut comparison) = one_run(replay, capture, &servers, &recorded, passed)?;
+        let seeded = (&servers, &recorded, &mut turns);
+        let (end, mut comparison) = one_run(replay, capture, seeded, passed)?;
         passed += 1;
         if !matches!(comparison.verdict, Verdict::Fixed | Verdict::Same) {
             comparison.detail = format!("{} (seeded run {passed} of {runs})", comparison.detail);
@@ -97,8 +102,7 @@ fn overlaps(capture: &Capture) -> bool {
 fn one_run(
     replay: &Replay,
     capture: &Capture,
-    servers: &Servers,
-    recorded: &Recorded,
+    (servers, recorded, turns): (&Servers, &Recorded, &mut Turns),
     index: usize,
 ) -> Result<(ReplayEnd, Comparison), CliError> {
     let database = format!("run{index}");
@@ -113,9 +117,11 @@ fn one_run(
         relays: Vec::new(),
         seeded: None,
         calls: SeededCalls::default(),
+        order: turns.order(),
     };
     let (end, comparison, _) = replay.run(capture, Some(&mut run))?;
     let Run { seeded, calls, .. } = run;
+    turns.learn(&calls.calls);
     let incomplete = match seeded {
         Some(Err(reason)) => return Err(CliError::Replay(format!("seeded replay: {reason}"))),
         _ if calls.overflow => Some("the replay made more live calls than the seeded limit".into()),
@@ -158,6 +164,8 @@ pub struct Run<'a> {
     /// What `seed` wrote, or why it failed.
     seeded: Option<Result<(Schema, Plan), String>>,
     calls: SeededCalls,
+    /// The order of the live state calls in this run (`Turns::order`).
+    order: Vec<(OperationId, usize)>,
 }
 
 impl Run<'_> {
@@ -204,6 +212,11 @@ impl Run<'_> {
         let result = seeded.as_ref().map(|_| ()).map_err(Clone::clone);
         self.seeded = Some(seeded);
         result
+    }
+
+    /// The order of the live state calls in this run.
+    pub fn order(&self) -> Vec<(OperationId, usize)> {
+        self.order.clone()
     }
 
     /// Takes the live calls of the replay when it ends.

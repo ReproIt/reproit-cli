@@ -195,13 +195,13 @@ struct Shared {
 /// calls an operation makes does not wait: see `Order::may_run`.
 pub const TURN_WAIT: Duration = Duration::from_secs(2);
 
-/// Seeded replay: the recorded order of the database and cache calls of the
-/// operations that replay drives. A live call waits until the calls recorded
+/// Seeded replay: the order of the database and cache calls of the
+/// operations that replay drives (`turns`). A live call waits until the calls
 /// before it in other operations are done, so a race happens again the way
-/// it happened in production (decision 104).
+/// it happened in production (decisions 104 and 178).
 #[derive(Default)]
 struct Order {
-    /// (operation, index among its state calls), in recorded completion order.
+    /// (operation, index among its state calls), in the order of this run.
     calls: Vec<(OperationId, usize)>,
     /// Turns asked per operation. Asking for call `k` means call `k - 1` is done.
     asked: HashMap<OperationId, usize>,
@@ -331,22 +331,10 @@ impl ReplayServer {
         self.shared.divergences.lock().is_ok_and(|d| d.at_state)
     }
 
-    /// Seeded replay: live state calls keep their recorded order, if recorded.
-    pub fn keep_order(&self, operations: &[&Operation]) {
-        let mut calls = Vec::new();
-        for operation in operations {
-            let effects = operation.effects.iter();
-            // An answered read has no recorded time: the app makes it live.
-            let state = effects.filter(|e| is_ordered_state_call(&e.call) && !e.answered);
-            for (index, effect) in state.enumerate() {
-                let Some(at) = effect.at_us else { return };
-                calls.push((at, operation.id.clone(), index));
-            }
-        }
-        calls.sort_by_key(|(at, ..)| *at);
-        let calls = calls.into_iter().map(|(_, id, index)| (id, index));
-        if let Ok(mut order) = self.shared.order.lock() {
-            order.calls = calls.collect();
+    /// Seeded replay: live state calls run in `order` (`Turns::order`).
+    pub fn keep_order(&self, order: Vec<(OperationId, usize)>) {
+        if let Ok(mut kept) = self.shared.order.lock() {
+            kept.calls = order;
         }
     }
 
@@ -797,7 +785,7 @@ mod tests {
         );
         let capture = capture_with(http_input("GET", "/", Value::Null), vec![], Value::Null);
         let server = ReplayServer::bind(&path, "t".into(), Matcher::new(&capture)).unwrap();
-        server.keep_order(&[&a, &b, &c]);
+        server.keep_order(crate::turns::Turns::of(&[&a, &b, &c]).order());
         let client = Arc::new(ReplayClient::connect(&path, "t", "test", "0").unwrap());
         let (sent, events) = channel();
         let run = |id: OperationId, turns: usize| {

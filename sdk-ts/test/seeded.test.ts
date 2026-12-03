@@ -372,7 +372,10 @@ void test("seeded turns do not use up the libuv pool", { skip: SKIP }, async () 
 });
 
 // Trial 9: on the code that recorded a race, `check --seeded` must give
-// `still_fails`. The trial app diverged in run 1, so it could not.
+// `still_fails`. The trial app diverged in run 1, so it could not. On a
+// loaded host the replies came out of the database order, and the race did
+// not occur in any of the 20 runs until the runs learned the order
+// (decision 178).
 void test("seeded replay of a recorded race still fails", { skip: SKIP }, async () => {
   const cli = join(target, "debug", `reproit${exe}`);
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
@@ -401,14 +404,16 @@ void test("seeded replay of a recorded race still fails", { skip: SKIP }, async 
       return (await fetch(`http://127.0.0.1:${port}/orders`, { method: "POST", headers, body })).status;
     };
     const statuses = await Promise.all(Array.from({ length: 8 }, order));
-    assert.ok(statuses.every((status) => status === 201), `statuses ${statuses.join(",")}`);
+    // On a loaded host, an order can read the stock after three others took
+    // it and answer 409. The fixture makes four orders take it.
+    assert.ok(statuses.every((status) => status === 201 || status === 409), `statuses ${statuses.join(",")}`);
     const folder = join(dir, ".reproit", "captures");
     for (let attempt = 0; attempt < 200 && !failure; attempt += 1) {
       const files = existsSync(folder) ? readdirSync(folder) : [];
       failure = files.find((f) => f.startsWith("f-") && f.endsWith(".json"))?.slice(0, -5) ?? "";
       if (!failure) await pause(50);
     }
-    assert.ok(failure, "the race made a failure capture");
+    assert.ok(failure, `the race made a failure capture (statuses ${statuses.join(",")})`);
   } finally {
     child.kill();
   }

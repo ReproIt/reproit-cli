@@ -1,8 +1,9 @@
 //! What happens to a capture, in flow order. Record mode, in the app:
 //! `buffer`, `disk`, `journal`, `memory`, `redact`, `sample`, `sink`, and `wanted`
 //! (requests that `reproit want` asks for). Replay, between the CLI and the
-//! app: `serve`, `matcher`, `timers`, `compare`, and `minimize`. Root cause,
-//! from stored captures only: `diff`. Each module says what it does.
+//! app: `serve`, `matcher`, `timers`, `compare`, `minimize`, and for seeded
+//! replay `seed` and `turns`. Root cause, from stored captures only: `diff`.
+//! Each module says what it does.
 
 pub mod buffer;
 mod crash_limit;
@@ -23,6 +24,7 @@ pub mod compare;
 pub mod diff;
 pub mod minimize;
 pub mod seed;
+pub mod turns;
 
 #[cfg(test)]
 pub(crate) mod test_support {
