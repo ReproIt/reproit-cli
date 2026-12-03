@@ -34,6 +34,7 @@ use self::journal::Journaled;
 
 mod hash;
 mod journal;
+pub mod json_text;
 pub mod pii;
 pub(crate) mod sql;
 
@@ -281,8 +282,19 @@ impl Redactor {
                 // A signed token is a credential, and a password hash can be cracked.
                 let secret = |op: &str| op.ends_with("_sign") || op.ends_with("_hash");
                 let signed = matches!(call, Call::Crypto { op, .. } if secret(op));
-                if let Call::Database { sql, params } = call {
-                    self.mask_params(sql, params, secrets);
+                match call {
+                    Call::Database { sql, params } => {
+                        self.mask_params(sql, params, secrets);
+                        for param in params.iter_mut() {
+                            self.mask_json_texts(param, secrets);
+                        }
+                    }
+                    Call::Cache { args, .. } => {
+                        for arg in args.iter_mut() {
+                            self.mask_json_texts(arg, secrets);
+                        }
+                    }
+                    _ => {}
                 }
                 if let Some(output) = result.pointer_mut("/ok/output").filter(|_| signed) {
                     self.mask_value(output, secrets);
@@ -292,6 +304,7 @@ impl Redactor {
                         self.mask_subject(f, secrets);
                     });
                     self.visit_result_fields(rows, &mut |found| self.mask_value(found, secrets));
+                    self.mask_json_texts(rows, secrets);
                 });
             }
         }
@@ -348,9 +361,13 @@ impl Redactor {
     fn mask_body(&self, body: &mut Body, secrets: &mut Secrets) {
         match body {
             Body::Json { value } => self.mask_json(value, secrets),
-            // A form body has the shape of a query.
-            Body::Text { text } if !text.contains(char::is_whitespace) => {
-                *text = self.mask_pairs(text, secrets);
+            // Text that is not JSON and has no space is a form body, which
+            // has the shape of a query.
+            Body::Text { text } => {
+                let json = self.mask_json_text(text, secrets);
+                if !json && !text.contains(char::is_whitespace) {
+                    *text = self.mask_pairs(text, secrets);
+                }
             }
             _ => {}
         }
@@ -361,6 +378,7 @@ impl Redactor {
             path.visit_mut(value, &mut |found| self.mask_subject(found, secrets));
         }
         secret_strings(value, false, &mut |found| self.mask_value(found, secrets));
+        self.mask_json_texts(value, secrets);
     }
 
     fn mask_url(&self, url: &mut String, secrets: &mut Secrets) {

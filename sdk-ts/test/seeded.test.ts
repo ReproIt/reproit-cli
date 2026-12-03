@@ -422,3 +422,69 @@ void test("seeded replay of a recorded race still fails", { skip: SKIP }, async 
   assert.equal(verdict?.verdict, "still_fails", result.stdout + result.stderr);
   assert.equal(verdict.seeded, true);
 });
+
+// Adoption trial 11: with a `$.name` rule, the name of a pg row was masked,
+// but the same row cached as JSON text in Redis kept `"name":"Mug"` in clear.
+// Replay gave the app the masked row, so its cache write differed from the
+// recording, and `check` gave `incomplete (seeded)` on the code that
+// recorded the failure. The rule now masks the value inside JSON text too,
+// with the bytes that `JSON.stringify` of the masked row gives.
+void test("a field rule masks a value inside cached JSON text, and replay stays exact", { skip: SKIP }, async () => {
+  const cli = join(target, "debug", `reproit${exe}`);
+  assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
+  const dir = projectWithApp(["pg", "redis"]);
+  const app = join(dir, "test", "fixtures", "cached.ts");
+  const config = `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n[redact]\nfields = ["$.name"]\n${localSink}`;
+  writeFileSync(join(dir, "reproit.toml"), config);
+  const port = await freePort();
+  const env = {
+    ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record",
+    DATABASE_URL: `postgres://reproit@127.0.0.1:${pgPort}/reproit`, REDIS_URL: `redis://127.0.0.1:${redisPort}`,
+  };
+  const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
+  const folder = join(dir, ".reproit", "captures");
+  let failure = "";
+  try {
+    let statuses: number[] = [];
+    for (let attempt = 0; attempt < 100 && statuses.length === 0; attempt += 1) {
+      try {
+        for (const path of ["/mugs/1", "/mugs/1/label"]) statuses.push((await fetch(`http://127.0.0.1:${port}${path}`)).status);
+      } catch {
+        statuses = [];
+        await pause(100);
+      }
+    }
+    assert.deepEqual(statuses, [200, 500]);
+    for (let attempt = 0; attempt < 200 && !failure; attempt += 1) {
+      const files = existsSync(folder) ? readdirSync(folder) : [];
+      failure = files.find((f) => f.startsWith("f-") && f.endsWith(".json"))?.slice(0, -5) ?? "";
+      if (!failure) await pause(50);
+    }
+    assert.ok(failure, "the label request made a failure capture");
+  } finally {
+    child.kill();
+  }
+  // The name is never in clear: not in the row, the cache write, or the read.
+  const text = await readCapture(join(folder, `${failure}.json`));
+  assert.ok(!/\bMug\b/.test(text), "the capture holds the name in clear");
+  const capture = JSON.parse(text) as Capture;
+  type CacheEffect = Effect & { call: { command?: string; args?: string[] } };
+  const all = [...capture.prefix, capture.target].flatMap((op) => op.effects) as CacheEffect[];
+  const set = all.find((e) => e.kind === "cache" && e.call.command === "SET");
+  const written = set?.call.args?.[1] ?? "";
+  assert.match(written, /^\{"id":1,"name":"redacted-[0-9a-f]{32}","price_cents":1200,"stock":null\}$/);
+  const read = all.find((e) => e.kind === "cache" && e.call.command === "GET" && typeof e.result.ok === "string");
+  assert.equal(read?.result.ok, written, "the cached read holds the same mask as the write");
+
+  const check = (...args: string[]): string => {
+    const result = spawnSync(cli, ["check", "--json", ...args, failure], { cwd: dir, encoding: "utf8" });
+    const [verdict] = JSON.parse(result.stdout || "[]") as { verdict: string; seeded: boolean }[];
+    assert.ok(verdict, result.stdout + result.stderr);
+    return `${verdict.verdict} ${verdict.seeded ? "seeded" : "plain"}`;
+  };
+  assert.equal(check(), "still_fails plain");
+  assert.equal(check("--seeded"), "still_fails seeded");
+  writeFileSync(join(dir, "fixed"), "");
+  assert.equal(check(), "fixed plain");
+  assert.equal(check("--seeded"), "fixed seeded");
+});

@@ -181,6 +181,10 @@ impl Journaled {
         };
         for name in rules.fields.iter().filter_map(JsonPath::last_field) {
             patterns.insert(json_text(name), Found::Field);
+            // The key inside JSON text in a string (a cached row). Only a
+            // parse finds its value there.
+            let escaped = json_text(&json_text(name));
+            patterns.insert(escaped[1..escaped.len() - 1].to_owned(), Found::Name);
             // A column in SQL text names a positional parameter.
             for column in [
                 name.to_owned(),
