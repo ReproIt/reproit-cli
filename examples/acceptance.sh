@@ -12,7 +12,8 @@
 #    private key fails.
 # 3. An injected SDK fault never changes an app response.
 # 4. Keep the three planted failures and one success per route. keep shrinks
-#    each one, and it refuses a capture with an unredacted email.
+#    each one. Redaction masks an email by its shape, and keep refuses a
+#    capture with a value that looks like a key.
 # 5. Stop every service. Replay works with no database, network, or secrets:
 #    still_fails before each fix, fixed after it, same for successes.
 # 6. A behavior change is changed until kept. A new call that is not a
@@ -73,6 +74,9 @@ build_app
 
 export EMAIL="acceptance-$RANDOM@example.test" PASSWORD="acceptance-password-1"
 LEAK_ADDRESS="alice.leak@mailbox.org"
+# A test-mode API token made for this run: redaction masks no such shape, so
+# only the keep scan can stop it.
+LEAK_KEY="sk_test_$(openssl rand -hex 12)"
 start_app record "$PORT"
 BUG_A_STATUS=500 BUG_C_STATUS=500 /bin/bash "$EXAMPLES/smoke.sh" "http://127.0.0.1:$PORT" >/dev/null
 sleep 2
@@ -84,7 +88,7 @@ TOKEN="$(curl -s -H 'Content-Type: application/json' \
   --data "$(printf '{"email":"%s","password":"%s"}' "$EMAIL" "$PASSWORD")" \
   "http://127.0.0.1:$PORT/login" | jq -r .token)"
 curl -s -o /dev/null -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  --data "{\"title\":\"write to $LEAK_ADDRESS\"}" "http://127.0.0.1:$PORT/todos"
+  --data "{\"title\":\"write to $LEAK_ADDRESS with key $LEAK_KEY\"}" "http://127.0.0.1:$PORT/todos"
 sleep 2
 stop_app
 "$REPROIT" list --json > "$WORK/list.json"
@@ -156,12 +160,14 @@ LIST_TODOS="$(capture_id "GET /todos" 200 success)"
 pass "kept one success per route:$SUCCESSES"
 
 LEAK="$(capture_id "POST /todos" 201 success 1)"
+grep -qF "$LEAK_ADDRESS" "$WORK/opened/$LEAK.json" && fail "$LEAK holds the email $LEAK_ADDRESS"
+grep -qF "$LEAK_KEY" "$WORK/opened/$LEAK.json" || fail "$LEAK does not hold the key-shaped value"
 if "$REPROIT" keep --no-build "$LEAK" > "$WORK/leak.txt" 2>&1; then
-  fail "keep accepted a capture with the unredacted address $LEAK_ADDRESS"
+  fail "keep accepted a capture with the key-shaped value $LEAK_KEY"
 fi
-grep -q "email" "$WORK/leak.txt" || fail "keep refused $LEAK for another reason: $(cat "$WORK/leak.txt")"
-grep -rqF "$LEAK_ADDRESS" reproit/kept && fail "a kept check holds $LEAK_ADDRESS"
-pass "keep refused $LEAK, which holds an unredacted email"
+grep -q "API token" "$WORK/leak.txt" || fail "keep refused $LEAK for another reason: $(cat "$WORK/leak.txt")"
+grep -rqF "$LEAK_KEY" reproit/kept && fail "a kept check holds $LEAK_KEY"
+pass "redaction masked the email in $LEAK by its shape, and keep refused its key-shaped value"
 cp -R reproit/kept "$WORK/kept"
 
 # --- 5. Offline: no database, network, or secrets ------------------------------
