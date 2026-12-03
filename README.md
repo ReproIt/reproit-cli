@@ -456,8 +456,9 @@ spooled captures it sent. When the spool is full, it prints one warning and
 drops the oldest captures.
 
 To keep crashes that kill the process, start the app with the supervisor.
-Without it, such a crash gives no capture: the journal is encrypted with a
-key that only the ended process had (see "What leaves your server").
+It reports the crash at once, with the signal or exit code and the memory
+use. Without it, the app reports the crash at its next start, as `crashed`
+(see "What leaves your server").
 npm does not put `reproit` on `PATH`, so add `node_modules/.bin` to it:
 
 ```dockerfile
@@ -473,7 +474,7 @@ The supervisor exits with the exit code of the app, or with 128 + N when
 signal N ends the app. When the supervisor itself is killed, for example by
 `SIGKILL`, the app ends too (on Linux), and the container exits with 137, so
 `restart: on-failure` starts it again. The requests that ran at that time give
-no capture, because the journal key ended with the supervisor.
+a `crashed` capture at the next start.
 
 ## What leaves your server
 
@@ -491,11 +492,18 @@ no capture, because the journal key ended with the supervisor.
   `REPROIT_JOURNAL_KEY`, and never written to disk. So a copy of the file, a
   backup, or a volume snapshot shows only the file header (the revision, the
   runtime and SDK version, the process ID, the start time, and the memory
-  limit). The supervisor reads the
-  journal after a crash, and the app reads its own journal for `reproit
-  want`. Without the supervisor, each process makes its own key. A journal
-  that a process left behind cannot be read after the process ends: the next
-  start prints one line and reports no crash from it.
+  limit), and for each record its kind, the operation ID (`h12`, `h12/t3`, a
+  digest for an ID from a queue message), and the masks of its subjects.
+  The supervisor reads the journal after a crash, and the app reads its own
+  journal for `reproit want`. Without the supervisor, each process makes its
+  own key.
+- The header also holds the record key, sealed to `[sink] public_key`. When
+  the journal key is gone (no supervisor, or the container was killed with
+  the supervisor), the next start uploads the sealed records of each
+  unfinished request, with the sealed record key, as one sealed crash object.
+  Only `REPROIT_PRIVATE_KEY` opens it: `reproit list`, `check`, and the other
+  commands make the crash capture from it. Without `public_key`, the next
+  start prints one line, reports no crash, and deletes the journal.
 - The spool (`spool/` in the same directory, so `.reproit/journal/spool/` by
   default): at most 64 MiB of sealed captures that could not be uploaded
   yet. The SDK uploads them later and then deletes them. When it is full,
@@ -671,8 +679,10 @@ kept check that holds the mask, and the index. It prints each one and the
 count. It stops before it deletes anything when more than 100,000 captures
 hold the value. A capture recorded without the key, or with another key, has
 no index entry for the value: delete it by ID or let it expire. A crash
-capture or a `want` capture has no index entry for a phone number or an SSN
-that redaction found by its shape, because the journal holds only its mask.
+capture that the supervisor makes, or a `want` capture, has no index entry
+for a phone number or an SSN that redaction found by its shape, because the
+journal holds only its mask. A crash reported at the next start has one: the
+journal keeps the subject masks of each record in clear.
 
 ## Fix a bug
 
