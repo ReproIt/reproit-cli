@@ -692,14 +692,35 @@ It replaces these values everywhere in the capture:
 - Personal data with a known shape, in any text and with no rule: an email,
   a phone number in E.164 form (`+1 212 555 0199`) or a North American form
   (`(212) 555-0199`, `212-555-0199`, `212.555.0199`), a US Social
-  Security number (`078-05-1120`), and a payment card number: 13 to 19
-  digits, bare or in groups (`4111 1111 1111 1111`), with a card brand
-  prefix and a valid Luhn check digit. This includes free text such as a gift
-  message, SQL text, error messages, and URL-encoded values in a path, a URL,
-  or a form body (`carol%40corp.io`, `%2B1+212+555+0199`). Bare digit runs,
-  dates, times, UUIDs, prices, versions, and file names such as
-  `icon@2x.png` are not masked. `reproit keep` refuses a capture that
-  still holds a card number.
+  Security number (`078-05-1120`), and a payment card number. This includes
+  free text such as a gift message, SQL text, error messages, and
+  URL-encoded values in a path, a URL, or a form body (`carol%40corp.io`,
+  `%2B1+212+555+0199`). Bare digit runs, dates, times, UUIDs, prices,
+  versions, IP addresses, and file names such as `icon@2x.png` are not
+  masked.
+- A payment card number has 13 to 19 digits, a card brand prefix, and a
+  valid Luhn check digit. The brands are Visa, Mastercard, American Express,
+  Discover, JCB, Diners Club, UnionPay, Maestro, RuPay, Mir, Verve, Elo,
+  Dankort, and InterPayment. No brand starts with 0, 1, 7, or 9, so a
+  timestamp or an ID with those first digits is not masked. Only RuPay
+  starts with 8 (81 and 82, 16 digits). A card number is masked in each of
+  these forms:
+  - bare digits: `4111111111111111`
+  - groups with one separator, a space, `-`, or `.`:
+    `4111 1111 1111 1111`, `4111-1111-1111-1111`, `4111.1111.1111.1111`
+    (with `.`, groups of 4 digits, or `3782.822463.10005`)
+  - a JSON number: `{"pan": 4111111111111111}` becomes the mask, as a
+    string. An integer is read exactly. A JSON number with a fraction or
+    exponent (`4111111111111111.0`) counts when its value is a whole number.
+    When that value is above 2^53, its last digits are not exact, so the
+    brand prefix is enough and the Luhn digit is not checked.
+
+  A Maestro card of 12 digits is not masked, because 12-digit IDs are
+  common. JavaScript holds a number above 2^53 with changed last digits, so
+  a Node.js app that keeps a 17 to 19 digit card as a number writes other
+  digits, which can stay in clear. Keep card numbers as strings. `reproit
+  keep` and `reproit port` refuse a check that still holds a card number in
+  any of these forms.
 - A `[redact] fields` rule never masks the column names in a database
   result. So a rule for `$.name` masks the value of a `name` column, but
   not the word `name` as a key in a cached JSON value.
@@ -899,6 +920,12 @@ hides a recorded row. The verdict lists the read, for example
 code = $1)`. A write takes no answer, because seeded replay runs it against
 the seeded rows. A cache read takes no answer, because seeded replay gives a
 key that the capture never read no value, as an empty cache does.
+
+`port` writes the check to `reproit/kept/`, as `keep` does. It scans the
+check with the same scan and refuses a card number, a token, a key, or an
+unmasked value under a secret name. It lists the stored fields of the check,
+as `keep` does. A name or an address has no shape that a scan can find, so
+review the list before you commit.
 
 `reproit --help` and `reproit <command> --help` list every option. Agents can
 use the same operations through `reproit mcp`. The design and its decisions

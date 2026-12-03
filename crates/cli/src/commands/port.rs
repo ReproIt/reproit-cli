@@ -5,7 +5,9 @@
 //! in the capture, `--file` gives the whole edited capture). Changed calls
 //! get new call keys. `--answer` fills in a call that replay stopped at
 //! (decision 178). The ported check is kept only when replay accepts it,
-//! and it stores every change, so the reviewer sees the translation.
+//! and it stores every change, so the reviewer sees the translation. As
+//! `keep` does, port refuses a check that holds data that looks secret (a
+//! card number, a token, or a key) and prints the stored fields for review.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -42,8 +44,10 @@ pub struct Args {
     pub file: Option<PathBuf>,
     /// Answer the call where replay stopped: `--answer <call_key> <file>`.
     /// The file holds the result as a capture stores it, `{"ok": ...}` or
-    /// `{"error": ...}`. Only http and env calls take an answer. Give one
-    /// for each call. An answer never replaces a recorded call.
+    /// `{"error": ...}`. An http call, an env read, and a database read
+    /// where seeded replay stopped (`{"ok": {"rows": [...]}}`) take an
+    /// answer. Give one for each call. An answer never replaces a recorded
+    /// call.
     #[arg(long = "answer", num_args = 2, value_names = ["CALL_KEY", "FILE"])]
     #[serde(skip)]
     pub answers: Vec<String>,
@@ -59,6 +63,8 @@ pub struct PortReport {
     pub detail: String,
     pub changes: Vec<PortChange>,
     pub path: String,
+    /// The stored fields of the kept check, for review, as `keep` lists them.
+    pub fields: Vec<String>,
     /// The answered calls of the ported check.
     pub answered: Vec<String>,
 }
@@ -74,6 +80,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
             let (pointer, before, after) = (&change.pointer, &change.before, &change.after);
             println!("  {pointer}: {before} -> {after}");
         }
+        keep::print_fields(&report.fields);
     }))
 }
 
@@ -118,6 +125,8 @@ pub fn port_one(replay: &Replay, args: &Args) -> Result<PortReport, CliError> {
         from: original.id.clone(),
         changes: changes.clone(),
     });
+    // The same scan as `keep`: a port can add any value (an answer, a
+    // `--set`, or a whole file), so it refuses the same findings.
     let path = keep::write(replay.project, &ported)?.display().to_string();
     Ok(PortReport {
         id: ported.id.to_string(),
@@ -125,6 +134,7 @@ pub fn port_one(replay: &Replay, args: &Args) -> Result<PortReport, CliError> {
         detail,
         changes,
         path,
+        fields: keep::stored_fields(&ported),
         answered: answer::answered(&ported),
     })
 }

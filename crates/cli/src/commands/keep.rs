@@ -159,13 +159,20 @@ fn print_report(report: &KeepReport) {
     if after != before {
         println!("  minimized prefix: {before} -> {after} operations");
     }
+    print_fields(&report.fields);
+}
+
+/// The review list of a kept check. The scan cannot find a value with no
+/// shape (a name or an address), so a person reads the list before a
+/// commit. `port` prints it too.
+pub fn print_fields(fields: &[String]) {
     println!("  stored fields (review before you commit):");
-    for field in &report.fields {
+    for field in fields {
         println!("    {field}");
     }
 }
 
-fn stored_fields(capture: &Capture) -> Vec<String> {
+pub fn stored_fields(capture: &Capture) -> Vec<String> {
     let mut fields = Vec::new();
     for operation in capture.prefix.iter().chain([&capture.target]) {
         if let Input::Http {
@@ -268,9 +275,9 @@ fn scan(value: &Value) -> Vec<String> {
 fn scan_with(value: &Value, random: &BTreeSet<String>) -> Vec<String> {
     let mut findings = Vec::new();
     walk(value, "", JSON_POINTER, &mut |pointer, leaf| {
-        // A card number can also be a JSON number.
-        if let Some(number) = leaf.as_u64().map(|n| n.to_string())
-            && pii::find(&number).iter().any(|f| f.kind == pii::Kind::Card)
+        // A card number can also be a JSON number, as an integer or an f64.
+        if let Value::Number(number) = leaf
+            && pii::card_number(number).is_some()
         {
             findings.push(format!("  {pointer}: card number"));
         }
@@ -423,6 +430,50 @@ mod tests {
         let number = serde_json::json!({"pan": 5_555_555_555_554_444_u64});
         assert_eq!(scan(&number), ["  /pan: card number"]);
         assert_eq!(findings_in("order 1796286916351234"), Vec::<String>::new());
+    }
+
+    /// Regression (trial 11): keep accepted a dotted card, a Maestro card,
+    /// and the brands that the detector did not know.
+    #[test]
+    fn every_card_form_is_refused() {
+        let card = ["  : card number"];
+        for text in [
+            "4111.1111.1111.1111",
+            "6759649826438453",
+            "5018123456789014",
+            "6070123456789017",
+            "8170123456789012",
+            "2200123456789019",
+            "5060991234567895",
+            "6500021234567890127",
+            "6440123456789010",
+        ] {
+            assert_eq!(findings_in(text), card, "{text}");
+        }
+        let numbers = serde_json::json!({"a": 4_111_111_111_111_111_u64,
+            "b": 4_111_111_111_111_111.0_f64, "c": 6_759_649_826_438_453_u64});
+        assert_eq!(
+            scan(&numbers),
+            [
+                "  /a: card number",
+                "  /b: card number",
+                "  /c: card number"
+            ]
+        );
+        for text in [
+            "4111.11",
+            "4.1.1.1",
+            "203.0.113.45",
+            "1796286916351234",
+            "7012345678901232",
+            "9012345678901238",
+            "6759649826438454",
+        ] {
+            assert_eq!(findings_in(text), Vec::<String>::new(), "{text}");
+        }
+        let numbers = serde_json::json!({"price": 4111.11, "at_us": 1_796_286_916_351_234_u64,
+            "id": 7_012_345_678_901_232_u64, "neg": -4_111_111_111_111_111_i64});
+        assert_eq!(scan(&numbers), Vec::<String>::new());
     }
 
     #[test]

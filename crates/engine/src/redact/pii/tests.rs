@@ -456,3 +456,269 @@ fn trial_10_a_card_number_in_a_body_is_masked_in_the_capture() {
     assert!(!text.contains("5555555555554444"), "{text}");
     assert!(!text.contains("4111 1111 1111 1111"), "{text}");
 }
+
+/// Regression (trial 11): a dotted card and a Maestro card stayed in clear.
+#[test]
+fn trial_11_dotted_cards_and_more_brands_are_found() {
+    for text in [
+        // Dotted, in each grouping that a card has.
+        "4111.1111.1111.1111",
+        "4000.0000.0000.0000.006",
+        "3782.822463.10005",
+        "3056.930902.5904",
+        // Maestro, from the published prefixes and the general ranges.
+        "6759649826438453",
+        "6759649826430",
+        "5018123456789014",
+        "5020123456789010",
+        "5038123456789010",
+        "5893123456789014",
+        "6304123456782",
+        "6761123456789011",
+        "6762123456789010",
+        "6763123456789019",
+        "5612345678901230",
+        "5712345678901239",
+        "5812345678901238",
+        // RuPay, Mir, Verve, Discover 644 to 649, and InterPayment 636.
+        "6070123456789017",
+        "6522123456789011",
+        "8170123456789012",
+        "8270123456789011",
+        "5085123456789012",
+        "2200123456789019",
+        "2204123456789015",
+        "5060991234567895",
+        "6500021234567890127",
+        "6440123456789010",
+        "6490123456789019",
+        "6363123456789013",
+    ] {
+        assert_eq!(found(text), [(text, Kind::Card)], "{text}");
+        let json = serde_json::to_vec(&json!({"t": "end", "message": text})).unwrap();
+        assert!(has_any(&json), "{text}");
+    }
+    assert_eq!(
+        normal_form("4111.1111.1111.1111").as_deref(),
+        Some("4111111111111111")
+    );
+    for text in [
+        // Prices, decimals, versions, and IP addresses.
+        "4111.11",
+        "4111111111111.11",
+        "4.1.1.1",
+        "4.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1",
+        "203.0.113.45",
+        "255.255.255.255.255",
+        "2026.1201.0915.30",
+        // Groups that no card has, and mixed separators.
+        "411.11111.1111.1111",
+        "41111.111.1111.1111",
+        "4111.1111-1111.1111",
+        // Timestamps, and IDs that start with 1, 7, 8, or 9.
+        "1796286916351234",
+        "7012345678901232",
+        "9012345678901238",
+        "8312345678901237",
+        "81701234567890121",
+        // A wrong check digit, 12 digits, and prefixes that no brand has.
+        "6759649826438454",
+        "501812345673",
+        "2205123456789014",
+        "6600123456789016",
+        "5912345678901237",
+    ] {
+        assert_eq!(found(text), [], "{text}");
+        let json = serde_json::to_vec(&json!({"t": "end", "message": text})).unwrap();
+        assert!(!has_any(&json), "{text}");
+    }
+    // A decimal in text is no card. The prefilter of raw JSON cannot tell a
+    // string from a number, so it costs a parse.
+    assert_eq!(found("4111111111111111.5"), []);
+}
+
+/// A word of digits before a card in one run of digits and spaces: the
+/// prefilter looked only at the start of the run.
+#[test]
+fn a_card_after_a_word_of_digits_is_found() {
+    let text = "qty 1 4111 1111 1111 1111";
+    assert_eq!(found(text), [("4111 1111 1111 1111", Kind::Card)]);
+    let json = serde_json::to_vec(&json!({"note": text})).unwrap();
+    assert!(has_any(&json));
+}
+
+/// Regression (trial 11): `{"pan": 4111111111111111}` stayed in clear,
+/// because redaction read only strings.
+#[test]
+fn trial_11_a_card_as_a_json_number_is_found() {
+    use super::card_number;
+    let card = |json: &str| {
+        let number: serde_json::Number = json.parse().unwrap();
+        card_number(&number)
+    };
+    let pan = Some("4111111111111111".to_owned());
+    assert_eq!(card("4111111111111111"), pan);
+    assert_eq!(card("4111111111111111.0"), pan);
+    assert_eq!(card("4.111111111111111e15"), pan);
+    assert_eq!(
+        card("6759649826438453").as_deref(),
+        Some("6759649826438453")
+    );
+    // Above 2^53 an f64 has lost the last digits: the brand is enough.
+    assert_eq!(
+        card("6.011111111111111e18").as_deref(),
+        Some("6011111111111110656")
+    );
+    // An integer above 2^53 is exact, so it must have a valid Luhn digit.
+    assert_eq!(
+        card("6500021234567890127").as_deref(),
+        Some("6500021234567890127")
+    );
+    for json in [
+        "4111111111111112",
+        "-4111111111111111",
+        "4111111111111.5",
+        "1796286916351234",
+        "9.1e18",
+        "6e18",
+        "411111111111",
+        "4111.11",
+        "6500021234567890128",
+    ] {
+        assert_eq!(card(json), None, "{json}");
+    }
+    for record in [
+        r#"{"pan":4111111111111111}"#,
+        r#"{"pan":4111111111111111.0}"#,
+        r#"{"pan":4.111111111111111e15}"#,
+        r#"{"pan":4.111111111111111E+15}"#,
+        "[1,6759649826438453]",
+    ] {
+        assert!(has_any(record.as_bytes()), "{record}");
+    }
+    for record in [
+        r#"{"at_us":1796286916351234,"price":4111.11,"n":4.5e3}"#,
+        r#"{"pan":-4111111111111111,"x":4111111111111112}"#,
+        r#"{"v":"4.1.1.1","ip":"203.0.113.45","f":4111111111111.25}"#,
+    ] {
+        assert!(!has_any(record.as_bytes()), "{record}");
+    }
+}
+
+// Cards of the brands that trial 11 found missing: RuPay, Mir, Verve,
+// Discover 644 to 649, and InterPayment.
+const NEW_BRANDS: [&str; 5] = [
+    "8170123456789012",
+    "2200123456789019",
+    "5060991234567895",
+    "6440123456789010",
+    "6363123456789013",
+];
+
+fn trial_11_body() -> Value {
+    json!({"pan": 4_111_111_111_111_111_u64, "maestro": "6759649826438453",
+        "note": "or 5555.5555.5555.4444", "f": 6_011_111_111_111_117.0_f64,
+        "brands": NEW_BRANDS.join(", "), "qty": 3, "id": 1_796_286_916_351_234_u64})
+}
+
+#[test]
+fn trial_11_card_forms_are_masked_in_the_capture() {
+    let redactor = keyed();
+    let row = json!({"ok": {"rows": [{"pan": 4_111_111_111_111_111_u64, "n": 7}]}});
+    let call = Call::Database {
+        sql: "SELECT pan FROM cards WHERE id = $1".into(),
+        params: vec![json!(5_555_555_555_554_444_u64)],
+    };
+    let effect = Effect::new(0, call, row);
+    let capture = capture_with(
+        http_input("POST", "/orders", trial_11_body()),
+        vec![effect],
+        Value::Null,
+    );
+    let redacted = redactor.redact(capture);
+    let text = text_of(&redacted);
+    for value in [
+        "4111111111111111",
+        "6759649826438453",
+        "5555.5555.5555.4444",
+        "5555555555554444",
+        "6011111111111117",
+    ]
+    .iter()
+    .chain(&NEW_BRANDS)
+    {
+        assert!(!text.contains(value), "{value} leaked: {text}");
+    }
+    // The number becomes the mask of its digits, the same mask as its text.
+    let Input::Http {
+        body: Body::Json { value },
+        ..
+    } = &redacted.target.input
+    else {
+        panic!("{text}");
+    };
+    assert_eq!(value["pan"], json!(redactor.mask("4111111111111111")));
+    assert_eq!(
+        value["note"],
+        json!(format!("or {}", redactor.mask("5555555555554444")))
+    );
+    assert_eq!(
+        (value["qty"].clone(), value["id"].clone()),
+        (json!(3), json!(1_796_286_916_351_234_u64))
+    );
+    let effect = &redacted.target.effects[0];
+    assert_eq!(effect.result["ok"]["rows"][0]["pan"], value["pan"]);
+    assert_eq!(effect.result["ok"]["rows"][0]["n"], json!(7));
+}
+
+#[test]
+fn trial_11_card_forms_are_masked_in_the_journal() {
+    let redactor = keyed();
+    let row = json!({"ok": {"rows": [{"pan": 4_111_111_111_111_111_u64}]}});
+    let records = [
+        begin("POST /orders", "/orders", &trial_11_body()),
+        effect(
+            "database",
+            json!({"sql": "SELECT 1", "params": []}),
+            row.clone(),
+        ),
+        // A number that holds the known card in its digits is no card, and
+        // the record must stay valid JSON.
+        effect(
+            "database",
+            json!({"sql": "SELECT 1", "params": [94_111_111_111_111_111_u64]}),
+            row,
+        ),
+        r#"{"t":"end","id":"h1","status":200,"n":4.111111111111111e15}"#.to_owned(),
+    ];
+    let mut written = String::new();
+    for json in records {
+        let out = redactor.journal(json.as_bytes(), false).unwrap();
+        assert!(matches!(out, Cow::Owned(_)), "{json}");
+        let value = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
+        // Masking a mask changes nothing. A record that holds the digits of
+        // a known card inside a longer number is parsed again, because only
+        // the parse can tell a number from a string.
+        let again = redactor.journal(&out, false).unwrap();
+        assert_eq!(value(&again), value(&out), "{json}");
+        let parsed = redactor.journal(json.as_bytes(), true).unwrap();
+        assert_eq!(value(&out), value(&parsed), "{json}");
+        written.push_str(std::str::from_utf8(&out).unwrap());
+        written.push('\n');
+    }
+    for value in [
+        "\"4111111111111111",
+        ":4111111111111111",
+        "6759649826438453",
+        "5555.5555",
+        "6011111111111117",
+    ]
+    .iter()
+    .chain(&NEW_BRANDS)
+    {
+        assert!(!written.contains(value), "{value} leaked: {written}");
+    }
+    let mask = redactor.mask("4111111111111111");
+    assert_eq!(written.matches(&mask).count(), 4, "{written}");
+    assert!(written.contains("94111111111111111"), "{written}");
+}
