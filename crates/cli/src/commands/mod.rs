@@ -6,6 +6,7 @@ pub mod check;
 pub mod coverage;
 pub mod debug;
 pub mod diff;
+pub mod file_reads;
 pub mod fresh;
 pub mod init;
 pub mod keep;

@@ -52,7 +52,12 @@ middleware to your entry file. For Rust it makes the code edits (see "Rust
 (Axum)"). `reproit init --check` then lists each dependency as hooked,
 outside the tested versions, or not hooked, and tests the sink and the key.
 It exits non-zero when a dependency does I/O that Repro It does not record,
-or when the sink fails, so you can run it in CI.
+or when the sink fails, so you can run it in CI. It also warns about each
+file read in your app code outside tests, with its file and line, for
+example `warning: src/server.js:12: readFileSync reads a file`. Replay does
+not record file reads, so a secret or a config value read from a file is
+not in the capture. Read it from an environment variable, or ship the file
+with the app. A file read does not make the check fail.
 
 ## First capture
 
