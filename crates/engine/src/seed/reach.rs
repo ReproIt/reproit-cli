@@ -2,8 +2,8 @@
 //! row has their key (decision 186). Decision 96 asks of each live read of
 //! a table that the capture read only in part that a parameter is a unique
 //! key of a seeded row. A long-running process carries earlier, unrelated
-//! requests in the prefix, and trial 13 found reads there that fail that
-//! rule and still can read no unread row:
+//! requests in the prefix, and trial 13 found one there that read by a null
+//! key. These reads fail that rule and still can read no unread row:
 //! - A recorded read that replay makes again at its place, with the same
 //!   result. The app then saw what production gave it.
 //! - A term `column = $n` with a null parameter. `= NULL` is never true, so

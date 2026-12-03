@@ -53,8 +53,11 @@ pub fn check(
     let major = recorded.major.unwrap_or(DEFAULT_MAJOR);
     let machine = std::env::var_os(ENV_POSTGRES_BIN);
     let machine = (machine, std::env::var_os(ENV_REDIS_SERVER));
+    // A machine that names its binaries means them, also where Docker runs
+    // but cannot serve the CLI (a CLI in a container with the host socket).
+    let containers = machine.0.is_none() && machine.1.is_none();
     let seeded = with_machine_paths(&replay.project.config.seeded, machine)?;
-    let servers = Servers::start(&seeded, major, true)?;
+    let servers = Servers::start(&seeded, major, containers)?;
     // The schema command runs once, into the template every run copies.
     servers.psql("postgres", &format!("CREATE DATABASE {TEMPLATE};"))?;
     if let Some(command) = &replay.project.config.seeded.migrate {
@@ -223,8 +226,7 @@ fn outage(
         "the seeded database or cache failed during the run, so the run proves nothing \
          about the code: {cause}. Check that the CLI can reach the containers that it \
          starts (a CLI in a container that uses the host's Docker socket cannot reach their \
-         sockets), or use local binaries: {ENV_POSTGRES_BIN} and {ENV_REDIS_SERVER}, or \
-         [seeded] postgres and redis in reproit.toml"
+         sockets), or set {ENV_POSTGRES_BIN} and {ENV_REDIS_SERVER} to local binaries"
     ))
 }
 

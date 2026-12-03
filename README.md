@@ -228,6 +228,24 @@ the output to expect. Rust works the same way with `reproit` in place of
    inside CI or a container, add `--replace-registry-host=always` to
    `npm ci --registry <url>`.
 
+   A kept check marked `(seeded)` needs a temporary Postgres and Redis in
+   CI: Docker or Podman on the runner (`ubuntu-latest` has Docker), or
+   local binaries. With local binaries, set their paths on the runner, not
+   in the committed `reproit.toml` (see "Fix a bug"):
+
+   ```yaml
+         - run: sudo apt-get install -y postgresql redis-server
+         - run: npx reproit check
+           env:
+             REPROIT_SEEDED_POSTGRES_BIN: /usr/lib/postgresql/16/bin
+             REPROIT_SEEDED_REDIS_SERVER: /usr/bin/redis-server
+   ```
+
+   Each check gets its own result. A check that cannot run, such as a
+   seeded check with no Docker and no binaries, shows `FAIL error` with the
+   cause, and the other checks still run. `check` then exits with code 2.
+   It exits with code 1 when a verdict fails, and 0 when all pass.
+
 ## Node.js (Express or Fastify)
 
 The SDK is an ES module (`"type": "module"` in your `package.json`). Import
@@ -806,6 +824,33 @@ four digits in clear, and a value of four characters would be replaced in
 unrelated text everywhere in the capture. Add a `[redact] fields` rule for
 each field of this kind, for example `$.name` or `$.address`.
 
+A field rule changes what replay gives the app: the app gets the mask, not
+the value. When the app computes other values from a masked field, such as
+initials from a name, replay of a success can give a false result:
+
+- `changed`, when only the computed value differs. For example
+  `$.initials: "BL" became "R"`, because a mask has no space.
+- `diverged`, when the code takes another path on the mask, for example
+  when it fails on a name with one word where production did not.
+
+A failure that does not depend on the masked value still replays as
+`still_fails` and `fixed`. For a success check of such a route, do one of
+these:
+
+- Add the path of the computed value to `[compare] ignore`, so `changed`
+  does not count it:
+
+  ```toml
+  [compare]
+  ignore = ["$.initials"]   # JSON paths, or header:<name>
+  ```
+
+- Do not keep a success check that gives `diverged` on the mask. Keep a
+  failure check, or an assertion, for that route.
+
+A capture recorded before the rule holds the value in clear and replays as
+`same`.
+
 It replaces the value of each environment
 variable the app reads, also inside dependency calls and results, except
 `NODE_ENV`, `TZ`, `RUST_LOG`, and the names in `[redact] keep_env`. It
@@ -947,12 +992,39 @@ postgres = "/usr/lib/postgresql/17/bin"   # initdb, postgres, pg_ctl, psql
 redis = "/usr/bin/redis-server"
 ```
 
+These paths differ from machine to machine. To set them on one machine
+(a CI runner) without a change to the committed `reproit.toml`, set
+`REPROIT_SEEDED_POSTGRES_BIN` (the directory) and
+`REPROIT_SEEDED_REDIS_SERVER` (the program). A variable takes the place of
+the value in the file. Each must be an absolute path to a directory or a
+file that exists, else the seeded check gives an error that names the
+variable. `redis-cli` must be in the directory of `redis-server`. When a
+variable is set, seeded replay uses the local binaries, also when Docker
+runs. The paths in `reproit.toml` apply only when Docker and Podman do not
+run.
+
 Seeded replay proves a read only when it knows every row that the read can
 find. So each read of a table must do one of these:
 
 - Filter by a unique key (the primary key or another unique column) with
   `column = $n`, for example `WHERE sku = $1` or `WHERE email = $1`.
 - Read the whole table, with no filter and no limit that leaves out rows.
+
+A read can also find no row that the capture never read in these cases,
+so it needs none of the above:
+
+- It is a `SELECT` that the capture holds, at the same place in the same
+  request, and it gives the recorded result again. This is the usual case
+  for the earlier requests of a long-running process that a capture holds
+  before the failing request.
+- It filters with `column = $n` and the parameter is null. `= NULL` is never
+  true, so it finds no row (`/users/not-a-number` that parses to null).
+- Its parameter cannot be a value of the column: text with no digit for an
+  integer column, or text that is not a UUID for a `uuid` column. Postgres
+  refuses the parameter before it reads a row.
+- It filters by the full unique key that an earlier read of the capture
+  found no row for, with only that key in its `WHERE`, before any write of
+  the captured requests.
 
 Seeded replay also needs the primary key of each row that a read returns.
 The read can select the key, or bind it with `column = $n`. A read by
@@ -961,15 +1033,17 @@ another read of the capture returned the same row with its primary key.
 A key inside `OR` or `NOT`, a join, a subquery, a function on the column,
 and a cast on the parameter (`sku = $1::text`) do not bind the key. When a
 recorded read does not meet these needs, `check` gives `incomplete` and says
-what to change in the query. Change the query, then capture the failure
-again.
+what to change in the query. The message names the request that made the
+read, for example `in the prefix operation h3 (GET /users/:id), before the
+target`. Change the query, then capture the failure again.
 
 When the temporary database or cache fails during a run (a container
 stops, a connection resets, or the CLI cannot reach the containers),
 `check` stops with an error that names the cause and gives no verdict. A
 CLI that runs in a container and uses the host's Docker socket cannot reach
 the sockets of the containers that it starts. Run the CLI on the host, or
-set `[seeded] postgres` and `redis` to local binaries.
+set `REPROIT_SEEDED_POSTGRES_BIN` and `REPROIT_SEEDED_REDIS_SERVER` to
+local binaries in the CLI container.
 
 A wrong result with no error: add an assertion, then send the requests
 again. A capture from before the assertion is a success, so Repro It needs a
