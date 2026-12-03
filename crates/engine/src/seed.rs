@@ -21,6 +21,7 @@ use crate::serve::{Divergence, SeededCall, Unrecorded};
 
 mod keys;
 mod outage;
+mod reach;
 
 use keys::{KeyIndex, Read};
 pub use outage::server_failure;
@@ -118,6 +119,12 @@ pub struct Recorded {
     /// Rows that a developer wrote with `port --answer` for a read that the
     /// capture never made (decision 178). They never hide a recorded row.
     answered: Vec<(String, Map<String, Value>)>,
+    /// The recorded result of each `SELECT` at its place (decision 186).
+    results: reach::Results,
+    /// The `SELECT`s that found no row before any write of the capture.
+    empty_reads: Vec<(String, Vec<Value>)>,
+    /// Each operation by its ID, as a reason names it.
+    places: BTreeMap<String, String>,
     /// The recorded Postgres major version.
     pub major: Option<u64>,
 }
@@ -145,6 +152,10 @@ pub struct Plan {
     /// The recorded reads whose rows have no known primary key, by call key,
     /// with their table. They are not seeded.
     unplaced: BTreeMap<String, String>,
+    results: reach::Results,
+    /// The unique keys that no row had before the first write.
+    absent: reach::Absent,
+    places: BTreeMap<String, String>,
 }
 
 /// Words that make a query read only part of a table. `where`, `limit`, and
@@ -173,6 +184,9 @@ impl Recorded {
                 _ => {}
             }
         }
+        recorded.results = reach::Results::of(capture);
+        recorded.empty_reads = reach::empty_reads(capture);
+        recorded.places = reach::places(capture);
         recorded
     }
 
@@ -257,6 +271,9 @@ impl Recorded {
     pub fn plan(&self, schema: &Schema) -> Plan {
         let mut plan = Plan {
             full: self.full.clone(),
+            results: self.results.clone(),
+            absent: reach::Absent::of(schema, &self.empty_reads),
+            places: self.places.clone(),
             ..Plan::default()
         };
         for (table, columns) in &self.created {
@@ -541,8 +558,21 @@ impl Plan {
     /// never read (decision 96), if they can.
     /// A read that can address rows the capture never read names its call
     /// and table, so `port --answer` can give rows of it.
+    /// A recorded read that gives its recorded result at its place showed
+    /// the app what production showed it, so it depends on no unread row
+    /// (decision 186).
     pub fn incomplete(&self, schema: &Schema, calls: &[SeededCall]) -> Option<Divergence> {
-        let found = || calls.iter().find_map(|c| self.call_incomplete(schema, c));
+        let mut places = reach::Places::default();
+        let mut database = calls
+            .iter()
+            .filter(|c| matches!(c.call, Call::Database { .. }));
+        let found = || {
+            database.find_map(|c| {
+                let nth = places.next(c);
+                let same = self.results.same_as_recorded(c, nth);
+                (!same).then(|| self.call_incomplete(schema, c)).flatten()
+            })
+        };
         self.incomplete.clone().map(Divergence::text).or_else(found)
     }
 
@@ -554,7 +584,14 @@ impl Plan {
         if !words.first().is_some_and(|w| READS.contains(&w.as_str())) {
             return None;
         }
-        let summary = seeded.call.summary();
+        if reach::matches_no_row(schema, sql, params) {
+            return None;
+        }
+        // A long prefix holds requests that have nothing to do with the
+        // target, so the reason names the one where the call ran.
+        let place = self.places.get(seeded.operation_id.as_str());
+        let place = place.map_or_else(|| seeded.operation_id.to_string(), String::clone);
+        let summary = format!("{}, in {place}", seeded.call.summary());
         let texts: BTreeSet<String> = params.iter().filter_map(key_text).collect();
         let is_param = |value: &Value| key_text(value).is_some_and(|p| texts.contains(&p));
         let result = seeded.result.get("ok").unwrap_or(&Value::Null);
@@ -562,6 +599,12 @@ impl Plan {
         let computed = origins.iter().any(|o| o["table"].is_null());
         let partly_read = |t: &&String| names_table(&words, t) && !self.full.contains(*t);
         for table in schema.tables.keys().filter(partly_read) {
+            if self
+                .absent
+                .holds(schema, &schema.tables[table], sql, params)
+            {
+                continue;
+            }
             if computed {
                 return Some(Divergence::text(format!(
                     "{summary}: a computed column over {table}, whose rows the capture read only in part"
@@ -593,9 +636,23 @@ impl Plan {
                 return Some(Divergence { reason, unrecorded });
             }
         }
-        // A result value from a seeded row that the capture never read holds
-        // a default or a typed zero. A row that does not return its key is
-        // found by the key that its query binds.
+        self.default_value(schema, seeded, &summary)
+    }
+
+    /// A result value from a seeded row that the capture never read holds
+    /// a default or a typed zero. A row that does not return its key is
+    /// found by the key that its query binds.
+    fn default_value(
+        &self,
+        schema: &Schema,
+        seeded: &SeededCall,
+        summary: &str,
+    ) -> Option<Divergence> {
+        let Call::Database { sql, params } = &seeded.call else {
+            return None;
+        };
+        let result = seeded.result.get("ok").unwrap_or(&Value::Null);
+        let origins = items(&result["origins"]);
         let rows = items(&result["rows"]).iter();
         let mut by_table = rows.flat_map(|row| row_columns(origins, row));
         let bound = keys::bound(sql, params);
@@ -773,16 +830,7 @@ fn words(sql: &str) -> Vec<String> {
 /// that cut nothing (Prisma: `WHERE 1=1 ... OFFSET $1` with 0), so those do
 /// not count, and neither does a `LIMIT` above the rows that came back.
 fn is_filtered(words: &[String], params: &[Value], rows: usize) -> bool {
-    let value = |at: usize| -> Option<usize> {
-        let word = words.get(at + 1)?;
-        match word.strip_prefix('$') {
-            Some(index) => {
-                let param = params.get(index.parse::<usize>().ok()?.checked_sub(1)?)?;
-                key_text(param)?.parse().ok()
-            }
-            None => word.parse().ok(),
-        }
-    };
+    let value = |at: usize| clause_value(words, params, at);
     let clause_end = ["order", "limit", "offset", "group", "returning", "for"];
     let open = |w: &&String| !clause_end.contains(&w.as_str());
     let mut indexed = words.iter().enumerate();
@@ -795,6 +843,19 @@ fn is_filtered(words: &[String], params: &[Value], rows: usize) -> bool {
         "limit" => value(at).is_none_or(|limit| rows >= limit),
         other => FILTERS.contains(&other),
     })
+}
+
+/// The number after the word at `at` (`LIMIT 5`, `OFFSET $2`), from the
+/// SQL or the recorded parameters.
+fn clause_value(words: &[String], params: &[Value], at: usize) -> Option<usize> {
+    let word = words.get(at + 1)?;
+    match word.strip_prefix('$') {
+        Some(index) => {
+            let param = params.get(index.parse::<usize>().ok()?.checked_sub(1)?)?;
+            key_text(param)?.parse().ok()
+        }
+        None => word.parse().ok(),
+    }
 }
 
 fn names_table(words: &[String], table: &str) -> bool {

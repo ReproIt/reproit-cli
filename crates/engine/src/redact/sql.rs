@@ -109,12 +109,38 @@ fn insert_names<'a>(tokens: &[Token<'a>]) -> Option<Vec<(usize, &'a str)>> {
 }
 
 /// Words that make the reader of `equal_bindings` give up: a row could pass
-/// the filter without the equality, or come from another table.
-const NOT_CONJUNCTIVE: &[&str] = &["or", "join", "union", "intersect", "except", "using"];
+/// the filter without the equality, or come from another table. `BETWEEN`
+/// and `CASE` hold an `AND` or a `WHEN` that joins no terms.
+const NOT_CONJUNCTIVE: &[&str] = &[
+    "or",
+    "join",
+    "union",
+    "intersect",
+    "except",
+    "using",
+    "between",
+    "case",
+];
 /// Words that end a `WHERE` condition.
 const CONDITION_END: &[&str] = &[
     "group", "having", "window", "order", "limit", "offset", "fetch", "for",
 ];
+
+/// The filter of a one-table `SELECT`: its table as written (`users` or
+/// `public.users`), and the `column = $n` terms that every returned row
+/// meets.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Filter<'a> {
+    /// The parts of the table name, without the alias.
+    pub table: Vec<&'a str>,
+    /// (parameter index from 0, column).
+    pub terms: Vec<(usize, &'a str)>,
+    /// The `WHERE` holds only these terms, and the select list calls no
+    /// function that can give no row for a row (`unnest`). So a result with
+    /// no row, when no `LIMIT`, `OFFSET`, or `HAVING` cut it, means that no
+    /// row had these values.
+    pub only_terms: bool,
+}
 
 /// The parameters that a one-table `SELECT` binds with `column = $n` as a
 /// condition every returned row meets: a term of the `WHERE` that only
@@ -122,12 +148,43 @@ const CONDITION_END: &[&str] = &[
 /// then holds the parameter value in that column, also when the query does
 /// not select it. Any other SQL gives nothing.
 pub(crate) fn equal_bindings(sql: &str) -> Vec<(usize, &str)> {
-    tokens(sql)
-        .and_then(|tokens| bindings(&tokens))
-        .unwrap_or_default()
+    filter(sql).map(|filter| filter.terms).unwrap_or_default()
 }
 
-fn bindings<'a>(tokens: &[Token<'a>]) -> Option<Vec<(usize, &'a str)>> {
+/// The table and the binding terms of a one-table `SELECT`, as
+/// `equal_bindings` reads them. `None` for any other SQL.
+pub(crate) fn filter(sql: &str) -> Option<Filter<'_>> {
+    let tokens = tokens(sql)?;
+    let (from, start) = one_table_where(&tokens)?;
+    let mut end = start + 1;
+    let mut depth = 0_usize;
+    let is = |at: usize, word: &str| keyword(tokens.get(at), word);
+    while end < tokens.len() && !(depth == 0 && CONDITION_END.iter().any(|w| is(end, w))) {
+        match tokens[end] {
+            Token::Punct(b'(') => depth += 1,
+            Token::Punct(b')') => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+        end += 1;
+    }
+    let terms = conjunct_bindings(&tokens, start, end);
+    let in_term = |at: usize| terms.iter().any(|(_, _, span)| span.contains(&at));
+    let joins = |at: usize| is(at, "and") || matches!(tokens[at], Token::Punct(b'(' | b')'));
+    let calls = tokens[1..from].contains(&Token::Punct(b'('));
+    let only_terms = !calls && (start + 1..end).all(|at| in_term(at) || joins(at));
+    Some(Filter {
+        table: table_name(&tokens[from + 1..start]),
+        terms: terms
+            .into_iter()
+            .map(|(index, column, _)| (index, column))
+            .collect(),
+        only_terms,
+    })
+}
+
+/// The places of `FROM` and `WHERE` in a `SELECT` of one table that has no
+/// word that can let a row through without a term.
+fn one_table_where(tokens: &[Token]) -> Option<(usize, usize)> {
     let is = |at: usize, word: &str| keyword(tokens.get(at), word);
     let count = |word: &str| (0..tokens.len()).filter(|&at| is(at, word)).count();
     (is(0, "select") && count("select") == 1 && count("where") == 1).then_some(())?;
@@ -143,25 +200,38 @@ fn bindings<'a>(tokens: &[Token<'a>]) -> Option<Vec<(usize, &'a str)>> {
     let one_table = tokens[from + 1..start]
         .iter()
         .all(|t| matches!(t, Token::Word(_) | Token::Punct(b'.')));
-    (one_table && start > from + 1).then_some(())?;
-    let mut end = start + 1;
-    let mut depth = 0_usize;
-    while end < tokens.len() && !(depth == 0 && CONDITION_END.iter().any(|w| is(end, w))) {
-        match tokens[end] {
-            Token::Punct(b'(') => depth += 1,
-            Token::Punct(b')') => depth = depth.checked_sub(1)?,
-            _ => {}
-        }
-        end += 1;
-    }
-    Some(conjunct_bindings(tokens, start, end))
+    (one_table && start > from + 1).then_some((from, start))
 }
+
+/// The name parts of `schema.table [AS] [alias]`. Other forms, such as
+/// `ONLY t`, give a name that no table has, so nothing depends on it.
+fn table_name<'a>(tokens: &[Token<'a>]) -> Vec<&'a str> {
+    let mut parts = Vec::new();
+    let mut at = 0;
+    while let Some(Token::Word(part)) = tokens.get(at) {
+        parts.push(*part);
+        if tokens.get(at + 1) != Some(&Token::Punct(b'.')) {
+            break;
+        }
+        at += 2;
+    }
+    parts
+}
+
+/// A term: the parameter index from 0, the column, and its tokens.
+type Term<'a> = (usize, &'a str, std::ops::RangeInclusive<usize>);
 
 /// The `column = $n` terms in `tokens[start + 1..end]`, where `start` is the
 /// `WHERE`, that only `AND` and grouping parentheses join.
-fn conjunct_bindings<'a>(tokens: &[Token<'a>], start: usize, end: usize) -> Vec<(usize, &'a str)> {
+fn conjunct_bindings<'a>(tokens: &[Token<'a>], start: usize, end: usize) -> Vec<Term<'a>> {
     let joins = |at: usize| {
         at == start || keyword(tokens.get(at), "and") || tokens[at] == Token::Punct(b'(')
+    };
+    // A token after a term or a group that is not `AND` or `)` makes the
+    // term an operand: `(id = $1) IS NULL` is true for every other row.
+    let closes = |at: usize| {
+        let next = tokens.get(at + 1).filter(|_| at + 1 < end);
+        next.is_none_or(|t| *t == Token::Punct(b')') || keyword(Some(t), "and"))
     };
     // The open parentheses before each token, and whether each one groups.
     let mut open: Vec<bool> = Vec::new();
@@ -170,7 +240,9 @@ fn conjunct_bindings<'a>(tokens: &[Token<'a>], start: usize, end: usize) -> Vec<
         match tokens[at] {
             Token::Punct(b'(') => open.push(joins(at - 1)),
             Token::Punct(b')') => {
-                open.pop();
+                if open.pop() == Some(true) && !closes(at) {
+                    return Vec::new();
+                }
             }
             Token::Param(index) if at >= 2 && tokens[at - 1] == Token::Punct(b'=') => {
                 let Token::Word(column) = tokens[at - 2] else {
@@ -184,11 +256,8 @@ fn conjunct_bindings<'a>(tokens: &[Token<'a>], start: usize, end: usize) -> Vec<
                 {
                     first -= 2;
                 }
-                let next = tokens.get(at + 1).filter(|_| at + 1 < end);
-                let closes =
-                    next.is_none_or(|t| *t == Token::Punct(b')') || keyword(Some(t), "and"));
-                if first > start && joins(first - 1) && closes && open.iter().all(|g| *g) {
-                    names.push((index, column));
+                if first > start && joins(first - 1) && closes(at) && open.iter().all(|g| *g) {
+                    names.push((index, column, first..=at));
                 }
             }
             _ => {}
@@ -225,7 +294,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::super::{Redactor, is_masked};
-    use super::{MAX_SQL_BYTES, equal_bindings, param_names};
+    use super::{MAX_SQL_BYTES, equal_bindings, filter, param_names};
 
     /// Decision 183: only a term that every returned row meets binds a
     /// column, so seeded replay can take the key from the parameter.
@@ -262,10 +331,58 @@ mod tests {
             ),
             ("UPDATE t SET a = $1 WHERE id = $2", &[]),
             ("SELECT a FROM t WHERE id = $1 -- note", &[]),
+            // A term that is an operand lets other rows through, also
+            // when its parameter is null.
+            ("SELECT a FROM t WHERE (id = $1) IS NULL", &[]),
+            ("SELECT a FROM t WHERE (id = $1) IS NOT TRUE", &[]),
+            ("SELECT a FROM t WHERE (id = $1) = false", &[]),
+            ("SELECT a FROM t WHERE b BETWEEN 1 AND id = $1", &[]),
+            (
+                "SELECT a FROM t WHERE CASE WHEN b AND id = $1 THEN true END",
+                &[],
+            ),
+            ("SELECT a FROM t WHERE (b > 1) AND id = $1", &[(0, "id")]),
         ];
         for (sql, expected) in cases {
             assert_eq!(equal_bindings(sql), *expected, "{sql}");
         }
+    }
+
+    /// Seeded replay finds the column types of a term by the table name.
+    #[test]
+    fn a_filter_names_its_table_without_the_alias() {
+        let names = [
+            ("SELECT a FROM users WHERE id = $1", vec!["users"]),
+            (
+                "SELECT a FROM public.users u WHERE u.id = $1",
+                vec!["public", "users"],
+            ),
+            (
+                r#"SELECT a FROM "audit"."Notes" AS n WHERE n.id = $1"#,
+                vec!["audit", "Notes"],
+            ),
+        ];
+        for (sql, table) in names {
+            let found = filter(sql).unwrap();
+            assert_eq!(found.table, table, "{sql}");
+            assert_eq!(found.terms, [(0, "id")], "{sql}");
+            assert!(found.only_terms, "{sql}");
+        }
+        assert_eq!(filter("SELECT a FROM t, u WHERE id = $1"), None);
+        // Another condition or a function in the select list can give no
+        // row although a row has the key.
+        for sql in [
+            "SELECT a FROM t WHERE id = $1 AND deleted = false",
+            "SELECT a FROM t WHERE (id = $1 AND b IS NOT NULL)",
+            "SELECT unnest(a) FROM t WHERE id = $1",
+        ] {
+            assert!(!filter(sql).unwrap().only_terms, "{sql}");
+        }
+        assert!(
+            filter("SELECT a FROM t WHERE (id = $1) AND org = $2")
+                .unwrap()
+                .only_terms
+        );
     }
     use crate::test_support::{capture_with, http_input};
 
