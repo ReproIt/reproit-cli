@@ -10,15 +10,18 @@ const MISSING = "the package @reproit/sdk-test is not installed.";
 const unix = { skip: process.platform === "win32" };
 
 /** Node arguments that run the launcher with ARGS. With CLI set, the CLI is
- * that program, else it is missing. */
-function launcher(args: string[], cli?: string): string[] {
-  const find = cli === undefined ? `() => { throw new Error(${JSON.stringify(MISSING)}); }` : `() => ${JSON.stringify(cli)}`;
-  const script = `import { launch } from ${JSON.stringify(launchModule)}; launch(${JSON.stringify(args)}, ${find});`;
+ * that program, else it is missing. The addon is found unless ADDON is false. */
+function launcher(args: string[], cli?: string, addon = true): string[] {
+  const missing = `() => { throw new Error(${JSON.stringify(MISSING)}); }`;
+  const find = cli === undefined ? missing : `() => ${JSON.stringify(cli)}`;
+  const findAddon = addon ? `() => "reproit.node"` : missing;
+  const call = `launch(${JSON.stringify(args)}, ${find}, ${findAddon})`;
+  const script = `import { launch } from ${JSON.stringify(launchModule)}; ${call};`;
   return ["--input-type=module", "-e", script];
 }
 
-function run(args: string[], cli?: string, input = "") {
-  return spawnSync(process.execPath, launcher(args, cli), { input, encoding: "utf8", timeout: 20_000 });
+function run(args: string[], cli?: string, input = "", addon = true) {
+  return spawnSync(process.execPath, launcher(args, cli, addon), { input, encoding: "utf8", timeout: 20_000 });
 }
 
 const node = (code: string) => ["run", "--", process.execPath, "-e", code];
@@ -28,6 +31,14 @@ void test("with the CLI missing, run starts the command and passes its exit code
   const result = run(node("process.exit(7)"));
   assert.equal(result.status, 7);
   assert.equal(result.stderr, warning);
+});
+
+void test("with the whole platform package missing, run leaves the one warning to the app", () => {
+  // Trial 10: npm install --omit=optional gave two warnings, one from this
+  // launcher and one from the SDK in the app.
+  const result = run(node("process.exit(3)"), undefined, "", false);
+  assert.equal(result.status, 3);
+  assert.equal(result.stderr, "");
 });
 
 void test("with the CLI missing, run passes stdin and stdout through", () => {

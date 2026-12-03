@@ -26,9 +26,9 @@ so no Rust toolchain is needed. They come in an optional dependency,
 `--omit=optional`, or copy `node_modules` from another platform, the app
 still starts and runs, but nothing is recorded. The SDK prints one warning
 that names the missing package. Run `npm install --include=optional` to fix
-it. `reproit run -- <command>` prints the same warning and starts the command
-with no supervisor. Other `reproit` commands need the package and stop with
-the same message.
+it. `reproit run -- <command>` starts the command with no supervisor, and
+the SDK in the app prints the one warning. Other `reproit` commands need the
+package and stop with the same message.
 Until the first release is on npm, install from the registry that your team
 was given: `npm install @reproit/sdk --registry <url>`.
 
@@ -52,7 +52,12 @@ middleware to your entry file. For Rust it makes the code edits (see "Rust
 (Axum)"). `reproit init --check` then lists each dependency as hooked,
 outside the tested versions, or not hooked, and tests the sink and the key.
 It exits non-zero when a dependency does I/O that Repro It does not record,
-or when the sink fails, so you can run it in CI.
+or when the sink fails, so you can run it in CI. It also warns about each
+file read in your app code outside tests, with its file and line, for
+example `warning: src/server.js:12: readFileSync reads a file`. Replay does
+not record file reads, so a secret or a config value read from a file is
+not in the capture. Read it from an environment variable, or ship the file
+with the app. A file read does not make the check fail.
 
 ## First capture
 
@@ -102,7 +107,7 @@ the output to expect. Rust works the same way with `reproit` in place of
    ```
 
    ```text
-   Dependencies in ./package-lock.json:
+   Dependencies in /srv/shop/package-lock.json:
      hooked        express 5.3.0
    Sink test, s3://captures/shop:
      write   ok
@@ -457,10 +462,17 @@ S3 LIST https://s3.us-east-1.amazonaws.com/captures/myapp/captures/: 403 Invalid
 ```
 
 Later sink failures do not stop the app either. When uploads start to fail,
-the SDK prints one warning with the same error. The captures then wait in the
-spool. When the sink works again, it prints one line with the number of
-spooled captures it sent. When the spool is full, it prints one warning and
-drops the oldest captures.
+the SDK prints one warning with the same error,
+`reproit: uploads to the sink fail, captures wait in the spool: <error>`.
+The captures then wait in the spool. When the spool cannot be written (the
+disk is full), the warning says
+`the spool cannot take captures: captures are dropped` instead. When the
+sink works again and the spool is empty, it prints
+`reproit: uploads to the sink work again, N spooled captures sent`. The app
+and `reproit run` share the spool, so the process that sent the spooled
+captures prints the number, and a process that sent none prints the line
+without it. When the spool is full, it prints one warning and drops the
+oldest captures.
 
 To keep crashes that kill the process, start the app with the supervisor.
 It reports the crash at once, with the signal or exit code and the memory
@@ -565,7 +577,8 @@ Both hold only redacted data (see **Redaction** for what it masks and what it
 does not), both are encrypted, and only the app user can read them (mode
 `0600`, or an owner-only ACL on Windows). When the disk is full, the SDK
 writes neither, prints one warning, and the app runs on. It writes them again
-when space returns.
+when space returns, and prints one line. Captures still go to the sink in
+this time, but a capture that fails to upload is dropped.
 
 **Uploaded**, only to the sink in `reproit.toml` (your bucket or directory,
 never to Repro It):

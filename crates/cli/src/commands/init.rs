@@ -31,7 +31,8 @@ pub struct Args {
     pub dir: PathBuf,
     /// Write nothing. List each dependency as hooked, out of the tested
     /// versions, or not hooked, and test the sink. Exits 1 on an unhooked
-    /// dependency that does I/O or a failed sink step.
+    /// dependency that does I/O or a failed sink step. Warns on file reads
+    /// in app code, which replay does not record.
     #[arg(long)]
     pub check: bool,
     /// Rust: print the code edits and change nothing.

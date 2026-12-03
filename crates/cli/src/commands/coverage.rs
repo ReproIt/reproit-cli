@@ -1,6 +1,7 @@
 //! `reproit init --check`: classifies each direct dependency in the lockfile
 //! against `compat.json`, the versions CI tests, and tests the sink. It fails
 //! on a dependency that does I/O no hook records, and on a failed sink step.
+//! It warns on file reads in app code, which no hook records either.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -13,7 +14,7 @@ use reproit_record::config::{Config, FILE_NAME};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::print;
+use crate::commands::{file_reads, print};
 use crate::error::CliError;
 
 const COMPAT: &str = include_str!("../../../../compat.json");
@@ -83,15 +84,38 @@ pub fn run(dir: &Path, json: bool) -> Result<ExitCode, CliError> {
     found.sort();
     let dependencies = classify(&sdk, found);
     let (store, steps) = test_sink(&dir);
+    // A file read is a warning, not a failure: a file that the app ships
+    // reads the same in replay.
+    let file_reads = file_reads::scan(&dir);
     let failed = dependencies.iter().any(|d| d.status == Status::Unhooked)
         || steps.iter().any(|(_, result)| result.is_err());
     let step = |(step, result): (_, Result<_, _>)| json!({ "step": step, "error": result.err() });
     let steps: Vec<_> = steps.into_iter().map(step).collect();
     let report = json!({ "lockfile": lockfile, "dependencies": dependencies,
-        "sink": store, "steps": steps, "ok": !failed });
-    let show = |_: &Value| text(&lockfile, &dependencies, &store, &steps);
+        "sink": store, "steps": steps, "file_reads": file_reads, "ok": !failed });
+    let show = |_: &Value| {
+        text(&lockfile, &dependencies, &store, &steps);
+        file_reads_text(&file_reads);
+    };
     let _ = print(json, &report, show);
     Ok(ExitCode::from(u8::from(failed)))
+}
+
+fn file_reads_text(scan: &file_reads::Scan) {
+    if scan.reads.is_empty() {
+        return;
+    }
+    println!("File reads:");
+    for read in &scan.reads {
+        let (file, line, call) = (&read.file, read.line, &read.call);
+        println!("  warning: {file}:{line}: {call} reads a file");
+    }
+    if scan.more > 0 {
+        println!("  warning: {} more file reads", scan.more);
+    }
+    for line in file_reads::ADVICE {
+        println!("  {line}");
+    }
 }
 
 fn text(lockfile: &Path, dependencies: &[Dependency], store: &str, steps: &[Value]) {
@@ -557,6 +581,11 @@ mod tests {
                 .is_none()
         );
         assert_eq!(run(dir.path(), true).unwrap(), ExitCode::SUCCESS);
+        // A file read is a warning, so the check still passes.
+        let server = "const key = readFileSync('/run/secrets/merchant_key');\n";
+        write(dir.path(), "server.js", server);
+        assert_eq!(file_reads::scan(dir.path()).reads.len(), 1);
+        assert_eq!(run(dir.path(), false).unwrap(), ExitCode::SUCCESS);
         write(
             dir.path(),
             "package.json",

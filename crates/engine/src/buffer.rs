@@ -136,6 +136,14 @@ impl Recorder {
             reported: HashMap::new(),
             key: key.clone().ok(),
         };
+        // Here and not in `configured`: `reproit run` reads the same
+        // settings as its app, and the README promises one line each.
+        if reporter.recorder.uploader.seal().is_none() {
+            eprintln!("reproit: {PUBLIC_KEY} is not set: captures are not uploaded or written");
+        }
+        if let Some(warning) = crate::redact::key_warning() {
+            eprintln!("{warning}");
+        }
         reporter.report_ended(&CrashKind::Unknown, Memory::default());
         let (dir, mut recorder) = (reporter.dir, reporter.recorder);
         recorder.uploader.check_sink();
@@ -165,16 +173,10 @@ impl Recorder {
         let public_key = sink.and_then(|sink| sink.public_key.as_deref());
         let seal = public_key.map(Seal::parse).transpose();
         let seal = seal.map_err(|error| error.to_string())?;
-        if seal.is_none() {
-            eprintln!("reproit: {PUBLIC_KEY} is not set: captures are not uploaded or written");
-        }
         let fault = std::env::var("REPROIT_FAULT").ok().map(Value::String);
         let fault: Option<Fault> = fault.and_then(|name| serde_json::from_value(name).ok());
         let sample = config.as_ref().map_or(SampleRate::ALL, |c| c.record.sample);
         let redact = config.map(|c| c.redact).unwrap_or_default();
-        if let Some(warning) = crate::redact::key_warning() {
-            eprintln!("{warning}");
-        }
         let redactor = Redactor::new(redact);
         let settings = RecordSettings {
             revision,
