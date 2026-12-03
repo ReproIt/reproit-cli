@@ -175,7 +175,8 @@ wait || true
 wait_up
 ID="$(wait_capture slow)"
 TYPE="$("$REPROIT" list --json | jq -r --arg id "$ID" '.[] | select(.id == $id) | (.error // "") | split(" at ")[0]')"
-[ "$TYPE" = crashed ] || fail "docker kill gave $ID with error type $TYPE, want crashed"
+# Decision 178: a crash with no fatal error is crashed:<kind>.
+[ "$TYPE" = crashed:unknown ] || fail "docker kill gave $ID with error type $TYPE, want crashed:unknown"
 pass "docker kill -s KILL during a request: a crashed capture $ID at the next start"
 # --- A dir sink on a mounted volume ------------------------------------------
 # The container writes captures to a host directory mounted at /captures, and
