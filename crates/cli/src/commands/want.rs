@@ -17,6 +17,13 @@ use crate::commands::{print, prune};
 use crate::config::Project;
 use crate::error::CliError;
 
+/// The end of `reproit want --help`.
+pub const EXIT_CODES: &str = "Exit codes: 0 when an instance uploaded the request and the \
+capture is in the sink. 1 when no instance uploaded it before the wait ended: the request left \
+the journal of every running instance, or its instance stopped. 2 on an error, such as a \
+request ID or a --wait value that is not valid, or a sink that cannot be read. A script can \
+use the capture only after exit code 0.";
+
 /// How often `want` reads the entry while it waits.
 const POLL: Duration = Duration::from_millis(500);
 

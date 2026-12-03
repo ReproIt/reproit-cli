@@ -11,6 +11,10 @@
 //! emails, tokens, and keys, and for an unmasked value under a secret name (a
 //! JSON key, header, or query parameter). It refuses a match and prints the
 //! stored fields. An email at a reserved example domain is test data.
+//!
+//! `port` writes through the same two steps: `expect` sets the verdict that
+//! the check holds and its masked expected outcome, and `finish` gives fresh
+//! random values, shrinks for keep only, and writes through the scan.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -79,70 +83,13 @@ pub fn keep_one(replay: &Replay, id: &str, shrink: bool) -> Result<KeepReport, C
     if is_new && let Some(twin) = corpus_twin(&sink::kept(project)?, &capture) {
         return Err(CliError::capture(&capture.id, covered(twin)));
     }
-    let (end, comparison, seeded) = check::decide(replay, &capture, false)?;
-    let end = end.unwrap_or(ReplayEnd::Crashed(String::new()));
+    let decided = check::decide(replay, &capture, false)?;
     let prefix_before = capture.prefix.len();
-    // A wanted request has only its status as expected. The kept check
-    // compares the whole replayed outcome from now on.
-    if capture.wanted
-        && let ReplayEnd::Outcome { outcome, .. } = &end
-    {
-        capture.wanted = false;
-        set_expected(&mut capture, outcome);
-    }
-    // The verdict the kept check must hold from now on.
-    let holds = match (capture.label, comparison.verdict, &end) {
-        (Label::Success, Verdict::Same, _) => Verdict::Same,
-        (Label::Failure, Verdict::StillFails, _) => Verdict::StillFails,
-        (label, Verdict::Changed | Verdict::Fixed, ReplayEnd::Outcome { outcome, .. }) => {
-            set_expected(&mut capture, outcome);
-            if label == Label::Failure {
-                Verdict::Fixed
-            } else {
-                Verdict::Same
-            }
-        }
-        (_, verdict, end) => {
-            let port = answer::port_command(capture.id.as_str(), replay.sandbox);
-            let stop = Stop::of(Some(end), verdict, &capture, &port);
-            let stop = Stop::after(stop.as_ref());
-            let reason = format!(
-                "not kept: replay gives {verdict}: {}{stop}",
-                comparison.detail
-            );
-            return Err(CliError::capture(&capture.id, reason));
-        }
-    };
-    let mut budget = MINIMIZER_REPLAYS;
-    // Fresh values first, while the capture still has the operation that
-    // drew each one: shrinking can drop a login whose session ID a later
-    // operation still holds.
-    let draws = fresh::draws(&capture, app::fill_random)?;
-    // A strict check must stay strict: seeded replay proves less.
-    let mut verdict_of = |c: &Capture| {
-        let compared = if seeded {
-            check::decide(replay, c, true).map(|decided| decided.1)
-        } else {
-            replay.run(c, None).map(|ran| ran.1)
-        };
-        compared.map(|comparison| comparison.verdict)
-    };
-    capture = fresh::fresh(&capture, &draws, holds, &mut budget, &mut verdict_of)?;
-    // The minimizer replays strictly, so it cannot shrink a seeded check.
-    if shrink && !seeded {
-        let smaller = minimize::shrink(replay, &capture, holds, &mut budget)?;
-        let masked = fresh::mask_orphans(&smaller, &capture)?;
-        capture = match verdict_of(&masked)? {
-            verdict if verdict == holds => masked,
-            _ => smaller,
-        };
-    }
-    if is_new && !room_for_another(sink::kept(project)?.len()) {
-        return Err(CliError::Usage(format!(
-            "this repository already has {KEPT_CHECKS} kept checks: remove some first"
-        )));
-    }
-    let path = write(project, &capture)?;
+    let port = answer::port_command(capture.id.as_str(), replay.sandbox);
+    let holds = expect(&mut capture, &decided, "kept", &port)?;
+    let shrink = if shrink { Shrink::Yes } else { Shrink::No };
+    let (_, comparison, seeded) = decided;
+    let (capture, path) = finish(replay, &capture, holds, seeded, shrink, is_new)?;
     Ok(KeepReport {
         id: capture.id.to_string(),
         verdict: comparison.verdict,
@@ -152,6 +99,100 @@ pub fn keep_one(replay: &Replay, id: &str, shrink: bool) -> Result<KeepReport, C
         prefix_after: capture.prefix.len(),
         answered: answer::answered(&capture),
     })
+}
+
+/// Whether `finish` shrinks the check before it writes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shrink {
+    Yes,
+    No,
+}
+
+/// The verdict that the kept check must hold from now on, for `keep` and
+/// `port`. A `changed` success or a `fixed` failure stores the replayed
+/// outcome as expected, masked as record masks it, so it holds `same` or
+/// `fixed`. Any other verdict that does not hold as it is gets a refusal
+/// that starts `not <verb>` and, at an unrecorded call, names the `port`
+/// command that answers it.
+pub fn expect(
+    capture: &mut Capture,
+    decided: &check::Decided,
+    verb: &str,
+    port: &str,
+) -> Result<Verdict, CliError> {
+    let (end, comparison, _) = decided;
+    let end = end.clone().unwrap_or(ReplayEnd::Crashed(String::new()));
+    // A wanted request has only its status as expected. The kept check
+    // compares the whole replayed outcome from now on.
+    if capture.wanted
+        && let ReplayEnd::Outcome { outcome, .. } = &end
+    {
+        capture.wanted = false;
+        set_expected(capture, outcome);
+    }
+    match (capture.label, comparison.verdict, &end) {
+        (Label::Success, Verdict::Same, _) => Ok(Verdict::Same),
+        (Label::Failure, Verdict::StillFails, _) => Ok(Verdict::StillFails),
+        (label, Verdict::Changed | Verdict::Fixed, ReplayEnd::Outcome { outcome, .. }) => {
+            set_expected(capture, outcome);
+            Ok(match label {
+                Label::Failure => Verdict::Fixed,
+                Label::Success => Verdict::Same,
+            })
+        }
+        (_, verdict, end) => {
+            let stop = Stop::of(Some(end), verdict, capture, port);
+            let stop = Stop::after(stop.as_ref());
+            let detail = &comparison.detail;
+            let reason = format!("not {verb}: replay gives {verdict}: {detail}{stop}");
+            Err(CliError::capture(&capture.id, reason))
+        }
+    }
+}
+
+/// The one way a check reaches `reproit/kept/`, for `keep` and `port`. It
+/// gives each recorded random value fresh bytes (decision 167), shrinks
+/// when asked, holds the limit of kept checks, and writes through the scan.
+/// `capture` must already hold its expected outcome from `expect`.
+pub fn finish(
+    replay: &Replay,
+    capture: &Capture,
+    holds: Verdict,
+    seeded: bool,
+    shrink: Shrink,
+    is_new: bool,
+) -> Result<(Capture, PathBuf), CliError> {
+    let mut budget = MINIMIZER_REPLAYS;
+    // Fresh values first, while the capture still has the operation that
+    // drew each one: shrinking can drop a login whose session ID a later
+    // operation still holds.
+    let draws = fresh::draws(capture, app::fill_random)?;
+    // A strict check must stay strict: seeded replay proves less.
+    let mut verdict_of = |c: &Capture| {
+        let compared = if seeded {
+            check::decide(replay, c, true).map(|decided| decided.1)
+        } else {
+            replay.run(c, None).map(|ran| ran.1)
+        };
+        compared.map(|comparison| comparison.verdict)
+    };
+    let mut capture = fresh::fresh(capture, &draws, holds, &mut budget, &mut verdict_of)?;
+    // The minimizer replays strictly, so it cannot shrink a seeded check.
+    if shrink == Shrink::Yes && !seeded {
+        let smaller = minimize::shrink(replay, &capture, holds, &mut budget)?;
+        let masked = fresh::mask_orphans(&smaller, &capture)?;
+        capture = match verdict_of(&masked)? {
+            verdict if verdict == holds => masked,
+            _ => smaller,
+        };
+    }
+    if is_new && !room_for_another(sink::kept(replay.project)?.len()) {
+        return Err(CliError::Usage(format!(
+            "this repository already has {KEPT_CHECKS} kept checks: remove some first"
+        )));
+    }
+    let path = write(replay.project, &capture)?;
+    Ok((capture, path))
 }
 
 /// Stores the replayed `outcome` as the expected one, masked as record
@@ -221,14 +262,25 @@ fn body_fields(label: &str, body: &Body) -> Vec<String> {
     let mut fields = Vec::new();
     if let Body::Json { value } = body {
         walk(value, "$", JSON_PATH, &mut |path, leaf| {
-            let text = leaf.as_str().map_or(leaf.to_string(), str::to_owned);
-            let masked = is_masked(&text);
-            let shown = if masked { "(redacted)" } else { &text };
-            let shown: String = shown.chars().take(60).collect();
+            let shown = shown(leaf);
             fields.push(format!("{label} {path} = {shown}"));
         });
     }
     fields
+}
+
+/// One value of the review list, whole. A cut at 60 characters hid a card
+/// number at the end of a free-text field (trial 13), and a reviewer reads
+/// the list for what the scan cannot find. A string is quoted and escaped,
+/// so a newline, a control character, or a direction mark cannot hide text
+/// or make a false line. The capture bounds the line: `decode_capture`
+/// refuses a request body above 256 KiB and a capture above 8 MiB.
+fn shown(leaf: &Value) -> String {
+    match leaf.as_str() {
+        Some(text) if is_masked(text) => "(redacted)".to_owned(),
+        Some(text) => format!("{text:?}"),
+        None => leaf.to_string(),
+    }
 }
 
 /// How `walk` writes paths: the key separator, the index brackets, and the
@@ -275,8 +327,10 @@ static DETECTORS: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
 });
 
 /// Writes a kept check. Kept checks are committed to git, so a capture that
-/// holds data that looks secret is refused.
-pub fn write(project: &Project, capture: &Capture) -> Result<PathBuf, CliError> {
+/// holds data that looks secret is refused. Only `finish` calls it: the scan
+/// lets a random value pass under a secret name because `finish` gave it
+/// fresh bytes first.
+fn write(project: &Project, capture: &Capture) -> Result<PathBuf, CliError> {
     let findings = findings(capture)?;
     if findings.is_empty() {
         return sink::write_kept(project, capture);
@@ -539,6 +593,45 @@ mod tests {
         let changed = serde_json::json!({"at": STAMP, "text": STAMP.to_string(), "n": 2});
         let changed = Outcome::new(200, vec![], body(changed), None);
         assert_eq!(difference(&changed).unwrap(), "$.n: 1 became 2");
+    }
+
+    /// Regression (trial 13, blocker 2): the review list cut the free-text
+    /// `gift_message` at 60 characters, before the card number at its end.
+    /// The trial's slash form is not a card under decision 179, so neither
+    /// redaction nor the scan finds it, and only the list shows it.
+    #[test]
+    fn the_review_list_shows_each_whole_value() {
+        let card = "4111/1111/1111/1111";
+        let message =
+            format!("Happy birthday Dana! Enjoy the trip to Lisbon. Card exp 12/29: {card}");
+        assert!(
+            message.find(card) > Some(60),
+            "the trial's cut must hide the card"
+        );
+        let mask = "redacted-0123456789abcdef0123456789abcdef";
+        let tricks = "line one\nline two \u{202e}evil";
+        let body = Body::Json {
+            value: serde_json::json!({"gift_message": message, "email": mask,
+                "qty": 2, "tricks": tricks}),
+        };
+        let fields = body_fields("expected response", &body);
+        assert_eq!(
+            scan(&serde_json::json!({ "m": message })),
+            Vec::<String>::new()
+        );
+        let shown = |path: &str| {
+            let prefix = format!("expected response $.{path} = ");
+            let line = fields.iter().find_map(|f| f.strip_prefix(&prefix));
+            line.unwrap_or_else(|| panic!("{path}: {fields:?}"))
+                .to_owned()
+        };
+        assert_eq!(shown("gift_message"), format!("{message:?}"));
+        assert!(shown("gift_message").contains(card));
+        assert_eq!(shown("email"), "(redacted)");
+        assert_eq!(shown("qty"), "2");
+        // A newline or a direction mark cannot make a false line or hide text.
+        assert_eq!(shown("tricks"), r#""line one\nline two \u{202e}evil""#);
+        assert!(fields.iter().all(|f| !f.contains('\n')), "{fields:?}");
     }
 
     fn findings_in(text: &str) -> Vec<String> {

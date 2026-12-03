@@ -61,6 +61,7 @@ enum Command {
     /// point in a Dockerfile or a systemd unit.
     Run(run::Args),
     /// Ask the running instances for a past request by its request ID.
+    #[command(after_help = want::EXIT_CODES)]
     Want(want::Args),
     /// Delete expired captures from the sink.
     Prune(prune::Args),

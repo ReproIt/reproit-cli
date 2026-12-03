@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::http::StatusCode;
+use axum::http::header::{CONTENT_TYPE, HeaderName};
 use axum::routing::post;
 use reproit_record::{Capture, Label, decode_capture};
 use serde_json::{Value, json};
@@ -67,6 +68,32 @@ async fn ship() -> (StatusCode, String) {
     }
 }
 
+/// The app of trial 13: each user gets an `api_secret` from a random call,
+/// a live credential. Before the fix the request fails, and the error body
+/// holds the secret too. The fix charges the card first, a call that the
+/// capture never recorded.
+async fn user() -> (StatusCode, [(HeaderName, &'static str); 1], String) {
+    let secret = reproit::uuid::new_v4().to_string();
+    let json = [(CONTENT_TYPE, "application/json")];
+    if !Path::new("fixed").exists() {
+        let body = json!({"error": "no payment", "api_secret": secret});
+        return (StatusCode::INTERNAL_SERVER_ERROR, json, body.to_string());
+    }
+    let charge = reproit::http::Client::new()
+        .post("http://payments.test/charge")
+        .json(&json!({"cents": 100}))
+        .send()
+        .await;
+    match charge {
+        Ok(response) if response.status().is_success() => (
+            StatusCode::OK,
+            json,
+            json!({"api_secret": secret}).to_string(),
+        ),
+        _ => (StatusCode::BAD_GATEWAY, json, "{}".to_owned()),
+    }
+}
+
 #[test]
 #[ignore = "the app process of the answer tests"]
 fn app() {
@@ -82,6 +109,7 @@ fn app() {
         let router = Router::new()
             .route("/orders", post(order))
             .route("/ship", post(ship))
+            .route("/users", post(user))
             .layer(reproit::Layer::new());
         let port: u16 = std::env::var("ANSWER_PORT").map_or(0, |port| port.parse().unwrap());
         reproit::serve(("127.0.0.1", port), router).await.unwrap();
@@ -300,6 +328,72 @@ fn a_port_refuses_card_numbers_and_lists_the_stored_fields() {
     );
     let json = reproit(dir, &["check", &id, "--no-sandbox"]);
     assert!(json.status.success(), "{}", text(&json));
+}
+
+/// The version 4 UUID that the SDK makes from 16 random bytes.
+fn uuid_of(hex: &str) -> String {
+    let mut bytes = hex::decode(hex).unwrap();
+    (bytes[6], bytes[8]) = (bytes[6] & 0x0f | 0x40, bytes[8] & 0x3f | 0x80);
+    let hex = hex::encode(bytes);
+    let parts = [
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..],
+    ];
+    parts.join("-")
+}
+
+/// Regression (trial 13, blocker 1): `port` wrote the recorded `api_secret`
+/// of a user, a value from a random call, into the kept check three times.
+/// `keep` gave such values fresh bytes, and `port` did not. Now port writes
+/// through the pipeline of keep: the check holds fresh bytes, its new
+/// expected outcome holds their UUID, and `check` still passes.
+#[test]
+fn a_port_gives_random_values_fresh_bytes() {
+    let (project, id) = recorded_failure("/users", "");
+    let dir = project.path();
+    let recorded = captures(dir).into_iter().find(|c| c.id.as_str() == id);
+    let random = recorded.unwrap().target.effects.into_iter().find_map(|e| {
+        let random = e.kind().as_str() == "random";
+        random.then(|| e.result["ok"].as_str().unwrap().to_owned())
+    });
+    let old_hex = random.expect("a random call in the capture");
+    let old_uuid = uuid_of(&old_hex);
+    std::fs::write(dir.join("fixed"), "").unwrap();
+    let json = reproit(dir, &["check", &id, "--no-sandbox", "--json"]);
+    let result: Value = serde_json::from_slice(&json.stdout).unwrap();
+    let call_key = result[0]["stopped_at"]["call_key"].as_str().unwrap();
+    let paid = json!({"ok": {"status": 200, "headers": [], "body": {"encoding": "empty"}}});
+    let paid = write(dir, "paid.json", &paid);
+    let port = ["port", &id, "--no-sandbox", "--answer", call_key, &paid];
+    let ported = reproit(dir, &port);
+    let shown = text(&ported);
+    assert!(ported.status.success(), "{shown}");
+    assert!(!shown.contains(&old_uuid), "{shown}");
+
+    let path = dir.join(format!("reproit/kept/{id}.json"));
+    let kept = std::fs::read_to_string(&path).unwrap();
+    assert!(!kept.contains(&old_hex), "the kept check holds {old_hex}");
+    assert!(!kept.contains(&old_uuid), "the kept check holds {old_uuid}");
+    let kept = decode_capture(kept.as_bytes()).unwrap();
+    let new_hex = kept.target.effects.iter().find_map(|e| {
+        let random = e.kind().as_str() == "random";
+        random.then(|| e.result["ok"].as_str().unwrap().to_owned())
+    });
+    let new_uuid = uuid_of(&new_hex.unwrap());
+    // The new expected outcome is the fixed response, with the new secret.
+    let reproit_record::Body::Json { value } = &kept.expected.body else {
+        panic!("{:?}", kept.expected.body);
+    };
+    assert_eq!(value["api_secret"], new_uuid.as_str(), "{value}");
+    assert!(shown.contains(&format!("= {new_uuid:?}")), "{shown}");
+
+    let check = reproit(dir, &["check", "--no-sandbox"]);
+    let shown = text(&check);
+    assert_eq!(check.status.code(), Some(0), "{shown}");
+    assert!(shown.contains("ok   fixed"), "{shown}");
 }
 
 #[test]
