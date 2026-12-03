@@ -3563,6 +3563,56 @@ for each.
     - The bench prints the load at the start and at the end.
     - The gate result for step 13 is the first quiet run on the final
       source. The +5.9% and +2.7% runs do not count.
+182. **Trial 12: Fastify crash capture and `want`, one line for each
+    crash, one outage warning, and lifecycle rules in `init --check`.**
+    Trial 12 ran a Fastify service in Docker as user `node`. The npm
+    launcher was PID 1, with `reproit run` under it. `restart: on-failure`
+    was set, the journal was on a named volume, and captures went to a
+    sealed S3 sink. The trial killed the app process with `kill -9` through
+    `docker exec`, not PID 1. It got no crash capture and no line, and
+    `want` failed 4 of 4 times.
+    - **Fastify wrote no begin record.** The plugin journaled no `begin`
+      for a sampled request. So a crash left no unfinished operation, and
+      the supervisor deleted the journal with no capture. `want` found no
+      request ID, because it reads only `begin` and `input` records. Express
+      and Fastify now share one helper
+      (`sdk-ts/src/middleware/begin.ts`). It journals the request when it
+      arrives, and its body when it is read. The pid namespace, the journal
+      deletion, the crash limit file, and the restart scan were checked,
+      and they were correct.
+    - **One line for each crash.** Each crash that a reader finds gives
+      exactly one line, also when there is no capture. The supervisor
+      prints `reproit run: the app ended with <kind>: <summary>`. For a
+      journal of a process that had no clean exit, the next start prints
+      `reproit: an earlier process ended without a clean exit: <summary>`.
+      The summary gives the number of crash captures and the number that
+      the crash limit held back, or says that no operation was in flight.
+      When the supervisor finds no journal, it names the journal directory.
+    - **One outage warning.** The supervisor retried the spool that it
+      shares with the app, with its own outage state. So one outage gave
+      the warning twice. The supervisor now adds failed captures to the
+      spool, but it does not send the spool. The app sends it. A failed
+      upload of the supervisor's own capture still gives one warning from
+      the supervisor.
+    - **Lifecycle rules.** `init` writes no `[sink] kind`, so it printed no
+      rule. `init --check` now prints the rule of an `s3`, `gcs`, or
+      `azure` sink.
+    - **README.** The Docker example makes the journal directory, gives it
+      to the app user, and sets `USER`.
+
+    Tests: `the_supervisor_uploader_leaves_the_spool_to_the_app`,
+    `an_idle_crash_is_counted_with_no_capture`, and
+    `a_crash_loop_gives_one_capture_per_group_per_interval` (engine).
+    `init_check_prints_the_lifecycle_rule_of_a_cloud_sink` (CLI). The
+    sdk-ts `test/supervised.test.ts` runs Express and Fastify under
+    `reproit run`. It checks that `want` finds a finished request, that a
+    kill during a request gives one `crashed:SIGKILL` capture and one
+    line, and that an idle kill gives the line only. `examples/crash.sh`
+    step 4 kills the app process inside the container, during a request
+    and while idle. The fix was also checked in Docker with the trial's
+    stack: a kill under load, an idle kill, a second kill within the
+    minute, and `docker kill` under load and idle each gave the expected
+    capture and line, and `want` answered in 12.9 s.
 183. **Trial 12: a read that does not return its key, and a failed seeded
     server.** Trial 12 (Fastify, pg) found two faults in seeded replay.
     Each is fixed with a regression test.
