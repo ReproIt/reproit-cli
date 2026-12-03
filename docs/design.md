@@ -208,8 +208,9 @@ Outcome
   still bounds the uploads.
 - **Wanted request:** see "Wanted requests".
 - **Prefix:** each process keeps a bounded ring buffer of recent operations. A
-  failure capture includes it. So every operation is recorded in memory.
-  Sampling only decides what is uploaded.
+  failure capture includes it. So every sampled operation is recorded in
+  memory. `[record] sample` decides which inbound HTTP requests are sampled
+  (decision 175). Upload sampling decides what is uploaded.
 - **Error identity:** the error type, the first stack frame in application
   code, and the route or job name. Grouping and rate limits use it.
 - **Revision:** the build embeds the git SHA. `reproit init` adds this to the
@@ -682,6 +683,8 @@ All limits are explicit and tested at the boundary. Initial values:
 | `want` wait | 2 minutes |
 | Capture retention in the sink | 30 days |
 | Capture life in the sink, any state | 365 days |
+| Route boost after a failure that was not sampled (`SAMPLE_BOOST`) | 10 minutes |
+| Routes boosted at the same time (`BOOSTED_ROUTES`) | 64 |
 | Subjects per capture | 4,096 |
 | Captures one `remove --subject` deletes | 100,000 |
 | SQL text read for parameter names | 16 KiB |
@@ -703,9 +706,19 @@ All limits are explicit and tested at the boundary. Initial values:
 
 ## Known limits
 
-- A fix that makes a new HTTP or other non-database call cannot be checked by
-  replay. The result is `diverged: <new call>`, so the agent sees the exact
-  change. A new database or cache call goes to seeded replay.
+- A fix that makes a new HTTP call, reads an environment variable that the
+  capture did not read, or makes another new non-database call cannot be
+  checked by replay. The result is `diverged: <new call>`, for example
+  `diverged: env PAYMENTS_URL`, so the agent sees the exact change. A new
+  database or cache call goes to seeded replay.
+- A library that reads an environment variable once, on its first use,
+  diverges when that first use was in an operation that the capture does
+  not hold (decision 174).
+- In Node.js replay, a variable that Node.js itself reads comes from the
+  minimal replay environment, not from the recording (decision 174).
+- With `[record] sample` below 1.0, a failure that occurs only once gives an
+  incomplete capture, the prefix holds only sampled operations, and `want`
+  finds only sampled requests (decision 175).
 - Seeded replay knows only the rows the capture read. A fix that reads other
   rows sees them as missing. Redacted values are seeded as their digests, so
   logic that depends on a redacted value can give a different result.
@@ -2995,3 +3008,63 @@ for each.
     target 5%), and 365 and 530 us CPU per request, with a load average
     near 9 from other work. The trial 9 blockers stay for the next owner
     decision.
+174. **Unrecorded env reads diverge, seeded turns keep off the libuv pool,
+    and a divergence names its operation (changes decision 35 for env
+    reads).** Trial 9 found two replay faults. Each is fixed with a
+    regression test:
+    - An env read with no recording answered "not present". A fix that read
+      `PAYMENTS_URL` then failed with `different_failure`, and the message
+      did not name the new read. Now it stops replay with
+      `diverged: env PAYMENTS_URL`, like any call with no recording (rule
+      6). Node.js reads variables for the terminal (`FORCE_COLOR` when it
+      prints), and `reproit debug` runs the app on one. So in replay, a read
+      whose first frame outside the SDK is in Node.js itself reads the
+      minimal replay environment and is not matched. A timer with no
+      recording still never fires.
+    - Seeded replay of the trial race diverged on the code that recorded
+      it. Each turn wait (decision 104) ran on a thread of the libuv pool.
+      The pool has four threads, and the wait for the next operation holds
+      one. Three waiting operations took the rest, so the operation they
+      waited for could not ask for its turn, and each wait stalled. Turn
+      waits and the wait for the next operation now run on their own
+      threads, at most one for each operation that runs.
+    - The trial's `clock wall` came from a prefix signup. The trial build
+      seeded the rows of the capture's own inserts, so the replayed insert
+      failed and its error log read the clock. Decision 173 fixed the rows.
+      A divergence in an operation other than the target now names that
+      operation, for example `h0 (POST /signup): clock wall`. The
+      TypeScript SDK names calls with the engine's summary.
+
+    The owner did not answer the trial 9 blockers in this session, so
+    decisions 174 to 176 take the choices that fit the design: rule 6 stays
+    (replay never runs a live call), sampling bounds the cost, and the
+    journal is sealed. The owner can reverse each one.
+175. **`[record] sample` bounds the cost of record mode (changes the prefix
+    rule of "Capture").** Trial 9 found 40 to 45% lower peak throughput with
+    no way to lower it. `[record] sample`, 0.0 to 1.0 with a default of 1.0,
+    sets the part of inbound HTTP requests that record in full. A value
+    outside that range, NaN included, turns record mode off with the
+    reason. The SDK decides once, when the request starts and before any
+    hook runs, by the route template, or the method and path without the
+    query in Express. A request that is not sampled runs its hooks as in off
+    mode. It writes only a begin record with its ID, its method, and
+    `"unsampled": true`, and an end record with its status. A crash during
+    it still gives a crash capture.
+    - A failure is always captured. A 5xx, an error, a panic, an error log,
+      or `fail()` in a request that was not sampled gives a capture with no
+      prefix and no calls, `incomplete` with the reason that the request was
+      not sampled. It has its own slot in the rate limit.
+    - The failure boosts its route. Every request on that route records in
+      full until a failure there is captured in full, for at most
+      `SAMPLE_BOOST` (10 minutes), on at most `BOOSTED_ROUTES` (64) routes.
+      So the next failure is a capture that replays.
+    - Startup, jobs, and cron always record. A task under a request that was
+      not sampled is not sampled either. There is no environment override.
+
+    At saturation (concurrency 32, 5 rounds, load average 9 to 15),
+    todo-express gave 5,689 requests/s off, 3,602 at 1.0, 5,184 at 0.1, and
+    5,209 at 0.0, at 303, 501, 366, and 331 us CPU per request. todo-axum
+    gave 3,229, 3,068, 3,145, and 3,185 requests/s, at 351, 538, 396, and
+    366 us. The cost that stays at 0.0 is the two journal records and the
+    request context that crash and failure capture need. The recommended
+    value for a busy service is 0.1.
