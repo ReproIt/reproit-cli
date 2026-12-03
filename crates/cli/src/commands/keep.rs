@@ -252,8 +252,7 @@ static DETECTORS: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
 /// Writes a kept check. Kept checks are committed to git, so a capture that
 /// holds data that looks secret is refused.
 pub fn write(project: &Project, capture: &Capture) -> Result<PathBuf, CliError> {
-    let value = serde_json::to_value(capture).unwrap_or(Value::Null);
-    let findings = scan_with(&value, &random_forms(capture));
+    let findings = findings(capture)?;
     if findings.is_empty() {
         return sink::write_kept(project, capture);
     }
@@ -262,6 +261,65 @@ pub fn write(project: &Project, capture: &Capture) -> Result<PathBuf, CliError> 
         findings.join("\n")
     );
     Err(CliError::capture(&capture.id, reason))
+}
+
+/// The data in `capture` that looks secret, as `pointer: kind`: the one
+/// scan of `keep` and `port`.
+fn findings(capture: &Capture) -> Result<Vec<String>, CliError> {
+    // A capture that cannot be read is not kept: the scan must see it all.
+    let value = serde_json::to_value(capture).map_err(|error| {
+        CliError::capture(
+            &capture.id,
+            format!("not kept: the scan cannot read it: {error}"),
+        )
+    })?;
+    Ok(scan_with(&app_data(value), &random_forms(capture)))
+}
+
+/// The capture as JSON without the fields that the recorder writes: IDs,
+/// times, call keys, subject hashes, and the results of clock and random
+/// calls. Redaction never reads them, and a time or an ID of 13 to 19
+/// digits passes the Luhn check of a card number 1 time in 10. The
+/// pointers of the other fields do not change.
+fn app_data(mut capture: Value) -> Value {
+    let strip = |value: &mut Value, keys: &[&str]| {
+        if let Value::Object(map) = value {
+            for key in keys {
+                map.remove(*key);
+            }
+        }
+    };
+    strip(
+        &mut capture,
+        &["id", "captured_at_ms", "subjects", "mask_key", "crash"],
+    );
+    if let Some(ported) = capture.get_mut("ported") {
+        strip(ported, &["from"]);
+    }
+    let Value::Object(map) = &mut capture else {
+        return capture;
+    };
+    let mut operations: Vec<&mut Value> = Vec::new();
+    for (key, value) in map.iter_mut() {
+        match (key.as_str(), value) {
+            ("startup" | "target", operation) => operations.push(operation),
+            ("prefix" | "children", Value::Array(items)) => operations.extend(items.iter_mut()),
+            _ => {}
+        }
+    }
+    for operation in operations {
+        strip(operation, &["id", "parent", "span"]);
+        let Some(Value::Array(effects)) = operation.get_mut("effects") else {
+            continue;
+        };
+        for effect in effects {
+            strip(effect, &["seq", "call_key", "at_us"]);
+            if matches!(effect["kind"].as_str(), Some("clock" | "random")) {
+                strip(effect, &["result"]);
+            }
+        }
+    }
+    capture
 }
 
 /// Every string in `value` that looks secret, as `pointer: kind`.
@@ -433,47 +491,80 @@ mod tests {
     }
 
     /// Regression (trial 11): keep accepted a dotted card, a Maestro card,
-    /// and the brands that the detector did not know.
+    /// and the brands that the detector did not know. Now (decision 179) a
+    /// card is any run of 13 to 19 digits that passes the Luhn check.
     #[test]
     fn every_card_form_is_refused() {
         let card = ["  : card number"];
         for text in [
             "4111.1111.1111.1111",
             "6759649826438453",
+            "6759649826438453003",
+            "4111 1111-1111.1111",
             "5018123456789014",
-            "6070123456789017",
             "8170123456789012",
-            "2200123456789019",
-            "5060991234567895",
             "6500021234567890127",
-            "6440123456789010",
+            // No brand has these prefixes. An ID that passes the Luhn check
+            // is refused: the owner chose this false positive.
+            "7012345678901232",
+            "9012345678901238",
         ] {
             assert_eq!(findings_in(text), card, "{text}");
         }
         let numbers = serde_json::json!({"a": 4_111_111_111_111_111_u64,
-            "b": 4_111_111_111_111_111.0_f64, "c": 6_759_649_826_438_453_u64});
+            "b": 4_111_111_111_111_111.0_f64, "c": 6_759_649_826_438_453_u64,
+            "d": 6_759_649_826_438_453_003_u64, "e": 7_012_345_678_901_232_u64});
         assert_eq!(
             scan(&numbers),
-            [
-                "  /a: card number",
-                "  /b: card number",
-                "  /c: card number"
-            ]
+            ["a", "b", "c", "d", "e"].map(|key| format!("  /{key}: card number"))
         );
         for text in [
             "4111.11",
             "4.1.1.1",
             "203.0.113.45",
             "1796286916351234",
-            "7012345678901232",
-            "9012345678901238",
             "6759649826438454",
+            // A Luhn-valid run of 12 digits and one of 20.
+            "411111111117",
+            "12345678901234567894",
         ] {
             assert_eq!(findings_in(text), Vec::<String>::new(), "{text}");
         }
         let numbers = serde_json::json!({"price": 4111.11, "at_us": 1_796_286_916_351_234_u64,
-            "id": 7_012_345_678_901_232_u64, "neg": -4_111_111_111_111_111_i64});
+            "short": 411_111_111_117_u64, "neg": -4_111_111_111_111_111_i64});
         assert_eq!(scan(&numbers), Vec::<String>::new());
+    }
+
+    /// The fields that the recorder writes are not app data, and a time or
+    /// an ID of 13 to 19 digits passes the Luhn check 1 time in 10. Keep
+    /// and port must not refuse a capture for them.
+    #[test]
+    fn times_and_ids_of_the_recorder_are_not_scanned() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/todo-axum/reproit/kept");
+        let path = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
+        let text = std::fs::read_to_string(path.path()).unwrap();
+        let mut capture = reproit_record::decode_capture(text.as_bytes()).unwrap();
+        // Each one passes the Luhn check.
+        capture.captured_at_ms = 1_796_303_025_102;
+        capture.target.span = Some(reproit_record::Span {
+            start_us: 9_999_999_999_999_995,
+            end_us: 1_234_567_890_128,
+        });
+        let clock = reproit_record::Effect::new(
+            0,
+            reproit_record::Call::Clock {
+                source: "wall".into(),
+            },
+            serde_json::json!({"ok": 1_234_567_890_128_u64}),
+        );
+        capture.target.effects.push(clock);
+        for effect in &mut capture.target.effects {
+            effect.at_us = Some(9_999_999_999_999_995);
+        }
+        let value = serde_json::to_value(&capture).unwrap();
+        assert_ne!(scan(&value), Vec::<String>::new());
+        assert_eq!(scan(&app_data(value)), Vec::<String>::new());
     }
 
     #[test]
@@ -574,9 +665,7 @@ mod tests {
             for entry in std::fs::read_dir(root.join(app).join("reproit/kept")).unwrap() {
                 let bytes = std::fs::read(entry.unwrap().path()).unwrap();
                 let kept = reproit_record::decode_capture(&bytes).unwrap();
-                let value = serde_json::to_value(&kept).unwrap();
-                let findings = scan_with(&value, &random_forms(&kept));
-                assert_eq!(findings, Vec::<String>::new());
+                assert_eq!(findings(&kept).unwrap(), Vec::<String>::new());
             }
         }
     }
