@@ -1,14 +1,21 @@
-//! Payment card numbers, by one rule (decisions 177 and 179): a run
-//! of 13 to 19 digits, with or without spaces, dots, or dashes between
-//! them, in a string or a JSON number, that passes the Luhn check. The
-//! brand is not checked, so about 1 in 10 runs of this length that are not
-//! cards (microsecond timestamps, 19-digit IDs) is masked too.
+//! Payment card numbers, by one rule (decisions 177, 179, and 187): a
+//! number of 13 to 19 digits, in a string or a JSON number, that passes the
+//! Luhn check. The brand is not checked, so about 1 in 10 runs of this
+//! length that are not cards (microsecond timestamps, 19-digit IDs) is
+//! masked too.
 //!
-//! A run is maximal. It holds digits, and a space, `.`, or `-` only between
-//! two digits, in any mix. So a leading `-` or a trailing separator is not
-//! part of the run, and does not stop the match. A run that touches an
-//! ASCII letter or `_` is part of a word (a hex digest, a mask, `id4111...`),
-//! not a number, and does not match.
+//! The digits can have separators between them: one space, `-`, `.`, `/`,
+//! or a run of 2 or 3 spaces. A number uses one kind of separator, or none.
+//! With `.`, `/`, or 2 or 3 spaces, the groups have the shape of a card
+//! (`dotted`), so dates, versions, and IP addresses do not match. With one
+//! space or `-`, the groups are free.
+//!
+//! A run is maximal: it holds digits, and each separator that stands
+//! between two digits, of any kind. A run that mixes kinds is not a card.
+//! So a leading `-` or a trailing separator is not part of the run, and
+//! does not stop the match. A run that touches an ASCII letter or `_` is
+//! part of a word (a hex digest, a mask, `id4111...`), not a number, and
+//! does not match.
 
 use std::ops::{Range, RangeInclusive};
 
@@ -18,25 +25,71 @@ const CARD_DIGITS: RangeInclusive<usize> = 13..=19;
 /// The longest JSON number text that the journal prefilter reads: 19
 /// digits, a sign, a fraction, and an exponent fit.
 const NUMBER_BYTES: usize = 40;
+/// The longest run of spaces that is one separator.
+const SPACES: usize = 3;
 
 fn is_separator(byte: u8) -> bool {
-    matches!(byte, b' ' | b'.' | b'-')
+    matches!(byte, b' ' | b'.' | b'-' | b'/')
+}
+
+/// The kinds of separator, as bits, so that a run can tell when it mixes
+/// them.
+const ONE_SPACE: u8 = 1;
+const DASH: u8 = 2;
+const DOT: u8 = 4;
+const SLASH: u8 = 8;
+const SPACES_KIND: u8 = 16;
+/// The kinds after which the groups must have the shape of a card.
+const SHAPED: u8 = DOT | SLASH | SPACES_KIND;
+
+/// The separator at `at`, after a digit: its kind and its length in bytes,
+/// when a digit comes after it.
+fn separator(bytes: &[u8], at: usize) -> Option<(u8, usize)> {
+    let (kind, len) = match *bytes.get(at)? {
+        b' ' => {
+            let rest = bytes.get(at..).unwrap_or_default();
+            let len = rest
+                .iter()
+                .take(SPACES + 1)
+                .take_while(|b| **b == b' ')
+                .count();
+            match len {
+                1 => (ONE_SPACE, 1),
+                2..=SPACES => (SPACES_KIND, len),
+                _ => return None,
+            }
+        }
+        b'-' => (DASH, 1),
+        b'.' => (DOT, 1),
+        b'/' => (SLASH, 1),
+        _ => return None,
+    };
+    bytes
+        .get(at + len)
+        .is_some_and(u8::is_ascii_digit)
+        .then_some((kind, len))
 }
 
 fn is_word(byte: Option<&u8>) -> bool {
     byte.is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
 }
 
-/// A run of digits: where it ends, how many digits it has, and its Luhn
-/// sum.
+/// A run of digits: where it ends, how many digits it has, its Luhn sum,
+/// the kinds of its separators, and the digits in each group.
 struct Run {
     end: usize,
     len: usize,
     /// The Luhn sum of the digits so far, with the last one as it is (the
     /// check digit) and with it doubled. Each new digit swaps the roles.
     sums: (u32, u32),
-    dot: bool,
+    kinds: u8,
+    /// The digits of the first groups. A card shape has at most 5 groups,
+    /// so the later ones are only counted.
+    groups: [u8; GROUPS],
+    count: usize,
 }
+
+const GROUPS: usize = 6;
 
 /// A digit doubled by the Luhn check, with 9 taken off above 9.
 const DOUBLED: [u32; 10] = [0, 2, 4, 6, 8, 1, 3, 5, 7, 9];
@@ -49,10 +102,13 @@ impl Run {
             end: start,
             len: 0,
             sums: (0, 0),
-            dot: false,
+            kinds: 0,
+            groups: [0; GROUPS],
+            count: 0,
         };
-        while let Some(&byte) = bytes.get(run.end) {
-            if byte.is_ascii_digit() {
+        loop {
+            let first = run.len;
+            while let Some(&byte) = bytes.get(run.end).filter(|b| b.is_ascii_digit()) {
                 let digit = byte - b'0';
                 let (last, doubled) = run.sums;
                 run.sums = (
@@ -60,20 +116,41 @@ impl Run {
                     last + DOUBLED[usize::from(digit)],
                 );
                 run.len += 1;
-            } else if is_separator(byte) && bytes.get(run.end + 1).is_some_and(u8::is_ascii_digit) {
-                run.dot |= byte == b'.';
-            } else {
-                break;
+                run.end += 1;
             }
-            run.end += 1;
+            if let Some(group) = run.groups.get_mut(run.count) {
+                *group = u8::try_from(run.len - first).unwrap_or(u8::MAX);
+            }
+            run.count += 1;
+            let Some((kind, len)) = separator(bytes, run.end) else {
+                return run;
+            };
+            run.kinds |= kind;
+            run.end += len;
         }
-        run
     }
 
-    /// 13 to 19 digits that pass the Luhn check.
+    /// 13 to 19 digits that pass the Luhn check, with one kind of
+    /// separator or none, and the shape of a card after `.`, `/`, or a run
+    /// of spaces.
     fn card(&self) -> bool {
-        CARD_DIGITS.contains(&self.len) && self.sums.0.is_multiple_of(10)
+        let digits = CARD_DIGITS.contains(&self.len) && self.sums.0.is_multiple_of(10);
+        let shaped = || {
+            self.kinds & SHAPED == 0 || (self.count <= GROUPS && dotted(&self.groups[..self.count]))
+        };
+        digits && self.kinds.count_ones() <= 1 && shaped()
     }
+}
+
+/// The groups of a card: groups of 4 with a last group of 1 to 4 digits, or
+/// the American Express and Diners Club forms 4-6-5 and 4-6-4. Decimals,
+/// dates, versions, and IP addresses have other groups.
+fn dotted(groups: &[u8]) -> bool {
+    let Some((last, init)) = groups.split_last() else {
+        return false;
+    };
+    let fours = init.len() >= 3 && init.iter().all(|&g| g == 4) && (1..=4).contains(last);
+    fours || matches!(groups, [4, 6, 4 | 5])
 }
 
 /// Calls `each` with each card in `text` until it returns false.
@@ -102,9 +179,12 @@ pub(super) fn find(bytes: &[u8], each: &mut dyn FnMut(Found) -> bool) {
 /// or a JSON number that `card_number` finds. A false hit costs a parse.
 ///
 /// Each card, and each JSON number that can be one, spans 4 or more bytes.
-/// A digit comes after each of its other bytes (a separator, `.`, `e`, or a
-/// sign), at most two bytes later. So the loop looks at every fourth byte,
-/// and reads a run only from a digit at it or just after it.
+/// The loop looks at every fourth byte, and reads a run only from a digit
+/// at it or just after it. Each 4 bytes of a card or a number hold such a
+/// byte: a digit, or a separator, `.`, `e`, or a sign that a digit comes
+/// after within two bytes. A run of 2 or 3 spaces is the exception, but
+/// those cards have the shape of a card, and each group of 4 digits holds
+/// a byte that the loop reads.
 pub(super) fn has_card(bytes: &[u8]) -> bool {
     let run_byte = |b: u8| b.is_ascii_digit() || is_separator(b);
     let digit = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_digit);
@@ -150,7 +230,7 @@ fn long_card(bytes: &[u8], start: usize, end: usize) -> bool {
         let run = Run::at(bytes, first);
         // A number with a fraction can be a card when 13 digits stand
         // before its `.`.
-        let dotted = run.dot && run.len > *CARD_DIGITS.start();
+        let dotted = run.kinds & DOT != 0 && run.len > *CARD_DIGITS.start();
         let number = dotted || near_exponent(bytes, first, run.end);
         if raw_card(bytes, first, &run) || (number && number_card(bytes, first)) {
             return true;
@@ -170,7 +250,7 @@ const NEAR: [u8; 256] = {
         byte += 1;
     }
     let mut index = 0;
-    let next = b" .-+eE";
+    let next = b" .-/+eE";
     while index < next.len() {
         table[next[index] as usize] = 2;
         index += 1;
@@ -190,8 +270,8 @@ fn raw_card(bytes: &[u8], start: usize, run: &Run) -> bool {
     let Some(mut after) = escape_end(bytes, start) else {
         return false;
     };
-    if bytes.get(after).copied().is_some_and(is_separator) {
-        after += 1;
+    if let Some((_, len)) = separator(bytes, after) {
+        after += len;
     }
     let digit = bytes.get(after).is_some_and(u8::is_ascii_digit);
     digit && after < run.end && {
