@@ -4013,3 +4013,39 @@ for each.
       check and not a loop. The trial prompt states the rule, and asks
     why each blocker is common in real services.
     Step 13 ends with the first trial that, by this bar, has no blocker.
+189. **The record cost of a secret of digits in a request.** After
+    decision 187, the quiet Axum p99 gate on the Mac failed: +8.78%, with
+    record CPU 565 us per request against 505 to 507 us after decision
+    178. A bisect over each merge on one host (DGX, 3 rounds each) found
+    the step at the card-forms merge (537 us before, 570 us after, 580 to
+    590 us at the end). The later merges (field rules in JSON text, mask
+    matching, `shape.rs`, seed and keep) stayed inside the noise. A log of
+    each journal record showed the cause. The app reads its port from the
+    environment, so the port is a known secret, and each request has it in
+    its Host header. Decision 179 parses a record that holds a secret of
+    digits, because a mask in a JSON number breaks the record. The scan
+    applied this rule before it checked that the record uses the secret.
+    An environment value is replaced only inside an effect, so each request
+    record was parsed with no change. An app that reads `PORT=8080` has the
+    same cost.
+    - **Fix.** The journal scan skips a known secret that the record does
+      not use, before the digit rule. The meaning of each rule does not
+      change. Journal redaction of the 602-byte `begin` record went from
+      18.2 us to 1.7 us. Record CPU per request went from 580 us to 535 us
+      (DGX, 10 rounds), the decision 178 level.
+    - **Prefilter decode.** A database time ends in `+00:00`, so the
+      prefilter decoded most database records as a URL, and it built
+      offsets that it did not read. One decoder now serves both callers.
+      `has_any` on a 2,279-byte record went from 7.0 to 7.4 us to 4.2 us
+      (DGX, release, best of 7).
+    - **Bench on Linux.** `ps` on Linux gives whole seconds, so
+      `examples/bench.sh` reads the CPU time from `/proc` there.
+    - **Gate.** On the DGX two quiet 10-round runs of the fix gave +3.23%
+      and +7.95%, so the DGX cannot settle the gate. The gate result is the
+      quiet Mac run on the final source. The forced parse of each crypto
+      record (about 9.6 us per request) is in the step 14 backlog, because
+      a change there touches a privacy rule.
+
+    Tests: `an_environment_number_outside_an_effect_needs_no_parse`, which
+    also checks that the port is still masked inside an effect, and
+    `the_prefilter_decodes_as_the_scan_decodes`.
