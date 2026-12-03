@@ -230,7 +230,7 @@ fn stale_reason(capture: &Capture, actual: &Outcome, handled: bool) -> Option<St
 
 /// The redactor that makes the masks of `capture` again: the deployment
 /// key of replay, when the capture names the same key.
-fn masker(capture: &Capture) -> Option<&'static Redactor> {
+pub fn masker(capture: &Capture) -> Option<&'static Redactor> {
     let redactor = crate::buffer::rules_redactor();
     let key = capture.mask_key.as_deref();
     (key.is_some() && key == redactor.key_id()).then_some(redactor)

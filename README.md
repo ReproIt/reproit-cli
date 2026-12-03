@@ -801,6 +801,15 @@ a query parameter). An email at an example domain (`example.com`,
 `example.net`, `example.org`, and names that end in `.example`, `.test`,
 `.invalid`, or `.localhost`) is test data, and `keep` allows it.
 
+When `keep` stores a new expected outcome (a `fixed` failure or a `changed`
+success), it masks that outcome as record masks a capture first. So a time
+from the recorded clock that passes the Luhn check is stored as a mask, not
+refused. With the same `REPROIT_REDACT_KEY` as the capture, the masks are
+the masks of record, and `check` compares them exactly. Without that key
+(for example in CI with no key), a new mask comes from a key of that
+process only. The kept check then names no key, and each of its masks
+matches any string or card number, as without the key.
+
 A capture stores each random value that the app drew, because replay needs
 it. A token that the app makes from these values can be made again from the
 capture. So `keep` replaces each random value with new bytes of the same

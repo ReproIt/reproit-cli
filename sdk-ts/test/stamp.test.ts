@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
@@ -117,4 +117,30 @@ void test("a masked time that was a JSON number replays as the same value", asyn
   // card, so the outbound request still matches its recording.
   const later = expect("later", "changed", "still_fails");
   assert.match(later.get("success")?.detail ?? "", /^\$\.at: "redacted-[0-9a-f]+" became 1796315793721/);
+
+  // Keep stores the new outcome as expected, masked as record masks it,
+  // so the scan finds no card. The failure is kept as CI would keep it,
+  // without the key: its masks then match any card number (decision 158).
+  const label = (id: string): string => (JSON.parse(captures[ids.indexOf(id)] ?? "{}") as { label: string }).label;
+  const idOf = (want: string): string => ids.find((id) => label(id) === want) ?? "";
+  const [success, failure] = [idOf("success"), idOf("failure")];
+  const keep = (mode: string, id: string, key: string | undefined): string => {
+    writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app} ${mode}"\n${localSink}`);
+    const env = { ...process.env, REPROIT_REDACT_KEY: key };
+    if (key === undefined) delete env.REPROIT_REDACT_KEY;
+    const kept = spawnSync(cli, ["keep", "--json", id], { cwd: dir, encoding: "utf8", env });
+    assert.equal(kept.status, 0, kept.stderr);
+    const text = readFileSync(join(dir, "reproit", "kept", `${id}.json`), "utf8");
+    assert.ok(!text.includes(STAMP) && !text.includes("1796315793721"), "the kept check holds no time in clear");
+    return text;
+  };
+  const keptFailure = JSON.parse(keep("fixed", failure, undefined)) as { mask_key?: string };
+  assert.equal(keptFailure.mask_key, undefined, "a mask from another key: the capture names no key");
+  expect("fixed", "same", "fixed");
+  // The success is kept with the key, so a real change of the time is found.
+  const keptSuccess = JSON.parse(keep("later", success, REDACT_KEY)) as { mask_key?: string };
+  assert.ok(keptSuccess.mask_key, "the kept success keeps its key");
+  expect("later", "same", "still_fails");
+  const back = expect("fixed", "changed", "fixed");
+  assert.match(back.get("success")?.detail ?? "", /^\$\.at: "redacted-[0-9a-f]+" became 1796315793713/);
 });

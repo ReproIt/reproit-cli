@@ -38,7 +38,7 @@ impl Redactor {
         }
     }
 
-    fn pii_outcome(&self, outcome: &Outcome, secrets: &mut Secrets) {
+    pub(in crate::redact) fn pii_outcome(&self, outcome: &Outcome, secrets: &mut Secrets) {
         self.pii_parts(&outcome.headers, &outcome.body, secrets);
         if let Some(error) = &outcome.error {
             self.pii_text(&error.message, secrets);
