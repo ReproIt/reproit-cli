@@ -99,6 +99,8 @@ the output to expect. Rust works the same way with `reproit` in place of
    endpoint = "http://minio:9000"
    ```
 
+   `[sink] endpoint` wins over `AWS_ENDPOINT_URL_S3`. When the CLI on your
+   laptop reaches MinIO by another address than the app, see "Configure".
    Set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, then test the
    dependencies and the sink:
 
@@ -395,7 +397,10 @@ one warning that names `REPROIT_REVISION`.
 - A success with a new path (route, status, and the shape of its calls).
 - A past request that you ask for: `reproit want <request-id>` finds it by
   its `x-request-id` header in the running instances. Each instance looks
-  every 30 seconds, and `want` waits up to 2 minutes.
+  every 30 seconds, and `want` waits up to 2 minutes. `want` exits with 0
+  when the capture is in the sink, with 1 when no instance uploaded the
+  request before the wait ended, and with 2 on an error (a request ID that
+  is not valid, or a sink that cannot be read).
 
 Each error group gives at most one capture per minute. A group is the
 error type, the file and function where it occurred, and the route. The
@@ -427,6 +432,9 @@ public_key = "age1pq1..."   # written by init. The SDK seals each capture to it
 kind = "s3"                 # s3, gcs, azure, or dir
 url = "s3://acme-captures/api"
 
+[compare]
+ignore = ["$.updated_at", "header:x-request-id"]   # not compared in replay
+
 [redact]
 fields = ["$.email", "$.password", "$.token", "$.phone"]   # JSON paths
 headers = ["x-tenant"]      # more secret headers, besides the defaults
@@ -438,6 +446,18 @@ sample = 1.0                # the part of requests to record, 0.0 to 1.0
 `[record] sample` is optional. The default is 1.0: every request records.
 A value that is not a number from 0.0 to 1.0 turns record mode off, and
 the SDK prints why. See "Cost and sampling".
+
+`[compare] ignore` lists the parts of a response that replay does not
+compare. `init` writes an empty list. An entry is a JSON path in the
+response body (`$.updated_at`, `$..etag` at any depth, `$.items[*].id`, or
+`$.items[0]`), or `header:<name>` for a response header in any case.
+Replay removes each path from the expected body and from the replayed body
+before it compares them. The rules apply to a JSON body only. Another body
+is compared as a whole, and the status is always compared. Use a rule for a
+value that replay cannot give back, for example a number that the app makes
+from `Math.random()`, which `keep` replaces with new bytes. The rules apply
+to `check`, `keep`, and `port`. A failure that fails again is compared by
+its error, so the rules do not change a `still_fails` verdict.
 
 `reproit init --redact '$.phone'` adds a rule to the defaults `$.email`,
 `$.password`, and `$.token`. It does not replace them. Secret names are
@@ -462,6 +482,15 @@ kind = "s3"
 url = "s3://captures/myapp"
 endpoint = "http://minio:9000"   # or set AWS_ENDPOINT_URL_S3 or AWS_ENDPOINT_URL
 ```
+
+The endpoint comes from `[sink] endpoint`, then `AWS_ENDPOINT_URL_S3`, then
+`AWS_ENDPOINT_URL`, else AWS. So `[sink] endpoint` wins over the
+environment. The CLI on a laptop often reaches the sink by another address
+than the app does, for example `http://127.0.0.1:9000` from the host and
+`http://minio:9000` in the container network. Then do not set
+`[sink] endpoint`. Set `AWS_ENDPOINT_URL_S3` in the environment of the app
+to its address, and in the shell of the CLI to the address that the laptop
+can reach. `reproit init --check` from the laptop tests that address.
 
 Set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. The region comes from
 `[sink] region`, then `AWS_REGION`, then `AWS_DEFAULT_REGION`, else
@@ -740,7 +769,7 @@ It replaces these values everywhere in the capture:
   when it is `session` or `sid` (the session claim of a JWT). A name that
   ends in `type` (`token_type`) is not secret. A value that a random call of
   the same capture made (a session UUID) stays raw, because replay needs it,
-  and `keep` gives it a fresh value or a mask. Under a JSON key, only strings are masked: numbers and booleans
+  and `keep` and `port` give it a fresh value or a mask. Under a JSON key, only strings are masked: numbers and booleans
   stay (`max_tokens`).
 - The `[redact] fields`: the JSON path in request and response bodies, and
   its last name at any depth in dependency results (database rows, cache
@@ -849,13 +878,13 @@ matches any string or card number, as without the key.
 
 A capture stores each random value that the app drew, because replay needs
 it. A token that the app makes from these values can be made again from the
-capture. So `keep` replaces each random value with new bytes of the same
-length, also where its hex or UUID form appears in the capture, and replays
-again. When the verdict changes, `keep` refuses and names each random value
-that the verdict needs, for example
+capture. So `keep` and `port` replace each random value with new bytes of
+the same length, also where its hex or UUID form appears in the capture,
+and replay again. When the verdict changes, they refuse and name each
+random value that the verdict needs, for example
 `GET /work effect 5: random 8 bytes from Math.random: same -> changed`. A
 random value inside a digest, such as a session ID in signed JWT claims,
-cannot be replaced, so `keep` refuses such a check.
+cannot be replaced, so they refuse such a check.
 
 **Retention and deletion:**
 
@@ -1035,11 +1064,19 @@ code = $1)`. A write takes no answer, because seeded replay runs it against
 the seeded rows. A cache read takes no answer, because seeded replay gives a
 key that the capture never read no value, as an empty cache does.
 
-`port` writes the check to `reproit/kept/`, as `keep` does. It scans the
-check with the same scan and refuses a card number, a token, a key, or an
-unmasked value under a secret name. It lists the stored fields of the check,
-as `keep` does. A name or an address has no shape that a scan can find, so
-review the list before you commit.
+`port` writes the check to `reproit/kept/` through the same steps as
+`keep`. A `fixed` failure or a `changed` success stores the new outcome as
+expected, masked as record masks it. Each random value gets new bytes (see
+"What leaves your server"). The same scan refuses a card number, a token, a
+key, or an unmasked value under a secret name. The output lists the stored
+fields of the check. `port` refuses a verdict that `keep` refuses, such as
+`different_failure`. `port` does not shrink the check, because its list of
+changes points into the check as ported. Run `reproit keep <id>` on the
+ported check to shrink it.
+
+The list of stored fields shows each value whole, in quotes, with control
+characters escaped. A name or an address has no shape that a scan can find,
+so review the list before you commit.
 
 `reproit --help` and `reproit <command> --help` list every option. Agents can
 use the same operations through `reproit mcp`. The design and its decisions
