@@ -2634,8 +2634,10 @@ for each.
     Node.js p99 (reported): +0.01% in the 10-round run. Rust p99 gate: see
     the final measure below.
 149. **Step 13 size.** Counted as in decision 74, record, engine, and the CLI
-    were 11,500 lines after step 12 and are 13,482 after step 13 (record
-    1,616, engine 6,542, CLI 5,324). The parts: the Rust `init` edit engine
+    were 11,500 lines after step 12 and are 14,551 after step 13 (record
+    1,675, engine 7,085, CLI 5,791). The 13,482 counted before the trial 8
+    fixes of decisions 165 to 171 grew by about 1,070 for keyed masks, the
+    subject index, sealed captures, and fresh random values. The parts: the Rust `init` edit engine
     (`rust_edits.rs`, about 700), the coverage check (`coverage.rs`, about
     300), the redaction defaults and crypto digests of decisions 152 to 158
     (about 270), the sink rules (endpoint order, errors with hints,
@@ -2645,8 +2647,9 @@ for each.
     sentence, and help text of decisions 159 and 162 (about 60). Each is a
     rule of "Adoption" or a blocker that an adoption trial found. No
     feature, limit, or test was removed to fit, and no trim pass ran in
-    step 13. The Rust SDK is 2,992 lines and `sdk-ts/src` 3,348, within
-    4,000 each. The owner decides the budget.
+    step 13. The Rust SDK is 2,998 lines and `sdk-ts/src` 3,424, within
+    4,000 each. The owner kept the budget (decision 164), and step 14 is a
+    readability pass.
 150. **Trial 7: the first adoption trial of step 13.** A fresh agent with no
     history ran the step 12 trial prompt against the step 13 packages from
     the local registry. Its report is
@@ -2925,3 +2928,34 @@ for each.
     operations unfinished, so the next start reports them when the journal
     directory is kept. macOS has no such signal, so there the app can run
     on after a `SIGKILL` of the supervisor.
+172. **Trial 9 and the last Axum p99 gate of step 13.** A fresh agent with
+    no history ran the same trial prompt against the packages from the
+    local registry. Its report is `~/code/reproit-adoption-trial/REPORT.md`,
+    outside the repository. It reached sealed captures in MinIO, `check`,
+    `keep`, and a passing local CI run, and every fault left the app
+    serving. No planted secret left the server. The verdict was "reject"
+    for three blockers. Step 13 does not fix them, because the owner said
+    to stop after trial 9:
+    - Fix proof: a crash fix that reaches new I/O replays as
+      `different_failure` or `diverged`, and a seeded race diverges on
+      `clock wall` on the code that recorded it. An unrecorded environment
+      read returns `undefined` instead of diverging, and the messages do
+      not name the unrecorded call.
+    - Cost: 40 to 45% lower peak throughput on a cached route at
+      saturation, and about 2.5 times the CPU at a fixed rate, with no
+      sampling. The reference benchmark measures p99 at concurrency 8,
+      not throughput at saturation.
+    - Personal data on disk: the journal is plain JSON, and free text, a
+      URL-encoded email, and fields with no rule are in clear there. In
+      the sink, a URL-encoded email, an SSN in free text, and fields with
+      no rule leak.
+
+    Its concerns include a SIGSEGV with no capture, crash captures with no
+    limit, kept checks that `remove --subject` deletes, a seeded replay
+    that does not seed an existing row, the toml `endpoint` that overrides
+    `AWS_ENDPOINT_URL_S3`, and the `subjects/` index that outlives its
+    captures. The Axum p99 gate on the final source, with other load on
+    the machine, gave a median p99 of 9.53 ms off and 9.20 ms record
+    (-3.5%, target 5%), and a median CPU of 370 and 545 us per request.
+    Round p99 swung from 6.7 to 14.3 ms in both modes. These blockers are
+    the input to the next owner decision.
