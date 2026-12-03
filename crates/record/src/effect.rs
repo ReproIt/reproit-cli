@@ -56,10 +56,15 @@ pub fn is_secret_name(name: &str) -> bool {
     let compact: String = (name.chars().filter(|c| !matches!(c, '-' | '_' | '.')))
         .map(|c| c.to_ascii_lowercase())
         .collect();
-    let word = |w: &&str| compact.contains(&w.replace('_', ""));
-    (matches!(compact.as_str(), "session" | "sid") || SECRET_WORDS.iter().any(word))
+    let word = |w: &String| compact.contains(w.as_str());
+    (matches!(compact.as_str(), "session" | "sid") || COMPACT_WORDS.iter().any(word))
         && !compact.ends_with("type")
 }
+
+/// `SECRET_WORDS` with no `_`, made once: redaction asks about every key of
+/// every record it parses.
+static COMPACT_WORDS: std::sync::LazyLock<Vec<String>> =
+    std::sync::LazyLock::new(|| SECRET_WORDS.iter().map(|w| w.replace('_', "")).collect());
 
 fn listed(names: &[&str], name: &str) -> bool {
     names.iter().any(|listed| listed.eq_ignore_ascii_case(name))

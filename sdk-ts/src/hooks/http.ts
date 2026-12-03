@@ -72,12 +72,36 @@ function responseOf(recorded: Recorded): Response {
   return new Response(body, { status: recorded.status, headers: recorded.headers });
 }
 
+/** The bytes of a request body that the app gave as a string or as bytes,
+ * read with no stream, or null for another kind of body. */
+function plainBody(body: RequestInit["body"]): Uint8Array | null {
+  if (body === undefined || body === null) return new Uint8Array(0);
+  if (typeof body === "string") return Buffer.from(body, "utf8");
+  if (body instanceof ArrayBuffer) return new Uint8Array(body.slice(0));
+  if (ArrayBuffer.isView(body)) return new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
+  return null;
+}
+
+/** The call and the send of a fetch. `Request` checks and normalizes the
+ * method, URL, and headers, as fetch does. A string or byte body is read
+ * from `init`, and the app's own arguments go to fetch. A clone of the
+ * request and a read of its stream cost about 70 us of CPU per call (trial
+ * 12), so only a stream, a form, or a Request input takes that path. */
+async function fetchCall(input: string | URL | Request, init?: RequestInit): Promise<{ call: Call; send: () => Promise<Response> }> {
+  const request = new Request(input, init);
+  const plain = input instanceof Request ? null : plainBody(init?.body);
+  if (plain) {
+    const call = httpCall(request.method, request.url, sortedHeaders(request.headers), plain);
+    return { call, send: () => realFetch(input, init) };
+  }
+  const body = new Uint8Array(await request.clone().arrayBuffer());
+  return { call: httpCall(request.method, request.url, sortedHeaders(request.headers), body), send: () => realFetch(request) };
+}
+
 async function hookedFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
   const mode = currentMode();
   if (passThrough()) return realFetch(input, init);
-  const request = new Request(input, init);
-  const body = new Uint8Array(await request.clone().arrayBuffer());
-  const call = httpCall(request.method, request.url, sortedHeaders(request.headers), body);
+  const { call, send } = await fetchCall(input, init);
   const context = current();
   if (mode === "replay" && !context?.suppressed) {
     try {
@@ -87,9 +111,9 @@ async function hookedFetch(input: string | URL | Request, init?: RequestInit): P
       throw error;
     }
   }
-  if (!context || context.suppressed) return realFetch(request);
+  if (!context || context.suppressed) return send();
   try {
-    const response = await suppressed(context, () => realFetch(request));
+    const response = await suppressed(context, send);
     const bytes = new Uint8Array(await response.arrayBuffer());
     const headers = sortedHeaders(response.headers);
     const recorded = recordResponse(response.status, headers, bytes);

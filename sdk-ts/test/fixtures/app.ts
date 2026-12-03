@@ -54,6 +54,7 @@ if (process.argv[2] === "fastify") {
   });
   app.get("/pid", () => ({ pid: process.pid }));
   app.post("/hang", () => hang());
+  app.post("/echo", (request) => request.body);
   await app.listen({ port, host: "127.0.0.1" });
 } else {
   const app = express();

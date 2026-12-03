@@ -555,25 +555,62 @@ changes less than its CPU. On a host that is busy, the CPU per request
 shows the cost. We recommend `sample = 0.1` for a service that is busy.
 
 The cost grows with the number of dependency calls (database, cache, HTTP,
-crypto) in a request. To find it, `BENCH_ROUTE=/health` (no calls) and
-`BENCH_ROUTE=/todos` (3 calls) loaded one route each, at 8 concurrent
-requests on an Apple M1 Ultra. The cost of a call is the difference between
-the two routes, divided by 3:
+crypto) in a request, and with what the calls hold. A call whose data
+holds personal data, a card number, or a name under a `[redact] fields`
+rule costs more, because redaction must parse it before the journal write.
 
-| App | Mode | CPU per request, with no calls | CPU per dependency call |
-|---|---|---|---|
-| todo-axum | `sample = 1.0` | 40 us | 65 to 76 us |
-| todo-axum | `sample = 0.1` | 12 us | about 6 us |
-| todo-axum | `sample = 0.0` | 2 us | about 7 us |
-| todo-express | `sample = 1.0` | 73 to 80 us | 31 to 42 us |
-| todo-express | `sample = 0.1` | 43 us | about 7 us |
-| todo-express | `sample = 0.0` | 28 us | about 5 us |
+**Node.js, a realistic service.** A Fastify 5 app with `pg`, `ioredis`,
+and outbound `fetch`, in the shape of an adoption trial, with
+`[redact] fields = ["$.email", "$.password", "$.token", "$.name"]`:
 
-So a request with 5 calls costs about 400 us of CPU more in a Rust app and
-about 250 us more in a Node.js app at `sample = 1.0`. At `sample = 0.1` the
-cost is about 45 us and 80 us. Use these figures with your own count of
-calls per request. Measure your own app with `examples/bench.sh`: CPU per
-request is steadier than latency.
+- `GET /users/:id` makes 1 call: a cache read that returns a user as JSON
+  text, with a name and an email.
+- `POST /orders` makes 5 calls: 2 SQL reads, 1 `fetch` POST with a card
+  number in its body, 1 SQL insert, and 1 cache delete.
+
+The container had 2 CPUs. The CPU is the cgroup total of the container,
+so it includes `reproit run` (the supervisor). The supervisor used less
+than 1 us per request. The load was 16 concurrent requests, closed loop,
+20,000 requests after 2,000 for warm-up, in 5 rounds that interleave the
+modes. The host was an NVIDIA DGX Spark (ARM64), with a load average of 2
+to 5 during the runs. Each value is the median of the 5 rounds, and the
+range of the rounds is in brackets.
+
+| Route | Node.js | Off | `sample = 1.0` | `sample = 0.1` |
+|---|---|---|---|---|
+| Half `GET /users/:id`, half `POST /orders` | 22 | 224 us | 430 us [417-442] (+206) | 310 us [300-320] (+86) |
+| Half `GET /users/:id`, half `POST /orders` | 24 | 205 us | 378 us [368-388] (+173) | 260 us [257-298] (+55) |
+| `GET /users/:id` only (1 call) | 22 | 50 us | 93 us [90-97] (+43) | 67 us [64-68] (+17) |
+| `GET /users/:id` only (1 call) | 24 | 51 us | 94 us [90-97] (+43) | 63 us [61-67] (+12) |
+| `POST /orders` only (5 calls) | 22 | 356 us | 697 us [685-699] (+341) | 508 us [481-542] (+152) |
+| `POST /orders` only (5 calls) | 24 | 324 us | 589 us [567-604] (+265) | 401 us [381-425] (+77) |
+
+At `sample = 1.0` the mixed load lost 47% of its throughput on Node.js 22
+(6,033 to 3,180 requests/s) and 45% on Node.js 24 (6,775 to 3,757). At
+`sample = 0.1` it lost 24% and 18%.
+
+So at `sample = 1.0`, plan for about 45 us for a request with 1 call, and
+about 55 to 75 us for each call after that. A call with a body or
+personal data is near the top of that range. At `sample = 0.1` most of
+the cost is the request context, which is not related to the sample:
+Node.js 22 propagates it with an async hook on each promise, and a route
+that makes many promises pays more. Node.js 24 and later cost less. Use
+Node.js 24 or later for a busy service.
+
+**Rust.** `BENCH_ROUTE=/health` (no calls) and `BENCH_ROUTE=/todos`
+(3 calls) loaded one route of todo-axum each, at 8 concurrent requests on
+an Apple M1 Ultra. The cost of a call is the difference between the two
+routes, divided by 3:
+
+| Mode | CPU per request, with no calls | CPU per dependency call |
+|---|---|---|
+| `sample = 1.0` | 40 us | 65 to 76 us |
+| `sample = 0.1` | 12 us | about 6 us |
+| `sample = 0.0` | 2 us | about 7 us |
+
+Use these figures with your own count of calls per request. Measure your
+own app the same way: CPU per request is steadier than latency. Measure
+the whole container (`cpu.stat` of its cgroup), not only the app process.
 
 To lower the cost, record only a part of the requests:
 

@@ -37,6 +37,7 @@ mod journal;
 pub mod json_text;
 pub mod mask_match;
 pub mod pii;
+mod shape;
 pub(crate) mod sql;
 
 const MASK_PREFIX: &str = "redacted-";
@@ -116,6 +117,9 @@ pub struct Redactor {
     /// Set for a deployment key: an ID that names the key, not the key.
     key_id: Option<String>,
     rules: Redact,
+    /// `$..name` for the last name of each field rule, parsed once: every
+    /// result that redaction parses is searched with them.
+    any_depth: Vec<JsonPath>,
     journaled: RwLock<Journaled>,
 }
 
@@ -133,10 +137,14 @@ impl Redactor {
         let _ = getrandom::fill(&mut key);
         let key = deployment.unwrap_or(key);
         let journaled = RwLock::new(Journaled::new(&rules));
+        let any_depth = (rules.fields.iter().filter_map(JsonPath::last_field))
+            .filter_map(|name| JsonPath::try_from(format!("$..{name}")).ok())
+            .collect();
         let mut redactor = Redactor {
             key,
             key_id: None,
             rules,
+            any_depth,
             journaled,
         };
         let id = deployment.map(|_| redactor.mask("reproit key id"));
@@ -301,7 +309,7 @@ impl Redactor {
                     self.mask_value(output, secrets);
                 }
                 without_schema(call, result, |rows| {
-                    any_depth(&self.rules.fields, rows, &mut |f| {
+                    any_depth(&self.any_depth, rows, &mut |f| {
                         self.mask_subject(f, secrets);
                     });
                     self.visit_result_fields(rows, &mut |found| self.mask_value(found, secrets));
@@ -436,7 +444,7 @@ impl Redactor {
     /// shape (a database row, a cache value, JWT claims): any value under a
     /// field rule's name and each string under a secret name, at any depth.
     fn visit_result_fields(&self, value: &mut Value, visit: &mut dyn FnMut(&mut Value)) {
-        any_depth(&self.rules.fields, value, visit);
+        any_depth(&self.any_depth, value, visit);
         secret_strings(value, false, visit);
     }
 
@@ -485,13 +493,11 @@ fn without_schema(call: &Call, result: &mut Value, f: impl FnOnce(&mut Value)) {
     }
 }
 
-/// Calls `visit` with each value under the last name of each path, at any
-/// depth.
+/// Calls `visit` with each value that a path of `Redactor::any_depth` finds:
+/// each value under the last name of a field rule, at any depth.
 fn any_depth(paths: &[JsonPath], value: &mut Value, visit: &mut dyn FnMut(&mut Value)) {
-    for name in paths.iter().filter_map(JsonPath::last_field) {
-        if let Ok(path) = JsonPath::try_from(format!("$..{name}")) {
-            path.visit_mut(value, visit);
-        }
+    for path in paths {
+        path.visit_mut(value, visit);
     }
 }
 
