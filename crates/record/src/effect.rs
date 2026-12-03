@@ -43,6 +43,9 @@ pub const SECRET_WORDS: &[&str] = &[
     "signature",
     "cvv",
     "cvc",
+    // A full card number is cardholder data. The last four digits are not
+    // (PCI DSS), and a value of 4 characters is too short to scrub safely.
+    "card_number",
 ];
 
 /// A JSON key, header, or query parameter name that holds a secret: it
@@ -411,6 +414,23 @@ mod tests {
             "x-request-id",
             "description",
         ] {
+            assert!(!is_secret_name(name), "{name}");
+        }
+    }
+
+    /// Regression (step 13 adoption trial 9): a full card number is
+    /// cardholder data, and its last four digits may stay in clear.
+    #[test]
+    fn a_card_number_is_secret_and_its_last_four_digits_are_not() {
+        for name in [
+            "card_number",
+            "cardNumber",
+            "Card-Number",
+            "payment.card_number",
+        ] {
+            assert!(is_secret_name(name), "{name}");
+        }
+        for name in ["card_last4", "last4", "cardBrand", "card_type"] {
             assert!(!is_secret_name(name), "{name}");
         }
     }

@@ -18,7 +18,7 @@
 //!
 //! The journal is redacted one record at a time (`journal.rs`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::RwLock;
 
 use hmac::{Hmac, KeyInit, Mac};
@@ -34,6 +34,7 @@ use self::journal::Journaled;
 
 mod hash;
 mod journal;
+mod pii;
 pub(crate) mod sql;
 
 const MASK_PREFIX: &str = "redacted-";
@@ -166,12 +167,14 @@ impl Redactor {
         if let Ok(journaled) = self.journaled.read() {
             journaled.mask_known(&mut value);
         }
+        self.mask_pii(&mut value);
         digest(to_canonical(&value).unwrap_or_default().as_bytes())
     }
 
     /// The mask of `secret`. It keeps the shape of emails, URLs, and password
-    /// hashes. An email is trimmed and lowercased first, so `remove --subject`
-    /// finds it in any case.
+    /// hashes. An email is trimmed and lowercased first, and a phone number
+    /// or SSN gets one form (`pii::normal_form`), so `remove --subject`
+    /// finds it in any case or format.
     pub fn mask(&self, secret: &str) -> String {
         if is_masked(secret) {
             return secret.to_owned();
@@ -193,7 +196,7 @@ impl Redactor {
         let text = if email {
             secret.trim().to_lowercase()
         } else {
-            secret.to_owned()
+            pii::normal_form(secret).unwrap_or_else(|| secret.to_owned())
         };
         mac.update(text.as_bytes());
         let mac = mac.finalize().into_bytes();
@@ -226,6 +229,8 @@ impl Redactor {
         }
         let expected = &mut capture.expected;
         self.mask_parts(&mut expected.headers, &mut expected.body, &mut secrets);
+        // Then personal data that no rule names, in the text the rules left.
+        self.pii_capture(&capture, &mut secrets);
         // A crash or wanted capture comes from the journal of a process whose
         // key is not known here.
         let journaled = capture.crash.is_some() || capture.wanted;
@@ -528,6 +533,12 @@ struct Secrets {
     /// (a session ID) stays raw too, or replay sees the raw value where the
     /// capture has its mask.
     random: BTreeSet<String>,
+    /// The personal data that the detector found, also in `everywhere`.
+    /// Only these are replaced in SQL text.
+    pii: BTreeSet<String>,
+    /// The URL-encoded form of a value (`carol%40corp.io`), and the mask in
+    /// the same form.
+    aliases: BTreeMap<String, String>,
 }
 
 impl Secrets {
@@ -546,9 +557,15 @@ impl Secrets {
     fn into_scrub(self, redactor: &Redactor) -> Scrub {
         let all: BTreeSet<&String> = self.everywhere.iter().chain(&self.env).collect();
         let pairs = |mut set: Vec<&String>| {
-            set.retain(|secret| secret.chars().count() >= MIN_SCRUB_CHARS);
+            // An alias has its own mask, also when a rule added its text.
+            let kept = |s: &&String| !self.aliases.contains_key(*s);
+            set.retain(|s| s.chars().count() >= MIN_SCRUB_CHARS && kept(s));
             let pairs = set.into_iter().map(|s| (s.clone(), redactor.mask(s)));
-            let mut pairs: Vec<(String, String)> = pairs.collect();
+            let aliases = self
+                .aliases
+                .iter()
+                .map(|(raw, mask)| (raw.clone(), mask.clone()));
+            let mut pairs: Vec<(String, String)> = pairs.chain(aliases).collect();
             // Longer secrets first, so a secret that contains another one is
             // replaced whole.
             pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
@@ -558,6 +575,7 @@ impl Secrets {
         Scrub {
             everywhere: pairs(self.everywhere.iter().collect()),
             in_effects: pairs(all.iter().copied().collect()),
+            in_sql: pairs(self.pii.iter().collect()),
             digests: all.iter().map(digest_mask).collect(),
         }
     }
@@ -566,6 +584,9 @@ impl Secrets {
 struct Scrub {
     everywhere: Vec<(String, String)>,
     in_effects: Vec<(String, String)>,
+    /// Personal data in SQL text. Other secrets stay there, because an
+    /// environment value can also be a table name.
+    in_sql: Vec<(String, String)>,
     /// Plain digests of secrets, as the SDK puts them in crypto calls, mapped
     /// to masks.
     digests: std::collections::BTreeMap<String, String>,
@@ -649,7 +670,12 @@ impl Scrub {
                 *url = replace_all(url, pairs);
                 scrub_parts(headers, body, pairs);
             }
-            Call::Database { params, .. } => params.iter_mut().for_each(|v| scrub_value(v, pairs)),
+            Call::Database { sql, params } => {
+                *sql = replace_all(sql, &self.in_sql);
+                for param in params {
+                    scrub_value(param, pairs);
+                }
+            }
             Call::Cache { args, .. } => args.iter_mut().for_each(|v| scrub_value(v, pairs)),
             Call::Crypto {
                 input_digest,
