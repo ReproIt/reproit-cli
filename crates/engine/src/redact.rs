@@ -723,13 +723,21 @@ fn scrub_parts(headers: &mut [(String, String)], body: &mut Body, pairs: &[(Stri
     }
 }
 
-/// Replaces each `(old, new)` text pair in every string of `value`.
+/// Replaces each `(old, new)` text pair in every string of `value`, and a
+/// card number that is a JSON number with the mask of its digits (a string).
 pub fn scrub_value(value: &mut Value, pairs: &[(String, String)]) {
     match value {
         Value::String(text) => *text = replace_all(text, pairs),
         Value::Array(items) => items.iter_mut().for_each(|item| scrub_value(item, pairs)),
         Value::Object(map) => map.values_mut().for_each(|item| scrub_value(item, pairs)),
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        Value::Number(number) => {
+            let text = pii::card_number(number);
+            let pair = text.and_then(|text| pairs.iter().find(|(secret, _)| *secret == text));
+            if let Some((_, mask)) = pair {
+                *value = Value::String(mask.clone());
+            }
+        }
+        Value::Null | Value::Bool(_) => {}
     }
 }
 

@@ -4,7 +4,7 @@
 use reproit_record::{Body, Call, Capture, Input, Outcome};
 use serde_json::Value;
 
-use super::{Kind, find, find_bytes, url_decode};
+use super::{Kind, card_number, find, find_bytes, url_decode};
 use crate::redact::{Redactor, Secrets, is_masked, mask_hex};
 
 impl Redactor {
@@ -89,7 +89,14 @@ impl Redactor {
             Value::String(text) => self.pii_text(text, secrets),
             Value::Array(items) => items.iter().for_each(|item| self.pii_json(item, secrets)),
             Value::Object(map) => map.values().for_each(|item| self.pii_json(item, secrets)),
-            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+            // A card can be a JSON number (trial 11). Its digits are the
+            // secret, so the number gets the mask that its text gets.
+            Value::Number(number) => {
+                if let Some(text) = card_number(number) {
+                    self.pii_value(&text, secrets);
+                }
+            }
+            Value::Null | Value::Bool(_) => {}
         }
     }
 
@@ -173,7 +180,12 @@ impl Redactor {
             }
             Value::Array(items) => items.iter_mut().for_each(|item| self.mask_pii(item)),
             Value::Object(map) => map.values_mut().for_each(|item| self.mask_pii(item)),
-            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+            Value::Number(number) => {
+                if let Some(text) = card_number(number) {
+                    *value = Value::String(self.mask(&text));
+                }
+            }
+            Value::Null | Value::Bool(_) => {}
         }
     }
 }

@@ -254,6 +254,48 @@ fn an_unrecorded_call_fails_check_until_it_is_answered() {
     assert_eq!(answered[0].call_key, call_key);
 }
 
+/// Regression (trial 11): `port` wrote a check with no secret scan of the
+/// new forms and printed no review list.
+#[test]
+fn a_port_refuses_card_numbers_and_lists_the_stored_fields() {
+    let (project, id) = recorded_failure("/orders", "");
+    let dir = project.path();
+    std::fs::write(dir.join("fixed"), "").unwrap();
+    let json = reproit(dir, &["check", &id, "--no-sandbox", "--json"]);
+    let result: Value = serde_json::from_slice(&json.stdout).unwrap();
+    let call_key = result[0]["stopped_at"]["call_key"].as_str().unwrap();
+    let port = ["port", &id, "--no-sandbox", "--answer", call_key];
+
+    // Each card form in the answer is refused, and nothing is kept.
+    let cards = json!({"pan": 4_111_111_111_111_111_u64, "dotted": "4111.1111.1111.1111",
+        "maestro": "6759649826438453", "rupay": "8170123456789012"});
+    let answer = json!({"ok": {"status": 200, "headers": [],
+        "body": {"encoding": "json", "value": cards}}});
+    let answer = write(dir, "cards.json", &answer);
+    let refused = reproit(dir, &[&port[..], &[&answer]].concat());
+    let shown = text(&refused);
+    assert!(!refused.status.success(), "{shown}");
+    for name in ["pan", "dotted", "maestro", "rupay"] {
+        let finding = format!("/value/{name}: card number");
+        assert!(shown.contains(&finding), "{name}: {shown}");
+    }
+    assert!(!dir.join(format!("reproit/kept/{id}.json")).exists());
+
+    // A clean answer is kept, and the output lists the stored fields.
+    let paid = json!({"ok": {"status": 200, "headers": [],
+        "body": {"encoding": "json", "value": {"paid": true, "price": 4111.11}}}});
+    let paid = write(dir, "paid.json", &paid);
+    let ported = reproit(dir, &[&port[..], &[&paid]].concat());
+    let shown = text(&ported);
+    assert!(ported.status.success(), "{shown}");
+    assert!(
+        shown.contains("  stored fields (review before you commit):\n    h"),
+        "{shown}"
+    );
+    let json = reproit(dir, &["check", &id, "--no-sandbox"]);
+    assert!(json.status.success(), "{}", text(&json));
+}
+
 #[test]
 fn an_answer_never_replaces_a_recorded_call() {
     let (project, id) = recorded_failure("/orders", "");

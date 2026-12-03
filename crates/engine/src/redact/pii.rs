@@ -9,10 +9,12 @@
 //! alphanumeric, `-`, or `_`, and not `.` before a digit. So IDs, versions,
 //! dates, and IP addresses do not match. A bare run of digits never matches,
 //! because IDs and timestamps have that shape, except a card number: 13 to
-//! 19 digits with a card brand prefix and a valid Luhn check digit. A
-//! timestamp starts with `1`, which no brand has. An email is the exception at
-//! the start: its local part takes all the bytes it can, so it also matches
-//! after `/` (`/users/carol@corp.io`).
+//! 19 digits with a card brand prefix and a valid Luhn check digit, bare or
+//! in groups with one separator (a space, `-`, or `.`). A timestamp starts
+//! with `1`, which no brand has. A card can also be a JSON number
+//! (`card_number`). An email is the exception at the start: its local part
+//! takes all the bytes it can, so it also matches after `/`
+//! (`/users/carol@corp.io`).
 
 use std::ops::Range;
 
@@ -137,7 +139,7 @@ fn scan(bytes: &[u8], mode: Mode, each: &mut dyn FnMut(Found) -> bool) {
                 email(bytes, at, Kind::EncodedEmail, mode)
             }
             b'%' => None,
-            _ => number(bytes, at),
+            _ => number(bytes, at, mode),
         };
         match hit.filter(|hit| hit.span.start >= last_end) {
             Some(hit) => {
@@ -333,11 +335,14 @@ fn in_authority(bytes: &[u8], start: usize) -> bool {
     false
 }
 
-/// A phone number or SSN that starts at `at`, where a word starts.
-fn number(bytes: &[u8], at: usize) -> Option<Found> {
+/// A phone number, SSN, or card number that starts at `at`, where a word
+/// starts. A loose scan reads raw JSON, so it also finds a card that is a
+/// JSON number with a fraction or exponent.
+fn number(bytes: &[u8], at: usize, mode: Mode) -> Option<Found> {
+    let decimal = || decimal_card(bytes, at).filter(|_| mode == Mode::Loose);
     let (end, kind) = if bytes[at] == b'+' {
         (e164(bytes, at + 1)?, Kind::Phone)
-    } else if let Some(end) = card(bytes, at) {
+    } else if let Some(end) = card(bytes, at).or_else(decimal) {
         (end, Kind::Card)
     } else if let Some(end) = ssn(bytes, at).filter(|&end| ends_word(bytes, end)) {
         (end, Kind::Ssn)
@@ -370,9 +375,17 @@ fn ssn(bytes: &[u8], at: usize) -> Option<usize> {
 
 const CARD_DIGITS: std::ops::RangeInclusive<usize> = 13..=19;
 
-/// True when `bytes` holds a card number at a word start. Each card has a
-/// run of 4 or more digits, so the loop looks at every fourth byte and reads
-/// a run only where it finds a digit.
+/// The longest JSON number text that the decimal card check reads: 19
+/// digits, a fraction, and an exponent fit.
+const NUMBER_BYTES: usize = 40;
+/// 2^53. Above it an f64 does not hold each integer, so a JSON writer that
+/// uses doubles (JavaScript) cannot keep the digits that it was given.
+const EXACT_F64: f64 = 9_007_199_254_740_992.0;
+
+/// True when `bytes` holds a card number at a word start, also as a JSON
+/// number with a fraction or exponent. Each card has a run of 4 or more
+/// digits, so the loop looks at every fourth byte and reads a run only
+/// where it finds a digit.
 fn has_card(bytes: &[u8]) -> bool {
     let mut at = 0;
     while at < bytes.len() {
@@ -388,20 +401,108 @@ fn has_card(bytes: &[u8]) -> bool {
         while start < at && !bytes[start].is_ascii_digit() {
             start += 1;
         }
-        let word = start == 0 || class(bytes[start - 1]) & JOINED == 0 || escaped_at(bytes, start);
-        if word && card(bytes, start).is_some() {
+        let end = (at..bytes.len())
+            .find(|&i| !is_card_byte(bytes[i]))
+            .unwrap_or(bytes.len());
+        // Each card, also a JSON number with a fraction or an exponent, has
+        // 13 digits in one run. Most runs (IDs, dates, prices) are shorter.
+        // A shorter number such as `4.1e15` holds too few digits of a card.
+        if end - start >= *CARD_DIGITS.start() && card_in_run(bytes, start, end) {
             return true;
         }
-        at = (start..bytes.len())
-            .find(|&i| !is_card_byte(bytes[i]))
-            .unwrap_or(bytes.len())
-            + 1;
+        at = end + 1;
     }
     false
 }
 
+/// True when a card starts at a word start in the run of card bytes from
+/// `start` (a digit) to `end`.
+fn card_in_run(bytes: &[u8], start: usize, end: usize) -> bool {
+    let found = |p: usize| card(bytes, p).is_some() || decimal_card(bytes, p).is_some();
+    let word = start == 0 || class(bytes[start - 1]) & JOINED == 0 || escaped_at(bytes, start);
+    // A word of digits can stand before a card in the same run, with a
+    // space between them (`qty 1 4111 1111 1111 1111`). A space is the only
+    // separator that starts a word.
+    let after_space = |p: usize| bytes[p - 1] == b' ' && bytes[p].is_ascii_digit();
+    (word && found(start)) || (start + 1..end).any(|p| after_space(p) && found(p))
+}
+
 fn is_card_byte(byte: u8) -> bool {
-    byte.is_ascii_digit() || byte == b' ' || byte == b'-'
+    byte.is_ascii_digit() || matches!(byte, b' ' | b'-' | b'.')
+}
+
+/// The text of a JSON number whose value is a card number, which redaction
+/// masks and `keep` refuses. A negative number is no card, as `-4111...` in
+/// text is not. An integer is read exactly (`serde_json` holds each integer
+/// up to 20 digits as a `u64`) and must meet the text rule. An f64 counts
+/// only with no fraction. Up to 2^53 it is exact and meets the text rule.
+/// Above 2^53 its digits are not the ones that the sender wrote, so the
+/// brand prefix and length are enough and the Luhn digit is not checked.
+pub fn card_number(number: &serde_json::Number) -> Option<String> {
+    if let Some(value) = number.as_u64() {
+        // Most numbers are short: no text is made for them.
+        if !(1_000_000_000_000..10_000_000_000_000_000_000).contains(&value) {
+            return None;
+        }
+        let text = value.to_string();
+        return (card(text.as_bytes(), 0) == Some(text.len())).then_some(text);
+    }
+    let value = number.as_f64()?;
+    let integral = value.fract() == 0.0 && (1e12..1e19).contains(&value);
+    let text = integral.then(|| format!("{value:.0}"))?;
+    if value <= EXACT_F64 {
+        return (card(text.as_bytes(), 0) == Some(text.len())).then_some(text);
+    }
+    // serde_json writes such a value as `6.011111111111111e18`. With fewer
+    // than 13 digits before the exponent (`6e18`) it holds too few digits
+    // of a card, and the journal prefilter does not read it either.
+    let written = number.to_string();
+    let mantissa = written.split(['e', 'E']).next().unwrap_or_default();
+    let shown = mantissa.bytes().filter(u8::is_ascii_digit).count();
+    let digits: Vec<u8> = text.bytes().map(|b| b - b'0').collect();
+    let long = shown >= *CARD_DIGITS.start() && CARD_DIGITS.contains(&digits.len());
+    (long && brand(&digits)).then_some(text)
+}
+
+/// A JSON number at `at` with a fraction or exponent whose value is a card
+/// number (`4111111111111111.0`, `4.111111111111111e15`): a Rust app that
+/// holds a card as an f64 writes it so. Only raw JSON is read this way. In a
+/// string, such a text is a decimal, which the text rule does not match.
+fn decimal_card(bytes: &[u8], at: usize) -> Option<usize> {
+    // The first digit is the first digit of the value, as in `card`.
+    if !matches!(bytes.get(at)?, b'2'..=b'6' | b'8') {
+        return None;
+    }
+    let whole = digits(bytes, at);
+    let exponent = |from: usize| matches!(bytes.get(from), Some(b'e' | b'E'));
+    // A price, a version, or an address has too few digits before its point
+    // and no exponent. Most numbers stop here, before any parse.
+    let shaped = match bytes.get(at + whole)? {
+        b'.' => {
+            CARD_DIGITS.contains(&whole) || exponent(at + whole + 1 + digits(bytes, at + whole + 1))
+        }
+        b'e' | b'E' => true,
+        _ => false,
+    };
+    if !shaped {
+        return None;
+    }
+    let number_byte = |b: &u8| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-');
+    let len = bytes[at..]
+        .iter()
+        .take(NUMBER_BYTES + 1)
+        .take_while(|b| number_byte(b))
+        .count();
+    // A longer number has the shape of a card and costs only a parse of the
+    // record, which then reads its value exactly.
+    if len > NUMBER_BYTES {
+        return Some(at + len);
+    }
+    let number: serde_json::Number = std::str::from_utf8(&bytes[at..at + len])
+        .ok()?
+        .parse()
+        .ok()?;
+    card_number(&number).map(|_| at + len)
 }
 
 /// True when a JSON escape such as `\n` ends at `at`.
@@ -412,54 +513,103 @@ fn escaped_at(bytes: &[u8], at: usize) -> bool {
 }
 
 /// A card number at `at`: 13 to 19 digits, bare or in groups with one kind
-/// of separator (a space or `-`), with a brand prefix and a valid Luhn
+/// of separator (a space, `-`, or `.`), with a brand prefix and a valid Luhn
 /// check digit, and not followed by more digits or a word.
 fn card(bytes: &[u8], at: usize) -> Option<usize> {
-    // No brand starts with 0, 1, 7, 8, or 9, and IDs and timestamps do.
-    if !matches!(bytes.get(at)?, b'2'..=b'6') {
+    // No brand starts with 0, 1, 7, or 9, and IDs and timestamps do. Only
+    // RuPay starts with 8 (`brand`).
+    if !matches!(bytes.get(at)?, b'2'..=b'6' | b'8') {
         return None;
     }
     let mut digits = [0u8; 19];
-    let (mut len, mut separator, mut end) = (0, None, at);
+    // The digits in each group. There are at most as many groups as digits.
+    let mut groups = [0u8; 19];
+    let (mut len, mut count, mut separator, mut end) = (0, 0, None, at);
     while let Some(&byte) = bytes.get(end) {
         if byte.is_ascii_digit() {
             *digits.get_mut(len)? = byte - b'0';
+            groups[count] += 1;
             len += 1;
             end += 1;
-        } else if matches!(byte, b' ' | b'-')
+        } else if matches!(byte, b' ' | b'-' | b'.')
             && bytes.get(end + 1).is_some_and(u8::is_ascii_digit)
             && *separator.get_or_insert(byte) == byte
         {
+            count += 1;
             end += 1;
         } else {
             break;
         }
     }
     let digits = &digits[..len];
-    let valid = CARD_DIGITS.contains(&len) && brand(digits) && luhn(digits);
+    let shaped = separator != Some(b'.') || dotted(&groups[..=count]);
+    let valid = shaped && CARD_DIGITS.contains(&len) && brand(digits) && luhn(digits);
     (valid && ends_word(bytes, end)).then_some(end)
 }
 
-/// The issuer prefixes of Visa, Mastercard, American Express, Discover,
-/// JCB, Diners Club, and Union Pay, with the lengths each one issues.
+/// The groups of a card written with `.`: groups of 4 with a last group of
+/// 1 to 4 digits, or the American Express and Diners Club forms 4-6-5 and
+/// 4-6-4. Decimals, versions, and IP addresses use `.` too, and none has
+/// this shape with 13 or more digits.
+fn dotted(groups: &[u8]) -> bool {
+    let Some((last, init)) = groups.split_last() else {
+        return false;
+    };
+    let fours = init.len() >= 3 && init.iter().all(|&g| g == 4) && (1..=4).contains(last);
+    fours || matches!(groups, [4, 6, 4 | 5])
+}
+
+/// The issuer prefixes of the card brands, with the lengths that each one
+/// issues.
 fn brand(digits: &[u8]) -> bool {
+    // Visa, Mastercard, American Express, Discover, JCB, Diners Club,
+    // UnionPay, Maestro, RuPay, Mir, Verve, Elo, Dankort, and InterPayment.
+    // A brand can share a prefix with another one: Verve 506099 to 506198 is
+    // in the Maestro 50 range, and Verve 650002 to 650027 and the Elo
+    // prefixes 6516 and 6550 are in the Discover 65 range.
     let prefix = |n: usize| {
         digits[..n]
             .iter()
             .fold(0u32, |acc, d| acc * 10 + u32::from(*d))
     };
     let len = digits.len();
+    // Maestro issues 12 to 19 digits. 12 is not taken: IDs of 12 digits
+    // are common, and a 12-digit Maestro card is rare.
+    let any = CARD_DIGITS.contains(&len);
+    let long = (16..=19).contains(&len);
     match digits[0] {
         4 => matches!(len, 13 | 16 | 19),
-        5 => (51..=55).contains(&prefix(2)) && len == 16,
-        2 => (2221..=2720).contains(&prefix(4)) && len == 16,
+        2 => match prefix(4) {
+            // Mir.
+            2200..=2204 => long,
+            2221..=2720 => len == 16,
+            _ => false,
+        },
         3 => match prefix(2) {
             34 | 37 => len == 15,
-            35 => (16..=19).contains(&len),
+            35 => long,
             30 | 36 | 38 | 39 => (14..=19).contains(&len),
             _ => false,
         },
-        6 => (prefix(4) == 6011 || prefix(2) == 65 || prefix(2) == 62) && (16..=19).contains(&len),
+        5 => match prefix(2) {
+            51..=55 => len == 16,
+            // Maestro (5018, 5020, 5038, 5893), Verve, RuPay 508, Dankort.
+            50 | 56..=58 => any,
+            _ => false,
+        },
+        6 => match prefix(2) {
+            // Discover 6011 and 644 to 649, RuPay 60 and 65, UnionPay 62.
+            60 | 62 | 65 => long,
+            63 => (prefix(4) == 6304 && any) || (prefix(3) == 636 && long),
+            64 => prefix(3) >= 644 && long,
+            67 => matches!(prefix(4), 6759 | 6761..=6763) && any,
+            _ => false,
+        },
+        // RuPay 81 and 82 issue 16 digits. An ID of 16 digits that starts
+        // with 81 or 82 and has a valid Luhn digit is masked too: about 1 in
+        // 450 random 16-digit IDs. A masked ID only changes in the capture,
+        // and a card in clear is a PCI DSS breach.
+        8 => matches!(prefix(2), 81 | 82) && len == 16,
         _ => false,
     }
 }

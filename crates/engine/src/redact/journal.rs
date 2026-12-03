@@ -286,6 +286,9 @@ impl Journaled {
             let rest = &json[at + pattern.len()..];
             let secrets = match found {
                 Found::Secret(_) if in_sql(at) => continue,
+                // Digits can be a JSON number, which a mask in its bytes
+                // makes invalid JSON. Only the parse replaces a number.
+                Found::Secret(text) if text.bytes().all(|b| b.is_ascii_digit()) => return None,
                 Found::Secret(text) => {
                     spans.push((at, pattern.len(), text));
                     continue;
