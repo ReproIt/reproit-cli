@@ -126,6 +126,13 @@ fn captures(dir: &Path) -> Vec<Capture> {
 /// A project whose app is this test binary, and the ID of the failure it
 /// recorded for a POST to `path`. `config` is added to `reproit.toml`.
 fn recorded_failure(path: &str, config: &str) -> (tempfile::TempDir, String) {
+    let (project, mut ids) = recorded_failures(&[path], config);
+    (project, ids.remove(0))
+}
+
+/// One app run that records a failure for a POST to each of `paths`, and
+/// the IDs in the order of `paths`.
+fn recorded_failures(paths: &[&str], config: &str) -> (tempfile::TempDir, Vec<String>) {
     let project = tempfile::tempdir().unwrap();
     let dir = project.path();
     let exe = std::env::current_exe().unwrap();
@@ -146,21 +153,28 @@ fn recorded_failure(path: &str, config: &str) -> (tempfile::TempDir, String) {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    send_post(port, path);
+    for path in paths {
+        send_post(port, path);
+    }
     let deadline = Instant::now() + DEADLINE;
-    let failure = loop {
-        let found = captures(dir)
-            .into_iter()
-            .find(|c| c.label == Label::Failure);
-        if let Some(capture) = found {
-            break capture;
+    let route = |path: &str| format!("POST {path}");
+    let ids = loop {
+        let failures: Vec<Capture> = (captures(dir).into_iter())
+            .filter(|c| c.label == Label::Failure)
+            .collect();
+        let id = |path: &&str| {
+            let found = failures.iter().find(|c| c.target.name == route(path));
+            found.map(|capture| capture.id.to_string())
+        };
+        if let Some(ids) = paths.iter().map(id).collect::<Option<Vec<_>>>() {
+            break ids;
         }
         assert!(Instant::now() < deadline, "no failure capture");
         std::thread::sleep(Duration::from_millis(50));
     };
     let _ = app.kill();
     let _ = app.wait();
-    (project, failure.id.to_string())
+    (project, ids)
 }
 
 fn reproit(dir: &Path, args: &[&str]) -> Output {
@@ -432,4 +446,52 @@ fn a_new_read_takes_rows_that_become_seed_rows() {
     let shown = text(&check);
     assert_eq!(check.status.code(), Some(0), "{shown}");
     assert!(shown.contains(note), "{shown}");
+}
+
+/// Trial 13: in CI with no Docker and no local binaries, one seeded check
+/// stopped the whole `check` run with exit code 2, and the other checks got
+/// no verdict. Now each check gets its own result: the seeded one an error,
+/// the other its verdict. The run still fails, with exit code 2.
+#[test]
+fn a_check_that_cannot_run_does_not_stop_the_others() {
+    let (project, ids) = recorded_failures(&["/orders", "/ship"], "");
+    let dir = project.path();
+    std::fs::write(dir.join("fixed"), "").unwrap();
+    // A PATH with no `docker` and no `podman`, and no machine paths.
+    let no_tools = tempfile::tempdir().unwrap();
+    let check = |json: bool| {
+        let mut args = vec!["check", &ids[0], &ids[1], "--no-sandbox"];
+        args.extend(json.then_some("--json"));
+        Command::new(env!("CARGO_BIN_EXE_reproit"))
+            .args(args)
+            .current_dir(dir)
+            .env("REPROIT_PRIVATE_KEY", &SEAL.1)
+            .env("PATH", no_tools.path())
+            .env_remove("REPROIT_SEEDED_POSTGRES_BIN")
+            .env_remove("REPROIT_SEEDED_REDIS_SERVER")
+            .output()
+            .unwrap()
+    };
+    let shown = check(false);
+    let shown_text = text(&shown);
+    assert_eq!(shown.status.code(), Some(2), "{shown_text}");
+    assert!(shown_text.contains("FAIL diverged"), "{shown_text}");
+    let error = "FAIL error";
+    assert!(shown_text.contains(error), "{shown_text}");
+    let needs = "seeded replay needs Docker or Podman, or local Postgres and Redis binaries: \
+                 set REPROIT_SEEDED_POSTGRES_BIN and REPROIT_SEEDED_REDIS_SERVER";
+    assert!(shown_text.contains(needs), "{shown_text}");
+    let summary = "2 checked, 1 failed, 1 could not run";
+    assert!(shown_text.contains(summary), "{shown_text}");
+
+    let json = check(true);
+    assert_eq!(json.status.code(), Some(2), "{}", text(&json));
+    let results: Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(results[0]["id"], ids[0].as_str());
+    assert_eq!(results[0]["verdict"], "diverged", "{results}");
+    assert_eq!(results[1]["id"], ids[1].as_str());
+    assert_eq!(results[1]["route"], "POST /ship");
+    assert!(results[1].get("verdict").is_none(), "{results}");
+    let message = results[1]["error"].as_str().unwrap_or_default();
+    assert!(message.contains(needs), "{results}");
 }

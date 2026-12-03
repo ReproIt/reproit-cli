@@ -1,7 +1,7 @@
 //! `reproit check`: replays kept checks (or the given captures) and compares
 //! each outcome with the expected one. It fails when a verdict is
 //! `diverged` or in `[check] block`, or when a check stayed `stale` for too
-//! many commits.
+//! many commits. A check that cannot run gets an error, and the others run.
 
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -24,7 +24,9 @@ pub const FAILS: &str = "Check fails (exit code 1) when a verdict is `diverged`,
 verdict is in `[check] block` in reproit.toml. The default list is `still_fails`, \
 `different_failure`, and `changed`. `diverged` always fails, whatever the list says: replay \
 met a call with no recording, so the result proves nothing. The output names the call and \
-prints the `reproit port <id> --answer <call_key> <file>` command that fills it in.";
+prints the `reproit port <id> --answer <call_key> <file>` command that fills it in. A check \
+that cannot run (seeded replay with no Docker or Podman and no [seeded] binaries) gets an \
+error in place of a verdict. The other checks still run, and check exits with code 2.";
 
 #[derive(clap::Args, Debug, Default, serde::Deserialize)]
 #[serde(default)]
@@ -58,21 +60,75 @@ pub struct CheckResult {
     pub stopped_at: Option<Stop>,
 }
 
+/// A check that could not run: its replay stopped with an error, so it has
+/// no verdict. It always blocks, because an unproven result never passes
+/// (decision 178).
+#[derive(Clone, Debug, Serialize)]
+pub struct CheckError {
+    pub id: String,
+    pub label: Label,
+    pub route: String,
+    pub error: String,
+}
+
+/// The result of one check: a verdict, or the error that stopped it. One
+/// check that cannot run (seeded replay with no Docker in CI) does not stop
+/// the others (decision 186).
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum Checked {
+    Verdict(CheckResult),
+    Error(CheckError),
+}
+
+impl Checked {
+    pub fn of(result: Result<CheckResult, CliError>, capture: &Capture) -> Checked {
+        match result {
+            Ok(result) => Checked::Verdict(result),
+            Err(error) => Checked::Error(CheckError {
+                id: capture.id.to_string(),
+                label: capture.label,
+                route: capture.target.name.clone(),
+                error: error.to_string(),
+            }),
+        }
+    }
+}
+
+/// Exit code 1 when a verdict blocks, and 2 when a check could not run.
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
     let captures = selected(&project, &args.ids)?;
     let replay = args.replay.prepare(&project)?;
     // Text shows each result as soon as it is ready, JSON all at the end.
-    let show: fn(&CheckResult) = if json { |_| {} } else { print_result };
+    let show: fn(&Checked) = if json { |_| {} } else { print_checked };
     let mut results = Vec::new();
     for (capture, source) in &captures {
-        results.push(check_one(&replay, capture, source, args.seeded).inspect(show)?);
+        let checked = check_one(&replay, capture, source, args.seeded);
+        results.push(Checked::of(checked, capture));
+        show(&results[results.len() - 1]);
     }
-    let failed = results.iter().filter(|result| result.blocks).count();
-    let _ = print(json, &results, |all| {
-        println!("{} checked, {failed} failed", all.len());
+    let errors = results
+        .iter()
+        .filter(|r| matches!(r, Checked::Error(_)))
+        .count();
+    let failed = results
+        .iter()
+        .filter(|r| matches!(r, Checked::Verdict(v) if v.blocks))
+        .count();
+    let _ = print(json, &results, |all| match errors {
+        0 => println!("{} checked, {failed} failed", all.len()),
+        _ => println!(
+            "{} checked, {failed} failed, {errors} could not run",
+            all.len()
+        ),
     });
-    Ok(ExitCode::from(u8::from(failed > 0)))
+    let code = match (errors, failed) {
+        (0, 0) => 0,
+        (0, _) => 1,
+        _ => 2,
+    };
+    Ok(ExitCode::from(code))
 }
 
 pub fn check_one(
@@ -146,6 +202,19 @@ pub fn selected(project: &Project, ids: &[String]) -> Result<Vec<(Capture, Sourc
         return Ok(checks.map(kept).collect());
     }
     ids.iter().map(|id| sink::load(project, id)).collect()
+}
+
+fn print_checked(checked: &Checked) {
+    match checked {
+        Checked::Verdict(result) => print_result(result),
+        Checked::Error(error) => {
+            let (id, route) = (&error.id, &error.route);
+            println!("FAIL {:<18} {id:<34} {route}", "error");
+            for line in error.error.lines() {
+                println!("       {line}");
+            }
+        }
+    }
 }
 
 fn print_result(result: &CheckResult) {

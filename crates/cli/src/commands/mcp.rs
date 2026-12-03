@@ -171,9 +171,11 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
         "check" => {
             let args: check::Args = parse(arguments)?;
             let selected = check::selected(project, &args.ids)?.into_iter();
-            let checked = selected
-                .map(|(capture, source)| check::check_one(&replay, &capture, &source, args.seeded));
-            json!(checked.collect::<Result<Vec<_>, _>>()?)
+            let checked = selected.map(|(capture, source)| {
+                let result = check::check_one(&replay, &capture, &source, args.seeded);
+                check::Checked::of(result, &capture)
+            });
+            json!(checked.collect::<Vec<_>>())
         }
         "want" => json!(want::want(project, &parse(arguments)?)?),
         "port" => json!(port::port_one(&replay, &parse(arguments)?)?),
