@@ -690,6 +690,23 @@ mod tests {
         assert_eq!(scan(&numbers), Vec::<String>::new());
     }
 
+    /// Regression (decision 187): a card next to an expiry date or a path
+    /// segment was kept, because its run failed the card rule as a whole.
+    #[test]
+    fn a_card_inside_a_longer_run_is_refused() {
+        let card = ["  : card number"];
+        for text in [
+            "4111 1111 1111 1111 12/25",
+            "/cards/4111111111111111/2",
+            "2024/01/15 1.2.3.4 4111 1111 1111 1111",
+        ] {
+            assert_eq!(findings_in(text), card, "{text}");
+        }
+        for text in ["2024/01/15/2025/02/13", "1.2.3.4.5.6.7.8.9.1.2.3.3"] {
+            assert_eq!(findings_in(text), Vec::<String>::new(), "{text}");
+        }
+    }
+
     /// The fields that the recorder writes are not app data, and a time or
     /// an ID of 13 to 19 digits passes the Luhn check 1 time in 10. Keep
     /// and port must not refuse a capture for them.

@@ -373,6 +373,8 @@ fn a_port_masks_card_numbers_refuses_keys_and_lists_the_stored_fields() {
         "maestro": cards[1], "rupay": cards[2], "maestro_19": cards[3],
         "slashed": cards[4], "spaced": cards[5], "mixed": "5105 1051-0510.5100",
         "date": "2024/01/15", "version": "1.2.3.4",
+        "expiry": "4012 8888 8888 1881 12/25", "card_path": "/cards/4012888888881881/2",
+        "long_date": "2024/01/15/2025/02/13", "long_version": "1.2.3.4.5.6.7.8.9.1.2.3.3",
         "paid": true, "price": 4111.11, "ref": "6759649826438454",
         "short": 411_111_111_117_u64, "long": "12345678901234567894"});
     let ported = reproit(dir, &[&port[..], &[&answer("cards.json", value)]].concat());
@@ -383,8 +385,20 @@ fn a_port_masks_card_numbers_refuses_keys_and_lists_the_stored_fields() {
         "{shown}"
     );
     let kept = std::fs::read_to_string(dir.join(format!("reproit/kept/{id}.json"))).unwrap();
-    for card in cards.iter().chain(&["4111111111111111"]) {
+    for card in cards
+        .iter()
+        .chain(&["4111111111111111", "4012888888881881"])
+    {
         assert!(!kept.contains(card), "the kept check holds {card}");
+    }
+    // A card inside a longer run is masked, and the other bytes stay.
+    for rest in [
+        " 12/25\"",
+        "\"/cards/redacted-",
+        "\"2024/01/15/2025/02/13\"",
+        "\"1.2.3.4.5.6.7.8.9.1.2.3.3\"",
+    ] {
+        assert!(kept.contains(rest), "the kept check lacks {rest}");
     }
     let place = "effect 1 http (answered) result $.ok.body.value";
     let masked = [

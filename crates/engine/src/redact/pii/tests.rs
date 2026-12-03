@@ -570,21 +570,104 @@ fn trial_11_dotted_cards_and_more_brands_are_found() {
         let json = serde_json::to_vec(&json!({"t": "end", "message": text})).unwrap();
         assert!(!has_any(&json), "{text}");
     }
-    // A decimal in text has groups that no card has. The prefilter of raw
-    // JSON cannot tell a string from a number, so it costs a parse.
-    assert_eq!(found("4111111111111111.3"), []);
+    // A decimal in text has groups that no card has, but its whole part is
+    // a sub-run that is a card (decision 187).
+    assert_eq!(
+        found("4111111111111111.3"),
+        [("4111111111111111", Kind::Card)]
+    );
 }
 
-/// A run is maximal: a word of digits with one space before a card joins
-/// the run, and the 17 digits fail the Luhn check. Another byte between
-/// them ends the run.
+/// Regression (decision 187): a run that failed the card rule was rejected
+/// whole, so a card next to an expiry date or a path segment stayed in
+/// clear. Each sub-run of one separator kind that meets the rules is a
+/// card, and the other bytes stay.
 #[test]
-fn a_run_of_digits_is_read_whole() {
-    assert_eq!(found("qty 1 4111 1111 1111 1111"), []);
-    let text = "qty 1, 4111 1111 1111 1111";
-    assert_eq!(found(text), [("4111 1111 1111 1111", Kind::Card)]);
-    let json = serde_json::to_vec(&json!({"note": text})).unwrap();
-    assert!(has_any(&json));
+fn a_card_inside_a_longer_run_is_found() {
+    for (text, cards) in [
+        ("4111 1111 1111 1111 12/25", &["4111 1111 1111 1111"][..]),
+        ("/cards/4111111111111111/2", &["4111111111111111"]),
+        ("qty 1 4111 1111 1111 1111", &["4111 1111 1111 1111"]),
+        ("4111111111111111.3", &["4111111111111111"]),
+        (
+            "2024/01/15 1.2.3.4 4111 1111 1111 1111 12/25",
+            &["4111 1111 1111 1111"],
+        ),
+        // `4 5555 5555 5555` passes the Luhn check too. The groups of a card
+        // come first, so the `4` of the version stays with it.
+        ("1.2.3.4 5555 5555 5555 4444", &["5555 5555 5555 4444"]),
+        (
+            "4111 1111 1111 1111 5555 5555 5555 4444",
+            &["4111 1111 1111 1111", "5555 5555 5555 4444"],
+        ),
+        ("4111.1111.1111.1111-12-25", &["4111.1111.1111.1111"]),
+    ] {
+        let want: Vec<_> = cards.iter().map(|card| (*card, Kind::Card)).collect();
+        assert_eq!(found(text), want, "{text}");
+        let json = serde_json::to_vec(&json!({"note": text})).unwrap();
+        assert!(has_any(&json), "{text}");
+    }
+    for text in [
+        // Dates and versions in a long run: each one passes the Luhn check,
+        // but its groups have no card shape.
+        "2024/01/15/2025/02/13",
+        "1.2.3.4.5.6.7.8.9.1.2.3.3",
+        "2024/01/15-2025/02/16",
+        "2024/01/15 1.2.3.4 12/25",
+        // A word of digits with no separator is one group: no sub-run.
+        "12345678901234567894",
+    ] {
+        assert_eq!(found(text), [], "{text}");
+        let json = serde_json::to_vec(&json!({"note": text})).unwrap();
+        assert!(!has_any(&json), "{text}");
+    }
+    // A letter before the run stops the sub-run that starts there. Raw JSON
+    // does not read that byte, so the prefilter costs a parse.
+    assert_eq!(found("x4111 1111 1111 1111 12"), []);
+}
+
+/// The trial forms of decision 187 in a capture and in the journal: the
+/// card is masked, and the expiry date and the path stay.
+fn sub_run_body() -> Value {
+    json!({"expiry": "4111 1111 1111 1111 12/25", "path": "/cards/4111111111111111/2",
+        "long": "2024/01/15 1.2.3.4 4111 1111 1111 1111", "date": "2024/01/15/2025/02/13",
+        "version": "1.2.3.4.5.6.7.8.9.1.2.3.3"})
+}
+
+fn assert_sub_runs_masked(redactor: &Redactor, value: &Value) {
+    let mask = redactor.mask("4111111111111111");
+    assert_eq!(value["expiry"], json!(format!("{mask} 12/25")));
+    assert_eq!(value["path"], json!(format!("/cards/{mask}/2")));
+    assert_eq!(value["long"], json!(format!("2024/01/15 1.2.3.4 {mask}")));
+    assert_eq!(value["date"], json!("2024/01/15/2025/02/13"));
+    assert_eq!(value["version"], json!("1.2.3.4.5.6.7.8.9.1.2.3.3"));
+}
+
+#[test]
+fn a_card_inside_a_longer_run_is_masked_in_the_capture() {
+    let redactor = keyed();
+    let input = http_input("POST", "/orders", sub_run_body());
+    let redacted = redactor.redact(capture_with(input, vec![], Value::Null));
+    let Input::Http {
+        body: Body::Json { value },
+        ..
+    } = &redacted.target.input
+    else {
+        panic!("http input expected");
+    };
+    assert_sub_runs_masked(&redactor, value);
+}
+
+#[test]
+fn a_card_inside_a_longer_run_is_masked_in_the_journal() {
+    let redactor = keyed();
+    let record = begin("POST /orders", "/orders", &sub_run_body());
+    let out = redactor.journal(record.as_bytes(), false).unwrap();
+    let parsed = redactor.journal(record.as_bytes(), true).unwrap();
+    let value = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
+    assert_eq!(value(&out), value(&parsed));
+    let out = value(&out);
+    assert_sub_runs_masked(&redactor, &out["input"]["input"]["body"]["value"]);
 }
 
 /// A JSON escape before a card in raw JSON: its hex digits can join the run
@@ -660,6 +743,46 @@ fn the_prefilter_finds_each_card_at_each_offset() {
         }
     }
     assert!(cards > 200, "{cards} texts with a card");
+    // Cards inside longer runs: digit groups and separators of any kind
+    // before and after a card form.
+    let forms = [
+        "4111 1111 1111 1111",
+        "4111-1111-1111-1111",
+        "4111.1111.1111.1111",
+        "4111/1111/1111/1111",
+        "4111  1111  1111  1111",
+        "4111111111111111",
+        "3782/822463/10005",
+    ];
+    let separators = [" ", "-", ".", "/", "  ", "   "];
+    let mut inside = 0;
+    for _ in 0..20_000 {
+        let (before, after) = (next(4), next(4));
+        let mut parts = Vec::new();
+        for index in 0..before + 1 + after {
+            if index == before {
+                parts.push(forms[next(forms.len())].to_owned());
+            } else {
+                let width = 1 + next(5);
+                parts.push(
+                    (0..width)
+                        .map(|_| char::from(b"0123456789"[next(10)]))
+                        .collect(),
+                );
+            }
+        }
+        let mut text = parts[0].clone();
+        for part in &parts[1..] {
+            text.push_str(separators[next(separators.len())]);
+            text.push_str(part);
+        }
+        if find(&text).iter().any(|f| f.kind == Kind::Card) {
+            inside += 1;
+            let json = serde_json::to_vec(&json!({ "n": text })).unwrap();
+            assert!(has_any(&json), "{text:?}");
+        }
+    }
+    assert!(inside > 10_000, "{inside} texts with a card inside");
 }
 
 /// Regression (trial 11): `{"pan": 4111111111111111}` stayed in clear,
