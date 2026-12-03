@@ -733,7 +733,7 @@ All limits are explicit and tested at the boundary. Initial values:
   connection to real AWS S3, with test keys and a 403 answer. No object was
   uploaded. Record, engine, and the CLI were 16,934 lines against the
   budget of 11,500 when the owner accepted this, were 18,389 after
-  decision 178, and are 19,152 after decision 181 (decision 149). Step 14
+  decision 178, and are 21,250 at the end of step 13 (decision 149). Step 14
   brings them back.
 - A fix that makes a new HTTP call or reads an environment variable that the
   capture did not read stops replay with `diverged: <new call>`, and `check`
@@ -2788,8 +2788,10 @@ for each.
     (`seed.rs` from 579 to 739), the order of seeded turns (`turns.rs`
     268), the crash limit (`crash_limit.rs` 137, `journal/reporter.rs` 122,
     partly moved from `journal.rs`), and the file read scan
-    (`file_reads.rs` 206). After decisions 179 to 181 they are 19,152
-    (record 1,947, engine 10,632, CLI 6,573). The largest new part is
+    (`file_reads.rs` 206). After decisions 179 to 181 they were 19,152
+    (record 1,947, engine 10,632, CLI 6,573). At the end of step 13
+    (decisions 182 to 189) they are 21,250 (record 1,952, engine 12,173,
+    CLI 7,125), the Rust SDK 3,207, and `sdk-ts/src` 3,555. The largest new part is
     field rules inside JSON text (`redact/json_text.rs`, 371),
     then the card rule (`redact/pii/card.rs`, 268).
     The Rust SDK is 3,207 lines and `sdk-ts/src` 3,510. The
@@ -4033,7 +4035,8 @@ for each.
     the same bar to a fault that stops the core workflow (capture, check,
     keep, CI): it is a blocker only in a common real-world case. The owner
     accepted this part: a fault that stops a common adoption path is a
-    blocker, and a rare one goes into Known limits.
+    blocker, and a rare one goes into Known limits. The trial prompt states
+    the rule, and asks why each blocker is common in real services.
     - **The stop condition of step 13 changed (owner's decision).** Step 13
       no longer ends with a trial that has no blocker. It ends when the
       quiet p99 gate passes after the record CPU fix, and the card sub-run
@@ -4076,9 +4079,16 @@ for each.
         failure 16 s after a crash restart that gave no capture.
       - The README is 1,200 lines, and the limits are spread over several
         sections. The trial report is in
-        `~/code/reproit-adoption-trial/REPORT.md`. The trial prompt states the rule, and asks
-    why each blocker is common in real services.
-    Step 13 ends with the first trial that, by this bar, has no blocker.
+        `~/code/reproit-adoption-trial/REPORT.md`.
+      - Not reproduced: in the final gate run on the Mac, at a load of
+        about 20, the SIGINT case of `signals_pass_through_to_the_child`
+        timed out. The child shell still ran with its trap, so it did not
+        get the signal, or it lost the trap. 30 runs of the test binary at
+        a load of 40, 300 direct SIGINT sends to the same shell script, and
+        a `sigwait` test of a signal sent before the wait all passed. The
+        rerun of `cargo test` passed. On the timeout the test kills only the
+        supervisor, so the child keeps the output pipe open and a caller
+        that reads it waits.
 189. **The record cost of a secret of digits in a request.** After
     decision 187, the quiet Axum p99 gate on the Mac failed: +8.78%, with
     record CPU 565 us per request against 505 to 507 us after decision
@@ -4111,6 +4121,9 @@ for each.
       quiet Mac run on the final source. The forced parse of each crypto
       record (about 9.6 us per request) is in the step 14 backlog, because
       a change there touches a privacy rule.
+    - **Mac gate on the final source.** Quiet after 110 s (load 3.75):
+      p99 +3.1% (171 us, target 5%), record CPU 500 us per request against
+      565 us before the fix, off 320 us. The gate passes.
 
     Tests: `an_environment_number_outside_an_effect_needs_no_parse`, which
     also checks that the port is still masked inside an effect, and
