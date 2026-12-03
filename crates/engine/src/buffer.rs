@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use reproit_record::config::{self, CaptureRules, Config};
+use reproit_record::config::{self, CaptureRules, Config, SampleRate};
 use reproit_record::encode::to_canonical;
 use reproit_record::limits::{
     CAPTURE_WAIT, CHILD_OPERATIONS, EFFECTS_PER_OPERATION, FRAME_BYTES, PREFIX_BYTES,
@@ -31,7 +31,7 @@ use crate::journal::seal::JournalKey;
 use crate::journal::{self, CrashReporter, Journal, Memory, Meta, Open, Record as JournalRecord};
 use crate::memory::Cgroup;
 use crate::redact::Redactor;
-use crate::sample::{Sampler, path_digest};
+use crate::sample::{Sampler, Sampling, path_digest};
 use crate::sink::seal::{PUBLIC_KEY, Seal};
 use crate::sink::{SPOOL_RETRY, Store, Uploader};
 
@@ -55,7 +55,8 @@ pub struct RecordSettings {
 pub struct Recorder {
     settings: RecordSettings,
     redactor: Redactor,
-    sampler: Mutex<Sampler>,
+    pub(crate) sampler: Mutex<Sampler>,
+    pub(crate) sampling: Sampling,
     state: Mutex<State>,
     uploader: Uploader,
     pub(crate) journal: OnceLock<Journal>,
@@ -169,6 +170,7 @@ impl Recorder {
         }
         let fault = std::env::var("REPROIT_FAULT").ok().map(Value::String);
         let fault: Option<Fault> = fault.and_then(|name| serde_json::from_value(name).ok());
+        let sample = config.as_ref().map_or(SampleRate::ALL, |c| c.record.sample);
         let redact = config.map(|c| c.redact).unwrap_or_default();
         if let Some(warning) = crate::redact::key_warning() {
             eprintln!("{warning}");
@@ -185,6 +187,7 @@ impl Recorder {
         let uploader = Uploader::start(store, spool, SPOOL_RETRY, fault_sink, seal);
         let mut recorder = Recorder::new(settings, redactor, uploader);
         recorder.wanted_store = wanted_store;
+        recorder.sampling = Sampling::new(sample);
         Ok(recorder)
     }
 
@@ -193,6 +196,7 @@ impl Recorder {
             settings,
             redactor,
             sampler: Mutex::new(Sampler::default()),
+            sampling: Sampling::new(SampleRate::ALL),
             state: Mutex::new(State::default()),
             uploader,
             journal: OnceLock::new(),
@@ -220,7 +224,7 @@ impl Recorder {
     }
 
     /// The record is made only when there is a journal. See `journal_json`.
-    fn journal_write(&self, record: impl FnOnce() -> JournalRecord) {
+    pub(crate) fn journal_write(&self, record: impl FnOnce() -> JournalRecord) {
         if self.journal().is_some()
             && let Ok(json) = serde_json::to_vec(&record())
         {
@@ -295,6 +299,7 @@ impl Recorder {
             parent: parent.clone(),
             input: serde_json::to_value(&input).unwrap_or_default(),
             at_us: Some(started_us),
+            unsampled: false,
         });
         if let Some(reason) = &incomplete {
             self.mark_incomplete(&id, reason);
@@ -483,8 +488,14 @@ impl Recorder {
         let now = Instant::now();
         if status >= 500 || error.is_some() {
             let key = error.map_or_else(|| format!("{name}:{status}"), ErrorIdentity::key);
-            let mut sampler = self.sampler.lock();
-            return (sampler.as_mut()).is_ok_and(|s| s.allow_failure(&key, now));
+            let Ok(mut sampler) = self.sampler.lock() else {
+                return false;
+            };
+            let allowed = sampler.allow_failure(&key, now);
+            if allowed {
+                self.end_boost(&mut sampler, name);
+            }
+            return allowed;
         }
         let path = path_digest(name, status, &shapes());
         let mut sampler = self.sampler.lock();

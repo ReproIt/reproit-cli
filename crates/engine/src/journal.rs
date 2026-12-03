@@ -100,6 +100,10 @@ pub enum Record {
         /// `Span::start_us`. Journals written before step 12 have none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at_us: Option<u64>,
+        /// A request that was not sampled (`[record] sample`). Its record has
+        /// only the ID and the method, and its effects are not recorded.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unsampled: bool,
     },
     Input {
         id: OperationId,
@@ -572,6 +576,8 @@ pub(crate) struct Open {
     pub incomplete: Option<String>,
     /// `Span::start_us`, when the writer knew it.
     pub started_us: Option<u64>,
+    /// A request that was not sampled: only a crash during it is captured.
+    pub unsampled: bool,
 }
 
 impl Recovered {
@@ -596,9 +602,13 @@ impl Recovered {
                 parent,
                 input,
                 at_us,
+                unsampled,
             } => {
                 let mut open = Open::new(name, parent, input_of(input));
-                open.started_us = at_us;
+                (open.started_us, open.unsampled) = (at_us, unsampled);
+                if unsampled {
+                    open.incomplete = Some(crate::sample::NOT_SAMPLED.to_owned());
+                }
                 if self.open.insert(id.clone(), open).is_none() {
                     self.order.push(id);
                 }
@@ -625,7 +635,9 @@ impl Recovered {
                 at_us,
             } => {
                 let outcome = Outcome::undigested(status, vec![], Body::Empty, error);
-                let end = (self.open.remove(&id)).and_then(|o| o.operation(id, outcome, at_us));
+                // A request that was not sampled has nothing to replay in a prefix.
+                let open = self.open.remove(&id).filter(|open| !open.unsampled);
+                let end = open.and_then(|o| o.operation(id, outcome, at_us));
                 let Some((op, incomplete)) = end else { return };
                 if op.kind() == OperationKind::Startup {
                     self.startup = Some(op);

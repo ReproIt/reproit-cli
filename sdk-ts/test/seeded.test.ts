@@ -27,7 +27,7 @@ interface Call {
   kind: string;
   call: { sql?: string; command?: string };
 }
-type Effect = Call & { result: { ok?: Record<string, unknown> } };
+type Effect = Call & { result: { ok?: Record<string, unknown> }; at_us?: number };
 interface Operation {
   id: string;
   name: string;
@@ -118,6 +118,7 @@ interface Replayed {
   outcomes: { id: string; status: number }[];
   seeded: { operation_id: string; seq: number; call: Call; result: Effect["result"] }[];
   divergence: string | null;
+  stalled: string | null;
 }
 
 /** Replays a capture with the test replay server and the fixture in replay
@@ -134,7 +135,7 @@ async function replay(dir: string, fixture: string, capture: string, how: "seria
   app.kill("SIGKILL");
   assert.equal(code, 0, `the replay server failed: ${printed}`);
   const lines = printed.trim().split("\n").slice(1).map((line) => JSON.parse(line) as Record<string, unknown>);
-  const last = lines.pop() as { seeded: Replayed["seeded"]; divergence: string | null };
+  const last = lines.pop() as Omit<Replayed, "outcomes">;
   return { outcomes: lines as unknown as Replayed["outcomes"], ...last };
 }
 
@@ -326,4 +327,93 @@ void test("replayed pg rows keep their column order", { skip: SKIP }, async () =
   // Plain replay, not the seeded fallback, must give these verdicts.
   const plain = verdicts.map((v) => `${v.verdict} ${v.seeded ? "seeded" : "plain"}`).sort();
   assert.deepEqual(plain, ["same plain", "still_fails plain"], result.stdout);
+});
+
+// Regression (trial 9): each seeded turn waited on a thread of the libuv
+// pool, which has four, and the wait for the next operation holds one. Three
+// waiting operations took the rest, so the operation they waited for could
+// not ask for its turn, and each wait stalled. Here the six operations run
+// at the same time, and the recorded order is the reverse of the start
+// order, so the first five wait for one that starts later.
+void test("seeded turns do not use up the libuv pool", { skip: SKIP }, async () => {
+  const dir = appDir("turns");
+  const env = { REDIS_URL: `redis://127.0.0.1:${redisPort}` };
+  const { child, port } = await recordApp(dir, "turns.ts", env, "/nothing");
+  const names = ["a", "b", "c", "d", "e", "f"];
+  try {
+    for (const name of names) assert.equal((await fetch(`http://127.0.0.1:${port}/${name}`)).status, 200);
+    await captures(dir, names.length);
+  } finally {
+    child.kill();
+  }
+  const path = await opened(dir, dir, (capture) => capture.target.name === "GET /f");
+  const capture = JSON.parse(readFileSync(path, "utf8")) as Capture;
+  const routes = [...capture.prefix, capture.target].filter((op) => op.name.startsWith("GET /") && op.name !== "GET /nothing");
+  assert.deepEqual(routes.map((op) => op.name), names.map((name) => `GET /${name}`));
+  routes.forEach((op, index) => {
+    op.span = { start_us: 1_000 + index, end_us: 100_000 };
+    for (const effect of op.effects) if (effect.kind === "cache") effect.at_us = 50_000 - index;
+  });
+  writeFileSync(path, JSON.stringify(capture));
+  const postgres = relay(join(dir, ".s.PGSQL.5432"), pgPort);
+  const redis = relay(join(dir, "redis.sock"), redisPort);
+  try {
+    const seededEnv = { REPROIT_SEEDED_POSTGRES: dir, REPROIT_SEEDED_DATABASE: "reproit", REPROIT_SEEDED_REDIS: join(dir, "redis.sock") };
+    const replayed = await replay(dir, "turns.ts", path, "together", seededEnv);
+    assert.equal(replayed.divergence, null);
+    assert.equal(replayed.stalled, null, "a turn waited for the full limit");
+    const order = replayed.seeded.filter((call) => call.call.kind === "cache" && call.operation_id !== "startup");
+    const expected = [...routes].reverse().map((op) => op.id);
+    assert.deepEqual(order.map((call) => call.operation_id), expected);
+  } finally {
+    postgres.server.close();
+    redis.server.close();
+  }
+});
+
+// Trial 9: on the code that recorded a race, `check --seeded` must give
+// `still_fails`. The trial app diverged in run 1, so it could not.
+void test("seeded replay of a recorded race still fails", { skip: SKIP }, async () => {
+  const cli = join(target, "debug", `reproit${exe}`);
+  assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
+  const dir = projectWithApp(["pg", "redis"]);
+  const app = join(dir, "test", "fixtures", "race.ts");
+  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n${localSink}`);
+  const port = await freePort();
+  const env = {
+    ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record",
+    DATABASE_URL: `postgres://reproit@127.0.0.1:${pgPort}/reproit`, REDIS_URL: `redis://127.0.0.1:${redisPort}`,
+  };
+  const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
+  let failure = "";
+  try {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      try {
+        await fetch(`http://127.0.0.1:${port}/ready`);
+        break;
+      } catch {
+        await pause(100);
+      }
+    }
+    const order = async (): Promise<number> => {
+      const body = JSON.stringify({ id: 1, qty: 1 });
+      const headers = { "content-type": "application/json" };
+      return (await fetch(`http://127.0.0.1:${port}/orders`, { method: "POST", headers, body })).status;
+    };
+    const statuses = await Promise.all(Array.from({ length: 8 }, order));
+    assert.ok(statuses.every((status) => status === 201), `statuses ${statuses.join(",")}`);
+    const folder = join(dir, ".reproit", "captures");
+    for (let attempt = 0; attempt < 200 && !failure; attempt += 1) {
+      const files = existsSync(folder) ? readdirSync(folder) : [];
+      failure = files.find((f) => f.startsWith("f-") && f.endsWith(".json"))?.slice(0, -5) ?? "";
+      if (!failure) await pause(50);
+    }
+    assert.ok(failure, "the race made a failure capture");
+  } finally {
+    child.kill();
+  }
+  const result = spawnSync(cli, ["check", "--seeded", "--json", failure], { cwd: dir, encoding: "utf8" });
+  const [verdict] = JSON.parse(result.stdout) as { verdict: string; seeded: boolean; detail: string }[];
+  assert.equal(verdict?.verdict, "still_fails", result.stdout + result.stderr);
+  assert.equal(verdict.seeded, true);
 });

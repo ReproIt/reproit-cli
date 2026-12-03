@@ -89,6 +89,13 @@ async fn boom() -> &'static str {
     panic!("boom")
 }
 
+/// `boom` after a fix that reads a variable the capture never read.
+async fn fixed_boom() -> String {
+    let _ = reproit::rand::u64();
+    let url = reproit::env::var("PAYMENTS_URL").unwrap_or_default();
+    format!("{url}/charges")
+}
+
 async fn check() -> &'static str {
     reproit::fail("invariant broken");
     "looks fine"
@@ -117,10 +124,14 @@ fn app() {
         .enable_all()
         .build()
         .unwrap();
+    let boom = match std::env::var_os("ROUNDTRIP_FIXED") {
+        Some(_) => get(fixed_boom),
+        None => get(boom),
+    };
     runtime.block_on(async {
         let router = Router::new()
             .route("/work", get(work))
-            .route("/boom", get(boom))
+            .route("/boom", boom)
             .route("/check", get(check))
             .route("/logged", get(logged))
             .layer(tower_http::catch_panic::CatchPanicLayer::new())
@@ -193,14 +204,17 @@ fn wait_for_captures(dir: &Path, count: usize) -> Vec<Capture> {
     }
 }
 
-fn replay(dir: &Path, capture: &Capture) -> ReplayEnd {
-    let socket = dir.join(format!("{}.sock", capture.id));
+fn replay(dir: &Path, capture: &Capture, fixed: bool) -> ReplayEnd {
+    let socket = dir.join(format!("{}-{fixed}.sock", capture.id));
     let server = ReplayServer::bind(&socket, "token".into(), Matcher::new(capture)).unwrap();
-    let mode = [
+    let mut mode = vec![
         (ENV_MODE, "replay".to_owned()),
         (ENV_SOCKET, socket.display().to_string()),
         (ENV_TOKEN, "token".to_owned()),
     ];
+    if fixed {
+        mode.push(("ROUNDTRIP_FIXED", "1".to_owned()));
+    }
     let mut child = spawn_app(dir, &mode);
     let mut control = server.accept_control(Duration::from_secs(20)).unwrap();
     for operation in capture
@@ -252,7 +266,7 @@ fn record_then_replay() {
         .collect();
     assert!(!text.contains("s3cret-value"), "environment value leaked");
     for capture in &captures {
-        let end = replay(dir.path(), capture);
+        let end = replay(dir.path(), capture, false);
         let verdict = compare(capture, &end, &[]).verdict;
         let expected = match capture.label {
             Label::Success => Verdict::Same,
@@ -264,6 +278,13 @@ fn record_then_replay() {
             capture.id, capture.target.name
         );
     }
+    // Regression (trial 9): a fix that reads a variable the capture never
+    // read stops replay with `diverged` that names the variable. Replay
+    // answered "not present" before, so the fix looked like another failure.
+    let boom = captures.iter().find(|c| c.target.name == "GET /boom");
+    let end = replay(dir.path(), boom.unwrap(), true);
+    let named = matches!(&end, ReplayEnd::Diverged(reason) if reason == "env PAYMENTS_URL");
+    assert!(named, "{end:?}");
     let work = captures
         .iter()
         .find(|c| c.target.name == "GET /work")

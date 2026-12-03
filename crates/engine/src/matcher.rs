@@ -15,6 +15,8 @@ use crate::redact::is_masked;
 
 pub struct Matcher {
     operations: HashMap<OperationId, Vec<Slot>>,
+    /// The name of each operation other than the target, for divergences.
+    names: HashMap<OperationId, String>,
     /// Seeded replay: database work runs live, so drivers read the clock a
     /// different number of times. An extra clock read repeats the latest
     /// recorded value of that clock in the operation.
@@ -37,14 +39,29 @@ impl Matcher {
             (operation.id.clone(), slots.collect())
         };
         let operations = capture.operations().map(slots).collect();
+        let others = capture.operations().filter(|op| op.id != capture.target.id);
+        let names = others.map(|op| (op.id.clone(), op.name.clone())).collect();
         Matcher {
             operations,
+            names,
             seeded: false,
         }
     }
 
     /// The recorded position and result for `call`, or the divergence reason.
+    /// The reason names an operation that is not the target, for example
+    /// `h0 (POST /signup): clock wall`. Seeded replay runs operations at the
+    /// same time, so only the matcher knows which one diverged.
     pub fn answer(&mut self, operation: &OperationId, call: &Call) -> Result<(u32, Value), String> {
+        let answer = self.find(operation, call);
+        answer.map_err(|reason| match self.names.get(operation) {
+            Some(name) if name == operation.as_str() => format!("{operation}: {reason}"),
+            Some(name) => format!("{operation} ({name}): {reason}"),
+            None => reason,
+        })
+    }
+
+    fn find(&mut self, operation: &OperationId, call: &Call) -> Result<(u32, Value), String> {
         let slots = self.operations.get_mut(operation).ok_or_else(|| {
             let summary = call.summary();
             format!("{summary} in operation {operation}, which the capture does not contain")
@@ -67,17 +84,15 @@ impl Matcher {
             None if kind == EffectKind::Timer => {
                 Ok((u32::MAX, json!({ "ok": { "fired": false } })))
             }
-            // Runtimes and libraries read the environment depending on the
-            // terminal and on optional features (Node.js reads FORCE_COLOR when
-            // it prints). A read with no recording is not I/O, and the replay
-            // environment holds no secret, so it answers "not present".
-            None if kind == EffectKind::Env => Ok((u32::MAX, json!({ "error": "not_present" }))),
             None if kind == EffectKind::Clock && self.seeded => {
                 let same = slots.iter().filter(|s| s.effect.call == *call);
                 let latest = same.clone().rfind(|s| s.used).or(same.clone().next());
                 let latest = latest.ok_or_else(|| call.summary())?;
                 Ok((u32::MAX, latest.effect.result.clone()))
             }
+            // An env read is known by its name only, so the name of another
+            // variable is no help.
+            None if kind == EffectKind::Env => Err(call.summary()),
             None => Err(call.summary() + &nearest_difference(call, slots)),
         }
     }
@@ -204,19 +219,33 @@ mod tests {
         );
     }
 
+    /// Regression (trial 9): a fix read `PAYMENTS_URL`, which the capture
+    /// never read. Replay answered "not present", so the app failed with
+    /// `different_failure` and the message did not name the new read.
     #[test]
-    fn missing_timer_never_fires_and_missing_env_is_not_present() {
-        let capture = capture_with(http_input("GET", "/", Value::Null), vec![], Value::Null);
+    fn missing_timer_never_fires_and_missing_env_diverges() {
+        let env = |name: &str| Call::Env { name: name.into() };
+        let recorded = Effect::new(0, env("DATABASE_URL"), json!({ "ok": { "value": "x" } }));
+        let capture = capture_with(
+            http_input("GET", "/", Value::Null),
+            vec![recorded],
+            Value::Null,
+        );
         let mut matcher = Matcher::new(&capture);
         let target = capture.target.id.clone();
         let timer = matcher
             .answer(&target, &Call::Timer { delay_ms: 5 })
             .unwrap();
         assert_eq!(timer.1, json!({ "ok": { "fired": false } }));
-        let env = matcher
-            .answer(&target, &Call::Env { name: "X".into() })
-            .unwrap();
-        assert_eq!(env.1, json!({ "error": "not_present" }));
+        let error = matcher.answer(&target, &env("PAYMENTS_URL")).unwrap_err();
+        assert_eq!(error, "env PAYMENTS_URL");
+        let mut seeded = Matcher::new(&capture);
+        seeded.seeded = true;
+        assert_eq!(
+            seeded.answer(&target, &env("PAYMENTS_URL")).unwrap_err(),
+            "env PAYMENTS_URL"
+        );
+        assert!(seeded.answer(&target, &env("DATABASE_URL")).is_ok());
     }
 
     #[test]
@@ -248,10 +277,37 @@ mod tests {
         let wall = Call::Clock {
             source: "wall".into(),
         };
-        assert!(
-            seeded.answer(&target, &wall).is_err(),
-            "no recording of that clock"
-        );
+        let error = seeded.answer(&target, &wall).unwrap_err();
+        assert_eq!(error, "clock wall", "no recording of that clock");
+    }
+
+    /// Regression (trial 9): seeded replay of a race gave `diverged: clock
+    /// wall`. A prefix signup failed and logged the error, which read the
+    /// clock, so the message must name that operation.
+    #[test]
+    fn a_divergence_names_an_operation_that_is_not_the_target() {
+        let mut capture = capture_with(http_input("GET", "/", Value::Null), vec![], Value::Null);
+        let mut signup = capture.target.clone();
+        signup.id = OperationId::try_from("h0".to_owned()).unwrap();
+        signup.name = "POST /signup".into();
+        capture.prefix.push(signup);
+        capture.startup.name = "startup".into();
+        let wall = Call::Clock {
+            source: "wall".into(),
+        };
+        let (prefix, target) = (capture.prefix[0].id.clone(), capture.target.id.clone());
+        let env = Call::Env {
+            name: "PAYMENTS_URL".into(),
+        };
+        for seeded in [false, true] {
+            let mut matcher = Matcher::new(&capture);
+            matcher.seeded = seeded;
+            let error = matcher.answer(&prefix, &wall).unwrap_err();
+            assert_eq!(error, "h0 (POST /signup): clock wall");
+            assert_eq!(matcher.answer(&target, &wall).unwrap_err(), "clock wall");
+            let startup = matcher.answer(&OperationId::startup(), &env);
+            assert_eq!(startup.unwrap_err(), "startup: env PAYMENTS_URL");
+        }
     }
 
     #[test]

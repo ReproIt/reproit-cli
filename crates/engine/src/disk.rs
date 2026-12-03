@@ -105,6 +105,7 @@ impl Recorder {
             parent: op.parent.clone(),
             input: serde_json::to_value(&op.input).unwrap_or_default(),
             at_us: span.map(|span| span.start_us),
+            unsampled: false,
         };
         let end = Record::End {
             id: id.clone(),

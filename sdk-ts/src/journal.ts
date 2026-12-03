@@ -29,6 +29,12 @@ export class JournalWriter {
     native.journalRecord(json, howToWrite(record));
   }
 
+  /** Seals and appends a record that holds no text a rule masks, such as
+   * the begin record of a request that was not sampled. */
+  appendPlain(json: string): void {
+    native.journalRecord(json, How.Plain);
+  }
+
   /** The startup operation ended: later records go to the ring. */
   endStartup(): void {
     native.journalEndStartup();

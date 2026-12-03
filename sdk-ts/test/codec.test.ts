@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { cryptoDigest, native } from "../src/engine.ts";
 import { decodeValue, encodeValue } from "../src/hooks/pg.ts";
-import { appFrame } from "../src/mode.ts";
+import { appFrame, calledByRuntime } from "../src/mode.ts";
 
 void test("values with dates, bytes, and big integers round-trip", () => {
   const value = { at: new Date("2026-01-02T03:04:05.000Z"), data: Buffer.from("hi"), big: 12n, list: [1, null] };
@@ -38,6 +38,20 @@ void test("the app frame skips dependencies and runtime frames", () => {
     `    at handler (${pathToFileURL(handler).href}:42:7)`,
   ].join("\n");
   assert.equal(appFrame(stack), `${handler.replaceAll("\\", "/")}:42`);
+});
+
+// `reproit debug` runs the app on a terminal, where Node.js reads FORCE_COLOR
+// when it prints. That read is the runtime's, so it never diverges. A read
+// from the app or a library is the app's.
+void test("an env read is the runtime's only when Node.js itself made it", () => {
+  const hook = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "..", "src", "hooks", "env.ts")).href;
+  const app = pathToFileURL(resolve("/srv/app/src/server.ts")).href;
+  const library = resolve("/srv/app/node_modules/lib/index.js");
+  const stack = (caller: string): string => ["Error", `    at read (${hook}:20:5)`, `    at Object.get (${hook}:40:9)`, caller].join("\n");
+  assert.equal(calledByRuntime(stack("    at getColorDepth (node:internal/tty:98:3)")), true);
+  assert.equal(calledByRuntime(stack(`    at handler (${app}:12:7)`)), false);
+  assert.equal(calledByRuntime(stack(`    at load (${library}:3:1)`)), false);
+  assert.equal(calledByRuntime(undefined), false);
 });
 
 void test("the crypto digest matches the engine's for plain values and masks", () => {

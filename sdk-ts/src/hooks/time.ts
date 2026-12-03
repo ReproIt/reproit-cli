@@ -135,7 +135,7 @@ type Callback = (...args: unknown[]) => void;
 function timerContext(callback: unknown): OpContext | undefined {
   const context = current();
   if (typeof callback !== "function" || !context || context.suppressed || isQuiet()) return undefined;
-  return currentMode() === "off" ? undefined : context;
+  return currentMode() === "off" || !context.sampled ? undefined : context;
 }
 
 function hookedSetTimeout(callback: Callback, delay = 0, ...args: unknown[]): unknown {

@@ -75,6 +75,7 @@ fn begin(journal: &Journal, operation: &OperationId, input: &Input) {
             parent: None,
             input: serde_json::to_value(input).unwrap(),
             at_us: Some(1),
+            unsampled: false,
         },
     );
 }

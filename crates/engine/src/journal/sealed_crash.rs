@@ -337,6 +337,7 @@ mod tests {
             parent: None,
             input: serde_json::to_value(input).unwrap(),
             at_us: None,
+            unsampled: false,
         };
         journal.write_record(&serde_json::to_vec(&record).unwrap(), subjects);
     }

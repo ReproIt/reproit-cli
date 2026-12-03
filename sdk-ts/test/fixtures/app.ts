@@ -53,8 +53,11 @@ if (process.argv[2] === "fastify") {
   app.get("/work", async (_req, res) => {
     res.json(await work());
   });
-  app.get("/boom", () => {
-    throw new TypeError("fixture boom");
+  // `fixed` is a fix that reads a variable the capture never read.
+  const fixed = process.argv[3] === "fixed";
+  app.get("/boom", (_req, res) => {
+    if (!fixed) throw new TypeError("fixture boom");
+    res.json({ payments: `${process.env.PAYMENTS_URL}/charges` });
   });
   app.get("/check", (_req, res) => {
     reproit.fail("fixture invariant");

@@ -2,6 +2,8 @@
 //
 // - record (the default): hooks call the real system and the engine records
 //   each call. An SDK fault never reaches the app: the capture is dropped.
+//   `[record] sample` can leave a request out: its hooks then run as in off
+//   mode, and only a failure in it is reported.
 // - replay: hooks never call a real system. Each call gets its recorded
 //   result from the CLI. A call with no recording stops the replay.
 // - off: hooks call the real system and nothing else happens.
@@ -13,7 +15,7 @@ import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { finish, type Finished, finishedStartup, Lazy, opened } from "./buffer.ts";
+import { captureUnsampled, finish, type Finished, finishedStartup, Lazy, opened } from "./buffer.ts";
 import { type JournalWriter, openJournal } from "./journal.ts";
 import { addonError, type Call, EMPTY_BODY, type ErrorIdentity, type Mode, native, type RawOutcome, SDK_VERSION } from "./engine.ts";
 
@@ -36,12 +38,17 @@ export interface OpContext {
   incomplete: string | null;
   /** When the operation started, on the span clock (`nowUs`). */
   startedUs: number;
+  /** False for a request that `[record] sample` left out: its hooks run as in
+   * off mode, and only a failure is reported. */
+  sampled: boolean;
 }
 
 export const operations = new AsyncLocalStorage<OpContext>();
 
 /** The SDK's own directory: its frames are never the app's. */
 const SDK_ROOT = `${dirname(dirname(fileURLToPath(import.meta.url))).replaceAll("\\", "/")}/`;
+/** The directory of the SDK's code (`src` or `dist`), hooks included. */
+const SDK_CODE = `${dirname(fileURLToPath(import.meta.url)).replaceAll("\\", "/")}/`;
 
 let mode: Mode = "off";
 let journalWriter: JournalWriter | null = null;
@@ -83,8 +90,8 @@ export const real = {
   setImmediate: globalThis.setImmediate,
 };
 
-export function newContext(id: string, name: string, parent: string | null = null): OpContext {
-  if (mode === "record" && parent === null && id !== "startup") opened();
+export function newContext(id: string, name: string, parent: string | null = null, sampled = true): OpContext {
+  if (mode === "record" && parent === null && id !== "startup" && sampled) opened();
   return {
     id,
     name,
@@ -99,6 +106,7 @@ export function newContext(id: string, name: string, parent: string | null = nul
     effects: [],
     incomplete: drifted,
     startedUs: nowUs(),
+    sampled,
   };
 }
 
@@ -259,6 +267,7 @@ function journaled(result: unknown): unknown {
 }
 
 export function markIncomplete(context: OpContext, reason: string): void {
+  if (!context.sampled) return;
   if (context.incomplete === null) journal({ t: "incomplete", id: context.id, reason });
   context.incomplete ??= reason;
 }
@@ -291,6 +300,67 @@ export function finishOperation(
     response,
   };
   guarded(() => finish(finished));
+}
+
+/** Whether a request records in full (`[record] sample`), decided once at
+ * its start, before any hook runs. `name` is the route template when the
+ * framework knows it at the start, else the method and the path without the
+ * query. Outside record mode, and on an engine fault, every request records. */
+export function sampleRequest(name: string): boolean {
+  if (mode !== "record") return true;
+  try {
+    return native.sample(name);
+  } catch {
+    return true;
+  }
+}
+
+/** Record mode: journals the start of a request that `[record] sample` left
+ * out, so a crash during it still gives a capture. The record holds only the
+ * ID and the method, which hold no personal data, so it skips redaction. The
+ * engine writes the same record for Rust (`Recorder::begin_unsampled`). */
+export function beginUnsampled(context: OpContext, method: string): void {
+  if (mode !== "record" || !journalWriter) return;
+  const token = /^[A-Z]{1,16}$/.test(method) ? method : "OTHER";
+  const input = `{"kind":"http","input":{"method":"${token}","path":"","headers":[],"body":{"encoding":"empty"}}}`;
+  const at = context.startedUs;
+  unfinished.add(context.id);
+  const id = JSON.stringify(context.id);
+  const json = `{"t":"begin","id":${id},"name":"${token}","parent":null,"input":${input},"at_us":${at},"unsampled":true}`;
+  guarded(() => journalWriter?.appendPlain(json));
+}
+
+/** The request line of a failed request that was not sampled. */
+export interface UnsampledRequest {
+  method: string;
+  path: string;
+  request_id: string | null;
+}
+
+/** Record mode: ends a request that `[record] sample` left out. A failure
+ * goes to the engine, which captures it as incomplete and makes its route
+ * record every request in full. `request` is read only for a failure. */
+export function endUnsampled(context: OpContext, status: number, error: ErrorIdentity | null, request: () => UnsampledRequest): void {
+  if (mode !== "record") return;
+  const endUs = nowUs();
+  journal({ t: "end", id: context.id, status, error, at_us: endUs });
+  if (status < 500 && error === null) return;
+  guarded(() => {
+    if (!native.allowUnsampled(context.name, status, error ? JSON.stringify(error) : null)) return;
+    const { method, path, request_id: requestId } = request();
+    const headers: [string, string][] = requestId === null ? [] : [["x-request-id", requestId]];
+    captureUnsampled({
+      id: context.id,
+      name: context.name,
+      parent: null,
+      input: { kind: "http", input: { method, path, headers, body: EMPTY_BODY } },
+      effects: [],
+      outcome: { status, headers: [], body: EMPTY_BODY, error },
+      span: { start_us: context.startedUs, end_us: endUs },
+      request: NO_BYTES,
+      response: NO_BYTES,
+    });
+  });
 }
 
 export function nextHttpId(): string {
@@ -371,8 +441,15 @@ function pathOf(): Path {
   const context = current();
   if (context?.suppressed || quietDepth > 0) return { kind: "live" };
   if (mode === "replay") return { kind: "replay", context };
-  if (mode === "record" && context) return { kind: "record", context };
+  if (mode === "record" && context?.sampled) return { kind: "record", context };
   return { kind: "live" };
+}
+
+/** True when hooks call the real system and do nothing else: off mode, or
+ * a request that `[record] sample` left out. A hook checks it first, so such
+ * a request pays almost nothing for the hook. */
+export function passThrough(): boolean {
+  return mode === "off" || (mode === "record" && current()?.sampled === false);
 }
 
 /** True for clock, randomness, and timers outside any operation in replay:
@@ -385,7 +462,7 @@ export function outsideOperationInReplay(): boolean {
  * DivergedError when there is no recording, or HookError for a recorded
  * failure. */
 export function replayLookup(context: OpContext | undefined, call: Call): { position: number; value: unknown } {
-  if (!context) throw new DivergedError(`${call.kind} call outside any operation`);
+  if (!context) throw new DivergedError(`${summary(call)} outside any operation`);
   const seq = context.seq;
   context.seq += 1;
   let answer: { position: number; result: { ok?: unknown; error?: unknown } };
@@ -396,6 +473,11 @@ export function replayLookup(context: OpContext | undefined, call: Call): { posi
   }
   if ("ok" in answer.result) return { position: answer.position, value: answer.result.ok };
   throw new HookError(answer.result.error);
+}
+
+/** How a divergence names a call, for example `env PAYMENTS_URL`. */
+export function summary(call: Call): string {
+  return native.callSummary(JSON.stringify(call));
 }
 
 function record(context: OpContext, call: Call, wire: { ok: unknown } | { error: unknown }): void {
@@ -457,7 +539,7 @@ async function seededCall<T>(
     try {
       await native.seededTurn(context.id);
     } catch (error) {
-      throw new DivergedError(`seeded ${call.kind} call has no turn: ${(error as Error).message}`);
+      throw new DivergedError(`${summary(call)}: no seeded turn: ${(error as Error).message}`);
     }
   }
   let result: { recorded: unknown; value: T };
@@ -482,7 +564,7 @@ function reportSeeded(context: OpContext, seq: number, call: Call, result: objec
   try {
     native.seeded(context.id, seq, JSON.stringify(call), JSON.stringify(result));
   } catch (error) {
-    throw new DivergedError(`seeded ${call.kind} call not reported: ${(error as Error).message}`);
+    throw new DivergedError(`${summary(call)}: seeded call not reported: ${(error as Error).message}`);
   }
 }
 
@@ -536,17 +618,33 @@ export function rethrow(error: unknown): never {
  * the working directory, with `/` separators. */
 export function appFrame(stack: string | undefined): string {
   const cwd = process.cwd().replaceAll("\\", "/");
-  for (const line of (stack ?? "").split("\n").slice(1)) {
-    const match = /\(?((?:file:\/\/)?[^()\s]+):(\d+):\d+\)?$/.exec(line.trim());
-    if (!match?.[1]) continue;
-    // A file URL on Windows is file:///C:/..., which fileURLToPath turns into C:\....
-    const location = match[1].startsWith("file:") ? fileURLToPath(match[1]) : match[1];
-    const file = location.replaceAll("\\", "/");
+  for (const { file, line } of frames(stack)) {
     if (file.includes("/node_modules/") || file.startsWith("node:") || file.startsWith(SDK_ROOT)) continue;
     const relative = file.startsWith(`${cwd}/`) ? file.slice(cwd.length + 1) : file;
-    return `${relative}:${match[2]}`;
+    return `${relative}:${line}`;
   }
   return "";
+}
+
+/** True when the first stack frame outside the SDK's code is in Node.js
+ * itself. Node.js reads the environment depending on the terminal
+ * (`FORCE_COLOR` when it prints to one), which is not the app's doing. */
+export function calledByRuntime(stack: string | undefined): boolean {
+  for (const { file } of frames(stack)) {
+    if (!file.startsWith(SDK_CODE)) return file.startsWith("node:");
+  }
+  return false;
+}
+
+/** The file, with `/` separators, and the line of each frame of `stack`. */
+function* frames(stack: string | undefined): Generator<{ file: string; line: string }> {
+  for (const text of (stack ?? "").split("\n").slice(1)) {
+    const match = /\(?((?:file:\/\/)?[^()\s]+):(\d+):\d+\)?$/.exec(text.trim());
+    if (!match?.[1] || !match[2]) continue;
+    // A file URL on Windows is file:///C:/..., which fileURLToPath turns into C:\....
+    const location = match[1].startsWith("file:") ? fileURLToPath(match[1]) : match[1];
+    yield { file: location.replaceAll("\\", "/"), line: match[2] };
+  }
 }
 
 /** Marks the current operation as failed, for a bug that does not raise an

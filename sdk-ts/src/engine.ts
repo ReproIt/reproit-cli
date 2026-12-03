@@ -11,10 +11,17 @@ interface Native {
   init(revision: string, version: string): string;
   /** `shapes`: the call shapes of a success, one per line. */
   shouldCapture(name: string, status: number, errorJson: string | null, shapes: string): boolean;
+  /** Whether a request records in full (`[record] sample`). `name` is the
+   * method and the path without the query. */
+  sample(name: string): boolean;
+  /** Whether the failure of a request that was not sampled is captured. When
+   * it is, its route records every request in full from now on. */
+  allowUnsampled(name: string, status: number, errorJson: string | null): boolean;
   errorLogs(): boolean;
   recordCapture(captureJson: string): void;
   limits(): string;
   replayEffect(operation: string, seq: number, callJson: string): string;
+  callSummary(callJson: string): string;
   seeded(operation: string, seq: number, callJson: string, resultJson: string): void;
   connectControl(version: string): void;
   nextOperation(): Promise<string | null>;

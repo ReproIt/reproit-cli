@@ -371,6 +371,7 @@ mod tests {
             parent: None,
             input: serde_json::to_value(input).unwrap(),
             at_us: None,
+            unsampled: false,
         };
         serde_json::to_vec(&record).unwrap()
     }
