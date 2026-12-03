@@ -414,3 +414,139 @@ fn values_take_the_form_postgres_reads() {
         ["select", "items", ".x", "from", "t", "where", "y"]
     );
 }
+
+fn products() -> Schema {
+    let column = |name: &str, kind: &str| {
+        json!({"name": name, "type": kind, "not_null": true, "has_default": false,
+               "generated": false, "enum_first": null})
+    };
+    Schema::parse(
+        &json!([{"name": "products",
+            "columns": [column("sku", "text"), column("name", "text"),
+                column("price_cents", "integer")],
+            "primary_key": ["sku"], "unique_keys": [["sku"]], "sequences": null}])
+        .to_string(),
+    )
+    .unwrap()
+}
+
+fn as_live((call, result): (Call, Value)) -> SeededCall {
+    SeededCall {
+        operation_id: OperationId::startup(),
+        seq: 0,
+        call,
+        result,
+    }
+}
+
+/// Trial 12: a read by the primary key that does not select the key gave
+/// rows that seeded replay could not place, so every seeded check of the
+/// capture was `incomplete`. The parameter bound by `sku = $1` is the key.
+#[test]
+fn a_row_read_by_its_key_without_the_key_is_seeded_by_the_parameter() {
+    let schema = products();
+    let price = || {
+        query(
+            "SELECT price_cents FROM products WHERE sku = $1",
+            json!(["A-1"]),
+            json!({"rows": [{"price_cents": 1500}],
+                   "origins": [origin("price_cents", Some("products"))]}),
+        )
+    };
+    let plan = Recorded::of(&capture(vec![price()])).plan(&schema);
+    assert!(
+        plan.sql
+            .contains(r#"{"name":"","price_cents":1500,"sku":"A-1"}"#),
+        "{}",
+        plan.sql
+    );
+    assert_eq!(plan.incomplete(&schema, &[as_live(price())]), None);
+    // A column that no read returned still holds a typed zero, also when
+    // the live row does not return its key.
+    let name = live(
+        "SELECT name FROM products WHERE sku = $1",
+        json!(["A-1"]),
+        json!({"rows": [{"name": ""}], "origins": [origin("name", Some("products"))]}),
+    );
+    let reason = plan.incomplete(&schema, &[name]).unwrap().reason;
+    assert!(reason.contains("products.name"), "{reason}");
+    // An OR can let a row through without the key, so it binds nothing.
+    let either = query(
+        "SELECT price_cents FROM products WHERE sku = $1 OR name = $2",
+        json!(["A-1", "Mug"]),
+        json!({"rows": [{"price_cents": 1500}],
+               "origins": [origin("price_cents", Some("products"))]}),
+    );
+    let plan = Recorded::of(&capture(vec![either])).plan(&schema);
+    assert!(!plan.sql.contains("A-1"), "{}", plan.sql);
+}
+
+/// A read by another unique key that does not select the primary key joins
+/// the recorded row with the same unique key. With no such row, the read
+/// cannot be seeded, and its replay says what to change.
+#[test]
+fn a_row_read_by_a_unique_key_takes_the_primary_key_of_a_recorded_row() {
+    let schema = schema();
+    let by_id = query(
+        "SELECT id, email FROM users WHERE id = $1",
+        json!([7]),
+        json!({"rows": [[7, "a@example.test"]],
+               "origins": [origin("id", Some("users")), origin("email", Some("users"))]}),
+    );
+    let name = |email: &str, name: &str| {
+        query(
+            "SELECT name FROM users WHERE email = $1",
+            json!([email]),
+            json!({"rows": [{"name": name}], "origins": [origin("name", Some("users"))]}),
+        )
+    };
+    let calls = vec![
+        name("a@example.test", "Ann"),
+        by_id,
+        name("b@example.test", "Bob"),
+    ];
+    let plan = Recorded::of(&capture(calls)).plan(&schema);
+    assert!(
+        plan.sql
+            .contains(r#"{"email":"a@example.test","id":7,"name":"Ann"}"#),
+        "{}",
+        plan.sql
+    );
+    assert!(!plan.sql.contains("Bob"), "{}", plan.sql);
+    let ann = as_live(name("a@example.test", "Ann"));
+    assert_eq!(plan.incomplete(&schema, &[ann]), None);
+    let bob = as_live(name("b@example.test", "Bob"));
+    let bob = plan.incomplete(&schema, &[bob]).unwrap();
+    assert!(bob.unrecorded.is_none(), "a recorded read takes no answer");
+    assert!(
+        bob.reason
+            .contains("hold no primary key of users (id). Select id"),
+        "{}",
+        bob.reason
+    );
+}
+
+/// A recorded read that filters by a column that is not a unique key can
+/// miss rows. It takes no answer, so the message names what to change.
+#[test]
+fn a_recorded_read_by_a_column_that_is_not_a_key_says_what_to_change() {
+    let schema = schema();
+    let by_name = || {
+        query(
+            "SELECT id, stock FROM items WHERE name = $1",
+            json!(["widget"]),
+            json!({"rows": [[1, 4]],
+                   "origins": [origin("id", Some("items")), origin("stock", Some("items"))]}),
+        )
+    };
+    let plan = Recorded::of(&capture(vec![by_name()])).plan(&schema);
+    let stop = plan.incomplete(&schema, &[as_live(by_name())]).unwrap();
+    assert!(stop.unrecorded.is_none());
+    assert!(
+        stop.reason
+            .contains("no parameter is a unique key of items")
+            && stop.reason.contains("record the failure again"),
+        "{}",
+        stop.reason
+    );
+}

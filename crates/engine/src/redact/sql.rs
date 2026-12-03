@@ -108,6 +108,95 @@ fn insert_names<'a>(tokens: &[Token<'a>]) -> Option<Vec<(usize, &'a str)>> {
     }
 }
 
+/// Words that make the reader of `equal_bindings` give up: a row could pass
+/// the filter without the equality, or come from another table.
+const NOT_CONJUNCTIVE: &[&str] = &["or", "join", "union", "intersect", "except", "using"];
+/// Words that end a `WHERE` condition.
+const CONDITION_END: &[&str] = &[
+    "group", "having", "window", "order", "limit", "offset", "fetch", "for",
+];
+
+/// The parameters that a one-table `SELECT` binds with `column = $n` as a
+/// condition every returned row meets: a term of the `WHERE` that only
+/// `AND` and grouping parentheses join (decision 183). Each returned row
+/// then holds the parameter value in that column, also when the query does
+/// not select it. Any other SQL gives nothing.
+pub(crate) fn equal_bindings(sql: &str) -> Vec<(usize, &str)> {
+    tokens(sql)
+        .and_then(|tokens| bindings(&tokens))
+        .unwrap_or_default()
+}
+
+fn bindings<'a>(tokens: &[Token<'a>]) -> Option<Vec<(usize, &'a str)>> {
+    let is = |at: usize, word: &str| keyword(tokens.get(at), word);
+    let count = |word: &str| (0..tokens.len()).filter(|&at| is(at, word)).count();
+    (is(0, "select") && count("select") == 1 && count("where") == 1).then_some(())?;
+    let refused = |at: usize| NOT_CONJUNCTIVE.iter().any(|w| is(at, w));
+    // `IS NOT NULL` is a plain term. Any other `NOT` can wrap a binding.
+    let negates = |at: usize| is(at, "not") && !(at > 0 && is(at - 1, "is"));
+    if (0..tokens.len()).any(|at| refused(at) || negates(at)) {
+        return None;
+    }
+    let from = (0..tokens.len()).find(|&at| is(at, "from"))?;
+    let start = (from..tokens.len()).find(|&at| is(at, "where"))?;
+    // One table, maybe with an alias: no comma, no subquery.
+    let one_table = tokens[from + 1..start]
+        .iter()
+        .all(|t| matches!(t, Token::Word(_) | Token::Punct(b'.')));
+    (one_table && start > from + 1).then_some(())?;
+    let mut end = start + 1;
+    let mut depth = 0_usize;
+    while end < tokens.len() && !(depth == 0 && CONDITION_END.iter().any(|w| is(end, w))) {
+        match tokens[end] {
+            Token::Punct(b'(') => depth += 1,
+            Token::Punct(b')') => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+        end += 1;
+    }
+    Some(conjunct_bindings(tokens, start, end))
+}
+
+/// The `column = $n` terms in `tokens[start + 1..end]`, where `start` is the
+/// `WHERE`, that only `AND` and grouping parentheses join.
+fn conjunct_bindings<'a>(tokens: &[Token<'a>], start: usize, end: usize) -> Vec<(usize, &'a str)> {
+    let joins = |at: usize| {
+        at == start || keyword(tokens.get(at), "and") || tokens[at] == Token::Punct(b'(')
+    };
+    // The open parentheses before each token, and whether each one groups.
+    let mut open: Vec<bool> = Vec::new();
+    let mut names = Vec::new();
+    for at in start + 1..end {
+        match tokens[at] {
+            Token::Punct(b'(') => open.push(joins(at - 1)),
+            Token::Punct(b')') => {
+                open.pop();
+            }
+            Token::Param(index) if at >= 2 && tokens[at - 1] == Token::Punct(b'=') => {
+                let Token::Word(column) = tokens[at - 2] else {
+                    continue;
+                };
+                // `alias.column` and `"schema"."table"."column"` name it too.
+                let mut first = at - 2;
+                while first >= 2
+                    && tokens[first - 1] == Token::Punct(b'.')
+                    && matches!(tokens[first - 2], Token::Word(_))
+                {
+                    first -= 2;
+                }
+                let next = tokens.get(at + 1).filter(|_| at + 1 < end);
+                let closes =
+                    next.is_none_or(|t| *t == Token::Punct(b')') || keyword(Some(t), "and"));
+                if first > start && joins(first - 1) && closes && open.iter().all(|g| *g) {
+                    names.push((index, column));
+                }
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
 fn keyword(token: Option<&Token>, word: &str) -> bool {
     matches!(token, Some(Token::Word(w)) if w.eq_ignore_ascii_case(word))
 }
@@ -136,7 +225,48 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::super::{Redactor, is_masked};
-    use super::{MAX_SQL_BYTES, param_names};
+    use super::{MAX_SQL_BYTES, equal_bindings, param_names};
+
+    /// Decision 183: only a term that every returned row meets binds a
+    /// column, so seeded replay can take the key from the parameter.
+    #[test]
+    fn equal_bindings_are_terms_that_every_row_meets() {
+        let cases: &[(&str, &[(usize, &str)])] = &[
+            (
+                "SELECT price_cents FROM products WHERE sku = $1",
+                &[(0, "sku")],
+            ),
+            (
+                "SELECT a FROM t x WHERE x.org = $1 AND (id = $2 AND n > 3) LIMIT 1",
+                &[(0, "org"), (1, "id")],
+            ),
+            (
+                r#"SELECT "public"."p"."a" FROM "public"."p" WHERE ("public"."p"."sku" = $1 AND 1=1) OFFSET $2"#,
+                &[(0, "sku")],
+            ),
+            (
+                "SELECT a FROM t WHERE d IS NOT NULL AND id = $1",
+                &[(0, "id")],
+            ),
+            ("SELECT a FROM t WHERE id = $1 OR b = $2", &[]),
+            ("SELECT a FROM t WHERE NOT id = $1", &[]),
+            ("SELECT a FROM t WHERE NOT (id = $1)", &[]),
+            ("SELECT a FROM t WHERE coalesce(id = $1, true)", &[]),
+            ("SELECT a FROM t WHERE lower(id) = $1", &[]),
+            ("SELECT a FROM t WHERE id = $1 + 1", &[]),
+            ("SELECT a FROM t, u WHERE id = $1", &[]),
+            ("SELECT a FROM t JOIN u ON u.t = t.id WHERE id = $1", &[]),
+            (
+                "SELECT a FROM t WHERE b IN (SELECT b FROM u WHERE id = $1)",
+                &[],
+            ),
+            ("UPDATE t SET a = $1 WHERE id = $2", &[]),
+            ("SELECT a FROM t WHERE id = $1 -- note", &[]),
+        ];
+        for (sql, expected) in cases {
+            assert_eq!(equal_bindings(sql), *expected, "{sql}");
+        }
+    }
     use crate::test_support::{capture_with, http_input};
 
     #[test]
