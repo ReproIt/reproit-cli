@@ -237,6 +237,10 @@ pub struct Effect {
     /// database and cache calls of overlapping operations in this order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at_us: Option<u64>,
+    /// A developer wrote this result with `reproit port --answer`. The app
+    /// never made the call in production, so a verdict names it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answered: bool,
 }
 
 impl Effect {
@@ -256,6 +260,7 @@ impl Effect {
             call_key: String::new(),
             result,
             at_us: None,
+            answered: false,
         }
     }
 

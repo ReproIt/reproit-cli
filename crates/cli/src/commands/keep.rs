@@ -28,6 +28,7 @@ use reproit_record::{Body, Capture, Input, Label, Verdict};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::answer::{self, Stop};
 use crate::app::{self, Replay, ReplayFlags};
 use crate::commands::{check, fresh, minimize, print};
 use crate::config::Project;
@@ -54,6 +55,8 @@ pub struct KeepReport {
     pub fields: Vec<String>,
     pub prefix_before: usize,
     pub prefix_after: usize,
+    /// The answered calls of the kept check.
+    pub answered: Vec<String>,
 }
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
@@ -97,8 +100,14 @@ pub fn keep_one(replay: &Replay, id: &str, shrink: bool) -> Result<KeepReport, C
                 Verdict::Same
             }
         }
-        (_, verdict, _) => {
-            let reason = format!("not kept: replay gives {verdict}: {}", comparison.detail);
+        (_, verdict, end) => {
+            let port = answer::port_command(capture.id.as_str(), replay.sandbox);
+            let stop = Stop::of(Some(end), verdict, &capture, &port);
+            let stop = Stop::after(stop.as_ref());
+            let reason = format!(
+                "not kept: replay gives {verdict}: {}{stop}",
+                comparison.detail
+            );
             return Err(CliError::capture(&capture.id, reason));
         }
     };
@@ -139,11 +148,13 @@ pub fn keep_one(replay: &Replay, id: &str, shrink: bool) -> Result<KeepReport, C
         fields: stored_fields(&capture),
         prefix_before,
         prefix_after: capture.prefix.len(),
+        answered: answer::answered(&capture),
     })
 }
 
 fn print_report(report: &KeepReport) {
-    println!("kept {} ({}) -> {}", report.id, report.verdict, report.path);
+    let verdict = answer::verdict_text(report.verdict, false, &report.answered);
+    println!("kept {}: {verdict} -> {}", report.id, report.path);
     let (before, after) = (report.prefix_before, report.prefix_after);
     if after != before {
         println!("  minimized prefix: {before} -> {after} operations");

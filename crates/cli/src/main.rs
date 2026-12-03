@@ -5,6 +5,7 @@
 //! `commands` combines them. Every command prints machine-readable output
 //! with `--json`.
 
+mod answer;
 mod app;
 mod commands;
 mod config;
@@ -42,6 +43,7 @@ enum Command {
     /// List captures in the sink.
     List(list::Args),
     /// Replay kept checks or captures and compare their outcomes.
+    #[command(after_help = check::FAILS)]
     Check(check::Args),
     /// Keep a capture as a check in reproit/kept/.
     Keep(keep::Args),
