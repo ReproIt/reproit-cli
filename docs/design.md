@@ -2689,7 +2689,8 @@ for each.
     readability pass.
 
     After the trial 9 blockers (decisions 174 to 176), record, engine, and
-    the CLI are 16,804 lines (record 1,753, engine 9,282, CLI 5,769). The
+    the CLI are 16,804 lines (record 1,753, engine 9,282, CLI 5,769), and
+    16,934 after decision 177 (engine 9,412). The
     engine grew by about 2,100: pattern masks (`redact/pii.rs` and its
     redactor, about 650), the sealed journal and sealed crash objects
     (`journal/seal.rs`, `frame.rs`, `sealed_crash.rs`, about 710), record
@@ -3163,3 +3164,52 @@ for each.
     database record cost 475 ns (570 ns before this decision) and a plain end
     record 163 ns (34 ns before). `crates/engine/src/buffer.rs` is 1,254
     lines, above the 1,000-line file limit. Step 14 splits it.
+177. **Trial 10, and the step 13 stop.** A fresh agent ran the trial prompt
+    against the source after decisions 174 to 176, with the packages from
+    the local registry (report in the trial directory, `REPORT.md`). It built
+    an Express orders service with Postgres, Redis, and a card processor,
+    reached captures in MinIO, `check`, `keep`, and a CI run, and rejected
+    adoption for now. The three trial 9 blockers did not come back: the
+    journal copy held no planted value, the env fix proof did not recur, and
+    throughput became a concern, not a blocker. It found three new blockers:
+    - **A card number in clear.** No shape found a card number, and `keep`
+      wrote one to a kept check. Fixed: redaction masks a card number by its
+      shape (13 to 19 digits, bare or grouped with one space or `-`, a card
+      brand prefix, a valid Luhn digit), and `keep` refuses one, also as a
+      JSON number. No brand starts with `1`, so a timestamp does not match.
+      The journal prefilter looks at every fourth byte for a digit run: a
+      189-byte record with digits went from 56 ns to 120 ns, and a 10 KB
+      record from 6.8 us to 9.0 us (M1 Ultra, release).
+    - **A `$.name` rule broke replay.** A field rule matches a dependency
+      result by its last name, and the `fields` metadata of a `pg` result
+      has `name` keys. So the rule masked the column names `name`,
+      `price_cents`, and `stock`, and the scrub put those masks in place of
+      the keys in a cached JSON value. Replay of the unchanged app gave
+      `diverged`. Fixed: the field rules skip the column metadata, as the
+      scrub already did (decision 173). Regression test:
+      `a_field_rule_leaves_column_names_and_cached_json_keys`.
+    - **A fix that adds a downstream call is not proven.** Both planted
+      fixes reached a new HTTP call (the payment), so `check` gave
+      `diverged` and never `fixed`. This is the known limit of replay rule
+      6 ("Known limits"), not a defect. Lifting it needs a product choice
+      (for example recorded HTTP stubs in seeded replay, or a `diverged`
+      that fails `check` by default). It is open for the owner.
+
+    Concerns it raised, not changed in step 13: CPU in record mode on a
+    route with five dependency calls (+16% at `sample = 0.0`, +39% at 0.1,
+    against the README figures from one call), file reads that are not
+    recorded and that `init --check` does not name, `subjects/` objects that
+    live 365 days, triage groups that move with a line number, crash
+    captures with no rate limit, a missing "sent N spooled captures" line,
+    two warnings for a missing native package, and a spool message while
+    the disk is full. The same run also fixed two acceptance faults: an
+    address under a reserved test domain (`todo@example.test`, the app's own
+    sender) is no longer masked, as `keep` already allowed it, and the
+    acceptance leak check now expects the email masked and a token-shaped
+    value refused.
+
+    The owner said to stop after the trial 9 blockers pass, and not to raise
+    the size budget. They pass. Trial 10 did not end with no blocker, so that
+    acceptance item of step 13 is not met: blocker 3 needs the owner, and
+    blockers 1 and 2 are fixed but not yet run through a fresh trial. Step
+    14 is the readability pass.
