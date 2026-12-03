@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use reproit_engine::journal::sealed_crash;
 use reproit_engine::sink::seal::Opener;
 use reproit_engine::sink::{Store, subject_key};
 use reproit_record::{Capture, decode_capture, encode_capture};
@@ -113,9 +114,14 @@ impl Keys {
             Some(opener) => opener,
             empty => empty.insert(Opener::from_env()?),
         };
-        opener
-            .open(sealed)
-            .map_err(|error| CliError::capture(id, error))
+        let plain = (opener.open(sealed)).map_err(|error| CliError::capture(id, error))?;
+        // The crash of a process whose journal key was gone comes as its
+        // sealed records (decision 176). Each reader gets the capture.
+        match sealed_crash::open(&plain, opener) {
+            Ok(None) => Ok(plain),
+            Ok(Some(capture)) => encode_capture(&capture).map_err(|e| CliError::capture(id, e)),
+            Err(error) => Err(CliError::capture(id, error)),
+        }
     }
 }
 

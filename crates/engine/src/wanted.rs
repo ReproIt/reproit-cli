@@ -193,7 +193,7 @@ mod tests {
             memory_limit_bytes: None,
         };
         let key = crate::journal::seal::JournalKey::random().unwrap();
-        let journal = Journal::create(&dir.join("journal"), &meta, 32 << 20, &key).unwrap();
+        let journal = Journal::create(&dir.join("journal"), &meta, 32 << 20, &key, None).unwrap();
         recorder.journal = OnceLock::from(journal);
         recorder.wanted_store = Some(Store::Local(sink));
         let ok = || Outcome::new(200, vec![], Body::Empty, None);

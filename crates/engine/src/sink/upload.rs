@@ -175,6 +175,12 @@ impl Uploader {
         &self.0.disk
     }
 
+    /// The public key that seals captures, also the record key of the
+    /// journal (decision 176).
+    pub(crate) fn seal(&self) -> Option<&Seal> {
+        self.0.seal.as_ref()
+    }
+
     pub(crate) fn probe_spool(&self) -> std::io::Result<()> {
         self.0.spool.probe()
     }

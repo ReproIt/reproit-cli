@@ -60,7 +60,7 @@ impl Recorder {
         let Some((dir, meta, bytes, key)) = &self.journal_spec else {
             return;
         };
-        match Journal::create(dir, meta, *bytes, key) {
+        match Journal::create(dir, meta, *bytes, key, self.uploader().seal()) {
             Ok(journal) => {
                 if let Some(startup) = startup {
                     self.journal_operation(&journal, startup);
@@ -125,7 +125,8 @@ impl Recorder {
             .chain([json(&end)]);
         for (record, force) in records.flatten() {
             if let Some(redacted) = self.redactor().journal(record.as_bytes(), force) {
-                journal.write_json(&redacted);
+                let subjects = self.redactor().journal_subjects(&redacted);
+                journal.write_record(&redacted, &subjects);
             }
         }
     }

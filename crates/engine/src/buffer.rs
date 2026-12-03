@@ -235,7 +235,8 @@ impl Recorder {
         if let Some(journal) = self.journal()
             && let Some(redacted) = self.redactor.journal(json, force)
         {
-            journal.write_json(&redacted);
+            let subjects = self.redactor.journal_subjects(&redacted);
+            journal.write_record(&redacted, &subjects);
         }
     }
 
@@ -325,6 +326,7 @@ impl Recorder {
                 matches!(call, Call::Env { .. } | Call::Crypto { .. }),
             ),
         });
+        let subjects = (json.as_deref()).map(|json| self.redactor.journal_subjects(json));
         let mut state = self.state.lock();
         let Some(open) = state.as_mut().ok().and_then(|s| s.open.get_mut(operation)) else {
             return;
@@ -334,7 +336,7 @@ impl Recorder {
             return;
         }
         if let (Some(journal), Some(json)) = (self.journal(), &json) {
-            journal.write_json(json);
+            journal.write_record(json, subjects.as_deref().unwrap_or_default());
         }
         open.push(call, result, Some(elapsed_us()));
     }
@@ -510,60 +512,13 @@ impl Recorder {
         target: Operation,
         incomplete: Option<String>,
     ) -> Option<Capture> {
-        let earlier = earlier.into_iter().filter(|op| op.id != target.id);
-        let task = |op: &Operation| op.kind() == OperationKind::Task;
-        let (tasks, prefix): (Vec<Operation>, Vec<Operation>) = earlier.partition(task);
-        let all = prefix.iter().chain([&target, &startup]);
-        let mut known: HashSet<OperationId> = all.map(|op| op.id.clone()).collect();
-        let mut children: Vec<Operation> = Vec::new();
-        for task in tasks {
-            if task.parent.as_ref().is_some_and(|p| known.contains(p)) {
-                known.insert(task.id.clone());
-                children.push(task);
-            }
-        }
-        children.drain(..children.len().saturating_sub(CHILD_OPERATIONS));
-        let label = if target.outcome.is_failure() {
-            Label::Failure
-        } else {
-            Label::Success
-        };
-        Some(Capture {
-            id: self.capture_id(label)?,
-            label,
-            revision: self.settings.revision.clone(),
-            runtime: self.settings.runtime.clone(),
-            sdk_version: self.settings.sdk_version.clone(),
-            request_id: request_id(&target.input),
-            captured_at_ms: now_ms(),
-            replayability: incomplete.map_or(Replayability::Complete, |reason| {
-                Replayability::Incomplete { reason }
-            }),
-            startup,
-            prefix,
-            expected: target.outcome.clone(),
-            target,
-            children,
-            ported: None,
-            crash: None,
-            wanted: false,
-            mask_key: None,
-            subjects: vec![],
-        })
+        let id = |label| self.capture_id(label);
+        assemble_capture(&self.settings, id, startup, earlier, target, incomplete)
     }
 
     pub(crate) fn submit(&self, capture: Capture) -> Option<CaptureId> {
         let mut capture = self.redactor.redact(capture);
-        // Replay sends each recorded result in one frame.
-        let large = |e: &&Effect| to_canonical(e).map_or(true, |t| t.len() > FRAME_BYTES / 2);
-        let oversized = capture.operations().flat_map(|op| &op.effects).find(large);
-        if let Some(effect) = oversized
-            && capture.replayability == Replayability::Complete
-        {
-            capture.replayability = Replayability::Incomplete {
-                reason: format!("effect {} is above the replay frame limit", effect.seq),
-            };
-        }
+        mark_oversized(&mut capture);
         let Ok(bytes) = encode_capture(&capture) else {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return None;
@@ -574,13 +529,80 @@ impl Recorder {
         Some(capture.id)
     }
 
-    fn capture_id(&self, label: Label) -> Option<CaptureId> {
+    pub(crate) fn capture_id(&self, label: Label) -> Option<CaptureId> {
         let tag = if label == Label::Failure { 'f' } else { 's' };
         let mut random = [0_u8; 4];
         let _ = getrandom::fill(&mut random);
         let counter = self.next_capture.fetch_add(1, Ordering::Relaxed);
         let text = format!("{tag}-{}-{counter}{}", now_ms(), hex::encode(random));
         CaptureId::try_from(text).ok()
+    }
+}
+
+/// A capture from the startup, the operations before the target, and the
+/// target. `id` names it by its label. A crash capture from a sealed crash
+/// object is made with no recorder (`journal::sealed_crash`).
+pub(crate) fn assemble_capture(
+    settings: &RecordSettings,
+    id: impl FnOnce(Label) -> Option<CaptureId>,
+    startup: Operation,
+    earlier: Vec<Operation>,
+    target: Operation,
+    incomplete: Option<String>,
+) -> Option<Capture> {
+    let earlier = earlier.into_iter().filter(|op| op.id != target.id);
+    let task = |op: &Operation| op.kind() == OperationKind::Task;
+    let (tasks, prefix): (Vec<Operation>, Vec<Operation>) = earlier.partition(task);
+    let all = prefix.iter().chain([&target, &startup]);
+    let mut known: HashSet<OperationId> = all.map(|op| op.id.clone()).collect();
+    let mut children: Vec<Operation> = Vec::new();
+    for task in tasks {
+        if task.parent.as_ref().is_some_and(|p| known.contains(p)) {
+            known.insert(task.id.clone());
+            children.push(task);
+        }
+    }
+    children.drain(..children.len().saturating_sub(CHILD_OPERATIONS));
+    let label = if target.outcome.is_failure() {
+        Label::Failure
+    } else {
+        Label::Success
+    };
+    Some(Capture {
+        id: id(label)?,
+        label,
+        revision: settings.revision.clone(),
+        runtime: settings.runtime.clone(),
+        sdk_version: settings.sdk_version.clone(),
+        request_id: request_id(&target.input),
+        captured_at_ms: now_ms(),
+        replayability: incomplete.map_or(Replayability::Complete, |reason| {
+            Replayability::Incomplete { reason }
+        }),
+        startup,
+        prefix,
+        expected: target.outcome.clone(),
+        target,
+        children,
+        ported: None,
+        crash: None,
+        wanted: false,
+        mask_key: None,
+        subjects: vec![],
+    })
+}
+
+/// Replay sends each recorded result in one frame, so a capture with a
+/// larger effect is incomplete.
+pub(crate) fn mark_oversized(capture: &mut Capture) {
+    let large = |e: &&Effect| to_canonical(e).map_or(true, |t| t.len() > FRAME_BYTES / 2);
+    let oversized = capture.operations().flat_map(|op| &op.effects).find(large);
+    if let Some(effect) = oversized
+        && capture.replayability == Replayability::Complete
+    {
+        capture.replayability = Replayability::Incomplete {
+            reason: format!("effect {} is above the replay frame limit", effect.seq),
+        };
     }
 }
 
@@ -1020,7 +1042,7 @@ mod tests {
             memory_limit_bytes: None,
         };
         let key = JournalKey::random().unwrap();
-        let journal = Journal::create(&dir.join("journal"), &meta, 32 << 20, &key).unwrap();
+        let journal = Journal::create(&dir.join("journal"), &meta, 32 << 20, &key, None).unwrap();
         recorder.journal = OnceLock::from(journal);
         recorder.begin(id("startup"), "startup".into(), None, Input::Startup {});
         recorder.end(&id("startup"), Outcome::new(200, vec![], Body::Empty, None));

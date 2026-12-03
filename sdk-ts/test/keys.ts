@@ -72,13 +72,18 @@ export function readJournal(bytes: Buffer, key = journalKey): string[] {
   for (const [start, size] of areas) {
     for (let at = start; at + 4 <= start + size; ) {
       const length = bytes.readUInt32LE(at);
-      if (length < 24 || at + 4 + length > start + size) break;
+      if (length < 27 || at + 4 + length > start + size) break;
       const record = bytes.subarray(at + 4, at + 4 + length);
-      const nonce = Buffer.concat([Buffer.alloc(4), record.subarray(0, 8)]);
+      // The clear frame: kind, token length, token, subject count, subjects.
+      const tokenEnd = 2 + record[1]!;
+      const frameLength = tokenEnd + 1 + 16 * record[tokenEnd]!;
+      if (frameLength + 24 > length) break;
+      const nonce = Buffer.concat([Buffer.alloc(4), record.subarray(frameLength, frameLength + 8)]);
       const decipher = createDecipheriv("aes-256-gcm", recordKey, nonce, { authTagLength: 16 });
+      decipher.setAAD(record.subarray(0, frameLength));
       decipher.setAuthTag(record.subarray(length - 16));
       try {
-        records.push(Buffer.concat([decipher.update(record.subarray(8, length - 16)), decipher.final()]).toString("utf8"));
+        records.push(Buffer.concat([decipher.update(record.subarray(frameLength + 8, length - 16)), decipher.final()]).toString("utf8"));
       } catch {
         break;
       }

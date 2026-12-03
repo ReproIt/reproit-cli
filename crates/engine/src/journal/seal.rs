@@ -2,7 +2,7 @@
 //! results of recent operations, so it is encrypted at rest. The key is made
 //! per supervisor process, given to the app in `REPROIT_JOURNAL_KEY`, and
 //! never written to disk. Without a supervisor, each process makes its own
-//! key, so only that process can read its journal.
+//! key.
 //!
 //! Each journal has a random salt in its header. The record key is the
 //! HMAC-SHA256 of the salt under the journal key, so two journals with one
@@ -12,12 +12,22 @@
 //! and ChaCha20-Poly1305 in 344 ns (M1 Ultra, aws-lc), because the CPUs we
 //! support have AES instructions. The header also holds a check value, so a
 //! reader with another key knows at once that it cannot read the journal.
+//!
+//! The header also holds the record key sealed to `[sink] public_key`. When
+//! the journal key is gone (no supervisor, or the whole container was
+//! killed), the next start uploads the sealed records with that sealed key,
+//! and only the holder of the private key opens them (`sealed_crash`). Each
+//! record's frame (`frame`) stays in clear, and it is the associated data of
+//! the seal, so a changed frame does not open.
 
 use std::borrow::Cow;
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
+
+use super::frame;
+use crate::sink::seal::{Opener as PrivateKey, Seal};
 
 /// The variable that gives the supervisor's key to the app.
 pub const ENV_KEY: &str = "REPROIT_JOURNAL_KEY";
@@ -26,12 +36,24 @@ pub const CHECK_BYTES: usize = 16;
 const KEY_BYTES: usize = 32;
 const SEQ_BYTES: usize = 8;
 const TAG_BYTES: usize = 16;
-/// The bytes a sealed record adds to its JSON: the counter and the tag.
+/// The bytes a sealed record adds to its JSON and its frame: the counter
+/// and the tag.
 pub const OVERHEAD: usize = SEQ_BYTES + TAG_BYTES;
+/// The hex digits of the token of an operation ID that the SDK did not make.
+const TOKEN_HEX: usize = 16;
 
 /// The secret that opens the journals of one supervisor.
 #[derive(Clone)]
 pub struct JournalKey([u8; KEY_BYTES]);
+
+/// What a new journal's header holds, and the key its writer seals with.
+pub(crate) struct NewJournal {
+    pub salt: [u8; SALT_BYTES],
+    pub check: [u8; CHECK_BYTES],
+    pub key: RecordKey,
+    /// The record key sealed to `[sink] public_key`, when it is set.
+    pub wrapped: Option<Vec<u8>>,
+}
 
 impl JournalKey {
     /// A new key from the OS random source.
@@ -74,20 +96,27 @@ impl JournalKey {
     fn derive(&self, salt: &[u8]) -> Option<(RecordKey, [u8; CHECK_BYTES])> {
         let record = hmac(&self.0, &[b"reproit journal record key".as_slice(), salt]);
         let check = hmac(&record, &[b"reproit journal check".as_slice()]);
-        let unbound = UnboundKey::new(&AES_256_GCM, &record).ok()?;
         let mut first = [0_u8; CHECK_BYTES];
         first.copy_from_slice(&check[..CHECK_BYTES]);
-        Some((RecordKey(LessSafeKey::new(unbound)), first))
+        Some((RecordKey::from_raw(record)?, first))
     }
 
-    /// A new salt, the record key, and the check value for a new journal.
-    pub(crate) fn new_journal(&self) -> std::io::Result<([u8; SALT_BYTES], RecordKey, Vec<u8>)> {
+    /// A new salt, the record key, its check value, and the record key
+    /// sealed to `seal`, for a new journal.
+    pub(crate) fn new_journal(&self, seal: Option<&Seal>) -> std::io::Result<NewJournal> {
         let mut salt = [0_u8; SALT_BYTES];
         getrandom::fill(&mut salt).map_err(|error| std::io::Error::other(error.to_string()))?;
         let (key, check) = self
             .derive(&salt)
             .ok_or_else(|| std::io::Error::other("the journal key is not usable"))?;
-        Ok((salt, key, check.to_vec()))
+        let wrapped = seal.map(|seal| seal.seal(&key.raw)).transpose();
+        let wrapped = wrapped.map_err(|error| std::io::Error::other(error.to_string()))?;
+        Ok(NewJournal {
+            salt,
+            check,
+            key,
+            wrapped,
+        })
     }
 
     /// The record key, when this key made the journal with `salt` and `check`.
@@ -119,20 +148,61 @@ fn nonce(seq: u64) -> Nonce {
 }
 
 /// The key of the records of one journal.
-pub(crate) struct RecordKey(LessSafeKey);
+pub(crate) struct RecordKey {
+    aead: LessSafeKey,
+    raw: [u8; KEY_BYTES],
+}
 
 impl RecordKey {
-    /// Seals `record` in place: `record` is the counter, then the JSON, then
-    /// room for the tag. Returns false when sealing fails.
-    pub(crate) fn seal(&self, seq: u64, record: &mut [u8]) -> bool {
+    fn from_raw(raw: [u8; KEY_BYTES]) -> Option<RecordKey> {
+        let unbound = UnboundKey::new(&AES_256_GCM, &raw).ok()?;
+        Some(RecordKey {
+            aead: LessSafeKey::new(unbound),
+            raw,
+        })
+    }
+
+    /// The record key that `wrapped` holds, opened with the project private
+    /// key.
+    pub(crate) fn unwrap(wrapped: &[u8], private: &PrivateKey) -> Result<RecordKey, String> {
+        let damaged = || "the record key of the crash is damaged".to_owned();
+        let raw = private.open(wrapped).map_err(|error| error.to_string())?;
+        let raw: [u8; KEY_BYTES] = raw.try_into().map_err(|_| damaged())?;
+        RecordKey::from_raw(raw).ok_or_else(damaged)
+    }
+
+    /// The clear name of an operation in the frame of its records. An ID
+    /// that the SDK made is a counter path (`h12/t3`), so it is kept. Any
+    /// other ID (a job ID from a queue message) can hold data of the app, so
+    /// it is replaced with a keyed digest that is the same for each of its
+    /// records.
+    pub(crate) fn token<'a>(&self, id: &'a str) -> Cow<'a, str> {
+        if frame::generated_id(id) {
+            return Cow::Borrowed(id);
+        }
+        let parts = [b"reproit journal operation".as_slice(), id.as_bytes()];
+        let digest = hex::encode(hmac(&self.raw, &parts));
+        Cow::Owned(format!("#{}", &digest[..TOKEN_HEX]))
+    }
+
+    /// Seals `record` in place: `record` is the frame (`frame_len` bytes),
+    /// the counter, the JSON, then room for the tag. The frame is the
+    /// associated data. Returns false when sealing fails.
+    pub(crate) fn seal(&self, seq: u64, frame_len: usize, record: &mut [u8]) -> bool {
         let Some(json_end) = record.len().checked_sub(TAG_BYTES) else {
             return false;
         };
-        record[..SEQ_BYTES].copy_from_slice(&seq.to_le_bytes());
-        let (body, tag_slot) = record.split_at_mut(json_end);
-        let sealed =
-            self.0
-                .seal_in_place_separate_tag(nonce(seq), Aad::empty(), &mut body[SEQ_BYTES..]);
+        if json_end < frame_len + SEQ_BYTES {
+            return false;
+        }
+        let (frame, rest) = record.split_at_mut(frame_len);
+        rest[..SEQ_BYTES].copy_from_slice(&seq.to_le_bytes());
+        let (body, tag_slot) = rest.split_at_mut(json_end - frame_len);
+        let sealed = self.aead.seal_in_place_separate_tag(
+            nonce(seq),
+            Aad::from(&*frame),
+            &mut body[SEQ_BYTES..],
+        );
         let Ok(tag) = sealed else {
             return false;
         };
@@ -141,14 +211,16 @@ impl RecordKey {
     }
 
     /// The JSON of a sealed record, or `None` when it does not open: a torn
-    /// or damaged record.
+    /// or damaged record, or a changed frame.
     pub(crate) fn open(&self, record: &[u8]) -> Option<Vec<u8>> {
-        if record.len() < OVERHEAD {
+        let (_, frame_len) = frame::split(record)?;
+        let (frame, sealed) = record.split_at(frame_len);
+        if sealed.len() < OVERHEAD {
             return None;
         }
-        let seq = u64::from_le_bytes(record[..SEQ_BYTES].try_into().ok()?);
-        let mut body = record[SEQ_BYTES..].to_vec();
-        let plain = self.0.open_in_place(nonce(seq), Aad::empty(), &mut body);
+        let seq = u64::from_le_bytes(sealed[..SEQ_BYTES].try_into().ok()?);
+        let mut body = sealed[SEQ_BYTES..].to_vec();
+        let plain = (self.aead).open_in_place(nonce(seq), Aad::from(frame), &mut body);
         let len = plain.ok()?.len();
         body.truncate(len);
         Some(body)
@@ -175,34 +247,77 @@ impl Opener {
 mod tests {
     use super::*;
 
+    /// A record as the writer seals it: its frame, the counter, the JSON,
+    /// and room for the tag.
+    fn sealed(key: &RecordKey, seq: u64, token: &str, json: &[u8]) -> Vec<u8> {
+        let mut record = Vec::new();
+        frame::write(&mut record, frame::Kind::Begin, token, &[[5; 16]]);
+        let frame_len = record.len();
+        record.resize(frame_len + SEQ_BYTES, 0);
+        record.extend_from_slice(json);
+        record.resize(record.len() + TAG_BYTES, 0);
+        assert!(key.seal(seq, frame_len, &mut record));
+        record
+    }
+
     #[test]
     fn a_record_opens_only_with_its_journal_key() {
         let key = JournalKey::random().unwrap();
-        let (salt, record_key, check) = key.new_journal().unwrap();
+        let new = key.new_journal(None).unwrap();
+        assert!(new.wrapped.is_none(), "no public key, no sealed record key");
         let json = br#"{"t":"begin","name":"POST /login"}"#;
-        let mut record = vec![0_u8; OVERHEAD + json.len()];
-        record[SEQ_BYTES..SEQ_BYTES + json.len()].copy_from_slice(json);
-        assert!(record_key.seal(41, &mut record));
+        let record = sealed(&new.key, 41, "h1", json);
         assert!(memchr::memmem::find(&record, b"POST").is_none(), "sealed");
-        let opened = key.opens(&salt, &check).unwrap().open(&record).unwrap();
-        assert_eq!(opened, json);
+        let opened = key.opens(&new.salt, &new.check).unwrap().open(&record);
+        assert_eq!(opened.unwrap(), json);
         // Another key, another salt, or a changed byte does not open it.
         let other = JournalKey::random().unwrap();
-        assert!(other.opens(&salt, &check).is_none());
-        let (other_salt, _, _) = key.new_journal().unwrap();
-        assert!(key.opens(&other_salt, &check).is_none());
-        let mut torn = record.clone();
-        torn[SEQ_BYTES + 3] ^= 1;
-        assert!(record_key.open(&torn).is_none());
-        let mut moved = record.clone();
-        moved[0] ^= 1;
-        assert!(
-            record_key.open(&moved).is_none(),
-            "the counter is the nonce"
-        );
-        assert!(record_key.open(&record[..OVERHEAD - 1]).is_none());
+        assert!(other.opens(&new.salt, &new.check).is_none());
+        let other_salt = key.new_journal(None).unwrap().salt;
+        assert!(key.opens(&other_salt, &new.check).is_none());
+        let frame_len = frame::split(&record).unwrap().1;
+        for (at, what) in [
+            (frame_len + SEQ_BYTES + 3, "the JSON"),
+            (frame_len, "the counter, which is the nonce"),
+            (2, "the token in the frame"),
+            (0, "the kind in the frame"),
+        ] {
+            let mut changed = record.clone();
+            changed[at] ^= 1;
+            assert!(new.key.open(&changed).is_none(), "{what}");
+        }
+        assert!(new.key.open(&record[..frame_len + OVERHEAD - 1]).is_none());
     }
 
+    /// The next start has no journal key. The project private key opens the
+    /// record key that the header holds, and nothing else does.
+    #[test]
+    fn the_sealed_record_key_opens_only_with_the_project_private_key() {
+        let (public, private) = crate::test_support::keys();
+        let key = JournalKey::random().unwrap();
+        let new = key.new_journal(Some(public)).unwrap();
+        let wrapped = new.wrapped.unwrap();
+        assert!(wrapped.len() + 4 <= super::super::HEADER_BYTES - super::super::WRAPPED_AT);
+        let record = sealed(&new.key, 7, "h2", b"{}");
+        let unwrapped = RecordKey::unwrap(&wrapped, private).unwrap();
+        assert_eq!(unwrapped.open(&record).unwrap(), b"{}");
+        let other = PrivateKey::parse(Some(&crate::sink::seal::generate().1)).unwrap();
+        assert!(RecordKey::unwrap(&wrapped, &other).is_err());
+    }
+
+    /// An ID from a queue message can hold data of the app. Its token is a
+    /// keyed digest, the same for each of its records.
+    #[test]
+    fn only_counter_ids_are_kept_in_clear() {
+        let new = JournalKey::random().unwrap().new_journal(None).unwrap();
+        assert_eq!(new.key.token("h12/t3"), "h12/t3");
+        let token = new.key.token("order-555-0100");
+        assert!(token.starts_with('#') && token.len() == 1 + TOKEN_HEX);
+        assert!(!token.contains("555"));
+        assert_eq!(new.key.token("order-555-0100"), token);
+        let other = JournalKey::random().unwrap().new_journal(None).unwrap();
+        assert_ne!(other.key.token("order-555-0100"), token);
+    }
     #[test]
     fn a_key_round_trips_through_its_variable_text_and_rejects_other_text() {
         let key = JournalKey::random().unwrap();
@@ -224,13 +339,12 @@ mod tests {
     }
 
     use std::path::Path;
-    use std::time::{Duration, SystemTime};
 
     use reproit_record::{Input, OperationId};
 
     use crate::journal::{
         HEADER_BYTES, Journal, META_AT, Meta, PLAIN_MAGIC, Record, Unreadable, find_requests, read,
-        scan,
+        scan, scan_with, sealed_crash,
     };
     use crate::test_support::http_input;
 
@@ -240,7 +354,7 @@ mod tests {
             pid: 3,
             ..Meta::default()
         };
-        Journal::create(dir, &meta, 8 << 20, key).unwrap()
+        Journal::create(dir, &meta, 8 << 20, key, None).unwrap()
     }
 
     fn begin(id: &str, request_id: &str) -> Vec<u8> {
@@ -318,24 +432,22 @@ mod tests {
         assert!(matches!(read(&bytes, None), Err(Unreadable::OtherKey)));
     }
 
+    /// Without `[sink] public_key` no one can open the journal once its key
+    /// is gone: it is deleted at once, with one log line.
     #[test]
-    fn an_ended_journal_with_another_key_is_deleted_after_its_grace() {
+    fn an_ended_journal_with_another_key_and_no_sealed_record_key_is_deleted() {
         let dir = tempfile::tempdir().unwrap();
         drop(journal(dir.path(), &JournalKey::random().unwrap()));
         let other = JournalKey::random().unwrap();
-        assert_eq!(scan(dir.path(), true, Some(&other)).len(), 0);
         let path = only_file(dir.path());
-        assert!(path.exists(), "its own supervisor reads it first");
-        let old = SystemTime::now() - super::super::OTHER_KEY_GRACE - Duration::from_secs(1);
-        std::fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
         assert_eq!(scan(dir.path(), false, Some(&other)).len(), 0);
         assert!(path.exists(), "a live scan never deletes");
-        assert_eq!(scan(dir.path(), true, Some(&other)).len(), 0);
+        let mut asked = 0;
+        let found = scan_with(dir.path(), true, Some(&other), &mut |bytes| {
+            asked += 1;
+            sealed_crash::objects(bytes, &recorder(&dir.path().join("r"))).is_some()
+        });
+        assert_eq!((found.len(), asked), (0, 1));
         assert!(!path.exists(), "no key can open it any more");
     }
 
