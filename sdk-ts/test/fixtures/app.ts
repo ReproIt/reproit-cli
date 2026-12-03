@@ -46,6 +46,7 @@ if (process.argv[2] === "fastify") {
     reproit.fail("fixture invariant");
     return { ok: true };
   });
+  app.post("/echo", (request) => request.body);
   await app.listen({ port, host: "127.0.0.1" });
 } else {
   const app = express();

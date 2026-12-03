@@ -4,13 +4,15 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import { deferredBody, rawBody, type RawOutcome } from "../engine.ts";
+import { deferredBody, rawBody, type RawBody, type RawOutcome } from "../engine.ts";
 import {
+  beginOperation,
   beginUnsampled,
   currentMode,
   endUnsampled,
   failureFor,
   finishOperation,
+  journalInput,
   newContext,
   nextHttpId,
   noteError,
@@ -41,8 +43,18 @@ interface FastifyInstance {
   addHook(name: string, hook: (...args: never[]) => void): void;
 }
 
+interface HttpInput {
+  method: string;
+  path: string;
+  headers: [string, string][];
+  body: RawBody;
+}
+
 interface State {
   context: OpContext;
+  /** Record mode: the input as the begin record holds it. Headers are read
+   * once, for the journal and for the finished operation. */
+  begun: HttpInput | null;
   received: Buffer[];
   sent: Buffer;
 }
@@ -61,7 +73,7 @@ function payloadBytes(payload: unknown): Buffer {
   return Buffer.alloc(0);
 }
 
-function input(request: FastifyRequest): unknown {
+function input(request: FastifyRequest): HttpInput {
   const headers = pairs(request.headers);
   const contentType = headers.find(([name]) => name === "content-type")?.[1];
   return { method: request.method, path: request.url, headers, body: deferredBody(contentType) };
@@ -90,16 +102,32 @@ function onRequest(request: FastifyRequest, _reply: FastifyReply, done: Done): v
   const context = newContext(id, name, null, sampled);
   const received: Buffer[] = [];
   if (!sampled) beginUnsampled(context, request.method);
+  let begun: HttpInput | null = null;
   if (mode === "record" && sampled) {
     const push = request.raw.push.bind(request.raw);
     request.raw.push = ((chunk: unknown, encoding?: BufferEncoding) => {
       if (chunk !== null && chunk !== undefined) received.push(Buffer.from(chunk as Uint8Array));
       return push(chunk, encoding);
     }) as typeof request.raw.push;
+    // Journaled when the request arrives, so a crash in a later hook or the
+    // handler gives a capture, as in Express. The body follows when read.
+    begun = input(request);
+    beginOperation(context, { kind: "http", input: { ...begun, body: { ...begun.body, raw: "" } } });
   }
-  states.set(request, { context, received, sent: Buffer.alloc(0) });
+  states.set(request, { context, begun, received, sent: Buffer.alloc(0) });
   // The rest of this request's lifecycle runs in the operation.
   operations.enterWith(context);
+  done();
+}
+
+/** Record mode: Fastify has read the body before validation, so the
+ * journal gets the input again with its body, before the handler runs. */
+function preValidation(request: FastifyRequest, _reply: FastifyReply, done: Done): void {
+  const state = states.get(request);
+  if (state?.begun && state.received.length > 0) {
+    const body = { ...state.begun.body, raw: Buffer.concat(state.received).toString("base64") };
+    journalInput(state.context, { kind: "http", input: { ...state.begun, body } });
+  }
   done();
 }
 
@@ -132,7 +160,7 @@ function onResponse(request: FastifyRequest, reply: FastifyReply, done: Done): v
   if (currentMode() === "replay") {
     reportOutcome(context.id, outcome, context.handled);
   } else {
-    const finished = { kind: "http", input: input(request) };
+    const finished = { kind: "http", input: state.begun ?? input(request) };
     finishOperation(context, finished, outcome, Buffer.concat(state.received), state.sent);
   }
   done();
@@ -140,6 +168,7 @@ function onResponse(request: FastifyRequest, reply: FastifyReply, done: Done): v
 
 export function fastify(instance: FastifyInstance, _options: unknown, done: (error?: Error) => void): void {
   instance.addHook("onRequest", onRequest);
+  instance.addHook("preValidation", preValidation);
   instance.addHook("onSend", onSend);
   instance.addHook("onError", onError);
   instance.addHook("onResponse", onResponse);

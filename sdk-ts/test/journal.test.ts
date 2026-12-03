@@ -39,6 +39,52 @@ async function until(what: string, done: () => boolean | Promise<boolean>): Prom
   throw new Error(`timed out: ${what}`);
 }
 
+// Regression (trial 12): a sampled Fastify request wrote its effects and
+// its end, but no begin record, so the journal reader dropped them and a
+// crash during the request gave no capture. Needs `npm run build:native`.
+void test("a Fastify request is journaled from its start, then with its body", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "reproit-fastify-"));
+  const port = await freePort();
+  const journals = join(dir, "journal");
+  const env = {
+    ...process.env,
+    PORT: String(port),
+    REPROIT_REVISION: "abcdef0",
+    REPROIT_MODE: "record",
+    REPROIT_CONFIG: join(dir, "reproit.toml"),
+    REPROIT_JOURNAL_DIR: journals,
+  };
+  const app = join(here, "fixtures", "app.ts");
+  const child = spawn(process.execPath, [app, "fastify"], { cwd: join(here, ".."), env, stdio: "ignore" });
+  const records = (): { t: string; id: string; name?: string; input?: { input: { body: { raw: string } } } }[] => {
+    const name = existsSync(journals) ? readdirSync(journals).find((file) => file.endsWith(".journal")) : undefined;
+    return name ? readJournal(readFileSync(join(journals, name))).map((json) => JSON.parse(json) as never) : [];
+  };
+  try {
+    await until("the app serves", async () => (await fetch(`http://127.0.0.1:${port}/work`).catch(() => null))?.ok ?? false);
+    const echo = await fetch(`http://127.0.0.1:${port}/echo`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ item: "pen" }),
+    });
+    assert.equal(echo.status, 200);
+    const begin = (): { id: string } | undefined => records().find((r) => r.t === "begin" && r.name === "POST /echo");
+    await until("the request is journaled", () => records().some((r) => r.t === "end" && r.id === begin()?.id));
+    const id = begin()?.id;
+    const order = records().filter((r) => r.id === id).map((r) => r.t);
+    assert.deepEqual([order[0], order[1], order.at(-1)], ["begin", "input", "end"], order.join(" "));
+    const input = records().find((r) => r.t === "input" && r.id === id);
+    // The engine stores a parsed body in the record format: raw base64, or JSON.
+    const body = input?.input?.input.body as { raw?: string; value?: unknown } | undefined;
+    const text = body?.raw ? Buffer.from(body.raw, "base64").toString() : JSON.stringify(body?.value);
+    assert.equal(text, '{"item":"pen"}', JSON.stringify(body));
+    assert.ok(records().some((r) => r.t === "begin" && r.name === "GET /work"));
+  } finally {
+    child.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // Disk full: a journal directory that cannot be written gives one warning,
 // the app serves on, and the journal is made and used when it returns.
 // Needs `npm run build:native`.
