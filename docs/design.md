@@ -3563,8 +3563,6 @@ for each.
     - The bench prints the load at the start and at the end.
     - The gate result for step 13 is the first quiet run on the final
       source. The +5.9% and +2.7% runs do not count.
-182. **Reserved.** The number is kept for the crash capture fix of trial
-    12, recorded below when it is merged.
 183. **Trial 12: a read that does not return its key, and a failed seeded
     server.** Trial 12 (Fastify, pg) found two faults in seeded replay.
     Each is fixed with a regression test.
