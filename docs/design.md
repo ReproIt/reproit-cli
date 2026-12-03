@@ -4001,6 +4001,15 @@ for each.
     the same bar to a fault that stops the core workflow (capture, check,
     keep, CI): it is a blocker only in a common real-world case. The owner
     accepted this part: a fault that stops a common adoption path is a
-    blocker, and a rare one goes into Known limits. The trial prompt states the rule, and asks
+    blocker, and a rare one goes into Known limits.
+    - **The stop condition of step 13 changed (owner's decision).** Step 13
+      no longer ends with a trial that has no blocker. It ends when the
+      quiet p99 gate passes after the record CPU fix, and the card sub-run
+      fix of decision 187 has its tests. Then the gates, the example
+      scripts, and install-test run once on the final source. Trial 14 ran
+      before this change, and its findings are the step 14 backlog. They
+      are not fixed in step 13. Step 14 is the readability pass with a
+      hard line target. The next adoption trial runs after step 14, as one
+      check and not a loop. The trial prompt states the rule, and asks
     why each blocker is common in real services.
     Step 13 ends with the first trial that, by this bar, has no blocker.
