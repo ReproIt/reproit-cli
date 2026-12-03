@@ -116,11 +116,11 @@ pub fn decide(replay: &Replay, capture: &Capture, force_seeded: bool) -> Result<
     Ok((end, comparison, true))
 }
 
-/// `diverged` always blocks, whatever `[check] block` says: an unproven
-/// result must never pass (decision 178).
+/// `diverged` and `incomplete` always block, whatever `[check] block` says:
+/// an unproven result must never pass (decision 178).
 fn blocks(project: &Project, verdict: Verdict, source: &Source) -> bool {
     let stale = |path| commits_since_change(&project.root, path).is_some_and(|c| c > STALE_COMMITS);
-    verdict == Verdict::Diverged
+    matches!(verdict, Verdict::Diverged | Verdict::Incomplete)
         || project.config.check.block.contains(&verdict)
         || matches!(source, Source::Kept(path) if verdict == Verdict::Stale && stale(path))
 }

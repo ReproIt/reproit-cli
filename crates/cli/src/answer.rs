@@ -11,6 +11,7 @@ use std::io::Read as _;
 use std::path::PathBuf;
 
 use reproit_engine::compare::ReplayEnd;
+use reproit_engine::seed::{Table, answer_rows, answerable_read};
 use reproit_engine::serve::Unrecorded;
 use reproit_record::answer::{ANSWERED_KINDS, check, expected};
 use reproit_record::limits::FRAME_BYTES;
@@ -35,8 +36,9 @@ pub struct Stop {
 }
 
 impl Stop {
-    /// The stop of a `diverged` replay at a call with no recording. `port`
-    /// is the port command so far, without the new answer.
+    /// The stop of a `diverged` replay at a call with no recording, or of an
+    /// `incomplete` seeded replay at a read of rows that the capture never
+    /// read. `port` is the port command so far, without the new answer.
     pub fn of(
         end: Option<&ReplayEnd>,
         verdict: Verdict,
@@ -44,7 +46,13 @@ impl Stop {
         port: &str,
     ) -> Option<Stop> {
         let stopped = end.and_then(ReplayEnd::unrecorded);
-        let Unrecorded { operation, call } = stopped.filter(|_| verdict == Verdict::Diverged)?;
+        let stopped =
+            stopped.filter(|_| matches!(verdict, Verdict::Diverged | Verdict::Incomplete));
+        let Unrecorded {
+            operation,
+            call,
+            table,
+        } = stopped?;
         let (kind, call_key) = (call.kind(), call.key());
         let summary = call.summary();
         let target = summary
@@ -52,14 +60,16 @@ impl Stop {
             .unwrap_or(&summary);
         let held = recorded_in(capture, &call_key).is_some();
         let named = capture.operations().find(|op| op.id == *operation);
-        let known = named.is_some();
-        let answerable = ANSWERED_KINDS.contains(&kind) && !held && known;
-        let answer = match (held, known) {
-            (true, _) => {
-                "the capture already holds this call, and the app made it once more".into()
-            }
-            (_, false) => "the capture does not hold this operation, so it takes no answer".into(),
-            _ => expected(kind),
+        let (answerable, answer) = match (held, named.is_some()) {
+            (true, _) => (
+                false,
+                "the capture already holds this call, and the app made it once more".into(),
+            ),
+            (_, false) => (
+                false,
+                "the capture does not hold this operation, so it takes no answer".into(),
+            ),
+            _ => advice(call, table.as_ref()),
         };
         Some(Stop {
             kind,
@@ -93,6 +103,31 @@ impl Stop {
             None => lines.push(self.answer.clone()),
         }
         lines
+    }
+}
+
+/// Whether the call takes an answer, and what the answer file holds or why
+/// it takes none.
+fn advice(call: &Call, table: Option<&Table>) -> (bool, String) {
+    let kind = call.kind();
+    match (kind, table) {
+        (EffectKind::Database, Some(_)) if !answerable_read(call) => (
+            false,
+            "a write takes no answer: seeded replay runs it against the seeded rows".into(),
+        ),
+        (EffectKind::Database, Some(table)) => {
+            let columns = table.columns.iter().filter(|c| !c.generated);
+            let columns: Vec<&str> = columns.map(|c| c.name.as_str()).collect();
+            let key = table.primary_key.as_deref().unwrap_or_default().join(", ");
+            let (name, columns) = (&table.name, columns.join(", "));
+            let rows = format!("Table {name} has columns {columns}, and primary key {key}");
+            (true, format!("{}. {rows}", expected(kind)))
+        }
+        (EffectKind::Database, None) => (
+            false,
+            "a database call takes rows only where seeded replay stops at a read".into(),
+        ),
+        _ => (ANSWERED_KINDS.contains(&kind), expected(kind)),
     }
 }
 
@@ -183,11 +218,20 @@ pub fn fill(
     let refused = |reason: String| CliError::Usage(format!("--answer {call_key} {file}: {reason}"));
     check(&stop.call, &answer.result).map_err(refused)?;
     refuse_recorded(capture, &call_key)?;
+    // Rows become seed rows, checked against the table where seeded replay
+    // stopped. Strict replay never serves them (see `Matcher::new`).
+    let result = match (&stop.call, &stop.table) {
+        (Call::Database { .. }, Some(table)) => {
+            answer_rows(capture, table, &stop.call, &answer.result).map_err(refused)?
+        }
+        (Call::Database { .. }, None) => return Err(refused(advice(&stop.call, None).1)),
+        _ => answer.result.clone(),
+    };
     let operation = capture.operations_mut().find(|op| op.id == stop.operation);
     let missing = || refused(format!("the capture has no operation {}", stop.operation));
     let operation = operation.ok_or_else(missing)?;
     let seq = u32::try_from(operation.effects.len()).map_err(|e| refused(e.to_string()))?;
-    let mut effect = Effect::new(seq, stop.call.clone(), answer.result.clone());
+    let mut effect = Effect::new(seq, stop.call.clone(), result);
     effect.answered = true;
     operation.effects.push(effect);
     answer.used = true;
@@ -299,7 +343,12 @@ mod tests {
             body: Body::Empty,
         };
         let operation = OperationId::try_from("h1".to_owned()).unwrap();
-        (capture.unwrap(), Unrecorded { operation, call })
+        let stop = Unrecorded {
+            operation,
+            call,
+            table: None,
+        };
+        (capture.unwrap(), stop)
     }
 
     fn answers(dir: &std::path::Path, pairs: &[(&str, Value)]) -> Vec<String> {

@@ -31,7 +31,14 @@ struct Slot {
 impl Matcher {
     pub fn new(capture: &Capture) -> Matcher {
         let slots = |operation: &Operation| {
-            let effects = operation.effects.iter().cloned();
+            // Answered rows are seed state for seeded replay, not a result:
+            // strict replay of that read diverges and goes to seeded replay.
+            let state = |e: &Effect| matches!(e.kind(), EffectKind::Database | EffectKind::Cache);
+            let effects = operation
+                .effects
+                .iter()
+                .filter(|e| !(e.answered && state(e)));
+            let effects = effects.cloned();
             let slots = effects.map(|effect| Slot {
                 effect,
                 used: false,
@@ -167,6 +174,26 @@ mod tests {
             sql: "SELECT * FROM todos WHERE id = $1".into(),
             params: vec![json!(id)],
         }
+    }
+
+    /// Answered rows are seed state, not a result: strict replay of the read
+    /// diverges, so the check goes to seeded replay (decision 178).
+    #[test]
+    fn answered_rows_are_not_served_and_an_answered_response_is() {
+        let mut rows = Effect::new(0, query(3), json!({"ok": {"rows": [{"id": 3}]}}));
+        rows.answered = true;
+        let env = Call::Env { name: "PAY".into() };
+        let mut value = Effect::new(1, env.clone(), json!({"ok": {"value": "x"}}));
+        value.answered = true;
+        let capture = capture_with(
+            http_input("GET", "/", Value::Null),
+            vec![rows, value],
+            Value::Null,
+        );
+        let mut matcher = Matcher::new(&capture);
+        let target = capture.target.id.clone();
+        assert!(matcher.answer(&target, &query(3)).is_err());
+        assert_eq!(matcher.answer(&target, &env).unwrap().0, 1);
     }
 
     #[test]

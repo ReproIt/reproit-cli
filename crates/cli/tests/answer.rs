@@ -2,13 +2,15 @@
 //! records a failure, then its fix makes an http call that the capture does
 //! not hold. Without an answer the check is `diverged` and fails. With the
 //! answer that the printed command names, the check is `fixed` and lists the
-//! answered call. The test binary is also the app: `app` is an ignored test
-//! that runs only when `REPROIT_MODE` is set, because replay passes no other
-//! variable.
+//! answered call. A second fix first reads a table row that the capture
+//! never read: seeded replay stops there as `incomplete`, and an answer of
+//! rows makes it a seed row. The test binary is also the app: `app` is an
+//! ignored test that runs only when `REPROIT_MODE` is set, because replay
+//! passes no other variable.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -39,6 +41,32 @@ async fn order() -> (StatusCode, &'static str) {
     }
 }
 
+/// Fails before the fix, which reads the shipping price of a region and then
+/// charges it: a query and an http call that the capture never recorded. In
+/// seeded replay the pool goes to the seeded server, whatever the URL says.
+async fn ship() -> (StatusCode, String) {
+    if !Path::new("fixed").exists() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "no shipping".into());
+    }
+    let Ok(pool) = reproit::sqlx::PgPool::connect("postgres://app@db/shop").await else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "no database".into());
+    };
+    let sql = "SELECT shipping_cents FROM regions WHERE code = $1";
+    let region = reproit::sqlx::query_as::<_, Value>(sql).bind("EU");
+    let Ok(Some(region)) = region.fetch_optional(&pool).await else {
+        return (StatusCode::NOT_FOUND, "no region".into());
+    };
+    let charge = reproit::http::Client::new()
+        .post("http://payments.test/charge")
+        .json(&json!({"cents": region["shipping_cents"]}))
+        .send()
+        .await;
+    match charge {
+        Ok(response) if response.status().is_success() => (StatusCode::OK, "shipped".into()),
+        _ => (StatusCode::BAD_GATEWAY, "payment failed".into()),
+    }
+}
+
 #[test]
 #[ignore = "the app process of the answer tests"]
 fn app() {
@@ -53,6 +81,7 @@ fn app() {
     runtime.block_on(async {
         let router = Router::new()
             .route("/orders", post(order))
+            .route("/ship", post(ship))
             .layer(reproit::Layer::new());
         let port: u16 = std::env::var("ANSWER_PORT").map_or(0, |port| port.parse().unwrap());
         reproit::serve(("127.0.0.1", port), router).await.unwrap();
@@ -68,12 +97,14 @@ fn free_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
-fn send_order(port: u16) {
+fn send_post(port: u16, path: &str) {
     let deadline = Instant::now() + DEADLINE;
     loop {
         if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
-            let request = "POST /orders HTTP/1.1\r\nhost: x\r\ncontent-length: 0\r\n\
-                           connection: close\r\n\r\n";
+            let request = format!(
+                "POST {path} HTTP/1.1\r\nhost: x\r\ncontent-length: 0\r\n\
+                 connection: close\r\n\r\n"
+            );
             stream.write_all(request.as_bytes()).unwrap();
             let _ = stream.read_to_string(&mut String::new());
             return;
@@ -92,14 +123,14 @@ fn captures(dir: &Path) -> Vec<Capture> {
     json.map(|path| open(path).unwrap()).collect()
 }
 
-/// A project whose app is this test binary, and the ID of its recorded
-/// failure.
-fn recorded_failure() -> (tempfile::TempDir, String) {
+/// A project whose app is this test binary, and the ID of the failure it
+/// recorded for a POST to `path`. `config` is added to `reproit.toml`.
+fn recorded_failure(path: &str, config: &str) -> (tempfile::TempDir, String) {
     let project = tempfile::tempdir().unwrap();
     let dir = project.path();
     let exe = std::env::current_exe().unwrap();
     let config = format!(
-        "[app]\nstart = \"{} --ignored --exact app --nocapture\"\n\n[sink]\npublic_key = \"{}\"\n",
+        "[app]\nstart = \"{} --ignored --exact app --nocapture\"\n\n[sink]\npublic_key = \"{}\"\n{config}",
         exe.display(),
         SEAL.0
     );
@@ -115,7 +146,7 @@ fn recorded_failure() -> (tempfile::TempDir, String) {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    send_order(port);
+    send_post(port, path);
     let deadline = Instant::now() + DEADLINE;
     let failure = loop {
         let found = captures(dir)
@@ -158,7 +189,7 @@ fn write(dir: &Path, name: &str, value: &Value) -> String {
 
 #[test]
 fn an_unrecorded_call_fails_check_until_it_is_answered() {
-    let (project, id) = recorded_failure();
+    let (project, id) = recorded_failure("/orders", "");
     let dir = project.path();
     std::fs::write(dir.join("fixed"), "").unwrap();
 
@@ -225,7 +256,7 @@ fn an_unrecorded_call_fails_check_until_it_is_answered() {
 
 #[test]
 fn an_answer_never_replaces_a_recorded_call() {
-    let (project, id) = recorded_failure();
+    let (project, id) = recorded_failure("/orders", "");
     let dir = project.path();
     let capture = captures(dir).into_iter().find(|c| c.id.as_str() == id);
     let capture = capture.unwrap();
@@ -247,4 +278,110 @@ fn an_answer_never_replaces_a_recorded_call() {
         "{shown}"
     );
     assert!(!dir.join(format!("reproit/kept/{id}.json")).exists());
+}
+
+/// Local Postgres and Redis binaries for seeded replay: the directory of
+/// `pg_ctl` and the `redis-server` program, from `REPROIT_TEST_PG_BIN` and
+/// `REPROIT_TEST_REDIS` or from `PATH`.
+fn local_servers() -> Option<(PathBuf, PathBuf)> {
+    let on_path = |name: &str| {
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path)
+            .map(|dir| dir.join(name))
+            .find(|file| file.is_file())
+    };
+    let bin = std::env::var_os("REPROIT_TEST_PG_BIN").map(PathBuf::from);
+    let bin = bin.or_else(|| Some(on_path("pg_ctl")?.parent()?.to_path_buf()))?;
+    let redis = std::env::var_os("REPROIT_TEST_REDIS").map(PathBuf::from);
+    Some((bin, redis.or_else(|| on_path("redis-server"))?))
+}
+
+/// The value after `name: ` on the first line that has it.
+fn field(text: &str, name: &str) -> String {
+    let prefix = format!("{name}: ");
+    let line = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(&prefix));
+    line.unwrap_or_else(|| panic!("no {name} in {text}"))
+        .to_owned()
+}
+
+/// Trial 10, bug 1: the fix reads a region that the capture never read,
+/// then charges the shipping price.
+#[test]
+fn a_new_read_takes_rows_that_become_seed_rows() {
+    let Some((bin, redis)) = local_servers() else {
+        eprintln!("skipped: no pg_ctl and redis-server on PATH");
+        return;
+    };
+    let (bin, redis) = (bin.display(), redis.display());
+    let table = "CREATE TABLE regions (code text PRIMARY KEY, shipping_cents integer NOT NULL)";
+    let seeded = format!(
+        "\n[seeded]\npostgres = \"{bin}\"\nredis = \"{redis}\"\n\
+         migrate = '''{bin}/psql \"$DATABASE_URL\" -q -c \"{table}\"'''\n"
+    );
+    let (project, id) = recorded_failure("/ship", &seeded);
+    let dir = project.path();
+    std::fs::write(dir.join("fixed"), "").unwrap();
+
+    // No answer: seeded replay is `incomplete` at the read, and check fails.
+    let check = reproit(dir, &["check", &id, "--no-sandbox", "--json"]);
+    assert_eq!(check.status.code(), Some(1), "{}", text(&check));
+    let result: Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(result[0]["verdict"], "incomplete", "{result}");
+    let stop = &result[0]["stopped_at"];
+    assert_eq!(stop["kind"], "database");
+    let read_key = stop["call_key"].as_str().unwrap().to_owned();
+    let port = format!("reproit port {id} --no-sandbox");
+    let command = format!("{port} --answer {read_key} <file>");
+    assert_eq!(stop["command"], command.as_str(), "{stop}");
+    assert!(
+        stop["answer"]
+            .as_str()
+            .unwrap()
+            .contains("primary key code"),
+        "{stop}"
+    );
+
+    // A row with a column that the table does not have is refused.
+    let wrong = write(
+        dir,
+        "wrong.json",
+        &json!({"ok": {"rows": [{"code": "EU", "colour": 1}]}}),
+    );
+    let refused = reproit(
+        dir,
+        &["port", &id, "--no-sandbox", "--answer", &read_key, &wrong],
+    );
+    assert_eq!(refused.status.code(), Some(2), "{}", text(&refused));
+    assert!(
+        text(&refused).contains("regions has no column colour"),
+        "{}",
+        text(&refused)
+    );
+
+    // The rows answer the read. Replay then stops at the payment, and the
+    // printed command keeps the first answer.
+    let rows = json!({"ok": {"rows": [{"code": "EU", "shipping_cents": 500}]}});
+    let rows = write(dir, "regions.json", &rows);
+    let first = ["port", &id, "--no-sandbox", "--answer", &read_key, &rows];
+    let next = reproit(dir, &first);
+    let shown = text(&next);
+    assert_eq!(next.status.code(), Some(2), "{shown}");
+    let pay_key = field(&shown, "call_key");
+    let command = format!("{port} --answer {read_key} {rows} --answer {pay_key} <file>");
+    assert_eq!(field(&shown, "answer it"), command, "{shown}");
+
+    let paid = json!({"ok": {"status": 200, "headers": [], "body": {"encoding": "empty"}}});
+    let paid = write(dir, "paid.json", &paid);
+    let ported = reproit(dir, &[&first[..], &["--answer", &pay_key, &paid]].concat());
+    let shown = text(&ported);
+    assert!(ported.status.success(), "{shown}");
+    let note = "2 answered calls: database SELECT shipping_cents FROM regions \
+                WHERE code = $1, POST payments.test/charge)";
+    assert!(shown.contains(note), "{shown}");
+    let check = reproit(dir, &["check", "--no-sandbox"]);
+    let shown = text(&check);
+    assert_eq!(check.status.code(), Some(0), "{shown}");
+    assert!(shown.contains(note), "{shown}");
 }

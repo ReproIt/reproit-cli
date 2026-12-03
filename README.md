@@ -832,7 +832,9 @@ capture read, so a change from outside the app during the captured requests
 the old capture does not fail.
 
 `diverged` means the replay met a call with no recording, so it proves
-nothing. `check` always fails on it, whatever `[check] block` says. The
+nothing. `incomplete` means seeded replay can read state that the capture
+never read, so it proves nothing either. `check` always fails on both,
+whatever `[check] block` says. The
 message names the call and, when it is not the replayed request, its
 operation: `env PAYMENTS_URL` for an environment variable that the capture
 did not read, `http POST http://payments/charges` for a new request, or
@@ -858,8 +860,26 @@ recorded, because an answer never replaces a recorded call. When replay then
 stops at the next new call, run the printed command, which keeps the earlier
 answers. The kept check marks each answer, and every verdict lists them,
 for example `fixed (1 answered call: POST payments/charge)`, so a reviewer
-sees what the fix assumes. A database or cache call takes no answer: seeded
-replay runs it against the recorded rows.
+sees what the fix assumes.
+
+When your fix reads table rows that the capture never read, seeded replay
+gives `incomplete` and names that read with its `call_key`. The answer is
+the rows that the read finds, by column name. The output lists the columns
+and the primary key of the table:
+
+```json
+{"ok": {"rows": [{"code": "EU", "shipping_cents": 500}]}}
+```
+
+`port` checks each row against the columns of the table. Each row must hold
+the primary key, and some row must have the key that the query asks for.
+The rows become seed rows of the temporary database. `port` refuses a row
+with the key of a row that the capture read or made, because an answer never
+hides a recorded row. The verdict lists the read, for example
+`fixed (1 answered call: database SELECT shipping_cents FROM regions WHERE
+code = $1)`. A write takes no answer, because seeded replay runs it against
+the seeded rows. A cache read takes no answer, because seeded replay gives a
+key that the capture never read no value, as an empty cache does.
 
 `reproit --help` and `reproit <command> --help` list every option. Agents can
 use the same operations through `reproit mcp`. The design and its decisions
