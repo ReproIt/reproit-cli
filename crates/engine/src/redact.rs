@@ -35,6 +35,7 @@ use self::journal::Journaled;
 mod hash;
 mod journal;
 pub mod json_text;
+pub mod mask_match;
 pub mod pii;
 pub(crate) mod sql;
 

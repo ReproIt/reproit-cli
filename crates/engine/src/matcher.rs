@@ -7,12 +7,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use reproit_record::{Call, Capture, Effect, EffectKind, Operation, OperationId};
+use reproit_record::{Body, Call, Capture, Effect, EffectKind, Operation, OperationId};
 use serde_json::{Value, json};
 
 use crate::compare::{json_differences, shown};
-use crate::redact::is_masked;
-use crate::redact::json_text::masked_text_matches;
+use crate::redact::mask_match::with_recorded_masks;
 use crate::serve::{Divergence, SeededCall, Unrecorded, is_ordered_state_call};
 
 pub struct Matcher {
@@ -145,37 +144,65 @@ pub fn first_left(capture: &Capture, calls: &[SeededCall]) -> Option<Divergence>
     })
 }
 
-/// A recorded mask in a database parameter or a cache argument matches any
-/// live string, and a mask inside recorded JSON text matches any live value
-/// at its place. The app can make the value itself from recorded randomness
-/// (a reset code), or from a constant that a rule hides in JSON text, so
-/// replay holds the real value where the recording holds its mask.
+/// A recorded mask in a database parameter, a cache argument, or a JSON
+/// body of an outbound request matches any live value that redaction masks
+/// (`matches_mask`): a string, or a card number that became a string mask.
+/// A mask inside recorded JSON text matches any live value at its place.
+/// The app can make the value itself from recorded randomness (a reset
+/// code), from the recorded clock (a time that passes the Luhn check), or
+/// from a constant that a rule hides in JSON text, so replay holds the real
+/// value where the recording holds its mask. Every other value must be
+/// equal, because the call key of the result must be the recorded one.
 fn masked_match(recorded: &Effect, live: &Call) -> bool {
-    let (masks, values) = match (&recorded.call, live) {
-        (Call::Database { params: masks, .. }, Call::Database { params, .. }) => (masks, params),
-        (Call::Cache { args: masks, .. }, Call::Cache { args, .. }) => (masks, args),
-        _ => return false,
+    let list = |masks: &[Value], values: &[Value]| {
+        if masks.len() != values.len() {
+            return None;
+        }
+        let pairs = masks.iter().zip(values);
+        let adopted: Vec<Option<Value>> = pairs.map(|(m, v)| with_recorded_masks(m, v)).collect();
+        adopted.iter().any(Option::is_some).then(|| {
+            let each = adopted.into_iter().zip(values);
+            each.map(|(a, v)| a.unwrap_or_else(|| v.clone()))
+                .collect::<Vec<_>>()
+        })
     };
-    let masked = |mask: &Value, value: &Value| match (mask.as_str(), value.as_str()) {
-        (Some(mask), Some(value)) => is_masked(mask) || masked_text_matches(mask, value),
-        _ => false,
-    };
-    let pairs = || masks.iter().zip(values);
-    if masks.len() != values.len() || !pairs().any(|(m, v)| masked(m, v)) {
-        return false;
-    }
-    let pick =
-        |(mask, value): (&Value, &Value)| if masked(mask, value) { mask } else { value }.clone();
-    let picked: Vec<Value> = pairs().map(pick).collect();
-    let rebuilt = match live {
-        Call::Database { sql, .. } => Call::Database {
-            sql: sql.clone(),
-            params: picked,
-        },
-        Call::Cache { command, .. } => Call::Cache {
-            command: command.clone(),
-            args: picked,
-        },
+    let rebuilt = match (&recorded.call, live) {
+        (Call::Database { params: masks, .. }, Call::Database { sql, params }) => {
+            let Some(params) = list(masks, params) else {
+                return false;
+            };
+            let sql = sql.clone();
+            Call::Database { sql, params }
+        }
+        (Call::Cache { args: masks, .. }, Call::Cache { command, args }) => {
+            let Some(args) = list(masks, args) else {
+                return false;
+            };
+            let command = command.clone();
+            Call::Cache { command, args }
+        }
+        (
+            Call::Http {
+                body: Body::Json { value: masks },
+                ..
+            },
+            Call::Http {
+                method,
+                url,
+                headers,
+                body: Body::Json { value },
+            },
+        ) => {
+            let Some(value) = with_recorded_masks(masks, value) else {
+                return false;
+            };
+            Call::Http {
+                method: method.clone(),
+                url: url.clone(),
+                headers: headers.clone(),
+                body: Body::Json { value },
+            }
+        }
         _ => return false,
     };
     rebuilt.key() == recorded.call_key
@@ -424,6 +451,59 @@ mod tests {
             .answer(&target, &insert(json!("fydn42sv"), 1))
             .unwrap();
         assert_eq!(answer, (0, json!("ok")));
+    }
+
+    /// Regression: a time from the recorded clock that passes the Luhn
+    /// check is a card by the owner's rule, so the recording holds a string
+    /// mask where the app sends a number or its text. Replay sends the same
+    /// time again and must not diverge. Another value beside it still must.
+    #[test]
+    fn a_masked_time_matches_in_parameters_arguments_and_request_bodies() {
+        const STAMP: u64 = 1_796_315_793_713;
+        let mask = json!("redacted-0123456789abcdef0123456789abcdef");
+        let insert = |at: Value, n: i64| Call::Database {
+            sql: "INSERT INTO t (at, n) VALUES ($1, $2)".into(),
+            params: vec![at, json!(n)],
+        };
+        let cache = |at: Value| Call::Cache {
+            command: "SET".into(),
+            args: vec![json!("seen"), at],
+        };
+        let post = |body: Value| Call::Http {
+            method: "POST".into(),
+            url: "http://hooks.test/log".into(),
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: Body::Json { value: body },
+        };
+        let effects = vec![
+            Effect::new(0, insert(mask.clone(), 1), json!({"ok": {"rows": []}})),
+            Effect::new(1, cache(mask.clone()), json!({"ok": "OK"})),
+            Effect::new(
+                2,
+                post(json!({"at": mask, "text": mask})),
+                json!({"ok": {}}),
+            ),
+        ];
+        let capture = capture_with(http_input("GET", "/", Value::Null), effects, Value::Null);
+        let target = capture.target.id.clone();
+        let mut matcher = Matcher::new(&capture);
+        assert!(matcher.answer(&target, &insert(json!(STAMP), 2)).is_err());
+        assert!(matcher.answer(&target, &insert(json!(true), 1)).is_err());
+        assert_eq!(
+            matcher.answer(&target, &insert(json!(STAMP), 1)).unwrap().0,
+            0
+        );
+        assert_eq!(
+            matcher
+                .answer(&target, &cache(json!(STAMP.to_string())))
+                .unwrap()
+                .0,
+            1
+        );
+        let other = post(json!({"at": STAMP, "text": STAMP.to_string(), "n": 1}));
+        assert!(matcher.answer(&target, &other).is_err());
+        let same = post(json!({"at": STAMP, "text": STAMP.to_string()}));
+        assert_eq!(matcher.answer(&target, &same).unwrap().0, 2);
     }
 
     fn set(key: &str, text: &str) -> Call {

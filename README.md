@@ -740,11 +740,13 @@ It replaces these values everywhere in the capture:
   the Luhn check.
 - About 1 in 10 runs of 13 to 19 digits passes the Luhn check by chance.
   So redaction also masks some values that are not cards, such as a
-  timestamp in microseconds or a 19-digit ID in a body or a database row.
-  This is intentional: a masked ID only changes the capture, but a card in
-  clear is a PCI DSS breach. Times and IDs that Repro It writes itself (the
-  capture time, operation times, call keys) and clock and random results
-  are never read. JavaScript holds a number above 2^53 with changed last
+  timestamp in milliseconds or microseconds or a 19-digit ID in a body or a
+  database row. This is intentional: a masked ID only changes the capture,
+  but a card in clear is a PCI DSS breach. Replay is not affected: a live
+  number at the place of a mask is read as its digits, so `Date.now()` that
+  replay gives again matches its mask, as a number or as text. Times and
+  IDs that Repro It writes itself (the capture time, operation times, call
+  keys) and clock and random results are never read. JavaScript holds a number above 2^53 with changed last
   digits, so a Node.js app that keeps a 17 to 19 digit card as a number
   writes other digits, which can stay in clear. Keep card numbers as
   strings. `reproit keep` and `reproit port` refuse a check that still
@@ -781,12 +783,16 @@ masked. Without it, or with a shorter value, each process uses a new random
 key and prints one warning, and captures get no subject index (see "Deletion
 by person"). `check` reads the same variable: when a capture's masks come from
 the same key, a masked response value is compared exactly. Otherwise a mask
-matches any string. The mask of a bcrypt or argon2 hash is a hash string of
+matches any string, and any number that redaction masks (a card number by
+the Luhn rule). The mask of a bcrypt or argon2 hash is a hash string of
 the same kind whose salt starts with `redacted`, so the app can still parse it
-in replay. In replay, a recorded mask in a database parameter matches any
-string, because the app can make that value itself (a reset code from
-recorded randomness). A recorded mask inside JSON text (a cache argument or
-a database parameter) matches any value at its place, for the same reason.
+in replay. In replay, a recorded mask in a database parameter, a cache
+argument, or a JSON body of an outbound request matches any string, and any
+number that redaction masks, because the app can make that value itself (a
+reset code from recorded randomness, or a time from the recorded clock).
+Every other value of the call must stay the same. A recorded mask inside
+JSON text (a cache argument or a database parameter) matches any value at
+its place, for the same reason.
 Error messages lose your home directory and known secrets.
 
 `reproit keep` refuses to commit a check that still holds an email, a token,
