@@ -14,7 +14,7 @@
 # Record mode seals and uploads its captures, with a key pair made for the
 # run. It also prints the median process CPU per request of each mode,
 # which is steadier than p99 (see "CPU cost" in docs/design.md). The CPU
-# time comes from `ps`, which macOS gives to 10 ms.
+# time comes from `ps` on macOS and from /proc on Linux, both to 10 ms.
 #
 # A run counts only on a quiet machine (decision 181). Before the first
 # round the 1-minute load average must fall to QUIET_LOAD (default: one
@@ -76,8 +76,16 @@ seal_config "$DIR/reproit.toml"
 cd "$DIR"
 RELEASE=1 build_app
 
-# The CPU time of a process in milliseconds, from `ps` ([[dd-]hh:]mm:ss.cc).
+# The CPU time of a process in milliseconds. Linux `ps` gives only whole
+# seconds, so on Linux the user and system clock ticks come from /proc
+# (fields 14 and 15, counted after the command name). macOS `ps` gives
+# [[dd-]hh:]mm:ss.cc.
 cpu_ms() {
+  if [ -r "/proc/$1/stat" ]; then
+    awk -v hz="$(getconf CLK_TCK)" '{ sub(/^.*\) /, ""); printf "%d", ($12 + $13) * 1000 / hz }' \
+      "/proc/$1/stat"
+    return
+  fi
   ps -o time= -p "$1" | tr -- '-' ':' |
     awk -F: '{ s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; printf "%d", s * 1000 }'
 }
