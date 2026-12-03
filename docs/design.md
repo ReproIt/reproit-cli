@@ -749,7 +749,22 @@ All limits are explicit and tested at the boundary. Initial values:
   where seeded replay stopped, and that table needs a primary key. A read
   that joins other new tables stops again at the next one. A computed
   column over rows that the capture read only in part, and a failed read,
-  take no answer.
+  take no answer. A read that the capture holds takes no answer (decision
+  183).
+- Seeded replay seeds a read row only when it knows the primary key. The
+  read selects the key, binds it with `column = $n`, or finds the row by
+  another unique key that a recorded row with the primary key also holds.
+  A read by a column that is not a unique key, and a read whose rows have
+  no known key, give `incomplete` with what to change in the query. Such a
+  capture cannot prove a fix. After the query changes, the failure must be
+  recorded again (decision 183).
+- Only a simple one-table `SELECT` binds a key. `sku = $1::text`,
+  `lower(email) = $1`, `$1 = sku`, `sku IN ($1)`, `sku = ANY($1)`, and a
+  key inside `OR` bind nothing (decision 183).
+- Seeded replay cannot replay a database or cache outage. A run whose
+  server or connection fails is an error, not a verdict. A server that
+  restarts during a run and then answers again is seen only through a call
+  that failed (decision 183).
 - The printed `port` command quotes arguments for a POSIX shell. On Windows
   `cmd`, a quoted argument must be typed again.
 - A file read is not recorded. Replay reads the file on the replay machine,
@@ -3548,3 +3563,86 @@ for each.
     - The bench prints the load at the start and at the end.
     - The gate result for step 13 is the first quiet run on the final
       source. The +5.9% and +2.7% runs do not count.
+182. **Reserved.** The number is kept for the crash capture fix of trial
+    12, recorded below when it is merged.
+183. **Trial 12: a read that does not return its key, and a failed seeded
+    server.** Trial 12 (Fastify, pg) found two faults in seeded replay.
+    Each is fixed with a regression test.
+    - **A key from the query.** The app read `SELECT price_cents FROM
+      products WHERE sku = $1`. The primary key is `sku`, and the row held
+      only `price_cents`. Decision 95 skips a row that does not hold all
+      its primary key columns, so the row was not seeded. Decision 96 then
+      found no seeded row with the key `$1`. So every seeded check of the
+      capture was `incomplete`, before and after the fix. The stop named a
+      call that the capture holds, so no command was printed. Now a
+      one-table `SELECT` that binds a column of a unique key with
+      `column = $n` gives each returned row that column, with the value of
+      the parameter. The binding must be a term that every returned row
+      meets: a term of the `WHERE` that only `AND` and grouping
+      parentheses join. A query with `OR`, a `NOT` other than `IS NOT
+      NULL`, a join, a comma in `FROM`, a subquery, a function on the
+      column, or an expression or a cast after the parameter binds
+      nothing. Only unique key columns take a bound value. An equal key is
+      the same value, but an equal number or `citext` value can have other
+      text.
+    - **A row by another unique key.** A row that a query found by another
+      unique key (`WHERE email = $1`), and that does not return the
+      primary key, takes the primary key of a recorded read row with the
+      same unique key. A row that a replayed insert makes is left to that
+      insert, by any unique key, not only by the primary key.
+    - **No made-up keys.** A row with no known primary key is not seeded.
+      A seed with a key that the database makes, or with a new key value,
+      was rejected. Such a row can be the same production row as another
+      seeded row whose unique columns no read returned. Then one row
+      becomes two, and a write to one does not show in a read of the
+      other. That gives a wrong verdict with no sign. A made-up key also
+      shows in any later read of the key column, and a sequence or a check
+      constraint can refuse it.
+    - **What to change.** A live read can address no seeded row of a table
+      that the capture read only in part, while the capture holds the same
+      read (the same call key). That read takes no answer, because an
+      answer never replaces a recorded call (decision 178). The reason now
+      says what to change: select the primary key, filter with `column =
+      $n` by a unique key, or read the whole table, then record the
+      failure again. The stop has no call, so no `port` command is
+      printed. A new read still takes rows with `port --answer`. A live
+      row that does not return its key is found by the key that its query
+      binds, so a column that no read returned still makes the result
+      `incomplete`.
+    - **A failed seeded server never gives a code verdict.** The trial ran
+      the CLI in a container that used the host's Docker socket. The
+      seeded containers made their sockets in a directory on the host, not
+      in the CLI container. So the relay could not connect, and the app got
+      `ECONNRESET`. The app answered 500, and compare gave
+      `different_failure`. The relay closed the app's connection and kept
+      no record. Now each relay records the first failure to reach its
+      server, a read error from the server, and a connection above its
+      limit of 64. After each run, before any verdict, the CLI reads the
+      relay faults, asks both servers to answer (`SELECT 1`, `PING`), and
+      reads the errors of the live calls (`server_failure`). These errors
+      count: the Node.js socket codes `ECONNRESET`, `ECONNREFUSED`,
+      `ECONNABORTED`, `EPIPE`, `ETIMEDOUT`, `EHOSTUNREACH`, and
+      `ENETUNREACH`, the SQLSTATE classes 08, 53, and 58, the codes 57P01
+      to 57P03, and the driver texts for a broken connection. Any of these
+      makes the run an error that names the cause and tells how to give
+      the CLI access to the servers. `check`, `keep`, and `port` fail. A
+      statement timeout (57014) and other SQL errors stay code verdicts.
+    - **`port` output.** `port` printed a seeded verdict without `seeded`.
+      Its report now has `seeded`, as `check` has.
+
+    Tests: `equal_bindings_are_terms_that_every_row_meets` in
+    `redact/sql.rs`. In `seed/tests.rs`:
+    `a_row_read_by_its_key_without_the_key_is_seeded_by_the_parameter`,
+    `a_row_read_by_a_unique_key_takes_the_primary_key_of_a_recorded_row`,
+    and `a_recorded_read_by_a_column_that_is_not_a_key_says_what_to_change`.
+    In `seed/outage.rs`:
+    `a_broken_connection_is_a_server_failure_and_an_sql_error_is_not`. In
+    `crates/cli/src/seeded/tests.rs`:
+    `a_relay_that_cannot_reach_its_server_records_a_fault`,
+    `an_outage_is_an_error_and_never_a_verdict`, and
+    `container_servers_seed_and_relay`, which now also stops the servers
+    and expects an outage. The sdk-ts test "a read by a key that it does
+    not select is seeded, and the fix is proven" gives `still_fails
+    (seeded)` before the fix and `fixed (seeded, 1 answered call: GET
+    tax.test/rate)` after it. With the key rule turned off, it gives
+    `incomplete`.
