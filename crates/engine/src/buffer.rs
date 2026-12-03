@@ -99,6 +99,14 @@ struct Pending {
     deadline: Instant,
 }
 
+/// Which process a recorder runs in. The app sends the spooled captures, and
+/// `reproit run` only adds to the spool, so one outage gives one warning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Process {
+    App,
+    Supervisor,
+}
+
 /// The revision for record mode: the one the build embedded, else
 /// `REPROIT_REVISION` at start. Without a valid one, record mode stays off and
 /// the app runs (the caller prints the reason once).
@@ -130,7 +138,7 @@ impl Recorder {
             eprintln!("{warning}");
         }
         let key = key.map_err(|error| eprintln!("reproit: no crash journal: {error}"));
-        let recorder = Recorder::configured(revision, runtime, sdk)?;
+        let recorder = Recorder::configured(revision, runtime, sdk, Process::App)?;
         let reporter = CrashReporter::new(journal::dir(), recorder, key.clone().ok());
         // Here and not in `configured`: `reproit run` reads the same
         // settings as its app, and the README promises one line each.
@@ -140,7 +148,11 @@ impl Recorder {
         if let Some(warning) = crate::redact::key_warning() {
             eprintln!("{warning}");
         }
-        reporter.report_ended(&CrashKind::Unknown, Memory::default());
+        let ended = reporter.report_ended(&CrashKind::Unknown, Memory::default());
+        if ended.journals > 0 {
+            let summary = ended.summary();
+            eprintln!("reproit: an earlier process ended without a clean exit: {summary}");
+        }
         let (dir, mut recorder) = (reporter.dir, reporter.recorder);
         recorder.uploader.check_sink();
         let meta = Meta {
@@ -157,7 +169,12 @@ impl Recorder {
         Ok(recorder)
     }
 
-    pub(crate) fn configured(revision: &str, runtime: &str, sdk: &str) -> Result<Self, String> {
+    pub(crate) fn configured(
+        revision: &str,
+        runtime: &str,
+        sdk: &str,
+        process: Process,
+    ) -> Result<Self, String> {
         let (revision, config_path) = (record_revision(revision)?, config_path());
         let loaded = config_path.exists().then(|| Config::load(&config_path));
         let config = loaded.transpose().map_err(|error| error.to_string())?;
@@ -182,7 +199,10 @@ impl Recorder {
         };
         let spool = journal::dir().join("spool");
         let fault_sink = fault == Some(Fault::Sink);
-        let uploader = Uploader::start(store, spool, SPOOL_RETRY, fault_sink, seal);
+        let uploader = match process {
+            Process::App => Uploader::start(store, spool, SPOOL_RETRY, fault_sink, seal),
+            Process::Supervisor => Uploader::start_without_spool_retry(store, spool, seal),
+        };
         let mut recorder = Recorder::new(settings, redactor, uploader);
         recorder.wanted_store = wanted_store;
         recorder.sampling = Sampling::new(sample);

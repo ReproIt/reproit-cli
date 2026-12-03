@@ -32,7 +32,8 @@ pub struct Args {
     /// Write nothing. List each dependency as hooked, out of the tested
     /// versions, or not hooked, and test the sink. Exits 1 on an unhooked
     /// dependency that does I/O or a failed sink step. Warns on file reads
-    /// in app code, which replay does not record.
+    /// in app code, which replay does not record. Prints the bucket
+    /// lifecycle rule of an s3, gcs, or azure sink.
     #[arg(long)]
     pub check: bool,
     /// Rust: print the code edits and change nothing.
@@ -174,14 +175,8 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         "private_key": private_key,
     });
     Ok(print(json, &report, |_| {
-        if let Some((rule, apply)) = rule {
-            let rule = serde_json::to_string_pretty(&rule).unwrap_or_default();
-            println!(
-                "Lifecycle rule for the sink bucket. Save it as reproit-lifecycle.json:\n{rule}\n\
-                 Apply it with: {apply}\nThis replaces the rules the bucket has. Merge them \
-                 first. triaged/ holds the failures of open triage groups. When a group is fixed \
-                 or ignored, they move back to captures/ and expire."
-            );
+        if let Some((rule, apply)) = &rule {
+            print_lifecycle(rule, apply);
         }
         let why = "does I/O that Repro It does not record. Replay reports it as diverged";
         let wrote = written.iter().map(|path| format!("wrote {path}"));
@@ -199,6 +194,17 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
             );
         }
     }))
+}
+
+/// Prints the bucket rules of `lifecycle` and how to apply them.
+pub fn print_lifecycle(rule: &Value, apply: &str) {
+    let rule = serde_json::to_string_pretty(rule).unwrap_or_default();
+    println!(
+        "Lifecycle rule for the sink bucket. Save it as reproit-lifecycle.json:\n{rule}\n\
+         Apply it with: {apply}\nThis replaces the rules the bucket has. Merge them \
+         first. triaged/ holds the failures of open triage groups. When a group is fixed \
+         or ignored, they move back to captures/ and expire."
+    );
 }
 
 /// The bucket rules, and the command that applies them: `captures/`

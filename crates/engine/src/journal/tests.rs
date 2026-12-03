@@ -435,7 +435,7 @@ fn scan_reads_only_ended_journals_and_deletes_them() {
 fn a_crash_loop_gives_one_capture_per_group_per_interval() {
     let dir = tempfile::tempdir().unwrap();
     let journals = dir.path().join("journal");
-    let crash = |expected: usize| {
+    let crash = |expected: Ended| {
         let journal = sample(&journals);
         // h2 is the same group as h1. h3 has another route.
         begin(&journal, &id("h2"), &http_input("GET", "/x", Value::Null));
@@ -460,8 +460,47 @@ fn a_crash_loop_gives_one_capture_per_group_per_interval() {
         let names: Vec<_> = left.map(|entry| entry.file_name()).collect();
         assert_eq!(names, ["crash-limit.json"], "the journal is deleted");
     };
-    crash(2);
-    crash(0);
+    let ended = |queued, limited| Ended {
+        journals: 1,
+        queued,
+        limited,
+    };
+    crash(ended(2, 1));
+    crash(ended(0, 3));
     let uploaded = std::fs::read_dir(dir.path().join("r/sink/captures")).unwrap();
     assert_eq!(uploaded.count(), 2);
+}
+
+/// Trial 12: a kill of the app with no request in flight gave no capture
+/// and no line. The reporter now counts the journal, so the caller logs one
+/// line that says why there is no capture.
+#[test]
+fn an_idle_crash_is_counted_with_no_capture() {
+    let dir = tempfile::tempdir().unwrap();
+    let journals = dir.path().join("journal");
+    let journal = sample(&journals);
+    end(&journal, &id("h1"));
+    drop(journal);
+    let reporter = CrashReporter::new(journals, recorder(&dir.path().join("r")), Some(key()));
+    let kind = CrashKind::Signal {
+        name: "SIGKILL".into(),
+    };
+    let ended = reporter.report_ended(&kind, Memory::default());
+    let idle = Ended {
+        journals: 1,
+        queued: 0,
+        limited: 0,
+    };
+    assert_eq!(ended, idle);
+    let none = "no operation was in flight, so there is no crash capture";
+    assert_eq!(ended.summary(), none);
+    let both = Ended {
+        journals: 1,
+        queued: 1,
+        limited: 15,
+    };
+    let held = "15 held back by the crash limit (one capture per crash group per minute)";
+    assert_eq!(both.summary(), format!("1 crash capture, {held}"));
+    let refused = Ended { queued: 0, ..both };
+    assert_eq!(refused.summary(), format!("no crash capture: {held}"));
 }

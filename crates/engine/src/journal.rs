@@ -29,7 +29,7 @@ pub mod seal;
 pub mod sealed_crash;
 
 pub(crate) use self::frame::SUBJECT_BYTES;
-pub use self::reporter::CrashReporter;
+pub use self::reporter::{CrashReporter, Ended};
 use self::seal::{JournalKey, OVERHEAD, Opener, RecordKey};
 use crate::sink::seal::{PUBLIC_KEY, Seal};
 

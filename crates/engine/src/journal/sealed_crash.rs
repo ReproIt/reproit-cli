@@ -397,7 +397,9 @@ mod tests {
         // h2 and the job are unfinished (a task is replayed inside its
         // parent). Their routes are sealed, so they are one group, and the
         // crash limit takes the first.
-        let queued = reporter.report_ended(&CrashKind::Unknown, Memory::default());
+        let queued = reporter
+            .report_ended(&CrashKind::Unknown, Memory::default())
+            .queued;
         assert_eq!(queued, 1);
         let left = || std::fs::read_dir(&journals).unwrap().count();
         assert_eq!(left(), 1, "only the crash limit file is left");
@@ -405,7 +407,11 @@ mod tests {
         // The next process of a crash loop, in the same interval.
         crashed_journal(&journals);
         let next = CrashReporter::new(journals.clone(), recorder(dir.path()), key);
-        assert_eq!(next.report_ended(&CrashKind::Unknown, Memory::default()), 0);
+        assert_eq!(
+            next.report_ended(&CrashKind::Unknown, Memory::default())
+                .queued,
+            0
+        );
         assert_eq!(left(), 1, "a refused journal is deleted too");
         next.finish(Duration::from_secs(5));
         let objects = sink_objects(dir.path());

@@ -1,7 +1,9 @@
 //! `reproit init --check`: classifies each direct dependency in the lockfile
 //! against `compat.json`, the versions CI tests, and tests the sink. It fails
 //! on a dependency that does I/O no hook records, and on a failed sink step.
-//! It warns on file reads in app code, which no hook records either.
+//! It warns on file reads in app code, which no hook records either. For an
+//! `s3`, `gcs`, or `azure` sink it prints the bucket lifecycle rule, as
+//! `init` does.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -14,7 +16,7 @@ use reproit_record::config::{Config, FILE_NAME};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{file_reads, print};
+use crate::commands::{file_reads, init, print};
 use crate::error::CliError;
 
 const COMPAT: &str = include_str!("../../../../compat.json");
@@ -84,6 +86,10 @@ pub fn run(dir: &Path, json: bool) -> Result<ExitCode, CliError> {
     found.sort();
     let dependencies = classify(&sdk, found);
     let (store, steps) = test_sink(&dir);
+    // `init` writes no `[sink] kind`, so this is where most projects first
+    // see the rule (trial 12).
+    let config = Config::load(&dir.join(FILE_NAME)).ok();
+    let rule = config.and_then(|config| config.sink.as_ref().and_then(init::lifecycle));
     // A file read is a warning, not a failure: a file that the app ships
     // reads the same in replay.
     let file_reads = file_reads::scan(&dir);
@@ -91,10 +97,17 @@ pub fn run(dir: &Path, json: bool) -> Result<ExitCode, CliError> {
         || steps.iter().any(|(_, result)| result.is_err());
     let step = |(step, result): (_, Result<_, _>)| json!({ "step": step, "error": result.err() });
     let steps: Vec<_> = steps.into_iter().map(step).collect();
+    let lifecycle = rule
+        .as_ref()
+        .map(|(rule, apply)| json!({ "rule": rule, "apply": apply }));
     let report = json!({ "lockfile": lockfile, "dependencies": dependencies,
-        "sink": store, "steps": steps, "file_reads": file_reads, "ok": !failed });
+        "sink": store, "steps": steps, "lifecycle": lifecycle, "file_reads": file_reads,
+        "ok": !failed });
     let show = |_: &Value| {
         text(&lockfile, &dependencies, &store, &steps);
+        if let Some((rule, apply)) = &rule {
+            init::print_lifecycle(rule, apply);
+        }
         file_reads_text(&file_reads);
     };
     let _ = print(json, &report, show);
