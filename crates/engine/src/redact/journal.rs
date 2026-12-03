@@ -101,9 +101,10 @@ impl Redactor {
     }
 
     /// The scan patterns that changed since the last call, as `+pattern` and
-    /// `-pattern`. The first call returns every pattern. The Node.js SDK
-    /// keeps its own scan with these, because it writes records itself
-    /// (decision 82).
+    /// `-pattern`. The first call returns every pattern. Tests use it to see
+    /// the scan. The Node.js SDK had its own scan, until each record went
+    /// to the engine to be sealed (decision 176).
+    #[cfg(test)]
     pub fn journal_changes(&self) -> Vec<String> {
         let Ok(mut journaled) = self.journaled.write() else {
             return Vec::new();
@@ -379,8 +380,7 @@ type Hit<'p> = (usize, &'p str, &'p Found);
 const HASH_BITS: u32 = 18;
 
 /// Finds many patterns in one pass: a rolling hash of the last four bytes
-/// selects the few patterns to compare. `src/redact.ts` in the Node.js SDK
-/// does the same over UTF-16 units.
+/// selects the few patterns to compare.
 #[derive(Default)]
 struct Patterns {
     /// One bit for each hash that a pattern starts with. A bitmap stays in
@@ -388,7 +388,7 @@ struct Patterns {
     starts: Vec<u8>,
     buckets: HashMap<u32, Vec<String>>,
     meaning: HashMap<String, Found>,
-    /// Pattern changes for the Node.js SDK, once it asked for them.
+    /// Pattern changes, once a test asked for them.
     changes: Option<Vec<String>>,
 }
 

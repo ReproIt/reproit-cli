@@ -561,7 +561,7 @@ It replaces these values everywhere in the capture:
   header (inbound and outbound), and a query parameter (inbound path and
   outbound URL). A name is secret when it contains `password`, `passwd`,
   `secret`, `token`, `api_key`, `access_key`, `private_key`, `credential`,
-  `session_id`, `signature`, `cvv`, or `cvc`, in any case and with or without
+  `session_id`, `signature`, `cvv`, `cvc`, or `card_number`, in any case and with or without
   `-`, `_`, or `.` (`x-access-token`, `accessToken`, `password_hash`), or
   when it is `session` or `sid` (the session claim of a JWT). A name that
   ends in `type` (`token_type`) is not secret. A value that a random call of
@@ -578,6 +578,20 @@ It replaces these values everywhere in the capture:
   `WHERE`). Other SQL forms give parameters no name.
 - The token that a JWT sign call returns, and the password hash that a
   bcrypt or argon2 hash call returns.
+- Personal data with a known shape, in any text and with no rule: an email,
+  a phone number in E.164 form (`+1 212 555 0199`) or a North American form
+  (`(212) 555-0199`, `212-555-0199`, `212.555.0199`), and a US Social
+  Security number (`078-05-1120`). This includes free text such as a gift
+  message, SQL text, error messages, and URL-encoded values in a path, a URL,
+  or a form body (`carol%40corp.io`, `%2B1+212+555+0199`). Bare digit runs,
+  dates, times, UUIDs, prices, versions, and file names such as
+  `icon@2x.png` are not masked.
+
+Values with no shape and no rule stay in clear: a name, a street address,
+or the last four digits of a card (`card_last4`). PCI DSS allows the last
+four digits in clear, and a value of four characters would be replaced in
+unrelated text everywhere in the capture. Add a `[redact] fields` rule for
+each field of this kind, for example `$.name` or `$.address`.
 
 It replaces the value of each environment
 variable the app reads, also inside dependency calls and results, except
@@ -639,7 +653,8 @@ cannot be replaced, so `keep` refuses such a check.
 the earlier requests that another user's capture carries. With
 `REPROIT_REDACT_KEY` set, the SDK writes an index when it uploads a capture:
 one empty object `subjects/<mask>/<capture id>.json` for each value that a
-`[redact] fields` rule masked (an email, a phone number), from the target
+`[redact] fields` rule masked, and for each email, phone number, and SSN
+that redaction found by its shape, from the target
 request and every earlier request in the capture. Values under a secret
 name, such as a token, are not indexed. A capture with more than 4,096 such
 values is not uploaded.
@@ -649,12 +664,15 @@ REPROIT_REDACT_KEY=... reproit remove --subject alice@corp.io --dry-run
 REPROIT_REDACT_KEY=... reproit remove --subject alice@corp.io
 ```
 
-It masks the value with the key, reads the index, and deletes each listed
+A phone number or an SSN finds its captures in any of the forms above. It
+masks the value with the key, reads the index, and deletes each listed
 capture in `captures/` and `triaged/` (also in an open triage group), each
 kept check that holds the mask, and the index. It prints each one and the
 count. It stops before it deletes anything when more than 100,000 captures
 hold the value. A capture recorded without the key, or with another key, has
-no index entry for the value: delete it by ID or let it expire.
+no index entry for the value: delete it by ID or let it expire. A crash
+capture or a `want` capture has no index entry for a phone number or an SSN
+that redaction found by its shape, because the journal holds only its mask.
 
 ## Fix a bug
 
