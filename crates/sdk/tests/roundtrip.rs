@@ -230,7 +230,7 @@ fn replay(dir: &Path, capture: &Capture, fixed: bool) -> ReplayEnd {
     control.shutdown();
     let _ = child.wait();
     match server.divergence_since(0) {
-        Some(reason) => ReplayEnd::Diverged(reason),
+        Some(divergence) => ReplayEnd::Diverged(divergence),
         None => ReplayEnd::Outcome {
             outcome: ran.outcome,
             handled: ran.handled,
@@ -283,7 +283,7 @@ fn record_then_replay() {
     // answered "not present" before, so the fix looked like another failure.
     let boom = captures.iter().find(|c| c.target.name == "GET /boom");
     let end = replay(dir.path(), boom.unwrap(), true);
-    let named = matches!(&end, ReplayEnd::Diverged(reason) if reason == "env PAYMENTS_URL");
+    let named = matches!(&end, ReplayEnd::Diverged(d) if d.reason == "env PAYMENTS_URL");
     assert!(named, "{end:?}");
     let work = captures
         .iter()

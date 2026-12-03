@@ -203,8 +203,8 @@ fn drive_strict(
             return crashed(server, before, &reason, log);
         }
         // The reason names its operation (see `Matcher::answer`).
-        if let Some(reason) = server.divergence_since(before) {
-            prefix_divergence.get_or_insert(reason);
+        if let Some(divergence) = server.divergence_since(before) {
+            prefix_divergence.get_or_insert(divergence);
         }
     }
     let before = server.divergence_count();
@@ -224,7 +224,7 @@ fn drive_strict(
     let diverged = server.divergence_since(before);
     let end = Box::new(diverged.map_or(end, ReplayEnd::Diverged));
     match prefix_divergence {
-        Some(reason) => ReplayEnd::AfterPrefixDivergence { reason, end },
+        Some(prefix) => ReplayEnd::AfterPrefixDivergence { prefix, end },
         None => *end,
     }
 }

@@ -14,6 +14,7 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 
 use crate::redact::{Redactor, is_masked};
+use crate::serve::{Divergence, Unrecorded};
 
 /// Headers that depend on the connection, on the wall clock of the server
 /// framework, or only on the body. The body is compared anyway. A framework
@@ -39,12 +40,29 @@ pub enum ReplayEnd {
     /// The app process ended during the target, as `kind`.
     Exited { kind: CrashKind, detail: String },
     /// A call had no recording.
-    Diverged(String),
+    Diverged(Divergence),
     /// The app stopped or timed out before it gave an outcome.
     Crashed(String),
     /// A prefix operation diverged and was ended, and replay went on. `end`
     /// is what the target then did.
-    AfterPrefixDivergence { reason: String, end: Box<ReplayEnd> },
+    AfterPrefixDivergence {
+        prefix: Divergence,
+        end: Box<ReplayEnd>,
+    },
+}
+
+impl ReplayEnd {
+    /// The first call with no recording: where replay stopped. A prefix
+    /// operation ran before the target, so its call comes first.
+    pub fn unrecorded(&self) -> Option<&Unrecorded> {
+        match self {
+            ReplayEnd::Diverged(divergence) => divergence.unrecorded.as_ref(),
+            ReplayEnd::AfterPrefixDivergence { prefix, end } => {
+                prefix.unrecorded.as_ref().or_else(|| end.unrecorded())
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -69,10 +87,12 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
         return Comparison::new(Verdict::Unsupported, reason);
     }
     let (actual, handled) = match end {
-        ReplayEnd::AfterPrefixDivergence { reason, end } => {
-            return after_prefix_divergence(compare(capture, end, ignore), reason);
+        ReplayEnd::AfterPrefixDivergence { prefix, end } => {
+            return after_prefix_divergence(compare(capture, end, ignore), &prefix.reason);
         }
-        ReplayEnd::Diverged(reason) => return Comparison::new(Verdict::Diverged, reason),
+        ReplayEnd::Diverged(divergence) => {
+            return Comparison::new(Verdict::Diverged, &divergence.reason);
+        }
         ReplayEnd::Exited { kind, detail } if capture.crash.is_some() => {
             return crash_verdict(capture.crash.as_ref(), kind, detail);
         }
@@ -486,13 +506,41 @@ mod tests {
         );
     }
 
+    /// `port --answer` fills the first call replay stopped at: a prefix
+    /// operation runs before the target.
+    #[test]
+    fn the_first_unrecorded_call_is_where_replay_stopped() {
+        let at = |id: &str, name: &str| Divergence {
+            reason: format!("env {name}"),
+            unrecorded: Some(Unrecorded {
+                operation: reproit_record::OperationId::try_from(id.to_owned()).unwrap(),
+                call: reproit_record::Call::Env { name: name.into() },
+            }),
+        };
+        let target = ReplayEnd::Diverged(at("h1", "TARGET"));
+        let prefix = ReplayEnd::AfterPrefixDivergence {
+            prefix: at("h0", "PREFIX"),
+            end: Box::new(target.clone()),
+        };
+        let name = |end: &ReplayEnd| end.unrecorded().map(|u| u.call.summary());
+        assert_eq!(name(&target).as_deref(), Some("env TARGET"));
+        assert_eq!(name(&prefix).as_deref(), Some("env PREFIX"));
+        let crashed = ReplayEnd::Crashed("exit".into());
+        assert!(crashed.unrecorded().is_none());
+        assert!(
+            ReplayEnd::Diverged("startup diverged".into())
+                .unrecorded()
+                .is_none()
+        );
+    }
+
     /// Regression: a changed query in an earlier route made every later
     /// target `diverged` (step 12 trial). Now only verdicts that the ended
     /// operation cannot fake stand.
     #[test]
     fn a_prefix_divergence_keeps_only_verdicts_it_cannot_fake() {
         let after = |end: ReplayEnd| ReplayEnd::AfterPrefixDivergence {
-            reason: "h3 (POST /orders): database update".into(),
+            prefix: "h3 (POST /orders): database update".into(),
             end: Box::new(end),
         };
         let failing = failure(500, Some("src/a.rs:1"));

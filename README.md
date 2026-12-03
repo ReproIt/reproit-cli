@@ -831,13 +831,35 @@ capture read, so a change from outside the app during the captured requests
 (a manual update, another service) makes the seeded state wrong, and then
 the old capture does not fail.
 
-`diverged` means the replay met a call it cannot answer, so it proves
-nothing. The message names the call and, when it is not the replayed
-request, its operation: `env PAYMENTS_URL` for an environment variable that
-the capture did not read, `http POST http://payments/charges` for a new
-request, or `h0 (POST /signup): clock wall`. It does not fail `check` by
-default. Add it to `[check] block` in
-`reproit.toml` to make CI fail on it.
+`diverged` means the replay met a call with no recording, so it proves
+nothing. `check` always fails on it, whatever `[check] block` says. The
+message names the call and, when it is not the replayed request, its
+operation: `env PAYMENTS_URL` for an environment variable that the capture
+did not read, `http POST http://payments/charges` for a new request, or
+`h0 (POST /signup): clock wall`.
+
+When your fix makes a new http call or reads a new environment variable,
+the output also gives the call kind, target, and `call_key`, and the
+command that fills it in. Write the response to a file, then run the
+command:
+
+```sh
+reproit port <id> --answer <call_key> paid.json
+```
+
+```json
+{"ok": {"status": 200, "headers": [], "body": {"encoding": "json", "value": {"paid": true}}}}
+```
+
+An env answer is `{"ok": {"value": "<text>"}}`. A failed call is
+`{"error": "<message>"}`. `port` checks the answer against the call kind
+and refuses a wrong one. It refuses a `call_key` that the capture already
+recorded, because an answer never replaces a recorded call. When replay then
+stops at the next new call, run the printed command, which keeps the earlier
+answers. The kept check marks each answer, and every verdict lists them,
+for example `fixed (1 answered call: POST payments/charge)`, so a reviewer
+sees what the fix assumes. A database or cache call takes no answer: seeded
+replay runs it against the recorded rows.
 
 `reproit --help` and `reproit <command> --help` list every option. Agents can
 use the same operations through `reproit mcp`. The design and its decisions

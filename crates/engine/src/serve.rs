@@ -238,12 +238,44 @@ pub struct SeededCalls {
     pub stalled: Option<OperationId>,
 }
 
-/// The calls that had no recording, in order. Only the first few reasons are
-/// kept, because an app that catches the error can make many more calls.
+/// A call that had no recording, and the operation that made it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unrecorded {
+    pub operation: OperationId,
+    pub call: Call,
+}
+
+/// Why replay stopped. `unrecorded` is the call when one had no recording,
+/// so `reproit port --answer` can fill it in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Divergence {
+    pub reason: String,
+    pub unrecorded: Option<Unrecorded>,
+}
+
+impl Divergence {
+    /// A divergence with no call: the replay stopped for another reason.
+    pub fn text(reason: impl Into<String>) -> Divergence {
+        let reason = reason.into();
+        Divergence {
+            reason,
+            unrecorded: None,
+        }
+    }
+}
+
+impl From<&str> for Divergence {
+    fn from(reason: &str) -> Divergence {
+        Divergence::text(reason)
+    }
+}
+
+/// The calls that had no recording, in order. Only the first few are kept,
+/// because an app that catches the error can make many more calls.
 #[derive(Default)]
 struct Divergences {
     count: usize,
-    reasons: Vec<String>,
+    kept: Vec<Divergence>,
     /// A call to the database or the cache had no recording: seeded replay
     /// can still prove the fix.
     at_state: bool,
@@ -282,12 +314,12 @@ impl ReplayServer {
     }
 
     /// The first call without a recording after the first `count` ones.
-    pub fn divergence_since(&self, count: usize) -> Option<String> {
+    pub fn divergence_since(&self, count: usize) -> Option<Divergence> {
         let divergences = self.shared.divergences.lock().ok()?;
         (divergences.count > count).then_some(())?;
-        let reasons = &divergences.reasons;
-        let kept = reasons.get(count).or(reasons.last()).cloned();
-        Some(kept.unwrap_or_else(|| "a call had no recording".into()))
+        let kept = &divergences.kept;
+        let found = kept.get(count).or(kept.last()).cloned();
+        Some(found.unwrap_or_else(|| Divergence::text("a call had no recording")))
     }
 
     /// True when a database or cache call had no recording.
@@ -387,8 +419,14 @@ fn answer(shared: &Shared, id: u64, operation: &OperationId, call: &Call) -> Cli
     if let Ok(mut divergences) = shared.divergences.lock() {
         divergences.count += 1;
         divergences.at_state |= matches!(call.kind(), EffectKind::Database | EffectKind::Cache);
-        if divergences.reasons.len() < KEPT_DIVERGENCES {
-            divergences.reasons.push(reason.clone());
+        if divergences.kept.len() < KEPT_DIVERGENCES {
+            let operation = operation.clone();
+            let unrecorded = Some(Unrecorded {
+                operation,
+                call: call.clone(),
+            });
+            let reason = reason.clone();
+            divergences.kept.push(Divergence { reason, unrecorded });
         }
     }
     CliMessage::Diverged { id, reason }
@@ -711,12 +749,12 @@ mod tests {
         assert!(ran.peak_memory_bytes.is_some());
         control.shutdown();
         app.join().unwrap();
-        assert!(
-            server
-                .divergence_since(0)
-                .unwrap()
-                .contains("database SELECT 1")
-        );
+        let divergence = server.divergence_since(0).unwrap();
+        assert!(divergence.reason.contains("database SELECT 1"));
+        // The call itself reaches the CLI, so `port --answer` can name it.
+        let unrecorded = divergence.unrecorded.unwrap();
+        assert_eq!(unrecorded.operation, target.id);
+        assert_eq!(unrecorded.call.summary(), "database SELECT 1 []");
         assert!(server.diverged_at_state());
     }
 

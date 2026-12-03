@@ -60,7 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     writeln!(
         out,
         "{}",
-        json!({"seeded": calls, "divergence": server.divergence_since(0), "stalled": seeded.stalled})
+        json!({"seeded": calls, "divergence": server.divergence_since(0).map(|d| d.reason), "stalled": seeded.stalled})
     )?;
     control.shutdown();
     Ok(())

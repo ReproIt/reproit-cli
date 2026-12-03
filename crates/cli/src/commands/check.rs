@@ -1,6 +1,7 @@
 //! `reproit check`: replays kept checks (or the given captures) and compares
-//! each outcome with the expected one. It fails when a verdict is in
-//! `[check] block`, or when a check stayed `stale` for too many commits.
+//! each outcome with the expected one. It fails when a verdict is
+//! `diverged` or in `[check] block`, or when a check stayed `stale` for too
+//! many commits.
 
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -10,12 +11,20 @@ use reproit_record::limits::STALE_COMMITS;
 use reproit_record::{Capture, Label, Verdict};
 use serde::Serialize;
 
+use crate::answer::{self, Stop};
 use crate::app::{Replay, ReplayFlags};
 use crate::commands::print;
 use crate::config::Project;
 use crate::error::CliError;
 use crate::seeded;
 use crate::sink::{self, Source};
+
+/// The end of `reproit check --help`.
+pub const FAILS: &str = "Check fails (exit code 1) when a verdict is `diverged`, or when a \
+verdict is in `[check] block` in reproit.toml. The default list is `still_fails`, \
+`different_failure`, and `changed`. `diverged` always fails, whatever the list says: replay \
+met a call with no recording, so the result proves nothing. The output names the call and \
+prints the `reproit port <id> --answer <call_key> <file>` command that fills it in.";
 
 #[derive(clap::Args, Debug, Default, serde::Deserialize)]
 #[serde(default)]
@@ -43,6 +52,10 @@ pub struct CheckResult {
     /// The verdict comes from seeded replay against a real database.
     pub seeded: bool,
     pub blocks: bool,
+    /// The calls answered with `port --answer`: what the verdict assumes.
+    pub answered: Vec<String>,
+    /// The call where replay stopped, when it had no recording.
+    pub stopped_at: Option<Stop>,
 }
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
@@ -68,7 +81,9 @@ pub fn check_one(
     source: &Source,
     force_seeded: bool,
 ) -> Result<CheckResult, CliError> {
-    let (_, comparison, seeded) = decide(replay, capture, force_seeded)?;
+    let (end, comparison, seeded) = decide(replay, capture, force_seeded)?;
+    let port = answer::port_command(capture.id.as_str(), replay.sandbox);
+    let stopped_at = Stop::of(end.as_ref(), comparison.verdict, capture, &port);
     Ok(CheckResult {
         id: capture.id.to_string(),
         label: capture.label,
@@ -78,6 +93,8 @@ pub fn check_one(
         detail: comparison.detail,
         sandboxed: replay.sandbox,
         seeded,
+        answered: answer::answered(capture),
+        stopped_at,
     })
 }
 
@@ -99,9 +116,12 @@ pub fn decide(replay: &Replay, capture: &Capture, force_seeded: bool) -> Result<
     Ok((end, comparison, true))
 }
 
+/// `diverged` always blocks, whatever `[check] block` says: an unproven
+/// result must never pass (decision 178).
 fn blocks(project: &Project, verdict: Verdict, source: &Source) -> bool {
     let stale = |path| commits_since_change(&project.root, path).is_some_and(|c| c > STALE_COMMITS);
-    project.config.check.block.contains(&verdict)
+    verdict == Verdict::Diverged
+        || project.config.check.block.contains(&verdict)
         || matches!(source, Source::Kept(path) if verdict == Verdict::Stale && stale(path))
 }
 
@@ -131,12 +151,12 @@ pub fn selected(project: &Project, ids: &[String]) -> Result<Vec<(Capture, Sourc
 fn print_result(result: &CheckResult) {
     let mark = if result.blocks { "FAIL" } else { "ok" };
     let sandbox = sandbox_label(result.sandboxed);
-    let seeded = if result.seeded { " (seeded)" } else { "" };
-    let verdict = format!("{}{seeded}", result.verdict.as_str());
+    let verdict = answer::verdict_text(result.verdict, result.seeded, &result.answered);
     let (id, route) = (&result.id, &result.route);
     println!("{mark:<4} {verdict:<18} {id:<34} {route}{sandbox}");
     if result.verdict != Verdict::Same {
-        for line in result.detail.lines() {
+        let stop = result.stopped_at.iter().flat_map(Stop::lines);
+        for line in result.detail.lines().map(str::to_owned).chain(stop) {
             println!("       {line}");
         }
     }
