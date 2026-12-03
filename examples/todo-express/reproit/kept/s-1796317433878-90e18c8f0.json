@@ -1,73 +1,47 @@
 {
-  "captured_at_ms": 1796310628565,
+  "captured_at_ms": 1796317433878,
   "children": [],
   "expected": {
     "body": {
-      "encoding": "json",
-      "value": {
-        "error": "internal"
-      }
+      "encoding": "empty"
     },
-    "body_digest": "sha256:8acd0d1a380c34d55a6170f3c247776bdc73f79594bc557399aead5bb6e38f9b",
-    "error": {
-      "error_type": "TypeError",
-      "frame": "src/routes.ts:220",
-      "function": "downloadAttachment",
-      "message": "Cannot read properties of null (reading 'toLowerCase')",
-      "route": "GET /todos/:id/attachments/:aid"
-    },
-    "headers": [
-      [
-        "content-length",
-        "20"
-      ],
-      [
-        "content-type",
-        "application/json; charset=utf-8"
-      ],
-      [
-        "etag",
-        "W/\"14-PZ1IdupV6YVjQh16M4blr0ZihAI\""
-      ],
-      [
-        "x-powered-by",
-        "Express"
-      ]
-    ],
-    "status": 500
+    "body_digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "error": null,
+    "headers": [],
+    "status": 200
   },
-  "id": "f-1796310628565-168cf9203e",
-  "label": "failure",
+  "id": "s-1796317433878-90e18c8f0",
+  "label": "success",
   "ported": null,
   "prefix": [
     {
       "effects": [
         {
-          "at_us": 810905,
+          "at_us": 807932,
           "call": {
             "source": "wall"
           },
           "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
           "kind": "clock",
           "result": {
-            "ok": 1796310628324
+            "ok": 1796317433827
           },
           "seq": 0
         },
         {
-          "at_us": 811105,
+          "at_us": 808166,
           "call": {
-            "input_digest": "redacted-3a4fd9acdaa76535d7b63ceaa04c4612",
-            "key_digest": "redacted-543365eb4a44057fde8b2000825357b6",
+            "input_digest": "redacted-05f56a9fb345455984b072eeddec45cb",
+            "key_digest": "redacted-5acd028c256171157aa168f6c061699a",
             "op": "jwt_verify"
           },
-          "call_key": "sha256:62b3259f9facb445bd594f2a2eddb05d6700f0f06e2d0f11a3b40cf0f01bfd93",
+          "call_key": "sha256:9592bed17ec2776a481344e03fa7e847bfe245229ee036d7953061ea90a12afa",
           "kind": "crypto",
           "result": {
             "ok": {
               "claims": {
-                "exp": 1796314228,
-                "sid": "redacted-caf646e4867c3c60c176b04f5e90323b",
+                "exp": 1796321033,
+                "sid": "redacted-8de4acdfc02d62f7b271186f0c2b5d48",
                 "sub": "1"
               }
             }
@@ -75,14 +49,14 @@
           "seq": 1
         },
         {
-          "at_us": 812361,
+          "at_us": 809059,
           "call": {
             "args": [
-              "session:redacted-caf646e4867c3c60c176b04f5e90323b"
+              "session:redacted-8de4acdfc02d62f7b271186f0c2b5d48"
             ],
             "command": "GET"
           },
-          "call_key": "sha256:c9472e80c6690881ae99acb7d43bcea93d2662cf60ba59ea8f7410c5e07ac159",
+          "call_key": "sha256:2c972132fff2750ed76bba3759d5c67cd82e22db9a0343cc2d6a3768fe205f46",
           "kind": "cache",
           "result": {
             "ok": "1"
@@ -90,659 +64,30 @@
           "seq": 2
         },
         {
-          "at_us": 813972,
+          "at_us": 809137,
           "call": {
-            "params": [
-              1,
-              1
-            ],
-            "sql": "SELECT 1 FROM todos WHERE id = $2 AND user_id = $1"
+            "source": "wall"
           },
-          "call_key": "sha256:f6a14084f68938f0ec9ba3f70bb659dfeda311384ad4f429e0c8830b9ba20d9a",
-          "kind": "database",
+          "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+          "kind": "clock",
           "result": {
-            "ok": {
-              "command": "SELECT",
-              "fields": [
-                {
-                  "dataTypeID": 23,
-                  "name": "?column?"
-                }
-              ],
-              "origins": [
-                {
-                  "column": null,
-                  "name": "?column?",
-                  "table": null
-                }
-              ],
-              "rowCount": 1,
-              "rows": [
-                {
-                  "?column?": 1
-                }
-              ],
-              "server_version_num": 170011
-            }
+            "ok": 1796317433829
           },
           "seq": 3
         },
         {
-          "at_us": 814070,
-          "call": {
-            "api": "crypto.randomUUID",
-            "bytes": 16
-          },
-          "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
-          "kind": "random",
-          "result": {
-            "ok": "ba9364c95facd0e2501ee531660105a4"
-          },
-          "seq": 4
-        },
-        {
-          "at_us": 815309,
-          "call": {
-            "name": "AWS_PROFILE"
-          },
-          "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 5
-        },
-        {
-          "at_us": 815365,
-          "call": {
-            "name": "AWS_SHARED_CREDENTIALS_FILE"
-          },
-          "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 6
-        },
-        {
-          "at_us": 815399,
-          "call": {
-            "name": "HOME"
-          },
-          "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
-          "kind": "env",
-          "result": {
-            "ok": {
-              "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
-            }
-          },
-          "seq": 7
-        },
-        {
-          "at_us": 815493,
-          "call": {
-            "name": "USERPROFILE"
-          },
-          "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 8
-        },
-        {
-          "at_us": 815526,
-          "call": {
-            "name": "HOMEPATH"
-          },
-          "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 9
-        },
-        {
-          "at_us": 815556,
-          "call": {
-            "name": "HOMEDRIVE"
-          },
-          "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 10
-        },
-        {
-          "at_us": 815592,
-          "call": {
-            "name": "AWS_CONFIG_FILE"
-          },
-          "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 11
-        },
-        {
-          "at_us": 815618,
-          "call": {
-            "name": "HOME"
-          },
-          "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
-          "kind": "env",
-          "result": {
-            "ok": {
-              "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
-            }
-          },
-          "seq": 12
-        },
-        {
-          "at_us": 815701,
-          "call": {
-            "name": "USERPROFILE"
-          },
-          "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 13
-        },
-        {
-          "at_us": 815731,
-          "call": {
-            "name": "HOMEPATH"
-          },
-          "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 14
-        },
-        {
-          "at_us": 815762,
-          "call": {
-            "name": "HOMEDRIVE"
-          },
-          "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 15
-        },
-        {
-          "at_us": 815792,
-          "call": {
-            "name": "HOME"
-          },
-          "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
-          "kind": "env",
-          "result": {
-            "ok": {
-              "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
-            }
-          },
-          "seq": 16
-        },
-        {
-          "at_us": 815905,
-          "call": {
-            "name": "USERPROFILE"
-          },
-          "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 17
-        },
-        {
-          "at_us": 815935,
-          "call": {
-            "name": "HOMEPATH"
-          },
-          "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 18
-        },
-        {
-          "at_us": 815963,
-          "call": {
-            "name": "HOMEDRIVE"
-          },
-          "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 19
-        },
-        {
-          "at_us": 816044,
-          "call": {
-            "name": "AWS_PROFILE"
-          },
-          "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 20
-        },
-        {
-          "at_us": 816074,
-          "call": {
-            "name": "AWS_SHARED_CREDENTIALS_FILE"
-          },
-          "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 21
-        },
-        {
-          "at_us": 816101,
-          "call": {
-            "name": "HOME"
-          },
-          "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
-          "kind": "env",
-          "result": {
-            "ok": {
-              "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
-            }
-          },
-          "seq": 22
-        },
-        {
-          "at_us": 816181,
-          "call": {
-            "name": "USERPROFILE"
-          },
-          "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 23
-        },
-        {
-          "at_us": 816210,
-          "call": {
-            "name": "HOMEPATH"
-          },
-          "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 24
-        },
-        {
-          "at_us": 816237,
-          "call": {
-            "name": "HOMEDRIVE"
-          },
-          "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 25
-        },
-        {
-          "at_us": 816267,
-          "call": {
-            "name": "AWS_CONFIG_FILE"
-          },
-          "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 26
-        },
-        {
-          "at_us": 816291,
-          "call": {
-            "name": "HOME"
-          },
-          "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
-          "kind": "env",
-          "result": {
-            "ok": {
-              "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
-            }
-          },
-          "seq": 27
-        },
-        {
-          "at_us": 816370,
-          "call": {
-            "name": "USERPROFILE"
-          },
-          "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 28
-        },
-        {
-          "at_us": 816398,
-          "call": {
-            "name": "HOMEPATH"
-          },
-          "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 29
-        },
-        {
-          "at_us": 816428,
-          "call": {
-            "name": "HOMEDRIVE"
-          },
-          "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 30
-        },
-        {
-          "at_us": 816452,
-          "call": {
-            "name": "HOME"
-          },
-          "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
-          "kind": "env",
-          "result": {
-            "ok": {
-              "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
-            }
-          },
-          "seq": 31
-        },
-        {
-          "at_us": 816532,
-          "call": {
-            "name": "USERPROFILE"
-          },
-          "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 32
-        },
-        {
-          "at_us": 816561,
-          "call": {
-            "name": "HOMEPATH"
-          },
-          "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 33
-        },
-        {
-          "at_us": 816588,
-          "call": {
-            "name": "HOMEDRIVE"
-          },
-          "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 34
-        },
-        {
-          "at_us": 817314,
-          "call": {
-            "name": "AWS_EXECUTION_ENV"
-          },
-          "call_key": "sha256:a954c75a315200438de43bb2c5d0cb5a1a5278cb6d46e3504db9007684b39c1a",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 35
-        },
-        {
-          "at_us": 817390,
-          "call": {
-            "name": "AWS_LAMBDA_FUNCTION_NAME"
-          },
-          "call_key": "sha256:a7c610a7330e68ad6281b21e61b130e245311bfea35163f2fba83794832edbd8",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 36
-        },
-        {
-          "at_us": 817421,
-          "call": {
-            "name": "_X_AMZN_TRACE_ID"
-          },
-          "call_key": "sha256:5cbcee5872705c2f421d3033bc2e02429be9982611b0b8bed9c0dae38619681f",
-          "kind": "env",
-          "result": {
-            "error": "not_present"
-          },
-          "seq": 37
-        },
-        {
-          "at_us": 817471,
-          "call": {
-            "api": "crypto.randomUUID",
-            "bytes": 16
-          },
-          "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
-          "kind": "random",
-          "result": {
-            "ok": "f1b5da2f7ec45089961f60cf8868bee7"
-          },
-          "seq": 38
-        },
-        {
-          "at_us": 817540,
-          "call": {
-            "source": "wall"
-          },
-          "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
-          "kind": "clock",
-          "result": {
-            "ok": 1796310628331
-          },
-          "seq": 39
-        },
-        {
-          "at_us": 817548,
-          "call": {
-            "source": "wall"
-          },
-          "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
-          "kind": "clock",
-          "result": {
-            "ok": 1796310628331
-          },
-          "seq": 40
-        },
-        {
-          "at_us": 822060,
-          "call": {
-            "body": {
-              "encoding": "text",
-              "text": "hello attachment"
-            },
-            "headers": [
-              [
-                "amz-sdk-invocation-id",
-                "f1b5da2f-7ec4-4089-961f-60cf8868bee7"
-              ],
-              [
-                "amz-sdk-request",
-                "attempt=1; max=3"
-              ],
-              [
-                "authorization",
-                "AWS4-HMAC-SHA256 redacted-b782acdc19be15dfd5d5b7e7c16ecd74"
-              ],
-              [
-                "content-length",
-                "16"
-              ],
-              [
-                "content-type",
-                "text/plain"
-              ],
-              [
-                "host",
-                "minio.reproit.localhost"
-              ],
-              [
-                "user-agent",
-                "aws-sdk-js/3.1180.0 ua/2.1 os/darwin#25.1.0 lang/js md/nodejs#26.8.1 api/s3#3.1180.0 m/N,Z,b,U,E,e"
-              ],
-              [
-                "x-amz-checksum-crc32",
-                "o74SNw=="
-              ],
-              [
-                "x-amz-content-sha256",
-                "7fa36b95d5c98859ed72b4787f3c28b29eaa103970786755c9711cbb19be631c"
-              ],
-              [
-                "x-amz-date",
-                "20261203T151027Z"
-              ],
-              [
-                "x-amz-sdk-checksum-algorithm",
-                "CRC32"
-              ],
-              [
-                "x-amz-user-agent",
-                "aws-sdk-js/3.1180.0"
-              ]
-            ],
-            "method": "PUT",
-            "url": "http://redacted-e72af46d9f9bd3246d1cb2e9a4164b92.invalid/redacted-d8e4d6b43549da01dc001066cfab7417/todos/1/ba9364c9-5fac-40e2-901e-e531660105a4?x-id=PutObject"
-          },
-          "call_key": "sha256:00ad39b2cc7dadaadd4420bb3e6d2b3abbf4093339f263e8c69a29e20c685f9c",
-          "kind": "http",
-          "result": {
-            "ok": {
-              "body": {
-                "encoding": "empty"
-              },
-              "headers": [
-                [
-                  "accept-ranges",
-                  "bytes"
-                ],
-                [
-                  "content-length",
-                  "0"
-                ],
-                [
-                  "date",
-                  "Thu, 03 Dec 2026 15:10:28 GMT"
-                ],
-                [
-                  "etag",
-                  "\"2e02e3a2eeb1c71383e6a37610616b75\""
-                ],
-                [
-                  "server",
-                  "MinIO"
-                ],
-                [
-                  "strict-transport-security",
-                  "max-age=31536000; includeSubDomains"
-                ],
-                [
-                  "vary",
-                  "Origin, Accept-Encoding"
-                ],
-                [
-                  "x-amz-checksum-crc32",
-                  "o74SNw=="
-                ],
-                [
-                  "x-amz-checksum-type",
-                  "FULL_OBJECT"
-                ],
-                [
-                  "x-amz-id-2",
-                  "dd9025bab4ad464b049177c95eb6ebf374d3b3fd1af9251148b658df7ac2e3e8"
-                ],
-                [
-                  "x-amz-request-id",
-                  "18EDC6FFCB874231"
-                ],
-                [
-                  "x-content-type-options",
-                  "nosniff"
-                ],
-                [
-                  "x-ratelimit-limit",
-                  "1844"
-                ],
-                [
-                  "x-ratelimit-remaining",
-                  "1844"
-                ],
-                [
-                  "x-xss-protection",
-                  "1; mode=block"
-                ]
-              ],
-              "status": 200
-            }
-          },
-          "seq": 41
-        },
-        {
-          "at_us": 823342,
-          "call": {
-            "source": "wall"
-          },
-          "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
-          "kind": "clock",
-          "result": {
-            "ok": 1796310628337
-          },
-          "seq": 42
-        },
-        {
-          "at_us": 827554,
+          "at_us": 813815,
           "call": {
             "params": [
               1,
-              "todos/1/ba9364c9-5fac-40e2-901e-e531660105a4",
-              "text/plain",
-              16
+              "buy milk",
+              {
+                "$date": "2026-12-03T17:03:53.829Z"
+              }
             ],
-            "sql": "INSERT INTO attachments (todo_id, object_key, content_type, size) VALUES ($1, $2, $3, $4) RETURNING id"
+            "sql": "INSERT INTO todos (user_id, title, created_at) VALUES ($1, $2, $3) RETURNING id, user_id, title, done, created_at"
           },
-          "call_key": "sha256:9fc69fccd502629bcd822130012d30c121de34bdbbd9b47897f2fca9b71c2e05",
+          "call_key": "sha256:3f25654810831661712e97a666c0b0926e7dc80fd565954236a5685b62b64716",
           "kind": "database",
           "result": {
             "ok": {
@@ -751,32 +96,92 @@
                 {
                   "dataTypeID": 20,
                   "name": "id"
+                },
+                {
+                  "dataTypeID": 20,
+                  "name": "user_id"
+                },
+                {
+                  "dataTypeID": 25,
+                  "name": "title"
+                },
+                {
+                  "dataTypeID": 16,
+                  "name": "done"
+                },
+                {
+                  "dataTypeID": 1184,
+                  "name": "created_at"
                 }
               ],
               "origins": [
                 {
                   "column": "id",
                   "name": "id",
-                  "table": "attachments"
+                  "table": "todos"
+                },
+                {
+                  "column": "user_id",
+                  "name": "user_id",
+                  "table": "todos"
+                },
+                {
+                  "column": "title",
+                  "name": "title",
+                  "table": "todos"
+                },
+                {
+                  "column": "done",
+                  "name": "done",
+                  "table": "todos"
+                },
+                {
+                  "column": "created_at",
+                  "name": "created_at",
+                  "table": "todos"
                 }
               ],
               "rowCount": 1,
               "rows": [
                 {
-                  "id": "1"
+                  "created_at": {
+                    "$date_ms": 1796317433829
+                  },
+                  "done": false,
+                  "id": "1",
+                  "title": "buy milk",
+                  "user_id": "1"
                 }
               ],
               "server_version_num": 170011
             }
           },
-          "seq": 43
+          "seq": 4
+        },
+        {
+          "at_us": 815297,
+          "call": {
+            "args": [
+              "jobs",
+              "{\"job\":\"todo_created\",\"id\":\"h9/j0\",\"parent\":\"h9\",\"payload\":{\"type\":\"todo_created\",\"todo_id\":1,\"user_id\":1}}"
+            ],
+            "command": "LPUSH"
+          },
+          "call_key": "sha256:664cd936975147b9fa1fbe4f421dc2e60fca325f19687a513681a55aa278ddc8",
+          "kind": "cache",
+          "result": {
+            "ok": 1
+          },
+          "seq": 5
         }
       ],
-      "id": "h13",
+      "id": "h9",
       "input": {
         "body": {
-          "encoding": "text",
-          "text": "hello attachment"
+          "encoding": "json",
+          "value": {
+            "title": "buy milk"
+          }
         },
         "headers": [
           [
@@ -793,36 +198,38 @@
           ],
           [
             "authorization",
-            "Bearer redacted-3a4fd9acdaa76535d7b63ceaa04c4612"
+            "Bearer redacted-05f56a9fb345455984b072eeddec45cb"
           ],
           [
             "content-type",
-            "text/plain"
+            "application/json"
           ],
           [
             "content-length",
-            "16"
+            "20"
           ]
         ],
         "method": "POST",
-        "path": "/todos/1/attachments"
+        "path": "/todos"
       },
       "kind": "http",
-      "name": "POST /todos/:id/attachments",
+      "name": "POST /todos",
       "outcome": {
         "body": {
           "encoding": "json",
           "value": {
+            "created_at": "2026-12-03T17:03:53.829Z",
+            "done": false,
             "id": 1,
-            "size": 16
+            "title": "buy milk"
           }
         },
-        "body_digest": "sha256:fb490a4d15297bb6698f2b5ccecbe24e40ac73ecf9ab8df87338e5de09618ae8",
+        "body_digest": "sha256:8ad4cb143c315a20b21cce6d0151efe109472d0f6404f6012edabe847fd41de6",
         "error": null,
         "headers": [
           [
             "content-length",
-            "18"
+            "80"
           ],
           [
             "content-type",
@@ -830,7 +237,7 @@
           ],
           [
             "etag",
-            "W/\"12-l0gBnDAT7PYxEQS92enmedVRehU\""
+            "W/\"50-AXtdEDYsezGXZW9W2N2Auo/xfsg\""
           ],
           [
             "x-powered-by",
@@ -841,8 +248,8 @@
       },
       "parent": null,
       "span": {
-        "end_us": 827909,
-        "start_us": 810328
+        "end_us": 815573,
+        "start_us": 807045
       }
     }
   ],
@@ -850,13 +257,13 @@
     "state": "complete"
   },
   "request_id": null,
-  "revision": "cfbd4a635f33ca4424e8a341a47423850bb5c9d6",
+  "revision": "12b98d2c80751d968bc3d57a1882ae59c23c0c9e",
   "runtime": "node 26.8.1",
   "sdk_version": "0.1.0",
   "startup": {
     "effects": [
       {
-        "at_us": 156734,
+        "at_us": 265182,
         "call": {
           "name": "NO_DEPRECATION"
         },
@@ -868,7 +275,7 @@
         "seq": 0
       },
       {
-        "at_us": 157399,
+        "at_us": 265788,
         "call": {
           "name": "TRACE_DEPRECATION"
         },
@@ -880,7 +287,7 @@
         "seq": 1
       },
       {
-        "at_us": 160883,
+        "at_us": 271723,
         "call": {
           "name": "NODE_V8_COVERAGE"
         },
@@ -892,7 +299,7 @@
         "seq": 2
       },
       {
-        "at_us": 179296,
+        "at_us": 302765,
         "call": {
           "name": "NODE_V8_COVERAGE"
         },
@@ -904,7 +311,7 @@
         "seq": 3
       },
       {
-        "at_us": 179597,
+        "at_us": 303071,
         "call": {
           "name": "NO_DEPRECATION"
         },
@@ -916,7 +323,7 @@
         "seq": 4
       },
       {
-        "at_us": 179651,
+        "at_us": 303119,
         "call": {
           "name": "TRACE_DEPRECATION"
         },
@@ -928,7 +335,7 @@
         "seq": 5
       },
       {
-        "at_us": 193478,
+        "at_us": 316964,
         "call": {
           "name": "AWS_LAMBDA_NODEJS_NO_GLOBAL_AWSLAMBDA"
         },
@@ -940,7 +347,7 @@
         "seq": 6
       },
       {
-        "at_us": 193657,
+        "at_us": 317076,
         "call": {
           "name": "AWS_LAMBDA_BENCHMARK_MODE"
         },
@@ -952,7 +359,7 @@
         "seq": 7
       },
       {
-        "at_us": 211707,
+        "at_us": 338646,
         "call": {
           "name": "PORT"
         },
@@ -960,13 +367,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-4921994eec3aef6bda123d79bcca4a1f"
+            "value": "redacted-dd2f20e1d113808a0dd580da3eab2b66"
           }
         },
         "seq": 8
       },
       {
-        "at_us": 212122,
+        "at_us": 339033,
         "call": {
           "name": "EXAMPLE_CRASH_ROUTES"
         },
@@ -978,7 +385,7 @@
         "seq": 9
       },
       {
-        "at_us": 212167,
+        "at_us": 339074,
         "call": {
           "name": "DATABASE_URL"
         },
@@ -986,13 +393,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "postgres://redacted-3c0afdd3f0abe3b1c49e8d7fb350cbe2.invalid"
+            "value": "postgres://redacted-986a836371ccb655d649576c8145b0dc.invalid"
           }
         },
         "seq": 10
       },
       {
-        "at_us": 243570,
+        "at_us": 365576,
         "call": {
           "params": [],
           "sql": "\nCREATE TABLE IF NOT EXISTS users (\n  id BIGSERIAL PRIMARY KEY,\n  email TEXT NOT NULL UNIQUE,\n  password_hash TEXT NOT NULL,\n  created_at TIMESTAMPTZ NOT NULL\n);\nCREATE TABLE IF NOT EXISTS todos (\n  id BIGSERIAL PRIMARY KEY,\n  user_id BIGINT NOT NULL REFERENCES users(id),\n  title TEXT NOT NULL,\n  done BOOLEAN NOT NULL DEFAULT FALSE,\n  archived BOOLEAN NOT NULL DEFAULT FALSE,\n  created_at TIMESTAMPTZ NOT NULL\n);\nCREATE TABLE IF NOT EXISTS attachments (\n  id BIGSERIAL PRIMARY KEY,\n  todo_id BIGINT NOT NULL REFERENCES todos(id),\n  object_key TEXT NOT NULL,\n  content_type TEXT,\n  size BIGINT NOT NULL\n);\nCREATE TABLE IF NOT EXISTS coupons (code TEXT PRIMARY KEY, discount INTEGER);\nINSERT INTO coupons (code, discount) VALUES ('SAVE10', 10), ('SAVE20', 20), ('LEGACY', NULL), ('SPRING', NULL) ON CONFLICT (code) DO NOTHING;\nCREATE TABLE IF NOT EXISTS items (\n  id BIGSERIAL PRIMARY KEY,\n  name TEXT NOT NULL,\n  stock INTEGER NOT NULL\n);\nINSERT INTO items (id, name, stock)\nSELECT n, 'item ' || n, 1 FROM generate_series(1, 20) AS n\nON CONFLICT (id) DO NOTHING;\n"
@@ -1012,7 +419,7 @@
         "seq": 11
       },
       {
-        "at_us": 244379,
+        "at_us": 366343,
         "call": {
           "name": "REDIS_URL"
         },
@@ -1020,13 +427,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redis://redacted-77a73d857ec738226fdc6fe587f11711.invalid"
+            "value": "redis://redacted-c1f126e0a1d97b9c4a6b090a65de6592.invalid"
           }
         },
         "seq": 12
       },
       {
-        "at_us": 253767,
+        "at_us": 377465,
         "call": {
           "api": "crypto.randomBytes",
           "bytes": 4
@@ -1034,12 +441,12 @@
         "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
         "kind": "random",
         "result": {
-          "ok": "00ec7ad9"
+          "ok": "b9de5ed0"
         },
         "seq": 13
       },
       {
-        "at_us": 256790,
+        "at_us": 380397,
         "call": {
           "api": "crypto.randomBytes",
           "bytes": 4
@@ -1047,12 +454,12 @@
         "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
         "kind": "random",
         "result": {
-          "ok": "b71e1aab"
+          "ok": "ffa78c86"
         },
         "seq": 14
       },
       {
-        "at_us": 258145,
+        "at_us": 381943,
         "call": {
           "name": "S3_ENDPOINT"
         },
@@ -1060,13 +467,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "http://redacted-e72af46d9f9bd3246d1cb2e9a4164b92.invalid"
+            "value": "http://redacted-b7186f5114ec71a6e0eb0130d43cb3e4.invalid"
           }
         },
         "seq": 15
       },
       {
-        "at_us": 258384,
+        "at_us": 382211,
         "call": {
           "name": "S3_REGION"
         },
@@ -1080,7 +487,7 @@
         "seq": 16
       },
       {
-        "at_us": 258422,
+        "at_us": 382249,
         "call": {
           "name": "S3_ACCESS_KEY"
         },
@@ -1088,13 +495,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-feca24be92e36a57f9fa01dc4b51cc27"
+            "value": "redacted-770b17a2efa6ccffe2953551aad90ec7"
           }
         },
         "seq": 17
       },
       {
-        "at_us": 258527,
+        "at_us": 382352,
         "call": {
           "name": "S3_SECRET_KEY"
         },
@@ -1102,13 +509,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-1eccf7157aa97baf4b21e13bd90a7eaf"
+            "value": "redacted-599ad17ea48291d9f27484901ff27336"
           }
         },
         "seq": 18
       },
       {
-        "at_us": 258627,
+        "at_us": 382451,
         "call": {
           "name": "S3_BUCKET"
         },
@@ -1116,13 +523,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-d8e4d6b43549da01dc001066cfab7417"
+            "value": "redacted-6591be680f3e08d3edcee14c7f2d0724"
           }
         },
         "seq": 19
       },
       {
-        "at_us": 259146,
+        "at_us": 382891,
         "call": {
           "name": "AWS_SDK_JS_NODE_VERSION_SUPPORT_WARNING_DISABLED"
         },
@@ -1134,7 +541,7 @@
         "seq": 20
       },
       {
-        "at_us": 259376,
+        "at_us": 383108,
         "call": {
           "name": "AWS_DEFAULTS_MODE"
         },
@@ -1146,19 +553,19 @@
         "seq": 21
       },
       {
-        "at_us": 260437,
+        "at_us": 384151,
         "call": {
           "source": "wall"
         },
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
         "kind": "clock",
         "result": {
-          "ok": 1796310627774
+          "ok": 1796317433404
         },
         "seq": 22
       },
       {
-        "at_us": 262877,
+        "at_us": 386479,
         "call": {
           "name": "AWS_PROFILE"
         },
@@ -1170,7 +577,7 @@
         "seq": 23
       },
       {
-        "at_us": 263012,
+        "at_us": 386567,
         "call": {
           "name": "AWS_SHARED_CREDENTIALS_FILE"
         },
@@ -1182,7 +589,7 @@
         "seq": 24
       },
       {
-        "at_us": 263070,
+        "at_us": 386623,
         "call": {
           "name": "HOME"
         },
@@ -1190,13 +597,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 25
       },
       {
-        "at_us": 263188,
+        "at_us": 386741,
         "call": {
           "name": "USERPROFILE"
         },
@@ -1208,7 +615,7 @@
         "seq": 26
       },
       {
-        "at_us": 263222,
+        "at_us": 386774,
         "call": {
           "name": "HOMEPATH"
         },
@@ -1220,7 +627,7 @@
         "seq": 27
       },
       {
-        "at_us": 263253,
+        "at_us": 386805,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -1232,7 +639,7 @@
         "seq": 28
       },
       {
-        "at_us": 263300,
+        "at_us": 386853,
         "call": {
           "name": "AWS_CONFIG_FILE"
         },
@@ -1244,7 +651,7 @@
         "seq": 29
       },
       {
-        "at_us": 263331,
+        "at_us": 386882,
         "call": {
           "name": "HOME"
         },
@@ -1252,13 +659,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 30
       },
       {
-        "at_us": 263418,
+        "at_us": 386969,
         "call": {
           "name": "USERPROFILE"
         },
@@ -1270,7 +677,7 @@
         "seq": 31
       },
       {
-        "at_us": 263448,
+        "at_us": 387004,
         "call": {
           "name": "HOMEPATH"
         },
@@ -1282,7 +689,7 @@
         "seq": 32
       },
       {
-        "at_us": 263477,
+        "at_us": 387032,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -1294,7 +701,7 @@
         "seq": 33
       },
       {
-        "at_us": 263510,
+        "at_us": 387061,
         "call": {
           "name": "HOME"
         },
@@ -1302,13 +709,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 34
       },
       {
-        "at_us": 263597,
+        "at_us": 387144,
         "call": {
           "name": "USERPROFILE"
         },
@@ -1320,7 +727,7 @@
         "seq": 35
       },
       {
-        "at_us": 263627,
+        "at_us": 387174,
         "call": {
           "name": "HOMEPATH"
         },
@@ -1332,7 +739,7 @@
         "seq": 36
       },
       {
-        "at_us": 263657,
+        "at_us": 387204,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -1344,7 +751,7 @@
         "seq": 37
       },
       {
-        "at_us": 264041,
+        "at_us": 387581,
         "call": {
           "name": "AWS_PROFILE"
         },
@@ -1356,7 +763,7 @@
         "seq": 38
       },
       {
-        "at_us": 264074,
+        "at_us": 387614,
         "call": {
           "name": "AWS_SHARED_CREDENTIALS_FILE"
         },
@@ -1368,7 +775,7 @@
         "seq": 39
       },
       {
-        "at_us": 264104,
+        "at_us": 387642,
         "call": {
           "name": "HOME"
         },
@@ -1376,13 +783,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 40
       },
       {
-        "at_us": 264190,
+        "at_us": 387725,
         "call": {
           "name": "USERPROFILE"
         },
@@ -1394,7 +801,7 @@
         "seq": 41
       },
       {
-        "at_us": 264221,
+        "at_us": 387755,
         "call": {
           "name": "HOMEPATH"
         },
@@ -1406,7 +813,7 @@
         "seq": 42
       },
       {
-        "at_us": 264251,
+        "at_us": 387791,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -1418,7 +825,7 @@
         "seq": 43
       },
       {
-        "at_us": 264287,
+        "at_us": 387822,
         "call": {
           "name": "AWS_CONFIG_FILE"
         },
@@ -1430,7 +837,7 @@
         "seq": 44
       },
       {
-        "at_us": 264313,
+        "at_us": 387848,
         "call": {
           "name": "HOME"
         },
@@ -1438,13 +845,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 45
       },
       {
-        "at_us": 264399,
+        "at_us": 387930,
         "call": {
           "name": "USERPROFILE"
         },
@@ -1456,7 +863,7 @@
         "seq": 46
       },
       {
-        "at_us": 264429,
+        "at_us": 387960,
         "call": {
           "name": "HOMEPATH"
         },
@@ -1468,7 +875,7 @@
         "seq": 47
       },
       {
-        "at_us": 264457,
+        "at_us": 387989,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -1480,7 +887,7 @@
         "seq": 48
       },
       {
-        "at_us": 264484,
+        "at_us": 388016,
         "call": {
           "name": "HOME"
         },
@@ -1488,13 +895,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 49
       },
       {
-        "at_us": 264569,
+        "at_us": 388139,
         "call": {
           "name": "USERPROFILE"
         },
@@ -1506,7 +913,7 @@
         "seq": 50
       },
       {
-        "at_us": 264600,
+        "at_us": 388183,
         "call": {
           "name": "HOMEPATH"
         },
@@ -1518,7 +925,7 @@
         "seq": 51
       },
       {
-        "at_us": 264629,
+        "at_us": 388221,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -1530,7 +937,7 @@
         "seq": 52
       },
       {
-        "at_us": 264804,
+        "at_us": 388411,
         "call": {
           "name": "AWS_PROFILE"
         },
@@ -1542,7 +949,7 @@
         "seq": 53
       },
       {
-        "at_us": 264835,
+        "at_us": 388447,
         "call": {
           "name": "AWS_SHARED_CREDENTIALS_FILE"
         },
@@ -1554,7 +961,7 @@
         "seq": 54
       },
       {
-        "at_us": 264864,
+        "at_us": 388480,
         "call": {
           "name": "HOME"
         },
@@ -1562,13 +969,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 55
       },
       {
-        "at_us": 264948,
+        "at_us": 388605,
         "call": {
           "name": "USERPROFILE"
         },
@@ -1580,7 +987,7 @@
         "seq": 56
       },
       {
-        "at_us": 264978,
+        "at_us": 388646,
         "call": {
           "name": "HOMEPATH"
         },
@@ -1592,7 +999,7 @@
         "seq": 57
       },
       {
-        "at_us": 265006,
+        "at_us": 388680,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -1604,7 +1011,7 @@
         "seq": 58
       },
       {
-        "at_us": 265037,
+        "at_us": 388717,
         "call": {
           "name": "AWS_CONFIG_FILE"
         },
@@ -1616,7 +1023,7 @@
         "seq": 59
       },
       {
-        "at_us": 265063,
+        "at_us": 388746,
         "call": {
           "name": "HOME"
         },
@@ -1624,13 +1031,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 60
       },
       {
-        "at_us": 265149,
+        "at_us": 388839,
         "call": {
           "name": "USERPROFILE"
         },
@@ -1642,7 +1049,7 @@
         "seq": 61
       },
       {
-        "at_us": 265179,
+        "at_us": 388874,
         "call": {
           "name": "HOMEPATH"
         },
@@ -1654,7 +1061,7 @@
         "seq": 62
       },
       {
-        "at_us": 265211,
+        "at_us": 388905,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -1666,7 +1073,7 @@
         "seq": 63
       },
       {
-        "at_us": 265238,
+        "at_us": 388934,
         "call": {
           "name": "HOME"
         },
@@ -1674,13 +1081,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 64
       },
       {
-        "at_us": 265321,
+        "at_us": 389020,
         "call": {
           "name": "USERPROFILE"
         },
@@ -1692,7 +1099,7 @@
         "seq": 65
       },
       {
-        "at_us": 265351,
+        "at_us": 389052,
         "call": {
           "name": "HOMEPATH"
         },
@@ -1704,7 +1111,7 @@
         "seq": 66
       },
       {
-        "at_us": 265379,
+        "at_us": 389082,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -1716,7 +1123,7 @@
         "seq": 67
       },
       {
-        "at_us": 265595,
+        "at_us": 389318,
         "call": {
           "name": "AWS_PROFILE"
         },
@@ -1728,7 +1135,7 @@
         "seq": 68
       },
       {
-        "at_us": 265625,
+        "at_us": 389351,
         "call": {
           "name": "AWS_SHARED_CREDENTIALS_FILE"
         },
@@ -1740,7 +1147,7 @@
         "seq": 69
       },
       {
-        "at_us": 265653,
+        "at_us": 389380,
         "call": {
           "name": "HOME"
         },
@@ -1748,13 +1155,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 70
       },
       {
-        "at_us": 265735,
+        "at_us": 389468,
         "call": {
           "name": "USERPROFILE"
         },
@@ -1766,7 +1173,7 @@
         "seq": 71
       },
       {
-        "at_us": 265765,
+        "at_us": 389535,
         "call": {
           "name": "HOMEPATH"
         },
@@ -1778,7 +1185,7 @@
         "seq": 72
       },
       {
-        "at_us": 265797,
+        "at_us": 389565,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -1790,7 +1197,7 @@
         "seq": 73
       },
       {
-        "at_us": 265826,
+        "at_us": 389597,
         "call": {
           "name": "AWS_CONFIG_FILE"
         },
@@ -1802,7 +1209,7 @@
         "seq": 74
       },
       {
-        "at_us": 265851,
+        "at_us": 389623,
         "call": {
           "name": "HOME"
         },
@@ -1810,13 +1217,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 75
       },
       {
-        "at_us": 265931,
+        "at_us": 389708,
         "call": {
           "name": "USERPROFILE"
         },
@@ -1828,7 +1235,7 @@
         "seq": 76
       },
       {
-        "at_us": 265960,
+        "at_us": 389738,
         "call": {
           "name": "HOMEPATH"
         },
@@ -1840,7 +1247,7 @@
         "seq": 77
       },
       {
-        "at_us": 265987,
+        "at_us": 389767,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -1852,7 +1259,7 @@
         "seq": 78
       },
       {
-        "at_us": 266014,
+        "at_us": 389794,
         "call": {
           "name": "HOME"
         },
@@ -1860,13 +1267,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 79
       },
       {
-        "at_us": 266096,
+        "at_us": 389878,
         "call": {
           "name": "USERPROFILE"
         },
@@ -1878,7 +1285,7 @@
         "seq": 80
       },
       {
-        "at_us": 266125,
+        "at_us": 389911,
         "call": {
           "name": "HOMEPATH"
         },
@@ -1890,7 +1297,7 @@
         "seq": 81
       },
       {
-        "at_us": 266152,
+        "at_us": 389940,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -1902,7 +1309,7 @@
         "seq": 82
       },
       {
-        "at_us": 266312,
+        "at_us": 390116,
         "call": {
           "name": "AWS_PROFILE"
         },
@@ -1914,7 +1321,7 @@
         "seq": 83
       },
       {
-        "at_us": 266344,
+        "at_us": 390148,
         "call": {
           "name": "AWS_SHARED_CREDENTIALS_FILE"
         },
@@ -1926,7 +1333,7 @@
         "seq": 84
       },
       {
-        "at_us": 266372,
+        "at_us": 390177,
         "call": {
           "name": "HOME"
         },
@@ -1934,13 +1341,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 85
       },
       {
-        "at_us": 266458,
+        "at_us": 390269,
         "call": {
           "name": "USERPROFILE"
         },
@@ -1952,7 +1359,7 @@
         "seq": 86
       },
       {
-        "at_us": 266487,
+        "at_us": 390299,
         "call": {
           "name": "HOMEPATH"
         },
@@ -1964,7 +1371,7 @@
         "seq": 87
       },
       {
-        "at_us": 266514,
+        "at_us": 390328,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -1976,7 +1383,7 @@
         "seq": 88
       },
       {
-        "at_us": 266543,
+        "at_us": 390388,
         "call": {
           "name": "AWS_CONFIG_FILE"
         },
@@ -1988,7 +1395,7 @@
         "seq": 89
       },
       {
-        "at_us": 266568,
+        "at_us": 390438,
         "call": {
           "name": "HOME"
         },
@@ -1996,13 +1403,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 90
       },
       {
-        "at_us": 266650,
+        "at_us": 390578,
         "call": {
           "name": "USERPROFILE"
         },
@@ -2014,7 +1421,7 @@
         "seq": 91
       },
       {
-        "at_us": 266680,
+        "at_us": 390616,
         "call": {
           "name": "HOMEPATH"
         },
@@ -2026,7 +1433,7 @@
         "seq": 92
       },
       {
-        "at_us": 266708,
+        "at_us": 390645,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -2038,7 +1445,7 @@
         "seq": 93
       },
       {
-        "at_us": 266735,
+        "at_us": 390672,
         "call": {
           "name": "HOME"
         },
@@ -2046,13 +1453,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 94
       },
       {
-        "at_us": 266815,
+        "at_us": 390757,
         "call": {
           "name": "USERPROFILE"
         },
@@ -2064,7 +1471,7 @@
         "seq": 95
       },
       {
-        "at_us": 266843,
+        "at_us": 390786,
         "call": {
           "name": "HOMEPATH"
         },
@@ -2076,7 +1483,7 @@
         "seq": 96
       },
       {
-        "at_us": 266871,
+        "at_us": 390813,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -2088,7 +1495,7 @@
         "seq": 97
       },
       {
-        "at_us": 268069,
+        "at_us": 392030,
         "call": {
           "name": "AWS_PROFILE"
         },
@@ -2100,7 +1507,7 @@
         "seq": 98
       },
       {
-        "at_us": 268114,
+        "at_us": 392084,
         "call": {
           "name": "AWS_SHARED_CREDENTIALS_FILE"
         },
@@ -2112,7 +1519,7 @@
         "seq": 99
       },
       {
-        "at_us": 268148,
+        "at_us": 392120,
         "call": {
           "name": "HOME"
         },
@@ -2120,13 +1527,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 100
       },
       {
-        "at_us": 268235,
+        "at_us": 392223,
         "call": {
           "name": "USERPROFILE"
         },
@@ -2138,7 +1545,7 @@
         "seq": 101
       },
       {
-        "at_us": 268265,
+        "at_us": 392260,
         "call": {
           "name": "HOMEPATH"
         },
@@ -2150,7 +1557,7 @@
         "seq": 102
       },
       {
-        "at_us": 268294,
+        "at_us": 392293,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -2162,7 +1569,7 @@
         "seq": 103
       },
       {
-        "at_us": 268330,
+        "at_us": 392329,
         "call": {
           "name": "AWS_CONFIG_FILE"
         },
@@ -2174,7 +1581,7 @@
         "seq": 104
       },
       {
-        "at_us": 268355,
+        "at_us": 392357,
         "call": {
           "name": "HOME"
         },
@@ -2182,13 +1589,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 105
       },
       {
-        "at_us": 268436,
+        "at_us": 392446,
         "call": {
           "name": "USERPROFILE"
         },
@@ -2200,7 +1607,7 @@
         "seq": 106
       },
       {
-        "at_us": 268466,
+        "at_us": 392477,
         "call": {
           "name": "HOMEPATH"
         },
@@ -2212,7 +1619,7 @@
         "seq": 107
       },
       {
-        "at_us": 268493,
+        "at_us": 392507,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -2224,7 +1631,7 @@
         "seq": 108
       },
       {
-        "at_us": 268519,
+        "at_us": 392535,
         "call": {
           "name": "HOME"
         },
@@ -2232,13 +1639,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 109
       },
       {
-        "at_us": 268600,
+        "at_us": 392648,
         "call": {
           "name": "USERPROFILE"
         },
@@ -2250,7 +1657,7 @@
         "seq": 110
       },
       {
-        "at_us": 268629,
+        "at_us": 392683,
         "call": {
           "name": "HOMEPATH"
         },
@@ -2262,7 +1669,7 @@
         "seq": 111
       },
       {
-        "at_us": 268657,
+        "at_us": 392717,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -2274,7 +1681,7 @@
         "seq": 112
       },
       {
-        "at_us": 270221,
+        "at_us": 394639,
         "call": {
           "name": "AWS_EXECUTION_ENV"
         },
@@ -2286,7 +1693,7 @@
         "seq": 113
       },
       {
-        "at_us": 270445,
+        "at_us": 394890,
         "call": {
           "name": "AWS_MAX_ATTEMPTS"
         },
@@ -2298,7 +1705,7 @@
         "seq": 114
       },
       {
-        "at_us": 270496,
+        "at_us": 394955,
         "call": {
           "name": "AWS_PROFILE"
         },
@@ -2310,7 +1717,7 @@
         "seq": 115
       },
       {
-        "at_us": 270532,
+        "at_us": 394987,
         "call": {
           "name": "AWS_SHARED_CREDENTIALS_FILE"
         },
@@ -2322,7 +1729,7 @@
         "seq": 116
       },
       {
-        "at_us": 270563,
+        "at_us": 395022,
         "call": {
           "name": "HOME"
         },
@@ -2330,13 +1737,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 117
       },
       {
-        "at_us": 270656,
+        "at_us": 395126,
         "call": {
           "name": "USERPROFILE"
         },
@@ -2348,7 +1755,7 @@
         "seq": 118
       },
       {
-        "at_us": 270687,
+        "at_us": 395156,
         "call": {
           "name": "HOMEPATH"
         },
@@ -2360,7 +1767,7 @@
         "seq": 119
       },
       {
-        "at_us": 270719,
+        "at_us": 395187,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -2372,7 +1779,7 @@
         "seq": 120
       },
       {
-        "at_us": 270752,
+        "at_us": 395222,
         "call": {
           "name": "AWS_CONFIG_FILE"
         },
@@ -2384,7 +1791,7 @@
         "seq": 121
       },
       {
-        "at_us": 270780,
+        "at_us": 395251,
         "call": {
           "name": "HOME"
         },
@@ -2392,13 +1799,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 122
       },
       {
-        "at_us": 270867,
+        "at_us": 395335,
         "call": {
           "name": "USERPROFILE"
         },
@@ -2410,7 +1817,7 @@
         "seq": 123
       },
       {
-        "at_us": 270898,
+        "at_us": 395365,
         "call": {
           "name": "HOMEPATH"
         },
@@ -2422,7 +1829,7 @@
         "seq": 124
       },
       {
-        "at_us": 270928,
+        "at_us": 395415,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -2434,7 +1841,7 @@
         "seq": 125
       },
       {
-        "at_us": 270959,
+        "at_us": 395442,
         "call": {
           "name": "HOME"
         },
@@ -2442,13 +1849,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 126
       },
       {
-        "at_us": 271042,
+        "at_us": 395522,
         "call": {
           "name": "USERPROFILE"
         },
@@ -2460,7 +1867,7 @@
         "seq": 127
       },
       {
-        "at_us": 271072,
+        "at_us": 395551,
         "call": {
           "name": "HOMEPATH"
         },
@@ -2472,7 +1879,7 @@
         "seq": 128
       },
       {
-        "at_us": 271099,
+        "at_us": 395578,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -2484,7 +1891,7 @@
         "seq": 129
       },
       {
-        "at_us": 271169,
+        "at_us": 395647,
         "call": {
           "name": "AWS_RETRY_MODE"
         },
@@ -2496,7 +1903,7 @@
         "seq": 130
       },
       {
-        "at_us": 271214,
+        "at_us": 395690,
         "call": {
           "name": "AWS_PROFILE"
         },
@@ -2508,7 +1915,7 @@
         "seq": 131
       },
       {
-        "at_us": 271243,
+        "at_us": 395719,
         "call": {
           "name": "AWS_SHARED_CREDENTIALS_FILE"
         },
@@ -2520,7 +1927,7 @@
         "seq": 132
       },
       {
-        "at_us": 271270,
+        "at_us": 395746,
         "call": {
           "name": "HOME"
         },
@@ -2528,13 +1935,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 133
       },
       {
-        "at_us": 271350,
+        "at_us": 395825,
         "call": {
           "name": "USERPROFILE"
         },
@@ -2546,7 +1953,7 @@
         "seq": 134
       },
       {
-        "at_us": 271379,
+        "at_us": 395853,
         "call": {
           "name": "HOMEPATH"
         },
@@ -2558,7 +1965,7 @@
         "seq": 135
       },
       {
-        "at_us": 271407,
+        "at_us": 395880,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -2570,7 +1977,7 @@
         "seq": 136
       },
       {
-        "at_us": 271436,
+        "at_us": 395909,
         "call": {
           "name": "AWS_CONFIG_FILE"
         },
@@ -2582,7 +1989,7 @@
         "seq": 137
       },
       {
-        "at_us": 271461,
+        "at_us": 395934,
         "call": {
           "name": "HOME"
         },
@@ -2590,13 +1997,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 138
       },
       {
-        "at_us": 271541,
+        "at_us": 396014,
         "call": {
           "name": "USERPROFILE"
         },
@@ -2608,7 +2015,7 @@
         "seq": 139
       },
       {
-        "at_us": 271570,
+        "at_us": 396042,
         "call": {
           "name": "HOMEPATH"
         },
@@ -2620,7 +2027,7 @@
         "seq": 140
       },
       {
-        "at_us": 271602,
+        "at_us": 396069,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -2632,7 +2039,7 @@
         "seq": 141
       },
       {
-        "at_us": 271628,
+        "at_us": 396094,
         "call": {
           "name": "HOME"
         },
@@ -2640,13 +2047,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 142
       },
       {
-        "at_us": 271711,
+        "at_us": 396173,
         "call": {
           "name": "USERPROFILE"
         },
@@ -2658,7 +2065,7 @@
         "seq": 143
       },
       {
-        "at_us": 271741,
+        "at_us": 396201,
         "call": {
           "name": "HOMEPATH"
         },
@@ -2670,7 +2077,7 @@
         "seq": 144
       },
       {
-        "at_us": 271768,
+        "at_us": 396228,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -2682,7 +2089,7 @@
         "seq": 145
       },
       {
-        "at_us": 271921,
+        "at_us": 396398,
         "call": {
           "name": "AWS_SDK_UA_APP_ID"
         },
@@ -2694,7 +2101,7 @@
         "seq": 146
       },
       {
-        "at_us": 271966,
+        "at_us": 396441,
         "call": {
           "name": "AWS_PROFILE"
         },
@@ -2706,7 +2113,7 @@
         "seq": 147
       },
       {
-        "at_us": 271996,
+        "at_us": 396470,
         "call": {
           "name": "AWS_SHARED_CREDENTIALS_FILE"
         },
@@ -2718,7 +2125,7 @@
         "seq": 148
       },
       {
-        "at_us": 272023,
+        "at_us": 396498,
         "call": {
           "name": "HOME"
         },
@@ -2726,13 +2133,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 149
       },
       {
-        "at_us": 272104,
+        "at_us": 396578,
         "call": {
           "name": "USERPROFILE"
         },
@@ -2744,7 +2151,7 @@
         "seq": 150
       },
       {
-        "at_us": 272138,
+        "at_us": 396606,
         "call": {
           "name": "HOMEPATH"
         },
@@ -2756,7 +2163,7 @@
         "seq": 151
       },
       {
-        "at_us": 272166,
+        "at_us": 396633,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -2768,7 +2175,7 @@
         "seq": 152
       },
       {
-        "at_us": 272196,
+        "at_us": 396662,
         "call": {
           "name": "AWS_CONFIG_FILE"
         },
@@ -2780,7 +2187,7 @@
         "seq": 153
       },
       {
-        "at_us": 272220,
+        "at_us": 396686,
         "call": {
           "name": "HOME"
         },
@@ -2788,13 +2195,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 154
       },
       {
-        "at_us": 272300,
+        "at_us": 396764,
         "call": {
           "name": "USERPROFILE"
         },
@@ -2806,7 +2213,7 @@
         "seq": 155
       },
       {
-        "at_us": 272329,
+        "at_us": 396792,
         "call": {
           "name": "HOMEPATH"
         },
@@ -2818,7 +2225,7 @@
         "seq": 156
       },
       {
-        "at_us": 272356,
+        "at_us": 396819,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -2830,7 +2237,7 @@
         "seq": 157
       },
       {
-        "at_us": 272382,
+        "at_us": 396844,
         "call": {
           "name": "HOME"
         },
@@ -2838,13 +2245,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 158
       },
       {
-        "at_us": 272462,
+        "at_us": 396924,
         "call": {
           "name": "USERPROFILE"
         },
@@ -2856,7 +2263,7 @@
         "seq": 159
       },
       {
-        "at_us": 272495,
+        "at_us": 396952,
         "call": {
           "name": "HOMEPATH"
         },
@@ -2868,7 +2275,7 @@
         "seq": 160
       },
       {
-        "at_us": 272523,
+        "at_us": 396979,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -2880,7 +2287,7 @@
         "seq": 161
       },
       {
-        "at_us": 272670,
+        "at_us": 397124,
         "call": {
           "name": "AWS_LAMBDA_FUNCTION_NAME"
         },
@@ -2892,7 +2299,7 @@
         "seq": 162
       },
       {
-        "at_us": 272701,
+        "at_us": 397154,
         "call": {
           "name": "_X_AMZN_TRACE_ID"
         },
@@ -2904,7 +2311,7 @@
         "seq": 163
       },
       {
-        "at_us": 272978,
+        "at_us": 397445,
         "call": {
           "api": "crypto.randomUUID",
           "bytes": 16
@@ -2912,12 +2319,12 @@
         "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
         "kind": "random",
         "result": {
-          "ok": "439d0202512af7093f6bde31ea0b34ed"
+          "ok": "da1429f67c854a4717a3d7c99dc015a4"
         },
         "seq": 164
       },
       {
-        "at_us": 273262,
+        "at_us": 397702,
         "call": {
           "name": "AWS_PROFILE"
         },
@@ -2929,7 +2336,7 @@
         "seq": 165
       },
       {
-        "at_us": 273295,
+        "at_us": 397734,
         "call": {
           "name": "AWS_SHARED_CREDENTIALS_FILE"
         },
@@ -2941,7 +2348,7 @@
         "seq": 166
       },
       {
-        "at_us": 273324,
+        "at_us": 397761,
         "call": {
           "name": "HOME"
         },
@@ -2949,13 +2356,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 167
       },
       {
-        "at_us": 273407,
+        "at_us": 397842,
         "call": {
           "name": "USERPROFILE"
         },
@@ -2967,7 +2374,7 @@
         "seq": 168
       },
       {
-        "at_us": 273436,
+        "at_us": 397870,
         "call": {
           "name": "HOMEPATH"
         },
@@ -2979,7 +2386,7 @@
         "seq": 169
       },
       {
-        "at_us": 273464,
+        "at_us": 397897,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -2991,7 +2398,7 @@
         "seq": 170
       },
       {
-        "at_us": 273525,
+        "at_us": 397951,
         "call": {
           "name": "AWS_CONFIG_FILE"
         },
@@ -3003,7 +2410,7 @@
         "seq": 171
       },
       {
-        "at_us": 273550,
+        "at_us": 397976,
         "call": {
           "name": "HOME"
         },
@@ -3011,13 +2418,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 172
       },
       {
-        "at_us": 273631,
+        "at_us": 398056,
         "call": {
           "name": "USERPROFILE"
         },
@@ -3029,7 +2436,7 @@
         "seq": 173
       },
       {
-        "at_us": 273661,
+        "at_us": 398085,
         "call": {
           "name": "HOMEPATH"
         },
@@ -3041,7 +2448,7 @@
         "seq": 174
       },
       {
-        "at_us": 273692,
+        "at_us": 398113,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -3053,7 +2460,7 @@
         "seq": 175
       },
       {
-        "at_us": 273719,
+        "at_us": 398139,
         "call": {
           "name": "HOME"
         },
@@ -3061,13 +2468,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-7a1ae47b3f05fba731a78523f938a112"
+            "value": "redacted-71c0dc86dac420a09c2b839dd0ef5e6a"
           }
         },
         "seq": 176
       },
       {
-        "at_us": 273801,
+        "at_us": 398222,
         "call": {
           "name": "USERPROFILE"
         },
@@ -3079,7 +2486,7 @@
         "seq": 177
       },
       {
-        "at_us": 273830,
+        "at_us": 398251,
         "call": {
           "name": "HOMEPATH"
         },
@@ -3091,7 +2498,7 @@
         "seq": 178
       },
       {
-        "at_us": 273857,
+        "at_us": 398278,
         "call": {
           "name": "HOMEDRIVE"
         },
@@ -3103,31 +2510,31 @@
         "seq": 179
       },
       {
-        "at_us": 273926,
+        "at_us": 398359,
         "call": {
           "source": "wall"
         },
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
         "kind": "clock",
         "result": {
-          "ok": 1796310627787
+          "ok": 1796317433418
         },
         "seq": 180
       },
       {
-        "at_us": 273942,
+        "at_us": 398376,
         "call": {
           "source": "wall"
         },
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
         "kind": "clock",
         "result": {
-          "ok": 1796310627787
+          "ok": 1796317433418
         },
         "seq": 181
       },
       {
-        "at_us": 289061,
+        "at_us": 412996,
         "call": {
           "body": {
             "encoding": "empty"
@@ -3135,7 +2542,7 @@
           "headers": [
             [
               "amz-sdk-invocation-id",
-              "439d0202-512a-4709-bf6b-de31ea0b34ed"
+              "da1429f6-7c85-4a47-97a3-d7c99dc015a4"
             ],
             [
               "amz-sdk-request",
@@ -3143,7 +2550,7 @@
             ],
             [
               "authorization",
-              "AWS4-HMAC-SHA256 redacted-f773efb3faeec34cc12f1afa84d41482"
+              "AWS4-HMAC-SHA256 redacted-a80bb342db89167dba5a69364dffd6e3"
             ],
             [
               "content-type",
@@ -3163,7 +2570,7 @@
             ],
             [
               "x-amz-date",
-              "20261203T151027Z"
+              "20261203T170353Z"
             ],
             [
               "x-amz-user-agent",
@@ -3171,9 +2578,9 @@
             ]
           ],
           "method": "PUT",
-          "url": "http://redacted-e72af46d9f9bd3246d1cb2e9a4164b92.invalid/redacted-d8e4d6b43549da01dc001066cfab7417/"
+          "url": "http://redacted-b7186f5114ec71a6e0eb0130d43cb3e4.invalid/redacted-6591be680f3e08d3edcee14c7f2d0724/"
         },
-        "call_key": "sha256:b67c415ac00bba2b53de7ea5df99b1f18080b825f567305c4d822136e344a9ed",
+        "call_key": "sha256:91180de2ef4df1c591a7cf64e4b001219f0271a3cc6bd3f82633257ff73a1718",
         "kind": "http",
         "result": {
           "ok": {
@@ -3191,11 +2598,11 @@
               ],
               [
                 "date",
-                "Thu, 03 Dec 2026 15:10:27 GMT"
+                "Thu, 03 Dec 2026 17:03:53 GMT"
               ],
               [
                 "location",
-                "/redacted-d8e4d6b43549da01dc001066cfab7417"
+                "/redacted-6591be680f3e08d3edcee14c7f2d0724"
               ],
               [
                 "server",
@@ -3215,7 +2622,7 @@
               ],
               [
                 "x-amz-request-id",
-                "18EDC6FFABAF7A8F"
+                "18EDCD303B502278"
               ],
               [
                 "x-content-type-options",
@@ -3223,11 +2630,11 @@
               ],
               [
                 "x-ratelimit-limit",
-                "1844"
+                "1819"
               ],
               [
                 "x-ratelimit-remaining",
-                "1844"
+                "1819"
               ],
               [
                 "x-xss-protection",
@@ -3240,19 +2647,19 @@
         "seq": 182
       },
       {
-        "at_us": 291325,
+        "at_us": 415139,
         "call": {
           "source": "wall"
         },
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
         "kind": "clock",
         "result": {
-          "ok": 1796310627805
+          "ok": 1796317433435
         },
         "seq": 183
       },
       {
-        "at_us": 291372,
+        "at_us": 415184,
         "call": {
           "name": "MAIL_URL"
         },
@@ -3260,13 +2667,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "http://redacted-a4b075324557accbb1ae685bfa03844b.invalid"
+            "value": "http://redacted-62770e67261106c0a5f83c57bfb22e19.invalid"
           }
         },
         "seq": 184
       },
       {
-        "at_us": 291526,
+        "at_us": 415329,
         "call": {
           "name": "JWT_SECRET"
         },
@@ -3274,13 +2681,13 @@
         "kind": "env",
         "result": {
           "ok": {
-            "value": "redacted-543365eb4a44057fde8b2000825357b6"
+            "value": "redacted-5acd028c256171157aa168f6c061699a"
           }
         },
         "seq": 185
       },
       {
-        "at_us": 292170,
+        "at_us": 415925,
         "call": {
           "name": "NODE_ENV"
         },
@@ -3292,7 +2699,7 @@
         "seq": 186
       },
       {
-        "at_us": 707811,
+        "at_us": 814784,
         "call": {
           "args": [
             "jobs",
@@ -3326,413 +2733,152 @@
     },
     "parent": null,
     "span": {
-      "end_us": 293775,
-      "start_us": 29141
+      "end_us": 417555,
+      "start_us": 47360
     }
   },
   "target": {
     "effects": [
       {
-        "at_us": 919161,
-        "call": {
-          "source": "wall"
-        },
-        "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
-        "kind": "clock",
-        "result": {
-          "ok": 1796310628433
-        },
-        "seq": 0
-      },
-      {
-        "at_us": 919422,
-        "call": {
-          "input_digest": "redacted-3a4fd9acdaa76535d7b63ceaa04c4612",
-          "key_digest": "redacted-543365eb4a44057fde8b2000825357b6",
-          "op": "jwt_verify"
-        },
-        "call_key": "sha256:62b3259f9facb445bd594f2a2eddb05d6700f0f06e2d0f11a3b40cf0f01bfd93",
-        "kind": "crypto",
-        "result": {
-          "ok": {
-            "claims": {
-              "exp": 1796314228,
-              "sid": "redacted-caf646e4867c3c60c176b04f5e90323b",
-              "sub": "1"
-            }
-          }
-        },
-        "seq": 1
-      },
-      {
-        "at_us": 920363,
-        "call": {
-          "args": [
-            "session:redacted-caf646e4867c3c60c176b04f5e90323b"
-          ],
-          "command": "GET"
-        },
-        "call_key": "sha256:c9472e80c6690881ae99acb7d43bcea93d2662cf60ba59ea8f7410c5e07ac159",
-        "kind": "cache",
-        "result": {
-          "ok": "1"
-        },
-        "seq": 2
-      },
-      {
-        "at_us": 921351,
+        "at_us": 816119,
         "call": {
           "params": [
             1,
-            1,
-            2
+            1
           ],
-          "sql": "SELECT a.id, a.object_key, a.content_type FROM attachments a JOIN todos t ON t.id = a.todo_id WHERE a.id = $3 AND a.todo_id = $2 AND t.user_id = $1"
+          "sql": "SELECT u.email, t.title FROM todos t JOIN users u ON u.id = t.user_id WHERE t.id = $1 AND t.user_id = $2"
         },
-        "call_key": "sha256:397b83971295555eb6dc7c335867a35fc63e5fd7a868b57750a267e552229e32",
+        "call_key": "sha256:3781fb4c94638e10015ee1b8c408d0d11a5ff494eb8947011e8c0be6d3b8046d",
         "kind": "database",
         "result": {
           "ok": {
             "command": "SELECT",
             "fields": [
               {
-                "dataTypeID": 20,
-                "name": "id"
+                "dataTypeID": 25,
+                "name": "email"
               },
               {
                 "dataTypeID": 25,
-                "name": "object_key"
-              },
-              {
-                "dataTypeID": 25,
-                "name": "content_type"
+                "name": "title"
               }
             ],
             "origins": [
               {
-                "column": "id",
-                "name": "id",
-                "table": "attachments"
+                "column": "email",
+                "name": "email",
+                "table": "users"
               },
               {
-                "column": "object_key",
-                "name": "object_key",
-                "table": "attachments"
-              },
-              {
-                "column": "content_type",
-                "name": "content_type",
-                "table": "attachments"
+                "column": "title",
+                "name": "title",
+                "table": "todos"
               }
             ],
             "rowCount": 1,
             "rows": [
               {
-                "content_type": null,
-                "id": "2",
-                "object_key": "todos/1/redacted-8d565dd8b00ec9d0cd0d8bda8bf0653c"
+                "email": "redacted-3ef8af905b80efe953cc5937608120c2@redacted.invalid",
+                "title": "buy milk"
               }
             ],
             "server_version_num": 170011
           }
         },
-        "seq": 3
+        "seq": 0
       },
       {
-        "at_us": 921975,
-        "call": {
-          "name": "AWS_EXECUTION_ENV"
-        },
-        "call_key": "sha256:a954c75a315200438de43bb2c5d0cb5a1a5278cb6d46e3504db9007684b39c1a",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 4
-      },
-      {
-        "at_us": 922078,
-        "call": {
-          "name": "AWS_LAMBDA_FUNCTION_NAME"
-        },
-        "call_key": "sha256:a7c610a7330e68ad6281b21e61b130e245311bfea35163f2fba83794832edbd8",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 5
-      },
-      {
-        "at_us": 922117,
-        "call": {
-          "name": "_X_AMZN_TRACE_ID"
-        },
-        "call_key": "sha256:5cbcee5872705c2f421d3033bc2e02429be9982611b0b8bed9c0dae38619681f",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 6
-      },
-      {
-        "at_us": 922190,
-        "call": {
-          "api": "crypto.randomUUID",
-          "bytes": 16
-        },
-        "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
-        "kind": "random",
-        "result": {
-          "ok": "d0083636170e6d1a787881af6c064b6c"
-        },
-        "seq": 7
-      },
-      {
-        "at_us": 922239,
-        "call": {
-          "source": "wall"
-        },
-        "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
-        "kind": "clock",
-        "result": {
-          "ok": 1796310628436
-        },
-        "seq": 8
-      },
-      {
-        "at_us": 922248,
-        "call": {
-          "source": "wall"
-        },
-        "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
-        "kind": "clock",
-        "result": {
-          "ok": 1796310628436
-        },
-        "seq": 9
-      },
-      {
-        "at_us": 924493,
-        "call": {
-          "source": "wall"
-        },
-        "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
-        "kind": "clock",
-        "result": {
-          "ok": 1796310628438
-        },
-        "seq": 10
-      },
-      {
-        "at_us": 924678,
+        "at_us": 834004,
         "call": {
           "body": {
-            "encoding": "empty"
+            "encoding": "json",
+            "value": {
+              "From": {
+                "Email": "todo@example.test"
+              },
+              "Subject": "New todo",
+              "Text": "buy milk",
+              "To": [
+                {
+                  "Email": "redacted-3ef8af905b80efe953cc5937608120c2@redacted.invalid"
+                }
+              ]
+            }
           },
           "headers": [
             [
-              "amz-sdk-invocation-id",
-              "d0083636-170e-4d1a-b878-81af6c064b6c"
-            ],
-            [
-              "amz-sdk-request",
-              "attempt=1; max=3"
-            ],
-            [
-              "authorization",
-              "AWS4-HMAC-SHA256 redacted-c84c248f3d641a1d9f2287fb11f5d33b"
-            ],
-            [
-              "host",
-              "minio.reproit.localhost"
-            ],
-            [
-              "user-agent",
-              "aws-sdk-js/3.1180.0 ua/2.1 os/darwin#25.1.0 lang/js md/nodejs#26.8.1 api/s3#3.1180.0 m/N,Z,b,E,e"
-            ],
-            [
-              "x-amz-checksum-mode",
-              "ENABLED"
-            ],
-            [
-              "x-amz-content-sha256",
-              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-            ],
-            [
-              "x-amz-date",
-              "20261203T151028Z"
-            ],
-            [
-              "x-amz-user-agent",
-              "aws-sdk-js/3.1180.0"
+              "content-type",
+              "application/json"
             ]
           ],
-          "method": "GET",
-          "url": "http://redacted-e72af46d9f9bd3246d1cb2e9a4164b92.invalid/redacted-d8e4d6b43549da01dc001066cfab7417/todos/1/redacted-8d565dd8b00ec9d0cd0d8bda8bf0653c?x-id=GetObject"
+          "method": "POST",
+          "url": "http://redacted-62770e67261106c0a5f83c57bfb22e19.invalid/api/v1/send"
         },
-        "call_key": "sha256:b4eb4991400cd315b07f75a3b609a0d27692b95dece521a812ea53f75eb6ba64",
+        "call_key": "sha256:2ac0d66ae2e56c316b8eabc575c9cd3257eeff47151288c77861dac68776df3d",
         "kind": "http",
         "result": {
           "ok": {
             "body": {
-              "encoding": "text",
-              "text": "no type"
+              "encoding": "json",
+              "value": {
+                "ID": "9abgaw2YffofYLTNvLT59R"
+              }
             },
             "headers": [
               [
-                "accept-ranges",
-                "bytes"
+                "content-encoding",
+                "gzip"
               ],
               [
                 "content-length",
-                "7"
+                "56"
+              ],
+              [
+                "content-security-policy",
+                "default-src 'self'; script-src 'nonce-DEv3E2FArYFcFbRhFYo8AU'; style-src * 'unsafe-inline'; frame-src 'self'; img-src * data: blob:; font-src * data:; media-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self';"
               ],
               [
                 "content-type",
-                "application/octet-stream"
+                "application/json"
               ],
               [
                 "date",
-                "Thu, 03 Dec 2026 15:10:28 GMT"
+                "Thu, 03 Dec 2026 17:03:53 GMT"
               ],
               [
-                "etag",
-                "\"8830f700e77679c362f5f9f6a5552646\""
-              ],
-              [
-                "last-modified",
-                "Thu, 03 Dec 2026 15:10:28 GMT"
-              ],
-              [
-                "server",
-                "MinIO"
-              ],
-              [
-                "strict-transport-security",
-                "max-age=31536000; includeSubDomains"
-              ],
-              [
-                "vary",
-                "Origin, Accept-Encoding"
-              ],
-              [
-                "x-amz-checksum-crc32",
-                "0xzyeA=="
-              ],
-              [
-                "x-amz-checksum-type",
-                "FULL_OBJECT"
-              ],
-              [
-                "x-amz-id-2",
-                "dd9025bab4ad464b049177c95eb6ebf374d3b3fd1af9251148b658df7ac2e3e8"
-              ],
-              [
-                "x-amz-request-id",
-                "18EDC6FFD1BEAF77"
-              ],
-              [
-                "x-content-type-options",
-                "nosniff"
-              ],
-              [
-                "x-ratelimit-limit",
-                "1844"
-              ],
-              [
-                "x-ratelimit-remaining",
-                "1844"
-              ],
-              [
-                "x-xss-protection",
-                "1; mode=block"
+                "referrer-policy",
+                "no-referrer"
               ]
             ],
             "status": 200
           }
         },
-        "seq": 11
-      },
-      {
-        "at_us": 926073,
-        "call": {
-          "name": "FORCE_COLOR"
-        },
-        "call_key": "sha256:8899505ea28e9e5ddc8305c9c39d82e3bf0622788db60770a59a1cbf965967cf",
-        "kind": "env",
-        "result": {
-          "error": "not_present"
-        },
-        "seq": 12
+        "seq": 1
       }
     ],
-    "id": "h16",
+    "id": "h9/j0",
     "input": {
+      "message": {
+        "todo_id": 1,
+        "type": "todo_created",
+        "user_id": 1
+      }
+    },
+    "kind": "job",
+    "name": "todo_created",
+    "outcome": {
       "body": {
         "encoding": "empty"
       },
-      "headers": [
-        [
-          "host",
-          "127.0.0.1:18190"
-        ],
-        [
-          "user-agent",
-          "curl/8.7.1"
-        ],
-        [
-          "accept",
-          "*/*"
-        ],
-        [
-          "authorization",
-          "Bearer redacted-3a4fd9acdaa76535d7b63ceaa04c4612"
-        ]
-      ],
-      "method": "GET",
-      "path": "/todos/1/attachments/2"
+      "body_digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "error": null,
+      "headers": [],
+      "status": 200
     },
-    "kind": "http",
-    "name": "GET /todos/:id/attachments/:aid",
-    "outcome": {
-      "body": {
-        "encoding": "json",
-        "value": {
-          "error": "internal"
-        }
-      },
-      "body_digest": "sha256:8acd0d1a380c34d55a6170f3c247776bdc73f79594bc557399aead5bb6e38f9b",
-      "error": {
-        "error_type": "TypeError",
-        "frame": "src/routes.ts:220",
-        "function": "downloadAttachment",
-        "message": "Cannot read properties of null (reading 'toLowerCase')",
-        "route": "GET /todos/:id/attachments/:aid"
-      },
-      "headers": [
-        [
-          "content-length",
-          "20"
-        ],
-        [
-          "content-type",
-          "application/json; charset=utf-8"
-        ],
-        [
-          "etag",
-          "W/\"14-PZ1IdupV6YVjQh16M4blr0ZihAI\""
-        ],
-        [
-          "x-powered-by",
-          "Express"
-        ]
-      ],
-      "status": 500
-    },
-    "parent": null,
+    "parent": "h9",
     "span": {
-      "end_us": 926353,
-      "start_us": 918597
+      "end_us": 834663,
+      "start_us": 814921
     }
   }
 }
