@@ -3952,3 +3952,10 @@ for each.
     `incomplete (seeded)` before the fix. Now it gives `still_fails
     (seeded)` before the code fix and `fixed (seeded)` after it. It passes
     with either the null rule or the same-result rule turned off.
+188. **The blocker bar of an adoption trial (owner's decision).** Each
+    trial since trial 9 found new edge forms and called them blockers. So
+    the trial loop of step 13 had no clear end. The owner set the bar: a
+    blocker is a common real-world form that leaks. A rare or made-up
+    form goes into Known limits, not into the blockers. The trial prompt
+    now states this rule, so the trial agent rates its findings by it.
+    Step 13 ends with the first trial that, by this bar, has no blocker.
