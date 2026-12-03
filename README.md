@@ -867,6 +867,30 @@ postgres = "/usr/lib/postgresql/17/bin"   # initdb, postgres, pg_ctl, psql
 redis = "/usr/bin/redis-server"
 ```
 
+Seeded replay proves a read only when it knows every row that the read can
+find. So each read of a table must do one of these:
+
+- Filter by a unique key (the primary key or another unique column) with
+  `column = $n`, for example `WHERE sku = $1` or `WHERE email = $1`.
+- Read the whole table, with no filter and no limit that leaves out rows.
+
+Seeded replay also needs the primary key of each row that a read returns.
+The read can select the key, or bind it with `column = $n`. A read by
+another unique key that does not select the primary key works only when
+another read of the capture returned the same row with its primary key.
+A key inside `OR` or `NOT`, a join, a subquery, a function on the column,
+and a cast on the parameter (`sku = $1::text`) do not bind the key. When a
+recorded read does not meet these needs, `check` gives `incomplete` and says
+what to change in the query. Change the query, then capture the failure
+again.
+
+When the temporary database or cache fails during a run (a container
+stops, a connection resets, or the CLI cannot reach the containers),
+`check` stops with an error that names the cause and gives no verdict. A
+CLI that runs in a container and uses the host's Docker socket cannot reach
+the sockets of the containers that it starts. Run the CLI on the host, or
+set `[seeded] postgres` and `redis` to local binaries.
+
 A wrong result with no error: add an assertion, then send the requests
 again. A capture from before the assertion is a success, so Repro It needs a
 new capture, which is a failure. Check that this capture gives

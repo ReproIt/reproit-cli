@@ -488,3 +488,76 @@ void test("a field rule masks a value inside cached JSON text, and replay stays 
   assert.equal(check(), "fixed plain");
   assert.equal(check("--seeded"), "fixed seeded");
 });
+
+// Adoption trial 12 (Fastify and pg): the app reads the price by the primary
+// key and does not select the key, `SELECT price_cents FROM catalog WHERE
+// sku = $1`. Seeded replay could not seed the row that the read returned,
+// so every seeded check of the capture was `incomplete`, before and after
+// the fix. The key now comes from the parameter that `sku = $1` binds. The
+// fix adds an outbound call, which takes an answer, and changes the INSERT,
+// which moves replay to seeded mode.
+void test("a read by a key that it does not select is seeded, and the fix is proven", { skip: SKIP }, async () => {
+  const cli = join(target, "debug", `reproit${exe}`);
+  assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
+  const dir = projectWithApp(["pg"]);
+  const app = join(dir, "test", "fixtures", "pricing.ts");
+  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n${localSink}`);
+  const port = await freePort();
+  const env = {
+    ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record",
+    DATABASE_URL: `postgres://reproit@127.0.0.1:${pgPort}/reproit`,
+  };
+  const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
+  const folder = join(dir, ".reproit", "captures");
+  let failure = "";
+  try {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      try {
+        await fetch(`http://127.0.0.1:${port}/ready`);
+        break;
+      } catch {
+        await pause(100);
+      }
+    }
+    // The row comes from outside the app, as in production.
+    docker("exec", `${NAME}-pg`, "psql", "-U", "reproit", "-d", "reproit", "-c",
+      "INSERT INTO catalog VALUES ('MUG-1', 'Mug', 1200) ON CONFLICT DO NOTHING");
+    const body = JSON.stringify({ sku: "MUG-1", qty: 2 });
+    const headers = { "content-type": "application/json" };
+    const status = (await fetch(`http://127.0.0.1:${port}/orders`, { method: "POST", headers, body })).status;
+    assert.equal(status, 500);
+    for (let attempt = 0; attempt < 200 && !failure; attempt += 1) {
+      const files = existsSync(folder) ? readdirSync(folder) : [];
+      failure = files.find((f) => f.startsWith("f-") && f.endsWith(".json"))?.slice(0, -5) ?? "";
+      if (!failure) await pause(50);
+    }
+    assert.ok(failure, "the order made a failure capture");
+  } finally {
+    child.kill();
+  }
+  const run = (...args: string[]): { status: number | null; out: string } => {
+    const result = spawnSync(cli, args, { cwd: dir, encoding: "utf8" });
+    return { status: result.status, out: result.stdout + result.stderr };
+  };
+  // Before the fix, the seeded check fails again with the recorded error.
+  const before = run("check", "--seeded", failure);
+  assert.match(before.out, /still_fails \(seeded\)/, before.out);
+  writeFileSync(join(dir, "fixed"), "");
+  // The fix makes an outbound call that the capture does not hold.
+  const stopped = spawnSync(cli, ["check", "--json", failure], { cwd: dir, encoding: "utf8" });
+  const shown = stopped.stdout + stopped.stderr;
+  type Stopped = { verdict: string; stopped_at?: { kind: string; call_key: string } };
+  const [verdict] = JSON.parse(stopped.stdout || "[]") as Stopped[];
+  assert.equal(verdict?.verdict, "diverged", shown);
+  assert.ok(verdict.stopped_at?.kind === "http", shown);
+  const answer = join(dir, "rate.json");
+  const rate = { ok: { status: 200, headers: [], body: { encoding: "json", value: { basis_points: 800 } } } };
+  writeFileSync(answer, JSON.stringify(rate));
+  const ported = run("port", failure, "--answer", verdict.stopped_at.call_key, answer);
+  assert.equal(ported.status, 0, ported.out);
+  const fixed = /fixed \(seeded, 1 answered call: GET (http:\/\/)?tax\.test\/rate/;
+  assert.match(ported.out, fixed);
+  const kept = run("check");
+  assert.equal(kept.status, 0, kept.out);
+  assert.match(kept.out, fixed);
+});
