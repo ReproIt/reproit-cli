@@ -912,7 +912,7 @@ All limits are explicit and tested at the boundary. Initial values:
   lost, only bucket tools delete it (decision 166).
 - On macOS the app can run on after a `SIGKILL` of the supervisor
   (decision 171).
-- `reproit port` does not refresh random values (decision 167).
+- A ported check is not shrunk. Run `reproit keep` on it (decision 185).
 
 ## Cloud
 
@@ -3785,3 +3785,44 @@ for each.
     tells users to measure the whole container, and recommends Node.js 24
     or later for a busy service. Decision 47 targets the reference
     scenario and does not change.
+185. **Trial 13: port writes through the pipeline of keep.** Trial 13
+    found that `port` wrote a live `api_secret` from `crypto.randomUUID()`
+    into a kept check three times. The scan lets a random value pass under
+    a secret name, because `keep` gives it fresh bytes first. `port` called
+    the scan without fresh values, and it kept the recorded expected
+    outcome.
+    - **One pipeline.** `keep` and `port` share `keep::expect` and
+      `keep::finish`. `expect` sets the verdict that the check holds. A
+      `fixed` failure or a `changed` success stores the replayed outcome as
+      expected, masked as record masks it (decision 179). Any other verdict
+      that does not hold as it is gets a refusal that names the stop and
+      the port command. So `port` now also refuses `different_failure` and
+      `unsupported`. `finish` gives fresh random values (decision 167),
+      shrinks for `keep` only, applies the limit of kept checks, and writes
+      through the scan. `write` is private to `finish`, so no path writes a
+      kept check without fresh values.
+    - **Port does not shrink.** The changes of a port are pointers into the
+      check as ported, and a shrink moves or removes them. A seeded check
+      cannot shrink either. `reproit keep` shrinks a ported check through
+      the same pipeline.
+    - **The review list shows each whole value.** A cut at 60 characters
+      hid a card number at the end of a free-text field. Each value is now
+      shown whole and quoted, with control and direction characters
+      escaped. So a newline or U+202E cannot hide text or make a false
+      line. The capture is the bound: `decode_capture` refuses a request
+      body above 256 KiB and a capture above 8 MiB.
+    - **`want` exit codes.** `want` exits with 0 when the capture is in the
+      sink, 1 when no instance uploaded the request before the wait ended,
+      and 2 on an error. The code already did this at `f0a45ae`, and the
+      trial's exit 0 did not occur again. The help and the README now name
+      the codes.
+    - **README.** `[sink] endpoint` wins over `AWS_ENDPOINT_URL_S3`. A
+      laptop that reaches the sink by another address sets
+      `AWS_ENDPOINT_URL_S3` in its own shell, and the toml has no endpoint.
+      `[compare] ignore` is documented.
+    - Tests: `a_port_gives_random_values_fresh_bytes`, the sdk-ts port step
+      of "express: record, then replay each capture",
+      `the_review_list_shows_each_whole_value`,
+      `want_exits_1_when_no_instance_has_the_request`,
+      `want_exits_0_when_an_instance_uploads_the_request`, and
+      `the_want_help_names_the_exit_codes`.
