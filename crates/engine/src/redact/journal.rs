@@ -21,7 +21,7 @@ use serde_json::Value;
 
 use super::{
     MASK_HEX_CHARS, MASK_PREFIX, MIN_SCRUB_CHARS, Redactor, Secrets, header_secrets, is_masked,
-    pii, replace_all, scrub_value,
+    pii, replace_all, scrub_value, shape,
 };
 use crate::journal::SUBJECT_BYTES;
 use crate::journal::{Record, input_of};
@@ -290,6 +290,11 @@ impl Journaled {
             let long = text.chars().count() >= MIN_SCRUB_CHARS;
             is_masked(text) || (long && self.secrets.get(text).is_some_and(usable))
         };
+        // A rule name in the recorder's own parts needs no parse. A known
+        // secret there is still replaced.
+        let rules_hit = hits.iter().any(|hit| !matches!(hit.2, Found::Secret(_)));
+        let recorder = rules_hit.then(|| shape::RecorderParts::of(json, database));
+        let recorder = recorder.unwrap_or_default();
         let mut spans = Vec::new();
         for &(at, pattern, found) in hits {
             let rest = &json[at + pattern.len()..];
@@ -302,6 +307,7 @@ impl Journaled {
                     spans.push((at, pattern.len(), text));
                     continue;
                 }
+                _ if recorder.hold(at, pattern.len()) => continue,
                 Found::Name => return None,
                 Found::Column if database => return None,
                 Found::Column => continue,
