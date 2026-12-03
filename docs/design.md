@@ -2685,9 +2685,19 @@ for each.
     sentence, and help text of decisions 159 and 162 (about 60). Each is a
     rule of "Adoption" or a blocker that an adoption trial found. No
     feature, limit, or test was removed to fit, and no trim pass ran in
-    step 13. The Rust SDK is 2,998 lines and `sdk-ts/src` 3,424, within
-    4,000 each. The owner kept the budget (decision 164), and step 14 is a
+    step 13. The owner kept the budget (decision 164), and step 14 is a
     readability pass.
+
+    After the trial 9 blockers (decisions 174 to 176), record, engine, and
+    the CLI are 16,804 lines (record 1,753, engine 9,282, CLI 5,769). The
+    engine grew by about 2,100: pattern masks (`redact/pii.rs` and its
+    redactor, about 650), the sealed journal and sealed crash objects
+    (`journal/seal.rs`, `frame.rs`, `sealed_crash.rs`, about 710), record
+    sampling (`sample.rs`, about 360), and the rest for unrecorded env reads
+    and seeded turn threads. The count leaves out a test module in its own
+    `tests.rs` file, as decision 74 leaves out an inline `#[cfg(test)]`
+    module. The Rust SDK is 3,088 lines and `sdk-ts/src` 3,464, within 4,000
+    each. The budget is not raised. Step 14 brings the count back.
 150. **Trial 7: the first adoption trial of step 13.** A fresh agent with no
     history ran the step 12 trial prompt against the step 13 packages from
     the local registry. Its report is
