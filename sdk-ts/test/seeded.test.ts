@@ -405,8 +405,7 @@ void test("seeded replay of a recorded race still fails", { skip: SKIP }, async 
     };
     const statuses = await Promise.all(Array.from({ length: 8 }, order));
     // On a loaded host, an order can read the stock after three others took
-    // it and answer 409. The race still occurs when four or more take it,
-    // and the failure capture below shows that.
+    // it and answer 409. The fixture makes four orders take it.
     assert.ok(statuses.every((status) => status === 201 || status === 409), `statuses ${statuses.join(",")}`);
     const folder = join(dir, ".reproit", "captures");
     for (let attempt = 0; attempt < 200 && !failure; attempt += 1) {

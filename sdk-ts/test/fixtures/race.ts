@@ -30,6 +30,18 @@ async function item(id: number): Promise<Item | undefined> {
   return rows[0];
 }
 
+// In record mode the first four orders read the stock before any of them
+// takes it, so the stock of 3 goes negative also on a loaded host, where the
+// orders can run one after another. The other orders run as they come, so
+// the replies to the takes keep the order a busy host gives them. Replay
+// runs the recorded order.
+const RACERS = 4;
+let reads = 0;
+let allRead: () => void = () => undefined;
+const readsDone = new Promise<void>((resolve) => {
+  allRead = resolve;
+});
+
 const app = express();
 app.use(reproit.express());
 app.use(express.json());
@@ -38,6 +50,11 @@ app.post("/orders", async (req, res) => {
   if (!(await item(id))) return res.status(404).json({ error: "not found" });
   const { rows: [fresh] } = await pool.query<{ stock: number }>("SELECT stock FROM race_items WHERE id = $1", [id]);
   if (!fresh || fresh.stock < qty) return res.status(409).json({ error: "out of stock" });
+  if (reproit.mode() === "record" && reads < RACERS) {
+    reads += 1;
+    if (reads === RACERS) allRead();
+    await readsDone;
+  }
   const sql = "UPDATE race_items SET stock = stock - $1 WHERE id = $2 RETURNING stock";
   const { rows: [after] } = await pool.query<{ stock: number }>(sql, [qty, id]);
   if (!after) return res.status(409).json({ error: "out of stock" });
