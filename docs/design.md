@@ -732,8 +732,9 @@ All limits are explicit and tested at the boundary. Initial values:
   (`node:22-bookworm-slim` with no `ca-certificates`) proves only the HTTPS
   connection to real AWS S3, with test keys and a 403 answer. No object was
   uploaded. Record, engine, and the CLI were 16,934 lines against the
-  budget of 11,500 when the owner accepted this, and are 18,389 after
-  decision 178 (decision 149). Step 14 brings them back.
+  budget of 11,500 when the owner accepted this, were 18,389 after
+  decision 178, and are 19,152 after decision 181 (decision 149). Step 14
+  brings them back.
 - A fix that makes a new HTTP call or reads an environment variable that the
   capture did not read stops replay with `diverged: <new call>`, and `check`
   fails. `reproit port <id> --answer <call_key> <file>` fills in the call,
@@ -2754,7 +2755,10 @@ for each.
     (`seed.rs` from 579 to 739), the order of seeded turns (`turns.rs`
     268), the crash limit (`crash_limit.rs` 137, `journal/reporter.rs` 122,
     partly moved from `journal.rs`), and the file read scan
-    (`file_reads.rs` 206).
+    (`file_reads.rs` 206). After decisions 179 to 181 they are 19,152
+    (record 1,947, engine 10,632, CLI 6,573). The largest new part is
+    field rules inside JSON text (`redact/json_text.rs`, 371),
+    then the card rule (`redact/pii/card.rs`, 268).
     The Rust SDK is 3,207 lines and `sdk-ts/src` 3,510. The
     engine grew by about 2,100: pattern masks (`redact/pii.rs` and its
     redactor, about 650), the sealed journal and sealed crash objects
