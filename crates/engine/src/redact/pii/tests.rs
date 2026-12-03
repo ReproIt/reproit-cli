@@ -227,6 +227,7 @@ fn trial_9_personal_data_in_free_text_is_masked_in_the_capture() {
         error_type: "E".into(),
         frame: "a.js:1".into(),
         route: "POST /orders".into(),
+        function: String::new(),
         message: "no user carol@corp.io".into(),
     });
     let redacted = redactor.redact(capture);

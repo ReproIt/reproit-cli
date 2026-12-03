@@ -130,12 +130,8 @@ impl Recorder {
             eprintln!("{warning}");
         }
         let key = key.map_err(|error| eprintln!("reproit: no crash journal: {error}"));
-        let reporter = CrashReporter {
-            dir: journal::dir(),
-            recorder: Recorder::configured(revision, runtime, sdk)?,
-            reported: HashMap::new(),
-            key: key.clone().ok(),
-        };
+        let recorder = Recorder::configured(revision, runtime, sdk)?;
+        let reporter = CrashReporter::new(journal::dir(), recorder, key.clone().ok());
         reporter.report_ended(&CrashKind::Unknown, Memory::default());
         let (dir, mut recorder) = (reporter.dir, reporter.recorder);
         recorder.uploader.check_sink();

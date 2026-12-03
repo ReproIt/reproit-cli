@@ -102,13 +102,11 @@ pub fn sweep(
             sweep.kept += 1;
             continue;
         };
-        let identity = capture
-            .target
-            .outcome
-            .error
-            .as_ref()
-            .map(ErrorIdentity::key);
-        let held = capture.label == Label::Failure && identity.is_some_and(|i| open.contains(&i));
+        // A triage item from before decision 178 is stored under the key
+        // with the line, and it still holds the captures that have it.
+        let error = capture.target.outcome.error.as_ref();
+        let in_open = |e: &ErrorIdentity| open.contains(&e.key()) || open.contains(&e.legacy_key());
+        let held = capture.label == Label::Failure && error.is_some_and(in_open);
         let to = if held { "triaged/" } else { "captures/" };
         let (retention, most) = cutoffs_ms.unwrap_or_default();
         let at = capture.captured_at_ms;
@@ -171,6 +169,7 @@ mod tests {
             error_type: "panic".into(),
             frame: frame.into(),
             route: "GET /x".into(),
+            function: String::new(),
             message: String::new(),
         });
         capture.label = if error.is_some() {
@@ -224,6 +223,32 @@ mod tests {
             text.contains("The key must match [sink] public_key"),
             "{text}"
         );
+    }
+
+    /// A triage item made before decision 178 is named by the key with the
+    /// line. It still holds the captures that have that line, and no other.
+    #[test]
+    fn an_old_triage_key_still_holds_its_captures() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::Local(dir.path().to_path_buf());
+        store
+            .put(
+                "captures/f-93.json",
+                &capture("f-93", 0, Some("server.js:93")),
+            )
+            .unwrap();
+        store
+            .put(
+                "captures/f-94.json",
+                &capture("f-94", 0, Some("server.js:94")),
+            )
+            .unwrap();
+        let opened = keys().open(&capture("x", 0, Some("server.js:93")), "x");
+        let old = decode_capture(&opened.unwrap()).unwrap();
+        let old = old.target.outcome.error.unwrap().legacy_key();
+        let sweep = sweep(&store, &HashSet::from([old]), None, &mut keys()).unwrap();
+        assert_eq!(sweep.moved, ["f-93"]);
+        assert_eq!(store.list("captures/").unwrap(), ["captures/f-94.json"]);
     }
 
     fn identity(frame: &str) -> String {

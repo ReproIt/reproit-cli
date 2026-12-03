@@ -284,7 +284,7 @@ pub fn open(plain: &[u8], private: &PrivateKey) -> Result<Option<Capture>, Strin
         assemble_capture(&settings, id, startup, earlier, op, incomplete)
     };
     let how = (CrashSource::Crashed, &CrashKind::Unknown, None, None);
-    let mut captures = crash_captures_with(recovered, how, &assemble);
+    let mut captures = crash_captures_with(recovered, how, &assemble, &mut |_| true);
     let at = (captures.iter().position(|c| c.target.id == target)).ok_or(missing)?;
     // The supervisor redacts each capture again, which also fills the body
     // digests. Masking a mask changes nothing.
@@ -391,24 +391,25 @@ mod tests {
     fn a_journal_whose_key_is_gone_gives_sealed_crashes_that_the_private_key_opens() {
         let dir = tempfile::tempdir().unwrap();
         crashed_journal(&dir.path().join("journal"));
-        let reporter = CrashReporter {
-            dir: dir.path().join("journal"),
-            recorder: recorder(dir.path()),
-            reported: HashMap::new(),
-            key: Some(JournalKey::random().unwrap()),
-        };
-        // h2 and the job: a task is replayed inside its parent.
+        let journals = dir.path().join("journal");
+        let key = Some(JournalKey::random().unwrap());
+        let reporter = CrashReporter::new(journals.clone(), recorder(dir.path()), key.clone());
+        // h2 and the job are unfinished (a task is replayed inside its
+        // parent). Their routes are sealed, so they are one group, and the
+        // crash limit takes the first.
         let queued = reporter.report_ended(&CrashKind::Unknown, Memory::default());
-        assert_eq!(queued, 2);
-        assert_eq!(
-            std::fs::read_dir(dir.path().join("journal"))
-                .unwrap()
-                .count(),
-            0
-        );
+        assert_eq!(queued, 1);
+        let left = || std::fs::read_dir(&journals).unwrap().count();
+        assert_eq!(left(), 1, "only the crash limit file is left");
         reporter.finish(Duration::from_secs(5));
+        // The next process of a crash loop, in the same interval.
+        crashed_journal(&journals);
+        let next = CrashReporter::new(journals.clone(), recorder(dir.path()), key);
+        assert_eq!(next.report_ended(&CrashKind::Unknown, Memory::default()), 0);
+        assert_eq!(left(), 1, "a refused journal is deleted too");
+        next.finish(Duration::from_secs(5));
         let objects = sink_objects(dir.path());
-        assert_eq!(objects.len(), 2);
+        assert_eq!(objects.len(), 1);
         let private = &keys().1;
         let mut targets = Vec::new();
         for (id, sealed) in objects {
@@ -424,7 +425,7 @@ mod tests {
             assert_eq!(capture.runtime, "node");
             assert_eq!(capture.crash.as_ref().unwrap().kind, CrashKind::Unknown);
             let error = capture.target.outcome.error.as_ref().unwrap();
-            assert_eq!(error.error_type, "crashed");
+            assert_eq!(error.error_type, "crashed:unknown");
             assert_eq!(capture.startup.id.as_str(), "startup");
             assert_eq!(capture.prefix.len(), 1, "h1 ended before the crash");
             let encoded = reproit_record::encode_capture(&capture).unwrap();
@@ -440,8 +441,7 @@ mod tests {
             }
             targets.push(target);
         }
-        targets.sort();
-        assert_eq!(targets, ["h2", "order-555-0100"]);
+        assert_eq!(targets, ["h2"]);
     }
 
     #[test]

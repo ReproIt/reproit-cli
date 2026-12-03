@@ -61,8 +61,11 @@ pub const REDACT_KEY_MIN_BYTES: usize = 32;
 /// Success paths a process remembers as uploaded. When full, it forgets
 /// them all, which can only allow an extra upload.
 pub const SUCCESS_PATHS: usize = 4_096;
-/// One failure capture per error identity in this interval.
+/// One failure capture per error identity in this interval. Crash captures
+/// use it too, per journal directory (`crash_limit` in the engine).
 pub const FAILURE_INTERVAL: Duration = Duration::from_secs(60);
+/// Crash groups that the crash limit file of one journal directory holds.
+pub const CRASH_GROUPS: usize = 1_024;
 /// How long a route records every request in full after a failure in a
 /// request that was not sampled (`[record] sample`), unless a failure there
 /// is captured in full first.

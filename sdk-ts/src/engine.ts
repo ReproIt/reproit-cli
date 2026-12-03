@@ -75,6 +75,9 @@ export type Body =
 export interface ErrorIdentity {
   error_type: string;
   frame: string;
+  /** The function of the frame, when V8 names it. The group key uses it
+   * with the file, not the line (decision 178). */
+  function?: string;
   route: string;
   message: string;
 }

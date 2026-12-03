@@ -10,7 +10,6 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
 
 use memmap2::MmapMut;
 use reproit_record::limits::{BODY_BYTES, JOURNAL_MIB_MAX, JOURNAL_MIN_BYTES, UPLOAD_CAPTURES};
@@ -25,10 +24,12 @@ use crate::buffer::{Recorder, Ring, request_id};
 use crate::memory;
 
 mod frame;
+mod reporter;
 pub mod seal;
 pub mod sealed_crash;
 
 pub(crate) use self::frame::SUBJECT_BYTES;
+pub use self::reporter::CrashReporter;
 use self::seal::{JournalKey, OVERHEAD, Opener, RecordKey};
 use crate::sink::seal::{PUBLIC_KEY, Seal};
 
@@ -730,7 +731,9 @@ pub(crate) fn input_of(mut value: Value) -> Option<Input> {
 /// The crash captures for the unfinished operations of `recovered`, except
 /// `reported` ones, made by `recorder` with the revision and runtime of the
 /// process that recorded them. When a fatal error names an operation, only
-/// that one is captured: the others were stopped by it.
+/// that one is captured: the others were stopped by it. It applies no crash
+/// limit. `CrashReporter` applies it.
+#[cfg(test)]
 pub(crate) fn crash_captures(
     recovered: Recovered,
     source: CrashSource,
@@ -740,10 +743,15 @@ pub(crate) fn crash_captures(
     recorder: &Recorder,
 ) -> Vec<Capture> {
     let how = (source, kind, peak_bytes, reported);
-    crash_captures_with(recovered, how, &|startup, earlier, target, incomplete| {
+    let assemble = |startup, earlier, target, incomplete| {
         recorder.assemble(startup, earlier, target, incomplete)
-    })
+    };
+    crash_captures_with(recovered, how, &assemble, &mut |_| true)
 }
+
+/// Says whether a crash capture of this identity may be made. The reporter
+/// asks its crash limit (`crash_limit`).
+pub(crate) type Admit<'a> = dyn FnMut(&ErrorIdentity) -> bool + 'a;
 
 /// Makes a capture from the startup, the operations before the target, the
 /// target, and why it is incomplete.
@@ -758,12 +766,13 @@ pub(crate) type HowEnded<'a> = (
     Option<&'a HashSet<OperationId>>,
 );
 
-/// `crash_captures` with any `assemble`. A sealed crash object is opened
-/// with no recorder (`sealed_crash`).
+/// `crash_captures` with any `assemble`, for the operations that `admit`
+/// takes. A sealed crash object is opened with no recorder (`sealed_crash`).
 pub(crate) fn crash_captures_with(
     recovered: Recovered,
     (source, kind, peak_bytes, reported): HowEnded<'_>,
     assemble: &Assemble<'_>,
+    admit: &mut Admit<'_>,
 ) -> Vec<Capture> {
     let meta = recovered.meta;
     let Some(startup) = recovered.startup else {
@@ -781,36 +790,25 @@ pub(crate) fn crash_captures_with(
         (source == CrashSource::Crashed && killed)
             .then_some("the process was killed from outside (SIGKILL, not out of memory)")
     };
-    // The error identity names how the process ended and the route. A fatal
-    // error the process saw adds its frame and message.
-    let error_type = match (source, kind) {
-        (CrashSource::MemoryPressure, _) => "memory_pressure".to_owned(),
-        (_, CrashKind::Signal { name }) => format!("crashed:{name}"),
-        (_, CrashKind::ExitCode { code }) => format!("crashed:exit_{code}"),
-        (_, CrashKind::OutOfMemory) => "crashed:out_of_memory".to_owned(),
-        (_, CrashKind::Unknown) => "crashed".to_owned(),
-    };
     let crash = Crash {
         source,
         kind: kind.clone(),
         memory_limit_bytes: meta.memory_limit_bytes,
         peak_memory_bytes: peak_bytes,
     };
-    (candidates.into_iter())
+    let error_type = crash_type(source, kind);
+    let admitted = (candidates.into_iter())
         .filter(|item| !any_fatal || item.fatal.is_some())
-        .take(UPLOAD_CAPTURES)
-        .filter_map(|item| {
+        .map(|mut item| {
+            let error = crash_identity(&error_type, item.fatal.take(), &item.operation.name);
+            (item, error)
+        })
+        // Before the capture is made, so a refused one costs no memory.
+        .filter(|(_, error)| admit(error))
+        .take(UPLOAD_CAPTURES);
+    admitted
+        .filter_map(|(item, error)| {
             let mut target = item.operation;
-            let (frame, message) = item.fatal.map_or_else(Default::default, |fatal| {
-                let message = format!("{}: {}", fatal.error_type, fatal.message);
-                (fatal.frame, message)
-            });
-            let error = ErrorIdentity {
-                error_type: error_type.clone(),
-                frame,
-                route: target.name.clone(),
-                message,
-            };
             target.outcome = Outcome::undigested(500, vec![], Body::Empty, Some(error));
             let incomplete = item.incomplete.or_else(|| reason.map(str::to_owned));
             let earlier = earlier.clone();
@@ -822,6 +820,34 @@ pub(crate) fn crash_captures_with(
             Some(capture)
         })
         .collect()
+}
+
+/// The error type names how the process ended, so a crash group always
+/// names its kind, also with no fatal error (decision 178).
+fn crash_type(source: CrashSource, kind: &CrashKind) -> String {
+    match (source, kind) {
+        (CrashSource::MemoryPressure, _) => "memory_pressure".to_owned(),
+        (_, CrashKind::Signal { name }) => format!("crashed:{name}"),
+        (_, CrashKind::ExitCode { code }) => format!("crashed:exit_{code}"),
+        (_, CrashKind::OutOfMemory) => "crashed:out_of_memory".to_owned(),
+        (_, CrashKind::Unknown) => "crashed:unknown".to_owned(),
+    }
+}
+
+/// The identity of a crash: its kind and the route. A fatal error that the
+/// process saw adds its frame, function, and message, so the group follows
+/// the function, as for failures.
+fn crash_identity(error_type: &str, fatal: Option<ErrorIdentity>, route: &str) -> ErrorIdentity {
+    let mut error = ErrorIdentity {
+        error_type: error_type.to_owned(),
+        route: route.to_owned(),
+        ..ErrorIdentity::default()
+    };
+    if let Some(fatal) = fatal {
+        error.message = format!("{}: {}", fatal.error_type, fatal.message);
+        (error.frame, error.function) = (fatal.frame, fatal.function);
+    }
+    error
 }
 
 /// The journals in `dir` that `key` opens, with their paths. With `ended`,
@@ -884,84 +910,6 @@ pub(crate) fn scan_with(
 pub struct Memory {
     pub limit_bytes: Option<u64>,
     pub peak_bytes: Option<u64>,
-}
-
-/// Turns journals into crash captures and uploads them, through the sink
-/// from `reproit.toml` (the same lookup as the SDKs).
-pub struct CrashReporter {
-    pub(crate) dir: PathBuf,
-    pub(crate) recorder: Recorder,
-    /// Operations reported for memory pressure, per live journal.
-    pub(crate) reported: HashMap<PathBuf, HashSet<OperationId>>,
-    /// Opens the journals of this supervisor or process.
-    pub(crate) key: Option<JournalKey>,
-}
-
-impl CrashReporter {
-    /// The reporter of `reproit run`, which reads the journals that `key`
-    /// seals. The supervisor gives `key` to its child.
-    pub fn from_environment(dir: &Path, key: JournalKey) -> Result<CrashReporter, String> {
-        Ok(CrashReporter {
-            dir: dir.to_path_buf(),
-            // Journals carry their own revision.
-            recorder: Recorder::configured("0000000", "", "")?,
-            reported: HashMap::new(),
-            key: Some(key),
-        })
-    }
-
-    /// The process of each journal that can be locked ended as `kind`. Queues
-    /// one `crashed` capture for each unfinished operation not reported for
-    /// pressure, and deletes the journal. A journal whose key is gone gives
-    /// one sealed crash object for each instead (`sealed_crash`), which the
-    /// CLI opens. Returns the number queued.
-    pub fn report_ended(&self, kind: &CrashKind, memory: Memory) -> usize {
-        let mut sealed = 0;
-        let mut sealed_away = |bytes: &[u8]| {
-            let Some(objects) = sealed_crash::objects(bytes, &self.recorder) else {
-                return false;
-            };
-            let uploader = self.recorder.uploader();
-            sealed += (objects.into_iter())
-                .filter(|(name, json)| uploader.submit(name.clone(), json))
-                .count();
-            true
-        };
-        let mut queued = 0;
-        // A clean journal gives no capture: it was not read past its header.
-        for (path, mut recovered) in scan_with(&self.dir, true, self.key.as_ref(), &mut sealed_away)
-        {
-            let limit = &mut recovered.meta.memory_limit_bytes;
-            *limit = limit.or(memory.limit_bytes);
-            let reported = self.reported.get(&path);
-            let (source, peak) = (CrashSource::Crashed, memory.peak_bytes);
-            let crashes = crash_captures(recovered, source, kind, peak, reported, &self.recorder);
-            queued += self.recorder.submit_all(crashes);
-        }
-        queued + sealed
-    }
-    /// Memory use reached the threshold. Queues one `memory_pressure` capture
-    /// for each unfinished operation of the live journals not reported yet.
-    pub fn report_pressure(&mut self, memory: Memory) -> usize {
-        let mut queued = 0;
-        for (path, mut recovered) in scan(&self.dir, false, self.key.as_ref()) {
-            recovered.meta.memory_limit_bytes = memory.limit_bytes;
-            let reported = self.reported.entry(path).or_default();
-            recovered
-                .unfinished
-                .retain(|item| reported.insert(item.operation.id.clone()));
-            let (source, kind) = (CrashSource::MemoryPressure, &CrashKind::OutOfMemory);
-            let (peak, recorder) = (memory.peak_bytes, &self.recorder);
-            let crashes = crash_captures(recovered, source, kind, peak, None, recorder);
-            queued += self.recorder.submit_all(crashes);
-        }
-        queued
-    }
-
-    /// Waits at most `limit` for the queued uploads, then spools the rest.
-    pub fn finish(self, limit: Duration) {
-        self.recorder.uploader().drain(limit);
-    }
 }
 
 #[cfg(test)]

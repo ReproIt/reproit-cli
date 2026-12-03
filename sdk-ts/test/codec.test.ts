@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { cryptoDigest, native } from "../src/engine.ts";
 import { decodeValue, encodeValue } from "../src/hooks/pg.ts";
-import { appFrame, calledByRuntime } from "../src/mode.ts";
+import { appFrame, appPlace, calledByRuntime } from "../src/mode.ts";
 
 void test("values with dates, bytes, and big integers round-trip", () => {
   const value = { at: new Date("2026-01-02T03:04:05.000Z"), data: Buffer.from("hi"), big: 12n, list: [1, null] };
@@ -38,6 +38,24 @@ void test("the app frame skips dependencies and runtime frames", () => {
     `    at handler (${pathToFileURL(handler).href}:42:7)`,
   ].join("\n");
   assert.equal(appFrame(stack), `${handler.replaceAll("\\", "/")}:42`);
+});
+
+// Trial 10: one bug split into `server.js:93` and `:94` after an unrelated
+// edit above it. The engine keys a group by the file and the function, not
+// the line (decision 178), so the SDK must give the same function.
+void test("a moved line keeps the function of the app frame", () => {
+  const server = resolve("/srv/app/server.js");
+  const at = (frame: string): string => ["Error: x", "    at next (node:internal/x:1:1)", frame].join("\n");
+  const before = appPlace(at(`    at async createOrder (${server}:93:11)`));
+  const moved = appPlace(at(`    at createOrder [as handle] (${pathToFileURL(server).href}:94:11)`));
+  assert.equal(before.function, "createOrder");
+  assert.equal(moved.function, before.function);
+  assert.notEqual(moved.frame, before.frame);
+  assert.equal(appPlace(at(`    at OrderService.create (${server}:5:1)`)).function, "OrderService.create");
+  // An anonymous handler has no name, so its group is the file.
+  assert.deepEqual(appPlace(at(`    at ${server}:7:3`)), { frame: `${server.replaceAll("\\", "/")}:7` });
+  const long = appPlace(at(`    at ${"f".repeat(500)} (${server}:1:1)`));
+  assert.equal(long.function?.length, 200);
 });
 
 // `reproit debug` runs the app on a terminal, where Node.js reads FORCE_COLOR

@@ -185,6 +185,7 @@ fn a_fatal_error_selects_its_operation_and_sigkill_is_incomplete() {
         error_type: "panic".into(),
         frame: "src/routes.rs:9".into(),
         route: "GET /x".into(),
+        function: String::new(),
         message: "boom".into(),
     };
     let bytes = contents(&only_file(dir.path()));
@@ -425,4 +426,42 @@ fn scan_reads_only_ended_journals_and_deletes_them() {
     let ended = scan(dir.path(), true, Some(&key()));
     assert_eq!(ended.len(), 1);
     assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+}
+
+/// Trial 10: a crash loop under `restart: on-failure` filled the bucket,
+/// because crash captures had no limit. Each reporter here stands for one
+/// process: the limit holds across them through the journal directory.
+#[test]
+fn a_crash_loop_gives_one_capture_per_group_per_interval() {
+    let dir = tempfile::tempdir().unwrap();
+    let journals = dir.path().join("journal");
+    let crash = |expected: usize| {
+        let journal = sample(&journals);
+        // h2 is the same group as h1. h3 has another route.
+        begin(&journal, &id("h2"), &http_input("GET", "/x", Value::Null));
+        let other = Record::Begin {
+            id: id("h3"),
+            name: "GET /y".into(),
+            parent: None,
+            input: serde_json::to_value(http_input("GET", "/y", Value::Null)).unwrap(),
+            at_us: Some(1),
+            unsampled: false,
+        };
+        write(&journal, &other);
+        drop(journal);
+        let recorder = recorder(&dir.path().join("r"));
+        let reporter = CrashReporter::new(journals.clone(), recorder, Some(key()));
+        let kind = CrashKind::Signal {
+            name: "SIGSEGV".into(),
+        };
+        assert_eq!(reporter.report_ended(&kind, Memory::default()), expected);
+        reporter.finish(std::time::Duration::from_secs(5));
+        let left = std::fs::read_dir(&journals).unwrap().flatten();
+        let names: Vec<_> = left.map(|entry| entry.file_name()).collect();
+        assert_eq!(names, ["crash-limit.json"], "the journal is deleted");
+    };
+    crash(2);
+    crash(0);
+    let uploaded = std::fs::read_dir(dir.path().join("r/sink/captures")).unwrap();
+    assert_eq!(uploaded.count(), 2);
 }

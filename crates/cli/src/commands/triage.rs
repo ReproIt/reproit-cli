@@ -2,7 +2,7 @@
 //! and an option, it sets the group's priority, assignee, or state in
 //! `triage/<identity>.json` in the sink.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::process::ExitCode;
 
 use reproit_engine::sink::Store;
@@ -87,21 +87,43 @@ pub fn groups(project: &Project) -> Result<Vec<Group>, CliError> {
             group.1.push(capture);
         }
     }
+    let items: HashSet<String> = sink::names(&store, "triage/")?.into_iter().collect();
     let mut groups = Vec::new();
     for (identity, (error, captures)) in found {
         let latest = &captures[0];
         groups.push(Group {
-            error: format!("{} at {}: {}", error.error_type, error.frame, error.message),
+            error: error.describe(),
             route: error.route.clone(),
             count: captures.len(),
             latest: latest.id.to_string(),
             latest_at_ms: latest.captured_at_ms,
-            triage: read(&store, &identity)?,
+            triage: group_triage(&store, &items, &identity, &captures)?,
             identity,
         });
     }
     groups.sort_by_key(|group| std::cmp::Reverse((group.count, group.latest_at_ms)));
     Ok(groups)
+}
+
+/// The triage item of a group. Before decision 178 the key held the line,
+/// so an older item can be stored under the `legacy_key` of a capture. The
+/// group's own item comes first, then the item of its newest capture that
+/// has one.
+fn group_triage(
+    store: &Store,
+    items: &HashSet<String>,
+    identity: &str,
+    captures: &[Capture],
+) -> Result<Triage, CliError> {
+    let errors = captures
+        .iter()
+        .filter_map(|c| c.target.outcome.error.as_ref());
+    let legacy = errors.map(ErrorIdentity::legacy_key);
+    let mut keys = std::iter::once(identity.to_owned()).chain(legacy);
+    match keys.find(|key| items.contains(key)) {
+        Some(key) => read(store, &key),
+        None => Ok(Triage::default()),
+    }
 }
 
 fn sentence(identity: &str, triage: &Triage) -> String {
@@ -160,5 +182,53 @@ mod tests {
         triage.state = Some("fixed".into());
         let line = "0123456789abcdef is fixed, priority high, assigned to ana.";
         assert_eq!(sentence(id, &triage), line);
+    }
+
+    fn failure(frame: &str) -> Capture {
+        // Any kept check of the example works as a base.
+        let kept = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/todo-axum/reproit/kept");
+        let path = std::fs::read_dir(kept).unwrap().next().unwrap().unwrap();
+        let bytes = std::fs::read(path.path()).unwrap();
+        let mut capture = reproit_record::decode_capture(&bytes).unwrap();
+        capture.target.outcome.error = Some(ErrorIdentity {
+            error_type: "TypeError".into(),
+            frame: frame.into(),
+            route: "POST /orders".into(),
+            ..ErrorIdentity::default()
+        });
+        capture
+    }
+
+    /// Trial 10: one bug split into `server.js:93` and `:94`. Captures from
+    /// before decision 178 have no function, so both lines are one group
+    /// now, and the item triaged under the old key of either line applies.
+    #[test]
+    fn an_old_triage_item_applies_to_the_group_of_its_captures() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::Local(dir.path().to_path_buf());
+        let captures = [failure("server.js:94"), failure("server.js:93")];
+        let errors = captures
+            .each_ref()
+            .map(|c| c.target.outcome.error.clone().unwrap());
+        let group = errors[0].key();
+        assert_eq!(group, errors[1].key());
+        let old = errors[1].legacy_key();
+        let fixed = br#"{"priority":null,"assignee":null,"state":"fixed"}"#;
+        store.put(&format!("triage/{old}.json"), fixed).unwrap();
+        let items = HashSet::from([old]);
+        let triage = group_triage(&store, &items, &group, &captures).unwrap();
+        assert_eq!(triage.state.as_deref(), Some("fixed"));
+        // The group's own item comes first.
+        let open = br#"{"priority":"high","assignee":null,"state":"open"}"#;
+        store.put(&format!("triage/{group}.json"), open).unwrap();
+        let items = sink::names(&store, "triage/")
+            .unwrap()
+            .into_iter()
+            .collect();
+        let triage = group_triage(&store, &items, &group, &captures).unwrap();
+        assert_eq!(triage.state.as_deref(), Some("open"));
+        let none = group_triage(&store, &HashSet::new(), &group, &captures).unwrap();
+        assert_eq!(none, Triage::default());
     }
 }

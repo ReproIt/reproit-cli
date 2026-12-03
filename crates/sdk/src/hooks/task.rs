@@ -169,6 +169,7 @@ fn job_outcome(context: &OpContext, error: Option<String>) -> Outcome {
             error_type: "job_error".into(),
             frame: String::new(),
             route: context.name.clone(),
+            function: String::new(),
             message,
         })
     });

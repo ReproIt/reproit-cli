@@ -168,7 +168,7 @@ fn compare_failure(capture: &Capture, actual: &Outcome, ignore: &[IgnoreRule]) -
             _ => false,
         };
         let detail = match &actual.error {
-            Some(e) => format!("{status}: {} at {}: {}", e.error_type, e.frame, e.message),
+            Some(e) => format!("{status}: {}", e.describe()),
             None => status,
         };
         return Comparison::new(failure_verdict(same), detail);
@@ -333,6 +333,7 @@ mod tests {
             error_type: "panic".into(),
             frame: frame.into(),
             route: "GET /x".into(),
+            function: String::new(),
             message: "boom".into(),
         });
         capture.target.outcome = Outcome::new(capture_status, vec![], Body::Empty, identity);

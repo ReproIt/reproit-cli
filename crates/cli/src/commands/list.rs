@@ -2,7 +2,7 @@
 
 use std::process::ExitCode;
 
-use reproit_record::{Capture, Label};
+use reproit_record::{Capture, ErrorIdentity, Label};
 use serde::Serialize;
 
 use crate::commands::print;
@@ -36,8 +36,8 @@ fn row(capture: &Capture) -> Row {
         label: capture.label,
         route: capture.target.name.clone(),
         status: capture.target.outcome.status,
-        error: error.map(|e| format!("{} at {}: {}", e.error_type, e.frame, e.message)),
-        identity: error.map(reproit_record::ErrorIdentity::key),
+        error: error.map(ErrorIdentity::describe),
+        identity: error.map(ErrorIdentity::key),
         captured_at_ms: capture.captured_at_ms,
         prefix: capture.prefix.len(),
     }

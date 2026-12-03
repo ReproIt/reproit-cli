@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { format } from "node:util";
 
 import { fits, probe } from "../drift.ts";
-import { appFrame, current } from "../mode.ts";
+import { appPlace, current } from "../mode.ts";
 
 const MESSAGE_CHARS = 1_000;
 /** pino's numeric level of `error`. `fatal` is 60. */
@@ -32,9 +32,9 @@ export function noteLog(message: () => string): void {
   try {
     const context = current();
     if (!context || context.logged) return;
-    const frame = appFrame(new Error().stack);
-    if (frame === "") return;
-    context.logged = { error_type: "error_log", frame, route: context.name, message: message().slice(0, MESSAGE_CHARS) };
+    const place = appPlace(new Error().stack);
+    if (place.frame === "") return;
+    context.logged = { error_type: "error_log", ...place, route: context.name, message: message().slice(0, MESSAGE_CHARS) };
   } catch {
     // The log is not noted. The app is not affected.
   } finally {

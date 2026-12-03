@@ -221,7 +221,7 @@ export function journalFatal(context: OpContext | undefined, thrown: unknown): v
   const error = thrown instanceof Error ? thrown : new Error(String(thrown));
   const identity = {
     error_type: error.name || "Error",
-    frame: appFrame(error.stack),
+    ...appPlace(error.stack),
     route: context?.name ?? "",
     message: error.message.slice(0, 1000),
   };
@@ -614,16 +614,25 @@ export function rethrow(error: unknown): never {
   throw error;
 }
 
-/** `file:line` of the first stack frame in application code, relative to
- * the working directory, with `/` separators. */
-export function appFrame(stack: string | undefined): string {
+/** The first stack frame in application code: `frame` is `file:line`,
+ * relative to the working directory, with `/` separators, and `function` is
+ * the name V8 gives its function. The group key uses the file and the
+ * function, not the line, so an edit above the error keeps the group
+ * (decision 178). An anonymous function has no name. */
+export function appPlace(stack: string | undefined): { frame: string; function?: string } {
   const cwd = process.cwd().replaceAll("\\", "/");
-  for (const { file, line } of frames(stack)) {
+  for (const { file, line, name } of frames(stack)) {
     if (file.includes("/node_modules/") || file.startsWith("node:") || file.startsWith(SDK_ROOT)) continue;
     const relative = file.startsWith(`${cwd}/`) ? file.slice(cwd.length + 1) : file;
-    return `${relative}:${line}`;
+    const frame = `${relative}:${line}`;
+    return name === "" ? { frame } : { frame, function: name };
   }
-  return "";
+  return { frame: "" };
+}
+
+/** `file:line` of the first stack frame in application code. */
+export function appFrame(stack: string | undefined): string {
+  return appPlace(stack).frame;
 }
 
 /** True when the first stack frame outside the SDK's code is in Node.js
@@ -636,15 +645,34 @@ export function calledByRuntime(stack: string | undefined): boolean {
   return false;
 }
 
-/** The file, with `/` separators, and the line of each frame of `stack`. */
-function* frames(stack: string | undefined): Generator<{ file: string; line: string }> {
+/** A longer function name is cut, so a generated name cannot make a group
+ * key unbounded. */
+const FUNCTION_CHARS = 200;
+
+/** The file, with `/` separators, the line, and the function name of each
+ * frame of `stack`. */
+function* frames(stack: string | undefined): Generator<{ file: string; line: string; name: string }> {
   for (const text of (stack ?? "").split("\n").slice(1)) {
-    const match = /\(?((?:file:\/\/)?[^()\s]+):(\d+):\d+\)?$/.exec(text.trim());
+    const trimmed = text.trim();
+    const match = /\(?((?:file:\/\/)?[^()\s]+):(\d+):\d+\)?$/.exec(trimmed);
     if (!match?.[1] || !match[2]) continue;
     // A file URL on Windows is file:///C:/..., which fileURLToPath turns into C:\....
     const location = match[1].startsWith("file:") ? fileURLToPath(match[1]) : match[1];
-    yield { file: location.replaceAll("\\", "/"), line: match[2] };
+    yield { file: location.replaceAll("\\", "/"), line: match[2], name: functionName(trimmed) };
   }
+}
+
+/** The function of a V8 frame `at name (place)`. A frame with no name
+ * (`at place`) gives "". `async ` and an `[as alias]` are removed, because
+ * they change with how the function is called, not where it is. */
+function functionName(frame: string): string {
+  const open = frame.lastIndexOf(" (");
+  if (!frame.startsWith("at ") || !frame.endsWith(")") || open < 3) return "";
+  const name = frame
+    .slice(3, open)
+    .replace(/^async /, "")
+    .replace(/ \[as [^\]]*\]$/, "");
+  return name.slice(0, FUNCTION_CHARS);
 }
 
 /** Marks the current operation as failed, for a bug that does not raise an
@@ -654,7 +682,7 @@ export function fail(message: string): void {
   if (!context || context.failure) return;
   context.failure = {
     error_type: "assertion",
-    frame: appFrame(new Error().stack),
+    ...appPlace(new Error().stack),
     route: context.name,
     message: message.slice(0, 1000),
   };
@@ -681,7 +709,7 @@ export function noteError(context: OpContext, thrown: unknown): void {
   const error = thrown instanceof Error ? thrown : new Error(String(thrown));
   context.failure = {
     error_type: error.name || "Error",
-    frame: appFrame(error.stack),
+    ...appPlace(error.stack),
     route: context.name,
     message: error.message.slice(0, 1000),
   };

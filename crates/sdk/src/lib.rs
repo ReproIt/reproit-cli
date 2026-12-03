@@ -18,6 +18,7 @@
 //! }
 //! ```
 
+mod function;
 mod mode;
 
 mod layer;
