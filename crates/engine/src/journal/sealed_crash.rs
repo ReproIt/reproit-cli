@@ -415,7 +415,9 @@ mod tests {
         for (id, sealed) in objects {
             let plain = private.open(&sealed).unwrap();
             assert!(plain.starts_with(START));
-            for hidden in ["Carol", "POST /gift", "order-555-0100", "555"] {
+            // Each marker is 5 bytes or more, so random sealed bytes do not hold
+            // one by chance. A bare "555" did (decision 178 follow-up).
+            for hidden in ["Carol", "POST /gift", "order-555-0100", "555-0100"] {
                 let found = memchr::memmem::find(&plain, hidden.as_bytes());
                 assert!(found.is_none(), "{hidden} is sealed");
             }

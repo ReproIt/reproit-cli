@@ -30,6 +30,7 @@ pub use std::os::unix::net::{UnixListener, UnixStream};
 pub use uds_windows::{UnixListener, UnixStream};
 
 use crate::matcher::Matcher;
+use crate::seed::Table;
 
 /// The environment the CLI passes to the app.
 pub const ENV_MODE: &str = "REPROIT_MODE";
@@ -243,6 +244,9 @@ pub struct SeededCalls {
 pub struct Unrecorded {
     pub operation: OperationId,
     pub call: Call,
+    /// Seeded replay: the table whose rows the read can address and the
+    /// capture never read. An answer gives rows of it (decision 178).
+    pub table: Option<Table>,
 }
 
 /// Why replay stopped. `unrecorded` is the call when one had no recording,
@@ -332,7 +336,8 @@ impl ReplayServer {
         let mut calls = Vec::new();
         for operation in operations {
             let effects = operation.effects.iter();
-            let state = effects.filter(|e| is_ordered_state_call(&e.call));
+            // An answered read has no recorded time: the app makes it live.
+            let state = effects.filter(|e| is_ordered_state_call(&e.call) && !e.answered);
             for (index, effect) in state.enumerate() {
                 let Some(at) = effect.at_us else { return };
                 calls.push((at, operation.id.clone(), index));
@@ -424,6 +429,7 @@ fn answer(shared: &Shared, id: u64, operation: &OperationId, call: &Call) -> Cli
             let unrecorded = Some(Unrecorded {
                 operation,
                 call: call.clone(),
+                table: None,
             });
             let reason = reason.clone();
             divergences.kept.push(Divergence { reason, unrecorded });

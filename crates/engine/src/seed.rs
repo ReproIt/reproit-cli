@@ -17,7 +17,7 @@ use reproit_record::{Call, Capture, Operation};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::serve::SeededCall;
+use crate::serve::{Divergence, SeededCall, Unrecorded};
 
 /// The tables of the seeded database as one JSON array. The CLI runs it with
 /// `psql` after the app's startup has created the schema.
@@ -43,7 +43,7 @@ pub const SCHEMA_QUERY: &str = "SELECT coalesce(json_agg(json_build_object( \
  WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
  AND n.nspname NOT LIKE 'pg_toast%'";
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Table {
     pub name: String,
     pub columns: Vec<Column>,
@@ -53,7 +53,7 @@ pub struct Table {
     pub sequences: Option<Vec<Sequence>>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Column {
     pub name: String,
     #[serde(rename = "type")]
@@ -64,7 +64,7 @@ pub struct Column {
     pub enum_first: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Sequence {
     pub column: String,
     pub sequence: String,
@@ -107,6 +107,9 @@ pub struct Recorded {
     /// The rows an `INSERT ... RETURNING` of the capture made. Replay makes
     /// them again, so they are not seeded.
     created: Vec<(String, Map<String, Value>)>,
+    /// Rows that a developer wrote with `port --answer` for a read that the
+    /// capture never made (decision 178). They never hide a recorded row.
+    answered: Vec<(String, Map<String, Value>)>,
     /// The recorded Postgres major version.
     pub major: Option<u64>,
 }
@@ -142,6 +145,12 @@ impl Recorded {
         let mut recorded = Recorded::default();
         for effect in operations.iter().flat_map(|operation| &operation.effects) {
             match (&effect.call, effect.result.get("ok")) {
+                (Call::Database { .. }, Some(ok)) if effect.answered => {
+                    let rows = items(&ok["rows"]).iter();
+                    let origins = items(&ok["origins"]);
+                    let rows = rows.flat_map(|row| row_columns(origins, row));
+                    recorded.answered.extend(rows);
+                }
                 (Call::Database { sql, params }, Some(ok)) => recorded.database(sql, params, ok),
                 (Call::Cache { command, args }, Some(ok)) => recorded.cache(command, args, ok),
                 _ => {}
@@ -245,6 +254,7 @@ impl Recorded {
                 row.entry(column.clone()).or_insert_with(|| value.clone());
             }
         }
+        self.seed_answered(schema, &mut plan);
         let count = self.writes.len() + plan.seeded.values().map(BTreeMap::len).sum::<usize>();
         if count > SEEDED_ROWS {
             plan.incomplete = Some(format!(
@@ -287,17 +297,165 @@ impl Recorded {
         plan.redis = self.writes.concat();
         plan
     }
+
+    /// Adds the answered rows to the plan. A row with the key of a row that
+    /// the capture read or made would hide it, so the plan is incomplete.
+    fn seed_answered(&self, schema: &Schema, plan: &mut Plan) {
+        for (table, columns) in &self.answered {
+            let Some(definition) = schema.tables.get(table) else {
+                plan.missing.get_or_insert_with(|| table.clone());
+                continue;
+            };
+            let mut known = self.rows.iter().chain(&self.created);
+            let hides = known.any(|(t, row)| t == table && same_key(definition, row, columns));
+            let key = schema.row_key(table, columns).filter(|_| !hides);
+            let rows = plan.seeded.entry(table.clone()).or_default();
+            match key {
+                Some(key) if !rows.contains_key(&key) => {
+                    rows.insert(key, columns.clone());
+                }
+                _ => {
+                    plan.incomplete = Some(format!(
+                        "an answered row of {table} has no primary key, or the key of another \
+                         row. An answer never hides a recorded row"
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// True when a read can take rows as an answer: a `SELECT`, or a `WITH`
+/// query. Seeded replay runs a write against the seeded rows.
+pub fn answerable_read(call: &Call) -> bool {
+    let Call::Database { sql, .. } = call else {
+        return false;
+    };
+    words(sql)
+        .first()
+        .is_some_and(|w| w == "select" || w == "with")
+}
+
+/// Checks the rows that a developer wrote for a read that seeded replay
+/// stopped at, and gives the result to store. The rows get their origins,
+/// so `Recorded::of` seeds them like rows that a read returned. Each row
+/// must hold the primary key, no row may have the key of a row that the
+/// capture read or made, and some row must have the key the query asks for.
+pub fn answer_rows(
+    capture: &Capture,
+    table: &Table,
+    call: &Call,
+    result: &Value,
+) -> Result<Value, String> {
+    let (Call::Database { params, .. }, true) = (call, answerable_read(call)) else {
+        return Err(
+            "a write takes no answer: seeded replay runs it against the seeded rows".into(),
+        );
+    };
+    let name = &table.name;
+    let rows = items(&result["ok"]["rows"]);
+    let pk = table.primary_key.as_deref().unwrap_or_default();
+    if pk.is_empty() || rows.is_empty() {
+        return Err(format!(
+            "the answer needs rows of {name}, a table with a primary key"
+        ));
+    }
+    let columns = table.columns.iter().filter(|c| !c.generated);
+    let columns: BTreeSet<&str> = columns.map(|c| c.name.as_str()).collect();
+    let recorded = Recorded::of(capture);
+    let known = recorded
+        .rows
+        .iter()
+        .chain(&recorded.created)
+        .chain(&recorded.answered);
+    let known: Vec<&Map<String, Value>> =
+        known.filter(|(t, _)| t == name).map(|(_, r)| r).collect();
+    let params: BTreeSet<String> = params.iter().filter_map(key_text).collect();
+    let is_param = |value: &Value| key_text(value).is_some_and(|v| params.contains(&v));
+    let mut addressed = false;
+    for (index, row) in rows.iter().enumerate() {
+        let row = row
+            .as_object()
+            .ok_or_else(|| format!("row {index} is not an object"))?;
+        let list = || columns.iter().copied().collect::<Vec<_>>().join(", ");
+        if let Some(column) = row.keys().find(|c| !columns.contains(c.as_str())) {
+            return Err(format!(
+                "row {index}: {name} has no column {column} (it has {})",
+                list()
+            ));
+        }
+        if let Some(column) = pk.iter().find(|c| row.get(*c).is_none_or(Value::is_null)) {
+            return Err(format!(
+                "row {index} has no value for the primary key column {column}"
+            ));
+        }
+        let earlier = rows[..index].iter().filter_map(Value::as_object);
+        if known
+            .iter()
+            .copied()
+            .chain(earlier)
+            .any(|other| same_key(table, other, row))
+        {
+            return Err(format!(
+                "row {index} has the key of a row that the capture read, made, or answered. An \
+                 answer never hides a recorded row"
+            ));
+        }
+        addressed |= addresses(table, row, &is_param);
+    }
+    if !addressed {
+        return Err(format!(
+            "no row has the key of {name} that the query asks for"
+        ));
+    }
+    let names = rows
+        .iter()
+        .filter_map(Value::as_object)
+        .flat_map(|row| row.keys());
+    let names: BTreeSet<&String> = names.collect();
+    let origin = |c: &String| json!({"name": c, "table": name, "column": c});
+    let origins: Vec<Value> = names.into_iter().map(origin).collect();
+    Ok(json!({"ok": {"rows": rows, "origins": origins}}))
+}
+
+/// The unique keys of a table, or its primary key when it lists none.
+fn unique_keys(table: &Table) -> Vec<&[String]> {
+    match &table.unique_keys {
+        Some(keys) if !keys.is_empty() => keys.iter().map(Vec::as_slice).collect(),
+        _ => table.primary_key.as_deref().into_iter().collect(),
+    }
+}
+
+/// True when two rows have the same value for every column of a unique key.
+fn same_key(table: &Table, a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
+    let equal = |c: &String| {
+        let (a, b) = (a.get(c).and_then(key_text), b.get(c).and_then(key_text));
+        a.is_some() && a == b
+    };
+    unique_keys(table)
+        .into_iter()
+        .any(|key| !key.is_empty() && key.iter().all(equal))
+}
+
+/// True when every column of some unique key of `row` holds a value that
+/// `is_param` accepts: the query can find the row by its parameters.
+fn addresses(table: &Table, row: &Map<String, Value>, is_param: &dyn Fn(&Value) -> bool) -> bool {
+    let all =
+        |key: &[String]| !key.is_empty() && key.iter().all(|c| row.get(c).is_some_and(is_param));
+    unique_keys(table).into_iter().any(all)
 }
 
 impl Plan {
     /// Why the live calls of a seeded replay can depend on state the capture
     /// never read (decision 96), if they can.
-    pub fn incomplete(&self, schema: &Schema, calls: &[SeededCall]) -> Option<String> {
+    /// A read that can address rows the capture never read names its call
+    /// and table, so `port --answer` can give rows of it.
+    pub fn incomplete(&self, schema: &Schema, calls: &[SeededCall]) -> Option<Divergence> {
         let found = || calls.iter().find_map(|c| self.call_incomplete(schema, c));
-        self.incomplete.clone().or_else(found)
+        self.incomplete.clone().map(Divergence::text).or_else(found)
     }
 
-    fn call_incomplete(&self, schema: &Schema, seeded: &SeededCall) -> Option<String> {
+    fn call_incomplete(&self, schema: &Schema, seeded: &SeededCall) -> Option<Divergence> {
         let Call::Database { sql, params } = &seeded.call else {
             return None;
         };
@@ -314,23 +472,25 @@ impl Plan {
         let partly_read = |t: &&String| names_table(&words, t) && !self.full.contains(*t);
         for table in schema.tables.keys().filter(partly_read) {
             if computed {
-                return Some(format!(
+                return Some(Divergence::text(format!(
                     "{summary}: a computed column over {table}, whose rows the capture read only in part"
-                ));
+                )));
             }
-            let unique = &schema.tables[table].unique_keys;
+            let definition = &schema.tables[table];
             let rows = self.seeded.get(table).map(BTreeMap::values);
             let made = self.created.get(table);
-            let rows = rows.into_iter().flatten().chain(made.into_iter().flatten());
-            let addressed = rows.into_iter().any(|row| {
-                let mut keys = unique.iter().flatten();
-                keys.any(|key| key.iter().all(|c| row.get(c).is_some_and(is_param)))
-            });
-            if !addressed {
-                return Some(format!(
+            let mut rows = rows.into_iter().flatten().chain(made.into_iter().flatten());
+            if !rows.any(|row| addresses(definition, row, &is_param)) {
+                let reason = format!(
                     "{summary}: it can read rows of {table} that the capture never read \
                      (no parameter is the key of a seeded row)"
-                ));
+                );
+                let unrecorded = Some(Unrecorded {
+                    operation: seeded.operation_id.clone(),
+                    call: seeded.call.clone(),
+                    table: Some(definition.clone()),
+                });
+                return Some(Divergence { reason, unrecorded });
             }
         }
         // A result value from a seeded row that the capture never read holds
@@ -341,9 +501,9 @@ impl Plan {
             let key = schema.row_key(&table, &columns)?;
             let seeded = self.seeded.get(&table)?.get(&key)?;
             let column = columns.keys().find(|c| !seeded.contains_key(*c))?;
-            Some(format!(
+            Some(Divergence::text(format!(
                 "{summary}: {table}.{column} of a seeded row was never read, so it holds a default"
-            ))
+            )))
         })
     }
 }
@@ -826,6 +986,7 @@ mod tests {
         assert!(
             plan.incomplete(&schema, &[missing])
                 .unwrap()
+                .reason
                 .contains("never read")
         );
         let sum = live(
@@ -836,6 +997,7 @@ mod tests {
         assert!(
             plan.incomplete(&schema, std::slice::from_ref(&sum))
                 .unwrap()
+                .reason
                 .contains("computed column")
         );
         let unread = live(
@@ -846,6 +1008,7 @@ mod tests {
         assert!(
             plan.incomplete(&schema, &[unread])
                 .unwrap()
+                .reason
                 .contains("users.name")
         );
         // A table that a query read in full is known in full.
@@ -856,6 +1019,94 @@ mod tests {
         );
         let full = Recorded::of(&capture(vec![all])).plan(&schema);
         assert_eq!(full.incomplete(&schema, &[sum]), None);
+    }
+
+    /// Decision 178: the read where seeded replay stopped takes rows of its
+    /// table. They become seed rows, so the same read is then complete.
+    #[test]
+    fn answered_rows_are_seeded_and_complete_the_read() {
+        let schema = schema();
+        let mut recorded = capture(vec![items_read()]);
+        let stock = json!({"rows": [{"stock": 7}], "origins": [origin("stock", Some("items"))]});
+        let new_read = live("SELECT stock FROM items WHERE id = $1", json!([3]), stock);
+        let plan = Recorded::of(&recorded).plan(&schema);
+        let stopped = plan
+            .incomplete(&schema, std::slice::from_ref(&new_read))
+            .unwrap();
+        let unrecorded = stopped.unrecorded.unwrap();
+        assert_eq!(unrecorded.table.as_ref().unwrap().name, "items");
+        let table = unrecorded.table.unwrap();
+        let rows = json!({"ok": {"rows": [{"id": 3, "name": "bolt", "stock": 7}]}});
+        let stored = answer_rows(&recorded, &table, &new_read.call, &rows).unwrap();
+        assert_eq!(stored["ok"]["origins"][0]["table"], "items");
+        let mut effect = Effect::new(1, new_read.call.clone(), stored);
+        effect.answered = true;
+        recorded.target.effects.push(effect);
+        let plan = Recorded::of(&recorded).plan(&schema);
+        assert!(
+            plan.sql.contains(r#"{"id":3,"name":"bolt","stock":7}"#),
+            "{}",
+            plan.sql
+        );
+        assert_eq!(plan.incomplete(&schema, &[new_read]), None);
+    }
+
+    #[test]
+    fn answered_rows_never_hide_a_recorded_row_and_fit_the_table() {
+        let schema = schema();
+        let user = query(
+            "SELECT id, email FROM users WHERE id = $1",
+            json!([7]),
+            json!({"rows": [[7, "a@example.test"]],
+                   "origins": [origin("id", Some("users")), origin("email", Some("users"))]}),
+        );
+        let recorded = capture(vec![items_read(), user]);
+        let read = |sql: &str, param: Value| query(sql, json!([param]), json!({})).0;
+        let answer = |table: &str, call: &Call, rows: Value| {
+            let table = &schema.tables[table];
+            answer_rows(&recorded, table, call, &json!({"ok": {"rows": rows}})).unwrap_err()
+        };
+        let by_id = read("SELECT stock FROM items WHERE id = $1", json!(1));
+        let hides = answer("items", &by_id, json!([{"id": 1, "name": "x", "stock": 0}]));
+        assert!(hides.contains("never hides a recorded row"), "{hides}");
+        // A unique key other than the primary key also counts.
+        let by_email = read(
+            "SELECT id FROM users WHERE email = $1",
+            json!("a@example.test"),
+        );
+        let hides = answer(
+            "users",
+            &by_email,
+            json!([{"id": 8, "email": "a@example.test"}]),
+        );
+        assert!(hides.contains("never hides a recorded row"), "{hides}");
+        let by_id = read("SELECT stock FROM items WHERE id = $1", json!(3));
+        let unknown = answer("items", &by_id, json!([{"id": 3, "colour": "red"}]));
+        assert!(unknown.contains("items has no column colour"), "{unknown}");
+        let keyless = answer("items", &by_id, json!([{"name": "bolt"}]));
+        assert!(keyless.contains("primary key column id"), "{keyless}");
+        let elsewhere = answer("items", &by_id, json!([{"id": 4, "name": "bolt"}]));
+        assert!(elsewhere.contains("that the query asks for"), "{elsewhere}");
+        let twice = answer("items", &by_id, json!([{"id": 3}, {"id": 3}]));
+        assert!(twice.contains("never hides"), "{twice}");
+        let write = read("UPDATE items SET stock = 0 WHERE id = $1", json!(3));
+        let write = answer("items", &write, json!([{"id": 3}]));
+        assert!(write.contains("a write takes no answer"), "{write}");
+        // Seeding refuses a row that would hide a recorded one, also when
+        // the capture was edited by hand.
+        let mut edited = recorded.clone();
+        let rows = json!({"ok": {"rows": [{"id": 1, "name": "x"}],
+            "origins": [origin("id", Some("items")), origin("name", Some("items"))]}});
+        let mut effect = Effect::new(2, by_id, rows);
+        effect.answered = true;
+        edited.target.effects.push(effect);
+        let plan = Recorded::of(&edited).plan(&schema);
+        assert!(
+            plan.incomplete
+                .unwrap()
+                .contains("never hides a recorded row")
+        );
+        assert!(!plan.sql.contains(r#""name":"x""#), "{}", plan.sql);
     }
 
     #[test]

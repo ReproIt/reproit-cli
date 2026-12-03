@@ -4,10 +4,14 @@
 //! that the hook of the call kind reads, in both SDKs, so a wrong answer is
 //! refused before replay and never reaches the app.
 //!
-//! Only http and env calls take an answer. A database or cache call runs in
-//! seeded replay against the recorded rows, and an answer there would be
-//! made-up database state. Clock, random, timer, and spawn calls match by
-//! recorded order, and a crypto result is computed, so they take none.
+//! Http and env calls take an answer. A database read takes rows of the
+//! table it reads, but only where seeded replay stopped, because it can read
+//! rows that the capture never read. The CLI checks the rows against the
+//! table, and seeded replay writes them as seed rows. A cache read takes no
+//! answer: seeded replay gives a key that the capture never read no value,
+//! as an empty cache does, so it never stops there. Clock, random, timer,
+//! and spawn calls match by recorded order, and a crypto result is computed,
+//! so they take none.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -16,7 +20,8 @@ use crate::body::Body;
 use crate::effect::{Call, EffectKind};
 
 /// The kinds that take an answer.
-pub const ANSWERED_KINDS: [EffectKind; 2] = [EffectKind::Http, EffectKind::Env];
+pub const ANSWERED_KINDS: [EffectKind; 3] =
+    [EffectKind::Http, EffectKind::Env, EffectKind::Database];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -33,6 +38,13 @@ struct HttpResponse {
     #[serde(default)]
     headers: Vec<(String, String)>,
     body: Body,
+}
+
+/// Rows of the table that a database read can address, by column name.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rows {
+    rows: Vec<serde_json::Map<String, Value>>,
 }
 
 #[derive(Deserialize)]
@@ -59,11 +71,14 @@ pub fn check(call: &Call, result: &Value) -> Result<(), String> {
     let fits = match (kind, stored) {
         (EffectKind::Http, Stored::Ok(value)) => http_fits(&value),
         (EffectKind::Env, Stored::Ok(value)) => EnvValue::deserialize(&value).is_ok(),
+        (EffectKind::Database, Stored::Ok(value)) => Rows::deserialize(&value)
+            .is_ok_and(|rows| !rows.rows.is_empty() && rows.rows.iter().all(|r| !r.is_empty())),
+        // A failed read is not seed state: the rows must say what the read finds.
+        (EffectKind::Database, Stored::Error(_)) | (_, Stored::Ok(_)) => false,
         (EffectKind::Env, Stored::Error(value)) => {
             matches!(value.as_str(), Some("not_present" | "not_unicode"))
         }
         (_, Stored::Error(value)) => is_failure(&value),
-        (_, Stored::Ok(_)) => false,
     };
     fits.then_some(()).ok_or_else(|| expected(kind))
 }
@@ -80,10 +95,12 @@ fn http_fits(value: &Value) -> bool {
 
 fn refusal(kind: EffectKind) -> String {
     match kind {
-        EffectKind::Database | EffectKind::Cache => format!(
-            "a {kind} call takes no answer: seeded replay runs it against the recorded rows"
+        EffectKind::Cache => "a cache call takes no answer: seeded replay gives a key that the \
+             capture never read no value, as an empty cache does"
+            .into(),
+        _ => format!(
+            "a {kind} call takes no answer: only http, env, and database read calls take one"
         ),
-        _ => format!("a {kind} call takes no answer: only http and env calls take one"),
     }
 }
 
@@ -96,6 +113,9 @@ pub fn expected(kind: EffectKind) -> String {
             .into(),
         EffectKind::Env => "an env answer must be {\"ok\": {\"value\": \"<text>\"}} or \
              {\"error\": \"not_present\"}"
+            .into(),
+        EffectKind::Database => "a database answer must be {\"ok\": {\"rows\": [{\"<column>\": \
+             <value>}]}}: one or more rows of the table that the read can address, by column name"
             .into(),
         other => refusal(other),
     }
@@ -167,17 +187,45 @@ mod tests {
     }
 
     #[test]
-    fn state_and_ordered_calls_take_no_answer() {
+    fn a_database_answer_is_rows_by_column() {
         let query = Call::Database {
-            sql: "SELECT 1".into(),
-            params: vec![],
+            sql: "SELECT shipping_cents FROM regions WHERE code = $1".into(),
+            params: vec![json!("EU")],
         };
-        let refused = check(&query, &json!({"ok": {"rows": []}})).unwrap_err();
-        assert!(refused.contains("seeded replay"), "{refused}");
+        let rows = json!({"ok": {"rows": [{"code": "EU", "shipping_cents": 500}]}});
+        assert_eq!(check(&query, &rows), Ok(()));
+        for bad in [
+            json!({"ok": {"rows": []}}),
+            json!({"ok": {"rows": [{}]}}),
+            json!({"ok": {"rows": [[1, 2]]}}),
+            json!({"ok": {"rows": [{"code": "EU"}], "rows_affected": 1}}),
+            json!({"ok": [{"code": "EU"}]}),
+            json!({"error": "no such row"}),
+            json!({"ok": {"status": 200, "headers": [], "body": {"encoding": "empty"}}}),
+        ] {
+            let refused = check(&query, &bad).unwrap_err();
+            assert!(
+                refused.starts_with("a database answer must be"),
+                "{bad}: {refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn cache_and_ordered_calls_take_no_answer() {
+        let get = Call::Cache {
+            command: "GET".into(),
+            args: vec![json!("k")],
+        };
+        let refused = check(&get, &json!({"ok": "v"})).unwrap_err();
+        assert!(refused.contains("empty cache"), "{refused}");
         let clock = Call::Clock {
             source: "wall".into(),
         };
         let refused = check(&clock, &json!({"ok": 1})).unwrap_err();
-        assert!(refused.contains("only http and env"), "{refused}");
+        assert!(
+            refused.contains("only http, env, and database"),
+            "{refused}"
+        );
     }
 }

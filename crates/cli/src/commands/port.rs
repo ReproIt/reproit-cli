@@ -103,7 +103,10 @@ pub fn port_one(replay: &Replay, args: &Args) -> Result<PortReport, CliError> {
     }
     let (end, Comparison { verdict, detail }, _) =
         replay_answered(replay, &mut ported, &mut answers)?;
-    if matches!(verdict, Verdict::Stale | Verdict::Diverged) {
+    if matches!(
+        verdict,
+        Verdict::Stale | Verdict::Diverged | Verdict::Incomplete
+    ) {
         let stop = Stop::of(end.as_ref(), verdict, &ported, &command(args));
         let stop = Stop::after(stop.as_ref());
         let reason = format!("not ported: replay gives {verdict}: {detail}{stop}");
@@ -138,7 +141,8 @@ fn replay_answered(
     loop {
         let (end, comparison, _) = &decided;
         let stop = end.as_ref().and_then(ReplayEnd::unrecorded).cloned();
-        let stop = stop.filter(|_| comparison.verdict == Verdict::Diverged);
+        let stopped = matches!(comparison.verdict, Verdict::Diverged | Verdict::Incomplete);
+        let stop = stop.filter(|_| stopped);
         match stop {
             Some(stop) if answer::fill(ported, &stop, answers)? => {
                 decided = check::decide(replay, ported, false)?;
