@@ -2990,5 +2990,8 @@ for each.
     The example kept checks are written again by `acceptance.sh`, so they
     hold no raw `sid`. Captures recorded before this change with a `sid`
     claim have another `jwt_sign` digest and do not replay, which is
-    acceptable before the first release. The trial 9 blockers stay for
-    the next owner decision.
+    acceptable before the first release. The Axum p99 gate on the final
+    source gave a median p99 of 9.94 ms off and 10.38 ms record (+4.4%,
+    target 5%), and 365 and 530 us CPU per request, with a load average
+    near 9 from other work. The trial 9 blockers stay for the next owner
+    decision.
