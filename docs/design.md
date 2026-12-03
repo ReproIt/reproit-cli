@@ -757,7 +757,25 @@ All limits are explicit and tested at the boundary. Initial values:
   A read by a column that is not a unique key, and a read whose rows have
   no known key, give `incomplete` with what to change in the query. Such a
   capture cannot prove a fix. After the query changes, the failure must be
-  recorded again (decision 183).
+  recorded again (decision 183). A `SELECT` that the capture holds and
+  that gives its recorded result at its place needs no key (decision 186).
+- A prefix read that gives another result than the recording, and that
+  can reach rows that the capture never read, makes the capture
+  `incomplete`. This is true also when its request has nothing to do with
+  the target. Seeded replay cannot skip the request, because the request
+  can change state in process memory that the target reads. `keep` drops
+  prefix requests that the failure does not need (decision 186).
+- The null and type rules apply only to a one-table `SELECT` term
+  `column = $n`. An `UPDATE` or `DELETE` by a null key, `id IS NULL`, and
+  `id = ANY($1)` still give `incomplete`. The type rule knows only integer
+  and `uuid` columns (decision 186).
+- A read by a key that the capture found absent is complete only when that
+  empty read finished before the first captured operation with a write
+  started. A `SELECT` that calls a function that writes is not seen as a
+  write (decision 186).
+- With Docker or Podman running, `[seeded] postgres` and `redis` in
+  `reproit.toml` are not used. `REPROIT_SEEDED_POSTGRES_BIN` and
+  `REPROIT_SEEDED_REDIS_SERVER` are used (decision 186).
 - Only a simple one-table `SELECT` binds a key. `sku = $1::text`,
   `lower(email) = $1`, `$1 = sku`, `sku IN ($1)`, `sku = ANY($1)`, and a
   key inside `OR` bind nothing (decision 183).
@@ -3826,3 +3844,78 @@ for each.
       `want_exits_1_when_no_instance_has_the_request`,
       `want_exits_0_when_an_instance_uploads_the_request`, and
       `the_want_help_names_the_exit_codes`.
+186. **Trial 13: reads that can reach no unread row, and one result for
+    each check.** Trial 13 (Fastify, pg, Redis) found two faults in seeded
+    replay and CI.
+    - **A false `incomplete` from an unrelated prefix request.** A
+      long-running process served `/users/does-not-matter` before the
+      failing order. The id parsed to null, so the app read `SELECT ...
+      FROM users WHERE id = $1` with null. Decision 96 found no seeded row
+      with that key and gave `incomplete`, so the fix could not be proven
+      from the real capture. `id = NULL` is never true, so the read matches
+      no row. Now a live read on a table that the capture read only in
+      part is also complete in these cases (`seed/reach.rs`):
+      - It is a `SELECT` that the capture holds, in the same operation and
+        at the same occurrence of its call key, and its live result equals
+        the recorded result without the server fields. The app then saw
+        what production showed it. A write and an answered read do not
+        count.
+      - A term `column = $n` that every row must meet has a null
+        parameter.
+      - A term has a parameter that the column type refuses before
+        Postgres reads a row: text with no digit or a boolean for
+        `smallint`, `integer`, or `bigint`, and text not in UUID form, a
+        number, or a boolean for `uuid`. A mask stands for a value that
+        the app had, and a number can compare with an integer as
+        `numeric`, so neither counts.
+      - It binds a full unique key that a recorded `SELECT` found no row
+        for. That read must have had only the key in its `WHERE`, no
+        `LIMIT 0`, `OFFSET`, `FETCH`, or `HAVING`, and no function in the
+        select list. It must also have finished (`at_us`) before the first
+        operation with a write started, because a delete, a cascade, or a
+        trigger can otherwise have removed the row. A capture without
+        times has no absent keys.
+    - **A term must be a plain term.** The null rule puts more weight on
+      the term reader. So `(id = $1) IS NULL`, `(id = $1) = false`,
+      `BETWEEN`, and `CASE` now bind nothing. These were also wrong for the
+      key rule of decision 183.
+    - **The reason names the operation.** Each `incomplete` reason adds
+      where the call ran, for example `in the prefix operation h3 (GET
+      /users/:id), before the target`.
+    - **A prefix request is not skipped.** Seeded replay cannot show that a
+      prefix request shares no state with the target. A request can change
+      state in process memory, such as a cache or a counter, that replay
+      does not see. So only the "same result" rule tolerates a prefix
+      read.
+    - **Each check gets its own result.** One seeded kept check with no
+      Docker stopped the whole `check` run with exit code 2, and the other
+      checks got no verdict. Now a check that cannot run gets an error in
+      place of a verdict (`FAIL error`, and `{id, label, route, error}` in
+      JSON), and the other checks run. `check` exits with code 2 when a
+      check could not run, else 1 when a verdict blocks. An unproven result
+      still never passes (decision 178). The MCP `check` tool does the
+      same.
+    - **Seeded binaries per machine.** `REPROIT_SEEDED_POSTGRES_BIN` and
+      `REPROIT_SEEDED_REDIS_SERVER` take the place of `[seeded] postgres`
+      and `redis`, so CI needs no change to the committed
+      `reproit.toml`. `REPROIT_SEEDED_POSTGRES` and `REPROIT_SEEDED_REDIS`
+      already name the app's sockets, so other names were needed. A value
+      must be the absolute path of a directory or a file, else the seeded
+      check gets an error that names the variable. When either one is set,
+      seeded replay uses the local binaries also where Docker runs. This
+      serves a CLI in a container with the host Docker socket (decision
+      183).
+
+    Tests: in `seed/tests.rs`, `a_key_term_with_a_null_parameter_reads_no_row`,
+    `a_parameter_that_the_key_type_refuses_reads_no_row`,
+    `an_empty_read_by_a_key_shows_that_no_row_has_it`,
+    `a_recorded_read_with_its_recorded_result_needs_no_seeded_key`, and
+    `an_incomplete_read_names_its_operation`. In `redact/sql.rs`, new
+    cases in `equal_bindings_are_terms_that_every_row_meets`, and
+    `a_filter_names_its_table_without_the_alias`. In the CLI,
+    `machine_paths_take_the_place_of_the_file_and_are_checked` and
+    `a_check_that_cannot_run_does_not_stop_the_others`. The sdk-ts test "a
+    prefix read by a null key does not make seeded replay incomplete" gave
+    `incomplete (seeded)` before the fix. Now it gives `still_fails
+    (seeded)` before the code fix and `fixed (seeded)` after it. It passes
+    with either the null rule or the same-result rule turned off.
