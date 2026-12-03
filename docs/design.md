@@ -211,8 +211,9 @@ Outcome
   failure capture includes it. So every sampled operation is recorded in
   memory. `[record] sample` decides which inbound HTTP requests are sampled
   (decision 175). Upload sampling decides what is uploaded.
-- **Error identity:** the error type, the first stack frame in application
-  code, and the route or job name. Grouping and rate limits use it.
+- **Error identity:** the error type, the file and function of the first
+  stack frame in application code, and the route or job name. The line is
+  shown, but grouping and rate limits do not use it (decision 178).
 - **Revision:** the build embeds the git SHA. `reproit init` adds this to the
   build. A capture without a revision is rejected. A missing or invalid
   revision never stops the app: `record` mode fails open, prints one warning
@@ -429,7 +430,11 @@ hosted replay.
 4. Timers are virtual. They fire at once, in recorded order.
 5. Schema migrations at startup are no-ops, because the database is replayed.
 6. A call with no recording stops the replay with `diverged: <call>`. The live
-   system is never used.
+   system is never used. `check` always fails on `diverged` and on
+   `incomplete`. The output names the call kind, target, and `call_key`, and
+   prints the `reproit port <id> --answer <call_key> <file>` command. An
+   answer is used only for its call key, and never replaces a recorded call
+   (decision 178).
 7. A child operation (job, task) is replayed with its parent when the capture
    contains it.
 
@@ -694,6 +699,11 @@ All limits are explicit and tested at the boundary. Initial values:
 | Capture life in the sink, any state | 365 days |
 | Route boost after a failure that was not sampled (`SAMPLE_BOOST`) | 10 minutes |
 | Routes boosted at the same time (`BOOSTED_ROUTES`) | 64 |
+| Crash captures per crash group, per journal directory | 1 per minute |
+| Crash groups in the crash limit file (`CRASH_GROUPS`) | 1,024 (64 KiB) |
+| Function names kept per process (Rust SDK) | 1,024 sites |
+| Answer file for `port --answer` | 1 MiB |
+| Files that `init --check` scans for file reads | 5,000, 1 MiB each |
 | Subjects per capture | 4,096 |
 | Captures one `remove --subject` deletes | 100,000 |
 | SQL text read for parameter names | 16 KiB |
@@ -720,11 +730,34 @@ All limits are explicit and tested at the boundary. Initial values:
   connection to real AWS S3, with test keys and a 403 answer. No object was
   uploaded. Record, engine, and the CLI are 16,934 lines against the budget
   of 11,500 (decision 149). Step 14 brings them back.
-- A fix that makes a new HTTP call, reads an environment variable that the
-  capture did not read, or makes another new non-database call cannot be
-  checked by replay. The result is `diverged: <new call>`, for example
-  `diverged: env PAYMENTS_URL`, so the agent sees the exact change. A new
-  database or cache call goes to seeded replay.
+- A fix that makes a new HTTP call or reads an environment variable that the
+  capture did not read stops replay with `diverged: <new call>`, and `check`
+  fails. `reproit port <id> --answer <call_key> <file>` fills in the call,
+  and every verdict of that check lists it as an answered call. A new
+  database read in seeded replay that can find rows the capture never read
+  takes rows as its answer. A write, a cache read, and a new crypto, clock,
+  random, timer, or spawn call take no answer (decision 178).
+- A database answer adds rows to one table only, the table of the read
+  where seeded replay stopped, and that table needs a primary key. A read
+  that joins other new tables stops again at the next one. A computed
+  column over rows that the capture read only in part, and a failed read,
+  take no answer.
+- The printed `port` command quotes arguments for a POSIX shell. On Windows
+  `cmd`, a quoted argument must be typed again.
+- A file read is not recorded. Replay reads the file on the replay machine,
+  or fails when it is not there, usually as `different_failure` at startup.
+  `init --check` warns about each file read that it finds in the app source,
+  with the file and line. A read through a library or a dynamic call is not
+  found (decision 178).
+- A Rust build with no line tables (the release default) gives no function
+  name. Its errors group by file, so two errors of one type in one file and
+  route are one group. `debug = "line-tables-only"` gives the function. An
+  anonymous JavaScript function also groups by file and route.
+- Captures made before decision 178 have no function. They form their own
+  group, apart from new captures of the same bug.
+- The crash limit holds across restarts only when the journal directory
+  stays. Sealed crash objects have a sealed route, so the next start uploads
+  one per minute, for the first unfinished operation only.
 - A library that reads an environment variable once, on its first use,
   diverges when that first use was in an operation that the capture does
   not hold (decision 174).
@@ -766,8 +799,9 @@ All limits are explicit and tested at the boundary. Initial values:
   recorded rows have that column.
 - A raw call that bypasses the hooks (a TypeScript library with its own socket
   code, or Rust code outside the lint) is not recorded. The result is
-  `diverged` or a wrong compare. `reproit init` lists unhooked dependencies and
-  unsupported library versions it detects (see "Adoption").
+  `diverged` or a wrong compare. `reproit init` lists unhooked dependencies,
+  unsupported library versions, and file reads that it detects (see
+  "Adoption").
 - Record mode costs more on Node.js versions before 26. At concurrency 8 the
   Express example adds about 10% p99 on Node.js 26, and far more on Node.js 22
   and 24 (decision 47). Node.js 22 and later are still supported.
@@ -819,7 +853,8 @@ All limits are explicit and tested at the boundary. Initial values:
   another LAN host. Use `host.docker.internal` for a service on the Mac.
 - A crash with no operation in flight (an idle process, or a timer outside
   any operation) gives no capture. The supervisor uploads one capture for
-  each unfinished operation, and an idle process has none. The platform log
+  each crash group of the unfinished operations, and an idle process has
+  none. The platform log
   still shows the exit code or signal.
 - A JSON document stored as text, such as a Redis value, is masked only
   where the same secret appears elsewhere in the capture. Parsing and
@@ -3226,3 +3261,80 @@ for each.
     acceptance item of step 13 is not met: blocker 3 needs the owner, and
     blockers 1 and 2 are fixed but not yet run through a fresh trial. Step
     14 is the readability pass.
+178. **Prove a fix that adds a call, and the other trial 10 concerns
+    (owner's decision).** Trial 10 could not prove a fix that reached a new
+    call, and `check` printed `ok` for `diverged`. The owner decided:
+    - `check` always fails on `diverged`, whatever `[check] block` says. An
+      unproven result must never pass. `incomplete` also proves nothing, so
+      `check` always fails on it too. `unsupported` does not block.
+    - The replay server keeps each unrecorded call as data: its operation,
+      the full call, and the reason text. The diverged end of a replay
+      carries it. A prefix operation ran before the target, so its call
+      comes first. `check`, `keep`, and `port` name the call kind, target,
+      and `call_key`, and print `reproit port <id> --answer <call_key>
+      <file>`. In `port`, the printed command repeats the given flags and
+      adds only the next answer.
+    - The answer file holds the result as a capture stores it, `{"ok": ...}`
+      or `{"error": ...}`, at most 1 MiB. An http answer has a status from
+      100 to 599, headers, and a body that can be sent again. An env answer
+      is `{"value": "<text>"}`, or the error `not_present` or `not_unicode`.
+      A database read where seeded replay stopped as `incomplete` takes
+      `{"ok": {"rows": [...]}}`, rows of that table by column name. Each row
+      must use the recorded columns and hold the primary key, and some row
+      must have the key that the query asks for. The rows become seed rows.
+      Strict replay never serves them. Each other kind is refused, and the
+      error names the kind: a write runs live against the seed, a cache key
+      that the capture never read is empty in seeded replay, and crypto,
+      clock, random, timer, and spawn calls are computed or matched by
+      order.
+    - `port` refuses a call key that is not valid, a key given twice, a key
+      that the capture records, a row with the key of a row that the
+      capture read, made, or answered (primary or unique key), and an
+      answer that replay never asked for. At each stop that an answer
+      fills, it adds the answer as the next effect of that operation, marks
+      it `answered`, and replays again: at most one replay more than there
+      are answers. It does not keep a check that ends `incomplete`.
+    - Every verdict lists the answered calls, for example `fixed (2
+      answered calls: database SELECT shipping_cents FROM regions WHERE
+      code = $1, POST payments.test/charge)`. JSON output adds `answered`
+      and `stopped_at`.
+    - Tests (`crates/cli/tests/answer.rs`): no answer gives `diverged` and
+      `check` exits 1, the printed answer gives `fixed` and names the call,
+      a wrong-kind answer is refused, an answer never replaces a recorded
+      call, and the trial 10 `regions` read takes rows, then the payment
+      answer, then gives `fixed`.
+
+    The other trial 10 concerns:
+    - **Triage groups.** The group key is the error type, the file of the
+      first app frame, its function, and the route. The line is shown, but
+      it is not in the key, so a moved line keeps the group, and compare
+      gives `still_fails` for it. This replaces "kept as designed" in
+      decisions 117 and 162. `ErrorIdentity` has a `function` field, not
+      written when empty. The Node.js SDK reads it from the V8 frame. The
+      Rust SDK reads it from a backtrace at the site, for at most 1,024
+      sites. Compare uses the function only when both sides have one. A
+      crash with no fatal error is `crashed:<kind>`, and `unknown` is a
+      kind, so no group reads `crashed at : `. A triage item under the old
+      key (with the line) still applies to the group of its newest capture,
+      and `prune` holds a capture when its old or new key is open.
+    - **Crash captures.** They get the failure limit: one per group per
+      minute. `reproit run` restarts with its app under `restart:
+      on-failure`, so a limit in memory does not hold across a crash loop.
+      The limit is in `crash-limit.json` in the journal directory, which
+      the supervisor and the next start both read. It holds at most 1,024
+      groups and 64 KiB, and the lock waits at most 500 ms. A damaged,
+      oversized, or locked file counts as empty, and the reporter keeps its
+      groups in memory, so a crash is always reported once.
+    - **File reads.** `init --check` scans the app source outside test code
+      for file reads: the `fs` and `fs/promises` read calls and their
+      imports in Node.js, `fs::read*` and `File::open` in Rust. Each read
+      gives one warning with the file and line. It does not fail the check,
+      because a file that ships with the app reads the same in replay. The
+      scan reads at most 5,000 files of at most 1 MiB, and lists 50 reads.
+    - **Log lines.** The app and `reproit run` share one spool, so the
+      process that sends spooled captures prints the end line with the
+      count, also when it saw no outage. When the spool cannot take a
+      failed capture, the outage warning says that captures are dropped.
+      With no platform package, only the app warns. The supervisor no
+      longer repeats the `public_key` and `REPROIT_REDACT_KEY` warnings of
+      its app.
