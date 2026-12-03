@@ -3956,6 +3956,10 @@ for each.
     trial since trial 9 found new edge forms and called them blockers. So
     the trial loop of step 13 had no clear end. The owner set the bar: a
     blocker is a common real-world form that leaks. A rare or made-up
-    form goes into Known limits, not into the blockers. The trial prompt
-    now states this rule, so the trial agent rates its findings by it.
+    form goes into Known limits, not into the blockers. The prompt applies
+    the same bar to a fault that stops the core workflow (capture, check,
+    keep, CI): it is a blocker only in a common real-world case. This part
+    was added to the owner's words, so that a rare workflow case cannot
+    keep the loop open either. The trial prompt states the rule, and asks
+    why each blocker is common in real services.
     Step 13 ends with the first trial that, by this bar, has no blocker.
