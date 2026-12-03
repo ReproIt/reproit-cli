@@ -27,6 +27,7 @@ use reproit_record::{
 };
 use serde_json::Value;
 
+use crate::journal::seal::JournalKey;
 use crate::journal::{self, CrashReporter, Journal, Memory, Meta, Open, Record as JournalRecord};
 use crate::memory::Cgroup;
 use crate::redact::Redactor;
@@ -58,8 +59,8 @@ pub struct Recorder {
     state: Mutex<State>,
     uploader: Uploader,
     pub(crate) journal: OnceLock<Journal>,
-    /// Where and how `open_journal` creates the journal.
-    pub(crate) journal_spec: Option<(PathBuf, Meta, usize)>,
+    /// Where and how `open_journal` creates the journal, and its key.
+    pub(crate) journal_spec: Option<(PathBuf, Meta, usize, JournalKey)>,
     /// The sink that `wanted/` entries are read from and answered in.
     pub(crate) wanted_store: Option<Store>,
     captures: AtomicU64,
@@ -123,10 +124,16 @@ impl Recorder {
     /// fault switch `REPROIT_FAULT`. It first reports the crashes of ended
     /// processes, then starts this process's journal.
     pub fn from_environment(revision: &str, runtime: &str, sdk: &str) -> Result<Self, String> {
+        let (key, warning) = JournalKey::from_environment();
+        if let Some(warning) = warning {
+            eprintln!("{warning}");
+        }
+        let key = key.map_err(|error| eprintln!("reproit: no crash journal: {error}"));
         let reporter = CrashReporter {
             dir: journal::dir(),
             recorder: Recorder::configured(revision, runtime, sdk)?,
             reported: HashMap::new(),
+            key: key.clone().ok(),
         };
         reporter.report_ended(&CrashKind::Unknown, Memory::default());
         let (dir, mut recorder) = (reporter.dir, reporter.recorder);
@@ -140,7 +147,7 @@ impl Recorder {
             memory_limit_bytes: Cgroup::of_self().and_then(|cgroup| cgroup.limit_bytes()),
         };
         let bytes = journal::size_for(meta.memory_limit_bytes, capture_rules().journal_mib);
-        recorder.journal_spec = Some((dir, meta, bytes));
+        recorder.journal_spec = key.ok().map(|key| (dir, meta, bytes, key));
         recorder.open_journal(None);
         Ok(recorder)
     }
@@ -1012,8 +1019,9 @@ mod tests {
             started_at_ms: 1,
             memory_limit_bytes: None,
         };
-        recorder.journal =
-            OnceLock::from(Journal::create(&dir.join("journal"), &meta, 32 << 20).unwrap());
+        let key = JournalKey::random().unwrap();
+        let journal = Journal::create(&dir.join("journal"), &meta, 32 << 20, &key).unwrap();
+        recorder.journal = OnceLock::from(journal);
         recorder.begin(id("startup"), "startup".into(), None, Input::Startup {});
         recorder.end(&id("startup"), Outcome::new(200, vec![], Body::Empty, None));
         recorder
@@ -1113,9 +1121,16 @@ mod tests {
             2,
             "the journal and one spool file: {written:?}"
         );
+        let key = recorder.journal().unwrap().key();
         for path in &written {
             assert_private(path);
-            let text = String::from_utf8_lossy(&journal_bytes(path)).into_owned();
+            let bytes = journal_bytes(path);
+            let mut text = String::from_utf8_lossy(&bytes).into_owned();
+            if path.extension().unwrap() == "journal" {
+                assert!(!text.contains("POST /login"), "the journal is sealed");
+                text = journal::record_texts(&bytes, key).unwrap().concat();
+                assert!(text.contains("POST /login"), "{text}");
+            }
             let digests = [digest(token.as_bytes()), digest(password.as_bytes())];
             for secret in [token, email, password, &digests[0], &digests[1]] {
                 assert!(!text.contains(secret), "{secret} in {}", path.display());
@@ -1132,7 +1147,8 @@ mod tests {
     /// gets the masks and makes calls with the recorded keys.
     fn assert_crash_replays(recorder: &Recorder, journal: &std::path::Path, sql: &str) {
         let token = "tok-auth-9f8e7d";
-        let recovered = journal::read(&journal_bytes(journal)).unwrap();
+        let key = recorder.journal().unwrap().key();
+        let recovered = journal::read(&journal_bytes(journal), Some(key)).unwrap();
         let crash = journal::crash_captures(
             recovered,
             reproit_record::CrashSource::Crashed,

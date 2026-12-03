@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { localSink, readSpooled, sinkKey } from "./keys.ts";
+import { localSink, readJournal, readSpooled, sinkKey } from "./keys.ts";
 import { tempDir } from "./project.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -111,7 +111,11 @@ void test("the journal and the spool hold no secret", async () => {
   for (const [name, bytes] of left) {
     // A sealed capture hides any secret, so the check reads it opened too.
     const opened = name.endsWith(".capture") ? await readSpooled(bytes) : "";
-    const text = bytes.toString("latin1") + opened;
+    // The journal is sealed: its file shows no record, and its opened
+    // records hold no secret either.
+    const journaled = name.endsWith(".journal") ? readJournal(bytes).join("\n") : "";
+    if (name.endsWith(".journal")) assert.ok(!bytes.toString("latin1").includes("POST /login"), "the journal is sealed");
+    const text = bytes.toString("latin1") + opened + journaled;
     const keyDigest = createHash("sha256").update(ENV_SECRET).digest("hex");
     for (const secret of [TOKEN, EMAIL, PASSWORD, ENV_SECRET, keyDigest]) assert.ok(!text.includes(secret), `${secret} in ${name}`);
     if (name.endsWith(".journal")) assert.ok(text.includes("POST /login") && text.includes("redacted-"), "the requests are journaled");

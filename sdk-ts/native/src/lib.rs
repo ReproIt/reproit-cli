@@ -12,7 +12,6 @@
 // napi converts each JavaScript argument into an owned Rust value.
 #![allow(clippy::needless_pass_by_value)]
 
-use std::borrow::Cow;
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,11 +21,10 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use napi::bindgen_prelude::{AsyncTask, Buffer, BufferSlice};
+use napi::bindgen_prelude::{AsyncTask, Buffer};
 use napi::{Env, Error, Result, Task};
 use napi_derive::napi;
 use reproit_engine::buffer::Recorder;
-use reproit_engine::journal::{self, Journal};
 use reproit_engine::redact::crypto_digest as engine_crypto_digest;
 use reproit_engine::serve::{
     ControlClient, ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayClient, ReplayError,
@@ -496,63 +494,45 @@ pub fn stats() -> String {
     }
 }
 
-/// The crash journal as a Buffer over its memory map, or null without one.
-/// The SDK writes each record into it before the hook returns, with no addon
-/// call per record (decision 82). The map lives as long as the process. When
-/// the engine makes the journal later (a full disk), the SDK calls again.
+/// True when the crash journal exists. When the engine makes the journal
+/// later (a full disk at start), the SDK asks again.
 #[napi]
-pub fn journal_buffer(env: &Env) -> Result<Option<BufferSlice<'_>>> {
-    let Some((data, len)) = recorder()
-        .and_then(Recorder::journal)
-        .and_then(Journal::memory)
-    else {
-        return Ok(None);
-    };
-    // SAFETY: the map belongs to the recorder in a static, so it outlives the
-    // Buffer, and only the SDK's journal writer writes records into it.
-    unsafe { BufferSlice::from_external(env, data, len, (), |_, ()| {}) }.map(Some)
+pub fn journal_ready() -> bool {
+    recorder().and_then(Recorder::journal).is_some()
 }
 
-/// The journal layout the SDK's writer follows, as JSON.
-#[napi]
-pub fn journal_layout() -> String {
-    json!({
-        "state_at": journal::STATE_AT, "active_at": journal::ACTIVE_AT,
-        "lossy_at": journal::LOSSY_AT, "header_bytes": journal::HEADER_BYTES,
-        "startup_bytes": journal::STARTUP_BYTES, "ring_at": journal::RING_AT,
-        "half_bytes": recorder().and_then(Recorder::journal).map_or(0, Journal::half_bytes),
-        "clean": journal::CLEAN,
-    })
-    .to_string()
-}
+/// How a journal record is written: with no redaction (`0`, a record with no
+/// text that a rule masks), redacted when the scan finds a hit (`1`), or
+/// always parsed and redacted (`2`, a record that can hold a secret that no
+/// scan knows yet).
+const RECORD_PLAIN: u32 = 0;
+const RECORD_FORCED: u32 = 2;
 
-/// Redacts one journal record (see `src/redact.ts`), and parses it with
-/// `force`. Returns the record to write, `=` when it needs no change, or an
-/// empty string when it must not be written. When the scan patterns changed
-/// since the last call, the answer starts with `\u{1}`, the changes
-/// (`+pattern` or `-pattern`, one per line), and `\u{1}`, so the SDK's scan
-/// stays the engine's. One string, not an array: the SDK calls this for most
-/// records, and the array cost CPU on every request.
+/// Redacts, seals, and appends one journal record, before the hook returns.
+/// The SDK makes one addon call per record: sealing in JavaScript cost more
+/// than the call (decision 176).
 #[napi]
-pub fn redact_record(json: String, force: bool) -> String {
-    let mut answer = String::new();
-    if let Some(recorder) = recorder() {
-        guarded(|| {
-            let redactor = recorder.redactor();
-            let written = match redactor.journal(json.as_bytes(), force) {
-                Some(Cow::Borrowed(_)) => "=".into(),
-                Some(Cow::Owned(record)) => String::from_utf8_lossy(&record).into_owned(),
-                None => String::new(),
-            };
-            let changes = redactor.journal_changes();
-            if !changes.is_empty() {
-                answer = format!("\u{1}{}\u{1}", changes.join("\n"));
+pub fn journal_record(json: String, how: u32) {
+    let Some(recorder) = recorder() else { return };
+    guarded(|| {
+        match how {
+            RECORD_PLAIN => {
+                if let Some(journal) = recorder.journal() {
+                    journal.write_json(json.as_bytes());
+                }
             }
-            answer.push_str(&written);
-            Ok(())
-        });
+            _ => recorder.journal_json(json.as_bytes(), how == RECORD_FORCED),
+        }
+        Ok(())
+    });
+}
+
+/// The startup operation ended: later records go to the ring.
+#[napi]
+pub fn journal_end_startup() {
+    if let Some(journal) = recorder().and_then(Recorder::journal) {
+        journal.end_startup();
     }
-    answer
 }
 
 /// The process exits with code 0: writes the queued captures to the spool

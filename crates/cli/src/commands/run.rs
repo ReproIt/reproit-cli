@@ -8,6 +8,7 @@ use std::process::{Command, ExitCode};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
+use reproit_engine::journal::seal::{self, JournalKey};
 use reproit_engine::journal::{self, CrashReporter, Memory};
 use reproit_engine::memory::Cgroup;
 use reproit_record::limits::UPLOAD_DRAIN;
@@ -35,13 +36,30 @@ pub fn run(args: &Args) -> Result<ExitCode, CliError> {
     let Some((program, program_args)) = args.command.split_first() else {
         return Err(CliError::Usage("missing command after --".into()));
     };
-    let mut reporter = CrashReporter::from_environment(&journal::dir())
+    // The journal key lives only in this process and its child, so a
+    // journal left on disk opens only while this supervisor runs.
+    let key = JournalKey::random()
         .map_err(|error| warn(&format!("crash reports are off: {error}")))
         .ok();
+    let reporter = key
+        .clone()
+        .map(|key| CrashReporter::from_environment(&journal::dir(), key));
+    let mut reporter = reporter
+        .transpose()
+        .map_err(|error| warn(&format!("crash reports are off: {error}")))
+        .ok()
+        .flatten();
     let group = Cgroup::of_self();
     let oom_kills_before = group.as_ref().and_then(Cgroup::oom_kills);
     let limit_bytes = group.as_ref().and_then(Cgroup::limit_bytes);
-    let spawned = supervise::spawn(Command::new(program).args(program_args));
+    let mut command = Command::new(program);
+    command.args(program_args);
+    match &key {
+        Some(key) => command.env(seal::ENV_KEY, key.to_hex()),
+        // The child makes its own key, which no supervisor knows.
+        None => command.env_remove(seal::ENV_KEY),
+    };
+    let spawned = supervise::spawn(&mut command);
     let endings = spawned.unwrap_or_else(|error| {
         eprintln!("error: cannot start {program}: {error}");
         // The shell convention: 127 when the program is not found, else 126.

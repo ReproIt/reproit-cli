@@ -3,7 +3,8 @@
 //! `SIGKILL`. A later reader (the supervisor, or the SDK at its next start)
 //! turns each operation with no `end` record into a crash capture. The file
 //! layout and the lock are in `docs/design.md`, decisions 48 to 51. Records
-//! are redacted before they are written (`redact::Redactor::journal`).
+//! are redacted before they are written (`redact::Redactor::journal`), and
+//! sealed (`seal`, decision 176).
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
@@ -23,17 +24,31 @@ use serde_json::Value;
 use crate::buffer::{Recorder, Ring, request_id};
 use crate::memory;
 
+pub mod seal;
+
+use self::seal::{JournalKey, OVERHEAD, Opener, RecordKey};
+
 /// Journals read in one scan of the directory.
 const SCAN_FILES: usize = 64;
-const MAGIC: &[u8; 8] = b"RPITJNL1";
+/// How long an ended journal sealed with another key stays for its own
+/// supervisor, which reads it when its child ends.
+const OTHER_KEY_GRACE: Duration = Duration::from_secs(60);
+/// A journal with sealed records. Journals from before decision 176 have
+/// `PLAIN_MAGIC` and plain JSON records, and are still read.
+const MAGIC: &[u8; 8] = b"RPITJNL2";
+const PLAIN_MAGIC: &[u8; 8] = b"RPITJNL1";
 pub const STATE_AT: usize = 8;
 pub const ACTIVE_AT: usize = 12;
 pub const LOSSY_AT: usize = 16;
+const SALT_AT: usize = 20;
+const CHECK_AT: usize = SALT_AT + seal::SALT_BYTES;
 const META_AT: usize = 64;
 pub const HEADER_BYTES: usize = 4096;
 pub const STARTUP_BYTES: usize = 1024 * 1024;
 pub const RING_AT: usize = HEADER_BYTES + STARTUP_BYTES;
 pub const CLEAN: usize = 1;
+/// A larger sealing buffer is freed after its record.
+const SCRATCH_KEPT_BYTES: usize = 1024 * 1024;
 
 /// The journal size: `[capture] journal_mib`, or an eighth of the cgroup
 /// memory limit when that is smaller, and at least `JOURNAL_MIN_BYTES`.
@@ -129,6 +144,8 @@ pub struct Journal {
     /// Holds the lock until the process ends.
     file: File,
     path: PathBuf,
+    /// Opens this journal for `want`.
+    key: JournalKey,
 }
 
 struct Writer {
@@ -137,10 +154,23 @@ struct Writer {
     area: (usize, usize),
     position: usize,
     half: Option<usize>,
+    record_key: RecordKey,
+    /// The nonce of the next record. Only this writer seals with the record
+    /// key, under the lock, so no nonce is used twice.
+    seq: u64,
+    /// The record being sealed. It keeps its capacity between records.
+    scratch: Vec<u8>,
 }
 
 impl Journal {
-    pub fn create(dir: &Path, meta: &Meta, bytes: usize) -> std::io::Result<Journal> {
+    /// Creates a journal whose records are sealed with `key`.
+    pub fn create(
+        dir: &Path,
+        meta: &Meta,
+        bytes: usize,
+        key: &JournalKey,
+    ) -> std::io::Result<Journal> {
+        let (salt, record_key, check) = key.new_journal()?;
         let mut random = [0_u8; 4];
         let _ = getrandom::fill(&mut random);
         let (started, pid, random) = (meta.started_at_ms, meta.pid, hex::encode(random));
@@ -159,6 +189,8 @@ impl Journal {
         };
         slot.copy_from_slice(&meta);
         put_u32(&mut map, META_AT, meta.len());
+        map[SALT_AT..SALT_AT + salt.len()].copy_from_slice(&salt);
+        map[CHECK_AT..CHECK_AT + check.len()].copy_from_slice(&check);
         map[..MAGIC.len()].copy_from_slice(MAGIC);
         let area = (HEADER_BYTES, HEADER_BYTES + STARTUP_BYTES);
         let writer = Writer {
@@ -166,12 +198,21 @@ impl Journal {
             area,
             position: area.0,
             half: None,
+            record_key,
+            seq: 0,
+            scratch: Vec::new(),
         };
         Ok(Journal {
             writer: Mutex::new(writer),
             file,
             path,
+            key: key.clone(),
         })
+    }
+
+    /// The key that opens this journal.
+    pub fn key(&self) -> &JournalKey {
+        &self.key
     }
 
     /// Deletes the file after a clean end. The mapping stays valid, so a
@@ -191,8 +232,8 @@ impl Journal {
         self.writer.lock().map_or(0, |w| half_bytes(w.map.len()))
     }
 
-    /// Appends one record that is already JSON. A record that does not fit
-    /// is dropped, and the journal is marked lossy.
+    /// Seals and appends one record that is already JSON. A record that
+    /// does not fit is dropped, and the journal is marked lossy.
     pub fn write_json(&self, json: &[u8]) {
         if let Ok(mut writer) = self.writer.lock() {
             writer.append(json);
@@ -215,31 +256,38 @@ impl Journal {
             let _ = writer.map.flush_async();
         }
     }
-
-    /// The address and size of the mapping. The Node.js SDK writes its records
-    /// there itself with this layout, because an addon call per record costs
-    /// more than the record (decision 82). It stays valid while `self` lives.
-    pub fn memory(&self) -> Option<(*mut u8, usize)> {
-        let mut writer = self.writer.lock().ok()?;
-        Some((writer.map.as_mut_ptr(), writer.map.len()))
-    }
 }
 
 impl Writer {
+    /// Writes the sealed record, then a zero length after it, then its
+    /// length, so a reader never sees a partial record.
     fn append(&mut self, json: &[u8]) {
-        let needed = 4 + json.len();
+        let sealed_len = OVERHEAD + json.len();
+        let needed = 4 + sealed_len;
         if self.position + needed > self.area.1 {
             match self.half {
                 Some(half) if needed <= half_bytes(self.map.len()) => self.start_half(1 - half),
                 _ => return put_u32(&mut self.map, LOSSY_AT, 1),
             }
         }
+        // Sealed outside the map, so the plain JSON never reaches a page
+        // that the kernel can write to disk.
+        self.scratch.clear();
+        self.scratch.resize(sealed_len, 0);
+        self.scratch[8..8 + json.len()].copy_from_slice(json);
+        if !self.record_key.seal(self.seq, &mut self.scratch) {
+            return put_u32(&mut self.map, LOSSY_AT, 1);
+        }
+        self.seq += 1;
         let start = self.position;
-        self.map[start + 4..start + needed].copy_from_slice(json);
+        self.map[start + 4..start + needed].copy_from_slice(&self.scratch);
+        if self.scratch.capacity() > SCRATCH_KEPT_BYTES {
+            self.scratch = Vec::new();
+        }
         if start + needed + 4 <= self.area.1 {
             put_u32(&mut self.map, start + needed, 0);
         }
-        put_u32(&mut self.map, start, json.len());
+        put_u32(&mut self.map, start, sealed_len);
         self.position = start + needed;
     }
 
@@ -303,11 +351,13 @@ pub struct Recovered {
     open: HashMap<OperationId, Open>,
     order: Vec<OperationId>,
     fatal: HashMap<Option<OperationId>, ErrorIdentity>,
-    /// The request ID to stop at, and what was found: the operation, the
-    /// operations that ended before it, and why it is incomplete.
-    want: Option<String>,
-    found: Option<(Operation, Vec<Operation>, Option<String>)>,
+    /// The request IDs to find, and what was found for each: the operation,
+    /// the operations that ended before it, and why it is incomplete.
+    want: HashSet<String>,
+    found: Vec<(String, Found)>,
 }
+
+type Found = (Operation, Vec<Operation>, Option<String>);
 
 /// An operation with no `end` record. Its outcome is a placeholder.
 pub struct Unfinished {
@@ -316,48 +366,136 @@ pub struct Unfinished {
     pub fatal: Option<ErrorIdentity>,
 }
 
-/// Reads a journal file's bytes. Records after the first damaged one in an
-/// area are ignored. A clean journal is not read further.
-pub fn read(bytes: &[u8]) -> Result<Recovered, String> {
+/// Why a journal cannot be read.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unreadable {
+    NotAJournal(String),
+    /// Its records are sealed with a key that this reader does not have: the
+    /// key of another supervisor or process, which is gone.
+    OtherKey,
+}
+
+/// Reads a journal file's bytes with `key`. Records after the first damaged
+/// one in an area are ignored. A clean journal is not read further.
+pub fn read(bytes: &[u8], key: Option<&JournalKey>) -> Result<Recovered, Unreadable> {
+    let (meta, opener) = header(bytes, key)?;
     let mut state = Recovered {
-        meta: header(bytes)?,
+        meta,
         clean: get_u32(bytes, STATE_AT) == CLEAN,
         lossy: get_u32(bytes, LOSSY_AT) != 0,
         ..Recovered::default()
     };
     if !state.clean {
-        state.read(bytes);
+        state.read(bytes, &opener);
     }
     state.finish();
     Ok(state)
 }
 
-/// The capture of the finished request with this ID that `reproit want`
-/// asked for, while the journal still holds it, made by `recorder` with what
-/// ran before it. The bytes are searched before any record is parsed.
-pub fn find_request(bytes: &[u8], request_id: &str, recorder: &Recorder) -> Option<Capture> {
-    header(bytes).ok()?;
-    memchr::memmem::find(bytes, request_id.as_bytes())?;
+/// The captures of the finished requests with these IDs that `reproit want`
+/// asked for, while the journal still holds them, each made by `recorder`
+/// with what ran before it. A first pass opens only the records and looks
+/// for the IDs in begin and input records, so a journal that holds none is
+/// never parsed.
+pub fn find_requests(
+    bytes: &[u8],
+    key: &JournalKey,
+    request_ids: &[String],
+    recorder: &Recorder,
+) -> Vec<(String, Capture)> {
+    let Ok((_, opener)) = header(bytes, Some(key)) else {
+        return Vec::new();
+    };
+    let finders: Vec<_> = (request_ids.iter())
+        .map(|id| memchr::memmem::Finder::new(id.as_bytes()))
+        .collect();
+    let mut present = vec![false; finders.len()];
+    for record in records(bytes, &opener) {
+        let starts = [br#"{"t":"begin""#.as_slice(), br#"{"t":"input""#];
+        if starts.iter().any(|start| record.starts_with(start)) {
+            for (seen, finder) in present.iter_mut().zip(&finders) {
+                *seen = *seen || finder.find(&record).is_some();
+            }
+        }
+    }
+    let wanted = request_ids.iter().zip(present).filter(|(_, seen)| *seen);
     let mut state = Recovered {
-        want: Some(request_id.to_owned()),
+        want: wanted.map(|(id, _)| id.clone()).collect(),
         ..Recovered::default()
     };
-    state.read(bytes);
-    let (target, earlier, incomplete) = state.found?;
+    if state.want.is_empty() {
+        return Vec::new();
+    }
+    state.read(bytes, &opener);
     let lossy = (get_u32(bytes, LOSSY_AT) != 0).then(|| "the journal was above its limit".into());
-    let incomplete = incomplete.or(lossy);
-    let mut capture = recorder.assemble(state.startup?, earlier, target, incomplete)?;
-    capture.wanted = true;
-    Some(capture)
+    let Some(startup) = state.startup else {
+        return Vec::new();
+    };
+    let assemble = |(id, (target, earlier, incomplete)): (String, Found)| {
+        let incomplete = incomplete.or_else(|| lossy.clone());
+        let mut capture = recorder.assemble(startup.clone(), earlier, target, incomplete)?;
+        capture.wanted = true;
+        Some((id, capture))
+    };
+    state.found.into_iter().filter_map(assemble).collect()
 }
 
-fn header(bytes: &[u8]) -> Result<Meta, String> {
-    if !sized(bytes.len() as u64) || &bytes[..MAGIC.len()] != MAGIC {
-        return Err("not a journal file".into());
+/// The JSON text of every record that `key` opens, in the order they were
+/// written. A support and test view: a journal is at most
+/// `JOURNAL_MIB_MAX`, so the result is bounded.
+pub fn record_texts(bytes: &[u8], key: &JournalKey) -> Result<Vec<String>, Unreadable> {
+    let (_, opener) = header(bytes, Some(key))?;
+    let text = |json: std::borrow::Cow<'_, [u8]>| String::from_utf8_lossy(&json).into_owned();
+    Ok(records(bytes, &opener).map(text).collect())
+}
+
+/// The metadata of a journal and how its records open.
+fn header(bytes: &[u8], key: Option<&JournalKey>) -> Result<(Meta, Opener), Unreadable> {
+    let not_journal = || Unreadable::NotAJournal("not a journal file".into());
+    if !sized(bytes.len() as u64) {
+        return Err(not_journal());
     }
+    let magic = &bytes[..MAGIC.len()];
+    let opener = if magic == PLAIN_MAGIC {
+        Opener::Plain
+    } else if magic == MAGIC {
+        let salt = &bytes[SALT_AT..SALT_AT + seal::SALT_BYTES];
+        let check = &bytes[CHECK_AT..CHECK_AT + seal::CHECK_BYTES];
+        let opened = key.and_then(|key| key.opens(salt, check));
+        Opener::Sealed(opened.ok_or(Unreadable::OtherKey)?)
+    } else {
+        return Err(not_journal());
+    };
     let meta_len = get_u32(bytes, META_AT).min(HEADER_BYTES - META_AT - 4);
-    serde_json::from_slice(&bytes[META_AT + 4..META_AT + 4 + meta_len])
-        .map_err(|e| format!("bad journal metadata: {e}"))
+    let meta = serde_json::from_slice(&bytes[META_AT + 4..META_AT + 4 + meta_len])
+        .map_err(|e| Unreadable::NotAJournal(format!("bad journal metadata: {e}")))?;
+    Ok((meta, opener))
+}
+
+/// The JSON of each record, in the order they were written: the startup
+/// area, then the older ring half, then the active one. An area ends at its
+/// first empty, torn, or damaged record.
+fn records<'a>(
+    bytes: &'a [u8],
+    opener: &'a Opener,
+) -> impl Iterator<Item = std::borrow::Cow<'a, [u8]>> {
+    let (active, half) = (get_u32(bytes, ACTIVE_AT).min(1), half_bytes(bytes.len()));
+    let ring_half = |index: usize| (RING_AT + index * half, half);
+    let areas = [
+        (HEADER_BYTES, STARTUP_BYTES),
+        ring_half(1 - active),
+        ring_half(active),
+    ];
+    areas.into_iter().flat_map(move |(start, size)| {
+        let mut at = start;
+        std::iter::from_fn(move || {
+            let length = get_u32(bytes, at);
+            let record = (bytes.get(at + 4..at + 4 + length))
+                .filter(|_| length > 0 && at + 4 + length <= start + size)?;
+            at += 4 + length;
+            opener.open(record)
+        })
+    })
 }
 
 fn sized(len: u64) -> bool {
@@ -377,23 +515,15 @@ pub(crate) struct Open {
 }
 
 impl Recovered {
-    /// Applies the records of the startup area, then the older ring half,
-    /// then the active one, until a wanted request is found.
-    fn read(&mut self, bytes: &[u8]) {
-        let (active, half) = (get_u32(bytes, ACTIVE_AT).min(1), half_bytes(bytes.len()));
-        let startup = (HEADER_BYTES, STARTUP_BYTES);
-        let ring_half = |index: usize| (RING_AT + index * half, half);
-        for (start, size) in [startup, ring_half(1 - active), ring_half(active)] {
-            let mut at = start;
-            while self.found.is_none() {
-                let length = get_u32(bytes, at);
-                let json = (bytes.get(at + 4..at + 4 + length))
-                    .filter(|_| length > 0 && at + 4 + length <= start + size);
-                match json.map(serde_json::from_slice::<Record>) {
-                    Some(Ok(record)) => self.apply(record),
-                    _ => break,
-                }
-                at += 4 + length;
+    /// Applies the records in the order they were written, until every
+    /// wanted request is found.
+    fn read(&mut self, bytes: &[u8], opener: &Opener) {
+        for json in records(bytes, opener) {
+            if let Ok(record) = serde_json::from_slice::<Record>(&json) {
+                self.apply(record);
+            }
+            if !self.want.is_empty() && self.found.len() == self.want.len() {
+                return;
             }
         }
     }
@@ -437,15 +567,17 @@ impl Recovered {
                 let outcome = Outcome::undigested(status, vec![], Body::Empty, error);
                 let end = (self.open.remove(&id)).and_then(|o| o.operation(id, outcome, at_us));
                 let Some((op, incomplete)) = end else { return };
-                let want = self.want.as_deref();
                 if op.kind() == OperationKind::Startup {
                     self.startup = Some(op);
-                } else if want.is_some() && want == request_id(&op.input).as_deref() {
-                    let earlier = self.finished.clone().operations();
-                    self.found = Some((op, earlier, incomplete));
-                } else {
-                    self.finished.push(op);
+                    return;
                 }
+                let wanted = request_id(&op.input).filter(|id| self.want.contains(id));
+                let new = |id: &String| !self.found.iter().any(|(found, _)| found == id);
+                if let Some(id) = wanted.filter(new) {
+                    let earlier = self.finished.clone().operations();
+                    self.found.push((id, (op.clone(), earlier, incomplete)));
+                }
+                self.finished.push(op);
             }
             Record::Fatal { id, error } => {
                 self.fatal.entry(id).or_insert(error);
@@ -594,10 +726,13 @@ pub(crate) fn crash_captures(
         .collect()
 }
 
-/// The journals in `dir` with their paths. With `ended`, only those of
-/// processes that ended (it can lock them), and each one read is deleted.
-/// Otherwise only live ones.
-pub fn scan(dir: &Path, ended: bool) -> Vec<(PathBuf, Recovered)> {
+/// The journals in `dir` that `key` opens, with their paths. With `ended`,
+/// only those of processes that ended (it can lock them), and each one read
+/// is deleted. Otherwise only live ones. An ended journal that `key` does not
+/// open is deleted too, because its key is gone, but only after
+/// `OTHER_KEY_GRACE`: another supervisor that shares the directory reads
+/// its own journal first.
+pub fn scan(dir: &Path, ended: bool, key: Option<&JournalKey>) -> Vec<(PathBuf, Recovered)> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -605,19 +740,31 @@ pub fn scan(dir: &Path, ended: bool) -> Vec<(PathBuf, Recovered)> {
     paths.retain(|path| path.extension().is_some_and(|ext| ext == "journal"));
     paths.sort();
     paths.truncate(SCAN_FILES);
-    let read_one = |path: PathBuf| {
+    let mut sealed_away = 0_usize;
+    let mut read_one = |path: PathBuf| {
         let file = OpenOptions::new().read(true).write(true).open(&path).ok()?;
         (file.try_lock().is_ok() == ended).then_some(())?;
         // Mapped, not copied: near the cgroup memory limit a large heap
         // allocation can make the kernel kill the supervisor too.
-        let recovered = memory::map_read(&file).ok().map(|map| read(&map));
-        if ended {
+        let recovered = memory::map_read(&file).ok().map(|map| read(&map, key));
+        let other_key = matches!(recovered, Some(Err(Unreadable::OtherKey)));
+        let age = file.metadata().and_then(|m| m.modified()).ok();
+        let age = age.and_then(|modified| modified.elapsed().ok());
+        sealed_away += usize::from(ended && other_key);
+        if ended && (!other_key || age.is_some_and(|age| age >= OTHER_KEY_GRACE)) {
             // Deleted while the lock is held, so no other reader takes it too.
             let _ = std::fs::remove_file(&path);
         }
         Some((path, recovered?.ok()?))
     };
-    paths.into_iter().filter_map(read_one).collect()
+    let found = paths.into_iter().filter_map(&mut read_one).collect();
+    if sealed_away > 0 {
+        eprintln!(
+            "reproit: {sealed_away} journal(s) of ended processes are sealed with a key that \
+             this process does not have, so it does not report their unfinished operations"
+        );
+    }
+    found
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -633,15 +780,20 @@ pub struct CrashReporter {
     pub(crate) recorder: Recorder,
     /// Operations reported for memory pressure, per live journal.
     pub(crate) reported: HashMap<PathBuf, HashSet<OperationId>>,
+    /// Opens the journals of this supervisor or process.
+    pub(crate) key: Option<JournalKey>,
 }
 
 impl CrashReporter {
-    pub fn from_environment(dir: &Path) -> Result<CrashReporter, String> {
+    /// The reporter of `reproit run`, which reads the journals that `key`
+    /// seals. The supervisor gives `key` to its child.
+    pub fn from_environment(dir: &Path, key: JournalKey) -> Result<CrashReporter, String> {
         Ok(CrashReporter {
             dir: dir.to_path_buf(),
             // Journals carry their own revision.
             recorder: Recorder::configured("0000000", "", "")?,
             reported: HashMap::new(),
+            key: Some(key),
         })
     }
 
@@ -651,7 +803,7 @@ impl CrashReporter {
     pub fn report_ended(&self, kind: &CrashKind, memory: Memory) -> usize {
         let mut queued = 0;
         // A clean journal gives no capture: it was not read past its header.
-        for (path, mut recovered) in scan(&self.dir, true) {
+        for (path, mut recovered) in scan(&self.dir, true, self.key.as_ref()) {
             let limit = &mut recovered.meta.memory_limit_bytes;
             *limit = limit.or(memory.limit_bytes);
             let reported = self.reported.get(&path);
@@ -666,7 +818,7 @@ impl CrashReporter {
     /// for each unfinished operation of the live journals not reported yet.
     pub fn report_pressure(&mut self, memory: Memory) -> usize {
         let mut queued = 0;
-        for (path, mut recovered) in scan(&self.dir, false) {
+        for (path, mut recovered) in scan(&self.dir, false, self.key.as_ref()) {
             recovered.meta.memory_limit_bytes = memory.limit_bytes;
             let reported = self.reported.entry(path).or_default();
             recovered
@@ -741,6 +893,11 @@ mod tests {
         }
     }
 
+    /// A fixed key, so each test reads what it wrote.
+    fn key() -> JournalKey {
+        JournalKey::parse(&"11".repeat(32)).unwrap()
+    }
+
     fn write(journal: &Journal, record: &Record) {
         journal.write_json(&serde_json::to_vec(record).unwrap());
     }
@@ -777,7 +934,7 @@ mod tests {
     /// A journal with startup done, `h0` finished, and `h1` open with one
     /// effect.
     fn sample(dir: &Path) -> Journal {
-        let journal = Journal::create(dir, &meta(), 32 << 20).unwrap();
+        let journal = Journal::create(dir, &meta(), 32 << 20, &key()).unwrap();
         let startup = OperationId::startup();
         begin(&journal, &startup, &Input::Startup {});
         end(&journal, &startup);
@@ -820,7 +977,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let journal = sample(dir.path());
         let bytes = contents(&only_file(dir.path()));
-        let recovered = read(&bytes).unwrap();
+        let recovered = read(&bytes, Some(&key())).unwrap();
         assert_eq!(recovered.meta, meta());
         assert!(!recovered.clean && !recovered.lossy);
         assert_eq!(recovered.finished.ops.len(), 1);
@@ -851,7 +1008,11 @@ mod tests {
         assert_eq!(captures[0].sdk_version, "0");
         assert!(incomplete(&captures[0]).is_none());
         journal.mark_clean();
-        assert!(read(&contents(&only_file(dir.path()))).unwrap().clean);
+        assert!(
+            read(&contents(&only_file(dir.path())), Some(&key()))
+                .unwrap()
+                .clean
+        );
     }
 
     #[test]
@@ -866,7 +1027,7 @@ mod tests {
             message: "boom".into(),
         };
         let bytes = contents(&only_file(dir.path()));
-        assert_eq!(read(&bytes).unwrap().unfinished.len(), 2);
+        assert_eq!(read(&bytes, Some(&key())).unwrap().unfinished.len(), 2);
         write(
             &journal,
             &Record::Fatal {
@@ -880,7 +1041,7 @@ mod tests {
         };
         let recorder = recorder(&dir.path().join("r"));
         let captures = crash_captures(
-            read(&bytes).unwrap(),
+            read(&bytes, Some(&key())).unwrap(),
             CrashSource::Crashed,
             &kind,
             None,
@@ -899,7 +1060,7 @@ mod tests {
                 .contains("killed from outside")
         );
         let skipped = crash_captures(
-            read(&bytes).unwrap(),
+            read(&bytes, Some(&key())).unwrap(),
             CrashSource::Crashed,
             &CrashKind::Unknown,
             None,
@@ -920,7 +1081,7 @@ mod tests {
         journal.write_json(raw.to_string().as_bytes());
         let path = only_file(dir.path());
         let mut bytes = contents(&path);
-        let recovered = read(&bytes).unwrap();
+        let recovered = read(&bytes, Some(&key())).unwrap();
         let node = &recovered.unfinished[1].operation;
         let Input::Http { body, .. } = &node.input else {
             panic!("not http");
@@ -939,7 +1100,7 @@ mod tests {
         }
         let half = half_bytes(bytes.len());
         put_u32(&mut bytes, position, half);
-        assert_eq!(read(&bytes).unwrap().unfinished.len(), 2);
+        assert_eq!(read(&bytes, Some(&key())).unwrap().unfinished.len(), 2);
     }
 
     #[test]
@@ -973,10 +1134,13 @@ mod tests {
         assert!(sized(configured) && !sized(configured + 1));
         let journal = |len: usize| {
             let mut bytes = vec![0; len];
-            bytes[..MAGIC.len()].copy_from_slice(MAGIC);
+            bytes[..PLAIN_MAGIC.len()].copy_from_slice(PLAIN_MAGIC);
             put_u32(&mut bytes, META_AT, 2);
             bytes[META_AT + 4..META_AT + 6].copy_from_slice(b"{}");
-            header(&bytes).map_err(|error| error.contains("not a journal"))
+            match header(&bytes, None) {
+                Err(Unreadable::NotAJournal(error)) => Err(error.contains("not a journal")),
+                _ => Ok(()),
+            }
         };
         // The metadata is not valid, so a size that passes gives Err(false).
         let min = usize::try_from(JOURNAL_MIN_BYTES).unwrap();
@@ -987,13 +1151,13 @@ mod tests {
     #[test]
     fn the_journal_limit_holds_at_and_beyond_its_boundary() {
         let dir = tempfile::tempdir().unwrap();
-        let journal = Journal::create(dir.path(), &meta(), 32 << 20).unwrap();
+        let journal = Journal::create(dir.path(), &meta(), 32 << 20, &key()).unwrap();
         let length = std::fs::metadata(only_file(dir.path())).unwrap().len();
         assert_eq!(length, 32 << 20);
         let half = journal.half_bytes();
         assert_eq!(half, half_bytes(32 << 20));
         // The startup area takes a record that fills it exactly.
-        journal.write_json(&vec![b' '; STARTUP_BYTES - 4]);
+        journal.write_json(&vec![b' '; STARTUP_BYTES - 4 - OVERHEAD]);
         let bytes = contents(&only_file(dir.path()));
         assert_eq!(get_u32(&bytes, LOSSY_AT), 0);
         journal.write_json(b"1");
@@ -1004,10 +1168,10 @@ mod tests {
             "one byte beyond the startup area"
         );
         // In the ring, a record of a whole half fits, and one byte more does not.
-        let journal = Journal::create(&dir.path().join("b"), &meta(), 32 << 20).unwrap();
+        let journal = Journal::create(&dir.path().join("b"), &meta(), 32 << 20, &key()).unwrap();
         journal.end_startup();
-        journal.write_json(&vec![b' '; half - 4]);
-        journal.write_json(&vec![b' '; half - 3]);
+        journal.write_json(&vec![b' '; half - 4 - OVERHEAD]);
+        journal.write_json(&vec![b' '; half - 3 - OVERHEAD]);
         let path = only_file(&dir.path().join("b"));
         let bytes = contents(&path);
         assert_eq!(get_u32(&bytes, HEADER_BYTES + STARTUP_BYTES), half - 4);
@@ -1034,7 +1198,7 @@ mod tests {
             end(&journal, &operation);
         }
         let bytes = contents(&only_file(dir.path()));
-        let recovered = read(&bytes).unwrap();
+        let recovered = read(&bytes, Some(&key())).unwrap();
         assert!(recovered.startup.is_some(), "startup is never overwritten");
         assert_eq!(recovered.finished.ops.len(), PREFIX_OPERATIONS);
         let last = format!("h{}", count - 1);
@@ -1043,7 +1207,10 @@ mod tests {
         // A request in the ring is found with what ran before it. One that
         // left the ring is not.
         let recorder = recorder(&dir.path().join("r"));
-        let find = |id: &str| find_request(&bytes, id, &recorder);
+        let find = |id: &str| {
+            let found = find_requests(&bytes, &key(), &[id.to_owned()], &recorder);
+            found.into_iter().next().map(|(_, capture)| capture)
+        };
         let wanted = find(&format!("req-{}-end", count - 2)).unwrap();
         assert!(wanted.wanted);
         assert_eq!(wanted.target.id.as_str(), format!("h{}", count - 2));
@@ -1086,12 +1253,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let journal = sample(dir.path());
         assert!(
-            scan(dir.path(), true).is_empty(),
+            scan(dir.path(), true, Some(&key())).is_empty(),
             "a live journal is locked"
         );
-        assert_eq!(scan(dir.path(), false).len(), 1);
+        assert_eq!(scan(dir.path(), false, Some(&key())).len(), 1);
         drop(journal);
-        let ended = scan(dir.path(), true);
+        let ended = scan(dir.path(), true, Some(&key()));
         assert_eq!(ended.len(), 1);
         assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
     }

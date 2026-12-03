@@ -9,10 +9,11 @@
 #
 # 1. With `reproit run`: a fatal panic or throw, a segfault, and an
 #    allocation past the memory limit. The supervisor uploads each capture.
-# 2. Without `reproit run`: the same crashes. The SDK uploads each capture
-#    at the next start, from the journal on the volume.
-# 3. `docker kill -s KILL` during a request: a `crashed` capture at the next
-#    start.
+# 2. Without `reproit run`: the same crashes. The journal is sealed with a
+#    key that only the crashed process had (decision 176), so the next start
+#    prints one line and uploads no capture.
+# 3. `docker kill -s KILL` during a request: the supervisor dies too, so the
+#    next start prints the same line and uploads no capture.
 set -euo pipefail
 
 APP="${1:?usage: crash.sh todo-axum|todo-express}"
@@ -134,16 +135,38 @@ start() { # supervised|unsupervised
   wait_up
 }
 
+SEALED_LINE="sealed with a key that this process does not have"
+
+# key_gone WHAT ROUTE KNOWN: the journal's key went with the crashed process,
+# so the next start prints one line, and no capture after KNOWN appears.
+key_gone() {
+  local logged=""
+  for _ in $(seq 1 50); do
+    logged="$("${COMPOSE[@]}" logs "$SERVICE" 2>&1 | grep -c "$SEALED_LINE" || true)"
+    [ "$logged" -ge 1 ] && break
+    sleep 0.2
+  done
+  [ "$logged" = 1 ] || fail "$1: want one line about the sealed journal, got $logged"
+  # The SDK reports at its start, so a capture would be there by now.
+  sleep 3
+  [ "$(crash_ids "$2")" = "$3" ] || fail "$1: a capture from a journal whose key is gone"
+  pass "$1: the next start prints one line about the sealed journal and uploads no capture"
+}
+
 # crash_case MODE ROUTE: crash the app, find the capture, replay it before and
-# after the fix.
+# after the fix. Without the supervisor there is no capture to find.
 crash_case() {
   "${COMPOSE[@]}" down -v >/dev/null 2>&1
+  local known
+  known="$(crash_ids "$2")"
   start "$1"
   curl -s -m 30 -o /dev/null -w "  /crash/$2 answered %{http_code} in %{time_total} s\n" "$URL/crash/$2" || true
   wait_stopped
   if [ "$1" = unsupervised ]; then
     "${COMPOSE[@]}" start "$SERVICE" >/dev/null
     wait_up
+    key_gone "unsupervised /crash/$2" "$2" "$known"
+    return
   fi
   local id kind before after
   id="$(wait_capture "$2")"
@@ -166,6 +189,7 @@ done
 
 # --- docker kill -s KILL during a request -----------------------------------
 "${COMPOSE[@]}" down -v >/dev/null 2>&1
+KNOWN="$(crash_ids slow)"
 start supervised
 curl -s -m 30 -o /dev/null "$URL/crash/slow" &
 sleep 2
@@ -173,10 +197,7 @@ docker kill -s KILL "$("${COMPOSE[@]}" ps -q "$SERVICE")" >/dev/null
 wait || true
 "${COMPOSE[@]}" start "$SERVICE" >/dev/null
 wait_up
-ID="$(wait_capture slow)"
-TYPE="$("$REPROIT" list --json | jq -r --arg id "$ID" '.[] | select(.id == $id) | (.error // "") | split(" at ")[0]')"
-[ "$TYPE" = crashed ] || fail "docker kill gave $ID with error type $TYPE, want crashed"
-pass "docker kill -s KILL during a request: a crashed capture $ID at the next start"
+key_gone "docker kill -s KILL during a request" slow "$KNOWN"
 # --- A dir sink on a mounted volume ------------------------------------------
 # The container writes captures to a host directory mounted at /captures, and
 # the host replays them from that directory.
@@ -191,7 +212,7 @@ RUN=(docker run -d --network reproit-examples_default --memory 256m --init
 while IFS= read -r pair; do RUN+=(-e "$pair"); done < <(
   "${COMPOSE[@]}" config --format json | jq -r --arg s "$SERVICE" \
     '.services[$s].environment | to_entries[] | "\(.key)=\(.value)"')
-CONTAINER="$("${RUN[@]}" "$IMAGE" sh -c "$APP_COMMAND")"
+CONTAINER="$("${RUN[@]}" "$IMAGE" sh -c "reproit run -- $APP_COMMAND")"
 in_container() { docker run --rm --network "container:$CONTAINER" curlimages/curl:8.11.1 -s "$@"; }
 wait_in_container() {
   for _ in $(seq 1 60); do in_container -f -o /dev/null http://127.0.0.1:8080/health && return 0; sleep 0.5; done
@@ -200,8 +221,6 @@ wait_in_container() {
 wait_in_container
 in_container -m 10 -o /dev/null http://127.0.0.1:8080/crash/segfault || true
 docker wait "$CONTAINER" >/dev/null
-docker start "$CONTAINER" >/dev/null
-wait_in_container
 for _ in $(seq 1 50); do ls "$WORK/mounted/captures" 2>/dev/null | grep -q . && break; sleep 0.2; done
 docker rm -f "$CONTAINER" >/dev/null
 sed -e '/^\[sink\]/,/^$/d' reproit.toml > "$WORK/reproit.toml.host"

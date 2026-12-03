@@ -456,6 +456,8 @@ spooled captures it sent. When the spool is full, it prints one warning and
 drops the oldest captures.
 
 To keep crashes that kill the process, start the app with the supervisor.
+Without it, such a crash gives no capture: the journal is encrypted with a
+key that only the ended process had (see "What leaves your server").
 npm does not put `reproit` on `PATH`, so add `node_modules/.bin` to it:
 
 ```dockerfile
@@ -470,7 +472,8 @@ cannot drain when the container stops.
 The supervisor exits with the exit code of the app, or with 128 + N when
 signal N ends the app. When the supervisor itself is killed, for example by
 `SIGKILL`, the app ends too (on Linux), and the container exits with 137, so
-`restart: on-failure` starts it again.
+`restart: on-failure` starts it again. The requests that ran at that time give
+no capture, because the journal key ended with the supervisor.
 
 ## What leaves your server
 
@@ -483,12 +486,23 @@ signal N ends the app. When the supervisor itself is killed, for example by
   most recent finished ones, so a crash or a `reproit want` can still find
   them. Old requests are overwritten. The file is allocated when it is made.
   After a clean exit with no crash, it is deleted.
+- Each journal record is redacted, then encrypted (AES-256-GCM). The key is
+  made by `reproit run` when it starts, given only to the app in
+  `REPROIT_JOURNAL_KEY`, and never written to disk. So a copy of the file, a
+  backup, or a volume snapshot shows only the file header (the revision, the
+  runtime and SDK version, the process ID, the start time, and the memory
+  limit). The supervisor reads the
+  journal after a crash, and the app reads its own journal for `reproit
+  want`. Without the supervisor, each process makes its own key. A journal
+  that a process left behind cannot be read after the process ends: the next
+  start prints one line and reports no crash from it.
 - The spool (`spool/` in the same directory, so `.reproit/journal/spool/` by
   default): at most 64 MiB of sealed captures that could not be uploaded
   yet. The SDK uploads them later and then deletes them. When it is full,
   the oldest capture is deleted.
 
-Both hold only redacted data, and only the app user can read them (mode
+Both hold only redacted data (see **Redaction** for what it masks and what it
+does not), both are encrypted, and only the app user can read them (mode
 `0600`, or an owner-only ACL on Windows). When the disk is full, the SDK
 writes neither, prints one warning, and the app runs on. It writes them again
 when space returns.

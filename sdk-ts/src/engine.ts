@@ -24,15 +24,15 @@ interface Native {
   cryptoDigest(bytes: Buffer): string;
   cryptoJsonDigest(json: string): string;
   stats(): string;
-  journalBuffer(): Buffer | null;
+  journalReady(): boolean;
   seededTurn(operation: string): Promise<void>;
   closeControl(): void;
-  journalLayout(): string;
+  journalEndStartup(): void;
   drain(): Promise<number>;
   spoolQueued(): void;
-  /** The redacted record (empty when it must not be written), then the
-   * scan pattern changes as `+pattern` or `-pattern`. */
-  redactRecord(json: string, force: boolean): string;
+  /** Redacts, seals, and appends one journal record. `how`: 0 as it is, 1
+   * redacted on a scan hit, 2 always redacted. */
+  journalRecord(json: string, how: number): void;
   finishClean(keep: boolean): void;
 }
 

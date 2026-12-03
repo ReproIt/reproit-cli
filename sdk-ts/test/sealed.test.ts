@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import { generateHybridIdentity } from "age-encryption";
 
-import { AGE_HEADER, identity, openSealed, sinkKey } from "./keys.ts";
+import { AGE_HEADER, identity, openSealed, readJournal, sinkKey } from "./keys.ts";
 import { projectWithApp, tempDir } from "./project.ts";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -141,7 +141,7 @@ void test("without a public key, record mode journals but writes and uploads not
     let journal = "";
     for (let attempt = 0; attempt < 100 && !journal.includes("GET /check"); attempt += 1) {
       journal = files(join(dir, "journal")).filter((path) => path.endsWith(".journal"))
-        .map((path) => readFileSync(path).toString("latin1")).join("");
+        .map((path) => readJournal(readFileSync(path)).join("\n")).join("");
       await pause(50);
     }
     assert.ok(journal.includes("GET /boom") && journal.includes("GET /check"), "the requests are journaled");
