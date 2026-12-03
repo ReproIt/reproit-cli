@@ -3459,6 +3459,34 @@ for each.
       subjects, `mask_key`, `crash`, and clock and random results. A clock
       result in a committed example check passed the Luhn check. Capture
       redaction already skipped these fields.
+    - **A masked number matches the same live number in replay.** The card
+      rule masks a millisecond time 1 time in 10, also when it is a JSON
+      number, and the mask is a string. In replay the app gets the recorded
+      clock and gives the same number. So compare reported `changed`
+      (`$.now: "redacted-..." became 1796315793713`), and an outbound
+      request diverged. One rule in `redact::mask_match` now reads a live
+      value against a recorded mask for compare, the call matcher, and
+      seeded replay. A live string is read as it is. A live number is read
+      as its card digits, and a number that is not a card, a bool, or null
+      never matches. With the key that made the masks (decision 168), the
+      mask of the live value must be the recorded mask, so a different
+      time is `changed`. Without the key, a mask matches any string or card
+      number (decision 158). The type change from number to string is part
+      of redaction, so it is not a difference. A recorded mask in a JSON
+      body of an outbound request now matches as a database parameter does
+      (decision 165): any live value that the rule accepts at its place,
+      while every other value must give the recorded call key. The work
+      stops at 128 levels. Tests:
+      `a_masked_time_from_a_json_number_is_not_a_change`,
+      `a_masked_time_matches_in_parameters_arguments_and_request_bodies`,
+      three tests in `redact/mask_match.rs`, and the sdk-ts test "a masked
+      time that was a JSON number replays as the same value". That test
+      sends the fixed time 1796315793713 as a number and as text to an
+      upstream and in the response. It gives `same` and `still_fails`, then
+      `fixed` after the fix, and `changed` at `$.at` for the time
+      1796315793721. Before this change it gave `diverged`. The sdk-ts
+      test "fastify: record, then replay each capture", which failed once
+      on this, passed 10 of 10 runs.
     - **Prefilter.** The prefilter reads every fourth byte, plus the byte
       after a separator, `e`, or a sign. It reads a run of digits and
       separators only from a digit, and goes on 4 bytes after the end of
