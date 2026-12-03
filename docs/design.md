@@ -730,8 +730,9 @@ All limits are explicit and tested at the boundary. Initial values:
 - Accepted gaps of step 13 (owner, decision 178): the slim image test
   (`node:22-bookworm-slim` with no `ca-certificates`) proves only the HTTPS
   connection to real AWS S3, with test keys and a 403 answer. No object was
-  uploaded. Record, engine, and the CLI are 16,934 lines against the budget
-  of 11,500 (decision 149). Step 14 brings them back.
+  uploaded. Record, engine, and the CLI were 16,934 lines against the
+  budget of 11,500 when the owner accepted this, and are 18,389 after
+  decision 178 (decision 149). Step 14 brings them back.
 - A fix that makes a new HTTP call or reads an environment variable that the
   capture did not read stops replay with `diverged: <new call>`, and `check`
   fails. `reproit port <id> --answer <call_key> <file>` fills in the call,
@@ -2735,7 +2736,12 @@ for each.
 
     After the trial 9 blockers (decisions 174 to 176), record, engine, and
     the CLI are 16,804 lines (record 1,753, engine 9,282, CLI 5,769), and
-    16,934 after decision 177 (engine 9,412). The
+    16,934 after decision 177 (engine 9,412), and 18,389 after decision
+    178 (record 1,940, engine 9,985, CLI 6,464). Decision 178 added about
+    1,455: `port --answer` and database answers (about 640), the order of
+    seeded turns (`turns.rs`, about 250), the crash limit and the function
+    in the error identity (about 330), and the file read scan (about 230).
+    The Rust SDK is 3,207 lines and `sdk-ts/src` 3,510. The
     engine grew by about 2,100: pattern masks (`redact/pii.rs` and its
     redactor, about 650), the sealed journal and sealed crash objects
     (`journal/seal.rs`, `frame.rs`, `sealed_crash.rs`, about 710), record
