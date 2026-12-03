@@ -241,6 +241,14 @@ Outcome
   the journal and the spool on the server's disk (see "Journal").
 - Default rules: a header denylist (`authorization`, `cookie`, `set-cookie`,
   and others), environment values, and connection strings.
+- Redaction also masks emails, phone numbers, and SSNs by their shape, in
+  free text and in URL-decoded values (decision 176).
+- The journal is sealed at rest with a key for each supervisor, or for each
+  process. Each record keeps only its kind, its operation token, and its
+  subject masks in clear. With `[sink] public_key`, the header also holds the
+  record key sealed to it, so a crash whose journal key is gone is uploaded
+  as a sealed crash object that only `REPROIT_PRIVATE_KEY` opens (decision
+  176).
 - `reproit init` asks for body field rules (for example `$.email`). A redacted
   value becomes a stable digest, so matching still works.
 - `reproit remove` and the sink support deletion of captures on request.
@@ -297,8 +305,9 @@ Fly, Render, Cloud Run), and a self-hosted machine under systemd or Docker.
   operation and 100 operations per second, 256 MiB holds about 4 minutes and
   4 GiB about 1 hour.
 - Privacy: the journal and the spool hold only redacted data. Redaction runs
-  before a record is written, in both SDKs, also when the Node.js SDK writes
-  into the mapping directly. The files are readable only by the app user
+  in the engine before a record is written, for both SDKs (the Node.js SDK
+  sends each record to it). Then the record is sealed (decision 176). The
+  files are readable only by the app user
   (mode `0600` on Unix, an owner-only ACL on Windows). After a clean exit with
   no crash and an empty spool, the journal file is deleted.
 
@@ -716,6 +725,21 @@ All limits are explicit and tested at the boundary. Initial values:
   not hold (decision 174).
 - In Node.js replay, a variable that Node.js itself reads comes from the
   minimal replay environment, not from the recording (decision 174).
+- Without `[sink] public_key`, a crash whose journal key is gone (no
+  supervisor, or the whole container killed) gives no capture. No one can
+  open its journal, so the next start prints one line and deletes it.
+- A sealed crash object holds at most `CAPTURE_BYTES`. The startup and the
+  crashed operation go first, then the newest ended operations that fit.
+  When the startup and the operation alone are larger, the crash gives no
+  capture.
+- When two supervisors share one journal directory, the first reader of an
+  ended journal reports it. A crash that the other supervisor reads first is
+  reported as `unknown`, with no signal and no memory figures.
+- A crash capture that the supervisor makes has no index entry for a phone
+  number or an SSN that redaction found by its shape. A crash reported at
+  the next start has one, from the clear frames.
+- A name, a street address, or the last four digits of a card in free text
+  is masked only by a rule (decision 176).
 - With `[record] sample` below 1.0, a failure that occurs only once gives an
   incomplete capture, the prefix holds only sampled operations, and `want`
   finds only sampled requests (decision 175).
@@ -757,10 +781,11 @@ All limits are explicit and tested at the boundary. Initial values:
 - When the kernel kills the app for memory, it can also kill the supervisor
   if the supervisor needs memory before the app's memory is freed, or when
   the platform kills the whole container (Kubernetes). The journal then stays
-  on its volume and the SDK reports the crash, as `unknown`, at the next
-  start. A memory pressure capture needs growth that the 50 ms poll can see.
+  on its volume, and the next start uploads a sealed crash object that the
+  CLI opens as an `unknown` crash (decision 176). A memory pressure capture needs growth that the 50 ms poll can see.
 - A crash from outside the process with no supervisor (`docker kill` of the
-  whole container) is reported as `unknown` at the next start. Replay then
+  whole container) is reported as `unknown` at the next start, through a
+  sealed crash object (decision 176). Replay then
   counts any crash as the same, and a target that waits on a timer that
   never fired in production stays waiting until the operation time limit.
 - A signal sent with `kill` to a process that is PID 1 and has no handler
@@ -3068,3 +3093,63 @@ for each.
     366 us. The cost that stays at 0.0 is the two journal records and the
     request context that crash and failure capture need. The recommended
     value for a busy service is 0.1.
+176. **Personal data by pattern, and a sealed journal.** Trial 9 found the
+    journal in plain JSON, and a URL-encoded email, an SSN in free text, and
+    fields with no rule in clear in the journal and the sink. Four changes
+    close it:
+    - Redaction masks emails (also `%40` forms), phone numbers (E.164 and
+      North American forms), and SSNs by their shape, in free text and in
+      URL-decoded values, in captures and in journal records. A phone number
+      and an SSN are masked in one normal form, so each form of one value
+      has one mask, and each mask is a subject in the index. Dates, times,
+      UUIDs, prices, versions, and file names such as `icon@2x.png` are not
+      masked. A record with no `@` and no digit run costs 12 ns to 290 ns,
+      and the capture pass adds 0.8 us with no personal data and 4.7 us with
+      three values. `card_number` is a secret name. `card_last4` stays in
+      clear: PCI DSS allows the last four digits, and a value of four
+      characters would be replaced in unrelated text everywhere. A name or a
+      street address has no shape, so it needs a `[redact] fields` rule.
+    - Each journal record is sealed with AES-256-GCM. The key is made by
+      `reproit run` (or by the process when it has no supervisor), given to
+      the app in `REPROIT_JOURNAL_KEY`, and never written to disk. The record
+      key is the HMAC-SHA256 of a salt in the header, so two journals never
+      share one, and the nonce is a counter under the writer lock. A record
+      is sealed outside the mapping, so plain JSON never reaches a page that
+      the kernel writes. The Node.js SDK sends each record to the engine in
+      one addon call, because sealing in JavaScript cost more than the call.
+      This replaces the shared memory writer of decision 82. `want` opens
+      the journal with the key of the process.
+    - With `[sink] public_key`, the header also holds the record key, sealed
+      to that key with the same age sealing as captures. So a crash with no
+      supervisor, or a kill of the whole container, still gives a capture at
+      the next start, as before this decision. That start has a new key. It
+      reads the frames, which stay in clear, and finds each unfinished
+      operation (no task, and only the ones that a fatal error names when
+      there is one). For each one it uploads one sealed crash object: the
+      sealed records of the startup, of the operation, and of the newest
+      ended operations that fit in `CAPTURE_BYTES`, with the sealed record
+      key and the subject masks. The uploader seals the object again, as any
+      capture, and the subject index names it. Then it deletes the journal.
+      Every CLI reader opens the object with `REPROIT_PRIVATE_KEY`, opens the
+      record key and the records, and makes the crash capture as the
+      supervisor does, as `crashed` (`unknown`). The private key never
+      reaches the server. Without `public_key`, no one can open such a
+      journal: the next start prints one line and deletes it.
+    - The clear frame of a record is its kind (one of six fixed values), its
+      operation token, and its subject masks. It is the associated data of
+      the seal, so a changed frame does not open. No frame holds personal
+      data. A token is an operation ID that the SDK makes from counters
+      (`startup`, `h12`, `h12/t3`, `h12/j1`). Any other ID (a job ID from a
+      queue message) becomes a keyed digest of 16 hex digits. A mask is an
+      HMAC that the subject index already stores in clear. The unsampled
+      flag of decision 175 stays in the sealed begin record. The CLI reads
+      it when it opens a sealed crash object, and marks the capture
+      incomplete because the request was not sampled, as the supervisor
+      does.
+
+    Cost per record, sealed and framed (M1 Ultra, best of 7): 155 to 167 ns
+    for 221 bytes, 274 to 278 ns for 1 KiB, and about 2.4 us for 10 KiB. The
+    plain journal before this decision wrote 221 bytes in 44 ns. In Node.js a
+    database record cost 475 ns (570 ns before this decision) and a plain end
+    record 163 ns (34 ns before). `crates/engine/src/buffer.rs` is 1,254
+    lines, above the 1,000-line file limit. Step 14 splits it.
