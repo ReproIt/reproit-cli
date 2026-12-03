@@ -75,7 +75,8 @@ async function recordThenReplay(framework: string): Promise<void> {
     }
     assert.equal(verdicts.length, 3);
     if (framework === "express") {
-      await keepWithFreshRandom(dir, ids);
+      const work = await keepWithFreshRandom(dir, ids);
+      await portWithFreshRandom(dir, work);
       newEnvReadDiverges(dir, ids, app);
     }
   } finally {
@@ -109,7 +110,7 @@ function uuidOf(hex: string): string {
  * number changes the response, so keep refuses and names it. With the field
  * ignored, keep writes a check that holds no random value of the capture,
  * and the UUID it answers with is the new one. */
-async function keepWithFreshRandom(dir: string, ids: string[]): Promise<void> {
+async function keepWithFreshRandom(dir: string, ids: string[]): Promise<string> {
   const opened = new Map<string, string>();
   for (const each of ids) opened.set(each, await readCapture(join(dir, ".reproit", "captures", `${each}.json`)));
   const read = (id: string): string => opened.get(id) ?? "";
@@ -129,6 +130,33 @@ async function keepWithFreshRandom(dir: string, ids: string[]): Promise<void> {
   const text = readFileSync(join(dir, "reproit", "kept", `${id}.json`), "utf8");
   for (const old of [...recorded, ...uuid]) assert.ok(!text.includes(old), `the kept check holds ${old}`);
   assert.equal(randomHex(text).length, recorded.length);
+  const check = spawnSync(cli, ["check", "--json", id], { cwd: dir, encoding: "utf8" });
+  assert.equal((JSON.parse(check.stdout) as { verdict: string }[])[0]?.verdict, "same", check.stderr);
+  return id;
+}
+
+/** Regression (trial 13, blocker 1): `port` wrote the value of a
+ * `crypto.randomUUID()` call, a live user credential in the trial, into the
+ * kept check, where `keep` gave it fresh bytes. Port now writes through the
+ * pipeline of keep. The port starts from the sealed capture, so the kept
+ * check of the keep test goes first. */
+async function portWithFreshRandom(dir: string, id: string): Promise<void> {
+  rmSync(join(dir, "reproit", "kept", `${id}.json`));
+  const capture = await readCapture(join(dir, ".reproit", "captures", `${id}.json`));
+  const recorded = randomHex(capture);
+  const uuid = recorded.filter((hex) => hex.length === 32).map(uuidOf);
+  assert.ok(uuid.length > 0 && uuid.every((each) => capture.includes(each)), capture);
+  const headers = (JSON.parse(capture) as { target: { input: { headers: [string, string][] } } }).target.input.headers;
+  const agent = headers.findIndex(([name]) => name === "user-agent");
+  assert.ok(agent >= 0, JSON.stringify(headers));
+  const set = `/target/input/headers/${agent}/1="reproit-port-test"`;
+  const ported = spawnSync(cli, ["port", id, "--set", set], { cwd: dir, encoding: "utf8" });
+  assert.equal(ported.status, 0, ported.stderr);
+  assert.match(ported.stdout, /stored fields \(review before you commit\):/);
+  const text = readFileSync(join(dir, "reproit", "kept", `${id}.json`), "utf8");
+  for (const old of [...recorded, ...uuid]) assert.ok(!text.includes(old), `the ported check holds ${old}`);
+  assert.equal(randomHex(text).length, recorded.length);
+  assert.match(text, /reproit-port-test/);
   const check = spawnSync(cli, ["check", "--json", id], { cwd: dir, encoding: "utf8" });
   assert.equal((JSON.parse(check.stdout) as { verdict: string }[])[0]?.verdict, "same", check.stderr);
 }

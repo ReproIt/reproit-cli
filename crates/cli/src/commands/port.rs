@@ -5,9 +5,10 @@
 //! in the capture, `--file` gives the whole edited capture). Changed calls
 //! get new call keys. `--answer` fills in a call that replay stopped at
 //! (decision 178). The ported check is kept only when replay accepts it,
-//! and it stores every change, so the reviewer sees the translation. As
-//! `keep` does, port refuses a check that holds data that looks secret (a
-//! card number, a token, or a key) and prints the stored fields for review.
+//! and it stores every change, so the reviewer sees the translation. Port
+//! writes through the pipeline of `keep` (`keep::expect` and
+//! `keep::finish`): the new expected outcome masked as record masks it,
+//! fresh random values, the scan, and the review list. It does not shrink.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -18,13 +19,14 @@ use reproit_record::{Capture, PortChange, Ported, Verdict, decode_capture};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::answer::{self, Answer, Stop, quoted};
+use crate::answer::{self, Answer, quoted};
 use crate::app::{Replay, ReplayFlags};
 use crate::commands::check::{self, Decided};
-use crate::commands::{debug, keep, print};
+use crate::commands::keep::{self, Shrink};
+use crate::commands::{debug, print};
 use crate::config::Project;
 use crate::error::CliError;
-use crate::sink;
+use crate::sink::{self, Source};
 
 #[derive(clap::Args, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -88,8 +90,48 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
 
 pub fn port_one(replay: &Replay, args: &Args) -> Result<PortReport, CliError> {
     let id = &args.id;
-    let (original, _) = sink::load(replay.project, id)?;
+    let (original, source) = sink::load(replay.project, id)?;
     let before = serde_json::to_value(&original).map_err(|e| CliError::capture(id, e))?;
+    let mut ported = rebuild(&edited(&before, args, id)?, id)?;
+    let mut answers = answer::read(&args.answers, &ported)?;
+    if changes_of(&before, &ported).is_empty() && answers.is_empty() {
+        return Err(CliError::Usage("the port changes nothing".into()));
+    }
+    let decided = replay_answered(replay, &mut ported, &mut answers)?;
+    // The translation, before `expect` sets a new expected outcome: the
+    // review list shows that outcome, and the changes show the edits.
+    let changes = changes_of(&before, &ported);
+    let holds = keep::expect(&mut ported, &decided, "ported", &command(args))?;
+    answer::refuse_unused(&answers)?;
+    ported.ported = Some(Ported {
+        from: original.id.clone(),
+        changes,
+    });
+    let (_, Comparison { verdict, detail }, seeded) = decided;
+    // Not shrunk: the changes are pointers into the capture as ported, and
+    // a shrink moves or drops them. `reproit keep` shrinks a ported check.
+    let is_new = !matches!(source, Source::Kept(_));
+    let (ported, path) = keep::finish(replay, &ported, holds, seeded, Shrink::No, is_new)?;
+    Ok(PortReport {
+        id: ported.id.to_string(),
+        verdict,
+        seeded,
+        detail,
+        // From the written check: fresh values replaced the recorded ones.
+        changes: ported
+            .ported
+            .as_ref()
+            .map(|p| p.changes.clone())
+            .unwrap_or_default(),
+        path: path.display().to_string(),
+        fields: keep::stored_fields(&ported),
+        answered: answer::answered(&ported),
+    })
+}
+
+/// The capture as JSON with the edits of `args`: the file, the route
+/// renames, and the `--set` values.
+fn edited(before: &Value, args: &Args, id: &str) -> Result<Value, CliError> {
     let mut after = match &args.file {
         Some(path) => {
             let text = std::fs::read(path).map_err(|e| CliError::io(path.display(), &e))?;
@@ -105,41 +147,7 @@ pub fn port_one(replay: &Replay, args: &Args) -> Result<PortReport, CliError> {
         let missing = || CliError::Usage(format!("--set: {pointer} is not in the capture"));
         *after.pointer_mut(pointer).ok_or_else(missing)? = value;
     }
-    let mut ported = rebuild(&after, id)?;
-    let mut answers = answer::read(&args.answers, &ported)?;
-    if changes_of(&before, &ported).is_empty() && answers.is_empty() {
-        return Err(CliError::Usage("the port changes nothing".into()));
-    }
-    let (end, Comparison { verdict, detail }, seeded) =
-        replay_answered(replay, &mut ported, &mut answers)?;
-    if matches!(
-        verdict,
-        Verdict::Stale | Verdict::Diverged | Verdict::Incomplete
-    ) {
-        let stop = Stop::of(end.as_ref(), verdict, &ported, &command(args));
-        let stop = Stop::after(stop.as_ref());
-        let reason = format!("not ported: replay gives {verdict}: {detail}{stop}");
-        return Err(CliError::capture(id, reason));
-    }
-    answer::refuse_unused(&answers)?;
-    let changes = changes_of(&before, &ported);
-    ported.ported = Some(Ported {
-        from: original.id.clone(),
-        changes: changes.clone(),
-    });
-    // The same scan as `keep`: a port can add any value (an answer, a
-    // `--set`, or a whole file), so it refuses the same findings.
-    let path = keep::write(replay.project, &ported)?.display().to_string();
-    Ok(PortReport {
-        id: ported.id.to_string(),
-        verdict,
-        seeded,
-        detail,
-        changes,
-        path,
-        fields: keep::stored_fields(&ported),
-        answered: answer::answered(&ported),
-    })
+    Ok(after)
 }
 
 /// Replays as `check` does. While replay stops at a call that an answer
