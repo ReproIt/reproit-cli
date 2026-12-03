@@ -111,7 +111,7 @@ pub fn has_any(bytes: &[u8]) -> bool {
         }
         any
     };
-    any(bytes) || (url_coded(bytes) && any(&url_decode(bytes, 0).0))
+    any(bytes) || (url_coded(bytes) && any(&url_decoded(bytes, 0)))
 }
 
 /// The text of a phone number or SSN in one form, so that each way to write
@@ -470,11 +470,27 @@ fn url_coded(bytes: &[u8]) -> bool {
 /// space, as a query has it. The second vector gives, for each decoded byte
 /// and for the end, the offset in `raw` where its raw form starts.
 fn url_decode(raw: &[u8], plus_from: usize) -> (Vec<u8>, Vec<usize>) {
+    let mut starts = Vec::with_capacity(raw.len() + 1);
+    let out = decode_each(raw, plus_from, |at| starts.push(at));
+    starts.push(raw.len());
+    (out, starts)
+}
+
+/// `raw` decoded as `url_decode` decodes it, without the offsets. The
+/// journal prefilter needs only the bytes, and a time with an offset
+/// (`+00:00`) makes it decode most records with a database time.
+fn url_decoded(raw: &[u8], plus_from: usize) -> Vec<u8> {
+    decode_each(raw, plus_from, |_| {})
+}
+
+/// Decodes `raw` and calls `start` with the offset in `raw` of each decoded
+/// byte.
+fn decode_each(raw: &[u8], plus_from: usize, mut start: impl FnMut(usize)) -> Vec<u8> {
     let hex = |b: u8| char::from(b).to_digit(16);
-    let (mut out, mut starts) = (Vec::with_capacity(raw.len()), Vec::new());
+    let mut out = Vec::with_capacity(raw.len());
     let mut at = 0;
     while at < raw.len() {
-        starts.push(at);
+        start(at);
         let escape = raw.get(at + 1..at + 3).filter(|_| raw[at] == b'%');
         let value = escape.and_then(|pair| Some(hex(pair[0])? * 16 + hex(pair[1])?));
         match (raw[at], value) {
@@ -492,8 +508,7 @@ fn url_decode(raw: &[u8], plus_from: usize) -> (Vec<u8>, Vec<usize>) {
             }
         }
     }
-    starts.push(raw.len());
-    (out, starts)
+    out
 }
 
 #[cfg(test)]

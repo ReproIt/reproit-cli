@@ -300,6 +300,12 @@ impl Journaled {
             let rest = &json[at + pattern.len()..];
             let secrets = match found {
                 Found::Secret(_) if in_sql(at) => continue,
+                // An environment value outside an effect stays, here and in
+                // a parse. The app's own port in each Host header made every
+                // request parse, because the port is all digits.
+                Found::Secret(text) if self.secrets.get(text).is_some_and(|k| !usable(k)) => {
+                    continue;
+                }
                 // Digits can be a JSON number, which a mask in its bytes
                 // makes invalid JSON. Only the parse replaces a number.
                 Found::Secret(text) if text.bytes().all(|b| b.is_ascii_digit()) => return None,
@@ -598,6 +604,39 @@ mod tests {
                 "force {force}"
             );
         }
+    }
+
+    /// Regression (decision 189): the app reads its port from the
+    /// environment, and each request has the port in its Host header. A
+    /// secret of digits made each request record parse, also where the port
+    /// stays. Inside an effect the port is still masked.
+    #[test]
+    fn an_environment_number_outside_an_effect_needs_no_parse() {
+        let redactor = redactor();
+        let port = effect(
+            "env",
+            json!({"name": "PORT"}),
+            json!({"ok": {"value": "18292"}}),
+        );
+        redactor.journal(port.as_bytes(), true).unwrap();
+        let begin = json!({"t": "begin", "id": "h1", "name": "GET /todos", "parent": null,
+            "input": {"kind": "http", "input": {"method": "GET", "path": "/todos",
+            "headers": [["host", "127.0.0.1:18292"]], "body": {"encoding": "empty"}}}})
+        .to_string();
+        let out = redactor.journal(begin.as_bytes(), false).unwrap();
+        assert!(matches!(out, Cow::Borrowed(_)), "the record was parsed");
+        let parsed = redactor.journal(begin.as_bytes(), true).unwrap();
+        let value = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
+        assert_eq!(value(&out), value(&parsed), "the parse keeps the port too");
+        let query = effect(
+            "database",
+            json!({"sql": "SELECT $1", "params": ["18292"]}),
+            json!({"ok": {"rows": []}}),
+        );
+        let out = redactor.journal(query.as_bytes(), false).unwrap();
+        let text = std::str::from_utf8(&out).unwrap();
+        assert!(!text.contains("18292"), "{text}");
+        assert!(text.contains(&redactor.mask("18292")), "{text}");
     }
 
     /// Records in the order an SDK journals them, with the request body as
