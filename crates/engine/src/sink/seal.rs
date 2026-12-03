@@ -71,10 +71,15 @@ mod tests {
     #[test]
     fn a_sealed_capture_opens_only_with_its_private_key() {
         let (seal, opener) = keys();
-        let sealed = seal.seal(b"{\"token\":\"raw\"}").unwrap();
+        // A marker of 22 bytes: random ciphertext holds it by chance about
+        // once in 2^176 tries. The 3 bytes `raw` were in it once in about
+        // 10,000 runs (decision 178 follow-up).
+        let plain = b"{\"token\":\"raw-6f1c93d0a8e247b5bd\"}";
+        let marker = b"raw-6f1c93d0a8e247b5bd";
+        let sealed = seal.seal(plain).unwrap();
         assert!(sealed.starts_with(b"age-encryption.org/v1\n"));
-        assert!(!sealed.windows(3).any(|w| w == b"raw"));
-        assert_eq!(opener.open(&sealed).unwrap(), b"{\"token\":\"raw\"}");
+        assert!(memchr::memmem::find(&sealed, marker).is_none());
+        assert_eq!(opener.open(&sealed).unwrap(), plain);
 
         let other = Opener::parse(Some(&generate().1)).unwrap();
         let text = other.open(&sealed).unwrap_err().to_string();
