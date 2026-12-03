@@ -2634,8 +2634,8 @@ for each.
     Node.js p99 (reported): +0.01% in the 10-round run. Rust p99 gate: see
     the final measure below.
 149. **Step 13 size.** Counted as in decision 74, record, engine, and the CLI
-    were 11,500 lines after step 12 and are 14,551 after step 13 (record
-    1,675, engine 7,085, CLI 5,791). The 13,482 counted before the trial 8
+    were 11,500 lines after step 12 and are 14,614 after step 13 (record
+    1,676, engine 7,183, CLI 5,755). The 13,482 counted before the trial 8
     fixes of decisions 165 to 171 grew by about 1,070 for keyed masks, the
     subject index, sealed captures, and fresh random values. The parts: the Rust `init` edit engine
     (`rust_edits.rs`, about 700), the coverage check (`coverage.rs`, about
