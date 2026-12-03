@@ -25,6 +25,12 @@ async function work(): Promise<Record<string, unknown>> {
   };
 }
 
+/** A request that is still in flight when a crash test kills the app. */
+async function hang(): Promise<Record<string, unknown>> {
+  await new Promise((resolve) => setTimeout(resolve, 60_000));
+  return { ok: true };
+}
+
 // A test that starts the app with an IPC channel can ask for a clean exit.
 // Windows has no SIGTERM that a listener sees, so this is its stop path.
 if (process.send) {
@@ -46,6 +52,8 @@ if (process.argv[2] === "fastify") {
     reproit.fail("fixture invariant");
     return { ok: true };
   });
+  app.get("/pid", () => ({ pid: process.pid }));
+  app.post("/hang", () => hang());
   await app.listen({ port, host: "127.0.0.1" });
 } else {
   const app = express();
@@ -62,6 +70,13 @@ if (process.argv[2] === "fastify") {
   app.get("/check", (_req, res) => {
     reproit.fail("fixture invariant");
     res.json({ ok: true });
+  });
+  app.get("/pid", (_req, res) => {
+    res.json({ pid: process.pid });
+  });
+  app.use(express.json());
+  app.post("/hang", async (_req, res) => {
+    res.json(await hang());
   });
   app.listen(port, "127.0.0.1");
 }

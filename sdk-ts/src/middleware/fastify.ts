@@ -19,6 +19,7 @@ import {
   sampleRequest,
 } from "../mode.ts";
 import { NAME_HEADER, OPERATION_HEADER, reportOutcome } from "../serve.ts";
+import { type HttpInput, journalBegin } from "./begin.ts";
 
 interface FastifyRequest {
   raw: IncomingMessage;
@@ -61,7 +62,7 @@ function payloadBytes(payload: unknown): Buffer {
   return Buffer.alloc(0);
 }
 
-function input(request: FastifyRequest): unknown {
+function input(request: FastifyRequest): HttpInput {
   const headers = pairs(request.headers);
   const contentType = headers.find(([name]) => name === "content-type")?.[1];
   return { method: request.method, path: request.url, headers, body: deferredBody(contentType) };
@@ -96,6 +97,7 @@ function onRequest(request: FastifyRequest, _reply: FastifyReply, done: Done): v
       if (chunk !== null && chunk !== undefined) received.push(Buffer.from(chunk as Uint8Array));
       return push(chunk, encoding);
     }) as typeof request.raw.push;
+    journalBegin(context, input(request), request.raw, received);
   }
   states.set(request, { context, received, sent: Buffer.alloc(0) });
   // The rest of this request's lifecycle runs in the operation.

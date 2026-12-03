@@ -11,13 +11,11 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { fits, probe } from "../drift.ts";
 import { deferredBody, rawBody, type RawOutcome } from "../engine.ts";
 import {
-  beginOperation,
   beginUnsampled,
   currentMode,
   endUnsampled,
   failureFor,
   finishOperation,
-  journalInput,
   newContext,
   nextHttpId,
   noteError,
@@ -26,6 +24,7 @@ import {
   sampleRequest,
 } from "../mode.ts";
 import { OPERATION_HEADER, NAME_HEADER, reportOutcome } from "../serve.ts";
+import { type HttpInput, journalBegin } from "./begin.ts";
 
 interface ExpressRequest extends IncomingMessage {
   route?: { path?: string };
@@ -98,7 +97,8 @@ export function express(): (request: ExpressRequest, response: ServerResponse, n
     const context = newContext(id, name);
     const received = mode === "record" ? watchBody(request) : [];
     // Headers are read once, for the journal and for the finished operation.
-    const begun = mode === "record" ? journalBegin(context, request, received) : null;
+    const begun = mode === "record" ? httpInput(request) : null;
+    if (begun) journalBegin(context, begun, request, received);
     const sent = watchResponse(response);
     response.once("finish", () => {
       context.handled = request.route !== undefined;
@@ -139,20 +139,7 @@ function notSampled(request: ExpressRequest, response: ServerResponse, next: Nex
   operations.run(context, () => next());
 }
 
-/** Journals the request when it arrives, and again with its body once the
- * body is read, so a crash in the handler keeps the input. */
-function journalBegin(context: OpContext, request: ExpressRequest, received: Buffer[]): unknown {
-  const input = httpInput(request) as { body: { raw: string | null } };
-  beginOperation(context, { kind: "http", input: { ...input, body: { ...input.body, raw: "" } } });
-  request.once("end", () => {
-    if (received.length === 0) return;
-    const body = { ...input.body, raw: Buffer.concat(received).toString("base64") };
-    journalInput(context, { kind: "http", input: { ...input, body } });
-  });
-  return input;
-}
-
-function httpInput(request: ExpressRequest): unknown {
+function httpInput(request: ExpressRequest): HttpInput {
   const headers = headerPairs(request.headers);
   const contentType = headers.find(([name]) => name === "content-type")?.[1];
   return {
