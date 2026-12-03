@@ -907,6 +907,11 @@ All limits are explicit and tested at the boundary. Initial values:
   replay, such as a constant, is masked in the capture. Replay matches it
   only in cache arguments and database parameters. In an outbound HTTP
   text body it gives `diverged` (decision 180).
+- A card number joined to other digits by a separator of another kind,
+  such as `4111 1111 1111 1111 12/25`, is not masked, because a number
+  that mixes separators is not a card. A card in a URL path followed by
+  `/` and digits (`/cards/4111111111111111/2`) is not masked either
+  (decision 187).
 - A Node.js app that holds a 17 to 19 digit card number as a JSON number
   writes other digits, because JavaScript changes the last digits above
   2^53. Those digits can stay in clear (decision 179).
@@ -3952,6 +3957,47 @@ for each.
     `incomplete (seeded)` before the fix. Now it gives `still_fails
     (seeded)` before the code fix and `fixed (seeded)` after it. It passes
     with either the null rule or the same-result rule turned off.
+187. **Card separators (owner's decision: generalize the separator, do
+    not add forms).** Trial 13 found `4111/1111/1111/1111` and
+    `4111  1111  1111  1111` (two spaces) in clear. The rule of decision
+    179 changes in its separators only. It supersedes the example
+    `4111 1111-1111.1111` in decision 179, which is now not a card.
+    - **Separators.** A card number can have one space, `-`, `.`, `/`, or
+      a run of 2 or 3 spaces between its digits. A separator counts only
+      between two digits. A run of 4 or more spaces ends the number.
+    - **One kind.** A number uses one kind of separator throughout, or
+      none. One space and a run of 2 or 3 spaces are different kinds. A
+      number that mixes kinds, such as `4111 1111-1111.1111`, is not a
+      card and stays in clear. The run is still maximal, so a card joined
+      to other digits by a separator of another kind
+      (`4111 1111 1111 1111 12/25`) is not masked.
+    - **Shape.** With one space or `-`, or with no separator, the groups
+      are free, as before. With `.`, `/`, or 2 or 3 spaces, the groups
+      must have the shape of a card: groups of 4 with a last group of 1 to
+      4 digits, or 4-6-5 and 4-6-4. So the date `2024/01/15`, the version
+      `1.2.3.4`, IP addresses, and decimals in text do not match. A card in
+      a URL path followed by `/` and digits (`/cards/4111111111111111/2`)
+      is not masked, because its groups are 16 and 1.
+    - **Luhn, brand, and length.** "Luhn, brand, and length rules stay" is
+      read as the rules that the code had: 13 to 19 digits and a valid
+      Luhn digit. Decision 179 removed the brand check, and this decision
+      does not add it back. The letter and `_` boundary, the JSON number
+      rule, and the skips of recorder fields do not change.
+    - **Prefilter.** The journal prefilter reads `/` and runs of spaces as
+      separators. A number with 2 or 3 spaces has the shape of a card, so
+      each of its groups of 4 digits holds a byte that the prefilter
+      reads. A writer that escapes `/` as `\/` is not covered, and
+      serde_json and `JSON.stringify` do not escape it. `has_any` on a
+      189-byte record went from 127.6 to 128.2 ns to 130.5 to 131.0 ns. On
+      a 10 KB record it went from 8.95 to 8.99 us to 8.86 to 8.89 us (M1
+      Ultra, release, best of 7, load average 3.8 to 4.5).
+    Tests: `trial_11_dotted_cards_and_more_brands_are_found` (the trial 13
+    forms, `2024/01/15`, `1.2.3.4`, and mixed forms that stay raw),
+    `the_prefilter_finds_each_card_at_each_offset`,
+    `the_luhn_rule_masks_cards_in_the_capture`,
+    `the_luhn_rule_masks_cards_in_the_journal`,
+    `every_card_form_is_refused`, and
+    `a_port_masks_card_numbers_refuses_keys_and_lists_the_stored_fields`.
 188. **The blocker bar of an adoption trial (owner's decision).** Each
     trial since trial 9 found new edge forms and called them blockers. So
     the trial loop of step 13 had no clear end. The owner set the bar: a
