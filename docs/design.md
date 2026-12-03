@@ -3193,7 +3193,15 @@ for each.
       `diverged` and never `fixed`. This is the known limit of replay rule
       6 ("Known limits"), not a defect. Lifting it needs a product choice
       (for example recorded HTTP stubs in seeded replay, or a `diverged`
-      that fails `check` by default). It is open for the owner.
+      that fails `check` by default). It is open for the owner. The
+      existing route is `reproit port <id> --file`, which can add a recorded
+      answer for each new call and stores the diff for review. On the trial
+      app, bug 1 with its fix gave `incomplete (seeded)` at a new `regions`
+      query, then needed a payment answer, so a port needs two calls in
+      their exact form, written by hand. A usable route (`port --answer` for
+      the call where replay stopped) needs the divergence as a structured
+      call (`serve.rs` sends only its text) and a rule for an answer to a
+      database call in seeded replay. That is new scope, above the budget.
 
     Concerns it raised, not changed in step 13: CPU in record mode on a
     route with five dependency calls (+16% at `sample = 0.0`, +39% at 0.1,
