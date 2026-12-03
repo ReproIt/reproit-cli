@@ -21,6 +21,8 @@ use std::ops::{Range, RangeInclusive};
 
 use super::{Found, Kind};
 
+mod sub_run;
+
 const CARD_DIGITS: RangeInclusive<usize> = 13..=19;
 /// The longest JSON number text that the journal prefilter reads: 19
 /// digits, a sign, a fraction, and an exponent fit.
@@ -162,14 +164,19 @@ pub(super) fn find(bytes: &[u8], each: &mut dyn FnMut(Found) -> bool) {
         let run = Run::at(bytes, start);
         let alone =
             !is_word(start.checked_sub(1).map(|i| &bytes[i])) && !is_word(bytes.get(run.end));
-        if run.card() && alone {
-            let found = Found {
-                span: start..run.end,
+        let mut emit = |span: Range<usize>| {
+            each(Found {
+                span,
                 kind: Kind::Card,
-            };
-            if !each(found) {
-                return;
-            }
+            })
+        };
+        let more = if run.card() && alone {
+            emit(start..run.end)
+        } else {
+            sub_run::find(bytes, start, &run, &mut emit)
+        };
+        if !more {
+            return;
         }
         at = run.end;
     }
@@ -264,7 +271,7 @@ const NEAR: [u8; 256] = {
 /// join the run, so the run after the escape is read too.
 fn raw_card(bytes: &[u8], start: usize, run: &Run) -> bool {
     let alone = |run: &Run| !is_word(bytes.get(run.end));
-    if run.card() && alone(run) {
+    if (run.card() && alone(run)) || sub_run::any(bytes, start, run) {
         return true;
     }
     let Some(mut after) = escape_end(bytes, start) else {
@@ -276,7 +283,7 @@ fn raw_card(bytes: &[u8], start: usize, run: &Run) -> bool {
     let digit = bytes.get(after).is_some_and(u8::is_ascii_digit);
     digit && after < run.end && {
         let rest = Run::at(bytes, after);
-        rest.card() && alone(&rest)
+        (rest.card() && alone(&rest)) || sub_run::any(bytes, after, &rest)
     }
 }
 

@@ -822,12 +822,19 @@ It replaces these values everywhere in the capture:
   digits (`4111.1111.1111.1111`, `4111/1111/1111/1111`,
   `4111  1111  1111  1111`), or 4-6-5 and 4-6-4 (`3782/822463/10005`). So
   a date (`2024/01/15`), a version (`1.2.3.4`), or an IP address is not
-  masked. A number that mixes separators, such as `4111 1111-1111.1111`,
-  is not a card and stays in clear. The number is all the digits that
-  follow each other with a separator between two digits. A run of 12
-  digits or of 20 digits is not a card. A run that touches a letter or
-  `_`, such as a run in a hex digest, is part of a word and is not a card.
-  A `-` before the number and a separator after it are not part of it.
+  masked. A run is all the digits that follow each other with a separator
+  between two digits. When a run is not a card as a whole, each part of it
+  that is whole groups with one kind of separator, or one group alone, is
+  tested with the same rules. Each part that passes is masked, and the
+  other bytes stay: in `4111 1111 1111 1111 12/25` and
+  `/cards/4111111111111111/2`, the date and the path stay. Parts with the
+  groups of a card are taken first, then the others, from left to right
+  with no overlap. A date or a version in a long run stays in clear. A
+  number that mixes separators, such as `4111 1111-1111.1111`, is not a
+  card. A run of 12 digits, or one group of 20 digits, is not a card. A
+  part that touches a letter or `_`, such as a run in a hex digest, is part
+  of a word and is not a card. A `-` before the number and a separator
+  after it are not part of it.
 - A card can also be a JSON number: `{"pan": 4111111111111111}` becomes the
   mask, as a string. A negative number is not a card. An integer is read
   exactly. A number with a fraction or an exponent (`4111111111111111.0`)
