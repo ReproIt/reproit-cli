@@ -695,32 +695,34 @@ It replaces these values everywhere in the capture:
   Security number (`078-05-1120`), and a payment card number. This includes
   free text such as a gift message, SQL text, error messages, and
   URL-encoded values in a path, a URL, or a form body (`carol%40corp.io`,
-  `%2B1+212+555+0199`). Bare digit runs, dates, times, UUIDs, prices,
-  versions, IP addresses, and file names such as `icon@2x.png` are not
-  masked.
-- A payment card number has 13 to 19 digits, a card brand prefix, and a
-  valid Luhn check digit. The brands are Visa, Mastercard, American Express,
-  Discover, JCB, Diners Club, UnionPay, Maestro, RuPay, Mir, Verve, Elo,
-  Dankort, and InterPayment. No brand starts with 0, 1, 7, or 9, so a
-  timestamp or an ID with those first digits is not masked. Only RuPay
-  starts with 8 (81 and 82, 16 digits). A card number is masked in each of
-  these forms:
-  - bare digits: `4111111111111111`
-  - groups with one separator, a space, `-`, or `.`:
-    `4111 1111 1111 1111`, `4111-1111-1111-1111`, `4111.1111.1111.1111`
-    (with `.`, groups of 4 digits, or `3782.822463.10005`)
-  - a JSON number: `{"pan": 4111111111111111}` becomes the mask, as a
-    string. An integer is read exactly. A JSON number with a fraction or
-    exponent (`4111111111111111.0`) counts when its value is a whole number.
-    When that value is above 2^53, its last digits are not exact, so the
-    brand prefix is enough and the Luhn digit is not checked.
-
-  A Maestro card of 12 digits is not masked, because 12-digit IDs are
-  common. JavaScript holds a number above 2^53 with changed last digits, so
-  a Node.js app that keeps a 17 to 19 digit card as a number writes other
-  digits, which can stay in clear. Keep card numbers as strings. `reproit
-  keep` and `reproit port` refuse a check that still holds a card number in
-  any of these forms.
+  `%2B1+212+555+0199`). Digit runs that are not cards, dates, times,
+  UUIDs, prices, versions, IP addresses, and file names such as
+  `icon@2x.png` are not masked.
+- A payment card number is any run of 13 to 19 digits that passes the
+  Luhn check. The brand is not checked. The digits can have a space, a `.`,
+  or a `-` between them, in any mix and in any groups:
+  `4111111111111111`, `4111 1111 1111 1111`, `4111.1111.1111.1111`, and
+  `4111 1111-1111.1111` are all masked. The run is all the digits that
+  follow each other with at most one separator between two digits. A run of
+  12 digits or of 20 digits is not a card. A run that touches a letter or
+  `_`, such as a run in a hex digest, is part of a word and is not a card.
+  A `-` before the run and a separator after it are not part of it.
+- A card can also be a JSON number: `{"pan": 4111111111111111}` becomes the
+  mask, as a string. A negative number is not a card. An integer is read
+  exactly. A number with a fraction or an exponent (`4111111111111111.0`)
+  is a card when its value is a whole number of 13 to 19 digits that pass
+  the Luhn check.
+- About 1 in 10 runs of 13 to 19 digits passes the Luhn check by chance.
+  So redaction also masks some values that are not cards, such as a
+  timestamp in microseconds or a 19-digit ID in a body or a database row.
+  This is intentional: a masked ID only changes the capture, but a card in
+  clear is a PCI DSS breach. Times and IDs that Repro It writes itself (the
+  capture time, operation times, call keys) and clock and random results
+  are never read. JavaScript holds a number above 2^53 with changed last
+  digits, so a Node.js app that keeps a 17 to 19 digit card as a number
+  writes other digits, which can stay in clear. Keep card numbers as
+  strings. `reproit keep` and `reproit port` refuse a check that still
+  holds a card number in any of these forms.
 - A `[redact] fields` rule never masks the column names in a database
   result. So a rule for `$.name` masks the value of a `name` column, but
   not the word `name` as a key in a cached JSON value.

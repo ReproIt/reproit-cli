@@ -104,7 +104,9 @@ impl Redactor {
             }
             _ => {
                 let value: Value = serde_json::from_slice(json).ok()?;
-                self.pii_json(&value, &mut secrets);
+                for (_, text) in app_fields(&value) {
+                    self.pii_json(text, &mut secrets);
+                }
                 other = Some(value);
             }
         }
@@ -124,7 +126,10 @@ impl Redactor {
             // secret that a request carried.
             _ => {
                 let mut value = other?;
-                scrub_value(&mut value, &scrub.everywhere);
+                if let Value::Object(map) = &mut value {
+                    let fields = map.iter_mut().filter(|(key, _)| !is_recorder_key(key));
+                    fields.for_each(|(_, text)| scrub_value(text, &scrub.everywhere));
+                }
                 return serde_json::to_vec(&value).ok();
             }
         }
@@ -382,6 +387,20 @@ impl Journaled {
         self.order.push_back((text.clone(), from_env));
         self.secrets.insert(text, Known { env_only, mask });
     }
+}
+
+/// The fields of an end, fatal, or incomplete record that the recorder
+/// writes: the record type, the operation ID, the status, and the time
+/// `at_us`. A time of 13 digits or more can pass the Luhn check of a card
+/// number, and a mask in its place would break the record. Each other field
+/// (the error, the reason, and any field this list does not know) is read.
+fn is_recorder_key(key: &str) -> bool {
+    matches!(key, "t" | "id" | "status" | "at_us")
+}
+
+fn app_fields(record: &Value) -> impl Iterator<Item = (&String, &Value)> {
+    let map = record.as_object().into_iter().flatten();
+    map.filter(|(key, _)| !is_recorder_key(key))
 }
 
 /// The bytes of a subject mask's hex, which is lowercase.

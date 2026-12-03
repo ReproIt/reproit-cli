@@ -266,24 +266,30 @@ fn a_port_refuses_card_numbers_and_lists_the_stored_fields() {
     let call_key = result[0]["stopped_at"]["call_key"].as_str().unwrap();
     let port = ["port", &id, "--no-sandbox", "--answer", call_key];
 
-    // Each card form in the answer is refused, and nothing is kept.
+    // Each card form in the answer is refused, and nothing is kept. A card
+    // is any run of 13 to 19 digits that passes the Luhn check.
     let cards = json!({"pan": 4_111_111_111_111_111_u64, "dotted": "4111.1111.1111.1111",
-        "maestro": "6759649826438453", "rupay": "8170123456789012"});
+        "maestro": "6759649826438453", "rupay": "8170123456789012",
+        "maestro_19": "6759649826438453003", "mixed": "4111 1111-1111.1111"});
     let answer = json!({"ok": {"status": 200, "headers": [],
         "body": {"encoding": "json", "value": cards}}});
     let answer = write(dir, "cards.json", &answer);
     let refused = reproit(dir, &[&port[..], &[&answer]].concat());
     let shown = text(&refused);
     assert!(!refused.status.success(), "{shown}");
-    for name in ["pan", "dotted", "maestro", "rupay"] {
+    for name in ["pan", "dotted", "maestro", "rupay", "maestro_19", "mixed"] {
         let finding = format!("/value/{name}: card number");
         assert!(shown.contains(&finding), "{name}: {shown}");
     }
     assert!(!dir.join(format!("reproit/kept/{id}.json")).exists());
 
-    // A clean answer is kept, and the output lists the stored fields.
+    // A clean answer is kept, and the output lists the stored fields. A run
+    // that fails the Luhn check, and Luhn-valid runs of 12 and 20 digits,
+    // are not cards.
+    let value = json!({"paid": true, "price": 4111.11, "ref": "6759649826438454",
+        "short": 411_111_111_117_u64, "long": "12345678901234567894"});
     let paid = json!({"ok": {"status": 200, "headers": [],
-        "body": {"encoding": "json", "value": {"paid": true, "price": 4111.11}}}});
+        "body": {"encoding": "json", "value": value}}});
     let paid = write(dir, "paid.json", &paid);
     let ported = reproit(dir, &[&port[..], &[&paid]].concat());
     let shown = text(&ported);

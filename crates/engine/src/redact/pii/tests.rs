@@ -405,6 +405,8 @@ fn journal_records_with_no_personal_data_stay_borrowed() {
 
 /// Regression (trial 10): a Luhn-valid card number went to the sink and to a
 /// kept check in clear, because no rule named its field (`$.card.pan`).
+/// Now (decision 179) a card is any run of 13 to 19 digits that passes the
+/// Luhn check, with no brand.
 #[test]
 fn trial_10_card_numbers_are_found_by_shape() {
     for (text, value) in [
@@ -416,24 +418,31 @@ fn trial_10_card_numbers_are_found_by_shape() {
         ("6011111111111117", "6011111111111117"),
         ("4000000000000000006", "4000000000000000006"),
         ("4222222222222", "4222222222222"),
+        // No brand has these prefixes. A 16-digit ID that passes the Luhn
+        // check is masked: the owner chose this false positive.
+        ("1234567890128", "1234567890128"),
+        ("9999999999999995", "9999999999999995"),
+        // A `-` or `/` before the run is not in it, and does not stop it.
+        ("order-5555555555554444", "5555555555554444"),
+        ("/cards/5555555555554444/x", "5555555555554444"),
+        ("-4111111111111111", "4111111111111111"),
     ] {
         assert_eq!(found(text), [(value, Kind::Card)], "{text}");
     }
     for text in [
-        // Timestamps and IDs: no brand starts with 1, 7, 8, or 9.
+        // Timestamps and IDs that fail the Luhn check.
         "1796286916351",
         "1796286916351234",
-        "9999999999999995",
-        // A wrong check digit, too many digits, mixed separators.
+        // A wrong check digit, too many digits, too few digits.
         "4111111111111112",
         "41111111111111111111",
-        "4111 1111-1111 1111",
-        // Inside a word or a longer digit run.
+        // A run inside a word: a hex digest, a mask, or an ID.
         "x5555555555554444",
-        "order-5555555555554444",
         "5555555555554444a",
-        // A Mastercard prefix with a Visa length.
-        "5555555555555",
+        "id_5555555555554444",
+        // A Luhn-valid run of 12 digits and one of 20.
+        "411111111117",
+        "12345678901234567894",
     ] {
         assert_eq!(found(text), [], "{text}");
     }
@@ -458,6 +467,7 @@ fn trial_10_a_card_number_in_a_body_is_masked_in_the_capture() {
 }
 
 /// Regression (trial 11): a dotted card and a Maestro card stayed in clear.
+/// The rule of decision 179 finds every card form with no brand table.
 #[test]
 fn trial_11_dotted_cards_and_more_brands_are_found() {
     for text in [
@@ -466,33 +476,23 @@ fn trial_11_dotted_cards_and_more_brands_are_found() {
         "4000.0000.0000.0000.006",
         "3782.822463.10005",
         "3056.930902.5904",
-        // Maestro, from the published prefixes and the general ranges.
+        // Maestro, 16 and 19 digits, and other brands.
         "6759649826438453",
+        "6759649826438453003",
         "6759649826430",
         "5018123456789014",
-        "5020123456789010",
-        "5038123456789010",
-        "5893123456789014",
         "6304123456782",
-        "6761123456789011",
-        "6762123456789010",
-        "6763123456789019",
-        "5612345678901230",
-        "5712345678901239",
-        "5812345678901238",
-        // RuPay, Mir, Verve, Discover 644 to 649, and InterPayment 636.
-        "6070123456789017",
-        "6522123456789011",
         "8170123456789012",
-        "8270123456789011",
-        "5085123456789012",
         "2200123456789019",
-        "2204123456789015",
-        "5060991234567895",
         "6500021234567890127",
-        "6440123456789010",
-        "6490123456789019",
-        "6363123456789013",
+        // Any mix of separators, in any groups.
+        "4111 1111-1111.1111",
+        "4.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1",
+        "41.11111111.111111",
+        // No brand: the Luhn check is the whole rule.
+        "7012345678901232",
+        "9012345678901238",
+        "8312345678901237",
     ] {
         assert_eq!(found(text), [(text, Kind::Card)], "{text}");
         let json = serde_json::to_vec(&json!({"t": "end", "message": text})).unwrap();
@@ -502,49 +502,122 @@ fn trial_11_dotted_cards_and_more_brands_are_found() {
         normal_form("4111.1111.1111.1111").as_deref(),
         Some("4111111111111111")
     );
+    assert_eq!(
+        normal_form("4111 1111-1111.1111").as_deref(),
+        Some("4111111111111111")
+    );
     for text in [
-        // Prices, decimals, versions, and IP addresses.
+        // Prices, decimals, versions, IP addresses, and dates: fewer than 13
+        // digits.
         "4111.11",
-        "4111111111111.11",
         "4.1.1.1",
-        "4.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1",
         "203.0.113.45",
-        "255.255.255.255.255",
+        "255.255.255.255",
+        "2026-12-02T10:15:30Z",
+        // 13 to 19 digits that fail the Luhn check.
+        "4111111111111.11",
         "2026.1201.0915.30",
-        // Groups that no card has, and mixed separators.
-        "411.11111.1111.1111",
-        "41111.111.1111.1111",
-        "4111.1111-1111.1111",
-        // Timestamps, and IDs that start with 1, 7, 8, or 9.
-        "1796286916351234",
-        "7012345678901232",
-        "9012345678901238",
-        "8312345678901237",
-        "81701234567890121",
-        // A wrong check digit, 12 digits, and prefixes that no brand has.
         "6759649826438454",
-        "501812345673",
-        "2205123456789014",
-        "6600123456789016",
-        "5912345678901237",
+        "6759649826438453000",
+        "1796286916351234",
+        // 12 and 20 digits that pass it.
+        "411111111117",
+        "5018.1234.5673",
+        "12345678901234567894",
+        "1234 5678 9012 3456 7894",
     ] {
         assert_eq!(found(text), [], "{text}");
         let json = serde_json::to_vec(&json!({"t": "end", "message": text})).unwrap();
         assert!(!has_any(&json), "{text}");
     }
-    // A decimal in text is no card. The prefilter of raw JSON cannot tell a
-    // string from a number, so it costs a parse.
-    assert_eq!(found("4111111111111111.5"), []);
+    // A decimal in text is a run of digits like any other.
+    assert_eq!(
+        found("4111111111111111.3"),
+        [("4111111111111111.3", Kind::Card)]
+    );
 }
 
-/// A word of digits before a card in one run of digits and spaces: the
-/// prefilter looked only at the start of the run.
+/// A run is maximal: a word of digits with one space before a card joins
+/// the run, and the 17 digits fail the Luhn check. Another byte between
+/// them ends the run.
 #[test]
-fn a_card_after_a_word_of_digits_is_found() {
-    let text = "qty 1 4111 1111 1111 1111";
+fn a_run_of_digits_is_read_whole() {
+    assert_eq!(found("qty 1 4111 1111 1111 1111"), []);
+    let text = "qty 1, 4111 1111 1111 1111";
     assert_eq!(found(text), [("4111 1111 1111 1111", Kind::Card)]);
     let json = serde_json::to_vec(&json!({"note": text})).unwrap();
     assert!(has_any(&json));
+}
+
+/// A JSON escape before a card in raw JSON: its hex digits can join the run
+/// of digits. The prefilter finds what the parse finds.
+#[test]
+fn the_prefilter_finds_a_card_after_a_json_escape() {
+    for text in [
+        "\u{19}4111111111111111",
+        "\u{1f}4111111111111111",
+        "\u{19} 4111 1111 1111 1111",
+        "\t4111111111111111",
+    ] {
+        assert_eq!(found(text).len(), 1, "{text:?}");
+        let json = serde_json::to_vec(&json!({"note": text})).unwrap();
+        assert!(has_any(&json), "{text:?}");
+    }
+}
+
+/// The prefilter reads every fourth byte. Each card form at each offset,
+/// and random runs of digits and separators, must still be found.
+#[test]
+fn the_prefilter_finds_each_card_at_each_offset() {
+    let numbers = [
+        "4111111111111111",
+        "4.111111111111111e15",
+        "4.111111111111111E+15",
+        "41111111111111110e-1",
+        "4111111111111111.0",
+    ];
+    let texts = [
+        "4111111111111111",
+        "4.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1",
+        "41.11.11.11.11.11.11.11",
+        "4111 1111-1111.1111",
+    ];
+    for pad in 0..8 {
+        let key = "k".repeat(pad + 1);
+        for number in numbers {
+            let record = format!("{{\"{key}\":{number}}}");
+            assert!(has_any(record.as_bytes()), "{record}");
+        }
+        for text in texts {
+            let note = format!("{}{text}", " ".repeat(pad));
+            let json = serde_json::to_vec(&json!({ key.as_str(): note })).unwrap();
+            assert!(has_any(&json), "{note}");
+        }
+    }
+    // A small linear congruential generator: the cases are the same in
+    // each run.
+    let mut state = 0x2545_f491_u64;
+    let mut next = |bound: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        usize::try_from(state >> 33).unwrap() % bound
+    };
+    // Mostly digits, so that many texts hold a card.
+    let alphabet = b"01234567890123456789012345678901234567890123456789 .-x\n";
+    let mut cards = 0;
+    for _ in 0..20_000 {
+        let len = 10 + next(30);
+        let text: String = (0..len)
+            .map(|_| char::from(alphabet[next(alphabet.len())]))
+            .collect();
+        if find(&text).iter().any(|f| f.kind == Kind::Card) {
+            cards += 1;
+            let json = serde_json::to_vec(&json!({ "n": text })).unwrap();
+            assert!(has_any(&json), "{text:?}");
+        }
+    }
+    assert!(cards > 500, "{cards} texts with a card");
 }
 
 /// Regression (trial 11): `{"pan": 4111111111111111}` stayed in clear,
@@ -560,30 +633,35 @@ fn trial_11_a_card_as_a_json_number_is_found() {
     assert_eq!(card("4111111111111111"), pan);
     assert_eq!(card("4111111111111111.0"), pan);
     assert_eq!(card("4.111111111111111e15"), pan);
+    assert_eq!(card("41111111111111110e-1"), pan);
     assert_eq!(
         card("6759649826438453").as_deref(),
         Some("6759649826438453")
     );
-    // Above 2^53 an f64 has lost the last digits: the brand is enough.
+    // An integer of 19 digits is exact.
     assert_eq!(
-        card("6.011111111111111e18").as_deref(),
-        Some("6011111111111110656")
+        card("6759649826438453003").as_deref(),
+        Some("6759649826438453003")
     );
-    // An integer above 2^53 is exact, so it must have a valid Luhn digit.
+    // No brand: a 16-digit ID that passes the Luhn check is a card.
     assert_eq!(
-        card("6500021234567890127").as_deref(),
-        Some("6500021234567890127")
+        card("9999999999999995").as_deref(),
+        Some("9999999999999995")
     );
     for json in [
         "4111111111111112",
         "-4111111111111111",
         "4111111111111.5",
         "1796286916351234",
+        // Above 2^53 an f64 holds other digits (6011111111111110656), and
+        // they fail the Luhn check.
+        "6.011111111111111e18",
         "9.1e18",
         "6e18",
-        "411111111111",
+        "411111111117",
+        "12345678901234567894",
         "4111.11",
-        "6500021234567890128",
+        "6759649826438453000",
     ] {
         assert_eq!(card(json), None, "{json}");
     }
@@ -592,17 +670,109 @@ fn trial_11_a_card_as_a_json_number_is_found() {
         r#"{"pan":4111111111111111.0}"#,
         r#"{"pan":4.111111111111111e15}"#,
         r#"{"pan":4.111111111111111E+15}"#,
+        r#"{"pan":41111111111111110e-1}"#,
+        r#"{"pan": 4.111111111111111e15}"#,
         "[1,6759649826438453]",
+        "[6759649826438453003]",
     ] {
         assert!(has_any(record.as_bytes()), "{record}");
     }
     for record in [
         r#"{"at_us":1796286916351234,"price":4111.11,"n":4.5e3}"#,
-        r#"{"pan":-4111111111111111,"x":4111111111111112}"#,
+        r#"{"x":4111111111111112,"y":411111111117,"z":12345678901234567894}"#,
         r#"{"v":"4.1.1.1","ip":"203.0.113.45","f":4111111111111.25}"#,
     ] {
         assert!(!has_any(record.as_bytes()), "{record}");
     }
+}
+
+/// The trial 11 forms, a 19-digit Maestro card, mixed separators, and
+/// numbers that must stay raw: a run that fails the Luhn check, a run of
+/// 12 digits, and a run of 20 digits, each one Luhn-valid but for the first.
+fn luhn_rule_body() -> Value {
+    json!({"pan": 4_111_111_111_111_111_u64, "dotted": "4111.1111.1111.1111",
+        "maestro": "6759649826438453", "maestro_19": "6759649826438453003",
+        "mixed": "5555 5555-5555.4444", "wrong": "card 6759649826438454",
+        "short": "411111111117", "long": "12345678901234567894",
+        "id": 1_796_286_916_351_234_u64})
+}
+
+/// Values that redaction must mask, and values that must stay raw.
+const LUHN_MASKED: [&str; 5] = [
+    "4111111111111111",
+    "4111.1111.1111.1111",
+    "6759649826438453",
+    "5555 5555-5555.4444",
+    "6759649826438453003",
+];
+const LUHN_RAW: [&str; 4] = [
+    "6759649826438454",
+    "411111111117",
+    "12345678901234567894",
+    "1796286916351234",
+];
+
+#[test]
+fn the_luhn_rule_masks_cards_in_the_capture() {
+    let redactor = keyed();
+    let capture = capture_with(
+        http_input("POST", "/orders", luhn_rule_body()),
+        vec![],
+        Value::Null,
+    );
+    let redacted = redactor.redact(capture);
+    let text = text_of(&redacted);
+    for value in LUHN_MASKED {
+        assert!(!text.contains(value), "{value} leaked: {text}");
+    }
+    for value in LUHN_RAW {
+        assert!(text.contains(value), "{value} masked: {text}");
+    }
+    let Input::Http {
+        body: Body::Json { value },
+        ..
+    } = &redacted.target.input
+    else {
+        panic!("{text}");
+    };
+    let pan = redactor.mask("4111111111111111");
+    assert_eq!(
+        (&value["pan"], &value["dotted"]),
+        (&json!(pan), &json!(pan))
+    );
+    assert_eq!(
+        value["maestro_19"],
+        json!(redactor.mask("6759649826438453003"))
+    );
+    assert_eq!(value["id"], json!(1_796_286_916_351_234_u64));
+}
+
+#[test]
+fn the_luhn_rule_masks_cards_in_the_journal() {
+    let redactor = keyed();
+    let records = [
+        begin("POST /orders", "/orders", &luhn_rule_body()),
+        // The recorder's time is never read: a mask there breaks the record.
+        r#"{"t":"end","id":"h1","status":200,"at_us":9999999999999995}"#.to_owned(),
+    ];
+    let mut written = String::new();
+    for json in &records {
+        let out = redactor.journal(json.as_bytes(), false).unwrap();
+        let parsed = redactor.journal(json.as_bytes(), true).unwrap();
+        let value = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
+        assert_eq!(value(&out), value(&parsed), "{json}");
+        written.push_str(std::str::from_utf8(&out).unwrap());
+        written.push('\n');
+    }
+    for value in LUHN_MASKED {
+        assert!(!written.contains(value), "{value} leaked: {written}");
+    }
+    for value in LUHN_RAW {
+        assert!(written.contains(value), "{value} masked: {written}");
+    }
+    assert!(written.contains(r#""at_us":9999999999999995"#), "{written}");
+    let end = redactor.journal(records[1].as_bytes(), true).unwrap();
+    assert!(serde_json::from_slice::<crate::journal::Record>(&end).is_ok());
 }
 
 // Cards of the brands that trial 11 found missing: RuPay, Mir, Verve,
