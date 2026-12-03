@@ -703,6 +703,7 @@ All limits are explicit and tested at the boundary. Initial values:
 | Routes boosted at the same time (`BOOSTED_ROUTES`) | 64 |
 | Crash captures per crash group, per journal directory | 1 per minute |
 | Crash groups in the crash limit file (`CRASH_GROUPS`) | 1,024 (64 KiB) |
+| JSON text that redaction reads (`JSON_TEXT_BYTES`, `JSON_TEXT_DEPTH`) | 256 KiB, 64 levels |
 | Function names kept per process (Rust SDK) | 1,024 sites |
 | Answer file for `port --answer` | 1 MiB |
 | Files that `init --check` scans for file reads | 5,000, 1 MiB each |
@@ -862,9 +863,19 @@ All limits are explicit and tested at the boundary. Initial values:
   each crash group of the unfinished operations, and an idle process has
   none. The platform log
   still shows the exit code or signal.
-- A JSON document stored as text, such as a Redis value, is masked only
-  where the same secret appears elsewhere in the capture. Parsing and
-  writing it again would change what the app gets (decision 153).
+- In JSON text, such as a cache value or a text body, a field rule applies
+  by its last name at any depth, not by its path. So it can mask more than
+  the path names. JSON text inside a string that is itself in JSON text
+  (encoded twice) is not read. JSON text over 256 KiB or 64 levels deep,
+  or not valid, is masked whole when it holds the quoted key of a rule. So
+  replay of a call that carries it can diverge (decision 180).
+- A hidden value in JSON text that the app does not get as a mask in
+  replay, such as a constant, is masked in the capture. Replay matches it
+  only in cache arguments and database parameters. In an outbound HTTP
+  text body it gives `diverged` (decision 180).
+- A Node.js app that holds a 17 to 19 digit card number as a JSON number
+  writes other digits, because JavaScript changes the last digits above
+  2^53. Those digits can stay in clear (decision 179).
 - Replacing a known secret in JWT claims needs the journal. Without it,
   only the rule names apply (decision 155).
 - A change in a redacted response field is not seen by compare when the
@@ -3436,3 +3447,62 @@ for each.
       `a_card_after_a_word_of_digits_is_found`,
       `every_card_form_is_refused`, and
       `a_port_refuses_card_numbers_and_lists_the_stored_fields`.
+180. **Trial 11: field rules apply inside JSON text, and an unproven seeded
+    run names where it left the recording.** Trial 11 (Express, pg,
+    node-redis) set `[redact] fields = ["$.name", ...]`. The app read a
+    product row from Postgres, and the rule masked its `name`. Then the app
+    cached the row with `SET product:1 '{"id":1,"name":"Mug",...}'`, and the
+    capture kept `"name":"Mug"` in clear. The scrub replaces a known secret
+    in other text only when the secret has 4 or more characters
+    (`MIN_SCRUB_CHARS`), because a short value such as `1` matches unrelated
+    text. In replay the app got the masked row and wrote the mask, so the
+    cache write did not match. `check` gave `FAIL incomplete (seeded)` with
+    "the capture already holds this call, and the app made it once more".
+    This named a later call, not the cause. Each change below has a
+    regression test:
+    - **Field rules inside JSON text.** Redaction reads each string that
+      starts with `{` or `[` as JSON text: cache arguments and results,
+      database parameters and row values, text bodies, and strings in JSON
+      bodies and job messages. Each field rule applies there by its last
+      name at any depth, as in a dependency result. Each secret name masks
+      the strings under it. Only the bytes of a hidden value change, to the
+      mask as a JSON string. The key order, the spacing, and the other
+      escapes stay, because the app gets the recorded bytes back (decision
+      153). A mask holds only ASCII characters that neither
+      `JSON.stringify` nor `serde_json` escapes. So the replayed app writes
+      the same text when it serializes the masked row. A number under a
+      field rule becomes a string mask, as in a row.
+    - **Limits.** Redaction reads JSON text of at most 256 KiB
+      (`JSON_TEXT_BYTES`) and 64 levels (`JSON_TEXT_DEPTH`). Text that
+      starts as JSON but is larger, deeper, or not valid is masked whole
+      when it holds the quoted key of a field rule (fail closed). Other
+      text of this kind does not change.
+    - **Journal.** The journal finds the key of a field rule inside JSON
+      text in a string (`\"name\"`) and parses that record. So a crash
+      capture is masked the same way.
+    - **Matching.** In replay, a recorded mask inside JSON text in a cache
+      argument or a database parameter matches any live JSON value at its
+      place. A cache argument that is a mask matches any live string, as
+      decision 165 says for database parameters. The app can write a hidden
+      value that did not come from a masked input, for example a constant.
+    - **First divergence.** Seeded replay runs database and cache calls
+      live, so a stop at a later call can come from an earlier changed
+      call. When a seeded run ends `incomplete` or `diverged`, the CLI finds
+      the first live database or cache call of a driven operation that the
+      recording does not hold. An answered read does not count. The CLI
+      adds `replay first left the recording at <operation>: <call>` to the
+      detail. When the run stopped at a call that the capture holds, or at
+      no call, that first call becomes the stop, so `check`, `keep`, and
+      `port` name it.
+
+    Tests: six in `crates/engine/src/redact/json_text.rs`, two in
+    `matcher.rs`, `an_unproven_run_names_the_first_call_that_left_the_recording`
+    in `crates/cli/src/seeded.rs`, and the sdk-ts test "a field rule masks a
+    value inside cached JSON text, and replay stays exact". The sdk-ts test
+    caches a pg row with a three-letter name as JSON text in Redis. Then a
+    later request in the same process reads the row back and fails. It gives
+    `still_fails` in strict and seeded replay, `fixed` in both after the
+    fix, and no name in clear in the capture.
+    `crates/engine/src/redact.rs` is 1,368 lines, over the limit of 1,000
+    for a file. Decisions 179 and 180 added only calls there, and the new
+    logic is in `json_text.rs`. Step 14 splits `redact.rs`.
