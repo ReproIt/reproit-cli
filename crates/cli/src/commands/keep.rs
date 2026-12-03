@@ -26,16 +26,16 @@ use reproit_engine::buffer;
 use reproit_engine::compare::{self, ReplayEnd};
 use reproit_engine::minimize::corpus_key;
 use reproit_engine::redact::pii::{self, RESERVED_DOMAINS};
-use reproit_engine::redact::{is_masked, random_forms};
+use reproit_engine::redact::{Redactor, is_masked, random_forms};
 use reproit_record::effect::{is_secret_header, is_secret_name};
 use reproit_record::limits::{KEPT_CHECKS, MINIMIZER_REPLAYS};
-use reproit_record::{Body, Capture, Input, Label, Outcome, Verdict};
+use reproit_record::{Capture, Label, Outcome, Verdict};
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::answer::{self, Stop};
 use crate::app::{self, Replay, ReplayFlags};
-use crate::commands::{check, fresh, minimize, print};
+use crate::commands::{check, fresh, minimize, print, review};
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink::{self, Source};
@@ -94,7 +94,7 @@ pub fn keep_one(replay: &Replay, id: &str, shrink: bool) -> Result<KeepReport, C
         id: capture.id.to_string(),
         verdict: comparison.verdict,
         path: path.display().to_string(),
-        fields: stored_fields(&capture),
+        fields: review::stored_fields(&capture),
         prefix_before,
         prefix_after: capture.prefix.len(),
         answered: answer::answered(&capture),
@@ -163,10 +163,6 @@ pub fn finish(
     is_new: bool,
 ) -> Result<(Capture, PathBuf), CliError> {
     let mut budget = MINIMIZER_REPLAYS;
-    // Fresh values first, while the capture still has the operation that
-    // drew each one: shrinking can drop a login whose session ID a later
-    // operation still holds.
-    let draws = fresh::draws(capture, app::fill_random)?;
     // A strict check must stay strict: seeded replay proves less.
     let mut verdict_of = |c: &Capture| {
         let compared = if seeded {
@@ -176,7 +172,15 @@ pub fn finish(
         };
         compared.map(|comparison| comparison.verdict)
     };
-    let mut capture = fresh::fresh(capture, &draws, holds, &mut budget, &mut verdict_of)?;
+    // The rules of the project that `Project::find` read, not of the
+    // current directory, so a run from a subdirectory masks the same.
+    let redactor = Redactor::new(replay.project.config.redact.clone());
+    let capture = redacted(capture, &redactor, holds, &mut verdict_of)?;
+    // Fresh values next, while the capture still has the operation that
+    // drew each one: shrinking can drop a login whose session ID a later
+    // operation still holds.
+    let draws = fresh::draws(&capture, app::fill_random)?;
+    let mut capture = fresh::fresh(&capture, &draws, holds, &mut budget, &mut verdict_of)?;
     // The minimizer replays strictly, so it cannot shrink a seeded check.
     if shrink == Shrink::Yes && !seeded {
         let smaller = minimize::shrink(replay, &capture, holds, &mut budget)?;
@@ -186,6 +190,7 @@ pub fn finish(
             _ => smaller,
         };
     }
+    audit(&mut capture, &redactor);
     if is_new && !room_for_another(sink::kept(replay.project)?.len()) {
         return Err(CliError::Usage(format!(
             "this repository already has {KEPT_CHECKS} kept checks: remove some first"
@@ -193,6 +198,80 @@ pub fn finish(
     }
     let path = write(replay.project, &capture)?;
     Ok((capture, path))
+}
+
+/// `capture` with every value it stores through the redaction of record:
+/// an answer, a `--set` value, a new expected outcome, and a value that was
+/// recorded before a rule named it (trial 13 kept a name in an SQL
+/// parameter). When this masks something new, replay must still give
+/// `holds`, or the check is refused: a mask that changes the verdict cannot
+/// be stored, and the raw value must not be.
+fn redacted(
+    capture: &Capture,
+    redactor: &Redactor,
+    holds: Verdict,
+    verdict_of: &mut dyn FnMut(&Capture) -> Result<Verdict, CliError>,
+) -> Result<Capture, CliError> {
+    let Some(masked) = redact_stored(capture, redactor) else {
+        return Ok(capture.clone());
+    };
+    match verdict_of(&masked)? {
+        verdict if verdict == holds => Ok(masked),
+        verdict => Err(CliError::capture(
+            &capture.id,
+            format!(
+                "not kept: with the [redact] rules of reproit.toml, replay gives {verdict}, \
+                 not {holds}. A value that the rules mask now changes the verdict, and a kept \
+                 check must not hold it in clear. Record the request again under these rules"
+            ),
+        )),
+    }
+}
+
+/// `capture` as `redactor` masks it, or `None` when nothing changes. The
+/// key rules are those of a new expected outcome (`set_expected`): with
+/// the key that made the capture's masks, new subjects join the index.
+/// Without it, the capture names no key, so each mask matches any value.
+fn redact_stored(capture: &Capture, redactor: &Redactor) -> Option<Capture> {
+    let same_key = capture.mask_key.is_some() && capture.mask_key.as_deref() == redactor.key_id();
+    let mut masked = redactor.redact(capture.clone());
+    let subjects = std::mem::replace(&mut masked.subjects, capture.subjects.clone());
+    masked.mask_key.clone_from(&capture.mask_key);
+    if masked == *capture {
+        return None;
+    }
+    if same_key {
+        let all: BTreeSet<String> = capture.subjects.iter().cloned().chain(subjects).collect();
+        masked.subjects = all.into_iter().collect();
+    } else {
+        masked.mask_key = None;
+    }
+    Some(masked)
+}
+
+/// The audit of a port, as the check stores it. The value before a change
+/// is gone from the check, often on purpose (a `--set` that removes a
+/// name), so it is stored as a mask: the reviewer sees that a value was
+/// there and where, not what it was. The value after a change is the value
+/// at its place in the stored check, which went through redaction and
+/// fresh values. A place that is gone (a shrink of a ported check) gets a
+/// mask too, so no value stays in clear.
+fn audit(capture: &mut Capture, redactor: &Redactor) {
+    let Some(mut ported) = capture.ported.take() else {
+        return;
+    };
+    let stored = serde_json::to_value(&*capture).unwrap_or(Value::Null);
+    let mask = |value: &Value| match value {
+        Value::Null => Value::Null,
+        Value::String(text) => Value::String(redactor.mask(text)),
+        other => Value::String(redactor.mask(&other.to_string())),
+    };
+    for change in &mut ported.changes {
+        change.before = mask(&change.before);
+        let at = stored.pointer(&change.pointer).cloned();
+        change.after = at.unwrap_or_else(|| mask(&change.after));
+    }
+    capture.ported = Some(ported);
 }
 
 /// Stores the replayed `outcome` as the expected one, masked as record
@@ -225,74 +304,20 @@ fn print_report(report: &KeepReport) {
     if after != before {
         println!("  minimized prefix: {before} -> {after} operations");
     }
-    print_fields(&report.fields);
+    review::print_fields(&report.fields);
 }
 
-/// The review list of a kept check. The scan cannot find a value with no
-/// shape (a name or an address), so a person reads the list before a
-/// commit. `port` prints it too.
-pub fn print_fields(fields: &[String]) {
-    println!("  stored fields (review before you commit):");
-    for field in fields {
-        println!("    {field}");
-    }
-}
+/// How `walk` writes paths: the key separator and the index brackets.
+pub type PathStyle = (&'static str, &'static str, &'static str);
+/// `$.a[0]`, for review.
+pub const JSON_PATH: PathStyle = (".", "[", "]");
+/// `/a/0`, for the secret scan.
+const JSON_POINTER: PathStyle = ("/", "/", "");
 
-pub fn stored_fields(capture: &Capture) -> Vec<String> {
-    let mut fields = Vec::new();
-    for operation in capture.prefix.iter().chain([&capture.target]) {
-        if let Input::Http {
-            method,
-            path,
-            headers,
-            body,
-        } = &operation.input
-        {
-            let names: Vec<&str> = headers.iter().map(|(name, _)| name.as_str()).collect();
-            let (id, names) = (&operation.id, names.join(", "));
-            fields.push(format!("{id} {method} {path} headers: {names}"));
-            fields.extend(body_fields(&format!("{id} request"), body));
-        }
-    }
-    fields.extend(body_fields("expected response", &capture.expected.body));
-    fields
-}
-
-fn body_fields(label: &str, body: &Body) -> Vec<String> {
-    let mut fields = Vec::new();
-    if let Body::Json { value } = body {
-        walk(value, "$", JSON_PATH, &mut |path, leaf| {
-            let shown = shown(leaf);
-            fields.push(format!("{label} {path} = {shown}"));
-        });
-    }
-    fields
-}
-
-/// One value of the review list, whole. A cut at 60 characters hid a card
-/// number at the end of a free-text field (trial 13), and a reviewer reads
-/// the list for what the scan cannot find. A string is quoted and escaped,
-/// so a newline, a control character, or a direction mark cannot hide text
-/// or make a false line. The capture bounds the line: `decode_capture`
-/// refuses a request body above 256 KiB and a capture above 8 MiB.
-fn shown(leaf: &Value) -> String {
-    match leaf.as_str() {
-        Some(text) if is_masked(text) => "(redacted)".to_owned(),
-        Some(text) => format!("{text:?}"),
-        None => leaf.to_string(),
-    }
-}
-
-/// How `walk` writes paths: the key separator, the index brackets, and the
-/// array items it visits.
-type PathStyle = (&'static str, &'static str, &'static str, usize);
-/// `$.a[0]`, with the first five items of an array, for review.
-const JSON_PATH: PathStyle = (".", "[", "]", 5);
-/// `/a/0`, with every item, for the secret scan.
-const JSON_POINTER: PathStyle = ("/", "/", "", usize::MAX);
-
-fn walk(value: &Value, path: &str, style: PathStyle, visit: &mut dyn FnMut(&str, &Value)) {
-    let (dot, open, close, max_items) = style;
+/// Visits each leaf of `value` with its path. The review list and the scan
+/// both visit every item, so neither skips a stored value.
+pub fn walk(value: &Value, path: &str, style: PathStyle, visit: &mut dyn FnMut(&str, &Value)) {
+    let (dot, open, close) = style;
     match value {
         Value::Object(map) => {
             for (key, child) in map {
@@ -300,7 +325,7 @@ fn walk(value: &Value, path: &str, style: PathStyle, visit: &mut dyn FnMut(&str,
             }
         }
         Value::Array(items) => {
-            for (index, child) in items.iter().enumerate().take(max_items) {
+            for (index, child) in items.iter().enumerate() {
                 walk(child, &format!("{path}{open}{index}{close}"), style, visit);
             }
         }
@@ -496,6 +521,9 @@ fn room_for_another(kept: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use reproit_record::config::Config;
+    use reproit_record::{Body, PortChange, Ported};
+
     use super::*;
 
     #[test]
@@ -593,45 +621,6 @@ mod tests {
         let changed = serde_json::json!({"at": STAMP, "text": STAMP.to_string(), "n": 2});
         let changed = Outcome::new(200, vec![], body(changed), None);
         assert_eq!(difference(&changed).unwrap(), "$.n: 1 became 2");
-    }
-
-    /// Regression (trial 13, blocker 2): the review list cut the free-text
-    /// `gift_message` at 60 characters, before the card number at its end.
-    /// The trial's slash form is not a card under decision 179, so neither
-    /// redaction nor the scan finds it, and only the list shows it.
-    #[test]
-    fn the_review_list_shows_each_whole_value() {
-        let card = "4111/1111/1111/1111";
-        let message =
-            format!("Happy birthday Dana! Enjoy the trip to Lisbon. Card exp 12/29: {card}");
-        assert!(
-            message.find(card) > Some(60),
-            "the trial's cut must hide the card"
-        );
-        let mask = "redacted-0123456789abcdef0123456789abcdef";
-        let tricks = "line one\nline two \u{202e}evil";
-        let body = Body::Json {
-            value: serde_json::json!({"gift_message": message, "email": mask,
-                "qty": 2, "tricks": tricks}),
-        };
-        let fields = body_fields("expected response", &body);
-        assert_eq!(
-            scan(&serde_json::json!({ "m": message })),
-            Vec::<String>::new()
-        );
-        let shown = |path: &str| {
-            let prefix = format!("expected response $.{path} = ");
-            let line = fields.iter().find_map(|f| f.strip_prefix(&prefix));
-            line.unwrap_or_else(|| panic!("{path}: {fields:?}"))
-                .to_owned()
-        };
-        assert_eq!(shown("gift_message"), format!("{message:?}"));
-        assert!(shown("gift_message").contains(card));
-        assert_eq!(shown("email"), "(redacted)");
-        assert_eq!(shown("qty"), "2");
-        // A newline or a direction mark cannot make a false line or hide text.
-        assert_eq!(shown("tricks"), r#""line one\nline two \u{202e}evil""#);
-        assert!(fields.iter().all(|f| !f.contains('\n')), "{fields:?}");
     }
 
     fn findings_in(text: &str) -> Vec<String> {
@@ -827,5 +816,79 @@ mod tests {
                 assert_eq!(findings(&kept).unwrap(), Vec::<String>::new());
             }
         }
+    }
+
+    /// The redactor of an example app, with its rules and no key.
+    fn example_redactor(app: &str) -> Redactor {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let config = Config::load(&root.join(app).join("reproit.toml")).unwrap();
+        Redactor::with_key(config.redact, None)
+    }
+
+    /// Characterization: a check that record already masked does not
+    /// change when keep masks it again, so keep adds no replay for it.
+    #[test]
+    fn redaction_of_a_kept_example_check_changes_nothing() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        for app in ["todo-axum", "todo-express"] {
+            let redactor = example_redactor(app);
+            for entry in std::fs::read_dir(root.join(app).join("reproit/kept")).unwrap() {
+                let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+                let kept = reproit_record::decode_capture(&bytes).unwrap();
+                assert_eq!(redact_stored(&kept, &redactor), None, "{app} {}", kept.id);
+            }
+        }
+    }
+
+    /// Regression (trial 13, section 8): a capture recorded before the
+    /// `$.name` rule held a name, and `port --set` stored it as the value
+    /// before the change. Keep and port now mask the whole check with the
+    /// rules of today, and the audit holds a mask in place of the old value.
+    #[test]
+    fn a_name_from_before_its_rule_is_masked_everywhere() {
+        const NAME: &str = "Dag Hammar";
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let entry = std::fs::read_dir(root.join("todo-axum/reproit/kept")).unwrap();
+        let bytes = std::fs::read(entry.into_iter().next().unwrap().unwrap().path()).unwrap();
+        let mut capture = reproit_record::decode_capture(&bytes).unwrap();
+        let body = Body::Json {
+            value: serde_json::json!({"name": NAME, "note": "hi"}),
+        };
+        capture.expected.body = body.clone();
+        capture.target.outcome.body = body;
+        capture.ported = Some(Ported {
+            from: capture.id.clone(),
+            changes: vec![PortChange {
+                pointer: "/expected/body/value/note".into(),
+                before: serde_json::json!(NAME),
+                after: serde_json::json!("hi"),
+            }],
+        });
+        let rules = reproit_record::config::Redact {
+            fields: vec!["$.name".to_owned().try_into().unwrap()],
+            ..reproit_record::config::Redact::default()
+        };
+        let redactor = Redactor::with_key(rules, None);
+        let mut masked = redact_stored(&capture, &redactor).expect("the name is masked");
+        audit(&mut masked, &redactor);
+        let text = serde_json::to_string(&masked).unwrap();
+        assert!(!text.contains("Hammar"), "{text}");
+        let change = &masked.ported.as_ref().unwrap().changes[0];
+        assert!(is_masked(change.before.as_str().unwrap()), "{change:?}");
+        assert_eq!(change.after, "hi", "the value at its place in the check");
+        assert_eq!(
+            masked.mask_key, None,
+            "a mask from another key matches any value"
+        );
+        // A place that is gone gets a mask, and an added value has no before.
+        masked.ported.as_mut().unwrap().changes = vec![PortChange {
+            pointer: "/prefix/40/input".into(),
+            before: Value::Null,
+            after: serde_json::json!({"path": "/users/Dag"}),
+        }];
+        audit(&mut masked, &redactor);
+        let change = &masked.ported.as_ref().unwrap().changes[0];
+        assert_eq!(change.before, Value::Null);
+        assert!(is_masked(change.after.as_str().unwrap()), "{change:?}");
     }
 }

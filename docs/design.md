@@ -3844,6 +3844,39 @@ for each.
       `want_exits_1_when_no_instance_has_the_request`,
       `want_exits_0_when_an_instance_uploads_the_request`, and
       `the_want_help_names_the_exit_codes`.
+    - **Every stored value goes through redaction (trial 13, section 8).**
+      A name recorded before the `$.name` rule stayed in an SQL parameter
+      of a ported check. `ported.changes` also stored it as the value
+      before a `--set`. Now `keep::finish` masks the whole check with the
+      record redaction and the `[redact]` rules of the project that
+      `Project::find` read. It does this before it adds fresh values and
+      runs the scan. This covers answers, `--set` and `--file` values, the
+      new expected outcome, and values recorded before a rule. The key
+      rules are those of a new expected outcome (decision 179). When the
+      masking changes nothing, the check is unchanged and no replay is
+      added. When it adds a mask, replay must still give the verdict that
+      the check holds, or the check is refused. A card in an answer is now
+      masked, not refused. The scan still refuses what redaction does not
+      mask, such as an AWS key.
+    - **The audit of a port holds no old value.** The value before a
+      change is gone from the check, often on purpose, so the audit stores
+      its mask. The reviewer sees where a value changed, not what it was.
+      The value after a change is the value that the check stores at that
+      place. A place that a shrink removed gets a mask too.
+    - **The review list shows each stored value** (`commands/review.rs`):
+      request headers and bodies, SQL parameters and rows, outbound
+      requests and their responses, cache arguments, env values, answers,
+      responses, and error messages, with every item of an array. It does
+      not show call keys, times, body digests, or clock and random results.
+      Each value is whole. The capture is the bound: `decode_capture`
+      refuses a capture above 8 MiB.
+    - A name with no rule has no shape that redaction can find. It still
+      reaches the check, and only the review list shows it. Tests:
+      `a_port_that_replaces_a_name_stores_it_nowhere`,
+      `a_name_from_before_its_rule_is_masked_everywhere`,
+      `redaction_of_a_kept_example_check_changes_nothing`,
+      `the_review_list_shows_parameters_rows_answers_and_every_item`, and
+      `a_port_masks_card_numbers_refuses_keys_and_lists_the_stored_fields`.
 186. **Trial 13: reads that can reach no unread row, and one result for
     each check.** Trial 13 (Fastify, pg, Redis) found two faults in seeded
     replay and CI.

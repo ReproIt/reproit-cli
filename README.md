@@ -174,10 +174,10 @@ the output to expect. Rust works the same way with `reproit` in place of
    1 checked, 0 failed
    ```
 
-5. Keep it. `keep` shrinks the capture, gives it fresh random values, scans
-   it for secrets, and writes
-   `reproit/kept/<id>.json`. Review the fields it lists, then commit the file
-   with the fix:
+5. Keep it. `keep` masks the capture again with the `[redact]` rules of
+   today, shrinks it, gives it fresh random values, scans it for secrets,
+   and writes `reproit/kept/<id>.json`. Review the fields it lists, then
+   commit the file with the fix:
 
    ```sh
    npx reproit keep f-1796211026461-1e693dbb8
@@ -187,7 +187,12 @@ the output to expect. Rust works the same way with `reproit` in place of
    kept f-1796211026461-1e693dbb8 (fixed) -> ./reproit/kept/f-1796211026461-1e693dbb8.json
      minimized prefix: 1 -> 0 operations
      stored fields (review before you commit):
-       h1 POST /checkout headers: host, user-agent, accept, content-type, content-length
+       h1 POST "/checkout"
+       h1 request header content-type = "application/json"
+       h1 request $.sku = "A-1"
+       h1 effect 0 database call $.params[0] = "A-1"
+       h1 effect 0 database call $.sql = "SELECT price FROM items WHERE sku = $1"
+       h1 effect 0 database result $.ok.rows[0].price = 0
        expected response $.total = 0
    ```
 
@@ -1148,9 +1153,24 @@ fields of the check. `port` refuses a verdict that `keep` refuses, such as
 changes points into the check as ported. Run `reproit keep <id>` on the
 ported check to shrink it.
 
-The list of stored fields shows each value whole, in quotes, with control
-characters escaped. A name or an address has no shape that a scan can find,
-so review the list before you commit.
+Before `keep` and `port` write a check, they mask all of it again with the
+`[redact]` rules of `reproit.toml`: the answers, the `--set` values, the
+new expected outcome, and values that were recorded before a rule named
+them. When this masks a new value, they replay once more, and they refuse
+the check when the verdict changes. Add a rule, such as `$.name`, and port
+or keep again to remove a name from a check. The list of changes of a port
+holds a mask in place of each old value, so it shows where a value
+changed, not what it was. The new value is the value that the check stores
+at that place.
+
+The list of stored fields shows each value that the check stores, with its
+place: request headers and bodies, SQL parameters and rows, outbound
+requests and their responses, cache arguments, answers, and responses. It
+shows each value whole, in quotes, with control characters escaped, and
+every item of an array. A mask shows as `(redacted)`. The list does not
+show the call keys, times, and body digests of the recorder, or clock and
+random results. A name or an address has no shape that a scan can find, so review
+the list before you commit.
 
 `reproit --help` and `reproit <command> --help` list every option. Agents can
 use the same operations through `reproit mcp`. The design and its decisions

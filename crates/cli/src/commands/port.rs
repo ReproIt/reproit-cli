@@ -23,7 +23,7 @@ use crate::answer::{self, Answer, quoted};
 use crate::app::{Replay, ReplayFlags};
 use crate::commands::check::{self, Decided};
 use crate::commands::keep::{self, Shrink};
-use crate::commands::{debug, print};
+use crate::commands::{debug, print, review};
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink::{self, Source};
@@ -81,10 +81,10 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         let (id, path) = (&report.id, &report.path);
         println!("ported {id}: {verdict} -> {path}");
         for change in &report.changes {
-            let (pointer, before, after) = (&change.pointer, &change.before, &change.after);
-            println!("  {pointer}: {before} -> {after}");
+            let (before, after) = (review::shown(&change.before), review::shown(&change.after));
+            println!("  {}: {before} -> {after}", change.pointer);
         }
-        keep::print_fields(&report.fields);
+        review::print_fields(&report.fields);
     }))
 }
 
@@ -124,7 +124,7 @@ pub fn port_one(replay: &Replay, args: &Args) -> Result<PortReport, CliError> {
             .map(|p| p.changes.clone())
             .unwrap_or_default(),
         path: path.display().to_string(),
-        fields: keep::stored_fields(&ported),
+        fields: review::stored_fields(&ported),
         answered: answer::answered(&ported),
     })
 }

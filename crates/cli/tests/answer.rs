@@ -94,6 +94,15 @@ async fn user() -> (StatusCode, [(HeaderName, &'static str); 1], String) {
     }
 }
 
+/// Fails always, and the error body holds the name of the request: the
+/// app of trial 13 section 8, where a name was recorded before a rule.
+async fn greet(body: String) -> (StatusCode, [(HeaderName, &'static str); 1], String) {
+    let request: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    let error = json!({"error": "no greeting", "name": request["name"]});
+    let json = [(CONTENT_TYPE, "application/json")];
+    (StatusCode::INTERNAL_SERVER_ERROR, json, error.to_string())
+}
+
 #[test]
 #[ignore = "the app process of the answer tests"]
 fn app() {
@@ -110,6 +119,7 @@ fn app() {
             .route("/orders", post(order))
             .route("/ship", post(ship))
             .route("/users", post(user))
+            .route("/greet", post(greet))
             .layer(reproit::Layer::new());
         let port: u16 = std::env::var("ANSWER_PORT").map_or(0, |port| port.parse().unwrap());
         reproit::serve(("127.0.0.1", port), router).await.unwrap();
@@ -125,13 +135,20 @@ fn free_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
-fn send_post(port: u16, path: &str) {
+/// A POST with `body` as JSON, or with no body when it is empty.
+fn send_post(port: u16, path: &str, body: &str) {
     let deadline = Instant::now() + DEADLINE;
+    let kind = if body.is_empty() {
+        ""
+    } else {
+        "content-type: application/json\r\n"
+    };
     loop {
         if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
+            let length = body.len();
             let request = format!(
-                "POST {path} HTTP/1.1\r\nhost: x\r\ncontent-length: 0\r\n\
-                 connection: close\r\n\r\n"
+                "POST {path} HTTP/1.1\r\nhost: x\r\n{kind}content-length: {length}\r\n\
+                 connection: close\r\n\r\n{body}"
             );
             stream.write_all(request.as_bytes()).unwrap();
             let _ = stream.read_to_string(&mut String::new());
@@ -154,13 +171,26 @@ fn captures(dir: &Path) -> Vec<Capture> {
 /// A project whose app is this test binary, and the ID of the failure it
 /// recorded for a POST to `path`. `config` is added to `reproit.toml`.
 fn recorded_failure(path: &str, config: &str) -> (tempfile::TempDir, String) {
-    let (project, mut ids) = recorded_failures(&[path], config);
+    recorded_failure_of(path, "", config)
+}
+
+/// As `recorded_failure`, for a POST of the JSON `body`.
+fn recorded_failure_of(path: &str, body: &str, config: &str) -> (tempfile::TempDir, String) {
+    let (project, mut ids) = recorded_posts(&[(path, body)], config);
     (project, ids.remove(0))
 }
 
 /// One app run that records a failure for a POST to each of `paths`, and
 /// the IDs in the order of `paths`.
 fn recorded_failures(paths: &[&str], config: &str) -> (tempfile::TempDir, Vec<String>) {
+    let posts: Vec<(&str, &str)> = paths.iter().map(|path| (*path, "")).collect();
+    recorded_posts(&posts, config)
+}
+
+/// One app run that records a failure for each POST of `(path, body)`, and
+/// the IDs in the order of `posts`.
+fn recorded_posts(posts: &[(&str, &str)], config: &str) -> (tempfile::TempDir, Vec<String>) {
+    let paths: Vec<&str> = posts.iter().map(|(path, _)| *path).collect();
     let project = tempfile::tempdir().unwrap();
     let dir = project.path();
     let exe = std::env::current_exe().unwrap();
@@ -181,8 +211,8 @@ fn recorded_failures(paths: &[&str], config: &str) -> (tempfile::TempDir, Vec<St
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    for path in paths {
-        send_post(port, path);
+    for (path, body) in posts {
+        send_post(port, path, body);
     }
     let deadline = Instant::now() + DEADLINE;
     let route = |path: &str| format!("POST {path}");
@@ -297,9 +327,12 @@ fn an_unrecorded_call_fails_check_until_it_is_answered() {
 }
 
 /// Regression (trial 11): `port` wrote a check with no secret scan of the
-/// new forms and printed no review list.
+/// new forms and printed no review list. Since trial 13 an answer goes
+/// through the redaction of record, as a new expected outcome does
+/// (decision 179), so a card in it is masked before the scan. The scan
+/// still refuses what redaction does not mask, such as a cloud key.
 #[test]
-fn a_port_refuses_card_numbers_and_lists_the_stored_fields() {
+fn a_port_masks_card_numbers_refuses_keys_and_lists_the_stored_fields() {
     let (project, id) = recorded_failure("/orders", "");
     let dir = project.path();
     std::fs::write(dir.join("fixed"), "").unwrap();
@@ -307,39 +340,66 @@ fn a_port_refuses_card_numbers_and_lists_the_stored_fields() {
     let result: Value = serde_json::from_slice(&json.stdout).unwrap();
     let call_key = result[0]["stopped_at"]["call_key"].as_str().unwrap();
     let port = ["port", &id, "--no-sandbox", "--answer", call_key];
+    let answer = |name: &str, value: Value| {
+        let answer = json!({"ok": {"status": 200, "headers": [],
+            "body": {"encoding": "json", "value": value}}});
+        write(dir, name, &answer)
+    };
 
-    // Each card form in the answer is refused, and nothing is kept. A card
-    // is any run of 13 to 19 digits that passes the Luhn check.
-    let cards = json!({"pan": 4_111_111_111_111_111_u64, "dotted": "4111.1111.1111.1111",
-        "maestro": "6759649826438453", "rupay": "8170123456789012",
-        "maestro_19": "6759649826438453003", "mixed": "4111 1111-1111.1111"});
-    let answer = json!({"ok": {"status": 200, "headers": [],
-        "body": {"encoding": "json", "value": cards}}});
-    let answer = write(dir, "cards.json", &answer);
-    let refused = reproit(dir, &[&port[..], &[&answer]].concat());
+    // A key that the scan finds and redaction does not mask is refused.
+    let key = format!("{}{}", "AKIA", "ABCDEFGHIJKLMNOP");
+    let refused = reproit(
+        dir,
+        &[&port[..], &[&answer("key.json", json!({"note": key}))]].concat(),
+    );
     let shown = text(&refused);
     assert!(!refused.status.success(), "{shown}");
-    for name in ["pan", "dotted", "maestro", "rupay", "maestro_19", "mixed"] {
-        let finding = format!("/value/{name}: card number");
-        assert!(shown.contains(&finding), "{name}: {shown}");
-    }
+    assert!(shown.contains("/value/note: AWS access key"), "{shown}");
     assert!(!dir.join(format!("reproit/kept/{id}.json")).exists());
 
-    // A clean answer is kept, and the output lists the stored fields. A run
-    // that fails the Luhn check, and Luhn-valid runs of 12 and 20 digits,
-    // are not cards.
-    let value = json!({"paid": true, "price": 4111.11, "ref": "6759649826438454",
+    // Each card form in the answer is masked. A card is any run of 13 to 19
+    // digits that passes the Luhn check. A run that fails the Luhn check,
+    // and Luhn-valid runs of 12 and 20 digits, are not cards.
+    let cards = [
+        "4111.1111.1111.1111",
+        "6759649826438453",
+        "8170123456789012",
+        "6759649826438453003",
+        "4111 1111-1111.1111",
+    ];
+    let value = json!({"pan": 4_111_111_111_111_111_u64, "dotted": cards[0],
+        "maestro": cards[1], "rupay": cards[2], "maestro_19": cards[3], "mixed": cards[4],
+        "paid": true, "price": 4111.11, "ref": "6759649826438454",
         "short": 411_111_111_117_u64, "long": "12345678901234567894"});
-    let paid = json!({"ok": {"status": 200, "headers": [],
-        "body": {"encoding": "json", "value": value}}});
-    let paid = write(dir, "paid.json", &paid);
-    let ported = reproit(dir, &[&port[..], &[&paid]].concat());
+    let ported = reproit(dir, &[&port[..], &[&answer("cards.json", value)]].concat());
     let shown = text(&ported);
     assert!(ported.status.success(), "{shown}");
     assert!(
-        shown.contains("  stored fields (review before you commit):\n    h"),
+        shown.contains("  stored fields (review before you commit):\n"),
         "{shown}"
     );
+    let kept = std::fs::read_to_string(dir.join(format!("reproit/kept/{id}.json"))).unwrap();
+    for card in cards.iter().chain(&["4111111111111111"]) {
+        assert!(!kept.contains(card), "the kept check holds {card}");
+    }
+    let place = "effect 1 http (answered) result $.ok.body.value";
+    for name in ["pan", "dotted", "maestro", "rupay", "maestro_19", "mixed"] {
+        assert!(
+            shown.contains(&format!("{place}.{name} = (redacted)")),
+            "{name}: {shown}"
+        );
+    }
+    for (name, kept) in [
+        ("ref", "\"6759649826438454\""),
+        ("short", "411111111117"),
+        ("long", "\"12345678901234567894\""),
+        ("price", "4111.11"),
+    ] {
+        assert!(
+            shown.contains(&format!("{place}.{name} = {kept}")),
+            "{name}: {shown}"
+        );
+    }
     let json = reproit(dir, &["check", &id, "--no-sandbox"]);
     assert!(json.status.success(), "{}", text(&json));
 }
@@ -408,6 +468,45 @@ fn a_port_gives_random_values_fresh_bytes() {
     let shown = text(&check);
     assert_eq!(check.status.code(), Some(0), "{shown}");
     assert!(shown.contains("ok   fixed"), "{shown}");
+}
+
+/// Regression (trial 13, section 8): a name recorded before the `$.name`
+/// rule stayed in the kept check after `port --set` replaced it, and the
+/// audit of the port stored it as the value before the change. Now each
+/// value of the check goes through the rules of today, and the audit holds
+/// a mask in place of the old value.
+#[test]
+fn a_port_that_replaces_a_name_stores_it_nowhere() {
+    let (project, id) = recorded_failure_of("/greet", r#"{"name": "Dag Hammar"}"#, "");
+    let dir = project.path();
+    let recorded = captures(dir).into_iter().find(|c| c.id.as_str() == id);
+    let recorded = serde_json::to_string(&recorded.unwrap()).unwrap();
+    assert!(
+        recorded.contains("Dag Hammar"),
+        "no rule masks the name at record"
+    );
+    let config = std::fs::read_to_string(dir.join("reproit.toml")).unwrap();
+    let rule = "\n[redact]\nfields = [\"$.name\"]\n";
+    std::fs::write(dir.join("reproit.toml"), format!("{config}{rule}")).unwrap();
+
+    let set = "/target/input/body/value/name=\"Ann Example\"";
+    let ported = reproit(dir, &["port", &id, "--no-sandbox", "--set", set]);
+    let shown = text(&ported);
+    assert!(ported.status.success(), "{shown}");
+    let change = "/target/input/body/value/name: (redacted) -> (redacted)";
+    assert!(shown.contains(change), "{shown}");
+    let kept = std::fs::read_to_string(dir.join(format!("reproit/kept/{id}.json"))).unwrap();
+    for name in ["Dag", "Hammar", "Ann Example"] {
+        assert!(!kept.contains(name), "the kept check holds {name}: {kept}");
+        assert!(!shown.contains(name), "the output shows {name}: {shown}");
+    }
+    let kept = decode_capture(kept.as_bytes()).unwrap();
+    let changes = &kept.ported.as_ref().unwrap().changes;
+    assert_eq!(changes.len(), 1, "{changes:?}");
+
+    let check = reproit(dir, &["check", &id, "--no-sandbox", "--json"]);
+    let result: Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(result[0]["verdict"], "still_fails", "{result}");
 }
 
 #[test]
