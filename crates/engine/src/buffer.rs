@@ -18,13 +18,13 @@ use reproit_record::limits::{
     PREFIX_BYTES, PREFIX_OPERATIONS, RETENTION_DAYS,
 };
 use reproit_record::{
-    Body, Call, Capture, CaptureId, CrashKind, Effect, EffectKind, ErrorIdentity, Input, Label,
-    Operation, OperationId, OperationKind, Outcome, Replayability, Revision, encode_capture,
+    Body, Call, Capture, CaptureId, Effect, EffectKind, ErrorIdentity, Input, Label, Operation,
+    OperationId, OperationKind, Outcome, Replayability, Revision, encode_capture,
 };
 use serde_json::Value;
 
 use crate::journal::seal::JournalKey;
-use crate::journal::{self, CrashReporter, Journal, Memory, Meta, Open, Record as JournalRecord};
+use crate::journal::{self, CrashReporter, Journal, Meta, Open, Record as JournalRecord};
 use crate::memory::Cgroup;
 use crate::redact::Redactor;
 use crate::sample::{Sampler, Sampling, path_digest};
@@ -93,14 +93,6 @@ struct Pending {
     deadline: Instant,
 }
 
-/// The app sends the spooled captures and `reproit run` only adds to the
-/// spool, so one outage gives one warning.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Process {
-    App,
-    Supervisor,
-}
-
 /// The embedded revision, else `REPROIT_REVISION`. Without a valid one,
 /// record mode stays off and the app runs.
 fn record_revision(embedded: &str) -> Result<Revision, String> {
@@ -130,17 +122,15 @@ impl Recorder {
             eprintln!("{warning}");
         }
         let key = key.map_err(|error| eprintln!("reproit: no crash journal: {error}"));
-        let recorder = Recorder::configured(revision, runtime, sdk, Process::App)?;
+        let recorder = Recorder::configured(revision, runtime, sdk)?;
         let reporter = CrashReporter::new(journal::dir(), recorder, key.clone().ok());
-        // Not in `configured`: `reproit run` reads the same settings, and the
-        // README promises one line each.
         if reporter.recorder.uploader.seal().is_none() {
             eprintln!("reproit: {PUBLIC_KEY} is not set: captures are not uploaded or written");
         }
         if let Some(warning) = crate::redact::key_warning() {
             eprintln!("{warning}");
         }
-        let ended = reporter.report_ended(&CrashKind::Unknown, Memory::default());
+        let ended = reporter.report_ended();
         if ended.journals > 0 {
             let summary = ended.summary();
             eprintln!("reproit: an earlier process ended without a clean exit: {summary}");
@@ -161,12 +151,7 @@ impl Recorder {
         Ok(recorder)
     }
 
-    pub(crate) fn configured(
-        revision: &str,
-        runtime: &str,
-        sdk: &str,
-        process: Process,
-    ) -> Result<Self, String> {
+    pub(crate) fn configured(revision: &str, runtime: &str, sdk: &str) -> Result<Self, String> {
         let (revision, config_path) = (record_revision(revision)?, config_path());
         let loaded = config_path.exists().then(|| Config::load(&config_path));
         let config = loaded.transpose().map_err(|error| error.to_string())?;
@@ -175,7 +160,7 @@ impl Recorder {
         let sink = config.as_ref().and_then(|c| c.sink.as_ref());
         let store = Store::open(sink, root).map_err(|error| error.to_string())?;
         // On its own thread, so a large `dir` sink never slows the start.
-        if let (Process::App, Ok(store)) = (process, Store::open(sink, root)) {
+        if let Ok(store) = Store::open(sink, root) {
             let days = sink.map_or(RETENTION_DAYS, config::Sink::retention_days);
             let cutoff_ms = now_ms().saturating_sub(u64::from(days) * 86_400_000);
             let expire = move || store.delete_expired(cutoff_ms, EXPIRED_CAPTURES);
@@ -198,10 +183,7 @@ impl Recorder {
         };
         let spool = journal::dir().join("spool");
         let fault_sink = fault == Some(Fault::Sink);
-        let uploader = match process {
-            Process::App => Uploader::start(store, spool, SPOOL_RETRY, fault_sink, seal),
-            Process::Supervisor => Uploader::start_without_spool_retry(store, spool, seal),
-        };
+        let uploader = Uploader::start(store, spool, SPOOL_RETRY, fault_sink, seal);
         let mut recorder = Recorder::new(settings, redactor, uploader);
         recorder.sampling = Sampling::new(sample);
         Ok(recorder)
@@ -308,8 +290,8 @@ impl Recorder {
         }
     }
 
-    /// Queues captures made elsewhere, such as crash captures. The supervisor
-    /// has no disk thread, so its spool is retried here.
+    /// Queues captures made elsewhere, such as crash captures. The start runs
+    /// before the disk thread, so the spool is retried here.
     pub fn submit_all(&self, captures: Vec<Capture>) -> usize {
         self.retry_disk();
         captures.into_iter().filter_map(|c| self.submit(c)).count()

@@ -43,7 +43,7 @@ async fn memory() -> String {
     while held.len() * CHUNK_BYTES < total {
         // Filled with ones, so every page is really used.
         held.push(vec![1_u8; CHUNK_BYTES]);
-        // Slow growth, so the supervisor can see the memory pressure. The
+        // Slow growth, so the SDK can see the memory pressure. The
         // pause is not an input, so it needs no hook.
         #[allow(clippy::disallowed_methods)]
         std::thread::sleep(std::time::Duration::from_millis(10));

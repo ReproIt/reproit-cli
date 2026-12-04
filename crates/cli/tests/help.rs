@@ -57,10 +57,8 @@ fn readme_flags(commands: &BTreeSet<String>) -> BTreeSet<(String, String)> {
 #[test]
 fn every_readme_flag_is_in_the_help() {
     let commands = commands();
-    // The six commands of "Simple product", plus `run` and `mcp`.
-    let expected = [
-        "init", "bugs", "fix", "keep", "check", "remove", "run", "mcp",
-    ];
+    // The six commands of "Simple product", plus `mcp`.
+    let expected = ["init", "bugs", "fix", "keep", "check", "remove", "mcp"];
     let expected: BTreeSet<String> = expected.into_iter().map(str::to_owned).collect();
     assert_eq!(commands, expected);
     let flags = readme_flags(&commands);

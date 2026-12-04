@@ -79,8 +79,8 @@ pub enum CrashKind {
         code: i32,
     },
     OutOfMemory,
-    /// The SDK found the operation unfinished at its next start, with no
-    /// supervisor to see how the process ended.
+    /// The SDK found the operation unfinished at its next start, so no one
+    /// saw how the process ended.
     Unknown,
 }
 
@@ -100,7 +100,7 @@ named_enum!(
     CrashSource {
         /// The process ended during the operation.
         Crashed = "crashed",
-        /// The supervisor saw memory use reach the threshold during the operation.
+        /// The SDK saw memory use reach the threshold during the operation.
         MemoryPressure = "memory_pressure",
     }
 );

@@ -14,7 +14,7 @@ fix it, and prove the fix with real traffic.
 - Two SDKs: Rust and TypeScript (Node.js). The engine and CLI are Rust.
 - CLI commands, from step 14 (see "Simple product"): `init`, `bugs`, `fix`,
   `keep`, `check`, and `remove`. `mcp` serves the same actions to agents.
-  `login` comes with Cloud. `run` stays as an option, not a step of setup.
+  `login` comes with Cloud.
 - Replay runs locally and in CI on macOS, Linux, and Windows, with no
   database, network, or secrets. Cloud is optional. Seeded replay (see
   "Seeded replay") is the one exception: it uses a temporary local database.
@@ -272,8 +272,7 @@ Outcome
   and others), environment values, and connection strings.
 - Redaction also masks emails, phone numbers, and SSNs by their shape, in
   free text and in URL-decoded values (decision 176).
-- The journal is sealed at rest with a key for each supervisor, or for each
-  process. Each record keeps only its kind, its operation token, and its
+- The journal is sealed at rest with a key for each process. Each record keeps only its kind, its operation token, and its
   subject masks in clear. With `[sink] public_key`, the header also holds the
   record key sealed to it, so a crash whose journal key is gone is uploaded
   as a sealed crash object that only `REPROIT_PRIVATE_KEY` opens (decision
@@ -341,7 +340,7 @@ Fly, Render, Cloud Run), and a self-hosted machine under systemd or Docker.
   (mode `0600` on Unix, an owner-only ACL on Windows). After a clean exit with
   no crash and an empty spool, the journal file is deleted.
 
-### Supervisor
+### Crash reports
 
 The deploy needs no wrapper. The SDK does the two jobs that a crash needs:
 
@@ -356,21 +355,6 @@ The deploy needs no wrapper. The SDK does the two jobs that a crash needs:
   upload must happen before the kill. The SDK writes a pressure mark for
   each reported operation in the journal, so the next start does not report
   the same operation again as a crash.
-
-`reproit run -- <command>` is an option for one case: a crash must upload
-even when the process never starts again. It starts the app as a child
-process.
-
-- It passes signals to the child, and it exits with the exit code of the
-  child. Restart policy stays with the platform.
-- When the child exits from a signal, or with a non-zero code without a clean
-  shutdown, the supervisor reads the journal and uploads one `crashed` capture
-  for each unfinished operation. The error identity has the signal or exit
-  code, and the route of the operation.
-- It watches the cgroup memory with the same engine code as the SDK. It
-  gives the child `REPROIT_JOURNAL_KEY`, and the SDK does not watch memory
-  when that variable is set. So under `reproit run` only the supervisor
-  reports, and one pressure episode gives one report.
 
 ### Spool and shutdown
 
@@ -402,11 +386,13 @@ an identity.
 
 ### Replay of a crash
 
-- The capture stores the crash kind: signal, exit code, or out of memory. It
-  also stores the memory limit and the peak memory of the process.
+- The capture stores the crash kind: `unknown` for a crash that the next
+  start found, or out of memory for a memory pressure capture. It also
+  stores the memory limit, and for memory pressure the peak memory.
 - Replay runs the crashed operation after its prefix. The result is
-  `still_fails` when replay ends with the same crash kind in the same
-  operation, and `fixed` when the operation completes.
+  `still_fails` when replay ends with a crash of that kind in the same
+  operation (any crash for `unknown`), and `fixed` when the operation
+  completes.
 - Out of memory: replay measures the peak memory of the replayed operation,
   and fails it when the peak reaches the recorded limit. This works on all
   three operating systems without a cgroup.
@@ -591,12 +577,10 @@ one of them, or happens on its own.
 What happens on its own:
 
 - **Deploy needs no wrapper.** The SDK reads the cgroup memory files itself
-  and uploads at 90%, with the same code as the supervisor (see
-  "Supervisor"). After a crash, the next
-  start uploads it from the journal. The README tells Kubernetes users to put
-  the journal on an `emptyDir` volume. `reproit run` stays for one case: a
-  crash must upload even when the process never starts again. It is not in
-  the README's first path.
+  and uploads at 90% (see "Crash reports"). After a crash, the next start
+  uploads it from the journal. The README tells Kubernetes users to put the
+  journal on an `emptyDir` volume. A crash of a process that never starts
+  again gives no capture.
 - **Retention.** `init` sets a bucket lifecycle rule for `s3` and `gcs`,
   and prints it for `azure` (see "Storage"). For the `dir` sink, the SDK
   deletes expired captures at startup. `prune` is removed.
@@ -877,19 +861,18 @@ All limits are explicit and tested at the boundary. Initial values:
   not hold (decision 174).
 - In Node.js replay, a variable that Node.js itself reads comes from the
   minimal replay environment, not from the recording (decision 174).
-- Without `[sink] public_key`, a crash whose journal key is gone (no
-  supervisor, or the whole container killed) gives no capture. No one can
+- Without `[sink] public_key`, a crash whose journal key is gone gives no
+  capture. No one can
   open its journal, so the next start prints one line and deletes it.
 - A sealed crash object holds at most `CAPTURE_BYTES`. The startup and the
   crashed operation go first, then the newest ended operations that fit.
   When the startup and the operation alone are larger, the crash gives no
   capture.
-- When two supervisors share one journal directory, the first reader of an
-  ended journal reports it. A crash that the other supervisor reads first is
-  reported as `unknown`, with no signal and no memory figures.
-- A crash capture that the supervisor makes has no index entry for a phone
-  number or an SSN that redaction found by its shape. A crash reported at
-  the next start has one, from the clear frames.
+- A crash is reported as `unknown`, with no signal, exit code, or peak
+  memory: the next start cannot see how the process ended. A memory
+  pressure capture has the limit and the peak.
+- A crash of a process that never starts again gives no capture. Keep a
+  restart policy and keep the journal directory across restarts.
 - A name, a street address, or the last four digits of a card in free text
   is masked only by a rule (decision 176).
 - With `[record] sample` below 1.0, a failure that occurs only once gives an
@@ -923,19 +906,17 @@ All limits are explicit and tested at the boundary. Initial values:
   reproduce from the prefix. The capture shows the memory growth, and replay
   reports `incomplete`.
 - A crash is lost when the platform kills the whole container before memory
-  pressure is detected, and the restart gets a new filesystem. `reproit run`
-  does not help when the kill also stops the supervisor.
+  pressure is detected, and the restart gets a new filesystem.
 - Serverless functions (AWS Lambda, Vercel functions) are out of scope. They
   freeze or stop the process after the response, so the upload and the
   journal are not reliable.
-- When the kernel kills the app for memory, it can also kill the supervisor
-  if the supervisor needs memory before the app's memory is freed, or when
-  the platform kills the whole container (Kubernetes). The journal then stays
-  on its volume, and the next start uploads a sealed crash object that the
-  CLI opens as an `unknown` crash (decision 176). A memory pressure capture needs growth that the 50 ms poll can see.
-- A crash from outside the process with no supervisor (`docker kill` of the
-  whole container) is reported as `unknown` at the next start, through a
-  sealed crash object (decision 176). Replay then
+- When the kernel kills the app for memory, the journal stays on its
+  volume, and the next start uploads a sealed crash object that the CLI
+  opens as an `unknown` crash (decision 176). A memory pressure capture
+  needs growth that the 50 ms poll can see.
+- A crash from outside the process (`docker kill` of the whole container)
+  is reported as `unknown` at the next start, through a sealed crash object
+  (decision 176). Replay then
   counts any crash as the same, and a target that waits on a timer that
   never fired in production stays waiting until the operation time limit.
 - A signal sent with `kill` to a process that is PID 1 and has no handler
@@ -957,7 +938,7 @@ All limits are explicit and tested at the boundary. Initial values:
 - A Docker container on macOS cannot always reach a registry or sink on
   another LAN host. Use `host.docker.internal` for a service on the Mac.
 - A crash with no operation in flight (an idle process, or a timer outside
-  any operation) gives no capture. The supervisor uploads one capture for
+  any operation) gives no capture. The next start uploads one capture for
   each crash group of the unfinished operations, and an idle process has
   none. The platform log
   still shows the exit code or signal.
@@ -992,8 +973,6 @@ All limits are explicit and tested at the boundary. Initial values:
   old key) stops `bugs`, fail closed. Deleting a
   capture that names other subjects needs the private key. If the key is
   lost, only bucket tools delete it (decision 166).
-- On macOS the app can run on after a `SIGKILL` of the supervisor
-  (decision 171).
 - A check that `keep` ports (`--route`, `--set`, `--file`, or `--answer`)
   is not shrunk. Run `reproit keep` on it again (decision 185).
 
@@ -1111,7 +1090,7 @@ crates/
     journal/         reporter.rs (crash and memory pressure captures),
                      frame.rs, seal.rs, sealed_crash.rs
     memory.rs        journal mapping, peak memory, cgroup v2 files, and
-                     `memory::watch` for pressure (SDK and `reproit run`)
+                     `memory::watch` for pressure
     disk.rs          disk full: stop writing, retry on the `watch_disk` thread
     redact.rs
     sample.rs        failures, and successes by new path
@@ -1123,15 +1102,13 @@ crates/
     minimize.rs
   cli/
     commands/        one file per command: init, bugs, fix, keep, check,
-                     remove, run, mcp. Helpers: port.rs (the port flags
+                     remove, mcp. Helpers: port.rs (the port flags
                      of keep), retention.rs (bucket lifecycle rule),
                      coverage.rs (the check of init), minimize.rs
     app.rs           build and start the user app
     sandbox/         linux.rs, macos.rs, windows.rs
     sink.rs          read captures from Cloud or object storage
-    commands/run.rs  `reproit run`: the supervisor
-    supervise/       unix.rs, windows.rs: start the child, pass signals
-    crash.rs         portable crash kinds of an exit
+    crash.rs         portable crash kinds of a replayed app's exit
     config.rs        reproit.toml
   sdk/               the Rust SDK
     mode.rs          Record, Replay, Off: chosen once at startup

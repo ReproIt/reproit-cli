@@ -197,7 +197,7 @@ const RULES: &str = "[redact]\nfields = [\"$.email\", \"$.password\"]\n";
 static KEYS: std::sync::LazyLock<(String, String)> =
     std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
 
-/// The key that the test gives the app, as `reproit run` does.
+/// The key that the test gives the app, so the test can open its journal.
 static JOURNAL_KEY: std::sync::LazyLock<JournalKey> =
     std::sync::LazyLock::new(|| JournalKey::random().unwrap());
 

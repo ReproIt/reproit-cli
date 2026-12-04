@@ -175,7 +175,7 @@ mod tests {
         OperationId::try_from(text.to_owned()).unwrap()
     }
 
-    /// A recorder whose spool is in `spool`, as in the supervisor: no journal.
+    /// A recorder whose spool is in `spool`, with no journal.
     fn recorder(sink: &Path, spool: PathBuf) -> Recorder {
         let settings = RecordSettings {
             revision: Revision::try_from("abcdef0".to_owned()).unwrap(),

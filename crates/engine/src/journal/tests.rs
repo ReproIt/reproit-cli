@@ -144,21 +144,11 @@ fn unfinished_operations_survive_and_become_crash_captures() {
     assert_eq!(recovered.finished.ops.len(), 1);
     assert_eq!(recovered.unfinished.len(), 1);
     assert_eq!(recovered.unfinished[0].operation.effects.len(), 1);
-    let kind = CrashKind::Signal {
-        name: "SIGSEGV".into(),
-    };
     let recorder = recorder(&dir.path().join("r"));
-    let captures = crash_captures(
-        recovered,
-        CrashSource::Crashed,
-        &kind,
-        Some(9),
-        None,
-        &recorder,
-    );
+    let captures = crash_captures(recovered, CrashSource::Crashed, Some(9), None, &recorder);
     assert_eq!(captures.len(), 1);
     let error = captures[0].target.outcome.error.clone().unwrap();
-    assert_eq!(error.error_type, "crashed:SIGSEGV");
+    assert_eq!(error.error_type, "crashed:unknown");
     assert_eq!(error.route, "GET /x");
     assert_eq!(captures[0].prefix.len(), 1);
     let crash = captures[0].crash.as_ref().unwrap();
@@ -177,7 +167,7 @@ fn unfinished_operations_survive_and_become_crash_captures() {
 }
 
 #[test]
-fn a_fatal_error_selects_its_operation_and_sigkill_is_incomplete() {
+fn a_fatal_error_selects_its_operation() {
     let dir = tempfile::tempdir().unwrap();
     let journal = sample(dir.path());
     begin(&journal, &id("h2"), &http_input("GET", "/y", Value::Null));
@@ -198,14 +188,10 @@ fn a_fatal_error_selects_its_operation_and_sigkill_is_incomplete() {
         },
     );
     let bytes = contents(&only_file(dir.path()));
-    let kind = CrashKind::Signal {
-        name: "SIGKILL".into(),
-    };
     let recorder = recorder(&dir.path().join("r"));
     let captures = crash_captures(
         read(&bytes, Some(&key())).unwrap(),
         CrashSource::Crashed,
-        &kind,
         None,
         None,
         &recorder,
@@ -216,15 +202,10 @@ fn a_fatal_error_selects_its_operation_and_sigkill_is_incomplete() {
         captures[0].target.outcome.error.as_ref().unwrap().frame,
         "src/routes.rs:9"
     );
-    assert!(
-        incomplete(&captures[0])
-            .unwrap()
-            .contains("killed from outside")
-    );
+    assert!(incomplete(&captures[0]).is_none());
     let skipped = crash_captures(
         read(&bytes, Some(&key())).unwrap(),
         CrashSource::Crashed,
-        &CrashKind::Unknown,
         None,
         Some(&HashSet::from([id("h2")])),
         &recorder,
@@ -434,10 +415,7 @@ fn a_crash_loop_gives_one_capture_per_group_per_interval() {
         drop(journal);
         let recorder = recorder(&dir.path().join("r"));
         let reporter = CrashReporter::new(journals.clone(), recorder, Some(key()));
-        let kind = CrashKind::Signal {
-            name: "SIGSEGV".into(),
-        };
-        assert_eq!(reporter.report_ended(&kind, Memory::default()), expected);
+        assert_eq!(reporter.report_ended(), expected);
         reporter.finish(std::time::Duration::from_secs(5));
         let left = std::fs::read_dir(&journals).unwrap().flatten();
         let names: Vec<_> = left.map(|entry| entry.file_name()).collect();
@@ -465,10 +443,7 @@ fn an_idle_crash_is_counted_with_no_capture() {
     end(&journal, &id("h1"));
     drop(journal);
     let reporter = CrashReporter::new(journals, recorder(&dir.path().join("r")), Some(key()));
-    let kind = CrashKind::Signal {
-        name: "SIGKILL".into(),
-    };
-    let ended = reporter.report_ended(&kind, Memory::default());
+    let ended = reporter.report_ended();
     let idle = Ended {
         journals: 1,
         queued: 0,
@@ -488,7 +463,7 @@ fn an_idle_crash_is_counted_with_no_capture() {
     assert_eq!(refused.summary(), format!("no crash capture: {held}"));
 }
 
-/// Step 14: the app reports memory pressure itself, with no `reproit run`.
+/// Step 14: the app reports memory pressure itself.
 /// One episode gives one `memory_pressure` capture, and the journal marks
 /// the operation, so the next start does not report it again as a crash:
 /// with the key, and as a sealed crash object without it.
@@ -533,15 +508,4 @@ fn the_app_reports_memory_pressure_once_and_not_again_as_a_crash() {
     assert_eq!(read(&view(), Some(&key())).unwrap().unfinished.len(), 0);
     let objects = sealed_crash::objects(&view(), recorder).unwrap();
     assert!(objects.is_empty(), "no sealed crash object for h1");
-}
-
-/// Under `reproit run` the supervisor reports memory pressure, and the app
-/// does not. The supervisor alone sets `REPROIT_JOURNAL_KEY` for the app.
-#[test]
-fn only_an_app_with_no_supervisor_watches_its_memory() {
-    let dir = tempfile::tempdir().unwrap();
-    let group = || Some(crate::memory::Cgroup::at(dir.path()));
-    let key = std::ffi::OsString::from("11".repeat(32));
-    assert!(reporter::own_group(Some(&key), group).is_none());
-    assert!(reporter::own_group(None, group).is_some());
 }

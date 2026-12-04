@@ -84,7 +84,7 @@ pub const ID_CHARS: usize = 128;
 pub const TEXT_CHARS: usize = 1_024;
 /// The disk spool of captures that failed to upload.
 pub const SPOOL_BYTES: u64 = 64 * 1024 * 1024;
-/// The supervisor reports memory pressure at this percentage of the cgroup limit.
+/// The SDK reports memory pressure at this percentage of the cgroup limit.
 pub const MEMORY_PRESSURE_PERCENT: u64 = 90;
 /// How long the upload queue drains at shutdown before the rest goes to the spool.
 pub const UPLOAD_DRAIN: Duration = Duration::from_secs(5);

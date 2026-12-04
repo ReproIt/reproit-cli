@@ -28,7 +28,7 @@ export function addCrashRoutes(app: express.Express): void {
     while (held.length * CHUNK_BYTES < total) {
       // Filled with ones, so every page is really used.
       held.push(Buffer.alloc(CHUNK_BYTES, 1));
-      // Slow growth, so the supervisor can see the memory pressure.
+      // Slow growth, so the SDK can see the memory pressure.
       Atomics.wait(pause, 0, 0, 10);
     }
     response.send(`held ${held.length * CHUNK_BYTES} bytes`);

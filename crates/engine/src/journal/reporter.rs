@@ -4,15 +4,15 @@
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use reproit_record::{Capture, CrashKind, CrashSource, ErrorIdentity, OperationId};
+use reproit_record::{Capture, CrashSource, ErrorIdentity, OperationId};
 
-use super::seal::{self, JournalKey};
+use super::seal::JournalKey;
 use super::{HowEnded, Memory, Record, Recovered, crash_captures_with, scan, scan_with};
-use crate::buffer::{Process, Recorder, now_ms};
+use crate::buffer::{Recorder, now_ms};
 use crate::crash_limit::{CrashLimit, SEALED_GROUP};
 use crate::memory::{self, Cgroup, Pressure};
 
@@ -44,7 +44,8 @@ impl Ended {
 }
 
 /// Turns journals into crash captures and uploads them through the sink of
-/// `reproit.toml`. The app's pressure watch borrows the app's recorder.
+/// `reproit.toml`. The start owns the recorder, and the pressure watch
+/// borrows it.
 pub struct CrashReporter<R: Borrow<Recorder> = Recorder> {
     pub(crate) dir: PathBuf,
     pub(crate) recorder: R,
@@ -53,15 +54,6 @@ pub struct CrashReporter<R: Borrow<Recorder> = Recorder> {
     key: Option<JournalKey>,
     /// Kept across process restarts.
     limit: Mutex<CrashLimit>,
-}
-
-impl CrashReporter {
-    /// The reporter of `reproit run`, which gives `key` to its child.
-    pub fn from_environment(dir: &Path, key: JournalKey) -> Result<CrashReporter, String> {
-        // Journals carry their own revision.
-        let recorder = Recorder::configured("0000000", "", "", Process::Supervisor)?;
-        Ok(CrashReporter::new(dir.to_path_buf(), recorder, Some(key)))
-    }
 }
 
 impl<R: Borrow<Recorder>> CrashReporter<R> {
@@ -75,11 +67,11 @@ impl<R: Borrow<Recorder>> CrashReporter<R> {
         }
     }
 
-    /// The process of each journal that can be locked ended as `kind`. Queues
-    /// one `crashed` capture per unfinished operation not reported for
-    /// pressure, one per group, and deletes the journal. A journal whose key
-    /// is gone gives one sealed crash object instead.
-    pub fn report_ended(&self, kind: &CrashKind, memory: Memory) -> Ended {
+    /// The process of each journal that can be locked has ended. Queues one
+    /// `crashed` capture per unfinished operation with no pressure mark, one
+    /// per group, and deletes the journal. A journal whose key is gone
+    /// gives one sealed crash object instead.
+    pub fn report_ended(&self) -> Ended {
         let (mut ended, recorder) = (Ended::default(), self.recorder.borrow());
         let mut sealed_away = |bytes: &[u8]| {
             let Some(objects) = super::sealed_crash::objects(bytes, recorder) else {
@@ -102,12 +94,10 @@ impl<R: Borrow<Recorder>> CrashReporter<R> {
         };
         let found = scan_with(&self.dir, true, self.key.as_ref(), &mut sealed_away);
         // A clean journal gives no capture: it was not read past its header.
-        for (path, mut recovered) in found {
+        // A pressure report of the ended process left a mark in its journal.
+        for (_, recovered) in found {
             ended.journals += usize::from(!recovered.clean);
-            let limit = &mut recovered.meta.memory_limit_bytes;
-            *limit = limit.or(memory.limit_bytes);
-            let reported = self.reported.get(&path);
-            let how = (CrashSource::Crashed, kind, memory.peak_bytes, reported);
+            let how = (CrashSource::Crashed, None, None);
             let captures = self.captures(recovered, how, &mut ended.limited);
             ended.queued += recorder.submit_all(captures);
         }
@@ -127,8 +117,7 @@ impl<R: Borrow<Recorder>> CrashReporter<R> {
                 let id = item.operation.id.clone();
                 recorder.journal_write(|| Record::Pressure { id });
             }
-            let (source, kind) = (CrashSource::MemoryPressure, &CrashKind::OutOfMemory);
-            let how = (source, kind, memory.peak_bytes, None);
+            let how = (CrashSource::MemoryPressure, memory.peak_bytes, None);
             let captures = self.captures(recovered, how, &mut 0);
             queued += recorder.submit_all(captures);
         }
@@ -136,7 +125,8 @@ impl<R: Borrow<Recorder>> CrashReporter<R> {
     }
 
     /// Waits at most `limit` for the queued uploads, then spools the rest.
-    pub fn finish(self, limit: Duration) {
+    #[cfg(test)]
+    pub(crate) fn finish(self, limit: Duration) {
         self.recorder.borrow().uploader().drain(limit);
     }
 
@@ -166,11 +156,9 @@ impl<R: Borrow<Recorder>> CrashReporter<R> {
 }
 
 impl Recorder {
-    /// Reports memory pressure as `reproit run` does, on Linux with a cgroup
-    /// v2 memory limit.
+    /// Reports memory pressure on Linux with a cgroup v2 memory limit.
     pub fn watch_memory(&'static self) {
-        let supervisor_key = std::env::var_os(seal::ENV_KEY);
-        if let Some(group) = own_group(supervisor_key.as_deref(), Cgroup::of_self) {
+        if let Some(group) = Cgroup::of_self() {
             let sleep = |poll| -> Option<()> {
                 std::thread::sleep(poll);
                 None
@@ -203,13 +191,4 @@ impl Recorder {
             .map_err(|_| eprintln!("reproit: memory pressure reports are off: no thread"))
             .ok()
     }
-}
-
-/// None under `reproit run`, whose supervisor reports pressure, so one
-/// episode gives one report. Only the supervisor sets `REPROIT_JOURNAL_KEY`.
-pub(super) fn own_group(
-    supervisor_key: Option<&std::ffi::OsStr>,
-    group: impl FnOnce() -> Option<Cgroup>,
-) -> Option<Cgroup> {
-    supervisor_key.is_none().then(group).flatten()
 }

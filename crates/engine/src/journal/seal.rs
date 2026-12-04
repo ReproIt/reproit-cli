@@ -1,6 +1,6 @@
 //! Sealed journal records (decision 176). The journal key is made per
-//! supervisor (or per process without one), given to the app in
-//! `REPROIT_JOURNAL_KEY`, and never written to disk. Each journal's record
+//! process, or read from `REPROIT_JOURNAL_KEY` (tests set it to open the
+//! journals), and never written to disk. Each journal's record
 //! key is the HMAC of its random salt, so two journals never share one. Each
 //! record is AES-256-GCM with a counter nonce under the writer lock, so no
 //! nonce repeats. AES-256-GCM sealed a 221-byte record in 208 ns and
@@ -28,7 +28,8 @@ const TAG_BYTES: usize = 16;
 pub const OVERHEAD: usize = SEQ_BYTES + TAG_BYTES;
 const TOKEN_HEX: usize = 16;
 
-/// The secret that opens the journals of one supervisor.
+/// The secret that opens the journals of one process, or of every process
+/// that gets the same `REPROIT_JOURNAL_KEY`.
 #[derive(Clone)]
 pub struct JournalKey([u8; KEY_BYTES]);
 
@@ -52,7 +53,7 @@ impl JournalKey {
         Ok(JournalKey(key))
     }
 
-    /// The key that `reproit run` gave, else a random one. The second value
+    /// The key in `REPROIT_JOURNAL_KEY`, else a random one. The second value
     /// warns about a value that is not a key.
     pub fn from_environment() -> (std::io::Result<JournalKey>, Option<String>) {
         let Some(value) = std::env::var_os(ENV_KEY) else {
