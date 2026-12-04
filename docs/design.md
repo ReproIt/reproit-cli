@@ -4510,9 +4510,11 @@ for each.
         have the function (`a_windows_trace_is_read_by_file_and_line`).
     - **Step 14 is closed.** Checks on the final source:
       - Size: record 1,921, engine 11,910, CLI 6,437, together 20,268 by
-        the count of decision 192 (20,641 at decision 192). The removals of
-        decision 193 took off 456 lines with the pressure fix, and the
-        features of decision 194 added 83.
+        the count of decision 192 (20,641 at decision 192). Measured per
+        branch: the removals of decision 193 took off 512 lines (the
+        supervisor 441), the pressure fix added 23, and decision 194 added
+        about 116 (`--rotate-key` 85, the verdicts 4, the `init` workspace
+        fix the rest).
       - Linux (strix): fmt, clippy with warnings as errors, 403 Rust tests
         passed and 0 failed (6 ignored), TS lint, typecheck, and 66 of 66
         tests, and `examples/quickstart-test.sh`.
