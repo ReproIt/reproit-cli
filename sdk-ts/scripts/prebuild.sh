@@ -14,18 +14,31 @@
 # not the newer glibc of the build host. The musl addon links musl
 # dynamically, because Node.js on Alpine loads it into a musl process.
 #
+# Every run builds a new version, 0.1.0-dev.<UTC time, YYYYMMDDHHMMSS>. The
+# clock gives a number that never repeats and that grows, also when a
+# registry starts again empty, so no two builds share a version. Every build
+# gets it as REPROIT_VERSION, and native/VERSION keeps it for
+# stage-packages.mjs. Next to each binary, native/reproit-<platform>.version
+# names the version it was built with. To build a failed host again with the
+# version of the other hosts, set REPROIT_VERSION to the one in native/VERSION.
+#
 # Usage: sdk-ts/scripts/prebuild.sh [mac] [strix] [dgx] [win]   (default: all)
 # Remote hosts are reached with `on`. Their files go in
-# ~/agent-work/reproit-step12-pack/ (on Windows, WIN_DIR can move it).
+# ~/agent-work/reproit-step12-pack/ (PREBUILD_WORK can move it, and on
+# Windows, WIN_DIR can).
 set -euo pipefail
 
 SDK="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT="$(dirname "$SDK")"
 NATIVE="$SDK/native"
-WORK="agent-work/reproit-step12-pack"
+WORK="${PREBUILD_WORK:-agent-work/reproit-step12-pack}"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "${STAGE:?}"' EXIT
-export CARGO_PROFILE_RELEASE_STRIP=symbols COPYFILE_DISABLE=1
+REPROIT_VERSION="${REPROIT_VERSION:-0.1.0-dev.$(date -u +%Y%m%d%H%M%S)}"
+[[ "$REPROIT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
+  || { echo "prebuild: REPROIT_VERSION $REPROIT_VERSION is not a version" >&2; exit 2; }
+export REPROIT_VERSION CARGO_PROFILE_RELEASE_STRIP=symbols COPYFILE_DISABLE=1
+echo "prebuild: version $REPROIT_VERSION"
 HOSTS=("$@")
 [ ${#HOSTS[@]} -gt 0 ] || HOSTS=(mac strix dgx win)
 
@@ -43,6 +56,8 @@ place() {
   cp "$from/reproit.node" "$NATIVE/reproit.$key.node"
   cp "$from/reproit$exe" "$NATIVE/reproit-$key$exe"
   chmod 755 "$NATIVE/reproit-$key$exe"
+  echo "$REPROIT_VERSION" >"$NATIVE/reproit-$key.version"
+  echo "$REPROIT_VERSION" >"$NATIVE/VERSION"
 }
 
 build_mac() {
@@ -69,6 +84,7 @@ build() {
   docker run --rm --network host --pull always -v "\$W/src:/src:ro,z" -v "\$W/target-\$variant:/target:z" \
     -v "\$W/registry-\$variant:/usr/local/cargo/registry:z" -v "\$W/out:/out:z" -w /src \
     -e CARGO_TARGET_DIR=/target -e CARGO_PROFILE_RELEASE_STRIP=symbols -e RUSTFLAGS="\$flags" \
+    -e REPROIT_VERSION=$REPROIT_VERSION \
     "\$image" sh -c "\$setup
       # The image toolchain, not the one rust-toolchain.toml would download.
       export RUSTUP_TOOLCHAIN=\\\$(rustup default | cut -d' ' -f1)
@@ -126,6 +142,7 @@ build_win() {
   on_win "Remove-Item -Recurse -Force $dir\\src -ErrorAction SilentlyContinue; exit 0"
   on_win push "$src" "$dir"
   on_win "cd $dir\\src; \$env:CARGO_TARGET_DIR=\"$target\"; \$env:CARGO_PROFILE_RELEASE_STRIP='symbols'
+    \$env:REPROIT_VERSION='$REPROIT_VERSION'
     cargo build --release --locked -p reproit-node -p reproit-cli; exit \$LASTEXITCODE"
   mkdir -p "$STAGE/out/win32-x64"
   fetch_win "$target\\release\\reproit_node.dll" "$STAGE/out/win32-x64/reproit.node"

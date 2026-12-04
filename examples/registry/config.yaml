@@ -1,7 +1,7 @@
 # Verdaccio for the install test of @reproit/sdk. Anyone may publish
 # @reproit/* without a login, and these packages never come from npmjs.
-# Every other package comes from npmjs. Storage is inside the container, so
-# each start begins empty.
+# Every other package comes from npmjs. registry.sh mounts /verdaccio/storage
+# from the host, so a restart keeps every published version.
 storage: /verdaccio/storage/data
 auth:
   htpasswd:

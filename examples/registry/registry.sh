@@ -2,8 +2,8 @@
 # A local npm registry (Verdaccio) for @reproit/sdk and its seven platform
 # packages. examples/install-test.sh installs from it.
 #
-#   examples/registry/registry.sh start HOST   starts an empty registry on HOST
-#                                              and prints its URL
+#   examples/registry/registry.sh start HOST   starts the registry on HOST and
+#                                              prints its URL
 #   examples/registry/registry.sh publish URL  stages the eight packages from
 #                                              sdk-ts (dist/ and the prebuilt
 #                                              files in native/) and publishes them
@@ -12,12 +12,16 @@
 # HOST is local (this machine) or a host that `on` reaches (strix, dgx). The
 # URL uses the first LAN address of HOST, so the other hosts, their
 # containers, and the Windows VM can reach it. Docker picks the host port.
-# Remote files go in ~/agent-work/reproit-registry/.
+# Files go in ~/agent-work/reproit-registry/ on HOST. The packages stay in its
+# storage/ directory when the registry starts again, and publish stops before
+# it uploads anything if one of the eight versions is in the registry. So a
+# version always names the same files. REGISTRY_NAME and REGISTRY_WORK change
+# the container name and the directory, for a second registry on one host.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-NAME=reproit-registry
-WORK=agent-work/reproit-registry
+NAME="${REGISTRY_NAME:-reproit-registry}"
+WORK="${REGISTRY_WORK:-agent-work/reproit-registry}"
 IMAGE=verdaccio/verdaccio:6
 
 # Runs a shell script on HOST, from stdin.
@@ -28,16 +32,18 @@ run_on() {
 start() {
   local host="$1" dir='$HOME/'"$WORK"
   if [ "$host" = local ]; then
-    mkdir -p "$HOME/$WORK"
+    mkdir -p "$HOME/$WORK/storage"
     cp "$ROOT/examples/registry/config.yaml" "$HOME/$WORK/"
   else
-    on "$host" "mkdir -p ~/$WORK && cat >~/$WORK/config.yaml" <"$ROOT/examples/registry/config.yaml"
+    on "$host" "mkdir -p ~/$WORK/storage && cat >~/$WORK/config.yaml" <"$ROOT/examples/registry/config.yaml"
   fi
   run_on "$host" <<EOF
 set -euo pipefail
 docker rm -f $NAME >/dev/null 2>&1 || true
 docker pull -q $IMAGE >/dev/null
-docker run -d --name $NAME -p 4873 \
+# The user of HOST owns the storage, so it can read and remove the packages.
+docker run -d --name $NAME -p 4873 --user "\$(id -u):\$(id -g)" \
+  -v "$dir/storage:/verdaccio/storage:z" \
   -v "$dir/config.yaml:/verdaccio/conf/config.yaml:ro,z" $IMAGE >/dev/null
 port=\$(docker port $NAME 4873/tcp | head -n 1 | sed 's/.*://')
 if command -v ipconfig >/dev/null; then
@@ -59,18 +65,46 @@ publish() {
   STAGE="$(mktemp -d)"
   trap 'rm -rf "${STAGE:?}"' EXIT
   (cd "$ROOT/sdk-ts" && npm run --silent build && node scripts/stage-packages.mjs "$STAGE" >/dev/null)
+  unpublished "$url" "$STAGE"/*/package.json
   # npm publish needs a token, and the registry accepts any for @reproit/*.
+  # Each build is a prerelease, which npm publishes only with a tag. The tag
+  # latest makes a plain `npm install @reproit/sdk` get the newest build.
   local auth="--${url#*:}/:_authToken=local"
   # The platform packages go first, so the main package never names a
   # missing one.
   for dir in "$STAGE"/*/ "$STAGE/sdk"; do
     [ "$dir" = "$STAGE/sdk/" ] && continue
-    (cd "$dir" && npm publish --registry "$url" "$auth" --loglevel=warn \
+    (cd "$dir" && npm publish --registry "$url" "$auth" --tag latest --loglevel=warn \
       && npm pack --dry-run --json 2>/dev/null | node -e '
         const [p] = JSON.parse(require("fs").readFileSync(0, "utf8"));
         const kb = (n) => `${Math.round(n / 1024)} KiB`;
         console.log(`published ${p.id}: ${kb(p.size)} packed, ${kb(p.unpackedSize)} unpacked`);')
   done
+}
+
+# Stops if the registry at URL has the name and version of a MANIFEST.
+# A registry that gives neither the package nor 404 stops it too.
+unpublished() {
+  node --input-type=module - "$@" <<'EOF'
+import { readFileSync } from "node:fs";
+
+const [url, ...manifests] = process.argv.slice(2);
+const taken = [];
+for (const path of manifests) {
+  const { name, version } = JSON.parse(readFileSync(path, "utf8"));
+  const response = await fetch(`${url}/${name.replace("/", "%2f")}`, {
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (response.status === 404) continue;
+  if (!response.ok) throw new Error(`${url} gave ${response.status} for ${name}`);
+  if ((await response.json()).versions?.[version]) taken.push(`${name}@${version}`);
+}
+if (taken.length > 0) {
+  console.error(`registry: ${url} has ${taken.join(", ")}. A version is published only once.`);
+  console.error("registry: run sdk-ts/scripts/prebuild.sh to build a new version.");
+  process.exit(1);
+}
+EOF
 }
 
 case "${1:-}" in

@@ -4,19 +4,28 @@
 // request that fails, and replays it with `npx reproit check`. `reproit init`
 // makes the key pair that seals the capture, and check opens it with the
 // private key that init printed.
-// examples/install-test.sh runs it on each platform, and
-// examples/registry/registry.sh starts the registry.
+// It installs exactly VERSION with an empty npm cache, so no older build of
+// the same version can come from a cache. The CLI must print VERSION, and its
+// help must list each flag that README.md names (see readmeFlags).
+// examples/install-test.sh runs it on each platform with README.md next to
+// it, and examples/registry/registry.sh starts the registry.
 //
-// Usage: node install-test.mjs REGISTRY_URL [WORK_DIR]
+// Usage: node install-test.mjs REGISTRY_URL VERSION [WORK_DIR]
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const [registry, base = tmpdir()] = process.argv.slice(2);
-if (!/^https?:\/\//.test(registry ?? "")) throw new Error("usage: node install-test.mjs REGISTRY_URL [WORK_DIR]");
+const usage = "usage: node install-test.mjs REGISTRY_URL VERSION [WORK_DIR]";
+const [registry, wanted, base = tmpdir()] = process.argv.slice(2);
+if (!/^https?:\/\//.test(registry ?? "")) throw new Error(usage);
+if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/.test(wanted ?? "")) throw new Error(usage);
 mkdirSync(base, { recursive: true });
 const app = mkdtempSync(join(base, "reproit-install-"));
+// npm and npx get this empty cache from the environment.
+process.env.npm_config_cache = join(app, ".npm-cache");
+const readme = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "README.md"), "utf8");
 const port = 18_000 + Math.floor(Math.random() * 1000);
 const windows = process.platform === "win32";
 
@@ -30,6 +39,24 @@ function platform() {
   const base = `${process.platform}-${process.arch}`;
   if (process.platform !== "linux") return base;
   return `${base}-${process.report.getReport().header.glibcVersionRuntime ? "gnu" : "musl"}`;
+}
+
+/**
+ * The flags that README.md names, by subcommand. The rule: a command is
+ * `reproit X` at the start of a line, after a backtick, or after `$(`. Each
+ * `--flag` after it belongs to subcommand X, up to a backtick, a pipe, a
+ * comment, or a closing parenthesis. So `reproit init --rotate-key` names
+ * --rotate-key of init. `reproit <command> --help` names no subcommand.
+ */
+function readmeFlags(text) {
+  const flags = new Map();
+  const command = /(?:^\s*|`|\$\()reproit ([a-z][a-z-]*)([^`|#)\n]*)/gm;
+  for (const [, name, rest] of text.matchAll(command)) {
+    const names = flags.get(name) ?? new Set();
+    for (const [flag] of rest.matchAll(/--[a-z][a-z0-9-]*/g)) names.add(flag);
+    flags.set(name, names);
+  }
+  return flags;
 }
 
 /** The size of the files under DIR, in bytes. */
@@ -73,7 +100,7 @@ writeFileSync(join(app, "reproit.toml"), `[app]\nstart = "node server.js"\nport 
 const npmVersion = npm("npm", ["--version"])[1].trim();
 step(`node ${process.version}, npm ${npmVersion}, ${platform()}, app in ${app}`);
 const install = ["install", "--no-audit", "--no-fund", "--loglevel=error", `--registry=${registry}`];
-const [installed] = npm("npm", [...install, "@reproit/sdk", "express@5"]);
+const [installed] = npm("npm", [...install, `@reproit/sdk@${wanted}`, "express@5"]);
 if (installed !== 0) throw new Error(`npm install exited with ${installed}`);
 const scope = join(app, "node_modules", "@reproit");
 const packages = readdirSync(scope).sort();
@@ -81,9 +108,26 @@ step(`installed node_modules/@reproit: ${packages.join(", ")}, ${(size(scope) / 
 if (packages.join() !== ["sdk", `sdk-${platform()}`].join()) {
   throw new Error(`want only sdk and sdk-${platform()} in node_modules/@reproit`);
 }
+for (const name of packages) {
+  const { version } = JSON.parse(readFileSync(join(scope, name, "package.json"), "utf8"));
+  if (version !== wanted) throw new Error(`@reproit/${name} is ${version}, want ${wanted}`);
+}
 const [versioned, version] = npm("npx", ["--no-install", "reproit", "--version"]);
 if (versioned !== 0) throw new Error(`npx reproit --version exited with ${versioned}`);
 step(`npx reproit --version: ${version.trim()}`);
+if (!version.includes(wanted)) throw new Error(`npx reproit --version does not name ${wanted}`);
+const missing = [];
+for (const [command, flags] of readmeFlags(readme)) {
+  const [helped, help] = npm("npx", ["--no-install", "reproit", command, "--help"]);
+  if (helped !== 0) missing.push(`reproit ${command} (help exited with ${helped})`);
+  for (const flag of flags) {
+    if (!new RegExp(`${flag}(?![a-z0-9-])`).test(help)) missing.push(`reproit ${command} ${flag}`);
+  }
+}
+if (missing.length > 0) {
+  throw new Error(`README.md names what the CLI lacks: ${missing.join(", ")}`);
+}
+step("npx reproit <command> --help lists every flag that README.md names");
 const loaded = spawnSync(
   process.execPath,
   ["--input-type=module", "-e", 'console.log(Object.keys(await import("@reproit/sdk")).join(" "))'],
