@@ -15,14 +15,14 @@ You learn six commands: `init`, `bugs`, `fix`, `keep`, `check`, and `remove`.
 ## Install
 
 ```sh
-npm install @reproit/sdk          # Node.js 22.18 or later: Express, Fastify
-cargo install --git https://github.com/ReproIt/reproit-cli reproit-cli   # Rust: Axum
+npm install @reproit/sdk      # Node.js 22.18+ app (Express, Fastify): `npx reproit`
+npm install -g @reproit/sdk   # Rust app (Axum) or the quickstart: `reproit`
 ```
 
-npm installs the engine and the `npx reproit` command for your platform
-only (Linux, macOS, Windows), with no Rust toolchain. Until the first release
-is on npm, add `--registry <url>` with your team's registry. The Rust crate
-is not on crates.io yet.
+npm ships the `reproit` command for Linux, macOS, and Windows, with no Rust
+toolchain. `reproit --version` names the build. Until the first release is on
+npm, add `--registry <url>` with your team's registry. A Rust app gets the
+`reproit` crate from git: `reproit init` adds it to `Cargo.toml`.
 
 ## Quickstart
 
