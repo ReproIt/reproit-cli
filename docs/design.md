@@ -35,7 +35,7 @@ The engine and the CLI are Rust. Replay runs on macOS, Linux, and Windows.
 Out of scope:
 
 - Browser frontends. A frontend only sends a request ID header.
-- WebSockets and server-sent events.
+- WebSockets and server-sent events. Their captures are `unsupported`.
 - Native addons and worker threads in Node.js.
 - Thread races in Rust. A mismatch is reported as `diverged`.
 - Serverless functions (AWS Lambda, Vercel functions). They freeze or stop
@@ -286,6 +286,12 @@ Outcome
   outbound body above its limit is stored as a digest, and matching uses the
   digest.
 - **Rate limits:** failures and crashes per error identity, see "Limits".
+- **Streams:** replay answers a request with one response, so it cannot
+  reproduce a stream. The engine marks a capture `unsupported` when its
+  request has `Upgrade: websocket`, its response has status 101, or its
+  response `Content-Type` is `text/event-stream` (any parameters). Header
+  names and values match in any case. The Rust SDK passes an event stream
+  on as it comes and stores no body for it.
 
 ## Privacy
 
@@ -936,8 +942,6 @@ All limits are explicit and tested at the boundary.
   capture, and the prefix holds only sampled operations.
 - State older than the ring is not recorded. Replay then gives
   `different_failure` or `diverged`, never a false `fixed`.
-- WebSockets and server-sent events are not detected, so such a capture can
-  replay wrongly.
 - A Rust build with no line tables (the release default) gives no function
   name, so errors group by file. `debug = "line-tables-only"` fixes it.
 - A Node.js card number held as a JSON number with 17 to 19 digits loses

@@ -13,7 +13,7 @@ use axum::routing::get;
 use reproit_engine::compare::{ReplayEnd, compare};
 use reproit_engine::matcher::Matcher;
 use reproit_engine::serve::{ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayServer};
-use reproit_record::{Body, Capture, Label, OperationKind, Verdict, decode_capture};
+use reproit_record::{Body, Capture, Label, OperationKind, Replayability, Verdict, decode_capture};
 use serde_json::{Value, json};
 
 /// A key pair made at run time, so no private key is committed.
@@ -108,6 +108,20 @@ async fn logged() -> &'static str {
     "fallback"
 }
 
+/// An event stream that never ends: the client must get its first event
+/// while the stream is open.
+async fn events() -> axum::response::Response {
+    let first = Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"data: one\n\n"));
+    let open = futures_util::StreamExt::chain(
+        futures_util::stream::iter([first]),
+        futures_util::stream::pending(),
+    );
+    axum::response::Response::builder()
+        .header("Content-Type", "Text/Event-Stream; charset=utf-8")
+        .body(axum::body::Body::from_stream(open))
+        .unwrap()
+}
+
 #[test]
 #[ignore = "the app process of record_then_replay"]
 fn app() {
@@ -134,6 +148,7 @@ fn app() {
             .route("/boom", boom)
             .route("/check", get(check))
             .route("/logged", get(logged))
+            .route("/events", get(events))
             .layer(tower_http::catch_panic::CatchPanicLayer::new())
             .layer(reproit::Layer::new());
         let port: u16 = std::env::var("ROUNDTRIP_PORT").map_or(0, |port| port.parse().unwrap());
@@ -357,4 +372,44 @@ fn error_logs_off_gives_no_failure() {
         .map(|c| c.target.name.as_str())
         .collect();
     assert_eq!(failures, ["GET /check"]);
+}
+
+/// Regression (decision 196): the layer buffered the whole response, so an
+/// event stream never reached the client. Its capture is unsupported,
+/// because replay cannot reproduce a stream.
+#[test]
+fn an_event_stream_is_passed_on_and_unsupported() {
+    let dir = tempfile::tempdir().unwrap();
+    write_config(dir.path(), "[app]\nstart = \"x\"\n");
+    let port = free_port();
+    let record = [
+        (ENV_MODE, "record".into()),
+        ("ROUNDTRIP_PORT", port.to_string()),
+    ];
+    let mut app = spawn_app(dir.path(), &record);
+    assert_eq!(get_status(port, "/check"), 200);
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    stream
+        .write_all(b"GET /events HTTP/1.1\r\nhost: x\r\n\r\n")
+        .unwrap();
+    let mut received = Vec::new();
+    let mut chunk = [0_u8; 1024];
+    while !String::from_utf8_lossy(&received).contains("data: one") {
+        let read = stream
+            .read(&mut chunk)
+            .expect("the first event within 10 s");
+        assert!(read > 0, "the stream closed early");
+        received.extend_from_slice(&chunk[..read]);
+    }
+    let captures = wait_for_captures(dir.path(), 2);
+    let _ = app.kill();
+    let _ = app.wait();
+    let events = captures.iter().find(|c| c.target.name == "GET /events");
+    let replayability = &events.expect("a capture of the stream").replayability;
+    let unsupported = matches!(replayability, Replayability::Unsupported { reason }
+        if reason.contains("server-sent event stream"));
+    assert!(unsupported, "{replayability:?}");
 }

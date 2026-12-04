@@ -502,3 +502,70 @@ fn a_clean_end_deletes_the_journal_only_when_nothing_is_left() {
     assert_eq!(finish(false, true, false), 1, "a capture in the spool");
     assert_eq!(finish(false, false, true), 1, "the SDK keeps it");
 }
+
+/// The replayability of a capture of one HTTP operation.
+fn http_replayability(
+    request: &[(&str, &str)],
+    status: u16,
+    response: &[(&str, &str)],
+) -> Replayability {
+    let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+        list.iter()
+            .map(|(n, v)| ((*n).into(), (*v).into()))
+            .collect()
+    };
+    let mut target = operation("h1");
+    target.input = Input::Http {
+        method: "GET".into(),
+        path: "/events".into(),
+        headers: pairs(request),
+        body: Body::Empty,
+    };
+    target.outcome = Outcome::new(status, pairs(response), Body::Empty, None);
+    let settings = RecordSettings {
+        revision: Revision::try_from("abcdef0".to_owned()).unwrap(),
+        runtime: "test".into(),
+        sdk_version: "0".into(),
+        fault: None,
+    };
+    let id = |_| CaptureId::try_from("s-1-1".to_owned()).ok();
+    let capture = assemble_capture(&settings, id, operation("startup"), vec![], target, None);
+    capture.unwrap().replayability
+}
+
+fn unsupported_reason(replayability: Replayability) -> String {
+    match replayability {
+        Replayability::Unsupported { reason } => reason,
+        other => panic!("expected unsupported, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_websocket_upgrade_request_is_unsupported() {
+    let request = [("Connection", "Upgrade"), ("UPGRADE", "WebSocket")];
+    let reason = unsupported_reason(http_replayability(&request, 400, &[]));
+    assert!(reason.contains("WebSocket upgrade"), "{reason}");
+}
+
+#[test]
+fn a_switching_protocols_response_is_unsupported() {
+    let reason = unsupported_reason(http_replayability(&[], 101, &[("upgrade", "websocket")]));
+    assert!(reason.contains("WebSocket upgrade"), "{reason}");
+}
+
+#[test]
+fn an_event_stream_response_is_unsupported() {
+    for content_type in ["text/event-stream", "Text/Event-Stream; charset=utf-8"] {
+        let response = [("Content-Type", content_type)];
+        let reason = unsupported_reason(http_replayability(&[], 200, &response));
+        assert!(reason.contains("server-sent event stream"), "{reason}");
+    }
+}
+
+#[test]
+fn a_json_response_stays_replayable() {
+    let request = [("accept", "text/event-stream"), ("upgrade", "h2c")];
+    let response = [("content-type", "application/json; charset=utf-8")];
+    let replayability = http_replayability(&request, 200, &response);
+    assert_eq!(replayability, Replayability::Complete);
+}
