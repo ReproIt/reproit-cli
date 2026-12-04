@@ -1,7 +1,5 @@
-//! Virtual timers. In replay a timer does not wait: it fires at once. When
-//! several timers are pending at the same time, they fire in the order they
-//! fired when recorded. The SDK pushes each pending timer with the recorded
-//! position the matcher returned, and releases them with `pop_next`.
+//! Virtual timers: in replay a timer fires at once, and pending timers fire in
+//! their recorded order (the position the matcher returned).
 
 use std::collections::BTreeMap;
 
@@ -17,7 +15,6 @@ impl<T> Default for VirtualTimers<T> {
 }
 
 impl<T> VirtualTimers<T> {
-    /// Adds a pending timer at its recorded position in its operation.
     pub fn push(&mut self, operation: OperationId, recorded_seq: u32, timer: T) {
         self.0.insert((operation, recorded_seq), timer);
     }

@@ -1,10 +1,8 @@
-//! Where a read row goes when it does not return its primary key (decision
-//! 183). A query can find a row by its key and not select the key:
-//! `SELECT price_cents FROM products WHERE sku = $1`. Every returned row
-//! then holds the parameter in `sku`, so the parameter gives the key. A row
-//! that a query found by another unique key (`WHERE email = $1`) takes the
-//! primary key of a recorded row with the same unique key. A row with
-//! neither is not seeded, and a replay that reads it again is `incomplete`.
+//! Where a read row goes when it does not return its primary key (decision 183).
+//! A row found by `sku = $1` takes the parameter as its key column. A row found
+//! by another unique key takes the primary key of a recorded row with that key.
+//! A row with neither is not seeded, and a replay that reads it again is
+//! `incomplete`.
 
 use std::collections::BTreeMap;
 

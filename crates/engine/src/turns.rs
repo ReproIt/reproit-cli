@@ -1,17 +1,9 @@
-//! Seeded replay: the order of the live database and cache calls of the
-//! operations that replay drives (decisions 104 and 178).
-//!
-//! A recorded call has `at_us`, when the app got its result. That is not
-//! always when the database ran it. Under load, the reply to one call can
-//! come milliseconds after the replies to calls that the database ran later,
-//! so the `at_us` order can hide a race. The first run uses the `at_us`
-//! order. After a run, the live results correct the order for the next run:
-//! - Equal calls change the state in the same way, so the operations that
-//!   make them can change places. Each place goes to an operation whose
-//!   recorded result is the live result there.
-//! - A call whose result still differs moves one step, nearest first. It
-//!   moves only before a call that was not yet done when it was sent, so the
-//!   order is one that could have occurred.
+//! Seeded replay: the order of the live state calls of the driven operations
+//! (decisions 104 and 178). `at_us` is when the app got a result, not when the
+//! database ran the call, so the first run's `at_us` order can hide a race.
+//! After each run the live results correct the order: equal calls swap their
+//! operations to fit the live results, and a call whose result still differs
+//! moves one step, only to an order that could have occurred.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -22,9 +14,8 @@ use crate::compare::json_differences;
 use crate::redact::mask_match::matches_mask;
 use crate::serve::{SeededCall, is_ordered_state_call};
 
-/// The calls and groups that change place after one run, how many
-/// positions a call can move, and the largest group of equal calls. They
-/// bound the work for a capture with many calls.
+/// Bounds on the work of one run: moved calls and groups, the move distance,
+/// and the size of a group of equal calls.
 const MOVES_PER_RUN: usize = 64;
 const MOVE_SPAN: usize = 64;
 const GROUP_CALLS: usize = 256;
@@ -108,12 +99,8 @@ impl Turns {
     pub fn learn(&mut self, live: &[SeededCall]) {
         let seen = self.seen(live);
         self.regroup(&seen);
-        let differs = |n: &usize| {
-            let value = seen[*n].as_ref();
-            value.is_some_and(|value| !same(&self.calls[self.order[*n]].result, value))
-        };
         let moved: Vec<usize> = (0..seen.len())
-            .filter(differs)
+            .filter(|n| self.differs(&seen, *n))
             .map(|n| self.order[n])
             .collect();
         for call in moved.into_iter().take(MOVES_PER_RUN) {
@@ -126,6 +113,12 @@ impl Turns {
             }
             self.tried[call] += 1;
         }
+    }
+
+    /// True when the live result at position `n` is not the recorded one.
+    fn differs(&self, seen: &[Option<Value>], n: usize) -> bool {
+        let value = seen[n].as_ref();
+        value.is_some_and(|value| !same(&self.calls[self.order[n]].result, value))
     }
 
     /// For each position of the run, the live result, when the live call
@@ -157,23 +150,17 @@ impl Turns {
             let key = self.calls[self.order[n]].call.to_string();
             groups.entry(key).or_default().push(n);
         }
-        let wrong = |n: &usize| {
-            let value = seen[*n].as_ref();
-            value.is_some_and(|value| !same(&self.calls[self.order[*n]].result, value))
-        };
         let groups: Vec<Vec<usize>> = (groups.into_values())
-            .filter(|p| (2..=GROUP_CALLS).contains(&p.len()) && p.iter().any(wrong))
+            .filter(|p| (2..=GROUP_CALLS).contains(&p.len()))
+            .filter(|p| p.iter().any(|n| self.differs(seen, *n)))
             .take(MOVES_PER_RUN)
             .collect();
         for positions in groups {
             let mut free: Vec<usize> = positions.iter().map(|&n| self.order[n]).collect();
             let mut placed: Vec<Option<usize>> = Vec::with_capacity(positions.len());
             for &n in &positions {
-                let fits = |i: &usize| {
-                    seen[n]
-                        .as_ref()
-                        .is_some_and(|v| same(&self.calls[*i].result, v))
-                };
+                let live = seen[n].as_ref();
+                let fits = |i: &usize| live.is_some_and(|v| same(&self.calls[*i].result, v));
                 // The operation already there keeps its place when it fits.
                 let here = Some(self.order[n]).filter(|i| free.contains(i) && fits(i));
                 let pick = here.or_else(|| free.iter().copied().find(fits));

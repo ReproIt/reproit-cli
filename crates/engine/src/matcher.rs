@@ -1,9 +1,6 @@
-//! Finds the recorded result for a live call during replay.
-//!
-//! A call matches an unused recorded effect of the same operation with the
-//! same kind and call key. When several match, the earliest recorded one
-//! wins. A call with no match is a divergence: replay never uses a live
-//! system.
+//! Finds the recorded result for a live call: the earliest unused effect of the
+//! same operation, kind, and call key. A call with no match is a divergence:
+//! replay never uses a live system.
 
 use std::collections::{HashMap, HashSet};
 
@@ -12,15 +9,14 @@ use serde_json::{Value, json};
 
 use crate::compare::{json_differences, shown};
 use crate::redact::mask_match::with_recorded_masks;
-use crate::serve::{Divergence, SeededCall, Unrecorded, is_ordered_state_call};
+use crate::serve::{Divergence, SeededCall, is_ordered_state_call};
 
 pub struct Matcher {
     operations: HashMap<OperationId, Vec<Slot>>,
     /// The name of each operation other than the target, for divergences.
     names: HashMap<OperationId, String>,
-    /// Seeded replay: database work runs live, so drivers read the clock a
-    /// different number of times. An extra clock read repeats the latest
-    /// recorded value of that clock in the operation.
+    /// Seeded replay: drivers read the clock a different number of times, so
+    /// an extra clock read repeats the latest recorded value in the operation.
     pub seeded: bool,
 }
 
@@ -39,12 +35,11 @@ impl Matcher {
                 .effects
                 .iter()
                 .filter(|e| !(e.answered && state(e)));
-            let effects = effects.cloned();
-            let slots = effects.map(|effect| Slot {
-                effect,
+            let slot = |effect: &Effect| Slot {
+                effect: effect.clone(),
                 used: false,
-            });
-            (operation.id.clone(), slots.collect())
+            };
+            (operation.id.clone(), effects.map(slot).collect())
         };
         let operations = capture.operations().map(slots).collect();
         let others = capture.operations().filter(|op| op.id != capture.target.id);
@@ -57,9 +52,8 @@ impl Matcher {
     }
 
     /// The recorded position and result for `call`, or the divergence reason.
-    /// The reason names an operation that is not the target, for example
-    /// `h0 (POST /signup): clock wall`. Seeded replay runs operations at the
-    /// same time, so only the matcher knows which one diverged.
+    /// Seeded replay runs operations at the same time, so the reason names an
+    /// operation that is not the target: `h0 (POST /signup): clock wall`.
     pub fn answer(&mut self, operation: &OperationId, call: &Call) -> Result<(u32, Value), String> {
         let answer = self.find(operation, call);
         answer.map_err(|reason| match self.names.get(operation) {
@@ -115,12 +109,10 @@ impl Matcher {
     }
 }
 
-/// Seeded replay: the first live database or cache call of a driven
-/// operation that the recording does not hold, named as strict replay names
-/// a divergence. Seeded replay runs these calls live, so a later stop can
-/// come from this one: in trial 11 a changed cache write in the prefix made
-/// a later read `incomplete`, and the output named only that read. An
-/// answered read is not in the recording by design, so it does not count.
+/// Seeded replay: the first live state call of a driven operation that the
+/// recording does not hold. A later stop can come from it (trial 11: a changed
+/// cache write in the prefix made a later read `incomplete`). An answered read
+/// is not in the recording by design, so it does not count.
 pub fn first_left(capture: &Capture, calls: &[SeededCall]) -> Option<Divergence> {
     let mut matcher = Matcher::new(capture);
     let effects = capture.operations().flat_map(|op| &op.effects);
@@ -134,25 +126,17 @@ pub fn first_left(capture: &Capture, calls: &[SeededCall]) -> Option<Divergence>
             && !answered.contains(c.call.key().as_str())
     });
     driven.find_map(|seeded| {
-        let reason = matcher.answer(&seeded.operation_id, &seeded.call).err()?;
-        let unrecorded = Some(Unrecorded {
-            operation: seeded.operation_id.clone(),
-            call: seeded.call.clone(),
-            table: None,
-        });
-        Some(Divergence { reason, unrecorded })
+        let (operation, call) = (&seeded.operation_id, &seeded.call);
+        let reason = matcher.answer(operation, call).err()?;
+        Some(Divergence::at(reason, operation, call, None))
     })
 }
 
-/// A recorded mask in a database parameter, a cache argument, or a JSON
-/// body of an outbound request matches any live value that redaction masks
-/// (`matches_mask`): a string, or a card number that became a string mask.
-/// A mask inside recorded JSON text matches any live value at its place.
-/// The app can make the value itself from recorded randomness (a reset
-/// code), from the recorded clock (a time that passes the Luhn check), or
-/// from a constant that a rule hides in JSON text, so replay holds the real
-/// value where the recording holds its mask. Every other value must be
-/// equal, because the call key of the result must be the recorded one.
+/// A recorded mask in a database parameter, a cache argument, or an outbound
+/// JSON body matches any live value that redaction masks. The app can make the
+/// value itself from recorded randomness, the recorded clock, or a constant,
+/// so replay holds the real value where the recording holds its mask. Every
+/// other value must be equal, so the call key is the recorded one.
 fn masked_match(recorded: &Effect, live: &Call) -> bool {
     let list = |masks: &[Value], values: &[Value]| {
         if masks.len() != values.len() {

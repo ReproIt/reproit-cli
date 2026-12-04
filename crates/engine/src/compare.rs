@@ -1,10 +1,6 @@
-//! Compares a replayed outcome with the expected one and gives a verdict.
-//!
-//! A failure capture asks "does the bug still happen?": `fixed`,
-//! `still_fails`, or `different_failure`. A success capture asks "did the
-//! behavior change by accident?": `same` or `changed`. A failure that was
-//! kept after its fix has a non-failure expected outcome, so it is also a
-//! positive check: a later wrong success is `changed`.
+//! The verdict of one replay. A failure gives `fixed`, `still_fails`, or
+//! `different_failure`. A success gives `same` or `changed`. A failure kept
+//! after its fix expects a non-failure, so a later wrong success is `changed`.
 
 use reproit_record::config::IgnoreRule;
 use reproit_record::effect::is_secret_header;
@@ -17,10 +13,9 @@ use crate::redact::Redactor;
 use crate::redact::mask_match::matches_mask;
 use crate::serve::{Divergence, Unrecorded};
 
-/// Headers that depend on the connection, on the wall clock of the server
-/// framework, or only on the body. The body is compared anyway. A framework
-/// can add `content-length` outside the layer that records, and Express
-/// computes `etag` over the unredacted body in record mode.
+/// Headers that depend on the connection, the server clock, or only on the
+/// body, which is compared anyway. A framework can add `content-length` outside
+/// the recording layer, and Express computes `etag` over the unredacted body.
 pub(crate) const TRANSPORT_HEADERS: &[&str] = &[
     "date",
     "connection",
@@ -135,10 +130,9 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
     }
 }
 
-/// A prefix operation that diverged ran only up to its new call, so the
-/// state it leaves can differ from the recording. Only a verdict that this
-/// cannot fake stands: the same failure again, or the same success. Any
-/// other verdict could come from the missing state, so it is `diverged`.
+/// A prefix operation that diverged leaves state that can differ from the
+/// recording. Only the verdicts it cannot fake (the same failure, the same
+/// success) stand. Any other verdict becomes `diverged`.
 fn after_prefix_divergence(comparison: Comparison, reason: &str) -> Comparison {
     let note = format!("a prefix operation diverged and was ended: {reason}");
     match comparison.verdict {
@@ -211,9 +205,9 @@ fn failure_verdict(same: bool) -> Verdict {
     }
 }
 
-/// The input is rejected now: no route or job handler takes it, or a
-/// success capture's request no longer validates. A 404 from a handler is an
-/// ordinary outcome, because a fix can return it.
+/// The input is rejected now: no handler takes it, or a success capture's
+/// request no longer validates. A 404 from a handler is an ordinary outcome,
+/// because a fix can return it.
 fn stale_reason(capture: &Capture, actual: &Outcome, handled: bool) -> Option<String> {
     let recorded = capture.target.outcome.status;
     (actual.status != recorded).then_some(())?;
@@ -237,11 +231,9 @@ pub fn masker(capture: &Capture) -> Option<&'static Redactor> {
     (key.is_some() && key == redactor.key_id()).then_some(redactor)
 }
 
-/// The first difference between two outcomes after the ignore rules, or
-/// `None` when they are the same. A recorded mask is read by `matches_mask`:
-/// with `masker`, it is compared with the mask of the replayed value.
-/// Without it, a mask hides the recorded value, so any string, or any card
-/// number that redaction masks to a string, matches it (decision 158).
+/// The first difference between two outcomes after the ignore rules. With
+/// `masker` a recorded mask is compared with the mask of the replayed value.
+/// Without it, any value that redaction masks matches it (decision 158).
 pub fn difference(
     expected: &Outcome,
     actual: &Outcome,
@@ -293,9 +285,8 @@ pub fn difference(
     }
 }
 
-/// Every path where `before` and `after` differ, depth first in key order,
-/// with the value on each side. A missing field is `None`. Arrays of
-/// different lengths differ as a whole.
+/// Every path where `before` and `after` differ, depth first in key order. A
+/// missing field is `None`. Arrays of different lengths differ as a whole.
 pub(crate) fn json_differences<'a>(
     path: &str,
     before: Option<&'a Value>,

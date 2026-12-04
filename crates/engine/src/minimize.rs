@@ -1,19 +1,14 @@
-//! Shrinks a capture while it still reproduces.
-//!
-//! Delta debugging removes parts and keeps a removal only when the replay
-//! still gives the same failure. It works on the prefix operations and on the
-//! JSON fields of the target body. The caller supplies the replay test and a
-//! replay budget. A step whose replay diverges counts as "does not
-//! reproduce", so it is rejected.
+//! Shrinks a capture while it still reproduces: delta debugging over the
+//! prefix operations and the JSON fields of the target body. A step whose
+//! replay diverges does not reproduce.
 
 use reproit_record::{Capture, Operation, OperationKind};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-/// The smallest subset of `items` for which `reproduces` stays true, found
-/// with delta debugging (complements only). Each call of `reproduces` uses one
-/// unit of `budget`. When the budget runs out the best subset so far is
-/// returned.
+/// The smallest subset of `items` for which `reproduces` stays true (delta
+/// debugging, complements only). Each call uses one unit of `budget`. When it
+/// runs out, the best subset so far is returned.
 pub fn ddmin<T: Clone>(
     items: &[T],
     budget: &mut usize,

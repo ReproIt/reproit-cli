@@ -1,11 +1,7 @@
-//! Root cause: what is different about failing requests. It reads only
-//! stored captures and does no replay.
-//!
-//! A capture becomes a list of leaves, one field and one JSON value each:
-//! input fields first, then the target's effects. An effect is named by its
-//! shape and by its occurrence of that shape, so the same call aligns across
-//! captures when its values differ. Masks compare by their text and show as
-//! `<redacted>`.
+//! Root cause from stored captures: what differs about failing requests. A
+//! capture becomes leaves (field, JSON value): input, then effects named by
+//! shape and occurrence, so the same call aligns across captures. Masks compare
+//! by their text and show as `<redacted>`.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
