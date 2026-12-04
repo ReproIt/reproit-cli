@@ -15,14 +15,14 @@ You learn six commands: `init`, `bugs`, `fix`, `keep`, `check`, and `remove`.
 ## Install
 
 ```sh
-npm install @reproit/sdk          # Node.js 22.18 or later: Express, Fastify
-cargo install --git https://github.com/ReproIt/reproit-cli reproit-cli   # Rust: Axum
+npm install @reproit/sdk      # Node.js 22.18+ app (Express, Fastify): `npx reproit`
+npm install -g @reproit/sdk   # Rust app (Axum) or the quickstart: `reproit`
 ```
 
-npm installs the engine and the `npx reproit` command for your platform
-only (Linux, macOS, Windows), with no Rust toolchain. Until the first release
-is on npm, add `--registry <url>` with your team's registry. The Rust crate
-is not on crates.io yet.
+npm ships the `reproit` command for Linux, macOS, and Windows, with no Rust
+toolchain. `reproit --version` names the build. Until the first release is on
+npm, add `--registry <url>` with your team's registry. A Rust app gets the
+`reproit` crate from git: `reproit init` adds it to `Cargo.toml`.
 
 ## Quickstart
 
@@ -35,11 +35,15 @@ cd examples/quickstart
 docker compose up -d --wait          # Postgres on a free local port
 export DATABASE_URL="postgres://postgres:quickstart@$(docker compose port db 5432)/postgres"
 # Writes the sink and a public key in reproit.toml, and prints the private key once.
-reproit init --yes --sink "dir://$PWD/captures" | tee init.log
+# `tee -a` keeps that key in the git-ignored init.log, so a second run finds it.
+reproit init --yes --sink "dir://$PWD/captures" | tee -a init.log
 eval "$(grep '^export REPROIT_PRIVATE_KEY=' init.log)"
 cargo build -q -p quickstart
 ../../target/debug/quickstart &
-curl -sSw "\n" --retry 5 --retry-connrefused --json '{"code":"SAVE10","amount":100}' localhost:8080/price
+# Waits up to 30 s until the app listens. No request reaches it before then.
+curl -sw "\n" --retry 30 --retry-delay 1 --retry-connrefused \
+  --json '{"code":"SAVE10","amount":100}' localhost:8080/price \
+  || { echo "the app did not answer on port 8080 in 30 s" >&2; false; }
 curl -sSw "\n" --json '{"code":"LEGACY","amount":100}' localhost:8080/price   # no discount: a panic, 500
 kill $! && wait $!
 ```
@@ -98,7 +102,7 @@ the clippy ban list reports. Then `cargo clippy` reports each new bypass.
 
 | Instead of | Use |
 |---|---|
-| `sqlx::PgPool`, `query`, `query_as`, `PgRow` | `reproit::sqlx::...` with the same names |
+| `sqlx::PgPool`, `query`, `query_as`, `query_scalar` | `reproit::sqlx::...` with the same names. Rows stay `sqlx::postgres::PgRow`. |
 | `redis::Client`, `redis::cmd` | `reproit::redis::Client`, `reproit::redis::cmd` |
 | `reqwest::Client`, `std::env::var` | `reproit::http::Client`, `reproit::env::var` |
 | `SystemTime::now`, `Instant::now`, `chrono::Utc::now` | `reproit::time::now`, `reproit::time::Instant::now`, `reproit::time::utc` |

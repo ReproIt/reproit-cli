@@ -6,7 +6,7 @@ import { test } from "node:test";
 
 import { tempDir } from "./project.ts";
 
-import { binary, packageDir, platform, PLATFORMS } from "../src/platform.ts";
+import { binary, missingPackage, packageDir, platform, PLATFORMS } from "../src/platform.ts";
 
 const exe = process.platform === "win32" ? ".exe" : "";
 
@@ -52,19 +52,15 @@ void test("the platform package is found from the SDK's own location", () => {
   assert.equal(packageDir("linux-sparc-gnu", resolve), undefined);
 });
 
-void test("a missing platform package gives one error that names the platform and the fix", () => {
+void test("a missing platform package gives one error that names the package and the fix", () => {
   const empty = tempDir("reproit-platform-");
-  assert.throws(() => binary("addon", empty, undefined), (error: Error) => {
-    assert.equal(
-      error.message,
-      `@reproit/sdk cannot find its engine addon for ${platform()}: the package ` +
-        `@reproit/sdk-${platform()} is not installed. npm skips it when optional dependencies ` +
-        "are omitted, or when node_modules comes from another platform. " +
-        "Run npm install --include=optional in this project.",
-    );
-    return true;
-  });
-  assert.throws(() => binary("cli", empty, undefined), /cannot find its reproit CLI for /);
+  for (const kind of ["addon", "cli"] as const) {
+    assert.throws(() => binary(kind, empty, undefined), (error: Error) => {
+      assert.equal(error.message, missingPackage(platform()));
+      assert.match(error.message, new RegExp(`npm install --save-optional @reproit/sdk-${platform()}@`));
+      return true;
+    });
+  }
 });
 
 void test("a platform package without the file says to install again", () => {

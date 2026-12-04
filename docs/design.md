@@ -119,7 +119,7 @@ writes bans only for crates in `Cargo.toml` and `std`.
 |---|---|---|
 | Inbound HTTP | `axum::serve`, `tokio::net::TcpListener::bind` | `reproit::serve`, `reproit::net::TcpListener::bind`, and `reproit::Layer` |
 | Outbound HTTP | `reqwest::Client::execute`, `RequestBuilder::send`, `reqwest::get`, and the `reqwest` client types | `reproit::http::Client` |
-| Database | `sqlx` pool connect and query functions | `reproit::sqlx::PgPool`, `query`, `query_as`, `raw_sql` |
+| Database | `sqlx` pool connect and query functions | `reproit::sqlx::PgPool`, `query`, `query_as`, `query_scalar`, `raw_sql` |
 | Redis | `redis::Client::open`, `redis::cmd` | `reproit::redis::Client`, `reproit::redis::cmd` |
 | Clock | `SystemTime::now`, `Instant::now`, `chrono::Utc::now`, `chrono::Local::now` | `reproit::time` |
 | Randomness | `rand::random`, `rand::rng`, `rand::thread_rng`, `getrandom::fill`, `OsRng`, `ThreadRng`, `Uuid::new_v4` | `reproit::rand`, `reproit::uuid` |
@@ -127,6 +127,16 @@ writes bans only for crates in `Cargo.toml` and `std`.
 | Tasks | `tokio::spawn` | `reproit::spawn` |
 | Environment | `std::env::var`, `var_os` | `reproit::env` |
 | Secret crypto | `jsonwebtoken::encode` and `decode`, `argon2` hash and verify | `reproit::crypto` |
+
+Rows from `reproit::sqlx` are `sqlx::postgres::PgRow`, and `query_as` and
+`query_scalar` take `sqlx::FromRow`, so app code that decodes with tuples,
+`FromRow`, or `Row::get` compiles with no change. A wrong row type is a
+compiler error, which `init` reports. A query records the name and type OID
+of each column as `fields`, in the form of the TypeScript SDK. In replay,
+`sqlx` gets the recorded rows from a server in the app that answers one
+query over the wire protocol. Its socket is in the replay directory, and on
+Windows it is a loopback socket inside the same AppContainer. A capture with
+no `fields`, or with two columns of one name, fails replay with the reason.
 
 Also in the SDK:
 
@@ -541,7 +551,8 @@ Environment variables:
    a minimal environment: `PATH`, `HOME`, the temp and locale variables, and
    the Windows system variables.
 2. The SDK opens two connections to the socket: an effects channel and a
-   control channel. The app opens no other socket. `serve` and
+   control channel. The app opens no other socket, except the `sqlx` row
+   server of "Rust SDK", which only the app itself reaches. `serve` and
    `TcpListener::bind` bind nothing in replay. The CLI sends each recorded
    request over the control channel, and the app handles it in-process.
 3. The engine serves the startup operation, then the prefix, then the
@@ -780,7 +791,9 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
   prints the line to add.
 - **Keys:** `init` makes the seal key pair and writes the public key. It
   prints the private key once and a new `REPROIT_REDACT_KEY`. Run again, it
-  keeps existing keys unless `--rotate-key` is given.
+  changes no key and no file, exits 0, and says that the first run printed
+  the private key once and saved it nowhere, and that `--rotate-key` makes a
+  new pair.
 - **Sink test:** `init` takes the sink from `--sink`, or asks on a terminal.
   It writes, reads, lists, and deletes one sealed test object, opens it, and
   prints the result of each step. It sets or prints the lifecycle rule.
@@ -799,14 +812,23 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
   macOS x64 and arm64, Windows x64). An install never compiles Rust.
 - When the SDK cannot find its platform package, it logs one error that
   names the missing package and the fix, and stays off. `init --check`
-  fails.
-- Every publish has a new version. A version is never published twice.
-  `reproit --version` prints the build ID. npm and cargo give the same
-  build.
+  fails. The fix is `npm install --save-optional <package>@<version>`, a
+  commit of `package.json` and `package-lock.json`, and an install without
+  `--omit=optional`. The launcher prints the same error and exits 1.
+- Every publish has a new version, `0.1.0-dev.<UTC YYYYMMDDHHMMSS>`, chosen
+  once per build. A version is never published twice: `registry.sh publish`
+  stops before any upload when one of the versions exists. `reproit
+  --version` prints `reproit <version> (build <commit>)`. npm and cargo give
+  the same build.
+- npm is the one way to get the CLI: `npx reproit` in a Node.js app, and
+  `npm install -g @reproit/sdk` for a Rust app. A Rust app gets the
+  `reproit` crate from git, and `init` adds it.
 - The README is the complete guide for a new user, at most 300 lines. Its
   "Quickstart" runs with no cloud: `examples/quickstart`, a `dir` sink, and
   one planted bug, through `init`, `bugs`, `fix`, `keep`, and `check`.
-  `examples/quickstart-test.sh` runs it as written.
+  `examples/quickstart-test.sh` runs it as written, twice in one copy. The
+  first request waits up to 30 s for the app to listen, with no error for
+  each try.
 
 ## Agent tools
 
@@ -1054,7 +1076,7 @@ A release is ready when all of these pass on the final source:
 Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 14 rejected the release. Next, in order:
 
-1. **Trial 15 fixes:** unique versions per publish, one CLI build, a loud
+1. **Done (decision 195): trial 15 fixes:** unique versions per publish, one CLI build, a loud
    error for a missing platform package, card expiry and CVC rules, `sqlx`
    wrappers that return the library's own row types, `init` that keeps
    existing keys, and a quickstart that waits for the app.

@@ -21,7 +21,7 @@ export function launch(args: string[], findCli: () => string = () => binary("cli
   try {
     cli = findCli();
   } catch (error) {
-    console.error(`reproit: ${(error as Error).message}`);
+    console.error(`reproit: error: ${(error as Error).message}`);
     process.exit(1);
   }
   if (process.platform !== "win32") {

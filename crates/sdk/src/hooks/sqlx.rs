@@ -1,13 +1,16 @@
 //! Postgres through `sqlx`. Replaces `sqlx::PgPool`, `sqlx::query`,
-//! `sqlx::query_as`, and `sqlx::raw_sql`. Names and paths mirror `sqlx`, so
-//! `reproit init` only changes paths (`sqlx::postgres::PgRow` becomes
-//! `reproit::sqlx::postgres::PgRow`).
+//! `sqlx::query_as`, `sqlx::query_scalar`, and `sqlx::raw_sql`. Names, paths,
+//! and row types are those of `sqlx`, so `reproit init` only changes paths.
+//! Rows are `sqlx::postgres::PgRow` and decode with `sqlx::FromRow`, tuples,
+//! and `Row::get`, so app code that compiles against `sqlx` compiles here
+//! with no change (trial 15).
 //!
-//! Each query records its SQL, its parameters, and its rows as JSON. The app
-//! gets rows from that JSON in every mode, so record and replay run the same
-//! code: `PgRow::get` and `query_as` decode with `serde`, not with `sqlx`
-//! types. In replay no socket is opened. In a seeded replay the pool goes to
-//! the seeded Postgres, and each query runs live.
+//! Each query records its SQL, its parameters, its rows as JSON, and the name
+//! and type OID of each column (`fields`, as the TypeScript SDK records
+//! them). In record mode the app gets the live rows. In replay no database is
+//! opened: `wire` gives the recorded rows to `sqlx` over a socket in the app,
+//! so they are `PgRow`s that decode the same way. In a seeded
+//! replay the pool goes to the seeded Postgres, and each query runs live.
 //!
 //! A result also gets the origin of each column (`origins`) and the server
 //! version (`server_version_num`), so seeded replay can put the recorded rows
@@ -15,18 +18,22 @@
 
 use std::collections::HashMap;
 use std::marker::PhantomData;
+use std::path::Path;
 use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use reproit_record::{Call, System};
-use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 pub use sqlx::Postgres;
+pub use sqlx::postgres::PgRow;
 use sqlx::postgres::{PgArguments, PgColumn, PgConnectOptions};
-use sqlx::{Column, Row, TypeInfo};
+use sqlx::{Column, TypeInfo};
+pub use sqlx::{FromRow, Row};
 
 use crate::mode::{self, HookError, Seeded};
+
+mod wire;
 
 /// A Postgres pool. In replay it has no connection.
 #[derive(Clone, Debug)]
@@ -66,6 +73,13 @@ impl Error {
             },
         }
     }
+
+    fn without_code(message: String) -> Error {
+        Error {
+            code: None,
+            message,
+        }
+    }
 }
 
 fn error_json(error: &sqlx::Error) -> Value {
@@ -78,7 +92,8 @@ fn error_json(error: &sqlx::Error) -> Value {
 
 /// The `sqlx::postgres` names.
 pub mod postgres {
-    pub use super::{PgPool, PgPoolOptions, PgQueryResult, PgRow};
+    pub use super::{PgPool, PgPoolOptions, PgQueryResult};
+    pub use sqlx::postgres::PgRow;
 }
 
 impl PgPool {
@@ -231,8 +246,9 @@ pub fn raw_sql(sql: &str) -> Query {
     }
 }
 
-/// A statement whose rows decode into `O` with `serde`, like `sqlx::query_as`
-/// with `FromRow`. `DB` is always `Postgres`, as in `query_as::<_, O>`.
+/// A statement whose rows decode into `O` with `sqlx::FromRow`, as in
+/// `sqlx::query_as`: a tuple or a `#[derive(FromRow)]` struct. `DB` is always
+/// `Postgres`, as in `query_as::<_, O>`.
 pub fn query_as<DB, O>(sql: &str) -> QueryAs<DB, O> {
     QueryAs {
         query: query(sql),
@@ -244,6 +260,14 @@ pub struct QueryAs<DB, O> {
     query: Query,
     row: PhantomData<fn() -> (DB, O)>,
 }
+
+/// A statement whose rows give the first column as `O`, as in
+/// `sqlx::query_scalar`.
+pub fn query_scalar<DB, O>(sql: &str) -> QueryScalar<DB, O> {
+    QueryScalar(query_as(sql))
+}
+
+pub struct QueryScalar<DB, O>(QueryAs<DB, (O,)>);
 
 /// The result of `execute`.
 #[derive(Clone, Copy, Debug)]
@@ -257,31 +281,13 @@ impl PgQueryResult {
     }
 }
 
-/// One row: column names to recorded JSON values.
-#[derive(Clone, Debug, serde::Deserialize)]
-#[serde(transparent)]
-pub struct PgRow(Map<String, Value>);
-
-impl PgRow {
-    /// The column decoded with `serde`. It panics when the column is missing
-    /// or does not fit `T`, like `sqlx::Row::get`.
-    pub fn get<T: DeserializeOwned, I: AsRef<str>>(&self, column: I) -> T {
-        self.try_get(column)
-            .unwrap_or_else(|error| panic!("{error}"))
-    }
-
-    pub fn try_get<T: DeserializeOwned, I: AsRef<str>>(&self, column: I) -> Result<T, Error> {
-        let column = column.as_ref();
-        let message = |reason: String| Error {
-            code: None,
-            message: format!("column {column}: {reason}"),
-        };
-        let value = self
-            .0
-            .get(column)
-            .ok_or_else(|| message("not in the row".into()))?;
-        T::deserialize(value).map_err(|error| message(error.to_string()))
-    }
+/// What a query gave the app: the live rows, or in replay the recorded result.
+enum Fetched {
+    Live {
+        rows: Vec<PgRow>,
+        rows_affected: u64,
+    },
+    Recorded(Value),
 }
 
 impl Query {
@@ -292,30 +298,38 @@ impl Query {
     }
 
     pub async fn execute(self, pool: &PgPool) -> Result<PgQueryResult, Error> {
-        let result = self.run(pool, false).await?;
-        let rows_affected = result["rows_affected"].as_u64().unwrap_or_default();
+        let rows_affected = match self.run(pool, false).await? {
+            Fetched::Live { rows_affected, .. } => rows_affected,
+            Fetched::Recorded(result) => result["rows_affected"].as_u64().unwrap_or_default(),
+        };
         Ok(PgQueryResult { rows_affected })
     }
 
     pub async fn fetch_all(self, pool: &PgPool) -> Result<Vec<PgRow>, Error> {
-        self.rows(pool).await
+        match self.run(pool, true).await? {
+            Fetched::Live { rows, .. } => Ok(rows),
+            Fetched::Recorded(result) => {
+                // The replay socket is in the replay directory, the one place
+                // where the sandbox allows a socket.
+                let socket = mode::replay_socket().map(|(socket, _)| socket);
+                let dir = socket
+                    .as_deref()
+                    .and_then(Path::parent)
+                    .ok_or_else(|| Error::without_code("replay rows: no replay socket".into()))?;
+                wire::rows(&result, dir).await.map_err(Error::without_code)
+            }
+        }
     }
 
     pub async fn fetch_optional(self, pool: &PgPool) -> Result<Option<PgRow>, Error> {
-        Ok(self.rows(pool).await?.into_iter().next())
+        Ok(self.fetch_all(pool).await?.into_iter().next())
     }
 
     pub async fn fetch_one(self, pool: &PgPool) -> Result<PgRow, Error> {
-        one(self.rows(pool).await?)
+        one(self.fetch_all(pool).await?)
     }
 
-    async fn rows<T: DeserializeOwned>(self, pool: &PgPool) -> Result<Vec<T>, Error> {
-        let result = self.run(pool, true).await?;
-        let rows = result["rows"].as_array().cloned().unwrap_or_default();
-        rows.into_iter().map(decode_row).collect()
-    }
-
-    async fn run(self, pool: &PgPool, want_rows: bool) -> Result<Value, Error> {
+    async fn run(self, pool: &PgPool, want_rows: bool) -> Result<Fetched, Error> {
         let call = || Call::Database {
             system: System::Postgres,
             sql: self.sql.clone(),
@@ -325,12 +339,11 @@ impl Query {
             let Some(inner) = &pool.inner else {
                 return Err(json!({ "code": null, "message": "pool has no connection" }));
             };
-            let (mut result, rows) = if self.raw {
+            let (rows, rows_affected) = if self.raw {
                 let done = sqlx::raw_sql(&self.sql).execute(inner).await;
-                let done = done.map_err(|e| error_json(&e))?;
                 (
-                    json!({ "rows": [], "rows_affected": done.rows_affected() }),
                     Vec::new(),
+                    done.map_err(|e| error_json(&e))?.rows_affected(),
                 )
             } else {
                 let mut query = sqlx::query(&self.sql);
@@ -339,27 +352,44 @@ impl Query {
                 }
                 if want_rows {
                     let rows = query.fetch_all(inner).await.map_err(|e| error_json(&e))?;
-                    let json: Vec<Value> = rows.iter().map(row_json).collect::<Result<_, _>>()?;
-                    (json!({ "rows": json, "rows_affected": rows.len() }), rows)
+                    let count = rows.len() as u64;
+                    (rows, count)
                 } else {
                     let done = query.execute(inner).await.map_err(|e| error_json(&e))?;
-                    (
-                        json!({ "rows": [], "rows_affected": done.rows_affected() }),
-                        Vec::new(),
-                    )
+                    (Vec::new(), done.rows_affected())
                 }
             };
+            let json: Vec<Value> = rows.iter().map(row_json).collect::<Result<_, _>>()?;
+            let mut result = json!({ "rows": json, "rows_affected": rows_affected });
             // sqlx gives the row description only with a row, so a result
-            // with no rows has no origins to name.
+            // with no rows has no fields or origins to name.
             let columns = rows.first().map_or(&[][..], Row::columns);
+            if !columns.is_empty() {
+                result["fields"] = columns.iter().map(field_json).collect();
+            }
             add_origins(inner, columns, &mut result).await;
-            Ok(result)
+            Ok((
+                result,
+                Fetched::Live {
+                    rows,
+                    rows_affected,
+                },
+            ))
         };
-        mode::effect(call, live).await.map_err(Error::from_hook)
+        mode::effect_with(call, live, Fetched::Recorded)
+            .await
+            .map_err(Error::from_hook)
     }
 }
 
-impl<DB, O: DeserializeOwned> QueryAs<DB, O> {
+/// `{name, dataTypeID}`, the form of the TypeScript SDK. Replay needs the
+/// type OID to give each value to `sqlx` with its recorded type.
+fn field_json(column: &PgColumn) -> Value {
+    let oid = column.type_info().oid().map(|oid| oid.0);
+    json!({ "name": column.name(), "dataTypeID": oid })
+}
+
+impl<DB, O> QueryAs<DB, O> {
     #[must_use]
     pub fn bind(mut self, value: impl Into<Param>) -> QueryAs<DB, O> {
         self.query = self.query.bind(value);
@@ -367,32 +397,55 @@ impl<DB, O: DeserializeOwned> QueryAs<DB, O> {
     }
 }
 
-impl<O: DeserializeOwned> QueryAs<Postgres, O> {
+impl<O: for<'r> FromRow<'r, PgRow>> QueryAs<Postgres, O> {
     pub async fn fetch_all(self, pool: &PgPool) -> Result<Vec<O>, Error> {
-        self.query.rows(pool).await
+        let rows = self.query.fetch_all(pool).await?;
+        rows.iter().map(decode).collect()
     }
 
     pub async fn fetch_optional(self, pool: &PgPool) -> Result<Option<O>, Error> {
-        Ok(self.query.rows(pool).await?.into_iter().next())
+        let row = self.query.fetch_optional(pool).await?;
+        row.as_ref().map(decode).transpose()
     }
 
     pub async fn fetch_one(self, pool: &PgPool) -> Result<O, Error> {
-        one(self.query.rows(pool).await?)
+        decode(&self.query.fetch_one(pool).await?)
+    }
+}
+
+impl<DB, O> QueryScalar<DB, O> {
+    #[must_use]
+    pub fn bind(self, value: impl Into<Param>) -> QueryScalar<DB, O> {
+        QueryScalar(self.0.bind(value))
+    }
+}
+
+impl<O> QueryScalar<Postgres, O>
+where
+    (O,): for<'r> FromRow<'r, PgRow>,
+{
+    pub async fn fetch_all(self, pool: &PgPool) -> Result<Vec<O>, Error> {
+        let rows = self.0.fetch_all(pool).await?;
+        Ok(rows.into_iter().map(|(value,)| value).collect())
+    }
+
+    pub async fn fetch_optional(self, pool: &PgPool) -> Result<Option<O>, Error> {
+        Ok(self.0.fetch_optional(pool).await?.map(|(value,)| value))
+    }
+
+    pub async fn fetch_one(self, pool: &PgPool) -> Result<O, Error> {
+        Ok(self.0.fetch_one(pool).await?.0)
     }
 }
 
 fn one<T>(rows: Vec<T>) -> Result<T, Error> {
-    rows.into_iter().next().ok_or_else(|| Error {
-        code: None,
-        message: "no rows returned".into(),
-    })
+    rows.into_iter()
+        .next()
+        .ok_or_else(|| Error::without_code("no rows returned".into()))
 }
 
-fn decode_row<T: DeserializeOwned>(row: Value) -> Result<T, Error> {
-    serde_json::from_value(row).map_err(|error| Error {
-        code: None,
-        message: format!("row does not fit the target type: {error}"),
-    })
+fn decode<O: for<'r> FromRow<'r, PgRow>>(row: &PgRow) -> Result<O, Error> {
+    O::from_row(row).map_err(|error| Error::without_code(error.to_string()))
 }
 
 /// Adds `server_version_num` and `origins` to a live result. Off mode skips

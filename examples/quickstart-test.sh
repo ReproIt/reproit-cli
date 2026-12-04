@@ -11,6 +11,9 @@
 #    of that block must have WORD (`still_fails` or `fixed`).
 # 4. Run the blocks with `set -euo pipefail`, so the test fails when a step
 #    fails, also the final `reproit check`.
+# 5. Put the planted bug back and run the blocks again in the same copy, as a
+#    user who runs the quickstart twice. The second init must keep the keys
+#    and every file that it wrote.
 #
 # Needs Docker, curl 7.82 or later, perl, and GNU timeout. The quickstart uses
 # the compose project reproit-quickstart and port 8080: the test stops when
@@ -97,15 +100,7 @@ grep -q ' fixed$' "$WORK/expect.txt" || fail "the quickstart expects no fixed"
 printf 'echo "@@quickstart done@@"\n' >> "$WORK/run.sh"
 pass "read $blocks blocks and $(wc -l < "$WORK/expect.txt" | tr -d ' ') expected verdicts"
 
-# --- 4. Run them ------------------------------------------------------------------
-STARTED_DB=1
-set +e
-(cd "$COPY" && timeout "$RUN_LIMIT_S" bash -euo pipefail "$WORK/run.sh") 2>&1 | tee "$WORK/run.log"
-status="${PIPESTATUS[0]}"
-set -e
-[ "$status" = 0 ] || fail "the quickstart stopped with exit code $status"
-grep -q '^@@quickstart done@@$' "$WORK/run.log" || fail "the quickstart did not reach its end"
-
+# --- 4. Run them twice in the same copy ----------------------------------------------
 # The output of one block: the lines after its marker, up to the next marker.
 block_output() {
   awk -v want="@@quickstart block $1@@" '
@@ -113,9 +108,35 @@ block_output() {
     on { print }
   ' "$WORK/run.log"
 }
-while read -r block word; do
-  block_output "$block" | grep -qw -- "$word" \
-    || fail "block $block printed no $word"
-  pass "block $block printed $word"
-done < "$WORK/expect.txt"
-pass "the README quickstart ran as written, and reproit check passed"
+run_blocks() {
+  STARTED_DB=1
+  set +e
+  (cd "$COPY" && timeout "$RUN_LIMIT_S" bash -euo pipefail "$WORK/run.sh") 2>&1 \
+    | tee "$WORK/run.log"
+  status="${PIPESTATUS[0]}"
+  set -e
+  [ "$status" = 0 ] || fail "run $1: the quickstart stopped with exit code $status"
+  grep -q '^@@quickstart done@@$' "$WORK/run.log" || fail "run $1: the quickstart did not end"
+  while read -r block word; do
+    block_output "$block" | grep -qw -- "$word" \
+      || fail "run $1: block $block printed no $word"
+    pass "run $1: block $block printed $word"
+  done < "$WORK/expect.txt"
+}
+# The files that init writes or edits. A second init must keep them byte for byte.
+init_files() {
+  (cd "$COPY" && git ls-files -z --cached --others --exclude-standard -- \
+    Cargo.toml examples/quickstart ':!examples/quickstart/src/main.rs' \
+    ':!examples/quickstart/reproit' \
+    | xargs -0 sha256sum)
+}
+
+run_blocks 1
+init_files > "$WORK/init-files.txt"
+# Trial 15 ran the quickstart again in the same clone, and the second init
+# printed no private key. Put the planted bug back and run it again.
+git -C "$COPY" checkout -q -- examples/quickstart/src/main.rs
+run_blocks 2
+init_files | diff "$WORK/init-files.txt" - || fail "the second init changed a file"
+pass "the second run kept the keys and every file that init wrote"
+pass "the README quickstart ran twice as written, and reproit check passed"

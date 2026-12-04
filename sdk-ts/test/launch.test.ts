@@ -26,7 +26,7 @@ void test("with the CLI missing, every command fails with the message", () => {
   for (const args of [["check"], ["run", "--", "node"], []]) {
     const result = run(args);
     assert.equal(result.status, 1, args.join(" "));
-    assert.equal(result.stderr, `reproit: ${MISSING}\n`);
+    assert.equal(result.stderr, `reproit: error: ${MISSING}\n`);
   }
 });
 

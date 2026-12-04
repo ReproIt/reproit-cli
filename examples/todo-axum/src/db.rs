@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
-use reproit::sqlx::{Error, PgPool, query, query_as, raw_sql};
+use reproit::sqlx::{Error, PgPool, query, query_as, query_scalar, raw_sql};
 use serde::{Deserialize, Serialize};
+use sqlx::{FromRow, Row};
 
 // Idempotent, so every start can run it against a database that already exists.
 const SCHEMA: &str = "
@@ -47,31 +48,19 @@ const TODO_FLAGS: &str = "SELECT done, archived FROM todos WHERE user_id = $1";
 // subtract.
 const TAKE_STOCK: &str = "UPDATE items SET stock = stock - $1 WHERE id = $2 RETURNING stock"; // BUG E
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, FromRow)]
 pub struct Item {
     pub id: i64,
     pub name: String,
     pub stock: i32,
 }
 
-#[derive(Deserialize)]
 pub struct ItemStock {
     pub id: i64,
     pub stock: i32,
 }
 
-#[derive(Deserialize)]
-struct Stock {
-    stock: i32,
-}
-
-/// `sum` of an empty table is NULL.
-#[derive(Deserialize)]
-struct Total {
-    total: Option<i64>,
-}
-
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, FromRow)]
 pub struct Todo {
     pub id: i64,
     pub title: String,
@@ -79,20 +68,19 @@ pub struct Todo {
     pub created_at: DateTime<Utc>,
 }
 
-#[derive(Deserialize)]
+#[derive(FromRow)]
 pub struct User {
     pub id: i64,
     pub password_hash: String,
 }
 
-#[derive(Deserialize)]
+#[derive(FromRow)]
 pub struct Attachment {
     pub object_key: String,
     pub content_type: Option<String>,
 }
 
 /// Old coupons have no discount: the column allows NULL.
-#[derive(Deserialize)]
 pub struct Coupon {
     pub code: String,
     pub discount: Option<i64>,
@@ -103,24 +91,14 @@ pub struct Counts {
     pub done: i64,
 }
 
-#[derive(Deserialize)]
-struct Id {
-    id: i64,
-}
-
-#[derive(Deserialize)]
+#[derive(FromRow)]
 struct Flags {
     done: bool,
     archived: bool,
 }
 
-#[derive(Deserialize)]
-struct Found {
-    found: bool,
-}
-
 /// What the worker needs to write a notification email.
-#[derive(Deserialize)]
+#[derive(FromRow)]
 pub struct TodoNotice {
     pub email: String,
     pub title: String,
@@ -142,7 +120,7 @@ pub async fn insert_user(
     password_hash: &str,
     created_at: DateTime<Utc>,
 ) -> Result<Option<i64>, Error> {
-    let row = query_as::<_, Id>(
+    query_scalar(
         "INSERT INTO users (email, password_hash, created_at) VALUES ($1, $2, $3) \
          ON CONFLICT (email) DO NOTHING RETURNING id",
     )
@@ -150,15 +128,20 @@ pub async fn insert_user(
     .bind(password_hash)
     .bind(created_at)
     .fetch_optional(pool)
-    .await?;
-    Ok(row.map(|r| r.id))
+    .await
 }
 
+/// A tuple, so the init test covers tuple decoding (trial 15).
 pub async fn find_coupon(pool: &PgPool, code: &str) -> Result<Option<Coupon>, Error> {
-    query_as("SELECT code, discount FROM coupons WHERE code = $1")
-        .bind(code)
-        .fetch_optional(pool)
-        .await
+    let row =
+        query_as::<_, (String, Option<i32>)>("SELECT code, discount FROM coupons WHERE code = $1")
+            .bind(code)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.map(|(code, discount)| Coupon {
+        code,
+        discount: discount.map(i64::from),
+    }))
 }
 
 pub async fn find_user_by_email(pool: &PgPool, email: &str) -> Result<Option<User>, Error> {
@@ -230,14 +213,11 @@ pub async fn set_archived(
 }
 
 pub async fn todo_belongs_to(pool: &PgPool, user_id: i64, todo_id: i64) -> Result<bool, Error> {
-    let row = query_as::<_, Found>(
-        "SELECT EXISTS(SELECT 1 FROM todos WHERE id = $1 AND user_id = $2) AS found",
-    )
-    .bind(todo_id)
-    .bind(user_id)
-    .fetch_one(pool)
-    .await?;
-    Ok(row.found)
+    query_scalar("SELECT EXISTS(SELECT 1 FROM todos WHERE id = $1 AND user_id = $2) AS found")
+        .bind(todo_id)
+        .bind(user_id)
+        .fetch_one(pool)
+        .await
 }
 
 pub async fn todo_counts(pool: &PgPool, user_id: i64) -> Result<Counts, Error> {
@@ -257,7 +237,7 @@ pub async fn insert_attachment(
     content_type: Option<&str>,
     size: i64,
 ) -> Result<i64, Error> {
-    let row = query_as::<_, Id>(
+    query_scalar(
         "INSERT INTO attachments (todo_id, object_key, content_type, size) \
          VALUES ($1, $2, $3, $4) RETURNING id",
     )
@@ -266,8 +246,7 @@ pub async fn insert_attachment(
     .bind(content_type)
     .bind(size)
     .fetch_one(pool)
-    .await?;
-    Ok(row.id)
+    .await
 }
 
 /// Joins through the todo so an attachment of another user's todo is not found.
@@ -311,26 +290,31 @@ pub async fn list_items(pool: &PgPool) -> Result<Vec<Item>, Error> {
         .await
 }
 
+/// `Row::get` by index and by name, so the init test covers both.
 pub async fn find_item(pool: &PgPool, item_id: i64) -> Result<Option<ItemStock>, Error> {
-    query_as("SELECT id, stock FROM items WHERE id = $1")
+    let row = query("SELECT id, stock FROM items WHERE id = $1")
+        .bind(item_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.map(|row| ItemStock {
+        id: row.get(0),
+        stock: row.get("stock"),
+    }))
+}
+
+/// The stock after the order. `None` means the update matched no row.
+pub async fn take_stock(pool: &PgPool, item_id: i64, quantity: i32) -> Result<Option<i32>, Error> {
+    query_scalar(TAKE_STOCK)
+        .bind(quantity)
         .bind(item_id)
         .fetch_optional(pool)
         .await
 }
 
-/// The stock after the order. `None` means the update matched no row.
-pub async fn take_stock(pool: &PgPool, item_id: i64, quantity: i32) -> Result<Option<i32>, Error> {
-    let row = query_as::<_, Stock>(TAKE_STOCK)
-        .bind(quantity)
-        .bind(item_id)
-        .fetch_optional(pool)
-        .await?;
-    Ok(row.map(|r| r.stock))
-}
-
+/// `sum` of an empty table is NULL.
 pub async fn total_stock(pool: &PgPool) -> Result<i64, Error> {
-    let row = query_as::<_, Total>("SELECT sum(stock) AS total FROM items")
+    let total: Option<i64> = query_scalar("SELECT sum(stock) AS total FROM items")
         .fetch_one(pool)
         .await?;
-    Ok(row.total.unwrap_or(0))
+    Ok(total.unwrap_or(0))
 }

@@ -1,7 +1,7 @@
 diff --color -ruN a/Cargo.toml b/Cargo.toml
---- a/Cargo.toml
-+++ b/Cargo.toml
-@@ -1,27 +1,25 @@
+--- a/Cargo.toml	2026-12-04 10:20:40
++++ b/Cargo.toml	2026-12-04 10:20:40
+@@ -1,19 +1,19 @@
  [package]
  name = "todo-axum"
 -description = "Reference todo backend for the Repro It examples."
@@ -28,9 +28,7 @@ diff --color -ruN a/Cargo.toml b/Cargo.toml
  reqwest = { version = "0.13", default-features = false, features = ["json"] }
  serde = { version = "1", features = ["derive"] }
  serde_json = "1"
-+sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "chrono"] }
- tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal"] }
- tower-http = { version = "0.6", features = ["catch-panic"] }
+@@ -23,6 +23,3 @@
  tracing = "0.1"
  tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry", "std"] }
  uuid = { version = "1", features = ["v4"] }
@@ -38,8 +36,8 @@ diff --color -ruN a/Cargo.toml b/Cargo.toml
 -[lints]
 -workspace = true
 diff --color -ruN a/src/assert.rs b/src/assert.rs
---- a/src/assert.rs
-+++ b/src/assert.rs
+--- a/src/assert.rs	2026-12-04 10:20:13
++++ b/src/assert.rs	2026-12-04 10:20:13
 @@ -1,7 +1,5 @@
 -/// Reports a violated invariant. The app keeps serving after a failed check, and
 -/// Repro It captures the request as a failure.
@@ -52,8 +50,8 @@ diff --color -ruN a/src/assert.rs b/src/assert.rs
 +    tracing::error!("assertion failed: {message}");
  }
 diff --color -ruN a/src/auth.rs b/src/auth.rs
---- a/src/auth.rs
-+++ b/src/auth.rs
+--- a/src/auth.rs	2026-12-04 10:20:13
++++ b/src/auth.rs	2026-12-04 10:20:13
 @@ -1,8 +1,12 @@
 +use argon2::Argon2;
 +use argon2::password_hash::{
@@ -130,8 +128,8 @@ diff --color -ruN a/src/auth.rs b/src/auth.rs
  
  fn bearer_token(parts: &Parts) -> Option<&str> {
 diff --color -ruN a/src/cache.rs b/src/cache.rs
---- a/src/cache.rs
-+++ b/src/cache.rs
+--- a/src/cache.rs	2026-12-04 10:20:13
++++ b/src/cache.rs	2026-12-04 10:20:13
 @@ -1,4 +1,5 @@
 -use reproit::redis::{Connection, Error, cmd};
 +use redis::RedisError;
@@ -233,8 +231,8 @@ diff --color -ruN a/src/cache.rs b/src/cache.rs
      Ok(reply.map(|(_queue, payload)| payload))
  }
 diff --color -ruN a/src/clock.rs b/src/clock.rs
---- a/src/clock.rs
-+++ b/src/clock.rs
+--- a/src/clock.rs	2026-12-04 10:20:13
++++ b/src/clock.rs	2026-12-04 10:20:13
 @@ -1,7 +1,7 @@
  use chrono::{DateTime, Utc};
  
@@ -246,8 +244,8 @@ diff --color -ruN a/src/clock.rs b/src/clock.rs
 +    Utc::now()
  }
 diff --color -ruN a/src/crash.rs b/src/crash.rs
---- a/src/crash.rs
-+++ b/src/crash.rs
+--- a/src/crash.rs	2026-12-04 10:20:13
++++ b/src/crash.rs	2026-12-04 10:20:13
 @@ -43,10 +43,8 @@
      while held.len() * CHUNK_BYTES < total {
          // Filled with ones, so every page is really used.
@@ -270,410 +268,21 @@ diff --color -ruN a/src/crash.rs b/src/crash.rs
      "ok"
  }
 diff --color -ruN a/src/db.rs b/src/db.rs
---- a/src/db.rs
-+++ b/src/db.rs
-@@ -1,6 +1,9 @@
-+use std::time::Duration;
-+
+--- a/src/db.rs	2026-12-04 10:21:31
++++ b/src/db.rs	2026-12-04 10:21:31
+@@ -1,7 +1,7 @@
  use chrono::{DateTime, Utc};
--use reproit::sqlx::{Error, PgPool, query, query_as, raw_sql};
+-use reproit::sqlx::{Error, PgPool, query, query_as, query_scalar, raw_sql};
  use serde::{Deserialize, Serialize};
-+use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
-+use sqlx::{Row, query, raw_sql};
+-use sqlx::{FromRow, Row};
++use sqlx::postgres::PgPool;
++use sqlx::{Error, FromRow, Row, query, query_as, query_scalar, raw_sql};
  
  // Idempotent, so every start can run it against a database that already exists.
  const SCHEMA: &str = "
-@@ -47,30 +50,18 @@
- // subtract.
- const TAKE_STOCK: &str = "UPDATE items SET stock = stock - $1 WHERE id = $2 RETURNING stock"; // BUG E
- 
--#[derive(Serialize, Deserialize)]
-+#[derive(Serialize)]
- pub struct Item {
-     pub id: i64,
-     pub name: String,
-     pub stock: i32,
- }
- 
--#[derive(Deserialize)]
- pub struct ItemStock {
-     pub id: i64,
-     pub stock: i32,
- }
- 
--#[derive(Deserialize)]
--struct Stock {
--    stock: i32,
--}
--
--/// `sum` of an empty table is NULL.
--#[derive(Deserialize)]
--struct Total {
--    total: Option<i64>,
--}
--
- #[derive(Serialize, Deserialize)]
- pub struct Todo {
-     pub id: i64,
-@@ -79,20 +70,17 @@
-     pub created_at: DateTime<Utc>,
- }
- 
--#[derive(Deserialize)]
- pub struct User {
-     pub id: i64,
-     pub password_hash: String,
- }
- 
--#[derive(Deserialize)]
- pub struct Attachment {
-     pub object_key: String,
-     pub content_type: Option<String>,
- }
- 
- /// Old coupons have no discount: the column allows NULL.
--#[derive(Deserialize)]
- pub struct Coupon {
-     pub code: String,
-     pub discount: Option<i64>,
-@@ -103,34 +91,38 @@
-     pub done: i64,
- }
- 
--#[derive(Deserialize)]
--struct Id {
--    id: i64,
--}
--
--#[derive(Deserialize)]
--struct Flags {
--    done: bool,
--    archived: bool,
--}
--
--#[derive(Deserialize)]
--struct Found {
--    found: bool,
--}
--
- /// What the worker needs to write a notification email.
--#[derive(Deserialize)]
- pub struct TodoNotice {
-     pub email: String,
-     pub title: String,
- }
- 
--pub async fn connect(url: &str) -> Result<PgPool, Error> {
--    PgPool::connect(url).await
-+fn todo_from_row(row: &PgRow) -> Todo {
-+    Todo {
-+        id: row.get("id"),
-+        title: row.get("title"),
-+        done: row.get("done"),
-+        created_at: row.get("created_at"),
-+    }
- }
- 
--pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
-+fn item_from_row(row: &PgRow) -> Item {
-+    Item {
-+        id: row.get("id"),
-+        name: row.get("name"),
-+        stock: row.get("stock"),
-+    }
-+}
-+
-+pub async fn connect(url: &str) -> Result<PgPool, sqlx::Error> {
-+    PgPoolOptions::new()
-+        .max_connections(5)
-+        .acquire_timeout(Duration::from_secs(5))
-+        .connect(url)
-+        .await
-+}
-+
-+pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::Error> {
-     raw_sql(SCHEMA).execute(pool).await?;
-     Ok(())
- }
-@@ -141,8 +133,8 @@
-     email: &str,
-     password_hash: &str,
-     created_at: DateTime<Utc>,
--) -> Result<Option<i64>, Error> {
--    let row = query_as::<_, Id>(
-+) -> Result<Option<i64>, sqlx::Error> {
-+    let row = query(
-         "INSERT INTO users (email, password_hash, created_at) VALUES ($1, $2, $3) \
-          ON CONFLICT (email) DO NOTHING RETURNING id",
-     )
-@@ -151,21 +143,29 @@
-     .bind(created_at)
-     .fetch_optional(pool)
-     .await?;
--    Ok(row.map(|r| r.id))
-+    Ok(row.map(|r| r.get("id")))
- }
- 
--pub async fn find_coupon(pool: &PgPool, code: &str) -> Result<Option<Coupon>, Error> {
--    query_as("SELECT code, discount FROM coupons WHERE code = $1")
-+pub async fn find_coupon(pool: &PgPool, code: &str) -> Result<Option<Coupon>, sqlx::Error> {
-+    let row = query("SELECT code, discount FROM coupons WHERE code = $1")
-         .bind(code)
-         .fetch_optional(pool)
--        .await
-+        .await?;
-+    Ok(row.map(|r| Coupon {
-+        code: r.get("code"),
-+        discount: r.get::<Option<i32>, _>("discount").map(i64::from),
-+    }))
- }
- 
--pub async fn find_user_by_email(pool: &PgPool, email: &str) -> Result<Option<User>, Error> {
--    query_as("SELECT id, password_hash FROM users WHERE email = $1")
-+pub async fn find_user_by_email(pool: &PgPool, email: &str) -> Result<Option<User>, sqlx::Error> {
-+    let row = query("SELECT id, password_hash FROM users WHERE email = $1")
-         .bind(email)
-         .fetch_optional(pool)
--        .await
-+        .await?;
-+    Ok(row.map(|r| User {
-+        id: r.get("id"),
-+        password_hash: r.get("password_hash"),
-+    }))
- }
- 
- pub async fn insert_todo(
-@@ -173,8 +173,8 @@
-     user_id: i64,
-     title: &str,
-     created_at: DateTime<Utc>,
--) -> Result<Todo, Error> {
--    query_as(
-+) -> Result<Todo, sqlx::Error> {
-+    let row = query(
-         "INSERT INTO todos (user_id, title, created_at) VALUES ($1, $2, $3) \
-          RETURNING id, title, done, created_at",
-     )
-@@ -182,17 +182,19 @@
-     .bind(title)
-     .bind(created_at)
-     .fetch_one(pool)
--    .await
-+    .await?;
-+    Ok(todo_from_row(&row))
- }
- 
--pub async fn list_todos(pool: &PgPool, user_id: i64) -> Result<Vec<Todo>, Error> {
--    query_as(
-+pub async fn list_todos(pool: &PgPool, user_id: i64) -> Result<Vec<Todo>, sqlx::Error> {
-+    let rows = query(
-         "SELECT id, title, done, created_at FROM todos \
-          WHERE user_id = $1 AND archived = FALSE ORDER BY id",
-     )
-     .bind(user_id)
-     .fetch_all(pool)
--    .await
-+    .await?;
-+    Ok(rows.iter().map(todo_from_row).collect())
- }
- 
- /// `None` means the todo does not exist or belongs to another user.
-@@ -201,8 +203,8 @@
-     user_id: i64,
-     todo_id: i64,
-     done: bool,
--) -> Result<Option<Todo>, Error> {
--    query_as(
-+) -> Result<Option<Todo>, sqlx::Error> {
-+    let row = query(
-         "UPDATE todos SET done = $3 WHERE id = $1 AND user_id = $2 \
-          RETURNING id, title, done, created_at",
-     )
-@@ -210,7 +212,8 @@
-     .bind(user_id)
-     .bind(done)
-     .fetch_optional(pool)
--    .await
-+    .await?;
-+    Ok(row.as_ref().map(todo_from_row))
- }
- 
- /// Returns whether a row was updated, so the route can answer 404.
-@@ -219,31 +222,39 @@
-     user_id: i64,
-     todo_id: i64,
-     archived: bool,
--) -> Result<bool, Error> {
--    let updated = query("UPDATE todos SET archived = $3 WHERE id = $1 AND user_id = $2")
-+) -> Result<bool, sqlx::Error> {
-+    let result = query("UPDATE todos SET archived = $3 WHERE id = $1 AND user_id = $2")
-         .bind(todo_id)
-         .bind(user_id)
-         .bind(archived)
-         .execute(pool)
-         .await?;
--    Ok(updated.rows_affected() > 0)
-+    Ok(result.rows_affected() > 0)
- }
- 
--pub async fn todo_belongs_to(pool: &PgPool, user_id: i64, todo_id: i64) -> Result<bool, Error> {
--    let row = query_as::<_, Found>(
--        "SELECT EXISTS(SELECT 1 FROM todos WHERE id = $1 AND user_id = $2) AS found",
--    )
--    .bind(todo_id)
--    .bind(user_id)
--    .fetch_one(pool)
--    .await?;
--    Ok(row.found)
-+pub async fn todo_belongs_to(
-+    pool: &PgPool,
-+    user_id: i64,
-+    todo_id: i64,
-+) -> Result<bool, sqlx::Error> {
-+    let row = query("SELECT EXISTS(SELECT 1 FROM todos WHERE id = $1 AND user_id = $2) AS found")
-+        .bind(todo_id)
-+        .bind(user_id)
-+        .fetch_one(pool)
-+        .await?;
-+    Ok(row.get("found"))
- }
- 
--pub async fn todo_counts(pool: &PgPool, user_id: i64) -> Result<Counts, Error> {
--    let flags: Vec<Flags> = query_as(TODO_FLAGS).bind(user_id).fetch_all(pool).await?;
--    let total = flags.iter().filter(|todo| !todo.archived).count();
--    let done = flags.iter().filter(|todo| todo.done).count(); // BUG B
-+pub async fn todo_counts(pool: &PgPool, user_id: i64) -> Result<Counts, sqlx::Error> {
-+    let flags = query(TODO_FLAGS).bind(user_id).fetch_all(pool).await?;
-+    let total = flags
-+        .iter()
-+        .filter(|todo| !todo.get::<bool, _>("archived"))
-+        .count();
-+    let done = flags
-+        .iter()
-+        .filter(|todo| todo.get::<bool, _>("done"))
-+        .count(); // BUG B
-     Ok(Counts {
-         total: i64::try_from(total).unwrap_or(i64::MAX),
-         done: i64::try_from(done).unwrap_or(i64::MAX),
-@@ -256,8 +267,8 @@
-     object_key: &str,
-     content_type: Option<&str>,
-     size: i64,
--) -> Result<i64, Error> {
--    let row = query_as::<_, Id>(
-+) -> Result<i64, sqlx::Error> {
-+    let row = query(
-         "INSERT INTO attachments (todo_id, object_key, content_type, size) \
-          VALUES ($1, $2, $3, $4) RETURNING id",
-     )
-@@ -267,7 +278,7 @@
-     .bind(size)
-     .fetch_one(pool)
-     .await?;
--    Ok(row.id)
-+    Ok(row.get("id"))
- }
- 
- /// Joins through the todo so an attachment of another user's todo is not found.
-@@ -276,8 +287,8 @@
-     user_id: i64,
-     todo_id: i64,
-     attachment_id: i64,
--) -> Result<Option<Attachment>, Error> {
--    query_as(
-+) -> Result<Option<Attachment>, sqlx::Error> {
-+    let row = query(
-         "SELECT a.object_key, a.content_type FROM attachments a \
-          JOIN todos t ON t.id = a.todo_id \
-          WHERE a.id = $1 AND a.todo_id = $2 AND t.user_id = $3",
-@@ -286,51 +297,68 @@
-     .bind(todo_id)
-     .bind(user_id)
-     .fetch_optional(pool)
--    .await
-+    .await?;
-+    Ok(row.map(|r| Attachment {
-+        object_key: r.get("object_key"),
-+        content_type: r.get("content_type"),
-+    }))
- }
- 
- pub async fn todo_notice(
-     pool: &PgPool,
-     todo_id: i64,
-     user_id: i64,
--) -> Result<Option<TodoNotice>, Error> {
--    query_as(
-+) -> Result<Option<TodoNotice>, sqlx::Error> {
-+    let row = query(
-         "SELECT u.email, t.title FROM todos t JOIN users u ON u.id = t.user_id \
-          WHERE t.id = $1 AND t.user_id = $2",
-     )
-     .bind(todo_id)
-     .bind(user_id)
-     .fetch_optional(pool)
--    .await
-+    .await?;
-+    Ok(row.map(|r| TodoNotice {
-+        email: r.get("email"),
-+        title: r.get("title"),
-+    }))
- }
- 
- /// Every item. No filter, so a capture of this query holds the whole table.
--pub async fn list_items(pool: &PgPool) -> Result<Vec<Item>, Error> {
--    query_as("SELECT id, name, stock FROM items ORDER BY id")
-+pub async fn list_items(pool: &PgPool) -> Result<Vec<Item>, sqlx::Error> {
-+    let rows = query("SELECT id, name, stock FROM items ORDER BY id")
-         .fetch_all(pool)
--        .await
-+        .await?;
-+    Ok(rows.iter().map(item_from_row).collect())
- }
- 
--pub async fn find_item(pool: &PgPool, item_id: i64) -> Result<Option<ItemStock>, Error> {
--    query_as("SELECT id, stock FROM items WHERE id = $1")
-+pub async fn find_item(pool: &PgPool, item_id: i64) -> Result<Option<ItemStock>, sqlx::Error> {
-+    let row = query("SELECT id, stock FROM items WHERE id = $1")
-         .bind(item_id)
-         .fetch_optional(pool)
--        .await
-+        .await?;
-+    Ok(row.map(|r| ItemStock {
-+        id: r.get("id"),
-+        stock: r.get("stock"),
-+    }))
- }
- 
- /// The stock after the order. `None` means the update matched no row.
--pub async fn take_stock(pool: &PgPool, item_id: i64, quantity: i32) -> Result<Option<i32>, Error> {
--    let row = query_as::<_, Stock>(TAKE_STOCK)
-+pub async fn take_stock(
-+    pool: &PgPool,
-+    item_id: i64,
-+    quantity: i32,
-+) -> Result<Option<i32>, sqlx::Error> {
-+    let row = query(TAKE_STOCK)
-         .bind(quantity)
-         .bind(item_id)
-         .fetch_optional(pool)
-         .await?;
--    Ok(row.map(|r| r.stock))
-+    Ok(row.map(|r| r.get("stock")))
- }
- 
--pub async fn total_stock(pool: &PgPool) -> Result<i64, Error> {
--    let row = query_as::<_, Total>("SELECT sum(stock) AS total FROM items")
-+pub async fn total_stock(pool: &PgPool) -> Result<i64, sqlx::Error> {
-+    let row = query("SELECT sum(stock) AS total FROM items")
-         .fetch_one(pool)
-         .await?;
--    Ok(row.total.unwrap_or(0))
-+    Ok(row.get::<Option<i64>, _>("total").unwrap_or(0))
- }
 diff --color -ruN a/src/ids.rs b/src/ids.rs
---- a/src/ids.rs
-+++ b/src/ids.rs
+--- a/src/ids.rs	2026-12-04 10:20:13
++++ b/src/ids.rs	2026-12-04 10:20:13
 @@ -2,5 +2,5 @@
  
  /// Session IDs and attachment object keys both come from here.
@@ -682,8 +291,8 @@ diff --color -ruN a/src/ids.rs b/src/ids.rs
 +    Uuid::new_v4()
  }
 diff --color -ruN a/src/jobs.rs b/src/jobs.rs
---- a/src/jobs.rs
-+++ b/src/jobs.rs
+--- a/src/jobs.rs	2026-12-04 10:20:13
++++ b/src/jobs.rs	2026-12-04 10:20:13
 @@ -1,18 +1,14 @@
  use std::error::Error;
  use std::time::Duration;
@@ -754,8 +363,8 @@ diff --color -ruN a/src/jobs.rs b/src/jobs.rs
              let notice = db::todo_notice(pool, todo_id, user_id)
                  .await?
 diff --color -ruN a/src/mail.rs b/src/mail.rs
---- a/src/mail.rs
-+++ b/src/mail.rs
+--- a/src/mail.rs	2026-12-04 10:20:13
++++ b/src/mail.rs	2026-12-04 10:20:13
 @@ -1,6 +1,5 @@
  use std::time::Duration;
  
@@ -792,8 +401,8 @@ diff --color -ruN a/src/mail.rs b/src/mail.rs
              "From": { "Email": SENDER },
              "To": [{ "Email": to }],
 diff --color -ruN a/src/main.rs b/src/main.rs
---- a/src/main.rs
-+++ b/src/main.rs
+--- a/src/main.rs	2026-12-04 10:20:13
++++ b/src/main.rs	2026-12-04 10:20:13
 @@ -1,5 +1,5 @@
  //! Reference todo backend: startup, router, and serve. Every other module owns
 -//! one dependency, so the SDK conversion can swap them one at a time.
@@ -881,8 +490,8 @@ diff --color -ruN a/src/main.rs b/src/main.rs
      Ok(())
  }
 diff --color -ruN a/src/routes.rs b/src/routes.rs
---- a/src/routes.rs
-+++ b/src/routes.rs
+--- a/src/routes.rs	2026-12-04 10:20:13
++++ b/src/routes.rs	2026-12-04 10:20:13
 @@ -8,7 +8,7 @@
  
  use crate::auth::{self, AuthUser};
@@ -906,8 +515,8 @@ diff --color -ruN a/src/routes.rs b/src/routes.rs
      cache::enqueue_job(&mut conn, &payload).await?;
      Ok((StatusCode::CREATED, Json(todo)))
 diff --color -ruN a/src/state.rs b/src/state.rs
---- a/src/state.rs
-+++ b/src/state.rs
+--- a/src/state.rs	2026-12-04 10:20:13
++++ b/src/state.rs	2026-12-04 10:20:13
 @@ -1,8 +1,8 @@
  use std::collections::HashMap;
  use std::sync::{Arc, Mutex};
@@ -938,8 +547,8 @@ diff --color -ruN a/src/state.rs b/src/state.rs
              db,
              redis,
 diff --color -ruN a/src/storage.rs b/src/storage.rs
---- a/src/storage.rs
-+++ b/src/storage.rs
+--- a/src/storage.rs	2026-12-04 10:20:13
++++ b/src/storage.rs	2026-12-04 10:20:13
 @@ -7,8 +7,7 @@
      PayloadChecksumKind, SignableBody, SignableRequest, SigningParams, SigningSettings, sign,
  };

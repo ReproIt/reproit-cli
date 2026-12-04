@@ -231,16 +231,17 @@ fn a_card_inside_a_longer_run_is_found() {
 }
 
 /// The trial forms of decision 187 in a capture and in the journal: the
-/// card is masked, and the expiry date and the path stay.
+/// card is masked, and the expiry date and the path stay. The key is not
+/// `expiry`: a value under that name is masked whole (decision 195).
 fn sub_run_body() -> Value {
-    json!({"expiry": "4111 1111 1111 1111 12/25", "path": "/cards/4111111111111111/2",
+    json!({"printed": "4111 1111 1111 1111 12/25", "path": "/cards/4111111111111111/2",
         "long": "2024/01/15 1.2.3.4 4111 1111 1111 1111", "date": "2024/01/15/2025/02/13",
         "version": "1.2.3.4.5.6.7.8.9.1.2.3.3"})
 }
 
 fn assert_sub_runs_masked(redactor: &Redactor, value: &Value) {
     let mask = redactor.mask("4111111111111111");
-    assert_eq!(value["expiry"], json!(format!("{mask} 12/25")));
+    assert_eq!(value["printed"], json!(format!("{mask} 12/25")));
     assert_eq!(value["path"], json!(format!("/cards/{mask}/2")));
     assert_eq!(value["long"], json!(format!("2024/01/15 1.2.3.4 {mask}")));
     assert_eq!(value["date"], json!("2024/01/15/2025/02/13"));
