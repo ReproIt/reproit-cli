@@ -4508,3 +4508,23 @@ for each.
         optional, and the MSVC forms `closure$0`, `async_fn$0`, and
         generic arguments are removed, so Rust error groups on Windows
         have the function (`a_windows_trace_is_read_by_file_and_line`).
+    - **Step 14 is closed.** Checks on the final source:
+      - Size: record 1,921, engine 11,910, CLI 6,437, together 20,268 by
+        the count of decision 192 (20,641 at decision 192). The removals of
+        decision 193 took off 456 lines with the pressure fix, and the
+        features of decision 194 added 83.
+      - Linux (strix): fmt, clippy with warnings as errors, 403 Rust tests
+        passed and 0 failed (6 ignored), TS lint, typecheck, and 66 of 66
+        tests, and `examples/quickstart-test.sh`.
+      - Windows (VM, line tables): 393 passed, 0 failed, 5 ignored.
+      - Mac: `examples/seeded.sh` and `acceptance.sh` for `todo-axum` and
+        `todo-express`, and `init-test.sh`, all pass. These are the only
+        builds of this step on the Mac, because the scripts need the Mac
+        edge proxy and a Mac binary.
+      - The Axum p99 gate on a quiet Mac (load 3.72 at the start, limit
+        4): +4.99%, 284 us, against the target of 5%. It passes, with a
+        small margin.
+      - The packages are published to the local registry, and
+        `examples/install-test.sh` passes on strix and the DGX (`node:22`
+        and `node:22-alpine`), the Windows VM, and the Mac.
+      - The adoption trial of step 14 item 6 is for the owner.
