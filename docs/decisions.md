@@ -3618,3 +3618,35 @@ for each.
       Mac. The registry holds only `0.1.0-dev` versions.
     - Stranger check: passed again on this build, as in decision 203.
     - Not run: as in decision 203.
+206. **Ranges, multiranges, and every array shape replay (replaces the
+    exclusions in decision 204).** Decision 204 still left a range of text,
+    a result over 64 types, a multirange, and an array of more than one
+    dimension `incomplete`. The owner did not accept these.
+    - A range of any subtype is an object with `lower`, `upper`,
+      `lower_inc`, and `upper_inc`, or `{"empty": true}`. An unbounded side
+      is null. Each bound has the form of its subtype, so redaction reads
+      text bounds. Built-in ranges use this form too, not hex.
+    - A multirange is an array of range objects. `sqlx` reads a multirange
+      as a base type, so on Postgres 14 or later record asks `pg_range` for
+      its range type, with one read-only catalog query.
+    - An array with more than one dimension, or a lower bound other than 1,
+      is an object with nested `items` and `lower_bounds`. An anonymous
+      record is an array of `[type OID, value]` pairs.
+    - Replay gives the same bytes as the live database for each of these,
+      so an app that decodes them with its own `Decode` gets the same
+      result.
+    - The 64-type limit is gone. The capture size limit covers `types`.
+      Types nest at most 32 deep. A deeper or looped description is invalid
+      input, not a type exclusion.
+    - Only a type that `sqlx` does not decode, such as `tsvector`, still
+      gives `incomplete` ("sqlx does not decode type X"), because hex would
+      hide its text from redaction.
+    - Tests: the Docker test compares the raw bytes, live with replayed, for
+      a text range, an empty and an unbounded int4range, an int4multirange,
+      a custom multirange, a 2-D int4 array with a NULL, a text array with
+      the bounds `[0:1][1:2]`, and an anonymous record. Engine and SDK unit
+      tests cover bounds, errors, 200 types, a loop, and chains 33 and 34
+      deep.
+    - Size: the engine and CLI were simplified by 174 lines and the SDK by
+      92, with no test removed. Record, engine, and CLI are 20,929 lines,
+      and the SDK is 3,984.
