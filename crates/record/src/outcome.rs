@@ -54,7 +54,6 @@ impl Outcome {
         }
     }
 
-    /// A 5xx status, a thrown error, a panic, or an assertion.
     pub fn is_failure(&self) -> bool {
         self.status >= 500 || self.error.is_some()
     }
@@ -70,24 +69,20 @@ pub struct ErrorIdentity {
     /// The first stack frame in application code, as `file:line`. The line
     /// is shown, but it is not part of the group key.
     pub frame: String,
-    /// The function of that frame, when the SDK can name it. Captures made
-    /// before decision 178 have none.
+    /// The function of that frame, when the SDK can name it (old captures have none).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub function: String,
-    /// The route or job name.
     pub route: String,
-    /// The message. It is not part of the identity, because it often holds
-    /// values that change between runs.
+    /// Not part of the identity: it often holds values that change between runs.
     pub message: String,
 }
 
 impl ErrorIdentity {
-    /// The group key, for file names, grouping, and rate limits: the error
-    /// type, the file and function of the frame, and the route. The line is
+    /// The group key, for file names, grouping, and rate limits. The line is
     /// not in it, so an edit above the error keeps the group.
     pub fn key(&self) -> String {
         let parts = [&self.error_type, self.file(), &self.function, &self.route];
-        short_digest(&serde_json::json!(parts))
+        digest_json(&serde_json::json!(parts))["sha256:".len()..][..16].to_owned()
     }
 
     /// The same bug as `other`. A capture from before decision 178 has no
@@ -112,33 +107,24 @@ impl ErrorIdentity {
         }
     }
 
-    /// One line for people: the type, then the function, the place, and the
-    /// message when they are known. A crash with no fatal error shows only
-    /// its kind, never an empty place.
+    /// One line for people. A crash with no fatal error shows only its kind,
+    /// never an empty place.
     pub fn describe(&self) -> String {
+        let parts = [
+            (" in ", &self.function),
+            (" at ", &self.frame),
+            (": ", &self.message),
+        ];
         let mut text = self.error_type.clone();
-        for (prefix, part) in [(" in ", &self.function), (" at ", &self.frame)] {
-            if !part.is_empty() {
-                text.push_str(prefix);
-                text.push_str(part);
-            }
-        }
-        if !self.message.is_empty() {
-            text.push_str(": ");
-            text.push_str(&self.message);
+        for (prefix, part) in parts.into_iter().filter(|(_, part)| !part.is_empty()) {
+            text.extend([prefix, part.as_str()]);
         }
         text
     }
 }
 
-fn short_digest(value: &serde_json::Value) -> String {
-    let digest = digest_json(value);
-    digest.trim_start_matches("sha256:")[..16].to_owned()
-}
-
 named_enum!(
-    /// The result of a compare. The labels come from the "Compare" and
-    /// "API changes" sections of `docs/design.md`.
+    /// The result of a compare (`docs/design.md`, "Compare").
     Verdict {
         Fixed = "fixed",
         StillFails = "still_fails",

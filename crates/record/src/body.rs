@@ -1,9 +1,5 @@
-//! Request and response bodies.
-//!
-//! A body is stored in a form that replay can send again. JSON is parsed, so
-//! redaction rules and compare ignore rules can address its fields. A body
-//! above its limit is stored as a digest only: replay can still match it, but
-//! it cannot send it again.
+//! Request and response bodies, in a form that replay can send again. JSON is
+//! parsed, so redaction and compare ignore rules can address its fields.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -25,7 +21,7 @@ pub enum Body {
     Base64 {
         data: String,
     },
-    /// The body was larger than its limit. Only its digest and size are kept.
+    /// Above its limit: replay can match it, but cannot send it again.
     Digest {
         digest: String,
         size: u64,
@@ -67,8 +63,7 @@ impl Body {
         }
     }
 
-    /// A digest that is the same for the same logical content. JSON is
-    /// digested in canonical form, so key order and whitespace do not matter.
+    /// JSON is digested in canonical form, so key order and whitespace do not matter.
     pub fn digest(&self) -> String {
         match self {
             Body::Digest { digest, .. } => digest.clone(),

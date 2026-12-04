@@ -1,9 +1,7 @@
-//! One hooked call and its result.
-//!
-//! The call key is the SHA-256 of the canonical JSON of the kind and the
-//! fields that identify the call. Replay finds the recorded result for a live
-//! call by kind and call key. For clock, randomness, timers, and spawns the key
-//! is the kind only, so recorded order decides.
+//! One hooked call and its result. Replay finds the recorded result for a live
+//! call by its call key: the digest of the kind and the fields that identify
+//! the call. For clock, randomness, timers, and spawns the key is the kind
+//! only, so recorded order decides.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -61,8 +59,7 @@ pub fn is_secret_name(name: &str) -> bool {
         && !compact.ends_with("type")
 }
 
-/// `SECRET_WORDS` with no `_`, made once: redaction asks about every key of
-/// every record it parses.
+/// `SECRET_WORDS` with no `_`, made once: redaction asks about every key it parses.
 static COMPACT_WORDS: std::sync::LazyLock<Vec<String>> =
     std::sync::LazyLock::new(|| SECRET_WORDS.iter().map(|w| w.replace('_', "")).collect());
 
@@ -98,8 +95,7 @@ impl System {
     }
 }
 
-/// The content of a hooked call. The serialized form is
-/// `{"kind": "...", "call": {...}}`.
+/// A hooked call, stored as `{"kind": "...", "call": {...}}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "call", rename_all = "snake_case")]
 pub enum Call {
@@ -286,11 +282,9 @@ impl Call {
     }
 }
 
-/// One recorded effect. The serialized form flattens the call:
-/// `{"seq": 0, "kind": "...", "call": {...}, "call_key": "...", "result": ...}`.
+/// One recorded effect. The stored form flattens the call into it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Effect {
-    /// Position in completion order within the operation.
     pub seq: u32,
     #[serde(flatten)]
     pub call: Call,
@@ -313,9 +307,8 @@ impl Effect {
         effect
     }
 
-    /// An effect whose call key is computed later. Record mode keeps every
-    /// operation in memory but captures few, so it computes keys only for
-    /// captured operations (redaction recomputes them anyway).
+    /// Record mode keeps every operation in memory but captures few, so it
+    /// computes keys later, only for captured operations.
     pub fn unkeyed(seq: u32, call: Call, result: Value) -> Effect {
         Effect {
             seq,
@@ -350,10 +343,8 @@ fn sorted_query(url: &str) -> String {
     format!("{base}?{}", pairs.join("&"))
 }
 
-/// Headers that do not describe the request: `host` repeats the URL, and
-/// `user-agent` names the client runtime (the AWS SDK puts the OS and the
-/// Node.js version in it), which differs between the recording host and the
-/// replay host.
+/// `host` repeats the URL, and `user-agent` names the client runtime (OS and
+/// Node.js version in the AWS SDK), which differs between record and replay.
 const UNKEYED_HEADERS: &[&str] = &["host", "user-agent"];
 
 fn key_headers(headers: &[(String, String)]) -> Vec<(String, String)> {

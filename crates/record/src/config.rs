@@ -31,17 +31,14 @@ pub struct Config {
     pub record: RecordRules,
 }
 
-/// `[record]`: how much of the traffic record mode records.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RecordRules {
-    /// The part of inbound requests that record in full.
     pub sample: SampleRate,
 }
 
-/// A part of the inbound requests, from 0.0 to 1.0. Record mode records a
-/// request in full when the request is in this part. A request that is not
-/// in it runs as in `off` mode, but a failure in it is still captured.
+/// The part (0.0 to 1.0) of inbound requests that record in full. A request
+/// outside it runs as in `off` mode, but a failure in it is still captured.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(try_from = "f64", into = "f64")]
 pub struct SampleRate(f64);
@@ -49,11 +46,6 @@ pub struct SampleRate(f64);
 impl SampleRate {
     pub const ALL: SampleRate = SampleRate(1.0);
 
-    pub fn value(self) -> f64 {
-        self.0
-    }
-
-    /// True when every request records in full.
     pub fn is_all(self) -> bool {
         self.0 >= 1.0
     }
@@ -151,37 +143,34 @@ impl App {
     }
 }
 
-named_enum!(SinkKind {
-    S3 = "s3",
-    Gcs = "gcs",
-    Azure = "azure",
-    Dir = "dir",
-    Cloud = "cloud",
-});
+named_enum!(
+    #[derive(Default)]
+    SinkKind {
+        S3 = "s3",
+        Gcs = "gcs",
+        Azure = "azure",
+        #[default]
+        Dir = "dir",
+        Cloud = "cloud",
+    }
+);
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sink {
     /// Without `kind` and `url`, captures stay in `.reproit/`.
-    #[serde(default = "local_kind")]
+    #[serde(default)]
     pub kind: SinkKind,
-    /// `s3://bucket/prefix`, `gs://bucket/prefix`,
-    /// `azure://account/container/prefix`, or for `dir` a path or
-    /// `dir://` and an absolute path.
+    /// `s3://bucket/prefix`, `gs://bucket/prefix`, `azure://account/container/prefix`,
+    /// or for `dir` a path or `dir://` and an absolute path.
     #[serde(default = "local_url")]
     pub url: String,
-    /// The endpoint of an emulator or an S3-compatible store, for example
-    /// `MinIO`.
+    /// The endpoint of an emulator or an S3-compatible store (`MinIO`).
     pub endpoint: Option<String>,
     pub region: Option<String>,
-    /// Days a capture stays in the sink.
     pub retention_days: Option<u32>,
     /// The age public key that the SDK seals each capture to.
     pub public_key: Option<String>,
-}
-
-fn local_kind() -> SinkKind {
-    SinkKind::Dir
 }
 
 fn local_url() -> String {
@@ -673,7 +662,7 @@ fields = ["$.email", "$.password"]
     fn record_sample_holds_at_and_beyond_its_bounds() {
         let parse = |value: &str| {
             let text = format!("[app]\nstart = \"x\"\n[record]\nsample = {value}\n");
-            Config::parse(&text, "t").map(|config| config.record.sample.value())
+            Config::parse(&text, "t").map(|config| f64::from(config.record.sample))
         };
         let default = Config::parse("[app]\nstart = \"x\"\n", "t").unwrap();
         assert_eq!(default.record.sample, SampleRate::ALL);

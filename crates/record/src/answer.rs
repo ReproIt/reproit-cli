@@ -1,17 +1,13 @@
 //! A result that a developer writes for a call with no recording
-//! (`reproit port --answer`). It has the form a capture stores:
-//! `{"ok": <result>}` or `{"error": <error>}`. The result must have the shape
-//! that the hook of the call kind reads, in both SDKs, so a wrong answer is
-//! refused before replay and never reaches the app.
+//! (`reproit port --answer`), in the stored form `{"ok": ...}` or
+//! `{"error": ...}`. It must have the shape that the hook of the call kind
+//! reads in both SDKs, so a wrong answer never reaches the app.
 //!
-//! Http and env calls take an answer. A database read takes rows of the
-//! table it reads, but only where seeded replay stopped, because it can read
-//! rows that the capture never read. The CLI checks the rows against the
-//! table, and seeded replay writes them as seed rows. A cache read takes no
-//! answer: seeded replay gives a key that the capture never read no value,
-//! as an empty cache does, so it never stops there. Clock, random, timer,
-//! and spawn calls match by recorded order, and a crypto result is computed,
-//! so they take none.
+//! Http and env calls take an answer. A database read takes rows of its table
+//! where seeded replay stopped, and seeded replay writes them as seed rows. A
+//! cache read takes none: seeded replay gives an unread key no value, as an
+//! empty cache does. Ordered kinds match by recorded order, and a crypto
+//! result is computed, so they take none.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -54,12 +50,6 @@ struct EnvValue {
     _value: String,
 }
 
-/// A failed call: the Rust SDK stores a message, the TypeScript SDK the
-/// fields of the thrown error, with a message.
-fn is_failure(value: &Value) -> bool {
-    value.is_string() || value.get("message").is_some_and(Value::is_string)
-}
-
 /// Checks that `result` is a valid stored result for `call`. The error
 /// names the kind and the shape that it expected.
 pub fn check(call: &Call, result: &Value) -> Result<(), String> {
@@ -78,7 +68,10 @@ pub fn check(call: &Call, result: &Value) -> Result<(), String> {
         (EffectKind::Env, Stored::Error(value)) => {
             matches!(value.as_str(), Some("not_present" | "not_unicode"))
         }
-        (_, Stored::Error(value)) => is_failure(&value),
+        // The Rust SDK stores a message, the TypeScript SDK the thrown error's fields.
+        (_, Stored::Error(value)) => {
+            value.is_string() || value.get("message").is_some_and(Value::is_string)
+        }
     };
     fits.then_some(()).ok_or_else(|| expected(kind))
 }

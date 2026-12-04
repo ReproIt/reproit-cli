@@ -45,8 +45,7 @@ named_enum!(OperationKind {
     Cron = "cron",
 });
 
-/// What started the operation. The serialized form is
-/// `{"kind": "...", "input": {...}}`.
+/// What started the operation, stored as `{"kind": "...", "input": {...}}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "input", rename_all = "snake_case")]
 pub enum Input {
@@ -91,10 +90,15 @@ pub struct Operation {
     /// In completion order.
     pub effects: Vec<Effect>,
     pub outcome: Outcome,
-    /// When the operation ran. Seeded replay runs operations that overlapped
-    /// at the same time. Captures made before step 12 have none.
+    /// Seeded replay runs overlapping operations at the same time. Old captures have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub span: Option<Span>,
+}
+
+impl Operation {
+    pub fn kind(&self) -> OperationKind {
+        self.input.kind()
+    }
 }
 
 /// Microseconds from the start of the recording process (a monotonic clock)
@@ -109,12 +113,6 @@ impl Span {
     /// True when the two operations ran at the same time for a while.
     pub fn overlaps(self, other: Span) -> bool {
         self.start_us < other.end_us && other.start_us < self.end_us
-    }
-}
-
-impl Operation {
-    pub fn kind(&self) -> OperationKind {
-        self.input.kind()
     }
 }
 
