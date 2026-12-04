@@ -27,14 +27,14 @@ pub mod sealed_crash;
 
 pub(crate) use self::frame::SUBJECT_BYTES;
 pub use self::reporter::{CrashReporter, Ended};
-use self::seal::{JournalKey, OVERHEAD, Opener, RecordKey};
+use self::seal::{JournalKey, OVERHEAD, RecordKey};
 use crate::sink::seal::{PUBLIC_KEY, Seal};
 
 const SCAN_FILES: usize = 64;
-/// Sealed records with clear frames. `PLAIN_MAGIC` journals (plain JSON
-/// records, before decision 176) are still read.
+/// Sealed records with clear frames. A journal from before decision 176
+/// (`RPITJNL1`, plain JSON records) is not a journal: it is not read, and
+/// an ended one is deleted (decision 193).
 const MAGIC: &[u8; 8] = b"RPITJNL2";
-const PLAIN_MAGIC: &[u8; 8] = b"RPITJNL1";
 pub const STATE_AT: usize = 8;
 pub const ACTIVE_AT: usize = 12;
 pub const LOSSY_AT: usize = 16;
@@ -398,7 +398,7 @@ pub enum Unreadable {
 /// Records after the first damaged one in an area are ignored. A clean
 /// journal is not read past its header.
 pub fn read(bytes: &[u8], key: Option<&JournalKey>) -> Result<Recovered, Unreadable> {
-    let (meta, opener) = header(bytes, key)?;
+    let (meta, key) = header(bytes, key)?;
     let mut state = Recovered {
         meta,
         clean: get_u32(bytes, STATE_AT) == CLEAN,
@@ -406,7 +406,7 @@ pub fn read(bytes: &[u8], key: Option<&JournalKey>) -> Result<Recovered, Unreada
         ..Recovered::default()
     };
     if !state.clean {
-        for json in records(bytes, &opener) {
+        for json in records(bytes, &key) {
             if let Ok(record) = serde_json::from_slice::<Record>(&json) {
                 state.apply(record);
             }
@@ -419,33 +419,25 @@ pub fn read(bytes: &[u8], key: Option<&JournalKey>) -> Result<Recovered, Unreada
 /// The JSON text of every record that `key` opens, in write order. Bounded
 /// by `JOURNAL_MIB_MAX`.
 pub fn record_texts(bytes: &[u8], key: &JournalKey) -> Result<Vec<String>, Unreadable> {
-    let (_, opener) = header(bytes, Some(key))?;
-    let text = |json: std::borrow::Cow<'_, [u8]>| String::from_utf8_lossy(&json).into_owned();
-    Ok(records(bytes, &opener).map(text).collect())
+    let (_, key) = header(bytes, Some(key))?;
+    let text = |json: Vec<u8>| String::from_utf8_lossy(&json).into_owned();
+    Ok(records(bytes, &key).map(text).collect())
 }
 
-fn header(bytes: &[u8], key: Option<&JournalKey>) -> Result<(Meta, Opener), Unreadable> {
+fn header(bytes: &[u8], key: Option<&JournalKey>) -> Result<(Meta, RecordKey), Unreadable> {
     let meta = meta_of(bytes)?;
-    if bytes.starts_with(PLAIN_MAGIC) {
-        return Ok((meta, Opener::Plain));
-    }
     let salt = &bytes[SALT_AT..SALT_AT + seal::SALT_BYTES];
     let check = &bytes[CHECK_AT..CHECK_AT + seal::CHECK_BYTES];
     let opened = key.and_then(|key| key.opens(salt, check));
-    Ok((meta, Opener::Sealed(opened.ok_or(Unreadable::OtherKey)?)))
+    Ok((meta, opened.ok_or(Unreadable::OtherKey)?))
 }
 
 fn meta_of(bytes: &[u8]) -> Result<Meta, Unreadable> {
     let not_journal = || Unreadable::NotAJournal("not a journal file".into());
-    if !sized(bytes.len() as u64) {
+    if !sized(bytes.len() as u64) || !bytes.starts_with(MAGIC) {
         return Err(not_journal());
     }
-    let end = match &bytes[..MAGIC.len()] {
-        magic if magic == PLAIN_MAGIC => HEADER_BYTES,
-        magic if magic == MAGIC => WRAPPED_AT,
-        _ => return Err(not_journal()),
-    };
-    let meta_len = get_u32(bytes, META_AT).min(end - META_AT - 4);
+    let meta_len = get_u32(bytes, META_AT).min(WRAPPED_AT - META_AT - 4);
     serde_json::from_slice(&bytes[META_AT + 4..META_AT + 4 + meta_len])
         .map_err(|e| Unreadable::NotAJournal(format!("bad journal metadata: {e}")))
 }
@@ -460,11 +452,8 @@ fn wrapped_of(bytes: &[u8]) -> Option<&[u8]> {
 
 /// The JSON of each record in write order. An area ends at its first empty,
 /// torn, or damaged record.
-fn records<'a>(
-    bytes: &'a [u8],
-    opener: &'a Opener,
-) -> impl Iterator<Item = std::borrow::Cow<'a, [u8]>> {
-    areas(bytes).flat_map(move |area| area.map_while(|record| opener.open(record)))
+fn records<'a>(bytes: &'a [u8], key: &'a RecordKey) -> impl Iterator<Item = Vec<u8>> {
+    areas(bytes).flat_map(move |area| area.map_while(|record| key.open(record)))
 }
 
 /// The raw records of the startup area, the older ring half, then the active
