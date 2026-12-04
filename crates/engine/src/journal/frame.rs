@@ -1,12 +1,8 @@
-//! The clear frame of a sealed journal record (decision 176): the record
-//! kind, the operation token, and the subject masks. A next start that has
-//! no journal key reads the frames to find the unfinished operations, and
-//! uploads their records still sealed (`sealed_crash`).
-//!
-//! No frame holds personal data. A kind is one of seven fixed values. A token
-//! is an operation ID that the SDK made from counters (`startup`, `h12`,
-//! `h12/t3`), or a keyed digest of any other ID (`seal::RecordKey::token`).
-//! A subject is a mask: the subject index already stores it in clear.
+//! The clear frame of a sealed record (decision 176), so a start with no
+//! journal key can find the unfinished operations (`sealed_crash`). No frame
+//! holds personal data: a kind is a fixed value, a token is a counter ID
+//! (`h12/t3`) or a keyed digest of any other ID, and a subject is a mask that
+//! the subject index stores in clear anyway.
 //!
 //! Layout: kind (1 byte), token length (1 byte), token, subject count
 //! (1 byte), then 16 bytes for each subject.
@@ -17,7 +13,6 @@ use serde::Deserialize;
 
 /// The bytes of one subject mask (32 hex digits).
 pub(crate) const SUBJECT_BYTES: usize = 16;
-/// A record holds at most this many subjects in its frame.
 pub(crate) const FRAME_SUBJECTS: usize = u8::MAX as usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,22 +43,19 @@ impl Kind {
     }
 
     fn of_byte(byte: u8) -> Kind {
-        [
-            Kind::Begin,
-            Kind::Input,
-            Kind::Effect,
-            Kind::Incomplete,
-            Kind::End,
-            Kind::Fatal,
-            Kind::Pressure,
-        ]
-        .into_iter()
-        .find(|kind| *kind as u8 == byte)
-        .unwrap_or(Kind::Other)
+        match byte {
+            1 => Kind::Begin,
+            2 => Kind::Input,
+            3 => Kind::Effect,
+            4 => Kind::Incomplete,
+            5 => Kind::End,
+            6 => Kind::Fatal,
+            7 => Kind::Pressure,
+            _ => Kind::Other,
+        }
     }
 }
 
-/// The clear part of one record.
 pub(crate) struct Frame<'a> {
     pub kind: Kind,
     /// Empty for a fatal error outside an operation.
@@ -77,9 +69,8 @@ impl Frame<'_> {
     }
 }
 
-/// Appends the frame of a record to `out`. A token above 255 bytes cannot
-/// come from an `OperationId`, and only the first `FRAME_SUBJECTS` subjects
-/// are kept.
+/// A token above 255 bytes cannot come from an `OperationId`. Only the first
+/// `FRAME_SUBJECTS` subjects are kept.
 pub(crate) fn write(out: &mut Vec<u8>, kind: Kind, token: &str, subjects: &[[u8; SUBJECT_BYTES]]) {
     let token = &token.as_bytes()[..token.len().min(u8::MAX.into())];
     let subjects = &subjects[..subjects.len().min(FRAME_SUBJECTS)];
@@ -108,9 +99,8 @@ pub(crate) fn split(record: &[u8]) -> Option<(Frame<'_>, usize)> {
     Some((frame, end))
 }
 
-/// The kind and operation ID of a record's JSON. The writers put `t` and
-/// `id` first. A record that the redaction parsed again can have its keys in
-/// another order, so it is parsed.
+/// The writers put `t` and `id` first. A record that the redaction parsed
+/// again can have its keys in another order, so then it is parsed.
 pub(crate) fn kind_and_id(json: &[u8]) -> (Kind, Option<Cow<'_, str>>) {
     #[derive(Deserialize)]
     struct Head {
@@ -144,8 +134,7 @@ fn leading_kind_and_id(json: &[u8]) -> Option<(Kind, Option<Cow<'_, str>>)> {
     Some((kind, Some(Cow::Borrowed(std::str::from_utf8(id).ok()?))))
 }
 
-/// True for an ID that the SDK makes from counters: `startup` or `h<n>`,
-/// then `/t<n>` for a task and `/j<n>` for a job, at any depth.
+/// `startup` or `h<n>`, then `/t<n>` (task) or `/j<n>` (job) at any depth.
 pub(crate) fn generated_id(id: &str) -> bool {
     let numbered = |part: &str, tag: char| {
         part.strip_prefix(tag)
@@ -157,8 +146,8 @@ pub(crate) fn generated_id(id: &str) -> bool {
         && parts.all(|part| numbered(part, 't') || numbered(part, 'j'))
 }
 
-/// True for the token of a spawned task: no crash capture targets one,
-/// because it is replayed inside its parent.
+/// A spawned task is replayed inside its parent, so no crash capture
+/// targets one.
 pub(crate) fn is_task(token: &[u8]) -> bool {
     let last = token.rsplit(|b| *b == b'/').next().unwrap_or_default();
     token.contains(&b'/')

@@ -1,24 +1,13 @@
-//! Sealed journal records (decision 176). A journal holds the inputs and
-//! results of recent operations, so it is encrypted at rest. The key is made
-//! per supervisor process, given to the app in `REPROIT_JOURNAL_KEY`, and
-//! never written to disk. Without a supervisor, each process makes its own
-//! key.
-//!
-//! Each journal has a random salt in its header. The record key is the
-//! HMAC-SHA256 of the salt under the journal key, so two journals with one
-//! key never share a record key. Each record is AES-256-GCM with a nonce
-//! from a counter: one writer appends under a lock, so a nonce is never used
-//! twice with one record key. AES-256-GCM sealed a 221-byte record in 208 ns
-//! and ChaCha20-Poly1305 in 344 ns (M1 Ultra, aws-lc), because the CPUs we
-//! support have AES instructions. The header also holds a check value, so a
-//! reader with another key knows at once that it cannot read the journal.
-//!
-//! The header also holds the record key sealed to `[sink] public_key`. When
-//! the journal key is gone (no supervisor, or the whole container was
-//! killed), the next start uploads the sealed records with that sealed key,
-//! and only the holder of the private key opens them (`sealed_crash`). Each
-//! record's frame (`frame`) stays in clear, and it is the associated data of
-//! the seal, so a changed frame does not open.
+//! Sealed journal records (decision 176). The journal key is made per
+//! supervisor (or per process without one), given to the app in
+//! `REPROIT_JOURNAL_KEY`, and never written to disk. Each journal's record
+//! key is the HMAC of its random salt, so two journals never share one. Each
+//! record is AES-256-GCM with a counter nonce under the writer lock, so no
+//! nonce repeats. AES-256-GCM sealed a 221-byte record in 208 ns and
+//! ChaCha20-Poly1305 in 344 ns (M1 Ultra, aws-lc). The header also holds a
+//! check value, and the record key sealed to `[sink] public_key` for when the
+//! journal key is gone (`sealed_crash`). The clear frame is the associated
+//! data, so a changed frame does not open.
 
 use std::borrow::Cow;
 
@@ -29,24 +18,20 @@ use sha2::Sha256;
 use super::frame;
 use crate::sink::seal::{Opener as PrivateKey, Seal};
 
-/// The variable that gives the supervisor's key to the app.
 pub const ENV_KEY: &str = "REPROIT_JOURNAL_KEY";
 pub const SALT_BYTES: usize = 16;
 pub const CHECK_BYTES: usize = 16;
 const KEY_BYTES: usize = 32;
 const SEQ_BYTES: usize = 8;
 const TAG_BYTES: usize = 16;
-/// The bytes a sealed record adds to its JSON and its frame: the counter
-/// and the tag.
+/// The bytes a sealed record adds: the counter and the tag.
 pub const OVERHEAD: usize = SEQ_BYTES + TAG_BYTES;
-/// The hex digits of the token of an operation ID that the SDK did not make.
 const TOKEN_HEX: usize = 16;
 
 /// The secret that opens the journals of one supervisor.
 #[derive(Clone)]
 pub struct JournalKey([u8; KEY_BYTES]);
 
-/// What a new journal's header holds, and the key its writer seals with.
 pub(crate) struct NewJournal {
     pub salt: [u8; SALT_BYTES],
     pub check: [u8; CHECK_BYTES],
@@ -55,19 +40,20 @@ pub(crate) struct NewJournal {
     pub wrapped: Option<Vec<u8>>,
 }
 
+fn io_error(error: impl std::fmt::Display) -> std::io::Error {
+    std::io::Error::other(error.to_string())
+}
+
 impl JournalKey {
-    /// A new key from the OS random source.
     pub fn random() -> std::io::Result<JournalKey> {
         let mut key = [0_u8; KEY_BYTES];
-        getrandom::fill(&mut key).map_err(|error| {
-            std::io::Error::other(format!("no OS randomness for the journal key: {error}"))
-        })?;
+        getrandom::fill(&mut key)
+            .map_err(|error| io_error(format!("no OS randomness for the journal key: {error}")))?;
         Ok(JournalKey(key))
     }
 
-    /// The key that `reproit run` gave in `REPROIT_JOURNAL_KEY`, else a new
-    /// random key for this process. The second value is a warning for a
-    /// value that is not a key.
+    /// The key that `reproit run` gave, else a random one. The second value
+    /// warns about a value that is not a key.
     pub fn from_environment() -> (std::io::Result<JournalKey>, Option<String>) {
         let Some(value) = std::env::var_os(ENV_KEY) else {
             return (JournalKey::random(), None);
@@ -87,7 +73,6 @@ impl JournalKey {
         Some(JournalKey(bytes.try_into().ok()?))
     }
 
-    /// The key as the value of `REPROIT_JOURNAL_KEY`.
     pub fn to_hex(&self) -> String {
         hex::encode(self.0)
     }
@@ -101,16 +86,15 @@ impl JournalKey {
         Some((RecordKey::from_raw(record)?, first))
     }
 
-    /// A new salt, the record key, its check value, and the record key
-    /// sealed to `seal`, for a new journal.
     pub(crate) fn new_journal(&self, seal: Option<&Seal>) -> std::io::Result<NewJournal> {
         let mut salt = [0_u8; SALT_BYTES];
-        getrandom::fill(&mut salt).map_err(|error| std::io::Error::other(error.to_string()))?;
-        let (key, check) = self
-            .derive(&salt)
-            .ok_or_else(|| std::io::Error::other("the journal key is not usable"))?;
-        let wrapped = seal.map(|seal| seal.seal(&key.raw)).transpose();
-        let wrapped = wrapped.map_err(|error| std::io::Error::other(error.to_string()))?;
+        getrandom::fill(&mut salt).map_err(io_error)?;
+        let (key, check) =
+            (self.derive(&salt)).ok_or_else(|| io_error("the journal key is not usable"))?;
+        let wrapped = seal
+            .map(|seal| seal.seal(&key.raw))
+            .transpose()
+            .map_err(io_error)?;
         Ok(NewJournal {
             salt,
             check,
@@ -147,7 +131,6 @@ fn nonce(seq: u64) -> Nonce {
     Nonce::assume_unique_for_key(bytes)
 }
 
-/// The key of the records of one journal.
 pub(crate) struct RecordKey {
     aead: LessSafeKey,
     raw: [u8; KEY_BYTES],
@@ -162,8 +145,7 @@ impl RecordKey {
         })
     }
 
-    /// The record key that `wrapped` holds, opened with the project private
-    /// key.
+    /// The record key in `wrapped`, opened with the project private key.
     pub(crate) fn unwrap(wrapped: &[u8], private: &PrivateKey) -> Result<RecordKey, String> {
         let damaged = || "the record key of the crash is damaged".to_owned();
         let raw = private.open(wrapped).map_err(|error| error.to_string())?;
@@ -171,11 +153,9 @@ impl RecordKey {
         RecordKey::from_raw(raw).ok_or_else(damaged)
     }
 
-    /// The clear name of an operation in the frame of its records. An ID
-    /// that the SDK made is a counter path (`h12/t3`), so it is kept. Any
-    /// other ID (a job ID from a queue message) can hold data of the app, so
-    /// it is replaced with a keyed digest that is the same for each of its
-    /// records.
+    /// The clear name of an operation in its frames. A counter ID is kept.
+    /// Any other ID (a job ID from a queue message) can hold app data, so it
+    /// becomes a keyed digest, the same for each of its records.
     pub(crate) fn token<'a>(&self, id: &'a str) -> Cow<'a, str> {
         if frame::generated_id(id) {
             return Cow::Borrowed(id);
@@ -185,9 +165,8 @@ impl RecordKey {
         Cow::Owned(format!("#{}", &digest[..TOKEN_HEX]))
     }
 
-    /// Seals `record` in place: `record` is the frame (`frame_len` bytes),
-    /// the counter, the JSON, then room for the tag. The frame is the
-    /// associated data. Returns false when sealing fails.
+    /// Seals in place: `record` is the frame (`frame_len` bytes), the counter,
+    /// the JSON, then room for the tag. False when sealing fails.
     pub(crate) fn seal(&self, seq: u64, frame_len: usize, record: &mut [u8]) -> bool {
         let Some(json_end) = record.len().checked_sub(TAG_BYTES) else {
             return false;
@@ -210,8 +189,7 @@ impl RecordKey {
         true
     }
 
-    /// The JSON of a sealed record, or `None` when it does not open: a torn
-    /// or damaged record, or a changed frame.
+    /// `None` for a torn or damaged record, or a changed frame.
     pub(crate) fn open(&self, record: &[u8]) -> Option<Vec<u8>> {
         let (_, frame_len) = frame::split(record)?;
         let (frame, sealed) = record.split_at(frame_len);
@@ -227,7 +205,6 @@ impl RecordKey {
     }
 }
 
-/// How the records of one journal are read.
 pub(crate) enum Opener {
     /// A journal from before decision 176, with plain JSON records.
     Plain,

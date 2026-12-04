@@ -1,10 +1,7 @@
-//! The crash journal: open operations and recent finished operations in a
-//! memory-mapped file, so they outlive a process that crashes, also after
-//! `SIGKILL`. A later reader (the supervisor, or the SDK at its next start)
-//! turns each operation with no `end` record into a crash capture. The file
-//! layout and the lock are in `docs/design.md`, decisions 48 to 51. Records
-//! are redacted before they are written (`redact::Redactor::journal`), and
-//! sealed (`seal`, decision 176).
+//! The crash journal: open and recent operations in a memory-mapped file, so
+//! they outlive a crash, also `SIGKILL`. A later reader turns each operation
+//! with no `end` record into a crash capture (decisions 48 to 51). Records are
+//! redacted, then sealed (`seal`, decision 176).
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
@@ -33,11 +30,9 @@ pub use self::reporter::{CrashReporter, Ended};
 use self::seal::{JournalKey, OVERHEAD, Opener, RecordKey};
 use crate::sink::seal::{PUBLIC_KEY, Seal};
 
-/// Journals read in one scan of the directory.
 const SCAN_FILES: usize = 64;
-/// A journal with sealed records and clear frames. Journals from before
-/// decision 176 have `PLAIN_MAGIC` and plain JSON records, and are still
-/// read.
+/// Sealed records with clear frames. `PLAIN_MAGIC` journals (plain JSON
+/// records, before decision 176) are still read.
 const MAGIC: &[u8; 8] = b"RPITJNL2";
 const PLAIN_MAGIC: &[u8; 8] = b"RPITJNL1";
 pub const STATE_AT: usize = 8;
@@ -52,13 +47,11 @@ pub const HEADER_BYTES: usize = 4096;
 pub const STARTUP_BYTES: usize = 1024 * 1024;
 pub const RING_AT: usize = HEADER_BYTES + STARTUP_BYTES;
 pub const CLEAN: usize = 1;
-/// A larger sealing buffer is freed after its record.
 const SCRATCH_KEPT_BYTES: usize = 1024 * 1024;
 
-/// The journal size: `[capture] journal_mib`, or an eighth of the cgroup
-/// memory limit when that is smaller, and at least `JOURNAL_MIN_BYTES`.
-/// Written pages count as cgroup memory until the kernel drops them, so a
-/// full journal must not bring the container near its limit (decision 84).
+/// `[capture] journal_mib`, or an eighth of the cgroup memory limit when that
+/// is smaller. Written pages count as cgroup memory, so a full journal must
+/// not bring the container near its limit (decision 84).
 pub fn size_for(memory_limit_bytes: Option<u64>, journal_mib: u32) -> usize {
     let configured = u64::from(journal_mib.min(JOURNAL_MIB_MAX)) << 20;
     let eighth = memory_limit_bytes.map_or(configured, |limit| limit / 8);
@@ -84,12 +77,11 @@ pub struct Meta {
     pub sdk_version: String,
     pub pid: u32,
     pub started_at_ms: u64,
-    /// The cgroup memory limit when the process started.
     pub memory_limit_bytes: Option<u64>,
 }
 
 /// One journal record. The Node.js SDK writes the same JSON, with an HTTP
-/// body as `{raw: <base64>, content_type}`, so an input is read as JSON.
+/// body as `{raw: <base64>, content_type}`.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Record {
@@ -98,11 +90,10 @@ pub enum Record {
         name: String,
         parent: Option<OperationId>,
         input: Value,
-        /// `Span::start_us`. Journals written before step 12 have none.
+        /// Journals written before step 12 have none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at_us: Option<u64>,
-        /// A request that was not sampled (`[record] sample`). Its record has
-        /// only the ID and the method, and its effects are not recorded.
+        /// Not sampled (`[record] sample`): only the ID and the method.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         unsampled: bool,
     },
@@ -127,21 +118,18 @@ pub enum Record {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at_us: Option<u64>,
     },
-    /// A panic or uncaught exception that may end the process.
     Fatal {
         id: Option<OperationId>,
         error: ErrorIdentity,
     },
-    /// The app reported the operation for memory pressure, so a later crash
-    /// does not report it again.
+    /// Reported for memory pressure, so a later crash does not report it again.
     Pressure {
         id: OperationId,
     },
 }
 
-/// An effect record as JSON, made from references: record mode writes one for
-/// every hooked call, and cloning the result costs more than writing it. The
-/// caller serializes before it takes a lock.
+/// An effect record from references: cloning the result of every hooked call
+/// costs more than writing it.
 pub fn effect_json(id: &OperationId, call: &Call, result: &Value) -> Option<String> {
     let (id, call, result) = (to_json(id)?, to_json(call)?, to_json(result)?);
     Some(format!(
@@ -158,7 +146,6 @@ pub struct Journal {
     /// Holds the lock until the process ends.
     file: File,
     path: PathBuf,
-    /// Opens this journal's records.
     key: JournalKey,
 }
 
@@ -169,20 +156,17 @@ struct Writer {
     position: usize,
     half: Option<usize>,
     record_key: RecordKey,
-    /// The nonce of the next record. Only this writer seals with the record
-    /// key, under the lock, so no nonce is used twice.
+    /// The next nonce. Only this writer seals, under the lock, so no nonce
+    /// is used twice.
     seq: u64,
-    /// The record being sealed. It keeps its capacity between records.
     scratch: Vec<u8>,
-    /// The last ID that needed a digest as its token, and the token. The
-    /// records of one job come together, so one HMAC serves them all.
+    /// The records of one job come together, so one HMAC token serves them.
     last_digest: (String, String),
 }
 
 impl Journal {
-    /// Creates a journal whose records are sealed with `key`. With `seal`,
-    /// the header also holds the record key sealed to it, so the holder of
-    /// the private key can open the records when `key` is gone.
+    /// With `seal`, the header also holds the record key sealed to it, so the
+    /// private key opens the records when `key` is gone.
     pub fn create(
         dir: &Path,
         meta: &Meta,
@@ -238,20 +222,18 @@ impl Journal {
         })
     }
 
-    /// The key that opens this journal.
     pub fn key(&self) -> &JournalKey {
         &self.key
     }
 
-    /// Deletes the file after a clean end. The mapping stays valid, so a
-    /// late write still has memory to go to (on Windows the file goes when
-    /// the process ends).
+    /// The mapping stays valid, so a late write still has memory to go to
+    /// (on Windows the file goes when the process ends).
     pub fn delete(&self) -> std::io::Result<()> {
         std::fs::remove_file(&self.path)
     }
 
-    /// A read-only view of this journal, through the handle that holds the
-    /// lock (on Windows the lock blocks reads through other handles).
+    /// Through the handle that holds the lock: on Windows the lock blocks
+    /// reads through other handles.
     pub fn view(&self) -> std::io::Result<memmap2::Mmap> {
         memory::map_read(&self.file)
     }
@@ -260,14 +242,13 @@ impl Journal {
         self.writer.lock().map_or(0, |w| half_bytes(w.map.len()))
     }
 
-    /// Seals and appends one record that is already JSON. A record that
-    /// does not fit is dropped, and the journal is marked lossy.
+    /// A record that does not fit is dropped, and the journal is marked lossy.
     pub fn write_json(&self, json: &[u8]) {
         self.write_record(json, &[]);
     }
 
-    /// `write_json`, with the subject masks the record holds, which its
-    /// frame keeps in clear for the subject index.
+    /// `subjects` are the subject masks of the record, kept in clear in its
+    /// frame for the subject index.
     pub fn write_record(&self, json: &[u8], subjects: &[[u8; SUBJECT_BYTES]]) {
         if let Ok(mut writer) = self.writer.lock() {
             writer.append(json, subjects);
@@ -283,7 +264,6 @@ impl Journal {
         }
     }
 
-    /// The process ends with no unfinished work to report.
     pub fn mark_clean(&self) {
         if let Ok(mut writer) = self.writer.lock() {
             put_u32(&mut writer.map, STATE_AT, CLEAN);
@@ -293,11 +273,11 @@ impl Journal {
 }
 
 impl Writer {
-    /// Writes the sealed record, then a zero length after it, then its
-    /// length, so a reader never sees a partial record.
+    /// Writes the record, a zero length after it, then its length, so a
+    /// reader never sees a partial record.
     fn append(&mut self, json: &[u8], subjects: &[[u8; SUBJECT_BYTES]]) {
-        // Sealed outside the map, so the plain JSON never reaches a page
-        // that the kernel can write to disk.
+        // Sealed outside the map, so plain JSON never reaches a page that the
+        // kernel can write to disk.
         let (kind, id) = frame::kind_and_id(json);
         let token = match id.as_deref() {
             None => "",
@@ -359,9 +339,8 @@ fn get_u32(bytes: &[u8], at: usize) -> usize {
     raw.map_or(0, |raw| u32::from_le_bytes(raw) as usize)
 }
 
-/// Creates a new file that only the app user can read: mode 0600 in a 0700
-/// directory on Unix, an owner-only ACL on Windows. The journal and the spool
-/// use it.
+/// A new file that only the app user can read: mode 0600 in a 0700
+/// directory on Unix, an owner-only ACL on Windows.
 pub(crate) fn create_private(path: &Path) -> std::io::Result<File> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
@@ -392,9 +371,8 @@ pub struct Recovered {
     pub clean: bool,
     pub lossy: bool,
     pub startup: Option<Operation>,
-    /// The last finished operations in the order they ended, startup
-    /// excluded, within the prefix limits, so a full journal is read in
-    /// bounded memory.
+    /// The last finished operations within the prefix limits, so a full
+    /// journal is read in bounded memory.
     pub(crate) finished: Ring,
     pub unfinished: Vec<Unfinished>,
     open: HashMap<OperationId, Open>,
@@ -410,17 +388,15 @@ pub struct Unfinished {
     pub fatal: Option<ErrorIdentity>,
 }
 
-/// Why a journal cannot be read.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unreadable {
     NotAJournal(String),
-    /// Its records are sealed with a key that this reader does not have: the
-    /// key of another supervisor or process, which is gone.
+    /// Sealed with the key of another supervisor or process, which is gone.
     OtherKey,
 }
 
-/// Reads a journal file's bytes with `key`. Records after the first damaged
-/// one in an area are ignored. A clean journal is not read further.
+/// Records after the first damaged one in an area are ignored. A clean
+/// journal is not read past its header.
 pub fn read(bytes: &[u8], key: Option<&JournalKey>) -> Result<Recovered, Unreadable> {
     let (meta, opener) = header(bytes, key)?;
     let mut state = Recovered {
@@ -430,22 +406,24 @@ pub fn read(bytes: &[u8], key: Option<&JournalKey>) -> Result<Recovered, Unreada
         ..Recovered::default()
     };
     if !state.clean {
-        state.read(bytes, &opener);
+        for json in records(bytes, &opener) {
+            if let Ok(record) = serde_json::from_slice::<Record>(&json) {
+                state.apply(record);
+            }
+        }
     }
     state.finish();
     Ok(state)
 }
 
-/// The JSON text of every record that `key` opens, in the order they were
-/// written. A support and test view: a journal is at most
-/// `JOURNAL_MIB_MAX`, so the result is bounded.
+/// The JSON text of every record that `key` opens, in write order. Bounded
+/// by `JOURNAL_MIB_MAX`.
 pub fn record_texts(bytes: &[u8], key: &JournalKey) -> Result<Vec<String>, Unreadable> {
     let (_, opener) = header(bytes, Some(key))?;
     let text = |json: std::borrow::Cow<'_, [u8]>| String::from_utf8_lossy(&json).into_owned();
     Ok(records(bytes, &opener).map(text).collect())
 }
 
-/// The metadata of a journal and how its records open.
 fn header(bytes: &[u8], key: Option<&JournalKey>) -> Result<(Meta, Opener), Unreadable> {
     let meta = meta_of(bytes)?;
     if bytes.starts_with(PLAIN_MAGIC) {
@@ -457,7 +435,6 @@ fn header(bytes: &[u8], key: Option<&JournalKey>) -> Result<(Meta, Opener), Unre
     Ok((meta, Opener::Sealed(opened.ok_or(Unreadable::OtherKey)?)))
 }
 
-/// The metadata of a journal, which needs no key.
 fn meta_of(bytes: &[u8]) -> Result<Meta, Unreadable> {
     let not_journal = || Unreadable::NotAJournal("not a journal file".into());
     if !sized(bytes.len() as u64) {
@@ -473,7 +450,6 @@ fn meta_of(bytes: &[u8]) -> Result<Meta, Unreadable> {
         .map_err(|e| Unreadable::NotAJournal(format!("bad journal metadata: {e}")))
 }
 
-/// The record key sealed to `[sink] public_key`, when the journal has one.
 fn wrapped_of(bytes: &[u8]) -> Option<&[u8]> {
     if !bytes.starts_with(MAGIC) {
         return None;
@@ -482,9 +458,8 @@ fn wrapped_of(bytes: &[u8]) -> Option<&[u8]> {
     Some(&bytes[WRAPPED_AT + 4..WRAPPED_AT + 4 + len]).filter(|wrapped| !wrapped.is_empty())
 }
 
-/// The JSON of each record, in the order they were written: the startup
-/// area, then the older ring half, then the active one. An area ends at its
-/// first empty, torn, or damaged record.
+/// The JSON of each record in write order. An area ends at its first empty,
+/// torn, or damaged record.
 fn records<'a>(
     bytes: &'a [u8],
     opener: &'a Opener,
@@ -492,9 +467,8 @@ fn records<'a>(
     areas(bytes).flat_map(move |area| area.map_while(|record| opener.open(record)))
 }
 
-/// The records of each area as they are on disk, in the order of `records`.
-/// An area ends at its first empty or torn record. A damaged record is
-/// found only when it is opened.
+/// The raw records of the startup area, the older ring half, then the active
+/// one. An area ends at its first empty or torn record.
 fn areas(bytes: &[u8]) -> impl Iterator<Item = impl Iterator<Item = &[u8]>> {
     let (active, half) = (get_u32(bytes, ACTIVE_AT).min(1), half_bytes(bytes.len()));
     let ring_half = |index: usize| (RING_AT + index * half, half);
@@ -527,22 +501,12 @@ pub(crate) struct Open {
     pub input: Option<Input>,
     pub effects: Vec<Effect>,
     pub incomplete: Option<String>,
-    /// `Span::start_us`, when the writer knew it.
     pub started_us: Option<u64>,
-    /// A request that was not sampled: only a crash during it is captured.
+    /// Not sampled: only a crash during it is captured.
     pub unsampled: bool,
 }
 
 impl Recovered {
-    /// Applies the records in the order they were written.
-    fn read(&mut self, bytes: &[u8], opener: &Opener) {
-        for json in records(bytes, opener) {
-            if let Ok(record) = serde_json::from_slice::<Record>(&json) {
-                self.apply(record);
-            }
-        }
-    }
-
     fn apply(&mut self, record: Record) {
         match record {
             Record::Begin {
@@ -586,13 +550,11 @@ impl Recovered {
                 let outcome = Outcome::undigested(status, vec![], Body::Empty, error);
                 // A request that was not sampled has nothing to replay in a prefix.
                 let open = self.open.remove(&id).filter(|open| !open.unsampled);
-                let end = open.and_then(|o| o.operation(id, outcome, at_us));
-                let Some((op, _)) = end else { return };
-                if op.kind() == OperationKind::Startup {
-                    self.startup = Some(op);
-                    return;
+                match open.and_then(|o| o.operation(id, outcome, at_us)) {
+                    Some((op, _)) if op.kind() == OperationKind::Startup => self.startup = Some(op),
+                    Some((op, _)) => self.finished.push(op),
+                    None => {}
                 }
-                self.finished.push(op);
             }
             Record::Fatal { id, error } => {
                 self.fatal.entry(id).or_insert(error);
@@ -674,37 +636,16 @@ pub(crate) fn input_of(mut value: Value) -> Option<Input> {
     serde_json::from_value(value).ok()
 }
 
-/// The crash captures for the unfinished operations of `recovered`, except
-/// `reported` ones, made by `recorder` with the revision and runtime of the
-/// process that recorded them. When a fatal error names an operation, only
-/// that one is captured: the others were stopped by it. It applies no crash
-/// limit. `CrashReporter` applies it.
-#[cfg(test)]
-pub(crate) fn crash_captures(
-    recovered: Recovered,
-    source: CrashSource,
-    kind: &CrashKind,
-    peak_bytes: Option<u64>,
-    reported: Option<&HashSet<OperationId>>,
-    recorder: &crate::buffer::Recorder,
-) -> Vec<Capture> {
-    let how = (source, kind, peak_bytes, reported);
-    let assemble = |startup, earlier, target, incomplete| {
-        recorder.assemble(startup, earlier, target, incomplete)
-    };
-    crash_captures_with(recovered, how, &assemble, &mut |_| true)
-}
-
-/// Says whether a crash capture of this identity may be made. The reporter
-/// asks its crash limit (`crash_limit`).
+/// Says whether a crash capture of this identity may be made (the crash limit).
 pub(crate) type Admit<'a> = dyn FnMut(&ErrorIdentity) -> bool + 'a;
 
-/// Makes a capture from the startup, the operations before the target, the
-/// target, and why it is incomplete.
+/// Makes a capture from the startup, the earlier operations, the target, and
+/// why it is incomplete.
 pub(crate) type Assemble<'a> =
     dyn Fn(Operation, Vec<Operation>, Operation, Option<String>) -> Option<Capture> + 'a;
 
-/// How a process ended, as `crash_captures` takes it.
+/// How a process ended: source, kind, peak memory, and the operations already
+/// reported for pressure.
 pub(crate) type HowEnded<'a> = (
     CrashSource,
     &'a CrashKind,
@@ -712,8 +653,9 @@ pub(crate) type HowEnded<'a> = (
     Option<&'a HashSet<OperationId>>,
 );
 
-/// `crash_captures` with any `assemble`, for the operations that `admit`
-/// takes. A sealed crash object is opened with no recorder (`sealed_crash`).
+/// The crash captures of the unfinished operations that `admit` takes, with
+/// the revision and runtime of the recording process. When a fatal error
+/// names an operation, only that one is captured: it stopped the others.
 pub(crate) fn crash_captures_with(
     recovered: Recovered,
     (source, kind, peak_bytes, reported): HowEnded<'_>,
@@ -780,9 +722,8 @@ fn crash_type(source: CrashSource, kind: &CrashKind) -> String {
     }
 }
 
-/// The identity of a crash: its kind and the route. A fatal error that the
-/// process saw adds its frame, function, and message, so the group follows
-/// the function, as for failures.
+/// The crash kind and the route. A fatal error adds its frame, function, and
+/// message, so the group follows the function, as for failures.
 fn crash_identity(error_type: &str, fatal: Option<ErrorIdentity>, route: &str) -> ErrorIdentity {
     let mut error = ErrorIdentity {
         error_type: error_type.to_owned(),
@@ -796,18 +737,15 @@ fn crash_identity(error_type: &str, fatal: Option<ErrorIdentity>, route: &str) -
     error
 }
 
-/// The journals in `dir` that `key` opens, with their paths. With `ended`,
-/// only those of processes that ended (it can lock them), and each one read
-/// is deleted. Otherwise only live ones. See `scan_with` for an ended
-/// journal that `key` does not open.
+/// The journals in `dir` that `key` opens. With `ended`, only those of ended
+/// processes (it can lock them), and each one read is deleted. Otherwise
+/// only live ones.
 pub fn scan(dir: &Path, ended: bool, key: Option<&JournalKey>) -> Vec<(PathBuf, Recovered)> {
     scan_with(dir, ended, key, &mut |_| false)
 }
 
-/// `scan`, where `sealed_away` gets the bytes of each ended journal that
-/// `key` does not open, because its key is gone. It returns true when it
-/// reported the journal's crashes. The journal is deleted after it, so no
-/// other reader reports them again.
+/// `scan`, where `sealed_away` gets each ended journal that `key` does not
+/// open, and returns true when it reported its crashes.
 pub(crate) fn scan_with(
     dir: &Path,
     ended: bool,
@@ -856,6 +794,23 @@ pub(crate) fn scan_with(
 pub struct Memory {
     pub limit_bytes: Option<u64>,
     pub peak_bytes: Option<u64>,
+}
+
+/// `crash_captures_with` with the recorder's own assembly and no crash limit.
+#[cfg(test)]
+pub(crate) fn crash_captures(
+    recovered: Recovered,
+    source: CrashSource,
+    kind: &CrashKind,
+    peak_bytes: Option<u64>,
+    reported: Option<&HashSet<OperationId>>,
+    recorder: &crate::buffer::Recorder,
+) -> Vec<Capture> {
+    let how = (source, kind, peak_bytes, reported);
+    let assemble = |startup, earlier, target, incomplete| {
+        recorder.assemble(startup, earlier, target, incomplete)
+    };
+    crash_captures_with(recovered, how, &assemble, &mut |_| true)
 }
 
 #[cfg(test)]

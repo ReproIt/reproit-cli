@@ -1,15 +1,14 @@
-//! Disk full ("Adoption" in `docs/design.md`): when the journal or the spool
-//! cannot be written, record mode stops writing them and says so once. The
-//! background thread of `watch_disk` tries again every `DISK_RETRY`, so a
-//! request never waits on the disk.
+//! Disk full: when the journal or the spool cannot be written, record mode
+//! stops writing them and says so once. `watch_disk` tries again every
+//! `DISK_RETRY` on its own thread, so a request never waits on the disk.
 
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use reproit_record::Operation;
 use reproit_record::limits::DISK_RETRY;
-use reproit_record::{Call, Operation};
 
 use crate::buffer::Recorder;
 use crate::journal::{self, Journal, Record};
@@ -19,7 +18,6 @@ use crate::journal::{self, Journal, Record};
 pub const ENV_RETRY: &str = "REPROIT_DISK_RETRY_MS";
 const SHORTEST_RETRY: Duration = Duration::from_millis(100);
 
-/// The retry interval: `DISK_RETRY`, or a valid `ENV_RETRY` value.
 pub fn retry_interval(setting: Option<&str>) -> Duration {
     let valid = |every: &Duration| (SHORTEST_RETRY..=DISK_RETRY).contains(every);
     let ms = setting.and_then(|text| text.parse().ok());
@@ -36,8 +34,7 @@ impl Disk {
         self.lock().is_some()
     }
 
-    /// Stops writing. Returns true, and prints the one warning, when this
-    /// starts an episode.
+    /// Returns true, and prints the one warning, when this starts an episode.
     pub fn stop(&self, what: &str, dir: &Path, error: &std::io::Error) -> bool {
         let mut stopped = self.lock();
         if stopped.is_some() {
@@ -69,8 +66,7 @@ impl Disk {
 }
 
 impl Recorder {
-    /// Starts the thread that runs `retry_disk` at the retry interval. Both
-    /// SDKs call it once in record mode.
+    /// Starts the thread that runs `retry_disk` at the retry interval.
     pub fn watch_disk(&'static self) {
         let every = retry_interval(std::env::var(ENV_RETRY).ok().as_deref());
         let watch = move || loop {
@@ -84,9 +80,8 @@ impl Recorder {
         }
     }
 
-    /// Creates this process's journal. A journal made after startup gets the
-    /// startup operation first, because a crash capture needs it. When the
-    /// journal cannot be created, writing stops until `retry_disk`.
+    /// A journal made after startup gets the startup operation first, because
+    /// a crash capture needs it. A failure stops writing until `retry_disk`.
     pub(crate) fn open_journal(&self, startup: Option<&Operation>) {
         let Some((dir, meta, bytes, key)) = &self.journal_spec else {
             return;
@@ -106,7 +101,7 @@ impl Recorder {
     }
 
     /// While writing is stopped, tries the journal and the spool again, and
-    /// resumes when both can be written. It runs on a background thread.
+    /// resumes when both can be written.
     pub fn retry_disk(&self) {
         let disk = self.uploader().disk();
         if !disk.stopped() {
@@ -127,40 +122,37 @@ impl Recorder {
         }
     }
 
-    /// Writes the records of a finished operation, redacted.
+    /// Writes the records of a finished operation, redacted as record mode
+    /// redacts them.
     fn journal_operation(&self, journal: &Journal, op: &Operation) {
         let (id, span) = (&op.id, op.span.as_ref());
-        let begin = Record::Begin {
+        let write = |record: Record| {
+            if let Ok(json) = serde_json::to_vec(&record) {
+                self.write_redacted(journal, &json, false);
+            }
+        };
+        write(Record::Begin {
             id: id.clone(),
             name: op.name.clone(),
             parent: op.parent.clone(),
             input: serde_json::to_value(&op.input).unwrap_or_default(),
             at_us: span.map(|span| span.start_us),
             unsampled: false,
-        };
-        let end = Record::End {
+        });
+        for effect in &op.effects {
+            let Some(json) = journal::effect_json(id, &effect.call, &effect.result) else {
+                continue;
+            };
+            if let Some(redacted) = self.redacted_effect(&json, &effect.call) {
+                journal.write_record(&redacted, &self.redactor().journal_subjects(&redacted));
+            }
+        }
+        write(Record::End {
             id: id.clone(),
             status: op.outcome.status,
             error: op.outcome.error.clone(),
             at_us: span.map(|span| span.end_us),
-        };
-        let json = |record: &Record| Some((serde_json::to_string(record).ok()?, false));
-        let effects = op.effects.iter().map(|effect| {
-            let json = journal::effect_json(id, &effect.call, &effect.result)?;
-            Some((
-                json,
-                matches!(effect.call, Call::Env { .. } | Call::Crypto { .. }),
-            ))
         });
-        let records = std::iter::once(json(&begin))
-            .chain(effects)
-            .chain([json(&end)]);
-        for (record, force) in records.flatten() {
-            if let Some(redacted) = self.redactor().journal(record.as_bytes(), force) {
-                let subjects = self.redactor().journal_subjects(&redacted);
-                journal.write_record(&redacted, &subjects);
-            }
-        }
     }
 }
 
