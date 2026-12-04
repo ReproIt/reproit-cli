@@ -37,8 +37,13 @@ trap 'rm -rf "${STAGE:?}"' EXIT
 REPROIT_VERSION="${REPROIT_VERSION:-0.1.0-dev.$(date -u +%Y%m%d%H%M%S)}"
 [[ "$REPROIT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
   || { echo "prebuild: REPROIT_VERSION $REPROIT_VERSION is not a version" >&2; exit 2; }
+# The remote builds get the source with no .git, so the build id of
+# `reproit --version` comes from here: the commit, and -dirty for a changed tree.
+REPROIT_BUILD_ID="$(cd "$ROOT" && git rev-parse --short=12 HEAD)"
+[ -z "$(cd "$ROOT" && git status --porcelain)" ] || REPROIT_BUILD_ID="$REPROIT_BUILD_ID-dirty"
+export REPROIT_BUILD_ID
 export REPROIT_VERSION CARGO_PROFILE_RELEASE_STRIP=symbols COPYFILE_DISABLE=1
-echo "prebuild: version $REPROIT_VERSION"
+echo "prebuild: version $REPROIT_VERSION, build $REPROIT_BUILD_ID"
 HOSTS=("$@")
 [ ${#HOSTS[@]} -gt 0 ] || HOSTS=(mac strix dgx win)
 
@@ -85,6 +90,7 @@ build() {
     -v "\$W/registry-\$variant:/usr/local/cargo/registry:z" -v "\$W/out:/out:z" -w /src \
     -e CARGO_TARGET_DIR=/target -e CARGO_PROFILE_RELEASE_STRIP=symbols -e RUSTFLAGS="\$flags" \
     -e REPROIT_VERSION=$REPROIT_VERSION \
+    -e REPROIT_BUILD_ID=$REPROIT_BUILD_ID \
     "\$image" sh -c "\$setup
       # The image toolchain, not the one rust-toolchain.toml would download.
       export RUSTUP_TOOLCHAIN=\\\$(rustup default | cut -d' ' -f1)
@@ -143,6 +149,7 @@ build_win() {
   on_win push "$src" "$dir"
   on_win "cd $dir\\src; \$env:CARGO_TARGET_DIR=\"$target\"; \$env:CARGO_PROFILE_RELEASE_STRIP='symbols'
     \$env:REPROIT_VERSION='$REPROIT_VERSION'
+    \$env:REPROIT_BUILD_ID='$REPROIT_BUILD_ID'
     cargo build --release --locked -p reproit-node -p reproit-cli; exit \$LASTEXITCODE"
   mkdir -p "$STAGE/out/win32-x64"
   fetch_win "$target\\release\\reproit_node.dll" "$STAGE/out/win32-x64/reproit.node"
