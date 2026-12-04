@@ -3526,3 +3526,39 @@ for each.
     not match `[sink] public_key` is a real finding. Test:
     `a_new_init_tests_its_new_key_and_not_the_key_of_another_project`,
     which fails on the code before the fix.
+203. **Closing checks of decisions 197 to 202.** The published build is
+    commit `b108b10bc98c`, version `0.1.0-dev.20261204203823`.
+    - Size by the count of decision 192: record 1,982, engine 12,067, CLI
+      6,504, together 20,553, under the ceiling of 21,000. The Rust SDK is
+      3,999, under its limit of 4,000.
+    - strix: fmt, clippy with warnings as errors on the workspace, and
+      every Rust test passed. The run found one more flaky test,
+      `only_counter_ids_are_kept_in_clear`: a random digest held `555` in
+      about 1 run of 300. It now checks that the token is only digest hex.
+      Then the engine passed 249 of 249 tests three times. TS lint,
+      typecheck, and 70 of 70 tests passed, and
+      `examples/quickstart-test.sh` passed with two runs in one copy.
+    - Windows (VM, line tables), at commit `a1e89bf`: 421 passed, 0 failed.
+      Commits after it change one test assertion and the `init` key of
+      decision 202, which the CLI tests on strix cover.
+    - The DGX: `init-test.sh` and `acceptance.sh todo-axum` passed, with
+      the services on loopback ports in place of the Mac edge proxy.
+    - The registry: version 0.1.0 of the eight packages is deleted, so it
+      holds only `0.1.0-dev` versions. `examples/install-test.sh` passed
+      from an empty npm cache on strix and the DGX (`node:22` and
+      `node:22-alpine`), the Windows VM, and the Mac. The two macOS
+      binaries are built on the Mac, the only host that builds them.
+    - Stranger check (release criteria): passed in a fresh `rust:1`
+      container on strix with empty npm and cargo caches. It installed the
+      published CLI, ran the README quickstart (`still_fails`, then
+      `fixed`, `keep`, and `check`), then ran `init` on a plain Axum app
+      that decodes a `sqlx` tuple with a NUMERIC column, and on a plain
+      Express app with `pg`. Each recorded a failure that `fix` replays
+      as `still_fails`, with no manual edit. GitHub does not hold this
+      commit, so git fetched the release commit in place of the URL that
+      `init` writes. An earlier run of the check found decision 202.
+    - Not run: `sinks-test.sh`, `retention-test.sh`, and `crash.sh`, which
+      need the Mac edge proxy (their edits remove only `kind` lines, and
+      the Rust sink and lifecycle tests cover the same rules), the macOS
+      sandbox with the row server, the p99 gate, and the adoption trial,
+      which is for the owner.
