@@ -596,3 +596,82 @@ fn a_new_outcome_gets_the_masks_of_record() {
     let (again, _) = redactor.redact_outcome(masked.clone(), BTreeSet::new());
     assert_eq!(again, masked);
 }
+
+/// Regression (trial 15): the card expiry under `card.exp` stayed in clear.
+/// Each card expiry and CVC name hides a string with no rule, in a JSON body
+/// at the top and nested, in a query, in a form body, in a dependency result,
+/// and in the response. A CVC or an expiry month or year also hides a number,
+/// in place only, so `2030` under another name stays. A Unix time under `exp`
+/// (a JWT claim) stays.
+#[test]
+fn card_expiry_and_cvc_names_are_masked_by_default() {
+    let redactor = Redactor::new(Redact::default());
+    let names = [
+        "exp",
+        "expiry",
+        "exp_month",
+        "exp_year",
+        "cvc",
+        "cvv",
+        "cvv2",
+        "card_exp",
+        "cardExpiry",
+        "card-cvv",
+        "expMonth",
+    ];
+    for name in names {
+        let body = json!({name: "12/30", "card": {name: "0130", "brand": "visa"}, "n": {name: 2030},
+            "year": 2030, "at": "2030-01-01", "token": {"exp": 1_796_315_793}});
+        let input = http_input("POST", &format!("/pay?{name}=0130&page=2"), body);
+        let form = Call::Http {
+            method: "POST".into(),
+            url: "https://pay.test/v1/tokens".into(),
+            headers: vec![],
+            body: Body::Text {
+                text: format!("card%5B{name}%5D=0230&{name}=0330&page=2"),
+            },
+        };
+        let result = json!({"ok": {"status": 200, "headers": [], "body": {"encoding": "json",
+            "value": {"card": {name: "0430"}}}}});
+        let capture = capture_with(input, vec![effect(0, form, result)], json!({name: "0530"}));
+        let redacted = redactor.redact(capture);
+        let Input::Http { path, body, .. } = &redacted.target.input else {
+            panic!("http input expected");
+        };
+        let Body::Json { value } = body else {
+            panic!("json body expected");
+        };
+        let masked = |value: &Value| value.as_str().is_some_and(is_masked);
+        assert!(
+            masked(&value[name]) && masked(&value["card"][name]),
+            "{name}: {value}"
+        );
+        let number = &value["n"][name];
+        assert_eq!(masked(number), is_card_name(name), "{name}: {value}");
+        assert!(masked(number) || *number == 2030, "{name}: {value}");
+        assert_eq!(value["card"]["brand"], "visa");
+        assert_eq!(value["year"], 2030, "a number under another name stays");
+        assert_eq!(value["at"], "2030-01-01", "a card number is not scrubbed");
+        assert_eq!(value["token"]["exp"], 1_796_315_793, "a Unix time stays");
+        let (pair, page) = path.split_once('?').unwrap().1.split_once('&').unwrap();
+        assert!(
+            masked(&json!(pair.split_once('=').unwrap().1)) && page == "page=2",
+            "{path}"
+        );
+        let Call::Http { body, .. } = &redacted.target.effects[0].call else {
+            panic!("http call expected");
+        };
+        let Body::Text { text } = body else {
+            panic!("form body expected");
+        };
+        for pair in text.split('&').filter(|pair| !pair.starts_with("page=")) {
+            assert!(is_masked(pair.split_once('=').unwrap().1), "{name}: {text}");
+        }
+        let response = &redacted.target.effects[0].result["ok"]["body"]["value"];
+        assert!(masked(&response["card"][name]), "{name}: {response}");
+        let Body::Json { value } = &redacted.target.outcome.body else {
+            panic!("json outcome expected");
+        };
+        assert!(masked(&value[name]), "{name}: {value}");
+    }
+}

@@ -48,15 +48,42 @@ pub const SECRET_WORDS: &[&str] = &[
 
 /// A JSON key, header, or query parameter name that holds a secret: it
 /// contains a `SECRET_WORDS` word in any case, with or without `-`, `_`, or
-/// `.`, or it is `session` or `sid`, the session claim of a JWT. A name that
-/// ends in `type` (`token_type`) names a kind, not a secret.
+/// `.`, or it is `session` or `sid`, the session claim of a JWT, or it holds
+/// the word `exp` or `expiry`. A name that ends in `type` names a kind.
 pub fn is_secret_name(name: &str) -> bool {
     let compact: String = (name.chars().filter(|c| !matches!(c, '-' | '_' | '.')))
         .map(|c| c.to_ascii_lowercase())
         .collect();
     let word = |w: &String| compact.contains(w.as_str());
-    (matches!(compact.as_str(), "session" | "sid") || COMPACT_WORDS.iter().any(word))
-        && !compact.ends_with("type")
+    ((matches!(compact.as_str(), "session" | "sid") || COMPACT_WORDS.iter().any(word))
+        && !compact.ends_with("type"))
+        || has_expiry_word(name)
+}
+
+/// A CVC or card expiry month or year: its numbers are secret too. A number
+/// under `exp` alone stays: it is often a JWT `exp` claim (decision 195).
+pub fn is_card_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let date = has_expiry_word(name) && (lower.contains("month") || lower.contains("year"));
+    date || lower.contains("cvv") || lower.contains("cvc")
+}
+
+/// `exp` or `expiry` as a word, which ends at a character that is not a letter
+/// or digit, a URL escape (`%5D`), or a change to upper case. Not `expires`.
+fn has_expiry_word(name: &str) -> bool {
+    let word = |w: &str| w.eq_ignore_ascii_case("exp") || w.eq_ignore_ascii_case("expiry");
+    let (bytes, mut start, mut at, mut found) = (name.as_bytes(), 0, 0, false);
+    while at <= bytes.len() {
+        let next = bytes.get(at).copied().unwrap_or(b'%');
+        let gap = usize::from(!next.is_ascii_alphanumeric()) + 2 * usize::from(next == b'%');
+        let camel = at > start && bytes[at - 1].is_ascii_lowercase() && next.is_ascii_uppercase();
+        if gap > 0 || camel {
+            found |= name.get(start..at).is_some_and(word);
+            start = at + gap;
+        }
+        at += gap.max(1);
+    }
+    found
 }
 
 /// `SECRET_WORDS` with no `_`, made once: redaction asks about every key it parses.
@@ -494,6 +521,68 @@ mod tests {
             assert!(is_secret_name(name), "{name}");
         }
         for name in ["card_last4", "last4", "cardBrand", "card_type"] {
+            assert!(!is_secret_name(name), "{name}");
+        }
+    }
+
+    /// Regression (trial 15): the card expiry under `card.exp` was stored in
+    /// clear. `exp` and `expiry` count only as a whole word, and only a CVC
+    /// or an expiry month or year hides a number.
+    #[test]
+    fn card_expiry_and_cvc_names_are_secret() {
+        let cards = [
+            "exp_month",
+            "exp_year",
+            "cvc",
+            "cvv",
+            "cvv2",
+            "card-cvv",
+            "expMonth",
+            "EXP_YEAR",
+            "cardCVC",
+            "expiryYear",
+            "card[exp_month]",
+            "card%5Bexp_year%5D",
+        ];
+        for name in cards {
+            assert!(is_card_name(name) && is_secret_name(name), "{name}");
+        }
+        let dates = [
+            "exp",
+            "expiry",
+            "card_exp",
+            "cardExpiry",
+            "card[exp]",
+            "card%5Bexp%5D",
+            "card.exp",
+            "CardExp",
+            "exp_type",
+            "EXP",
+        ];
+        for name in dates {
+            assert!(!is_card_name(name) && is_secret_name(name), "{name}");
+        }
+        let others = [
+            "expires",
+            "expires_at",
+            "export",
+            "expected",
+            "regexp",
+            "expiration_policy",
+            "experience",
+            "cardexpress",
+            "e_x_p",
+            "ex",
+            "",
+            "month",
+            "year",
+            "password",
+            "%",
+        ];
+        for name in others {
+            assert!(!is_card_name(name), "{name}");
+        }
+        for name in others.iter().filter(|name| **name != "password") {
             assert!(!is_secret_name(name), "{name}");
         }
     }
