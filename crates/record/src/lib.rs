@@ -1,11 +1,7 @@
-//! What a capture is.
-//!
-//! A capture holds one operation under test (`target`), the operations that
-//! ran before it in the same process (`startup`, `prefix`), the child
-//! operations it caused, and the outcome that replay must reproduce. Every
-//! operation lists its effects: the inputs from outside the process, in
-//! completion order. Each module starts with what it holds. The modules are
-//! declared below in reading order, from limits to `reproit.toml`.
+//! What a capture is: one target operation, the operations that ran before it
+//! in the same process (`startup`, `prefix`), its child operations, and the
+//! outcome that replay must reproduce. Each operation lists its effects in
+//! completion order.
 
 /// A string newtype that is checked when it is made or deserialized, so an
 /// invalid value cannot exist. `$error` gets the rejected value as `{:?}`.
@@ -75,18 +71,15 @@ macro_rules! named_enum {
     };
 }
 
-pub mod limits;
-
 pub mod answer;
 pub mod body;
+pub mod capture;
+pub mod config;
 pub mod effect;
+pub mod encode;
+pub mod limits;
 pub mod operation;
 pub mod outcome;
-
-pub mod capture;
-pub mod encode;
-
-pub mod config;
 
 pub use body::Body;
 pub use capture::{

@@ -1,8 +1,6 @@
-//! Canonical encoding, digests, and validation.
-//!
-//! Canonical JSON has sorted object keys and no whitespace. It is the form of
-//! every stored capture, every call key input, and every replay frame, so
-//! the same content always gives the same bytes.
+//! Canonical encoding, digests, and validation. Canonical JSON has sorted
+//! object keys and no whitespace. Stored captures, call keys, and replay
+//! frames use it, so the same content always gives the same bytes.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -123,8 +121,7 @@ fn validate_capture(capture: &Capture) -> Result<(), String> {
     Ok(())
 }
 
-/// Subjects are 32 lowercase hex characters, sorted, with no repeat. They
-/// become object keys, so the shape is checked.
+/// Subjects become object keys, so their shape is checked.
 fn validate_subjects(capture: &Capture) -> Result<(), String> {
     let subjects = &capture.subjects;
     at_most("capture", subjects.len(), "subjects", SUBJECTS_PER_CAPTURE)?;

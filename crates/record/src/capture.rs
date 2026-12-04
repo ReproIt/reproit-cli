@@ -105,7 +105,6 @@ named_enum!(
     }
 );
 
-/// A target operation that did not finish because its process ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Crash {
@@ -141,14 +140,12 @@ pub struct Capture {
     /// Set when the target did not finish because its process ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crash: Option<Crash>,
-    /// Set on a stored capture of a request that the removed `reproit want`
-    /// asked for. Its expected outcome came from the journal and holds the
-    /// status only. No new capture sets it.
+    /// Only old captures from the removed `reproit want` set it. Their expected
+    /// outcome came from the journal and holds the status only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wanted: bool,
-    /// The ID of the deployment key that made the masks
-    /// (`REPROIT_REDACT_KEY`), never the key. `None` for masks with a key
-    /// per process.
+    /// The ID (never the value) of the `REPROIT_REDACT_KEY` that made the masks.
+    /// `None` for masks with a key per process.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask_key: Option<String>,
     /// The hex of each mask of a `[redact] fields` value, sorted: the
