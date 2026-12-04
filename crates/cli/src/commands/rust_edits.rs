@@ -772,6 +772,33 @@ mod tests {
     }
 
     #[test]
+    fn query_with_and_its_arguments_change_only_paths() {
+        let table = ban_table();
+        for name in ["query_with", "query_as_with", "query_scalar_with"] {
+            assert_eq!(
+                table[&format!("sqlx::{name}")],
+                format!("reproit::sqlx::{name}")
+            );
+        }
+        let arguments = "reproit::sqlx::postgres::PgArguments";
+        assert_eq!(table["sqlx::postgres::PgArguments"], arguments);
+        let text = "use sqlx::postgres::{PgArguments, PgPool};\n\
+            fn f(a: A) { sqlx::query_as_with::<_, R, _>(\"\", a); }\n";
+        let found = [
+            ("PgArguments", arguments),
+            (
+                "sqlx::query_as_with::<_, R, _>",
+                "reproit::sqlx::query_as_with",
+            ),
+        ];
+        assert_eq!(
+            edited(text, &found),
+            "use sqlx::postgres::{PgPool};\nuse reproit::sqlx::postgres::PgArguments;\n\
+             fn f(a: A) { reproit::sqlx::query_as_with::<_, R, _>(\"\", a); }\n"
+        );
+    }
+
+    #[test]
     fn an_unused_import_without_replacement_is_removed() {
         let text = "use a::B;\nuse sqlx::{Row, query};\nfn f() {}\n";
         let found = [("use a::B;", ""), ("Row", "")];

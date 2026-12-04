@@ -88,6 +88,9 @@ getrandom::fill getrandom ~reproit::rand::fill
 sqlx::query sqlx reproit::sqlx::query
 sqlx::query_as sqlx reproit::sqlx::query_as
 sqlx::query_scalar sqlx reproit::sqlx::query_scalar
+sqlx::query_with sqlx reproit::sqlx::query_with
+sqlx::query_as_with sqlx reproit::sqlx::query_as_with
+sqlx::query_scalar_with sqlx reproit::sqlx::query_scalar_with
 sqlx::raw_sql sqlx reproit::sqlx::raw_sql
 sqlx::Pool::connect sqlx reproit::sqlx::PgPool::connect
 sqlx::pool::PoolOptions::connect sqlx reproit::sqlx::postgres::PgPoolOptions::connect
@@ -104,14 +107,17 @@ axum::serve axum reproit::serve";
 
 /// Banned types, in the same form. The `sqlx`, `redis`, `reqwest`, and crypto
 /// types have wrappers with the same methods, so a path rewrite also moves the
-/// method calls that the ban list reports. `sqlx::postgres::PgRow` is not
-/// banned: the wrapper returns that type, so app code decodes rows unchanged.
+/// method calls that the ban list reports. The wrapper `PgArguments` keeps its
+/// values for the call key, which the binary `sqlx` type hides.
+/// `sqlx::postgres::PgRow` is not banned: the wrapper returns that type, so
+/// app code decodes rows unchanged.
 pub(crate) const RUST_BANNED_TYPES: &str = "\
 rand::rngs::OsRng rand ~reproit::rand::fill
 rand::rngs::ThreadRng rand ~reproit::rand::fill
 sqlx::Pool sqlx ~reproit::sqlx::PgPool
 sqlx::PgPool sqlx reproit::sqlx::PgPool
 sqlx::postgres::PgPoolOptions sqlx reproit::sqlx::postgres::PgPoolOptions
+sqlx::postgres::PgArguments sqlx reproit::sqlx::postgres::PgArguments
 sqlx::Error sqlx reproit::sqlx::Error
 redis::Client redis reproit::redis::Client
 redis::aio::MultiplexedConnection redis reproit::redis::aio::MultiplexedConnection
@@ -676,8 +682,8 @@ mod tests {
         for table in [RUST_BANS, RUST_BANNED_TYPES] {
             assert_eq!(bans(table).count(), table.lines().count());
         }
-        assert_eq!(bans(RUST_BANS).count(), 35);
-        assert_eq!(bans(RUST_BANNED_TYPES).count(), 16);
+        assert_eq!(bans(RUST_BANS).count(), 38);
+        assert_eq!(bans(RUST_BANNED_TYPES).count(), 17);
     }
 
     #[test]

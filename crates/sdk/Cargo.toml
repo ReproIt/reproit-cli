@@ -32,8 +32,9 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["s
 uuid = { version = "1.24.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
-# `#[derive(FromRow)]` in the tests, as apps write it.
-sqlx = { version = "0.8.6", default-features = false, features = ["derive", "postgres"] }
+# `#[derive(FromRow)]` in the tests, as apps write it, and the types that the
+# column test decodes.
+sqlx = { version = "0.8.6", default-features = false, features = ["derive", "postgres", "bigdecimal", "ipnetwork"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
 reqwest = { version = "0.13.4", default-features = false }
 tempfile = "3.27.0"

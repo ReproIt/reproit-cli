@@ -2,7 +2,7 @@
 //! Postgres wire protocol, and app code decodes rows with `sqlx` traits
 //! (`FromRow`, tuples, `Row::get`). So replay serves the recorded rows to one
 //! `PgConnection` from a server in the app that answers only the messages of
-//! one query. `sqlx` encodes each value from its recorded JSON and type OID
+//! one query. `codec` makes each value from its recorded JSON and type OID
 //! in the binary format, as a live server sends it, so the app decodes the
 //! same values in record and replay.
 //!
@@ -16,13 +16,12 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
-use serde::de::DeserializeOwned;
 use serde_json::Value;
-use sqlx::encode::IsNull;
-use sqlx::postgres::{PgArgumentBuffer, PgConnection, PgRow, PgSslMode};
-use sqlx::{ConnectOptions, Connection, Encode, Postgres};
+use sqlx::postgres::{PgConnection, PgRow, PgSslMode};
+use sqlx::{ConnectOptions, Connection};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+use super::codec::{self, Ty};
 
 /// Connect, one query, and close.
 const EXCHANGE_TIME: Duration = Duration::from_secs(10);
@@ -31,26 +30,10 @@ const CLIENT_MESSAGE_BYTES: usize = 64 << 10;
 /// The server ignores the text.
 const SQL: &str = "SELECT 'reproit replay'";
 
-// The type OIDs that `row_json` records.
-const BOOL: u32 = 16;
-const NAME: u32 = 19;
-const INT8: u32 = 20;
-const INT2: u32 = 21;
-const INT4: u32 = 23;
-const TEXT: u32 = 25;
-const JSON: u32 = 114;
-const FLOAT4: u32 = 700;
-const FLOAT8: u32 = 701;
-const BPCHAR: u32 = 1042;
-const VARCHAR: u32 = 1043;
-const TIMESTAMPTZ: u32 = 1184;
-const UUID: u32 = 2950;
-const JSONB: u32 = 3802;
-
 /// One result column.
 struct Field<'a> {
     name: &'a str,
-    oid: u32,
+    ty: Ty,
 }
 
 /// The rows of a recorded result, as `PgRow`s. On Unix the server socket
@@ -106,9 +89,8 @@ fn fields(value: &Value) -> Result<Vec<Field<'_>>, String> {
         .iter()
         .map(|item| {
             let name = item["name"].as_str().filter(|n| !n.contains('\0'));
-            let oid = item["dataTypeID"]
-                .as_u64()
-                .and_then(|o| u32::try_from(o).ok());
+            let id = |key: &str| item[key].as_u64().and_then(|o| u32::try_from(o).ok());
+            let oid = id("dataTypeID");
             let (Some(name), Some(oid)) = (name, oid) else {
                 return Err(missing());
             };
@@ -119,7 +101,12 @@ fn fields(value: &Value) -> Result<Vec<Field<'_>>, String> {
                      give each column its own name with AS"
                 ));
             }
-            Ok(Field { name, oid })
+            // An array keeps the OID of its elements.
+            let ty = Ty {
+                oid,
+                element: id("element"),
+            };
+            Ok(Field { name, ty })
         })
         .collect()
 }
@@ -131,7 +118,7 @@ fn row_description(fields: &[Field<'_>]) -> Result<Vec<u8>, String> {
         body.push(0);
         body.extend(0_u32.to_be_bytes()); // no table
         body.extend(0_i16.to_be_bytes()); // no column number
-        body.extend(field.oid.to_be_bytes());
+        body.extend(field.ty.oid.to_be_bytes());
         body.extend((-1_i16).to_be_bytes()); // size
         body.extend((-1_i32).to_be_bytes()); // type modifier
         body.extend(1_i16.to_be_bytes()); // binary format
@@ -146,7 +133,7 @@ fn data_row(fields: &[Field<'_>], row: &Value) -> Result<Vec<u8>, String> {
         let value = row
             .get(name)
             .ok_or_else(|| format!("column {name}: not in the recorded row"))?;
-        match cell(field.oid, value).map_err(|e| format!("column {name}: {e}"))? {
+        match codec::to_binary(field.ty, value).map_err(|e| format!("column {name}: {e}"))? {
             None => body.extend((-1_i32).to_be_bytes()),
             Some(bytes) => {
                 let length = i32::try_from(bytes.len()).map_err(|e| e.to_string())?;
@@ -161,51 +148,6 @@ fn data_row(fields: &[Field<'_>], row: &Value) -> Result<Vec<u8>, String> {
 fn count(length: usize) -> Result<[u8; 2], String> {
     let count = i16::try_from(length).map_err(|_| format!("{length} columns"))?;
     Ok(count.to_be_bytes())
-}
-
-/// One value in the binary format of its type. `None` is NULL.
-fn cell(oid: u32, value: &Value) -> Result<Option<Vec<u8>>, String> {
-    if value.is_null() {
-        return Ok(None);
-    }
-    let text = || value.as_str().ok_or_else(|| format!("{value} is not text"));
-    let bytes = match oid {
-        BOOL => encoded::<bool>(value)?,
-        INT2 => encoded::<i16>(value)?,
-        INT4 => encoded::<i32>(value)?,
-        INT8 => encoded::<i64>(value)?,
-        FLOAT4 => encoded::<f32>(value)?,
-        FLOAT8 => encoded::<f64>(value)?,
-        TEXT | VARCHAR | NAME | BPCHAR => encoded::<String>(value)?,
-        TIMESTAMPTZ => {
-            let time = DateTime::parse_from_rfc3339(text()?).map_err(|e| e.to_string())?;
-            encode(&time.with_timezone(&Utc))?
-        }
-        UUID => encode(&uuid::Uuid::parse_str(text()?).map_err(|e| e.to_string())?)?,
-        JSON => value.to_string().into_bytes(),
-        // The binary jsonb format is a version byte, 1, and the text.
-        JSONB => [&[1][..], value.to_string().as_bytes()].concat(),
-        other => return Err(format!("type OID {other} is not supported")),
-    };
-    Ok(Some(bytes))
-}
-
-fn encoded<T>(value: &Value) -> Result<Vec<u8>, String>
-where
-    T: DeserializeOwned + for<'q> Encode<'q, Postgres>,
-{
-    encode(&T::deserialize(value).map_err(|e| e.to_string())?)
-}
-
-fn encode<T: for<'q> Encode<'q, Postgres>>(value: &T) -> Result<Vec<u8>, String> {
-    let mut buffer = PgArgumentBuffer::default();
-    match value
-        .encode_by_ref(&mut buffer)
-        .map_err(|e| e.to_string())?
-    {
-        IsNull::No => Ok(buffer.to_vec()),
-        IsNull::Yes => Err("encodes as NULL".into()),
-    }
 }
 
 /// Answers the messages of `sqlx::query(..).fetch_all` and then `close`.
@@ -355,9 +297,14 @@ mod listener {
 
 #[cfg(test)]
 mod tests {
+    use chrono::{DateTime, Utc};
     use serde_json::json;
     use sqlx::Row;
 
+    use super::codec::{
+        BOOL, BPCHAR, FLOAT4, FLOAT8, INT2, INT4, INT8, JSON, JSONB, NAME, NUMERIC, TEXT,
+        TIMESTAMPTZ, UUID, VARCHAR,
+    };
     use super::*;
 
     fn field(name: &str, oid: u32) -> Value {
@@ -456,12 +403,18 @@ mod tests {
         let fields = [field("id", INT2)];
         let wide = error(json!({ "rows": [{"id": 70_000}], "fields": fields })).await;
         assert!(wide.starts_with("column id: "), "{wide}");
-        let fields = [field("id", 1_700)];
-        let numeric = error(json!({ "rows": [row], "fields": fields })).await;
+        let fields = [field("id", NUMERIC)];
+        let numeric = error(json!({ "rows": [{"id": "1.2.3"}], "fields": fields })).await;
         assert!(
-            numeric.contains("type OID 1700 is not supported"),
+            numeric.contains("1.2.3 is not a decimal number"),
             "{numeric}"
         );
+        let fields = [field("id", 3_614)]; // tsvector holds text, so it is not hex
+        let other = error(json!({ "rows": [row], "fields": fields })).await;
+        assert!(other.contains("type OID 3614 is not supported"), "{other}");
+        let fields = [json!({ "name": "id", "dataTypeID": 1_007, "element": INT4 })];
+        let array = error(json!({ "rows": [{"id": [1, "x"]}], "fields": fields })).await;
+        assert!(array.contains("\"x\" is not an integer"), "{array}");
         // No rows need no fields and no connection.
         assert!(
             rows(&json!({ "rows": [] }), dir.path())

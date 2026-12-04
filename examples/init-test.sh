@@ -11,7 +11,8 @@
 #    It writes a public key in reproit.toml and prints the private key once.
 # 4. The app records a planted bug against the example services, and
 #    `reproit check` gives still_fails with the private key
-#    that init printed. The coupon query decodes a tuple. `reproit check`
+#    that init printed. The coupon query decodes a tuple, and its argument
+#    goes through `PgArguments` and `query_as_with`. `reproit check`
 #    gives same for a success of that route, so replayed rows decode as
 #    `sqlx` rows (trial 15).
 #
@@ -67,7 +68,8 @@ before="$(tree_hash)"
 "$REPROIT" init --dry-run --sdk-path "$ROOT/crates/sdk" > "$WORK/dry-run.diff"
 [ "$(tree_hash)" = "$before" ] || fail "init --dry-run changed a file"
 grep -q AGE-SECRET-KEY "$WORK/dry-run.diff" && fail "init --dry-run printed a private key"
-for edit in "+use reproit::sqlx::PgPool;" "+    reproit::serve(listener" "+    reproit::init!();"; do
+for edit in "+use reproit::sqlx::PgPool;" "reproit::sqlx::postgres::PgArguments::default()" \
+  "reproit::sqlx::query_as_with::<" "+    reproit::serve(listener" "+    reproit::init!();"; do
   grep -qF -- "$edit" "$WORK/dry-run.diff" || fail "the dry-run diff has no $edit"
 done
 pass "init --dry-run printed $(grep -c '^diff --git' "$WORK/dry-run.diff") file diffs and changed nothing"

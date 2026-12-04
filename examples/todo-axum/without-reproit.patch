@@ -270,13 +270,14 @@ diff --color -ruN a/src/crash.rs b/src/crash.rs
 diff --color -ruN a/src/db.rs b/src/db.rs
 --- a/src/db.rs	2026-12-04 10:21:31
 +++ b/src/db.rs	2026-12-04 10:21:31
-@@ -1,7 +1,7 @@
+@@ -1,8 +1,7 @@
  use chrono::{DateTime, Utc};
--use reproit::sqlx::{Error, PgPool, query, query_as, query_scalar, raw_sql};
+-use reproit::sqlx::postgres::PgArguments;
+-use reproit::sqlx::{Error, PgPool, query, query_as, query_as_with, query_scalar, raw_sql};
  use serde::{Deserialize, Serialize};
 -use sqlx::{FromRow, Row};
-+use sqlx::postgres::PgPool;
-+use sqlx::{Error, FromRow, Row, query, query_as, query_scalar, raw_sql};
++use sqlx::postgres::{PgArguments, PgPool};
++use sqlx::{Arguments, Error, FromRow, Row, query, query_as, query_as_with, query_scalar, raw_sql};
  
  // Idempotent, so every start can run it against a database that already exists.
  const SCHEMA: &str = "

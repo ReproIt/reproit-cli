@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
-use reproit::sqlx::{Error, PgPool, query, query_as, query_scalar, raw_sql};
+use reproit::sqlx::postgres::PgArguments;
+use reproit::sqlx::{Error, PgPool, query, query_as, query_as_with, query_scalar, raw_sql};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, Row};
 
@@ -131,13 +132,15 @@ pub async fn insert_user(
     .await
 }
 
-/// A tuple, so the init test covers tuple decoding (trial 15).
+/// A tuple, so the init test covers tuple decoding (trial 15). The argument
+/// goes through `PgArguments` and `query_as_with`, which init also rewrites.
 pub async fn find_coupon(pool: &PgPool, code: &str) -> Result<Option<Coupon>, Error> {
-    let row =
-        query_as::<_, (String, Option<i32>)>("SELECT code, discount FROM coupons WHERE code = $1")
-            .bind(code)
-            .fetch_optional(pool)
-            .await?;
+    let mut arguments = PgArguments::default();
+    arguments.add(code).expect("a text argument encodes");
+    let sql = "SELECT code, discount FROM coupons WHERE code = $1";
+    let row = query_as_with::<_, (String, Option<i32>), _>(sql, arguments)
+        .fetch_optional(pool)
+        .await?;
     Ok(row.map(|(code, discount)| Coupon {
         code,
         discount: discount.map(i64::from),
