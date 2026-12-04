@@ -586,9 +586,7 @@ pub(crate) fn assemble_capture(
         sdk_version: settings.sdk_version.clone(),
         request_id: request_id(&target.input),
         captured_at_ms: now_ms(),
-        replayability: incomplete.map_or(Replayability::Complete, |reason| {
-            Replayability::Incomplete { reason }
-        }),
+        replayability: replayability(&target, incomplete),
         startup,
         prefix,
         expected: target.outcome.clone(),
@@ -600,6 +598,44 @@ pub(crate) fn assemble_capture(
         mask_key: None,
         subjects: vec![],
     })
+}
+
+/// A stream is unsupported even when a limit was also hit, because a
+/// larger limit would not make it replay.
+fn replayability(target: &Operation, incomplete: Option<String>) -> Replayability {
+    if let Some(reason) = stream_reason(target) {
+        return Replayability::Unsupported { reason };
+    }
+    incomplete.map_or(Replayability::Complete, |reason| {
+        Replayability::Incomplete { reason }
+    })
+}
+
+/// Replay answers a request with one response and sends no later frames,
+/// so it cannot reproduce a WebSocket or a server-sent event stream.
+fn stream_reason(target: &Operation) -> Option<String> {
+    let Input::Http { headers, .. } = &target.input else {
+        return None;
+    };
+    // A header value is a list: `Upgrade: websocket, h2c` or
+    // `Content-Type: text/event-stream; charset=utf-8`.
+    let has = |list: &[(String, String)], name: &str, split: char, token: &str| {
+        let mut named = list.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name));
+        named.any(|(_, v)| v.split(split).any(|t| t.trim().eq_ignore_ascii_case(token)))
+    };
+    let stream = if target.outcome.status == 101 || has(headers, "upgrade", ',', "websocket") {
+        "the request is a WebSocket upgrade"
+    } else if has(
+        &target.outcome.headers,
+        "content-type",
+        ';',
+        "text/event-stream",
+    ) {
+        "the response is a server-sent event stream"
+    } else {
+        return None;
+    };
+    Some(format!("{stream}, and replay cannot reproduce a stream"))
 }
 
 /// Replay sends each recorded result in one frame, so a capture with a
