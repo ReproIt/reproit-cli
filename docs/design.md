@@ -143,23 +143,38 @@ Each value is recorded from its binary cell by one codec
 is a JSON string and numbers are JSON numbers, so redaction reads them.
 NUMERIC is an exact decimal string. DATE, TIMESTAMP, and TIMESTAMPTZ are
 ISO strings. NaN and the infinities of a float are strings. BYTEA, "CHAR",
-OID, TIME, TIMETZ, INTERVAL, and the range, network, bit, and geometric
-types hold no text, so they keep their exact bytes as `\x` hex. A
-one-dimensional array is a JSON array.
+OID, TIME, TIMETZ, INTERVAL, and the network, bit, and geometric types
+hold no text, so they keep their exact bytes as `\x` hex. An anonymous
+record is a JSON array of `[type OID, value]` pairs.
+
+An array with one dimension and a lower bound of 1 is a JSON array. Any
+other array, also one with more dimensions, which `sqlx` does not decode,
+is an object: `items` holds the nested arrays, and `lower_bounds` holds
+the lower bound of each dimension, so replay makes the same bytes and the
+app gets the same result as from the live database.
+
+A range of any subtype is an object with `lower`, `upper`, `lower_inc`,
+and `upper_inc`, or `{"empty": true}`. An unbounded side is null. Each
+bound is in the form of the subtype, so redaction reads a text bound.
+Replay writes the flags byte and the bounds again. A multirange is a JSON
+array of these objects. `sqlx` has no multirange decoder, but an app can
+decode one with its own `Decode`, so the replayed bytes are exact.
 
 `sqlx` knows each type that Postgres defines by its OID, and asks the
 catalog of the database about every other type. So a result also records
-`types`, next to `fields`: each array type and each type of one database
-that its columns reach through arrays, domains, composite fields, and
-ranges, with the `sqlx` name, the kind, and the enum labels, the composite
-fields, the domain base type, the array element type, or the range
-subtype. Redaction treats `types` as schema, as it does `fields`. In
-replay, the server in the app answers the four catalog queries of `sqlx`
-(`pg_type`, `pg_enum`, `pg_attribute`, and `pg_range`) from `types`, so
-`sqlx` builds the same type information as in record mode, and
-`#[derive(sqlx::Type)]` types decode the same values. One function
-(`PgTypes::codec`) gives the form of each recorded type for record and
-replay:
+`types`, next to `fields`: each type that its columns reach through
+arrays, domains, composite fields, ranges, and multiranges, except the
+types that the codec reads with no description. Each has the `sqlx` name,
+the kind, and the enum labels, the composite fields, the domain base type,
+the array element type, the range subtype, or the range type of a
+multirange. `sqlx` reads a multirange as a base type, so record asks the
+database for its range type. Redaction treats `types` as schema, as it
+does `fields`. In replay, the server in the app answers the four catalog
+queries of `sqlx` (`pg_type`, `pg_enum`, `pg_attribute`, and `pg_range`)
+from `types`, so `sqlx` builds the same type information as in record
+mode, and `#[derive(sqlx::Type)]` types decode the same values. One
+function (`PgTypes::codec`) gives the form of each recorded type for
+record and replay:
 
 - An enum and `citext` are text.
 - `ltree`, `lquery`, and `ltxtquery` are their text.
@@ -167,16 +182,19 @@ replay:
 - A composite is a JSON object with one member for each field, in the form
   of the field type.
 - A domain has the form of its base type.
-- An array of one of these types is a JSON array.
-- `cube` and a range of a non-text Postgres type keep their exact bytes as
-  `\x` hex.
+- Arrays, ranges, and multiranges of these types have the forms above.
+- `cube` holds only numbers, so it keeps its exact bytes as `\x` hex.
 
-A result can describe at most 64 types. More types, a multi-dimensional
-array (which `sqlx` does not decode), a range of text (whose hex would hide
-the text from redaction), and any other type of one database, such as a
-multirange or a type of another extension, are not recorded. The app still
-gets its live rows, the value is null in the capture, and the capture is
-`incomplete` with the column and the reason.
+`types` has no count limit: the capture size limit covers its size. Types
+nest at most 32 deep. A deeper description, or a loop of types, is not
+valid input: record marks the capture `incomplete`, and replay fails with
+the reason. This is a guard against damaged captures, not a limit on the
+types that `sqlx` decodes.
+
+A type that `sqlx` does not decode, such as `tsvector`, is not recorded:
+its text would be hidden in hex. The app still gets its live rows, the
+value is null in the capture, and the capture is `incomplete` with the
+column and the reason.
 
 `query_with`, `query_as_with`, and `query_scalar_with` take
 `reproit::sqlx::postgres::PgArguments`. The `sqlx` type is opaque binary,
@@ -1012,10 +1030,10 @@ All limits are explicit and tested at the boundary.
 - A Node.js card number held as a JSON number with 17 to 19 digits loses
   its last digits in JavaScript, and those can stay in clear. Keep cards as
   strings.
-- A Rust `sqlx` column of a type of one database outside the list in the
-  SDK section (for example a multirange or a type of another extension),
-  a range of text, a multi-dimensional array, or a result with more than
-  64 types gives an `incomplete` capture.
+- A Rust `sqlx` column of a type that `sqlx` does not decode, such as
+  `tsvector` or a type of an extension outside the list in the SDK
+  section, gives an `incomplete` capture. Types that nest more than 32
+  deep are not valid input, and also give `incomplete`.
 
 ### Privacy
 

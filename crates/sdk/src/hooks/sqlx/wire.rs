@@ -104,6 +104,7 @@ impl Answers<'_> {
                     PgKind::Enum { .. } => (b'e', b'E', 0, 0, 0),
                     PgKind::Array { element } => (b'b', b'A', 0, *element, 0),
                     PgKind::Range { .. } => (b'r', b'R', 0, 0, 0),
+                    PgKind::Multirange { .. } => (b'm', b'R', 0, 0, 0),
                     PgKind::Composite { .. } => (b'c', b'C', oid, 0, 0),
                     PgKind::Domain { base } => (b'd', b'U', 0, 0, *base),
                 };

@@ -404,7 +404,7 @@ impl Query {
             // sqlx gives the row description only with a row, so a result
             // with no rows has no fields or origins to name.
             let columns = rows.first().map_or(&[][..], Row::columns);
-            let (json_rows, catalog) = rows_json(&rows);
+            let (json_rows, catalog) = rows_json(inner, &rows).await;
             let mut result = json!({ "rows": json_rows, "rows_affected": rows_affected });
             if !columns.is_empty() {
                 result["fields"] = columns.iter().map(field_json).collect();
@@ -438,14 +438,21 @@ fn field_json(column: &PgColumn) -> Value {
 /// A value that the codec cannot record is null, and the capture is marked
 /// incomplete with the reason: an SDK fault never changes what the app
 /// gets, which is the live rows.
-fn rows_json(rows: &[PgRow]) -> (Vec<Value>, PgTypes) {
+async fn rows_json(pool: &sqlx::PgPool, rows: &[PgRow]) -> (Vec<Value>, PgTypes) {
     let mut catalog = PgTypes::default();
     let columns = rows.first().map_or(&[][..], Row::columns);
     let mut failed = None;
     for column in columns {
-        if let Err(reason) = catalog.add(column.type_info()) {
+        if let Err(reason) = catalog.add(column.type_info(), 0) {
             failed.get_or_insert(format!("column {}: {reason}", column.name()));
         }
+    }
+    // Postgres 14 added multiranges.
+    if !columns.is_empty()
+        && CATALOG.version(pool).await >= Some(140_000)
+        && let Err(reason) = catalog.add_ranges(pool).await
+    {
+        failed.get_or_insert(reason);
     }
     let json = rows.iter().map(|row| {
         let object = row.columns().iter().map(|column| {
