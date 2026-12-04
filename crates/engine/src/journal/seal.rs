@@ -378,13 +378,22 @@ mod tests {
         journal.write_json(&end("startup"));
         journal.end_startup();
         journal.write_json(&begin("h1", "req-1"));
-        let bytes = std::fs::read(only_file(dir.path())).unwrap();
-        for plain in ["POST /gift", "Carol", "req-1", "\"t\":"] {
-            assert!(
-                memchr::memmem::find(&bytes, plain.as_bytes()).is_none(),
-                "{plain}"
-            );
-        }
+        let no_plain = |bytes: &[u8]| {
+            for plain in ["POST /gift", "Carol", "req-1", "\"t\":"] {
+                assert!(
+                    memchr::memmem::find(bytes, plain.as_bytes()).is_none(),
+                    "{plain}"
+                );
+            }
+        };
+        // A live journal is read through the handle that holds the lock, as
+        // the product does (decision 75): on Windows the lock blocks reads
+        // through other handles.
+        let bytes = journal.view().unwrap().to_vec();
+        no_plain(&bytes);
+        // The file of an ended process, read by path.
+        drop(journal);
+        assert!(std::fs::read(only_file(dir.path())).unwrap() == bytes);
         let recovered = read(&bytes, Some(&key)).unwrap();
         assert!(recovered.startup.is_some());
         assert_eq!(recovered.unfinished.len(), 1);

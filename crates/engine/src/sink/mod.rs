@@ -592,8 +592,15 @@ mod tests {
         let address = listener.local_addr().unwrap();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                use std::io::Write as _;
+                use std::io::{Read as _, Write as _};
+                // The hello is read before the answer, and the rest until
+                // the client closes: on Windows a socket closed with unread
+                // bytes resets the connection, and the client then sees an
+                // abort and not a TLS error.
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+                let _ = (&stream).read(&mut [0_u8; 4_096]);
                 let _ = (&stream).write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+                let _ = std::io::copy(&mut (&stream), &mut std::io::sink());
             }
         });
         let text = put_error(&s3(Some(&format!("https://{address}")), None, &[]));
