@@ -14,8 +14,9 @@ use reproit_engine::buffer;
 use reproit_engine::compare::{self, ReplayEnd};
 use reproit_engine::minimize::corpus_key;
 use reproit_engine::redact::pii;
-use reproit_engine::redact::{Redactor, is_masked, random_forms};
-use reproit_record::effect::{is_secret_header, is_secret_name};
+use reproit_engine::redact::random_forms;
+use reproit_engine::redact::{Redactor, holds_card, is_masked, is_secret, pairs_hold_card};
+use reproit_record::effect::{CardField, card_field, is_secret_header};
 use reproit_record::limits::{KEPT_CHECKS, MINIMIZER_REPLAYS};
 use reproit_record::{Capture, Label, Outcome, Verdict};
 use serde::Serialize;
@@ -439,12 +440,10 @@ fn scan_with(value: &Value, random: &BTreeSet<String>) -> Vec<String> {
 fn unmasked_name<'a>(root: &'a Value, pointer: &'a str, text: &'a str) -> Option<&'a str> {
     let unmasked =
         |value: &str| !value.is_empty() && !value.contains("redacted-") && !is_masked(value);
-    let query = text
-        .split_once('?')
-        .map_or("", |(_, query)| query)
-        .split('&');
-    let mut query = query.filter_map(|pair| pair.split_once('='));
-    if let Some((name, _)) = query.find(|(n, v)| is_secret_name(n) && unmasked(v)) {
+    let query = text.split_once('?').map_or("", |(_, query)| query);
+    let card = pairs_hold_card(query, true);
+    let mut pairs = query.split('&').filter_map(|pair| pair.split_once('='));
+    if let Some((name, _)) = pairs.find(|(n, v)| is_secret(n, card) && unmasked(v)) {
         return Some(name);
     }
     // A header is a `[name, value]` pair.
@@ -454,8 +453,24 @@ fn unmasked_name<'a>(root: &'a Value, pointer: &'a str, text: &'a str) -> Option
     let header = pair
         .and_then(Value::as_str)
         .filter(|name| is_secret_header(name));
-    let key = || pointer.split('/').find(|key| is_secret_name(key));
+    let key = || secret_key(root, pointer);
     header.or_else(key).filter(|_| unmasked(text))
+}
+
+/// The first key on `pointer` that is secret in its object. Here a card is
+/// masked already, so a mask next to a card expiry counts as a card.
+fn secret_key<'a>(root: &Value, pointer: &'a str) -> Option<&'a str> {
+    let mut parent = Some(root);
+    pointer.split('/').skip(1).find(|key| {
+        let expiry = card_field(key) == Some(CardField::Expiry);
+        let members = parent.and_then(Value::as_object).filter(|_| expiry);
+        let card = members.is_some_and(|map| holds_card(map.iter().map(|(k, v)| (&**k, v)), true));
+        parent = parent.and_then(|value| match value {
+            Value::Array(items) => key.parse().ok().and_then(|at: usize| items.get(at)),
+            value => value.get(*key),
+        });
+        is_secret(key, card)
+    })
 }
 
 fn allowed(kind: &str, found: &str) -> bool {
@@ -592,6 +607,25 @@ mod tests {
 
     fn findings_in(text: &str) -> Vec<String> {
         scan(&Value::String(text.to_owned()))
+    }
+
+    /// Decision 197: the scan refuses a raw card expiry next to a card, also
+    /// next to a card that is masked now, and keeps a JWT `exp` claim and
+    /// `cache_expiry` with no card next to them.
+    #[test]
+    fn the_scan_refuses_a_card_expiry_only_next_to_a_card() {
+        let mask = Redactor::with_key(reproit_record::config::Redact::default(), None)
+            .mask("4242424242424242");
+        let value = serde_json::json!({"card": {"number": mask, "exp": "12/30"},
+            "claims": {"sub": "7", "exp": "1735689600"}, "cache": {"cache_expiry": "2026-01-01"},
+            "url": format!("/pay?number={mask}&exp_month=12"), "plain": "/pay?exp=12"});
+        assert_eq!(
+            scan(&value),
+            [
+                "  /card/exp: a value under the secret name exp",
+                "  /url: a value under the secret name exp_month",
+            ]
+        );
     }
 
     /// Regression (trial 10): keep wrote `$.card.pan = 5555555555554444` to a

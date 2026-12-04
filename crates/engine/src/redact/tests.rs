@@ -597,81 +597,168 @@ fn a_new_outcome_gets_the_masks_of_record() {
     assert_eq!(again, masked);
 }
 
+const CARD: &str = "4242424242424242";
+const EXPIRY_NAMES: [&str; 8] = [
+    "exp",
+    "expiry",
+    "exp_month",
+    "exp_year",
+    "card_exp",
+    "cardExpiry",
+    "expMonth",
+    "card[exp]",
+];
+
 /// Regression (trial 15): the card expiry under `card.exp` stayed in clear.
-/// Each card expiry and CVC name hides a string with no rule, in a JSON body
-/// at the top and nested, in a query, in a form body, in a dependency result,
-/// and in the response. A CVC or an expiry month or year also hides a number,
-/// in place only, so `2030` under another name stays. A Unix time under `exp`
-/// (a JWT claim) stays.
+/// Decision 197: a card expiry name hides a string or a number (in place)
+/// only in an object that also holds a card number or a CVC. The card is
+/// counted also when its own name or a field rule masks it first.
 #[test]
-fn card_expiry_and_cvc_names_are_masked_by_default() {
-    let redactor = Redactor::new(Redact::default());
-    let names = [
-        "exp",
-        "expiry",
-        "exp_month",
-        "exp_year",
-        "cvc",
-        "cvv",
-        "cvv2",
-        "card_exp",
-        "cardExpiry",
-        "card-cvv",
-        "expMonth",
-    ];
-    for name in names {
-        let body = json!({name: "12/30", "card": {name: "0130", "brand": "visa"}, "n": {name: 2030},
-            "year": 2030, "at": "2030-01-01", "token": {"exp": 1_796_315_793}});
-        let input = http_input("POST", &format!("/pay?{name}=0130&page=2"), body);
-        let form = Call::Http {
-            method: "POST".into(),
-            url: "https://pay.test/v1/tokens".into(),
-            headers: vec![],
-            body: Body::Text {
-                text: format!("card%5B{name}%5D=0230&{name}=0330&page=2"),
-            },
-        };
-        let result = json!({"ok": {"status": 200, "headers": [], "body": {"encoding": "json",
-            "value": {"card": {name: "0430"}}}}});
-        let capture = capture_with(input, vec![effect(0, form, result)], json!({name: "0530"}));
-        let redacted = redactor.redact(capture);
-        let Input::Http { path, body, .. } = &redacted.target.input else {
+fn a_card_expiry_is_masked_next_to_a_card() {
+    let redactor = keyed(&["$.pay.pan"]);
+    let masked = |value: &Value| value.as_str().is_some_and(is_masked);
+    for name in EXPIRY_NAMES {
+        let body = json!({
+            "card": {"number": CARD, name: 12, "exp_year": 2030, "cvc": 123},
+            "cvc_only": {"cvc": "123", name: "12/30"},
+            "named": {"card_number": CARD, name: "12/30"},
+            "pay": {"pan": CARD, name: [{"m": "12/30"}]},
+            "text": format!(r#"{{"{name}":{{"m":"0630"}},"cvc":"1"}}"#),
+            "card_text": format!(r#"{{"{name}":"0631","n":"{CARD}"}}"#),
+        });
+        let input = http_input("POST", &format!("/pay?number={CARD}&{name}=0130&p=2"), body);
+        let capture = capture_with(input, vec![], Value::Null);
+        let Input::Http { path, body, .. } = redactor.redact(capture).target.input else {
             panic!("http input expected");
         };
         let Body::Json { value } = body else {
             panic!("json body expected");
         };
-        let masked = |value: &Value| value.as_str().is_some_and(is_masked);
-        assert!(
-            masked(&value[name]) && masked(&value["card"][name]),
-            "{name}: {value}"
-        );
-        let number = &value["n"][name];
-        assert_eq!(masked(number), is_card_name(name), "{name}: {value}");
-        assert!(masked(number) || *number == 2030, "{name}: {value}");
-        assert_eq!(value["card"]["brand"], "visa");
-        assert_eq!(value["year"], 2030, "a number under another name stays");
-        assert_eq!(value["at"], "2030-01-01", "a card number is not scrubbed");
-        assert_eq!(value["token"]["exp"], 1_796_315_793, "a Unix time stays");
-        let (pair, page) = path.split_once('?').unwrap().1.split_once('&').unwrap();
-        assert!(
-            masked(&json!(pair.split_once('=').unwrap().1)) && page == "page=2",
-            "{path}"
-        );
-        let Call::Http { body, .. } = &redacted.target.effects[0].call else {
-            panic!("http call expected");
-        };
-        let Body::Text { text } = body else {
-            panic!("form body expected");
-        };
-        for pair in text.split('&').filter(|pair| !pair.starts_with("page=")) {
-            assert!(is_masked(pair.split_once('=').unwrap().1), "{name}: {text}");
+        let card = &value["card"];
+        for field in ["number", name, "exp_year", "cvc"] {
+            assert!(masked(&card[field]), "{name} {field}: {value}");
         }
-        let response = &redacted.target.effects[0].result["ok"]["body"]["value"];
-        assert!(masked(&response["card"][name]), "{name}: {response}");
-        let Body::Json { value } = &redacted.target.outcome.body else {
-            panic!("json outcome expected");
-        };
-        assert!(masked(&value[name]), "{name}: {value}");
+        assert!(masked(&value["cvc_only"][name]), "{name}: {value}");
+        assert!(masked(&value["named"][name]), "{name}: {value}");
+        assert!(masked(&value["pay"][name][0]["m"]), "{name}: {value}");
+        let text = value["text"].as_str().unwrap();
+        assert!(
+            !text.contains("0630") && text.contains("redacted-"),
+            "{name}: {text}"
+        );
+        let text = value["card_text"].as_str().unwrap();
+        assert!(!text.contains("0631"), "{name}: {text}");
+        assert!(
+            !path.contains("0130") && path.ends_with("&p=2"),
+            "{name}: {path}"
+        );
     }
+}
+
+/// Decision 197: outside an object with a card, a card expiry name stays
+/// raw. A JWT `exp` claim (RFC 7519) and `cache_expiry` are not cards, and a
+/// card in a sibling object does not count.
+#[test]
+fn a_card_expiry_name_alone_stays_raw() {
+    let redactor = redactor();
+    for name in EXPIRY_NAMES {
+        let body = json!({
+            "claims": {"sub": "7", name: 1_735_689_600, "iat": 1_735_686_000},
+            "cache": {"cache_expiry": "2026-01-01"},
+            "order": {"card": {"number": CARD}, "other": {name: "12/30"}},
+            "text": format!(r#"{{"{name}":"0630","n":{{"cvc":"1"}}}}"#),
+        });
+        let input = http_input("POST", &format!("/pay?{name}=0130&p=2"), body.clone());
+        let capture = capture_with(input, vec![], Value::Null);
+        let Input::Http {
+            path,
+            body: redacted,
+            ..
+        } = redactor.redact(capture).target.input
+        else {
+            panic!("http input expected");
+        };
+        let Body::Json { value } = redacted else {
+            panic!("json body expected");
+        };
+        assert_eq!(value["claims"], body["claims"], "{name}");
+        assert_eq!(value["cache"], body["cache"], "{name}");
+        assert_eq!(value["order"]["other"], body["order"]["other"], "{name}");
+        let text = value["text"].as_str().unwrap();
+        assert!(
+            text.contains(&format!(r#""{name}":"0630""#)),
+            "{name}: {text}"
+        );
+        assert!(
+            path.ends_with(&format!("?{name}=0130&p=2")),
+            "{name}: {path}"
+        );
+    }
+    // The crypto JWT claim path: the digest still sees each `exp`.
+    let claims = |exp: u64| format!(r#"{{"sub":"7","exp":{exp},"iat":1735686000}}"#);
+    let digest = |exp| redactor.crypto_json_digest(&claims(exp));
+    assert_ne!(digest(1_735_689_600), digest(1_735_689_601));
+}
+
+/// Decision 197: all pairs of one form body are one object, so a Stripe
+/// form is masked whole, and a form with no card keeps its expiry. A SQL
+/// statement's parameters are one object too.
+#[test]
+fn a_card_expiry_in_a_form_or_sql_is_masked_next_to_a_card() {
+    let redactor = redactor();
+    let form = |text: &str| Call::Http {
+        method: "POST".into(),
+        url: "https://pay.test/v1/tokens".into(),
+        headers: vec![],
+        body: Body::Text { text: text.into() },
+    };
+    let stripe =
+        format!("card[number]={CARD}&card[exp_month]=12&card[exp_year]=2030&card[cvc]=123&page=2");
+    let escaped = "card%5Bcvc%5D=123&card%5Bexp%5D=12%2F30";
+    let plain = "cache_expiry=2026-01-01&exp=1735689600";
+    let sql = Call::Database {
+        system: System::Postgres,
+        sql: "INSERT INTO cards (card_number, exp_month, note) VALUES ($1, $2, $3)".into(),
+        params: vec![json!("x"), json!(12), json!("exp")],
+    };
+    let jwt = Call::Database {
+        system: System::Postgres,
+        sql: "INSERT INTO tokens (sub, exp) VALUES ($1, $2)".into(),
+        params: vec![json!("7"), json!(1_735_689_600)],
+    };
+    let ok = json!({"ok": {"status": 200, "headers": [], "body": {"encoding": "empty"}}});
+    let effects = (0..).zip([form(&stripe), form(escaped), form(plain), sql, jwt]);
+    let effects = effects
+        .map(|(seq, call)| effect(seq, call, ok.clone()))
+        .collect();
+    let input = http_input("POST", "/pay", Value::Null);
+    let redacted = redactor.redact(capture_with(input, effects, Value::Null));
+    let calls: Vec<&Call> = redacted.target.effects.iter().map(|e| &e.call).collect();
+    let text = |call: &Call| match call {
+        Call::Http {
+            body: Body::Text { text },
+            ..
+        } => text.clone(),
+        other => panic!("form expected: {other:?}"),
+    };
+    let stripe = text(calls[0]);
+    for pair in stripe.split('&').filter(|pair| !pair.starts_with("page=")) {
+        assert!(is_masked(pair.split_once('=').unwrap().1), "{stripe}");
+    }
+    assert!(stripe.ends_with("&page=2"), "{stripe}");
+    let escaped = text(calls[1]);
+    assert!(
+        !escaped.contains("12%2F30") && !escaped.contains("=123"),
+        "{escaped}"
+    );
+    assert_eq!(text(calls[2]), plain);
+    let Call::Database { params, .. } = calls[3] else {
+        panic!("database call expected");
+    };
+    assert!(params[1].as_str().is_some_and(is_masked), "{params:?}");
+    assert_eq!(params[2], json!("exp"));
+    let Call::Database { params, .. } = calls[4] else {
+        panic!("database call expected");
+    };
+    assert_eq!(params[1], json!(1_735_689_600));
 }

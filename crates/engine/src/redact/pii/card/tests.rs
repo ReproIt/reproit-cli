@@ -232,7 +232,8 @@ fn a_card_inside_a_longer_run_is_found() {
 
 /// The trial forms of decision 187 in a capture and in the journal: the
 /// card is masked, and the expiry date and the path stay. The key is not
-/// `expiry`: a value under that name is masked whole (decision 195).
+/// `expiry`: next to a card, a value under that name is masked whole
+/// (decision 197).
 fn sub_run_body() -> Value {
     json!({"printed": "4111 1111 1111 1111 12/25", "path": "/cards/4111111111111111/2",
         "long": "2024/01/15 1.2.3.4 4111 1111 1111 1111", "date": "2024/01/15/2025/02/13",

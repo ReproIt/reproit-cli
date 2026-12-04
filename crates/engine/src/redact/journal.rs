@@ -200,14 +200,20 @@ impl Journaled {
                 patterns.insert(word, Found::Name);
                 continue;
             }
-            // `cvv` and `cvc` are short: as a key's start or end, or a query name.
-            for pattern in [format!("\"{word}"), format!("{word}\""), format!("{word}=")] {
+            // `cvv` and `cvc` are short: as a key's start or end, a query
+            // name, or in brackets (`card[cvc]`, `card%5Bcvc%5D`). A card
+            // expiry is secret only next to a CVC, a card number name, or a
+            // card, which `pii::has_any` finds, so it needs no pattern.
+            let at = |start: &str, end: &str| format!("{start}{word}{end}");
+            for pattern in [
+                at("\"", ""),
+                at("", "\""),
+                at("", "="),
+                at("[", ""),
+                at("5B", ""),
+            ] {
                 patterns.insert(pattern, Found::Name);
             }
-        }
-        // `exp` as a word of a secret name. `expi` would find each `expires`.
-        for end in ["\"", "=", "]", "_", "-", ".", "%", "m", "y", "iry"] {
-            patterns.insert(format!("exp{end}"), Found::Name);
         }
         Journaled {
             patterns,
@@ -793,41 +799,60 @@ mod tests {
         assert!(!std::str::from_utf8(&out).unwrap().contains("hunter2-pw"));
     }
 
-    /// Regression (trial 15): the scan finds each card expiry and CVC name
-    /// with no forced parse, in a JSON body, a query, and a form body. Only a
-    /// CVC or an expiry month or year hides a number.
+    /// Regression (trial 15) and decision 197: with no forced parse, the
+    /// scan finds each CVC name and each card, so a card expiry next to one
+    /// is masked in a JSON body, a query, and a form body. An expiry with
+    /// no card next to it stays, as a JWT `exp` claim does.
     #[test]
     fn journal_records_lose_card_expiry_and_cvc() {
-        let redactor = redactor();
+        let card = "4242424242424242";
         for name in [
             "exp",
             "expiry",
             "exp_month",
             "exp_year",
             "cvc",
-            "cvv",
             "cvv2",
             "cardExp",
         ] {
-            let begin = json!({"t": "begin", "id": "h1", "name": "POST /pay", "parent": null,
-                "input": {"kind": "http", "input": {"method": "POST",
-                "path": format!("/pay?{name}=0130"), "headers": [], "body": {"encoding": "json",
-                "value": {"card": {name: "12/30", "n": {name: 2031}}}}}}});
+            // A new one for each name: a masked CVC is a known secret later.
+            let redactor = redactor();
+            let begin = |path: String, value: Value| {
+                json!({"t": "begin", "id": "h1", "name": "POST /pay", "parent": null,
+                    "input": {"kind": "http", "input": {"method": "POST", "path": path,
+                    "headers": [], "body": {"encoding": "json", "value": value}}}})
+                .to_string()
+            };
+            let body = json!({"card": {"cvc": "1", name: 2031},
+                "pay": {"number": card, name: "12/30"}, "jwt": {name: 1_735_689_600}});
             let form = effect(
                 "http",
                 json!({"method": "POST", "url": "https://pay.test/v1", "headers": [],
-                    "body": {"encoding": "text", "text": format!("card%5B{name}%5D=0230")}}),
+                    "body": {"encoding": "text",
+                    "text": format!("card%5Bcvc%5D=1&card%5B{name}%5D=0230")}}),
                 json!({"ok": {"status": 200, "headers": [], "body": {"encoding": "empty"}}}),
             );
-            for record in [begin.to_string(), form] {
+            let query = format!("/pay?number={card}&{name}=0130");
+            for record in [begin(query, body), form] {
                 let out = redactor.journal(record.as_bytes(), false).unwrap();
                 let out = std::str::from_utf8(&out).unwrap();
-                for clear in ["0130", "12/30", "0230"] {
+                for clear in ["0130", "12/30", "0230", "2031", card] {
                     assert!(!out.contains(clear), "{name} {clear}: {out}");
                 }
-                let card = reproit_record::effect::is_card_name(name);
-                assert!(!card || !out.contains("2031"), "{name}: {out}");
+                let cvc = name.starts_with("cv");
+                assert!(
+                    cvc || out.contains("1735689600") || !out.contains("jwt"),
+                    "{out}"
+                );
             }
+            let alone = begin(format!("/x?{name}=0330"), json!({"cache": {name: "0330"}}));
+            let out = redactor.journal(alone.as_bytes(), false).unwrap();
+            let out = std::str::from_utf8(&out).unwrap();
+            assert_eq!(
+                out.contains("0330"),
+                !name.starts_with("cv"),
+                "{name}: {out}"
+            );
         }
     }
 

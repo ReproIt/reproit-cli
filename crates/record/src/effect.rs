@@ -48,24 +48,42 @@ pub const SECRET_WORDS: &[&str] = &[
 
 /// A JSON key, header, or query parameter name that holds a secret: it
 /// contains a `SECRET_WORDS` word in any case, with or without `-`, `_`, or
-/// `.`, or it is `session` or `sid`, the session claim of a JWT, or it holds
-/// the word `exp` or `expiry`. A name that ends in `type` names a kind.
+/// `.`, or it is `session` or `sid`, the session claim of a JWT. A name that
+/// ends in `type` names a kind. A card expiry name is secret only next to a
+/// card (`CardField`).
 pub fn is_secret_name(name: &str) -> bool {
-    let compact: String = (name.chars().filter(|c| !matches!(c, '-' | '_' | '.')))
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
+    let compact = compact(name);
     let word = |w: &String| compact.contains(w.as_str());
-    ((matches!(compact.as_str(), "session" | "sid") || COMPACT_WORDS.iter().any(word))
-        && !compact.ends_with("type"))
-        || has_expiry_word(name)
+    (matches!(compact.as_str(), "session" | "sid") || COMPACT_WORDS.iter().any(word))
+        && !compact.ends_with("type")
 }
 
-/// A CVC or card expiry month or year: its numbers are secret too. A number
-/// under `exp` alone stays: it is often a JWT `exp` claim (decision 195).
-pub fn is_card_name(name: &str) -> bool {
+/// A card field by its name (decision 197). A CVC is always secret. An
+/// expiry is secret only in a JSON object, query, or form body that also
+/// holds a card number or a CVC, so a JWT `exp` claim and `cache_expiry`
+/// stay. Under a CVC or expiry name a number is masked too, in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardField {
+    Number,
+    Cvc,
+    Expiry,
+}
+
+pub fn card_field(name: &str) -> Option<CardField> {
     let lower = name.to_ascii_lowercase();
-    let date = has_expiry_word(name) && (lower.contains("month") || lower.contains("year"));
-    date || lower.contains("cvv") || lower.contains("cvc")
+    if lower.contains("cvv") || lower.contains("cvc") {
+        Some(CardField::Cvc)
+    } else if is_secret_name(name) && compact(name).contains("cardnumber") {
+        Some(CardField::Number)
+    } else {
+        has_expiry_word(name).then_some(CardField::Expiry)
+    }
+}
+
+fn compact(name: &str) -> String {
+    (name.chars().filter(|c| !matches!(c, '-' | '_' | '.')))
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
 }
 
 /// `exp` or `expiry` as a word, which ends at a character that is not a letter
@@ -526,41 +544,39 @@ mod tests {
     }
 
     /// Regression (trial 15): the card expiry under `card.exp` was stored in
-    /// clear. `exp` and `expiry` count only as a whole word, and only a CVC
-    /// or an expiry month or year hides a number.
+    /// clear. `exp` and `expiry` count only as a whole word. An expiry name
+    /// alone is not secret (decision 197): it is secret only next to a card.
     #[test]
-    fn card_expiry_and_cvc_names_are_secret() {
-        let cards = [
-            "exp_month",
-            "exp_year",
-            "cvc",
-            "cvv",
-            "cvv2",
-            "card-cvv",
-            "expMonth",
-            "EXP_YEAR",
-            "cardCVC",
-            "expiryYear",
-            "card[exp_month]",
-            "card%5Bexp_year%5D",
-        ];
-        for name in cards {
-            assert!(is_card_name(name) && is_secret_name(name), "{name}");
+    fn card_fields_have_their_names() {
+        for name in ["cvc", "cvv", "cvv2", "card-cvv", "cardCVC", "card[cvc]"] {
+            assert_eq!(card_field(name), Some(CardField::Cvc), "{name}");
+            assert!(is_secret_name(name), "{name}");
         }
-        let dates = [
+        for name in ["card_number", "cardNumber", "payment.card_number"] {
+            assert_eq!(card_field(name), Some(CardField::Number), "{name}");
+        }
+        let expiry = [
             "exp",
             "expiry",
+            "exp_month",
+            "exp_year",
+            "expMonth",
+            "EXP_YEAR",
+            "expiryYear",
             "card_exp",
             "cardExpiry",
             "card[exp]",
+            "card[exp_month]",
             "card%5Bexp%5D",
+            "card%5Bexp_year%5D",
             "card.exp",
             "CardExp",
-            "exp_type",
+            "cache_expiry",
             "EXP",
         ];
-        for name in dates {
-            assert!(!is_card_name(name) && is_secret_name(name), "{name}");
+        for name in expiry {
+            assert_eq!(card_field(name), Some(CardField::Expiry), "{name}");
+            assert!(!is_secret_name(name), "{name}");
         }
         let others = [
             "expires",
@@ -577,13 +593,12 @@ mod tests {
             "month",
             "year",
             "password",
+            "card_last4",
+            "card_number_type",
             "%",
         ];
         for name in others {
-            assert!(!is_card_name(name), "{name}");
-        }
-        for name in others.iter().filter(|name| **name != "password") {
-            assert!(!is_secret_name(name), "{name}");
+            assert_eq!(card_field(name), None, "{name}");
         }
     }
 
