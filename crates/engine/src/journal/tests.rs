@@ -15,6 +15,11 @@ use crate::test_support::keys;
 /// A recorder that makes crash captures with its own revision, which the
 /// journal's revision must replace.
 fn recorder(dir: &Path) -> Recorder {
+    recorder_with(dir, false)
+}
+
+/// `fault_sink`: the upload worker panics at its first queued capture.
+fn recorder_with(dir: &Path, fault_sink: bool) -> Recorder {
     let settings = RecordSettings {
         revision: Revision::try_from("1234567".to_owned()).unwrap(),
         runtime: "other".into(),
@@ -25,7 +30,7 @@ fn recorder(dir: &Path) -> Recorder {
         Store::Local(dir.join("sink")),
         dir.join("spool"),
         SPOOL_RETRY,
-        false,
+        fault_sink,
         Some(keys().0.clone()),
     );
     Recorder::new(
@@ -508,4 +513,51 @@ fn the_app_reports_memory_pressure_once_and_not_again_as_a_crash() {
     assert_eq!(read(&view(), Some(&key())).unwrap().unfinished.len(), 0);
     let objects = sealed_crash::objects(&view(), recorder).unwrap();
     assert!(objects.is_empty(), "no sealed crash object for h1");
+}
+
+/// Step 14: in 1 of 3 OOM kills on Kubernetes, the journal had the pressure
+/// mark while the capture was only in memory. The kill lost the capture, and
+/// the mark stopped the crash report. Here the first upload worker dies at
+/// its first queued capture, so a capture only in memory is lost as in a
+/// kill. The capture must be on disk before the mark.
+#[test]
+fn a_kill_after_the_pressure_mark_still_reports_the_operation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (journals, store) = (dir.path().join("journal"), dir.path().join("r"));
+    let mut killed = recorder_with(&store, true);
+    killed.journal_spec = Some((journals.clone(), meta(), 8 << 20, key()));
+    killed.open_journal(None);
+    killed.begin(id("startup"), "startup".into(), None, Input::Startup {});
+    killed.end(&id("startup"), Outcome::new(200, vec![], Body::Empty, None));
+    let input = http_input("GET", "/x", Value::Null);
+    killed.begin(id("h1"), "GET /x".into(), None, input);
+    let memory = Memory {
+        limit_bytes: Some(1_000),
+        peak_bytes: Some(950),
+    };
+    let mut reporter = CrashReporter::new(journals.clone(), &killed, Some(key()));
+    assert_eq!(reporter.report_pressure(memory), 1);
+    // The kill: the journal lock goes, and nothing in memory is uploaded.
+    drop(reporter);
+    drop(killed);
+    let next = CrashReporter::new(journals, recorder(&store), Some(key()));
+    assert_eq!(
+        next.report_ended().queued,
+        0,
+        "the mark stops a second report"
+    );
+    let captures = store.join("sink/captures");
+    let count = || std::fs::read_dir(&captures).map_or(0, Iterator::count);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while count() == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let names: Vec<_> = std::fs::read_dir(&captures).unwrap().flatten().collect();
+    assert_eq!(names.len(), 1, "the spooled pressure capture, once");
+    let capture = crate::test_support::opened(&std::fs::read(names[0].path()).unwrap());
+    assert_eq!(capture.target.id, id("h1"));
+    assert_eq!(
+        capture.target.outcome.error.unwrap().error_type,
+        "memory_pressure"
+    );
 }

@@ -291,10 +291,14 @@ impl Recorder {
     }
 
     /// Queues captures made elsewhere, such as crash captures. The start runs
-    /// before the disk thread, so the spool is retried here.
-    pub fn submit_all(&self, captures: Vec<Capture>) -> usize {
+    /// before the disk thread, so the spool is retried here. `durable`: see
+    /// `Uploader::submit`.
+    pub fn submit_all(&self, captures: Vec<Capture>, durable: bool) -> usize {
         self.retry_disk();
-        captures.into_iter().filter_map(|c| self.submit(c)).count()
+        captures
+            .into_iter()
+            .filter_map(|c| self.submit(c, durable))
+            .count()
     }
 
     pub fn begin(&self, id: OperationId, name: String, parent: Option<OperationId>, input: Input) {
@@ -429,7 +433,10 @@ impl Recorder {
     fn assemble_pending(&self, capture: Pending) -> Option<CaptureId> {
         let (startup, target) = (capture.startup, capture.target);
         let earlier = capture.ring.operations();
-        self.submit(self.assemble(startup, earlier, target, capture.incomplete)?)
+        self.submit(
+            self.assemble(startup, earlier, target, capture.incomplete)?,
+            false,
+        )
     }
 
     /// Marks an open operation as one that replay cannot reproduce in full.
@@ -506,7 +513,7 @@ impl Recorder {
         incomplete: Option<String>,
     ) -> Option<CaptureId> {
         self.inject(Fault::End);
-        self.submit(self.assemble(startup, earlier, target, incomplete)?)
+        self.submit(self.assemble(startup, earlier, target, incomplete)?, false)
     }
 
     pub(crate) fn assemble(
@@ -520,7 +527,7 @@ impl Recorder {
         assemble_capture(&self.settings, id, startup, earlier, target, incomplete)
     }
 
-    pub(crate) fn submit(&self, capture: Capture) -> Option<CaptureId> {
+    pub(crate) fn submit(&self, capture: Capture, durable: bool) -> Option<CaptureId> {
         let mut capture = self.redactor.redact(capture);
         mark_oversized(&mut capture);
         let Ok(bytes) = encode_capture(&capture) else {
@@ -528,7 +535,7 @@ impl Recorder {
             return None;
         };
         let key = format!("captures/{}.json", capture.id);
-        self.uploader.submit(key, &bytes).then_some(())?;
+        self.uploader.submit(key, &bytes, durable).then_some(())?;
         self.captures.fetch_add(1, Ordering::Relaxed);
         Some(capture.id)
     }

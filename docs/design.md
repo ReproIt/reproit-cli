@@ -361,9 +361,12 @@ The deploy needs no wrapper. The SDK does the two jobs that a crash needs:
   `Recorder::watch_memory`). When memory use reaches 90% of the limit, it
   uploads the unfinished operations at once as `memory_pressure` captures. A
   Kubernetes OOM kill can stop every process in the container, so this
-  upload must happen before the kill. The SDK writes a pressure mark for
-  each reported operation in the journal, so the next start does not report
-  the same operation again as a crash.
+  upload must happen before the kill. The SDK first writes each capture to
+  the spool on disk (a rename), and then writes a pressure mark for each
+  reported operation in the journal, so the next start does not report the
+  same operation again as a crash. A kill between the two steps can give
+  the operation twice, but never loses it. The spool sends the capture at
+  once, or at the next start after a kill.
 
 ### Spool and shutdown
 
