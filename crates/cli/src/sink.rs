@@ -1,7 +1,7 @@
 //! Reads captures: kept checks from `reproit/kept/`, and raw captures from
-//! the configured sink or `.reproit/`. A raw capture is under `captures/`,
-//! or under `triaged/` when a triage item references it, because the bucket
-//! lifecycle rule expires only `captures/` (see `prune`).
+//! the configured sink or `.reproit/`. A raw capture is under `captures/`, or
+//! under `triaged/`, where triage put the failures of open groups before
+//! step 14. Old captures there stay readable and removable.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -153,7 +153,7 @@ pub fn write_kept(project: &Project, capture: &Capture) -> Result<PathBuf, CliEr
 }
 
 /// The names of the `.json` objects under `prefix`.
-pub fn names(store: &Store, prefix: &str) -> Result<Vec<String>, CliError> {
+fn names(store: &Store, prefix: &str) -> Result<Vec<String>, CliError> {
     let name = |key: String| Some(key.strip_prefix(prefix)?.strip_suffix(".json")?.to_owned());
     Ok(store.list(prefix)?.into_iter().filter_map(name).collect())
 }

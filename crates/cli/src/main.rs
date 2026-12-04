@@ -21,9 +21,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-use crate::commands::{
-    check, debug, diff, init, keep, list, mcp, port, prune, remove, run, triage, want,
-};
+use crate::commands::{bugs, check, fix, init, keep, mcp, remove, run};
 
 /// Replay production failures and successes locally.
 #[derive(Parser, Debug)]
@@ -40,31 +38,22 @@ struct Cli {
 enum Command {
     /// Set up Repro It in a project.
     Init(init::Args),
-    /// List captures in the sink.
-    List(list::Args),
+    /// List failure groups, newest first, with counts and routes.
+    Bugs(bugs::Args),
+    /// Replay one capture, print its verdict, and show what separates it
+    /// from a success.
+    Fix(fix::Args),
+    /// Keep a capture as a check in reproit/kept/. --route, --set, --file,
+    /// and --answer translate it to a reworked API first.
+    Keep(keep::Args),
     /// Replay kept checks or captures and compare their outcomes.
     #[command(after_help = check::FAILS)]
     Check(check::Args),
-    /// Keep a capture as a check in reproit/kept/.
-    Keep(keep::Args),
-    /// Replay one capture under a debugger.
-    Debug(debug::Args),
-    /// Translate a check to a reworked API.
-    Port(port::Args),
     /// Remove a kept check or a raw capture.
     Remove(remove::Args),
-    /// Group failures by error identity, or update one group.
-    Triage(triage::Args),
-    /// Show what separates failures from successes of the same route.
-    Diff(diff::Args),
     /// Run the app as a child and report its crashes. Use it as the entry
     /// point in a Dockerfile or a systemd unit.
     Run(run::Args),
-    /// Ask the running instances for a past request by its request ID.
-    #[command(after_help = want::EXIT_CODES)]
-    Want(want::Args),
-    /// Delete expired captures from the sink.
-    Prune(prune::Args),
     /// Serve the CLI operations to agents over MCP on stdio.
     Mcp,
 }
@@ -77,17 +66,12 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match &cli.command {
         Command::Init(args) => init::run(args, cli.json),
-        Command::List(args) => list::run(args, cli.json),
-        Command::Check(args) => check::run(args, cli.json),
+        Command::Bugs(args) => bugs::run(args, cli.json),
+        Command::Fix(args) => fix::run(args, cli.json),
         Command::Keep(args) => keep::run(args, cli.json),
-        Command::Debug(args) => debug::run(args, cli.json),
-        Command::Port(args) => port::run(args, cli.json),
+        Command::Check(args) => check::run(args, cli.json),
         Command::Remove(args) => remove::run(args, cli.json),
-        Command::Triage(args) => triage::run(args, cli.json),
-        Command::Diff(args) => diff::run(args, cli.json),
         Command::Run(args) => run::run(args),
-        Command::Want(args) => want::run(args, cli.json),
-        Command::Prune(args) => prune::run(args, cli.json),
         Command::Mcp => mcp::run(),
     };
     result.unwrap_or_else(|error| {

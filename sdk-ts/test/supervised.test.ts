@@ -1,6 +1,5 @@
-// `reproit run` with each framework (trial 12). A request that a finished
-// operation served is found by `want`. A kill of the app during a request
-// gives one crashed capture and one log line. A kill with no request in
+// `reproit run` with each framework (trial 12). A kill of the app during a
+// request gives one crashed capture and one log line. A kill with no request in
 // flight gives the line only. Needs `npm run build:native`. Unix only:
 // Windows has no SIGKILL that a test can send.
 import assert from "node:assert/strict";
@@ -95,19 +94,13 @@ interface Listed {
 }
 
 for (const framework of ["express", "fastify"]) {
-  void test(`${framework} under reproit run: want, a crash in a request, and an idle crash`, { skip }, async () => {
+  void test(`${framework} under reproit run: a crash in a request, and an idle crash`, { skip }, async () => {
     assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
     const dir = projectWithApp();
     const start = `node test/fixtures/app.ts ${framework}`;
     writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "${start}"\n\n[sink]\nkind = "dir"\nurl = "store"\n${sinkKey}`);
     const first = await supervise(dir, framework);
     try {
-      // `want` answers from the journal of a finished request.
-      const requestId = `want-${framework}-1`;
-      assert.ok((await fetch(`${first.base}/work`, { headers: { "x-request-id": requestId } })).ok);
-      const wanted = JSON.parse(reproit(dir, ["want", requestId, "--wait", "10", "--json"])) as { capture: string | null };
-      assert.ok(wanted.capture, `want found no capture: ${first.stderr()}`);
-
       const body = JSON.stringify({ note: "in flight" });
       const headers = { "content-type": "application/json" };
       void fetch(`${first.base}/hang`, { method: "POST", headers, body }).catch(() => null);
@@ -115,7 +108,7 @@ for (const framework of ["express", "fastify"]) {
       process.kill(first.app, "SIGKILL");
       assert.equal(await first.exited, 137);
       assert.match(first.stderr(), /reproit run: the app ended with SIGKILL: 1 crash capture\n/);
-      const listed = JSON.parse(reproit(dir, ["list", "--json"])) as Listed[];
+      const listed = JSON.parse(reproit(dir, ["bugs", "--captures", "--json"])) as Listed[];
       const crashes = listed.filter((row) => row.route === "POST /hang");
       assert.equal(crashes.length, 1, JSON.stringify(listed));
       assert.match(crashes[0]!.error ?? "", /^crashed:SIGKILL/);

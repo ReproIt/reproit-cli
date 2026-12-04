@@ -1,26 +1,24 @@
-//! One file per command, plus `minimize`, which `keep` uses.
+//! One file per command, and the parts that commands use: `keep` uses
+//! `minimize`, `port`, `fresh`, and `review`, and `init` uses `coverage`,
+//! `file_reads`, and `rust_edits`.
 
 use std::process::ExitCode;
 
+pub mod bugs;
 pub mod check;
 pub mod coverage;
-pub mod debug;
-pub mod diff;
 pub mod file_reads;
+pub mod fix;
 pub mod fresh;
 pub mod init;
 pub mod keep;
-pub mod list;
 pub mod mcp;
 pub mod minimize;
 pub mod port;
-pub mod prune;
 pub mod remove;
 pub mod review;
 pub mod run;
 pub mod rust_edits;
-pub mod triage;
-pub mod want;
 
 /// Prints the output of a command: `value` as JSON with `--json`, else
 /// `text`. Scripts read the JSON, and `mcp` returns the same values. Gives

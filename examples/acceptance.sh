@@ -8,7 +8,7 @@
 # 1. Record against live services (Postgres, Redis, MinIO, Mailpit). The SDK
 #    uploads captures to the S3 sink in MinIO.
 # 2. Each uploaded capture is sealed to the key that `reproit init` made,
-#    and the opened capture holds no secret. `reproit list` without the
+#    and the opened capture holds no secret. `reproit bugs` without the
 #    private key fails.
 # 3. An injected SDK fault never changes an app response.
 # 4. Keep the three planted failures and one success per route. keep shrinks
@@ -91,7 +91,7 @@ curl -s -o /dev/null -H "Authorization: Bearer $TOKEN" -H 'Content-Type: applica
   --data "{\"title\":\"write to $LEAK_ADDRESS with key $LEAK_KEY\"}" "http://127.0.0.1:$PORT/todos"
 sleep 2
 stop_app
-"$REPROIT" list --json > "$WORK/list.json"
+"$REPROIT" bugs --captures --json > "$WORK/list.json"
 pass "recorded $(jq length "$WORK/list.json") captures in the S3 sink"
 
 capture_id() { # route status label [nth]
@@ -125,11 +125,11 @@ for secret in "$EMAIL" "$PASSWORD" "$JWT_SECRET" "$S3_SECRET_KEY" "todo-dev-pass
   fi
 done
 pass "the $(ls "$WORK/uploaded" | wc -l | tr -d ' ') uploaded captures are sealed, and no redacted value appears in them when opened"
-if env -u REPROIT_PRIVATE_KEY "$REPROIT" list > "$WORK/no-key.txt" 2>&1; then
-  fail "reproit list without REPROIT_PRIVATE_KEY read the sealed captures"
+if env -u REPROIT_PRIVATE_KEY "$REPROIT" bugs > "$WORK/no-key.txt" 2>&1; then
+  fail "reproit bugs without REPROIT_PRIVATE_KEY read the sealed captures"
 fi
-grep -q REPROIT_PRIVATE_KEY "$WORK/no-key.txt" || fail "reproit list without the key: $(cat "$WORK/no-key.txt")"
-pass "reproit list without the private key fails: $(head -1 "$WORK/no-key.txt" | cut -c1-90)"
+grep -q REPROIT_PRIVATE_KEY "$WORK/no-key.txt" || fail "reproit bugs without the key: $(cat "$WORK/no-key.txt")"
+pass "reproit bugs without the private key fails: $(head -1 "$WORK/no-key.txt" | cut -c1-90)"
 
 # --- 3. An SDK fault never changes an app response -----------------------------
 for fault in begin effect end sink; do
@@ -225,11 +225,11 @@ rm -rf reproit/kept && cp -R "$WORK/kept" reproit/kept
 verdicts "$LIST_TODOS" > "$WORK/verdicts"
 expect "$LIST_TODOS" stale
 "$REPROIT" check --no-build "$LIST_TODOS" >/dev/null || fail "a stale check failed the run"
-"$REPROIT" port --no-build "$LIST_TODOS" --route /todos=/tasks >/dev/null
+"$REPROIT" keep --no-build "$LIST_TODOS" --route /todos=/tasks >/dev/null
 verdicts "$LIST_TODOS" > "$WORK/verdicts"
 expect "$LIST_TODOS" same
 jq -e '.ported.changes | length > 0' "reproit/kept/$LIST_TODOS.json" >/dev/null || fail "the port stored no diff"
-pass "an API rename is stale (a warning), and reproit port makes it same with a stored diff"
+pass "an API rename is stale (a warning), and reproit keep --route makes it same with a stored diff"
 restore_source
 
 # Leave the kept checks as they were before the fixes, for other hosts.

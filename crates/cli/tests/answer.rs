@@ -1,4 +1,4 @@
-//! `check` and `port --answer` against a real app (decision 178). The app
+//! `check`, `fix --answer`, and `keep --answer` against a real app (decision 178). The app
 //! records a failure, then its fix makes an http call that the capture does
 //! not hold. Without an answer the check is `diverged` and fails. With the
 //! answer that the printed command names, the check is `fixed` and lists the
@@ -279,7 +279,7 @@ fn an_unrecorded_call_fails_check_until_it_is_answered() {
     assert_eq!(stop["target"], "POST http://payments.test/charge");
     let call_key = stop["call_key"].as_str().unwrap().to_owned();
     // The exact command, with only the file left to the developer.
-    let command = format!("reproit port {id} --no-sandbox --answer {call_key} <file>");
+    let command = format!("reproit keep {id} --no-sandbox --answer {call_key} <file>");
     assert_eq!(stop["command"], command.as_str());
     assert!(
         shown.contains(&format!("answer it: {command}\n")),
@@ -292,7 +292,7 @@ fn an_unrecorded_call_fails_check_until_it_is_answered() {
 
     // A wrong kind is refused, and nothing is kept.
     let env_shaped = write(dir, "env.json", &json!({"ok": {"value": "paid"}}));
-    let port = ["port", &id, "--no-sandbox", "--answer", &call_key];
+    let port = ["keep", &id, "--no-sandbox", "--answer", &call_key];
     let refused = reproit(dir, &[&port[..], &[&env_shaped]].concat());
     assert_eq!(refused.status.code(), Some(2));
     assert!(
@@ -326,6 +326,42 @@ fn an_unrecorded_call_fails_check_until_it_is_answered() {
     assert_eq!(answered[0].call_key, call_key);
 }
 
+/// `fix` replays with the answers and prints the verdict, the call where
+/// replay stopped with the `fix` flag that answers it, and the diff clues.
+/// It keeps nothing.
+#[test]
+fn fix_names_the_stop_and_replays_with_the_answer() {
+    let (project, id) = recorded_failure("/orders", "");
+    let dir = project.path();
+    std::fs::write(dir.join("fixed"), "").unwrap();
+    let stopped = reproit(dir, &["fix", &id, "--no-sandbox", "--json"]);
+    assert!(stopped.status.success(), "{}", text(&stopped));
+    let report: Value = serde_json::from_slice(&stopped.stdout).unwrap();
+    assert_eq!(report["verdict"], "diverged", "{report}");
+    let call_key = report["stopped_at"]["call_key"].as_str().unwrap();
+    let command = format!("reproit fix {id} --no-sandbox --answer {call_key} <file>");
+    assert_eq!(report["stopped_at"]["command"], command.as_str());
+    let route = "no stored success of route POST /orders";
+    assert!(
+        report["no_diff"].as_str().unwrap().contains(route),
+        "{report}"
+    );
+
+    let paid = json!({"ok": {"status": 200, "headers": [], "body": {"encoding": "empty"}}});
+    let paid = write(dir, "paid.json", &paid);
+    let fixed = reproit(
+        dir,
+        &["fix", &id, "--no-sandbox", "--answer", call_key, &paid],
+    );
+    let shown = text(&fixed);
+    assert!(fixed.status.success(), "{shown}");
+    assert!(
+        shown.contains("fixed (1 answered call: POST payments.test/charge)"),
+        "{shown}"
+    );
+    assert!(!dir.join("reproit/kept").exists(), "fix keeps nothing");
+}
+
 /// Regression (trial 11): `port` wrote a check with no secret scan of the
 /// new forms and printed no review list. Since trial 13 an answer goes
 /// through the redaction of record, as a new expected outcome does
@@ -339,7 +375,7 @@ fn a_port_masks_card_numbers_refuses_keys_and_lists_the_stored_fields() {
     let json = reproit(dir, &["check", &id, "--no-sandbox", "--json"]);
     let result: Value = serde_json::from_slice(&json.stdout).unwrap();
     let call_key = result[0]["stopped_at"]["call_key"].as_str().unwrap();
-    let port = ["port", &id, "--no-sandbox", "--answer", call_key];
+    let port = ["keep", &id, "--no-sandbox", "--answer", call_key];
     let answer = |name: &str, value: Value| {
         let answer = json!({"ok": {"status": 200, "headers": [],
             "body": {"encoding": "json", "value": value}}});
@@ -471,7 +507,7 @@ fn a_port_gives_random_values_fresh_bytes() {
     let call_key = result[0]["stopped_at"]["call_key"].as_str().unwrap();
     let paid = json!({"ok": {"status": 200, "headers": [], "body": {"encoding": "empty"}}});
     let paid = write(dir, "paid.json", &paid);
-    let port = ["port", &id, "--no-sandbox", "--answer", call_key, &paid];
+    let port = ["keep", &id, "--no-sandbox", "--answer", call_key, &paid];
     let ported = reproit(dir, &port);
     let shown = text(&ported);
     assert!(ported.status.success(), "{shown}");
@@ -520,7 +556,7 @@ fn a_port_that_replaces_a_name_stores_it_nowhere() {
     std::fs::write(dir.join("reproit.toml"), format!("{config}{rule}")).unwrap();
 
     let set = "/target/input/body/value/name=\"Ann Example\"";
-    let ported = reproit(dir, &["port", &id, "--no-sandbox", "--set", set]);
+    let ported = reproit(dir, &["keep", &id, "--no-sandbox", "--set", set]);
     let shown = text(&ported);
     assert!(ported.status.success(), "{shown}");
     let change = "/target/input/body/value/name: (redacted) -> (redacted)";
@@ -554,7 +590,7 @@ fn an_answer_never_replaces_a_recorded_call() {
     let answer = write(dir, "env.json", &json!({"ok": {"value": "other shop"}}));
     let refused = reproit(
         dir,
-        &["port", &id, "--no-sandbox", "--answer", &call_key, &answer],
+        &["keep", &id, "--no-sandbox", "--answer", &call_key, &answer],
     );
     let shown = text(&refused);
     assert_eq!(refused.status.code(), Some(2), "{shown}");
@@ -617,7 +653,7 @@ fn a_new_read_takes_rows_that_become_seed_rows() {
     let stop = &result[0]["stopped_at"];
     assert_eq!(stop["kind"], "database");
     let read_key = stop["call_key"].as_str().unwrap().to_owned();
-    let port = format!("reproit port {id} --no-sandbox");
+    let port = format!("reproit keep {id} --no-sandbox");
     let command = format!("{port} --answer {read_key} <file>");
     assert_eq!(stop["command"], command.as_str(), "{stop}");
     assert!(
@@ -636,7 +672,7 @@ fn a_new_read_takes_rows_that_become_seed_rows() {
     );
     let refused = reproit(
         dir,
-        &["port", &id, "--no-sandbox", "--answer", &read_key, &wrong],
+        &["keep", &id, "--no-sandbox", "--answer", &read_key, &wrong],
     );
     assert_eq!(refused.status.code(), Some(2), "{}", text(&refused));
     assert!(
@@ -649,7 +685,7 @@ fn a_new_read_takes_rows_that_become_seed_rows() {
     // printed command keeps the first answer.
     let rows = json!({"ok": {"rows": [{"code": "EU", "shipping_cents": 500}]}});
     let rows = write(dir, "regions.json", &rows);
-    let first = ["port", &id, "--no-sandbox", "--answer", &read_key, &rows];
+    let first = ["keep", &id, "--no-sandbox", "--answer", &read_key, &rows];
     let next = reproit(dir, &first);
     let shown = text(&next);
     assert_eq!(next.status.code(), Some(2), "{shown}");

@@ -57,14 +57,12 @@ fn readme_flags(commands: &BTreeSet<String>) -> BTreeSet<(String, String)> {
 #[test]
 fn every_readme_flag_is_in_the_help() {
     let commands = commands();
-    for command in [
-        "init", "list", "check", "keep", "remove", "triage", "run", "want",
-    ] {
-        assert!(
-            commands.contains(command),
-            "{command} is not in {commands:?}"
-        );
-    }
+    // The six commands of "Simple product", plus `run` and `mcp`.
+    let expected = [
+        "init", "bugs", "fix", "keep", "check", "remove", "run", "mcp",
+    ];
+    let expected: BTreeSet<String> = expected.into_iter().map(str::to_owned).collect();
+    assert_eq!(commands, expected);
     let flags = readme_flags(&commands);
     assert!(flags.contains(&("check".to_owned(), "--seeded".to_owned())));
     let missing: Vec<_> = flags

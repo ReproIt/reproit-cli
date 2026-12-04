@@ -553,7 +553,7 @@ void test("a read by a key that it does not select is seeded, and the fix is pro
   const answer = join(dir, "rate.json");
   const rate = { ok: { status: 200, headers: [], body: { encoding: "json", value: { basis_points: 800 } } } };
   writeFileSync(answer, JSON.stringify(rate));
-  const ported = run("port", failure, "--answer", verdict.stopped_at.call_key, answer);
+  const ported = run("keep", failure, "--answer", verdict.stopped_at.call_key, answer);
   assert.equal(ported.status, 0, ported.out);
   const fixed = /fixed \(seeded, 1 answered call: GET (http:\/\/)?tax\.test\/rate/;
   assert.match(ported.out, fixed);

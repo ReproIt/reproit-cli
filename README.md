@@ -136,10 +136,10 @@ the output to expect. Rust works the same way with `reproit` in place of
    ```
 
    Send a request that fails. The failure goes to the sink at once, sealed.
-   `list` opens the captures with `REPROIT_PRIVATE_KEY`:
+   `bugs --captures` opens the captures with `REPROIT_PRIVATE_KEY`:
 
    ```sh
-   npx reproit list
+   npx reproit bugs --captures
    ```
 
    ```text
@@ -220,12 +220,12 @@ the output to expect. Rust works the same way with `reproit` in place of
    1 checked, 0 failed
    ```
 
-   Only a job that reads the sink (`list`, `check <id>`, `keep`, `triage`,
-   `diff`, `want`, `prune`, `remove`) needs the key and the sink credentials. Give it
+   Only a job that reads the sink (`bugs`, `fix`, `check <id>`, `keep`,
+   `remove`) needs the key and the sink credentials. Give it
    the secret:
 
    ```yaml
-         - run: npx reproit list
+         - run: npx reproit bugs
            env:
              REPROIT_PRIVATE_KEY: ${{ secrets.REPROIT_PRIVATE_KEY }}
    ```
@@ -851,7 +851,7 @@ It replaces these values everywhere in the capture:
   keys) and clock and random results are never read. JavaScript holds a
   number above 2^53 with changed last digits, so a Node.js app that keeps a 17 to 19 digit card as a number
   writes other digits, which can stay in clear. Keep card numbers as
-  strings. `reproit keep` and `reproit port` refuse a check that still
+  strings. `reproit keep` refuses a check that still
   holds a card number in any of these forms.
 - A `[redact] fields` rule never masks the column names in a database
   result. So a rule for `$.name` masks the value of a `name` column, but
@@ -1006,8 +1006,8 @@ journal keeps the subject masks of each record in clear.
 
 ```sh
 export REPROIT_PRIVATE_KEY='AGE-SECRET-KEY-PQ-1...'   # from reproit init: opens the captures
-reproit list                  # captures in the sink (npx reproit with Node.js)
-reproit diff <id>             # what separates this failure from a success
+reproit bugs                  # failure groups in the sink (npx reproit with Node.js)
+reproit fix <id>              # replay, and what separates this failure from a success
 reproit check <id>            # replay with your current code
 # ... fix the code ...
 reproit check <id>            # fixed
@@ -1121,7 +1121,7 @@ command that fills it in. Write the response to a file, then run the
 command:
 
 ```sh
-reproit port <id> --answer <call_key> paid.json
+reproit fix <id> --answer <call_key> paid.json
 ```
 
 ```json

@@ -89,7 +89,7 @@ pub type Override = (OperationId, u32, Value);
 pub struct Replay<'a> {
     pub project: &'a Project,
     pub sandbox: bool,
-    /// The debugger command that starts the sandboxed app, for `reproit debug`.
+    /// The debugger command that starts the sandboxed app, for `reproit fix --debugger`.
     pub wrapper: Vec<String>,
     /// A command inside the sandbox that starts the app: `rr record`.
     pub launcher: Vec<String>,

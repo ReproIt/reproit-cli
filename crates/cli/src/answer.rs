@@ -1,8 +1,8 @@
 //! Answers for calls that have no recording (decision 178).
 //!
 //! When replay stops at a call that the capture does not hold, `check`,
-//! `keep`, and `port` name the call and print the `reproit port --answer`
-//! command that fills it in. The developer writes only the result. An
+//! `keep`, and `fix` name the call and print the `--answer` flag that fills
+//! it in. The developer writes only the result. An
 //! answer is checked against the call kind, is used only for its call key,
 //! and never replaces a recorded call. Each answered effect is marked, so
 //! every verdict of the check names the calls that the fix assumed.
@@ -19,9 +19,10 @@ use reproit_record::{Call, Capture, Effect, EffectKind, Verdict};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::app::ReplayFlags;
 use crate::error::CliError;
 
-/// The call where replay stopped, as `check`, `keep`, and `port` show it.
+/// The call where replay stopped, as `check`, `keep`, and `fix` show it.
 #[derive(Clone, Debug, Serialize)]
 pub struct Stop {
     pub kind: EffectKind,
@@ -38,12 +39,12 @@ pub struct Stop {
 impl Stop {
     /// The stop of a `diverged` replay at a call with no recording, or of an
     /// `incomplete` seeded replay at a read of rows that the capture never
-    /// read. `port` is the port command so far, without the new answer.
+    /// read. `command` is the command so far, without the new answer.
     pub fn of(
         end: Option<&ReplayEnd>,
         verdict: Verdict,
         capture: &Capture,
-        port: &str,
+        command: &str,
     ) -> Option<Stop> {
         let stopped = end.and_then(ReplayEnd::unrecorded);
         let stopped =
@@ -74,7 +75,7 @@ impl Stop {
         Some(Stop {
             kind,
             target: target.to_owned(),
-            command: answerable.then(|| format!("{port} --answer {call_key} <file>")),
+            command: answerable.then(|| format!("{command} --answer {call_key} <file>")),
             call_key,
             operation: named.map_or(operation.to_string(), |op| {
                 format!("{} ({})", op.id, op.name)
@@ -131,10 +132,34 @@ fn advice(call: &Call, table: Option<&Table>) -> (bool, String) {
     }
 }
 
-/// The start of a `reproit port` command for a check of `id`.
-pub fn port_command(id: &str, sandboxed: bool) -> String {
+/// The start of a `reproit <verb>` command for a check of `id`: `keep`, which
+/// saves the answered check, or `fix`, which only replays it.
+pub fn command(verb: &str, id: &str, sandboxed: bool) -> String {
     let sandbox = if sandboxed { "" } else { " --no-sandbox" };
-    format!("reproit port {}{sandbox}", quoted(id))
+    format!("reproit {verb} {}{sandbox}", quoted(id))
+}
+
+/// The command as given, with its `flags` and `--answer` pairs, so the
+/// printed one adds only the next answer.
+pub fn repeated<'a>(
+    verb: &str,
+    id: &str,
+    replay: &ReplayFlags,
+    flags: impl Iterator<Item = (&'a str, &'a String)>,
+    answers: &[String],
+) -> String {
+    let mut parts = vec![command(verb, id, !replay.no_sandbox)];
+    for (flag, value) in flags {
+        parts.extend([flag.to_owned(), quoted(value)]);
+    }
+    for pair in answers.chunks(2) {
+        parts.push("--answer".into());
+        parts.extend(pair.iter().map(|part| quoted(part)));
+    }
+    if replay.no_build {
+        parts.push("--no-build".into());
+    }
+    parts.join(" ")
 }
 
 /// An argument as a POSIX shell reads it back.
@@ -434,9 +459,9 @@ mod tests {
             reason: "http".into(),
             unrecorded: Some(stop.clone()),
         });
-        let port = port_command("f-1", true);
+        let port = command("keep", "f-1", true);
         let shown = Stop::of(Some(&end), Verdict::Diverged, &capture, &port).unwrap();
-        let command = format!("reproit port f-1 --answer {key} <file>");
+        let command = format!("reproit keep f-1 --answer {key} <file>");
         assert_eq!(shown.command.as_deref(), Some(command.as_str()));
         assert_eq!(shown.operation, "h1 (POST /orders)");
         assert!(shown.lines().contains(&format!("answer it: {command}")));

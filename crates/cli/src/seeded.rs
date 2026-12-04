@@ -194,7 +194,7 @@ fn one_run(
         .filter(|_| matches!(v, Verdict::Fixed | Verdict::Same));
     let (end, comparison) = match (incomplete.filter(|_| !decided), stalled) {
         // The end names the read where seeded replay stopped, so the output
-        // can print the `port --answer` command for it.
+        // can print the `--answer` command for it.
         (Some(found), _) => {
             let detail = found.reason.clone();
             let end = if found.unrecorded.is_some() {

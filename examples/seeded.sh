@@ -101,7 +101,7 @@ race() {
 # capture ROUTE MESSAGE: the newest failure of the route since T0 whose
 # error holds MESSAGE.
 capture() {
-  (cd "$DIR" && "$REPROIT" list --json) |
+  (cd "$DIR" && "$REPROIT" bugs --captures --json) |
     jq -r --arg r "$1" --arg m "$2" --argjson t "$T0" \
       '[.[] | select(.route == $r and .label == "failure" and .captured_at_ms >= $t
         and ((.error // "") | contains($m)))] | sort_by(.captured_at_ms) | last | .id // empty'

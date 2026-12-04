@@ -222,7 +222,8 @@ fn stale_reason(capture: &Capture, actual: &Outcome, handled: bool) -> Option<St
         matches!(actual.status, 400 | 422) && capture.label == Label::Success && recorded < 400;
     (route_gone || rejected).then(|| {
         format!(
-            "input rejected with status {} (recorded {recorded}): port it with `reproit port {}`",
+            "input rejected with status {} (recorded {recorded}): port it with \
+             `reproit keep {} --route` or `--set`",
             actual.status, capture.id
         )
     })

@@ -74,7 +74,7 @@ export REPROIT_REVISION
 cd "$DIR"
 
 crash_ids() { # route: capture IDs for the route, oldest first
-  "$REPROIT" list --json | jq -r --arg r "GET /crash/$1" \
+  "$REPROIT" bugs --captures --json | jq -r --arg r "GET /crash/$1" \
     '[.[] | select(.route == $r)] | sort_by(.captured_at_ms) | .[].id'
 }
 
@@ -150,7 +150,7 @@ crash_case() {
   fi
   local id kind before after
   id="$(wait_capture "$2")"
-  kind="$("$REPROIT" list --json | jq -r --arg id "$id" '.[] | select(.id == $id) | (.error // "") | split(" at ")[0]')"
+  kind="$("$REPROIT" bugs --captures --json | jq -r --arg id "$id" '.[] | select(.id == $id) | (.error // "") | split(" at ")[0]')"
   before="$(verdict "$id")"
   fix_route "$2"
   after="$(verdict "$id")"
@@ -177,7 +177,7 @@ wait || true
 "${COMPOSE[@]}" start "$SERVICE" >/dev/null
 wait_up
 ID="$(wait_capture slow)"
-TYPE="$("$REPROIT" list --json | jq -r --arg id "$ID" '.[] | select(.id == $id) | (.error // "") | split(" at ")[0]')"
+TYPE="$("$REPROIT" bugs --captures --json | jq -r --arg id "$ID" '.[] | select(.id == $id) | (.error // "") | split(" at ")[0]')"
 # Decision 178: a crash with no fatal error is crashed:<kind>.
 [ "$TYPE" = crashed:unknown ] || fail "docker kill gave $ID with error type $TYPE, want crashed:unknown"
 pass "docker kill -s KILL during a request: a crashed capture $ID at the next start"
@@ -209,7 +209,7 @@ LINE="$(crash_line)"
 [ "$LINE" = "reproit run: the app ended with SIGKILL: 1 crash capture" ] ||
   fail "a kill of the app during a request printed: ${LINE:-no line}"
 ID="$(wait_capture slow)"
-TYPE="$("$REPROIT" list --json | jq -r --arg id "$ID" '.[] | select(.id == $id) | (.error // "") | split(" at ")[0]')"
+TYPE="$("$REPROIT" bugs --captures --json | jq -r --arg id "$ID" '.[] | select(.id == $id) | (.error // "") | split(" at ")[0]')"
 [ "$TYPE" = crashed:SIGKILL ] || fail "a kill of the app gave $ID with error type $TYPE"
 pass "SIGKILL of the app during a request: capture $ID ($TYPE) and one line"
 "${COMPOSE[@]}" start "$SERVICE" >/dev/null

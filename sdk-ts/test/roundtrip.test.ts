@@ -150,7 +150,7 @@ async function portWithFreshRandom(dir: string, id: string): Promise<void> {
   const agent = headers.findIndex(([name]) => name === "user-agent");
   assert.ok(agent >= 0, JSON.stringify(headers));
   const set = `/target/input/headers/${agent}/1="reproit-port-test"`;
-  const ported = spawnSync(cli, ["port", id, "--set", set], { cwd: dir, encoding: "utf8" });
+  const ported = spawnSync(cli, ["keep", id, "--set", set], { cwd: dir, encoding: "utf8" });
   assert.equal(ported.status, 0, ported.stderr);
   assert.match(ported.stdout, /stored fields \(review before you commit\):/);
   const text = readFileSync(join(dir, "reproit", "kept", `${id}.json`), "utf8");

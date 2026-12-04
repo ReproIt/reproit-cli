@@ -98,7 +98,7 @@ check_kind() { # kind url endpoint
   PORT=$PORT start
   local id=""
   for _ in $(seq 1 50); do
-    id="$(cd "$DIR" && "$ROOT/target/debug/reproit" list --json |
+    id="$(cd "$DIR" && "$ROOT/target/debug/reproit" bugs --captures --json |
       jq -r '[.[] | select(.route == "GET /crash/segfault")] | sort_by(.captured_at_ms) | last | .id // empty')"
     [ -n "$id" ] && break
     sleep 0.2

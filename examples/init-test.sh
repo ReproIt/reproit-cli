@@ -103,8 +103,8 @@ sleep 2
 kill -INT "$APP_PID"
 wait "$APP_PID" || true
 APP_PID=""
-"$REPROIT" list
-id="$("$REPROIT" list --json | jq -r \
+"$REPROIT" bugs --captures
+id="$("$REPROIT" bugs --captures --json | jq -r \
   '[.[] | select(.route == "POST /coupons/apply" and .label == "failure")][0].id // empty')"
 [ -n "$id" ] || fail "no capture of bug D: $(grep '^reproit' "$WORK/app.log")"
 verdict="$("$REPROIT" --json check "$id" | jq -r '.[0].verdict')" || true

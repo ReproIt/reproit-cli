@@ -62,7 +62,7 @@ done
 mkdir -p "$WORK/project"
 sed "s|http://minio:9000|http://127.0.0.1:$PORT|" "$EXAMPLES/crash/reproit-$SERVICE.toml" \
   > "$WORK/project/reproit.toml"
-list() { (cd "$WORK/project" && "$REPROIT" list --json); }
+list() { (cd "$WORK/project" && "$REPROIT" bugs --captures --json); }
 
 kubectl delete pod "todo-$SERVICE" --ignore-not-found >/dev/null
 sed -e "s/APP/$SERVICE/g" -e "s/__REVISION__/$REVISION/" -e "s|__COMMAND__|$COMMAND|" "$EXAMPLES/crash/k8s-app.yaml" | kubectl apply -f - >/dev/null

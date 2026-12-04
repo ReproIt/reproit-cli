@@ -12,7 +12,8 @@
 //! JSON key, header, or query parameter). It refuses a match and prints the
 //! stored fields. An email at a reserved example domain is test data.
 //!
-//! `port` writes through the same two steps: `expect` sets the verdict that
+//! The port (`--route`, `--set`, `--file`, `--answer`, see `port`) writes
+//! through the same two steps: `expect` sets the verdict that
 //! the check holds and its masked expected outcome, and `finish` gives fresh
 //! random values, shrinks for keep only, and writes through the scan.
 
@@ -35,6 +36,7 @@ use serde_json::Value;
 
 use crate::answer::{self, Stop};
 use crate::app::{self, Replay, ReplayFlags};
+use crate::commands::port::{self, Edits};
 use crate::commands::{check, fresh, minimize, print, review};
 use crate::config::Project;
 use crate::error::CliError;
@@ -50,6 +52,8 @@ pub struct Args {
     /// Keep the capture without shrinking it.
     #[arg(long)]
     pub no_minimize: bool,
+    #[command(flatten)]
+    pub edits: Edits,
 }
 
 #[derive(Debug, Serialize)]
@@ -67,6 +71,14 @@ pub struct KeepReport {
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
     let replay = args.replay.prepare(&project)?;
+    if args.edits.any() {
+        let [id] = args.ids.as_slice() else {
+            let usage = "--route, --set, --file, and --answer port one capture ID";
+            return Err(CliError::Usage(usage.into()));
+        };
+        let report = port::port_one(&replay, id, &args.edits, &args.replay)?;
+        return Ok(print(json, &report, port::print_report));
+    }
     // Text shows each report as soon as it is ready, JSON all at the end.
     let show: fn(&KeepReport) = if json { |_| {} } else { print_report };
     let mut reports = Vec::new();
@@ -85,8 +97,8 @@ pub fn keep_one(replay: &Replay, id: &str, shrink: bool) -> Result<KeepReport, C
     }
     let decided = check::decide(replay, &capture, false)?;
     let prefix_before = capture.prefix.len();
-    let port = answer::port_command(capture.id.as_str(), replay.sandbox);
-    let holds = expect(&mut capture, &decided, "kept", &port)?;
+    let command = answer::command("keep", capture.id.as_str(), replay.sandbox);
+    let holds = expect(&mut capture, &decided, "kept", &command)?;
     let shrink = if shrink { Shrink::Yes } else { Shrink::No };
     let (_, comparison, seeded) = decided;
     let (capture, path) = finish(replay, &capture, holds, seeded, shrink, is_new)?;
@@ -112,13 +124,13 @@ pub enum Shrink {
 /// `port`. A `changed` success or a `fixed` failure stores the replayed
 /// outcome as expected, masked as record masks it, so it holds `same` or
 /// `fixed`. Any other verdict that does not hold as it is gets a refusal
-/// that starts `not <verb>` and, at an unrecorded call, names the `port`
+/// that starts `not <verb>` and, at an unrecorded call, names the `keep`
 /// command that answers it.
 pub fn expect(
     capture: &mut Capture,
     decided: &check::Decided,
     verb: &str,
-    port: &str,
+    command: &str,
 ) -> Result<Verdict, CliError> {
     let (end, comparison, _) = decided;
     let end = end.clone().unwrap_or(ReplayEnd::Crashed(String::new()));
@@ -141,7 +153,7 @@ pub fn expect(
             })
         }
         (_, verdict, end) => {
-            let stop = Stop::of(Some(end), verdict, capture, port);
+            let stop = Stop::of(Some(end), verdict, capture, command);
             let stop = Stop::after(stop.as_ref());
             let detail = &comparison.detail;
             let reason = format!("not {verb}: replay gives {verdict}: {detail}{stop}");

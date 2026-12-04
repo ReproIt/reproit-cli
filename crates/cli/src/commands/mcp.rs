@@ -1,8 +1,8 @@
 //! `reproit mcp`: the same operations as the CLI for agents, as a Model
 //! Context Protocol server on stdio (JSON-RPC 2.0, one message per line).
-//! Tools: list, get, triage, diff, replay (with effect overrides), check,
-//! want, port, keep, and remove. Every tool returns the JSON the CLI prints
-//! with `--json`.
+//! Tools: bugs, get, fix (with effect overrides), keep (with port edits),
+//! check, and remove. Every tool returns the JSON the CLI prints with
+//! `--json`.
 
 use std::io::{BufRead, Read, Write};
 use std::process::ExitCode;
@@ -12,7 +12,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::app::ReplayFlags;
-use crate::commands::{check, debug, diff, keep, list, port, remove, triage, want};
+use crate::commands::port::Edits;
+use crate::commands::{bugs, check, fix, keep, port, remove};
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
@@ -25,35 +26,24 @@ const LINE_BYTES: usize = 1024 * 1024;
 /// input schema of type object, `ID` is the schema of an ID, `STR` of a
 /// string, and `STRS` of a string array.
 const TOOLS: &str = r#"[
-  {"name": "list", "description": "List captures in the sink, newest first.",
-   "schema": {"required": [], "properties": {
+  {"name": "bugs",
+   "description":
+     "List failure groups, newest first, or with captures each capture in the sink.",
+   "schema": {"required": [], "properties": {"captures": {"type": "boolean"},
      "label": {"type": "string", "enum": ["failure", "success"]}}}},
   {"name": "get", "description": "Read one capture or kept check.",
    "schema": {"required": ["id"], "properties": {"id": "ID"}}},
-  {"name": "triage",
-   "description": "List failure groups, or set priority, assignee, or state of one group.",
-   "schema": {"required": [], "properties": {"identity": "STR", "priority": "STR",
-     "assign": "STR", "state": {"type": "string", "enum": ["open", "fixed", "ignored"]}}}},
-  {"name": "diff",
+  {"name": "fix",
    "description":
-     "Show what separates failures from successes: a failure ID or an error identity.",
-   "schema": {"required": ["target"], "properties": {"target": "STR"}}},
-  {"name": "replay",
+     "Replay a capture and diff it with a success. An error identity gives only the diff.",
+   "schema": {"required": ["id"], "properties": {"id": "ID", "set": "STRS",
+     "no_replay": {"type": "boolean"}}}},
+  {"name": "keep",
    "description":
-     "Replay one capture, with optional effect overrides like effect.3.result=<json>.",
-   "schema": {"required": ["id"], "properties": {"id": "ID", "set": "STRS"}}},
+     "Keep a capture as a check. routes or set translate it to a reworked API first.",
+   "schema": {"required": ["id"], "properties": {"id": "ID", "routes": "STRS", "set": "STRS"}}},
   {"name": "check", "description": "Replay kept checks (or the given IDs) and compare outcomes.",
    "schema": {"required": [], "properties": {"ids": "STRS"}}},
-  {"name": "want",
-   "description":
-     "Ask the running instances for a past request by its request ID, and wait for it.",
-   "schema": {"required": ["request_id"], "properties": {"request_id": "STR",
-     "wait": {"type": "integer", "minimum": 10, "maximum": 120}}}},
-  {"name": "port",
-   "description": "Translate a check to a reworked API and keep it if replay accepts it.",
-   "schema": {"required": ["id"], "properties": {"id": "ID", "routes": "STRS", "set": "STRS"}}},
-  {"name": "keep", "description": "Keep a capture as a check in reproit/kept/.",
-   "schema": {"required": ["id"], "properties": {"id": "ID"}}},
   {"name": "remove", "description": "Remove a kept check (needs a reason) or a raw capture.",
    "schema": {"required": ["id"], "properties": {"id": "ID", "reason": "STR"}}}
 ]"#;
@@ -127,12 +117,16 @@ fn tools() -> Value {
     serde_json::from_str(&text).expect("TOOLS is valid JSON")
 }
 
-/// The arguments of `get`, `replay`, and `keep`.
+/// The arguments of `get`, `fix`, and `keep`.
 #[derive(Deserialize)]
 struct Capture {
     id: String,
     #[serde(default)]
     set: Vec<String>,
+    #[serde(default)]
+    no_replay: bool,
+    #[serde(default)]
+    routes: Vec<String>,
 }
 
 /// A tool's arguments, in the shape of the matching command's arguments.
@@ -144,29 +138,37 @@ fn parse<T: DeserializeOwned>(arguments: &Value) -> Result<T, CliError> {
 fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
     let project = &Project::find()?;
     // Each tool that replays builds the app first, like the CLI without flags.
-    let replays = matches!(name, "replay" | "check" | "port" | "keep");
+    let replays = matches!(name, "fix" | "check" | "keep");
     let flags = ReplayFlags {
         no_build: !replays,
         ..ReplayFlags::default()
     };
     let mut replay = flags.prepare(project)?;
-    let id = || parse::<Capture>(arguments).map(|capture| capture.id);
     let value = match name {
-        "list" => json!(list::rows(project, &parse(arguments)?)?),
-        "get" => json!(sink::load(project, &id()?)?.0),
-        "triage" => {
-            let args: triage::Args = parse(arguments)?;
-            match &args.identity {
-                None => json!(triage::groups(project)?),
-                Some(identity) => json!(triage::update(project, identity, &args)?),
+        "bugs" => {
+            let args: bugs::Args = parse(arguments)?;
+            if args.captures {
+                json!(bugs::rows(project, &args)?)
+            } else {
+                json!(bugs::groups(project)?)
             }
         }
-        "diff" => json!(diff::diff(project, &parse(arguments)?)?),
-        "replay" => {
-            let Capture { id, set } = parse(arguments)?;
-            let (capture, _) = sink::load(project, &id)?;
-            replay.overrides = debug::parse_overrides(&set, &capture.target.id)?;
-            json!(replay.run(&capture, None)?.1)
+        "get" => json!(sink::load(project, &parse::<Capture>(arguments)?.id)?.0),
+        "fix" => {
+            let Capture {
+                id, set, no_replay, ..
+            } = parse(arguments)?;
+            let args = fix::Args {
+                id,
+                set,
+                no_replay,
+                ..fix::Args::default()
+            };
+            if args.no_replay || fix::is_identity(&args.id) {
+                json!(fix::diff(project, &args.id)?)
+            } else {
+                json!(fix::fix_one(&mut replay, &args)?)
+            }
         }
         "check" => {
             let args: check::Args = parse(arguments)?;
@@ -177,9 +179,21 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
             });
             json!(checked.collect::<Vec<_>>())
         }
-        "want" => json!(want::want(project, &parse(arguments)?)?),
-        "port" => json!(port::port_one(&replay, &parse(arguments)?)?),
-        "keep" => json!(keep::keep_one(&replay, &id()?, true)?),
+        "keep" => {
+            let Capture {
+                id, set, routes, ..
+            } = parse(arguments)?;
+            let edits = Edits {
+                routes,
+                set,
+                ..Edits::default()
+            };
+            if edits.any() {
+                json!(port::port_one(&replay, &id, &edits, &flags)?)
+            } else {
+                json!(keep::keep_one(&replay, &id, true)?)
+            }
+        }
         "remove" => json!(remove::remove_one(project, &parse(arguments)?)?),
         other => return Err(CliError::Usage(format!("unknown tool {other}"))),
     };
@@ -199,9 +213,7 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
-        let expected = [
-            "list", "get", "triage", "diff", "replay", "check", "want", "port", "keep", "remove",
-        ];
+        let expected = ["bugs", "get", "fix", "keep", "check", "remove"];
         assert_eq!(names, expected);
         for tool in tools.as_array().unwrap() {
             assert_eq!(tool["inputSchema"]["type"], "object");
