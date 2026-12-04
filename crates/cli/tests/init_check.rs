@@ -80,7 +80,15 @@ fn init_writes_the_sink_and_keys_and_prints_one_server_secret() {
     assert!(config.contains("url = \"store\"\n"), "{config}");
     let steps = report["check"]["steps"].as_array().unwrap();
     assert!(steps.iter().all(|step| step["error"].is_null()), "{report}");
-    assert_eq!(steps.len(), 5, "write, read, list, delete, seal: {report}");
+    let names: Vec<&str> = steps
+        .iter()
+        .filter_map(|step| step["step"].as_str())
+        .collect();
+    let all = ["write", "read", "list", "delete", "seal", "unseal"];
+    assert_eq!(
+        names, all,
+        "init opens the test object with its new key: {report}"
+    );
     assert_eq!(report["server_secret"]["name"], "REPROIT_REDACT_KEY");
     let mask_key = report["server_secret"]["value"].as_str().unwrap();
     assert!(mask_key.len() == 64 && mask_key.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -96,6 +104,27 @@ fn init_writes_the_sink_and_keys_and_prints_one_server_secret() {
     assert!(!text.contains("REPROIT_REDACT_KEY="), "{text}");
     let other = init(&dir, &["--sink", "elsewhere"], &[]);
     assert!(!other.status.success(), "a second sink URL is refused");
+}
+
+/// The Stranger check: `REPROIT_PRIVATE_KEY` still held the key of another
+/// project, and the sink test of a new init failed to open its test object.
+/// The new key pair is the one to test.
+#[test]
+fn a_new_init_tests_its_new_key_and_not_the_key_of_another_project() {
+    let other = init(&fresh(), &["--sink", "store", "--json"], &[]);
+    let other: serde_json::Value = serde_json::from_slice(&other.stdout).unwrap();
+    let other_key = other["private_key"].as_str().unwrap().to_owned();
+    let dir = fresh();
+    let env = [("REPROIT_PRIVATE_KEY", other_key.as_str())];
+    let output = init(&dir, &["--sink", "store", "--json"], &env);
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let steps = report["check"]["steps"].as_array().unwrap();
+    let unseal = steps.iter().find(|step| step["step"] == "unseal").unwrap();
+    assert!(unseal["error"].is_null(), "{report}");
+    // `--check` has no new key: the key in the environment must match.
+    let check = init(&dir, &["--check", "--json"], &env);
+    assert!(!check.status.success(), "{check:?}");
 }
 
 /// In text mode the last line is the server secret. A lifecycle rule that

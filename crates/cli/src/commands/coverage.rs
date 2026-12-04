@@ -71,7 +71,7 @@ fn compat() -> Compat {
 }
 
 pub fn run(dir: &Path, json: bool) -> Result<ExitCode, CliError> {
-    let (mut report, failed) = check(dir, json)?;
+    let (mut report, failed) = check(dir, json, None)?;
     let sink = init::sink_of(&dir.join(FILE_NAME)).ok().flatten();
     let rule = sink.and_then(|sink| retention::lifecycle(&sink));
     let lifecycle = rule
@@ -87,8 +87,10 @@ pub fn run(dir: &Path, json: bool) -> Result<ExitCode, CliError> {
 }
 
 /// Runs the checks: the report, and true when one failed. In text mode it
-/// prints the result at once.
-pub fn check(dir: &Path, json: bool) -> Result<(Value, bool), CliError> {
+/// prints the result at once. `new_key` is the private key that `init` made
+/// in this run: the sink test opens with it, not with `REPROIT_PRIVATE_KEY`,
+/// which can still hold the key of another project.
+pub fn check(dir: &Path, json: bool, new_key: Option<&str>) -> Result<(Value, bool), CliError> {
     let dir = std::fs::canonicalize(dir).map_err(|e| CliError::io(dir.display(), &e))?;
     let mut native = None;
     let (sdk, (lockfile, mut found)) = if dir.join("Cargo.toml").is_file() {
@@ -102,7 +104,7 @@ pub fn check(dir: &Path, json: bool) -> Result<(Value, bool), CliError> {
     };
     found.sort();
     let dependencies = classify(&sdk, found);
-    let (store, steps) = test_sink(&dir);
+    let (store, steps) = test_sink(&dir, new_key);
     // A file read is a warning, not a failure: a file that the app ships
     // reads the same in replay.
     let file_reads = file_reads::scan(&dir);
@@ -163,7 +165,7 @@ fn text(lockfile: &Path, dependencies: &[Dependency], store: &str, steps: &[Valu
         let name = step["step"].as_str().unwrap_or_default();
         println!("  {name:<6}  {}", error.as_deref().unwrap_or("ok"));
     }
-    if std::env::var_os(PRIVATE_KEY).is_none() {
+    if !steps.iter().any(|step| step["step"] == "unseal") {
         println!("  unseal  not tested: {PRIVATE_KEY} is not set");
     }
 }
@@ -217,7 +219,7 @@ fn in_range(version: &str, tested: &Tested) -> bool {
 
 /// Runs the four sink steps against `[sink]`, or the local store when there
 /// is none. A sink that cannot open is one failed step.
-fn test_sink(dir: &Path) -> (String, Steps) {
+fn test_sink(dir: &Path, new_key: Option<&str>) -> (String, Steps) {
     let open_failed = |error: String| vec![("open", Err(error))];
     // Only `[sink]` counts here, so a file with no start command yet passes.
     let sink = match init::sink_of(&dir.join(FILE_NAME)) {
@@ -236,11 +238,12 @@ fn test_sink(dir: &Path) -> (String, Steps) {
     let sealed = public_key
         .ok_or_else(|| SinkError::Seal(format!("{PUBLIC_KEY} is not set: run `reproit init`")));
     let sealed = sealed.and_then(|key| sealed_round_trip(&store, &Seal::parse(key)?));
-    let has_key = std::env::var_os(PRIVATE_KEY).is_some();
+    let has_key = new_key.is_some() || std::env::var_os(PRIVATE_KEY).is_some();
     let opened = sealed.as_ref().ok().filter(|_| has_key);
+    let key_reader = || new_key.map_or_else(Opener::from_env, |key| Opener::parse(Some(key)));
     let differs = || SinkError::Check("the opened object is different".into());
     let opened = opened.map(|sealed| {
-        let plain = Opener::from_env()?.open(sealed)?;
+        let plain = key_reader()?.open(sealed)?;
         (plain == SEALED_BODY).then_some(()).ok_or_else(differs)
     });
     steps.push(("seal", sealed.map(drop).map_err(|e| e.to_string())));
@@ -644,7 +647,7 @@ mod tests {
         write(dir.path(), "package-lock.json", lock);
         // Without a public key the SDK writes nothing, so the check fails.
         assert_eq!(run(dir.path(), true).unwrap(), ExitCode::from(1));
-        let (_, steps) = test_sink(dir.path());
+        let (_, steps) = test_sink(dir.path(), None);
         let seal = steps.iter().find(|(step, _)| *step == "seal").unwrap();
         assert_eq!(
             seal.1.as_ref().unwrap_err(),
@@ -653,7 +656,7 @@ mod tests {
         let public_key = reproit_engine::sink::seal::generate().0;
         let config = format!("[app]\nstart = \"x\"\n[sink]\npublic_key = \"{public_key}\"\n");
         write(dir.path(), FILE_NAME, &config);
-        let (_, steps) = test_sink(dir.path());
+        let (_, steps) = test_sink(dir.path(), None);
         assert_eq!(
             steps.iter().map(|(step, _)| *step).collect::<Vec<_>>()[4],
             "seal"
@@ -685,7 +688,7 @@ mod tests {
         let config = "[app]\nstart = \"node app.js\"\n[sink]\nurl = \"file/sink\"\n";
         write(dir.path(), FILE_NAME, config);
         assert_eq!(run(dir.path(), true).unwrap(), ExitCode::from(1));
-        let (_, steps) = test_sink(dir.path());
+        let (_, steps) = test_sink(dir.path(), None);
         assert!(steps[0].1.is_err(), "{steps:?}");
     }
 }
