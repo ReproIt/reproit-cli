@@ -385,14 +385,14 @@ impl Redactor {
 }
 
 /// Runs `f` on a result with the column metadata of a database result
-/// (`fields`, `origins`) taken out. Table and column names are schema, not
+/// (`fields`, `origins`, `types`) taken out. Table and column names are schema, not
 /// data. A rule for `$.name` must not mask the column called `name`, or the
 /// scrub replaces that word in every cached JSON key (trial 10). An
 /// environment value such as a bucket name can equal a table name, and
 /// seeded replay needs the real names.
 fn without_schema(call: &Call, result: &mut Value, f: impl FnOnce(&mut Value)) {
     let database = matches!(call.kind(), EffectKind::Database);
-    let schema = ["origins", "fields"].map(|key| {
+    let schema = ["origins", "fields", "types"].map(|key| {
         let ok = result.get_mut("ok").and_then(Value::as_object_mut);
         let value = ok.filter(|_| database).and_then(|ok| ok.remove(key));
         value.map(|value| (key, value))

@@ -2886,6 +2886,7 @@ dependencies = [
  "aws-lc-rs",
  "aws-sigv4",
  "base64 0.23.1",
+ "chrono",
  "getrandom 0.4.3",
  "hex",
  "hmac 0.13.0",
@@ -2905,6 +2906,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "uds_windows",
+ "uuid",
  "webpki-root-certs",
  "windows-sys 0.61.2",
 ]
