@@ -20,7 +20,7 @@ use reproit_record::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::buffer::{Recorder, Ring, request_id};
+use crate::buffer::Ring;
 use crate::memory;
 
 mod frame;
@@ -153,7 +153,7 @@ pub struct Journal {
     /// Holds the lock until the process ends.
     file: File,
     path: PathBuf,
-    /// Opens this journal for `want`.
+    /// Opens this journal's records.
     key: JournalKey,
 }
 
@@ -395,13 +395,7 @@ pub struct Recovered {
     open: HashMap<OperationId, Open>,
     order: Vec<OperationId>,
     fatal: HashMap<Option<OperationId>, ErrorIdentity>,
-    /// The request IDs to find, and what was found for each: the operation,
-    /// the operations that ended before it, and why it is incomplete.
-    want: HashSet<String>,
-    found: Vec<(String, Found)>,
 }
-
-type Found = (Operation, Vec<Operation>, Option<String>);
 
 /// An operation with no `end` record. Its outcome is a placeholder.
 pub struct Unfinished {
@@ -434,54 +428,6 @@ pub fn read(bytes: &[u8], key: Option<&JournalKey>) -> Result<Recovered, Unreada
     }
     state.finish();
     Ok(state)
-}
-
-/// The captures of the finished requests with these IDs that `reproit want`
-/// asked for, while the journal still holds them, each made by `recorder`
-/// with what ran before it. A first pass opens only the records and looks
-/// for the IDs in begin and input records, so a journal that holds none is
-/// never parsed.
-pub fn find_requests(
-    bytes: &[u8],
-    key: &JournalKey,
-    request_ids: &[String],
-    recorder: &Recorder,
-) -> Vec<(String, Capture)> {
-    let Ok((_, opener)) = header(bytes, Some(key)) else {
-        return Vec::new();
-    };
-    let finders: Vec<_> = (request_ids.iter())
-        .map(|id| memchr::memmem::Finder::new(id.as_bytes()))
-        .collect();
-    let mut present = vec![false; finders.len()];
-    for record in records(bytes, &opener) {
-        let starts = [br#"{"t":"begin""#.as_slice(), br#"{"t":"input""#];
-        if starts.iter().any(|start| record.starts_with(start)) {
-            for (seen, finder) in present.iter_mut().zip(&finders) {
-                *seen = *seen || finder.find(&record).is_some();
-            }
-        }
-    }
-    let wanted = request_ids.iter().zip(present).filter(|(_, seen)| *seen);
-    let mut state = Recovered {
-        want: wanted.map(|(id, _)| id.clone()).collect(),
-        ..Recovered::default()
-    };
-    if state.want.is_empty() {
-        return Vec::new();
-    }
-    state.read(bytes, &opener);
-    let lossy = (get_u32(bytes, LOSSY_AT) != 0).then(|| "the journal was above its limit".into());
-    let Some(startup) = state.startup else {
-        return Vec::new();
-    };
-    let assemble = |(id, (target, earlier, incomplete)): (String, Found)| {
-        let incomplete = incomplete.or_else(|| lossy.clone());
-        let mut capture = recorder.assemble(startup.clone(), earlier, target, incomplete)?;
-        capture.wanted = true;
-        Some((id, capture))
-    };
-    state.found.into_iter().filter_map(assemble).collect()
 }
 
 /// The JSON text of every record that `key` opens, in the order they were
@@ -582,15 +528,11 @@ pub(crate) struct Open {
 }
 
 impl Recovered {
-    /// Applies the records in the order they were written, until every
-    /// wanted request is found.
+    /// Applies the records in the order they were written.
     fn read(&mut self, bytes: &[u8], opener: &Opener) {
         for json in records(bytes, opener) {
             if let Ok(record) = serde_json::from_slice::<Record>(&json) {
                 self.apply(record);
-            }
-            if !self.want.is_empty() && self.found.len() == self.want.len() {
-                return;
             }
         }
     }
@@ -639,16 +581,10 @@ impl Recovered {
                 // A request that was not sampled has nothing to replay in a prefix.
                 let open = self.open.remove(&id).filter(|open| !open.unsampled);
                 let end = open.and_then(|o| o.operation(id, outcome, at_us));
-                let Some((op, incomplete)) = end else { return };
+                let Some((op, _)) = end else { return };
                 if op.kind() == OperationKind::Startup {
                     self.startup = Some(op);
                     return;
-                }
-                let wanted = request_id(&op.input).filter(|id| self.want.contains(id));
-                let new = |id: &String| !self.found.iter().any(|(found, _)| found == id);
-                if let Some(id) = wanted.filter(new) {
-                    let earlier = self.finished.clone().operations();
-                    self.found.push((id, (op.clone(), earlier, incomplete)));
                 }
                 self.finished.push(op);
             }
@@ -740,7 +676,7 @@ pub(crate) fn crash_captures(
     kind: &CrashKind,
     peak_bytes: Option<u64>,
     reported: Option<&HashSet<OperationId>>,
-    recorder: &Recorder,
+    recorder: &crate::buffer::Recorder,
 ) -> Vec<Capture> {
     let how = (source, kind, peak_bytes, reported);
     let assemble = |startup, earlier, target, incomplete| {

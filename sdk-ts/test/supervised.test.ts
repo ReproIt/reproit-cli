@@ -1,5 +1,4 @@
-// `reproit run` with each framework (trial 12). A request that a finished
-// operation served is found by `want`. A kill of the app during a request
+// `reproit run` with each framework (trial 12). A kill of the app during a request
 // gives one crashed capture and one log line. A kill with no request in
 // flight gives the line only. Needs `npm run build:native`. Unix only:
 // Windows has no SIGKILL that a test can send.
@@ -48,7 +47,6 @@ async function supervise(dir: string, framework: string): Promise<Supervised> {
     REPROIT_REVISION: "abcdef0",
     REPROIT_MODE: "record",
     REPROIT_JOURNAL_DIR: join(dir, "journal"),
-    REPROIT_WANTED_INTERVAL_MS: "200",
   };
   const app = join(dir, "test", "fixtures", "app.ts");
   const args = ["run", "--", process.execPath, app, framework];
@@ -95,19 +93,13 @@ interface Listed {
 }
 
 for (const framework of ["express", "fastify"]) {
-  void test(`${framework} under reproit run: want, a crash in a request, and an idle crash`, { skip }, async () => {
+  void test(`${framework} under reproit run: a crash in a request, and an idle crash`, { skip }, async () => {
     assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
     const dir = projectWithApp();
     const start = `node test/fixtures/app.ts ${framework}`;
     writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "${start}"\n\n[sink]\nkind = "dir"\nurl = "store"\n${sinkKey}`);
     const first = await supervise(dir, framework);
     try {
-      // `want` answers from the journal of a finished request.
-      const requestId = `want-${framework}-1`;
-      assert.ok((await fetch(`${first.base}/work`, { headers: { "x-request-id": requestId } })).ok);
-      const wanted = JSON.parse(reproit(dir, ["want", requestId, "--wait", "10", "--json"])) as { capture: string | null };
-      assert.ok(wanted.capture, `want found no capture: ${first.stderr()}`);
-
       const body = JSON.stringify({ note: "in flight" });
       const headers = { "content-type": "application/json" };
       void fetch(`${first.base}/hang`, { method: "POST", headers, body }).catch(() => null);

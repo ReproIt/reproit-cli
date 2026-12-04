@@ -12,9 +12,6 @@
 # 3. Bug D: a NULL coupon discount from the database. `reproit diff` names
 #    `discount` for one failure and for its error identity. The redacted
 #    email shows as different, with no value.
-# 4. `reproit want`: two instances, only one has the request, on each sink
-#    kind. It returns a capture that replays. An unknown request ID gives
-#    "no instance had" within the wait.
 set -euo pipefail
 
 APP="${1:?usage: finding-bugs.sh todo-axum|todo-express}"
@@ -183,62 +180,4 @@ grep -q "mailbox.org" "$WORK"/diff-* && fail "a diff shows a redacted email"
 pass "diff $FIRST names discount; diff $IDENTITY ranks '$first' first; the email shows only as <redacted>"
 pass "identity diff output: $(sed -n 3p "$WORK/diff-identity.txt" | cut -c1-110)"
 
-# --- 4. reproit want, on each sink kind ---------------------------------------
-GCS=http://gcs.reproit.localhost
-AZURE=http://azure.reproit.localhost/devstoreaccount1
-AZURITE_KEY="Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
-export STORAGE_EMULATOR_HOST="$GCS" AZURE_STORAGE_KEY="$AZURITE_KEY"
-"$EXAMPLES/sinks-test.sh" buckets
-
-mcp_get() { # ID: the capture, through the MCP get tool
-  printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get","arguments":{"id":"%s"}}}\n' "$1" |
-    (cd "$DIR" && "$REPROIT" mcp) | jq -r '.result.content[0].text'
-}
-
-want_on() { # KIND URL ENDPOINT
-  {
-    sed '/^\[sink\]/,$d' "$WORK/reproit.toml"
-    printf '[sink]\nkind = "%s"\nurl = "%s"\n' "$1" "$2"
-    printf 'public_key = "%s"\n' "$PUBLIC_KEY"
-    [ -n "$3" ] && printf 'endpoint = "%s"\n' "$3"
-    printf '\n'
-    sed -n '/^\[compare\]/,$p' "$WORK/reproit.toml"
-  } > "$DIR/reproit.toml"
-  local a=$((PORT + 1)) b=$((PORT + 2)) id="want-$1-$RANDOM$RANDOM"
-  start "$a" REPROIT_JOURNAL_DIR="$WORK/journal-$1-a" REPROIT_WANTED_INTERVAL_MS=1000
-  start "$b" REPROIT_JOURNAL_DIR="$WORK/journal-$1-b" REPROIT_WANTED_INTERVAL_MS=1000
-  # The first health check is a new path and uploads. The wanted one does not.
-  curl -s -o /dev/null "http://127.0.0.1:$a/health"
-  curl -s -o /dev/null -H "x-request-id: $id" "http://127.0.0.1:$a/health"
-  for _ in 1 2 3 4 5; do
-    curl -s -o /dev/null "http://127.0.0.1:$a/health"
-    curl -s -o /dev/null "http://127.0.0.1:$b/health"
-  done
-  sleep 1
-  local found
-  found="$(cd "$DIR" && "$REPROIT" want --json --wait 30 "$id" | jq -r '.capture // empty')"
-  [ -n "$found" ] || fail "$1: want $id gave no capture"
-  local capture
-  capture="$(mcp_get "$found")"
-  [ "$(jq -r .request_id <<<"$capture")" = "$id" ] || fail "$1: $found is not request $id"
-  [ "$(jq -r .wanted <<<"$capture")" = true ] || fail "$1: $found is not marked wanted"
-  local replayed
-  replayed="$(verdict "$found")"
-  [ "$replayed" = same ] || fail "$1: $found replays as $replayed"
-  local started=$SECONDS out code=0
-  local wait=10
-  out="$(cd "$DIR" && "$REPROIT" want --wait "$wait" "gone-$id")" || code=$?
-  local waited=$((SECONDS - started))
-  stop_all
-  [ "$code" = 1 ] && [[ "$out" == "no instance had request gone-$id"* ]] ||
-    fail "$1: an unknown request gave code $code: $out"
-  [ "$waited" -le $((wait + 3)) ] || fail "$1: the unknown request took $waited s"
-  (cd "$DIR" && "$REPROIT" prune >/dev/null)
-  pass "$1: want $id gave $found from instance A of 2 (replays: $replayed); an unknown ID gave 'no instance had it' in $waited s"
-}
-
-want_on s3 "s3://captures/want-$RANDOM" "$S3_ENDPOINT"
-want_on gcs "gs://captures/want-$RANDOM" "$GCS"
-want_on azure "azure://devstoreaccount1/captures/want-$RANDOM" "$AZURE"
-want_on dir "$WORK/dir-sink" ""
 echo "finding bugs: all checks passed for $APP"

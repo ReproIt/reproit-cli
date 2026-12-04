@@ -6,7 +6,7 @@ use reproit_record::Replayability;
 use reproit_record::limits::{PREFIX_BYTES, PREFIX_OPERATIONS};
 
 use super::*;
-use crate::buffer::{RecordSettings, estimated_size};
+use crate::buffer::{RecordSettings, Recorder, estimated_size};
 use crate::redact::Redactor;
 use crate::sink::{SPOOL_RETRY, Store, Uploader};
 use crate::test_support::http_input;
@@ -369,23 +369,6 @@ fn the_ring_keeps_the_older_half_and_drops_older_records() {
     let last = format!("h{}", count - 1);
     assert_eq!(recovered.finished.ops.back().unwrap().0.id.as_str(), last);
     assert!(!recovered.lossy);
-    // A request in the ring is found with what ran before it. One that
-    // left the ring is not.
-    let recorder = recorder(&dir.path().join("r"));
-    let find = |id: &str| {
-        let found = find_requests(&bytes, &key(), &[id.to_owned()], &recorder);
-        found.into_iter().next().map(|(_, capture)| capture)
-    };
-    let wanted = find(&format!("req-{}-end", count - 2)).unwrap();
-    assert!(wanted.wanted);
-    assert_eq!(wanted.target.id.as_str(), format!("h{}", count - 2));
-    assert_eq!(
-        wanted.prefix.last().unwrap().id.as_str(),
-        format!("h{}", count - 3)
-    );
-    assert_eq!(wanted.startup.id.as_str(), "startup");
-    assert!(find("req-2-end").is_none());
-    assert!(find("req-unknown").is_none());
 }
 
 #[test]

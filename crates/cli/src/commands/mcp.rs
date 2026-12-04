@@ -1,7 +1,7 @@
 //! `reproit mcp`: the same operations as the CLI for agents, as a Model
 //! Context Protocol server on stdio (JSON-RPC 2.0, one message per line).
 //! Tools: list, get, triage, diff, replay (with effect overrides), check,
-//! want, port, keep, and remove. Every tool returns the JSON the CLI prints
+//! port, keep, and remove. Every tool returns the JSON the CLI prints
 //! with `--json`.
 
 use std::io::{BufRead, Read, Write};
@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::app::ReplayFlags;
-use crate::commands::{check, debug, diff, keep, list, port, remove, triage, want};
+use crate::commands::{check, debug, diff, keep, list, port, remove, triage};
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
@@ -44,11 +44,6 @@ const TOOLS: &str = r#"[
    "schema": {"required": ["id"], "properties": {"id": "ID", "set": "STRS"}}},
   {"name": "check", "description": "Replay kept checks (or the given IDs) and compare outcomes.",
    "schema": {"required": [], "properties": {"ids": "STRS"}}},
-  {"name": "want",
-   "description":
-     "Ask the running instances for a past request by its request ID, and wait for it.",
-   "schema": {"required": ["request_id"], "properties": {"request_id": "STR",
-     "wait": {"type": "integer", "minimum": 10, "maximum": 120}}}},
   {"name": "port",
    "description": "Translate a check to a reworked API and keep it if replay accepts it.",
    "schema": {"required": ["id"], "properties": {"id": "ID", "routes": "STRS", "set": "STRS"}}},
@@ -177,7 +172,6 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
             });
             json!(checked.collect::<Vec<_>>())
         }
-        "want" => json!(want::want(project, &parse(arguments)?)?),
         "port" => json!(port::port_one(&replay, &parse(arguments)?)?),
         "keep" => json!(keep::keep_one(&replay, &id()?, true)?),
         "remove" => json!(remove::remove_one(project, &parse(arguments)?)?),
@@ -200,7 +194,7 @@ mod tests {
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
         let expected = [
-            "list", "get", "triage", "diff", "replay", "check", "want", "port", "keep", "remove",
+            "list", "get", "triage", "diff", "replay", "check", "port", "keep", "remove",
         ];
         assert_eq!(names, expected);
         for tool in tools.as_array().unwrap() {

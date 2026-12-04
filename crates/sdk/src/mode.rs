@@ -196,7 +196,7 @@ pub fn init_with_revision(revision: &str) {
     install_panic_hook();
     if let Some(Runtime::Record(recorder)) = RUNTIME.get() {
         let recorder: &'static Recorder = recorder;
-        guarded(|| recorder.watch_wanted());
+        guarded(|| recorder.watch_disk());
         guarded(|| recorder.watch_captures());
         guarded(|| {
             recorder.begin(

@@ -1,7 +1,6 @@
 // The begin record of an HTTP request, shared by the Express and Fastify
 // middleware. Without it, a crash during the request leaves effects with no
-// operation, so the journal gives no crash capture and `want` finds nothing
-// (trial 12, Fastify).
+// operation, so the journal gives no crash capture (trial 12, Fastify).
 
 import type { RawBody } from "../engine.ts";
 import { beginOperation, journalInput, type OpContext } from "../mode.ts";

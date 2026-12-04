@@ -20,7 +20,6 @@ pub mod review;
 pub mod run;
 pub mod rust_edits;
 pub mod triage;
-pub mod want;
 
 /// Prints the output of a command: `value` as JSON with `--json`, else
 /// `text`. Scripts read the JSON, and `mcp` returns the same values. Gives

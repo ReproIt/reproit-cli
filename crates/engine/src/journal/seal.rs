@@ -343,8 +343,8 @@ mod tests {
     use reproit_record::{Input, OperationId};
 
     use crate::journal::{
-        HEADER_BYTES, Journal, META_AT, Meta, PLAIN_MAGIC, Record, Unreadable, find_requests, read,
-        scan, scan_with, sealed_crash,
+        HEADER_BYTES, Journal, META_AT, Meta, PLAIN_MAGIC, Record, Unreadable, read, scan,
+        scan_with, sealed_crash,
     };
     use crate::test_support::http_input;
 
@@ -470,35 +470,5 @@ mod tests {
         let recovered = read(&bytes, None).unwrap();
         assert!(recovered.startup.is_some());
         assert_eq!(recovered.unfinished.len(), 1);
-    }
-
-    /// `want` looks for every open entry in one pass, because each pass
-    /// must open every record.
-    #[test]
-    fn one_pass_finds_every_wanted_request_in_a_sealed_journal() {
-        let dir = tempfile::tempdir().unwrap();
-        let key = JournalKey::random().unwrap();
-        let journal = journal(dir.path(), &key);
-        journal.write_json(&begin("startup", "s"));
-        journal.write_json(&end("startup"));
-        journal.end_startup();
-        for index in 1..=3 {
-            journal.write_json(&begin(&format!("h{index}"), &format!("req-{index}")));
-            journal.write_json(&end(&format!("h{index}")));
-        }
-        let bytes = std::fs::read(only_file(dir.path())).unwrap();
-        let recorder = recorder(&dir.path().join("r"));
-        let ids = ["req-3", "req-1", "req-9"].map(str::to_owned);
-        let found = find_requests(&bytes, &key, &ids, &recorder);
-        let mut names: Vec<_> = found
-            .iter()
-            .map(|(id, c)| (id.as_str(), c.target.id.as_str()))
-            .collect();
-        names.sort_unstable();
-        assert_eq!(names, [("req-1", "h1"), ("req-3", "h3")]);
-        let third = &found.iter().find(|(id, _)| id == "req-3").unwrap().1;
-        assert_eq!(third.prefix.len(), 2, "h1 and h2 ran before it");
-        let other = JournalKey::random().unwrap();
-        assert_eq!(find_requests(&bytes, &other, &ids, &recorder).len(), 0);
     }
 }

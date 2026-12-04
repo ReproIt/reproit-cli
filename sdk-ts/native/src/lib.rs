@@ -102,7 +102,7 @@ pub fn init(revision: String, version: String) -> Result<String> {
         let _ = RUNTIME.set(runtime);
         if let Some(recorder) = recorder() {
             guarded(|| {
-                recorder.watch_wanted();
+                recorder.watch_disk();
                 Ok(())
             });
         }

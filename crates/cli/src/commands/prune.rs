@@ -4,8 +4,7 @@
 //! `captures/` to `triaged/`, which no lifecycle rule expires. A bucket rule
 //! cannot read the state of a group, so when a group is fixed or ignored its
 //! failures move back to `captures/` and expire like the others. No capture
-//! stays longer than `RETENTION_DAYS_MAX`, open group or not. It also
-//! deletes wanted entries that `want` left behind. For `dir` it is the only
+//! stays longer than `RETENTION_DAYS_MAX`, open group or not. For `dir` it is the only
 //! method. For `s3`, `gcs`, and `azure` the bucket rules from `init` do the
 //! same, counted from the last move.
 
@@ -13,7 +12,6 @@ use std::collections::HashSet;
 use std::process::ExitCode;
 
 use reproit_engine::sink::Store;
-use reproit_engine::wanted::{self, Entry};
 use reproit_record::limits::{RETENTION_DAYS, RETENTION_DAYS_MAX};
 use reproit_record::{ErrorIdentity, Label, decode_capture};
 use serde::Serialize;
@@ -34,7 +32,7 @@ pub struct Sweep {
     pub moved: Vec<String>,
     /// Captures of fixed or ignored groups moved back to `captures/`.
     pub released: Vec<String>,
-    /// Expired captures and wanted entries deleted.
+    /// Expired captures deleted.
     pub deleted: Vec<String>,
     pub kept: usize,
 }
@@ -48,15 +46,7 @@ pub fn run(_args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let before = |days: u32| now.saturating_sub(u64::from(days) * DAY_MS);
     let cutoffs = Some((before(days), before(RETENTION_DAYS_MAX)));
     let keys = &mut sink::Keys::default();
-    let mut sweep = sweep(&store, &open_groups(&store)?, cutoffs, keys)?;
-    for key in store.list("wanted/")? {
-        let bytes = store.get(&key)?;
-        let entry = bytes.and_then(|bytes| serde_json::from_slice::<Entry>(&bytes).ok());
-        if entry.is_none_or(|entry| wanted::expired(&entry, now)) {
-            store.delete(&key)?;
-            sweep.deleted.push(key);
-        }
-    }
+    let sweep = sweep(&store, &open_groups(&store)?, cutoffs, keys)?;
     Ok(print(json, &sweep, |sweep| {
         let (moved, deleted, kept) = (sweep.moved.len(), sweep.deleted.len(), sweep.kept);
         let released = sweep.released.len();
