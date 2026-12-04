@@ -295,5 +295,5 @@ deletes them. It needs the server's `REPROIT_REDACT_KEY`.
 | A `stale` check fails after | 50 commits |
 
 `reproit <command> --help` lists every option, and `reproit mcp` serves the
-same commands to agents. The design and its decisions are in
-[docs/design.md](docs/design.md).
+same commands to agents. The design is in [docs/design.md](docs/design.md),
+and the reasons behind it are in [docs/decisions.md](docs/decisions.md).

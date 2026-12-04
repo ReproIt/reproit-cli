@@ -13,7 +13,7 @@
 # saturates the app, so that throughput is the peak.
 # Record mode seals and uploads its captures, with a key pair made for the
 # run. It also prints the median process CPU per request of each mode,
-# which is steadier than p99 (see "CPU cost" in docs/design.md). The CPU
+# which is steadier than p99 (see "Overhead" in docs/design.md). The CPU
 # time comes from `ps` on macOS and from /proc on Linux, both to 10 ms.
 #
 # A run counts only on a quiet machine (decision 181). Before the first
