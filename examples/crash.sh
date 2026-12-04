@@ -200,7 +200,7 @@ pass "docker kill -s KILL of the idle app: no capture and one line at the next s
 "${COMPOSE[@]}" down -v >/dev/null 2>&1
 mkdir -p "$WORK/mounted"
 sed -e '/^\[sink\]/,/^$/d' "$EXAMPLES/crash/reproit-$SERVICE.toml" > "$WORK/mounted/container.toml"
-printf '[sink]\nkind = "dir"\nurl = "/captures"\npublic_key = "%s"\n' "$PUBLIC_KEY" \
+printf '[sink]\nurl = "/captures"\npublic_key = "%s"\n' "$PUBLIC_KEY" \
   >> "$WORK/mounted/container.toml"
 IMAGE="reproit-crash-$SERVICE"
 RUN=(docker run -d --network reproit-examples_default --memory 256m --init
@@ -223,7 +223,7 @@ for _ in $(seq 1 50); do ls "$WORK/mounted/captures" 2>/dev/null | grep -q . && 
 docker rm -f "$CONTAINER" >/dev/null
 sed -e '/^\[sink\]/,/^$/d' reproit.toml > "$WORK/reproit.toml.host"
 cp reproit.toml "$WORK/reproit.toml.saved"
-{ cat "$WORK/reproit.toml.host"; printf '[sink]\nkind = "dir"\nurl = "%s"\n' "$WORK/mounted"; } > reproit.toml
+{ cat "$WORK/reproit.toml.host"; printf '[sink]\nurl = "%s"\n' "$WORK/mounted"; } > reproit.toml
 ID="$(crash_ids segfault | tail -1)"
 VERDICT="$( [ -n "$ID" ] && verdict "$ID")"
 cp "$WORK/reproit.toml.saved" reproit.toml

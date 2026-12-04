@@ -73,7 +73,7 @@ for (const framework of ["express", "fastify"]) {
   void test(`${framework}: at sample 0.0 a failure is always captured, and the next one replays`, async () => {
     assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
     const dir = projectWithApp();
-    const config = `[app]\nstart = "node test/fixtures/app.ts ${framework}"\n\n[sink]\nkind = "dir"\nurl = "store"\n${sinkKey}\n[record]\nsample = 0.0\n`;
+    const config = `[app]\nstart = "node test/fixtures/app.ts ${framework}"\n\n[sink]\nurl = "store"\n${sinkKey}\n[record]\nsample = 0.0\n`;
     writeFileSync(join(dir, "reproit.toml"), config);
     const run = await record(dir, framework, ["/work", "/boom", "/check", "/boom", "/work"]);
     let stored: string[] = [];

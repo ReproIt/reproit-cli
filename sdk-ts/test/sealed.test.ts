@@ -83,7 +83,7 @@ void test("a dir sink keeps sealed captures that only the private key opens", as
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
   const dir = projectWithApp();
   const app = join(dir, "test", "fixtures", "app.ts");
-  const config = `[app]\nstart = "node ${app.replaceAll("\\", "/")} express"\n\n[sink]\nkind = "dir"\nurl = "sealed-store"\n`;
+  const config = `[app]\nstart = "node ${app.replaceAll("\\", "/")} express"\n\n[sink]\nurl = "sealed-store"\n`;
   writeFileSync(join(dir, "reproit.toml"), config + sinkKey);
   const run = await record(dir, app);
   let stored: string[] = [];

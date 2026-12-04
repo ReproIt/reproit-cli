@@ -224,7 +224,7 @@ fn plain(path: &PathBuf) -> String {
 fn the_journal_and_the_spool_hold_no_secret() {
     // The sink is a file, so every upload fails and the capture is spooled.
     let config = format!(
-        "[app]\nstart = \"x\"\n[sink]\nkind = \"dir\"\nurl = \"reproit.toml\"\npublic_key = \"{}\"\n{RULES}",
+        "[app]\nstart = \"x\"\n[sink]\nurl = \"reproit.toml\"\npublic_key = \"{}\"\n{RULES}",
         KEYS.0
     );
     let files = run(&config, &[login_request(false), login_request(true)]);
@@ -280,7 +280,7 @@ fn open(path: &Path) -> (reproit_record::Capture, String) {
 fn at_sample_zero_a_failure_is_still_captured() {
     let dir = tempfile::tempdir().unwrap();
     let config = format!(
-        "[app]\nstart = \"x\"\n[sink]\nkind = \"dir\"\nurl = \"caps\"\npublic_key = \"{}\"\n\
+        "[app]\nstart = \"x\"\n[sink]\nurl = \"caps\"\npublic_key = \"{}\"\n\
          [record]\nsample = 0.0\n{RULES}",
         KEYS.0
     );

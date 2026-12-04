@@ -50,7 +50,7 @@ REPROIT_TEST_S3_ENDPOINT="$S3_ENDPOINT" \
   cargo test -p reproit-engine --test sinks -- --nocapture
 
 # --- Replay from each sink ----------------------------------------------------
-# todo-axum records into each sink kind. A segfault gives a capture at the
+# todo-axum records into each sink. A segfault gives a capture at the
 # next start, and `reproit check` reads it from the sink and replays it.
 # Each capture is sealed to the public key of a new key pair, and the CLI
 # opens it with the private key.
@@ -82,10 +82,10 @@ start() {
   exit 1
 }
 
-check_kind() { # kind url endpoint
+check_sink() { # name url endpoint: the url scheme selects the sink
   {
     sed '/^\[sink\]/,$d' "$WORK/reproit.toml"
-    printf '[sink]\nkind = "%s"\nurl = "%s"\n' "$1" "$2"
+    printf '[sink]\nurl = "%s"\n' "$2"
     printf 'public_key = "%s"\n' "$PUBLIC_KEY"
     [ -n "$3" ] && printf 'endpoint = "%s"\n' "$3"
     printf '\n'
@@ -116,8 +116,8 @@ check_kind() { # kind url endpoint
   echo "PASS $1: capture $id stored in the sink sealed, opened with the private key, and replayed as still_fails"
 }
 
-check_kind s3 "s3://captures/sinks-$RANDOM" "$S3_ENDPOINT"
-check_kind gcs "gs://captures/sinks-$RANDOM" "$GCS"
-check_kind azure "azure://devstoreaccount1/captures/sinks-$RANDOM" "$AZURE"
-check_kind dir "$WORK/dir-sink" ""
+check_sink s3 "s3://captures/sinks-$RANDOM" "$S3_ENDPOINT"
+check_sink gcs "gs://captures/sinks-$RANDOM" "$GCS"
+check_sink azure "azure://devstoreaccount1/captures/sinks-$RANDOM" "$AZURE"
+check_sink dir "$WORK/dir-sink" ""
 echo "sinks: all checks passed"

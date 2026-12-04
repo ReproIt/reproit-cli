@@ -5,7 +5,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use reproit_engine::sink::Store;
-use reproit_record::config::{Sink, SinkKind};
+use reproit_record::config::Sink;
 
 fn round_trip(store: &Store) {
     let a = format!("captures/{}.json", "a".repeat(8));
@@ -35,9 +35,8 @@ fn round_trip(store: &Store) {
     );
 }
 
-fn sink(kind: SinkKind, url: String, endpoint: Option<String>) -> Sink {
+fn sink(url: String, endpoint: Option<String>) -> Sink {
     Sink {
-        kind,
         url,
         endpoint,
         region: None,
@@ -66,11 +65,11 @@ fn emulator(variable: &str) -> Option<String> {
 #[test]
 fn dir_sink_round_trips() {
     let root = tempfile::tempdir().unwrap();
-    let relative = sink(SinkKind::Dir, "shared/captures".into(), None);
+    let relative = sink("shared/captures".into(), None);
     round_trip(&Store::open(Some(&relative), root.path()).unwrap());
     assert!(root.path().join("shared/captures/captures").is_dir());
     let url = format!("dir://{}", root.path().join("abs").display());
-    let absolute = sink(SinkKind::Dir, url, None);
+    let absolute = sink(url, None);
     round_trip(&Store::open(Some(&absolute), std::path::Path::new("/unused")).unwrap());
 }
 
@@ -80,7 +79,7 @@ fn s3_sink_round_trips_on_minio() {
         return;
     };
     let url = format!("s3://captures/{}", run_prefix());
-    let store = Store::open(Some(&sink(SinkKind::S3, url, Some(endpoint))), "/".as_ref());
+    let store = Store::open(Some(&sink(url, Some(endpoint))), "/".as_ref());
     round_trip(&store.unwrap());
 }
 
@@ -95,7 +94,7 @@ fn s3_sink_takes_the_endpoint_from_the_environment() {
         return;
     };
     let url = format!("s3://captures/{}", run_prefix());
-    let open = || Store::open(Some(&sink(SinkKind::S3, url.clone(), None)), "/".as_ref());
+    let open = || Store::open(Some(&sink(url.clone(), None)), "/".as_ref());
     match std::env::var("REPROIT_TEST_CHILD").as_deref() {
         Ok("works") => return round_trip(&open().unwrap()),
         Ok("denied") => {
@@ -142,10 +141,7 @@ fn gcs_sink_round_trips_on_fake_gcs_server() {
         return;
     };
     let url = format!("gs://captures/{}", run_prefix());
-    let store = Store::open(
-        Some(&sink(SinkKind::Gcs, url, Some(endpoint))),
-        "/".as_ref(),
-    );
+    let store = Store::open(Some(&sink(url, Some(endpoint))), "/".as_ref());
     round_trip(&store.unwrap());
 }
 
@@ -155,9 +151,6 @@ fn azure_sink_round_trips_on_azurite() {
         return;
     };
     let url = format!("azure://devstoreaccount1/captures/{}", run_prefix());
-    let store = Store::open(
-        Some(&sink(SinkKind::Azure, url, Some(endpoint))),
-        "/".as_ref(),
-    );
+    let store = Store::open(Some(&sink(url, Some(endpoint))), "/".as_ref());
     round_trip(&store.unwrap());
 }

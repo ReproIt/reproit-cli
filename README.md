@@ -175,10 +175,9 @@ group gives at most one capture per minute, also across crash restarts.
 [app]
 start = "node server.js"            # from package.json or Cargo.toml
 
-[sink]                              # without kind: .reproit/captures/
+[sink]                              # without url: .reproit/captures/
 public_key = "age1pq1..."           # written by init
-kind = "s3"                         # s3, gcs, azure, or dir
-url = "s3://captures/shop"
+url = "s3://captures/shop"          # s3://, gs://, azure://, or a path
 endpoint = "http://minio:9000"      # MinIO or another S3-compatible store
 retention_days = 30                 # at most 365
 

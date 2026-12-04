@@ -41,18 +41,18 @@ pub fn print_lifecycle(rule: &Value, apply: &str) {
     println!(
         "Lifecycle rule for the sink bucket. Save it as reproit-lifecycle.json:\n{rule}\n\
          Apply it with: {apply}\nThis replaces the rules the bucket has. Merge them \
-         first. triaged/ holds failures that older versions moved there."
+         first."
     );
 }
 
 /// The bucket rules, and the command that applies them: `captures/`
-/// expires after the retention days, and `triaged/` (from older versions) and
-/// the `subjects/` index after the most days. `None` for `dir`: the SDK
+/// expires after the retention days, and the `subjects/` index after the
+/// most days. `None` for `dir`: the SDK
 /// deletes expired captures at start.
 pub fn lifecycle(sink: &Sink) -> Option<(Value, String)> {
     let (days, most) = (sink.retention_days(), RETENTION_DAYS_MAX);
     let under = |p: &str, dir: &str| format!("{p}/{dir}").trim_start_matches('/').to_owned();
-    let held = ["triaged/", "subjects/"];
+    let subjects = "subjects/";
     let file = "reproit-lifecycle.json";
     match sink.location().ok()? {
         SinkLocation::S3 { bucket, prefix } => {
@@ -60,11 +60,7 @@ pub fn lifecycle(sink: &Sink) -> Option<(Value, String)> {
                 json!({ "ID": format!("reproit-{}", dir.trim_end_matches('/')), "Status": "Enabled",
                     "Filter": { "Prefix": under(&prefix, dir) }, "Expiration": { "Days": days } })
             };
-            let rules = [
-                rule("captures/", days),
-                rule(held[0], most),
-                rule(held[1], most),
-            ];
+            let rules = [rule("captures/", days), rule(subjects, most)];
             let apply = format!(
                 "aws s3api put-bucket-lifecycle-configuration --bucket {bucket} \
                  --lifecycle-configuration file://{file}"
@@ -77,7 +73,7 @@ pub fn lifecycle(sink: &Sink) -> Option<(Value, String)> {
                 json!({ "action": { "type": "Delete" },
                     "condition": { "age": days, "matchesPrefix": dirs } })
             };
-            let rules = json!({ "rule": [rule(&["captures/"], days), rule(&held, most)] });
+            let rules = json!({ "rule": [rule(&["captures/"], days), rule(&[subjects], most)] });
             let apply =
                 format!("gcloud storage buckets update gs://{bucket} --lifecycle-file={file}");
             Some((rules, apply))
@@ -98,7 +94,7 @@ pub fn lifecycle(sink: &Sink) -> Option<(Value, String)> {
             };
             let rules = [
                 rule("reproit-captures", &["captures/"], days),
-                rule("reproit-held", &held, most),
+                rule("reproit-subjects", &[subjects], most),
             ];
             let apply = format!(
                 "az storage account management-policy create --account-name {account} \
@@ -121,30 +117,27 @@ mod tests {
             let config = Config::parse(&format!("[app]\nstart = \"x\"\n[sink]\n{text}"), "t");
             config.unwrap().sink.unwrap()
         };
-        let (s3, apply) = lifecycle(&sink("kind = \"s3\"\nurl = \"s3://caps/todo\"")).unwrap();
+        let (s3, apply) = lifecycle(&sink("url = \"s3://caps/todo\"")).unwrap();
         assert_eq!(s3["Rules"][0]["Filter"]["Prefix"], "todo/captures/");
         assert_eq!(s3["Rules"][0]["Expiration"]["Days"], 30);
         assert!(apply.contains("--bucket caps"));
-        let gcs = sink("kind = \"gcs\"\nurl = \"gs://caps\"\nretention_days = 7");
+        let gcs = sink("url = \"gs://caps\"\nretention_days = 7");
         let (gcs, _) = lifecycle(&gcs).unwrap();
         assert_eq!(
             gcs["rule"][0]["condition"],
             json!({"age": 7, "matchesPrefix": ["captures/"]})
         );
-        let (azure, _) =
-            lifecycle(&sink("kind = \"azure\"\nurl = \"azure://acct/caps/p\"")).unwrap();
+        let (azure, _) = lifecycle(&sink("url = \"azure://acct/caps/p\"")).unwrap();
         let filters = &azure["rules"][0]["definition"]["filters"];
         assert_eq!(filters["prefixMatch"], json!(["caps/p/captures/"]));
-        assert!(lifecycle(&sink("kind = \"dir\"\nurl = \"caps\"")).is_none());
-        // Open triage groups and the subject index expire after the most days.
-        assert_eq!(s3["Rules"][1]["Filter"]["Prefix"], "todo/triaged/");
-        assert_eq!(s3["Rules"][2]["Expiration"]["Days"], RETENTION_DAYS_MAX);
-        let held = json!({"age": RETENTION_DAYS_MAX, "matchesPrefix": ["triaged/", "subjects/"]});
+        assert!(lifecycle(&sink("url = \"caps\"")).is_none());
+        // The subject index expires after the most days.
+        assert_eq!(s3["Rules"][1]["Filter"]["Prefix"], "todo/subjects/");
+        assert_eq!(s3["Rules"][1]["Expiration"]["Days"], RETENTION_DAYS_MAX);
+        assert_eq!(s3["Rules"].as_array().unwrap().len(), 2);
+        let held = json!({"age": RETENTION_DAYS_MAX, "matchesPrefix": ["subjects/"]});
         assert_eq!(gcs["rule"][1]["condition"], held);
         let filters = &azure["rules"][1]["definition"]["filters"];
-        assert_eq!(
-            filters["prefixMatch"],
-            json!(["caps/p/triaged/", "caps/p/subjects/"])
-        );
+        assert_eq!(filters["prefixMatch"], json!(["caps/p/subjects/"]));
     }
 }

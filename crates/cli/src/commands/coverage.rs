@@ -682,8 +682,7 @@ mod tests {
         write(dir.path(), "package.json", package);
         // A dir sink under a file cannot be written.
         write(dir.path(), "file", "");
-        let config =
-            "[app]\nstart = \"node app.js\"\n[sink]\nkind = \"dir\"\nurl = \"file/sink\"\n";
+        let config = "[app]\nstart = \"node app.js\"\n[sink]\nurl = \"file/sink\"\n";
         write(dir.path(), FILE_NAME, config);
         assert_eq!(run(dir.path(), true).unwrap(), ExitCode::from(1));
         let (_, steps) = test_sink(dir.path());

@@ -119,7 +119,7 @@ void test("SIGTERM (Windows: a clean exit) with a stopped sink spools the queue,
     const sinkPort = await freePort();
     writeFileSync(
       join(dir, "reproit.toml"),
-      `[app]\nstart = "node app.ts"\n\n[sink]\nkind = "s3"\nurl = "s3://captures/test"\nendpoint = "http://127.0.0.1:${sinkPort}"\n${sinkKey}`,
+      `[app]\nstart = "node app.ts"\n\n[sink]\nurl = "s3://captures/test"\nendpoint = "http://127.0.0.1:${sinkPort}"\n${sinkKey}`,
     );
     const port = await freePort();
     const env = { REPROIT_MODE: "record", PORT: String(port), FIXTURE_SECRET: "fixture-secret-value", AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "test" };

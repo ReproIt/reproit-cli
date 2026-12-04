@@ -1,5 +1,4 @@
 //! Reads kept checks from `reproit/kept/` and raw captures from the sink.
-//! Raw captures that triage put under `triaged/` stay readable and removable.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -31,9 +30,7 @@ pub fn load(project: &Project, id: &str) -> Result<(Capture, Source), CliError> 
     }
     let checks = kept(project)?;
     let mut ids: BTreeSet<String> = checks.iter().map(|(_, c)| c.id.to_string()).collect();
-    for prefix in PREFIXES {
-        ids.extend(names(&store, prefix)?);
-    }
+    ids.extend(names(&store, CAPTURES)?);
     let matches: Vec<&String> = ids.iter().filter(|c| c.starts_with(id)).collect();
     match matches.as_slice() {
         [only] if only.as_str() != id => load(project, only),
@@ -72,26 +69,20 @@ pub fn kept_paths(project: &Project) -> Result<Vec<PathBuf>, CliError> {
         .collect())
 }
 
-pub const PREFIXES: [&str; 2] = ["captures/", "triaged/"];
+/// The sink prefix of raw captures.
+pub const CAPTURES: &str = "captures/";
 
 pub fn stored_key(store: &Store, id: &str) -> Result<Option<(String, Vec<u8>)>, CliError> {
-    for prefix in PREFIXES {
-        let key = format!("{prefix}{id}.json");
-        if let Some(bytes) = store.get(&key)? {
-            return Ok(Some((key, bytes)));
-        }
-    }
-    Ok(None)
+    let key = format!("{CAPTURES}{id}.json");
+    Ok(store.get(&key)?.map(|bytes| (key, bytes)))
 }
 
 pub fn stored(project: &Project) -> Result<Vec<Capture>, CliError> {
     let store = project.store()?;
     let (mut captures, mut keys) = (Vec::new(), Keys::default());
-    for prefix in PREFIXES {
-        for key in store.list(prefix)? {
-            if let Some(bytes) = store.get(&key)? {
-                captures.push(decode(&keys.open(&bytes, &key)?, &key)?);
-            }
+    for key in store.list(CAPTURES)? {
+        if let Some(bytes) = store.get(&key)? {
+            captures.push(decode(&keys.open(&bytes, &key)?, &key)?);
         }
     }
     captures.sort_by_key(|capture| std::cmp::Reverse(capture.captured_at_ms));

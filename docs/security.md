@@ -99,9 +99,9 @@ Give the app and the developers different credentials. Paths are relative to
 the sink prefix. The app writes `captures/` and `subjects/`. At each start it
 also writes, reads, lists, and deletes one object under `check/`. Without that
 access, it logs one failed check and still uploads. Developers and CI read,
-list, and delete in `captures/`, `subjects/`, `triaged/`, and `check/`.
+list, and delete in `captures/`, `subjects/`, and `check/`.
 
-| Kind | App | Developers |
+| Sink | App | Developers |
 |---|---|---|
 | `s3` | `s3:PutObject` on `captures/*`, `subjects/*`. For the start check: `s3:GetObject`, `s3:DeleteObject` on `check/*`, `s3:ListBucket` with prefix `check/`. | `s3:GetObject`, `s3:ListBucket`, `s3:DeleteObject`. For `init`: `s3:GetLifecycleConfiguration`, `s3:PutLifecycleConfiguration`. |
 | `gcs` | `storage.objects.create`. For the start check: `storage.objects.get`, `storage.objects.list`, `storage.objects.delete`. | `storage.objects.get`, `list`, `delete`. For `init`: `storage.buckets.get`, `storage.buckets.update`. |
@@ -112,7 +112,7 @@ list, and delete in `captures/`, `subjects/`, `triaged/`, and `check/`.
 bucket rule that Repro It did not write, and prints the rule to merge. For
 `azure`, it prints the rule and the `az storage account management-policy
 create` command. The rule deletes `captures/` after `retention_days`, and
-`subjects/` and `triaged/` after 365 days.
+`subjects/` after 365 days.
 
 ## Upload failure policy
 

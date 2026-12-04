@@ -124,13 +124,6 @@ pub fn expect(
 ) -> Result<Verdict, CliError> {
     let (end, comparison, seeded) = decided;
     let end = end.clone().unwrap_or(ReplayEnd::Crashed(String::new()));
-    // A wanted capture expects only its status. A kept check compares it all.
-    if capture.wanted
-        && let ReplayEnd::Outcome { outcome, .. } = &end
-    {
-        capture.wanted = false;
-        set_expected(capture, outcome);
-    }
     match (capture.label, comparison.verdict, &end) {
         (Label::Success, Verdict::Same, _) => Ok(Verdict::Same),
         (Label::Failure, Verdict::StillFails, _) => Ok(Verdict::StillFails),

@@ -186,12 +186,10 @@ mod tests {
     use aws_lc_rs::signature::{
         KeyPair, RSA_PKCS1_2048_8192_SHA256, RsaKeyPair, UnparsedPublicKey,
     };
-    use reproit_record::config::SinkKind;
     use rsa::pkcs8::EncodePrivateKey as _;
 
     fn store(stub: &Stub, env: &[(&str, &str)]) -> Store {
         let sink = Sink {
-            kind: SinkKind::Gcs,
             url: "gs://bucket/prefix".into(),
             endpoint: Some(stub.url.clone()),
             region: None,

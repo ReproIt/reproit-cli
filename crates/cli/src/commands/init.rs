@@ -309,11 +309,11 @@ const REDACT_KEY: &str = "REPROIT_REDACT_KEY";
 const NO_START: &str = "reproit.toml has no start command: add start = \"<the command that \
                         starts your server>\" under [app]";
 
-/// Without a sink kind captures stay in `.reproit/captures/`, which a server
+/// Without a sink url captures stay in `.reproit/captures/`, which a server
 /// in a container loses, so the file shows where to set one.
-const SINK_EXAMPLE: &str = "# Where captures go. Without kind: .reproit/captures/ on this machine.\n\
-                            [sink]\n# kind = \"s3\"   # s3, gcs, azure, or dir\n\
-                            # url = \"s3://my-bucket/my-app\"\n\
+const SINK_EXAMPLE: &str = "# Where captures go. Without url: .reproit/captures/ on this machine.\n\
+                            [sink]\n\
+                            # url = \"s3://bucket/app\"   # s3://, gs://, azure://, or a path\n\
                             # endpoint = \"http://minio:9000\"   # MinIO and other S3 stores\n\n";
 
 /// `reproit.toml`. Without a start command it has no `start` line, so the
@@ -580,12 +580,9 @@ fn add_key(path: &Path, url: Option<&str>) -> Result<Option<String>, CliError> {
     Ok(private)
 }
 
-/// The `kind` and `url` lines of a sink URL, checked as `[sink]` checks them.
+/// The `url` line of a sink URL, checked as `[sink]` checks it.
 fn sink_lines(url: &str) -> Result<String, CliError> {
-    let schemes = [("s3://", "s3"), ("gs://", "gcs"), ("azure://", "azure")];
-    let kind = schemes.iter().find(|(scheme, _)| url.starts_with(scheme));
-    let kind = toml::Value::from(kind.map_or("dir", |(_, kind)| kind));
-    let lines = format!("kind = {kind}\nurl = {}\n", toml::Value::from(url));
+    let lines = format!("url = {}\n", toml::Value::from(url));
     let sink: Sink = toml::from_str(&lines).map_err(|e| CliError::Usage(e.to_string()))?;
     sink.check().map_err(|e| CliError::Usage(e.to_string()))?;
     Ok(lines)
@@ -748,7 +745,7 @@ mod tests {
         let with_start = config.replace("[app]\n", "[app]\nstart = \"node app.js\"\n");
         let sink = Config::parse(&with_start, "t").unwrap().sink.unwrap();
         let public_key = sink.public_key.clone().unwrap();
-        assert!(config.contains(&format!("[sink]\npublic_key = \"{public_key}\"\n# kind")));
+        assert!(config.contains(&format!("[sink]\npublic_key = \"{public_key}\"\n# url")));
         assert_eq!(
             sink.location().unwrap(),
             SinkLocation::Dir(".reproit".into())
@@ -769,11 +766,7 @@ mod tests {
         let open = |private: &str| {
             reproit_engine::sink::seal::Opener::parse(Some(private)).unwrap();
         };
-        std::fs::write(
-            &path,
-            "[app]\nstart = \"x\"\n[sink]\nkind = \"dir\"\nurl = \"c\"",
-        )
-        .unwrap();
+        std::fs::write(&path, "[app]\nstart = \"x\"\n[sink]\nurl = \"c\"").unwrap();
         open(&add_key(&path, None).unwrap().unwrap());
         let config = Config::load(&path).unwrap();
         let sink = config.sink.unwrap();

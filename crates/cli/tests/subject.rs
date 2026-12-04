@@ -146,16 +146,14 @@ fn json(output: &Output) -> serde_json::Value {
 /// Every raw capture in the sink, by its key.
 fn stored(dir: &Path) -> Vec<(String, Capture)> {
     let mut found = Vec::new();
-    for prefix in ["captures", "triaged"] {
-        let entries = std::fs::read_dir(dir.join("sink").join(prefix)).into_iter();
-        for path in entries.flatten().map(|entry| entry.unwrap().path()) {
-            if path.extension().is_some_and(|ext| ext == "json") {
-                let opener = reproit_engine::sink::seal::Opener::parse(Some(&SEAL.1)).unwrap();
-                let plain = opener.open(&std::fs::read(&path).unwrap()).unwrap();
-                let capture = decode_capture(&plain).unwrap();
-                let name = path.file_name().unwrap().to_string_lossy();
-                found.push((format!("{prefix}/{name}"), capture));
-            }
+    let entries = std::fs::read_dir(dir.join("sink").join("captures")).into_iter();
+    for path in entries.flatten().map(|entry| entry.unwrap().path()) {
+        if path.extension().is_some_and(|ext| ext == "json") {
+            let opener = reproit_engine::sink::seal::Opener::parse(Some(&SEAL.1)).unwrap();
+            let plain = opener.open(&std::fs::read(&path).unwrap()).unwrap();
+            let capture = decode_capture(&plain).unwrap();
+            let name = path.file_name().unwrap().to_string_lossy();
+            found.push((format!("captures/{name}"), capture));
         }
     }
     found.sort_by(|a, b| a.0.cmp(&b.0));
@@ -181,7 +179,7 @@ fn now_ms() -> u64 {
 
 fn write_config(dir: &Path) {
     let config = format!(
-        "[app]\nstart = \"x\"\n\n[sink]\nkind = \"dir\"\nurl = \"sink\"\npublic_key = \"{}\"\n\n\
+        "[app]\nstart = \"x\"\n\n[sink]\nurl = \"sink\"\npublic_key = \"{}\"\n\n\
          [redact]\nfields = [\"$.email\"]\n",
         SEAL.0
     );
