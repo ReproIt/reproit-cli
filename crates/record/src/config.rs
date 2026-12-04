@@ -174,7 +174,7 @@ pub struct Sink {
     /// `MinIO`.
     pub endpoint: Option<String>,
     pub region: Option<String>,
-    /// Days a capture stays, unless a triage item references it.
+    /// Days a capture stays in the sink.
     pub retention_days: Option<u32>,
     /// The age public key that the SDK seals each capture to.
     pub public_key: Option<String>,

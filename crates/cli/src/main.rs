@@ -50,8 +50,8 @@ enum Command {
     Check(check::Args),
     /// Remove a kept check or a raw capture.
     Remove(remove::Args),
-    /// Run the app as a child and report its crashes. Use it as the entry
-    /// point in a Dockerfile or a systemd unit.
+    /// Run the app as a child and report its crashes. Optional: use it only
+    /// when a crash must upload even if the app never starts again.
     Run(run::Args),
     /// Serve the CLI operations to agents over MCP on stdio.
     Mcp,

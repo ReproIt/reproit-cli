@@ -44,12 +44,12 @@ pub const JOURNAL_SECRETS: usize = 4_096;
 /// How often record mode tries again to write a journal or spool directory
 /// that it could not write, such as on a full disk.
 pub const DISK_RETRY: Duration = Duration::from_secs(30);
-/// Days a capture stays in the sink unless a triage item references it.
+/// Days a capture stays in the sink.
 pub const RETENTION_DAYS: u32 = 30;
 /// Expired captures that the app deletes from a `dir` sink at one start.
 pub const EXPIRED_CAPTURES: usize = 10_000;
 /// The largest `[sink] retention_days`, and the age at which every capture
-/// expires, also one that an open triage group holds.
+/// expires, also one under `triaged/` from older versions.
 pub const RETENTION_DAYS_MAX: u32 = 365;
 /// Subjects (masked identity values) indexed for one capture. A capture
 /// with more is dropped, because `remove --subject` could not find it.

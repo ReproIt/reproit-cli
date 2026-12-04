@@ -41,15 +41,14 @@ pub fn print_lifecycle(rule: &Value, apply: &str) {
     println!(
         "Lifecycle rule for the sink bucket. Save it as reproit-lifecycle.json:\n{rule}\n\
          Apply it with: {apply}\nThis replaces the rules the bucket has. Merge them \
-         first. triaged/ holds the failures of open triage groups. When a group is fixed \
-         or ignored, they move back to captures/ and expire."
+         first. triaged/ holds failures that older versions moved there."
     );
 }
 
 /// The bucket rules, and the command that applies them: `captures/`
-/// expires after the retention days, and `triaged/` (open triage groups) and
-/// the `subjects/` index after the most days. `None` for `dir`, which uses
-/// `reproit prune`.
+/// expires after the retention days, and `triaged/` (from older versions) and
+/// the `subjects/` index after the most days. `None` for `dir`: the SDK
+/// deletes expired captures at start.
 pub fn lifecycle(sink: &Sink) -> Option<(Value, String)> {
     let (days, most) = (sink.retention_days(), RETENTION_DAYS_MAX);
     let under = |p: &str, dir: &str| format!("{p}/{dir}").trim_start_matches('/').to_owned();
