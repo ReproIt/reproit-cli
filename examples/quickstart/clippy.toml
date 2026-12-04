@@ -1,0 +1,25 @@
+# Written by `reproit init`. Every call from outside the process must go
+# through a Repro It hook, so capture is complete.
+disallowed-methods = [
+  { path = "std::time::SystemTime::now", reason = "use reproit::time::now, so Repro It records it" },
+  { path = "std::time::Instant::now", reason = "use reproit::time::Instant::now, so Repro It records it" },
+  { path = "std::env::var", reason = "use reproit::env::var, so Repro It records it" },
+  { path = "std::env::var_os", reason = "use reproit::env::var, so Repro It records it" },
+  { path = "std::thread::sleep", reason = "use reproit::time::sleep, so Repro It records it" },
+  { path = "chrono::Utc::now", reason = "use reproit::time::utc, so Repro It records it" },
+  { path = "chrono::Local::now", reason = "use reproit::time::utc, so Repro It records it" },
+  { path = "tokio::time::sleep", reason = "use reproit::time::sleep, so Repro It records it" },
+  { path = "tokio::time::timeout", reason = "use reproit::time::timeout, so Repro It records it" },
+  { path = "tokio::time::interval", reason = "use reproit::time::interval, so Repro It records it" },
+  { path = "tokio::time::Instant::now", reason = "use reproit::time::Instant::now, so Repro It records it" },
+  { path = "tokio::spawn", reason = "use reproit::spawn, so Repro It records it" },
+  { path = "tokio::task::spawn", reason = "use reproit::spawn, so Repro It records it" },
+  { path = "reqwest::Client::execute", reason = "use reproit::http::Client::execute, so Repro It records it" },
+  { path = "reqwest::RequestBuilder::send", reason = "use reproit::http::RequestBuilder::send, so Repro It records it" },
+  { path = "reqwest::get", reason = "use reproit::http::Client, so Repro It records it" },
+  { path = "jsonwebtoken::encode", reason = "use reproit::crypto::jwt_encode, so Repro It records it" },
+  { path = "jsonwebtoken::decode", reason = "use reproit::crypto::jwt_decode, so Repro It records it" },
+  { path = "axum::serve", reason = "use reproit::serve, so Repro It records it" },
+]
+disallowed-types = [
+]

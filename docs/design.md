@@ -679,10 +679,12 @@ first sink setup failed. These rules make the first setup work:
 - **Disk full:** when the journal or spool cannot be written, `record` mode
   stops capturing, logs one warning, and the app continues. Capturing
   resumes when space returns.
-- **The first loop in the README:** a "First capture" section takes a new
-  user from install to a capture in the sink, `reproit bugs`, `reproit
-  fix <id>`, `reproit keep`, `reproit check`, and CI, with the expected
-  output of each step.
+- **The first loop in the README:** a "Quickstart" section runs with no
+  cloud: `examples/quickstart` with Postgres in Docker, a `dir` sink, and
+  one planted bug, through `init`, `bugs`, `fix` (`still_fails`), a one-line
+  fix, `fix` (`fixed`), `keep`, and a passing `check`.
+  `examples/quickstart-test.sh` runs the shell blocks of that section as
+  written, so the README cannot drift from the product.
 
 ## API changes
 
@@ -1163,6 +1165,7 @@ sdk-ts/
 examples/
   todo-axum/         reference scenario, also the acceptance tests
   todo-express/
+  quickstart/        the README quickstart: one route, one planted bug
 ```
 
 Rules:

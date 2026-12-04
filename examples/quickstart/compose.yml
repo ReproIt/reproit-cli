@@ -1,0 +1,15 @@
+# The database of the README quickstart. Docker picks a free loopback port:
+# `docker compose port db 5432` prints it.
+name: reproit-quickstart
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: quickstart
+    ports: ["127.0.0.1::5432"]
+    healthcheck:
+      # Over TCP: the first start of the image runs a server on the socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 1s
+      retries: 60

@@ -24,59 +24,58 @@ only (Linux, macOS, Windows), with no Rust toolchain. Until the first release
 is on npm, add `--registry <url>` with your team's registry. The Rust crate
 is not on crates.io yet.
 
-## First capture
+## Quickstart
 
-1. **Set up.** The project must be a git repository with a commit. `init`
-   asks where captures go, or takes it with `--sink`.
-   `reproit init --sink s3://captures/shop --redact '$.phone'` writes
-   `reproit.toml`, adds the SDK to your code, makes the keys, tests the
-   sink, and on `s3` and `gcs` sets the bucket rule that deletes captures
-   after 30 days. It prints two keys one time only:
+This loop needs no cloud: `examples/quickstart`, Postgres in Docker, and a
+`dir` sink. With Rust, Docker, and `reproit`, run in a clone of this repository:
 
-   ```text
-   export REPROIT_PRIVATE_KEY='AGE-SECRET-KEY-PQ-1...'
-   Set this one secret in the server's environment, and keep it in your secret store: `reproit remove --subject` needs it.
-   REPROIT_REDACT_KEY=3f2a...
-   ```
+<!-- quickstart -->
+```sh
+cd examples/quickstart
+docker compose up -d --wait          # Postgres on a free local port
+export DATABASE_URL="postgres://postgres:quickstart@$(docker compose port db 5432)/postgres"
+# Writes the sink and a public key in reproit.toml, and prints the private key once.
+reproit init --yes --sink "dir://$PWD/captures" | tee init.log
+eval "$(grep '^export REPROIT_PRIVATE_KEY=' init.log)"
+cargo build -q -p quickstart
+../../target/debug/quickstart &
+curl -sSw "\n" --retry 5 --retry-connrefused --json '{"code":"SAVE10","amount":100}' localhost:8080/price
+curl -sSw "\n" --json '{"code":"LEGACY","amount":100}' localhost:8080/price   # no discount: a panic, 500
+kill $! && wait $!
+```
 
-   Keep `REPROIT_PRIVATE_KEY` in your secret store and in CI: it opens the
-   captures. Set `REPROIT_REDACT_KEY` on the server. Never commit either one.
-   `init` exits with 1 when a dependency does I/O that no hook records, or the
-   sink fails. `reproit init --check` runs only these checks, for CI.
+`reproit bugs` lists the failure groups. `reproit fix` replays a capture
+against your current code, with no database. It prints `still_fails (recorded)`,
+and the field that separates the failure from the success: `discount` is `null`.
 
-2. **Find the bug.** Deploy as usual, with no wrapper. The first log line of
-   the app is the sink test. Send a request that fails: the failure goes to
-   the sink at once. `reproit bugs` lists the failure groups, newest first:
+```sh
+reproit bugs
+id="$(reproit bugs --captures --label failure | awk 'NR == 1 { print $1 }')"
+reproit fix "$id"
+```
+<!-- quickstart-expect still_fails -->
 
-   ```text
-   9c1d2e3f4a5b6c7d   3x POST /checkout TypeError at server.js:11: Cannot read properties of undefined (reading 'reduce')
-   1 bugs. Run `reproit fix <identity>` to see what separates them.
-   ```
+Fix the bug in one line, and replay until it prints `fixed (recorded)`. `keep`
+masks the capture again, shrinks it, scans it for secrets, and writes
+`reproit/kept/<id>.json` to commit with the fix. `check` replays the kept
+checks with no sink and no key, also in CI. It exits with 1 when a verdict
+fails, and with 2 when a check cannot run.
 
-3. **Fix it.** `reproit bugs --captures` lists each capture with its ID.
-   `reproit fix <id>` replays one capture with your current code and prints
-   the verdict and the fields that separate the failures of the route from
-   its successes (every failure got `discount: null`, every success a
-   number). Edit the code and run it again until it says `fixed (recorded)`.
-
-4. **Keep it.** `reproit keep <id>` masks the capture again with today's
-   rules, shrinks it, gives it fresh random values, scans it for secrets, and
-   writes `reproit/kept/<id>.json`. Review the fields it lists, then commit
-   the file with the fix.
-
-5. **Check in CI.** A kept check is a plain file, so CI needs no sink, no
-   credentials, and no key. `check` exits with 1 when a verdict fails and
-   with 2 when a check cannot run:
-
-   ```yaml
-   - run: npm ci
-   - run: npx reproit check
-   ```
+```sh
+perl -pi -e 's/discount\.unwrap\(\)/discount.unwrap_or(0)/' src/main.rs
+reproit fix "$id"
+reproit keep "$id"
+reproit check
+docker compose down
+```
+<!-- quickstart-expect fixed -->
+<!-- /quickstart -->
 
 ## Add the SDK
 
-`reproit init` makes these edits. It shows the diff and asks before it
-changes a file: `--dry-run` only shows it, and `--yes` applies it.
+In your own app, `reproit init` shows these edits and makes them when you
+confirm. Set the `REPROIT_REDACT_KEY` that it prints on the server, and keep
+`REPROIT_PRIVATE_KEY` in CI. `reproit init --check` fails on unhooked I/O.
 
 **Node.js.** Import the SDK first in your entry file, and add the middleware
 right after you create the app, before any body parser:
