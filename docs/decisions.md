@@ -3600,3 +3600,21 @@ for each.
       `a_type_outside_the_list_gives_the_live_rows_and_a_null`, and the
       `/mood` route of `origins_then_seeded_replay`, which replays a derived
       enum with no database.
+205. **Closing checks after decision 204.** The published build is commit
+    `f4b25d87dea9`, version `0.1.0-dev.20261204211220`. It replaces the
+    build of decision 203.
+    - Size: record 1,982, engine 12,475, CLI 6,504, together 20,961, under
+      21,000. The Rust SDK is 3,999, under 4,000.
+    - strix: clippy with warnings as errors on the workspace, 436 Rust
+      tests passed and 0 failed, TS lint, typecheck, and 70 of 70 tests,
+      and `examples/quickstart-test.sh` with two runs in one copy.
+    - Windows (VM, line tables): 426 passed, 0 failed. The first run
+      stopped with a full disk. The test temp folders that earlier runs of
+      this project left, and its own build folder, were deleted.
+    - The DGX: `init-test.sh` and `acceptance.sh todo-axum` passed, with
+      the services on loopback ports.
+    - `examples/install-test.sh` passed from an empty npm cache on strix
+      and the DGX (`node:22` and `node:22-alpine`), the Windows VM, and the
+      Mac. The registry holds only `0.1.0-dev` versions.
+    - Stranger check: passed again on this build, as in decision 203.
+    - Not run: as in decision 203.
