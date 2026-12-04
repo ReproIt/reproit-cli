@@ -3409,3 +3409,110 @@ for each.
     `wanted` field, the plain journal format), and asks that WebSocket and
     server-sent event captures are marked `unsupported`. These are listed in
     "Status and next work".
+197. **Card expiry only next to a card (owner's decision).** Decision 195
+    masked every string under an `exp` or `expiry` name, so `cache_expiry`
+    was masked, and the rule had no tie to cards. Now an expiry name (the
+    word forms of decision 195: `exp`, `expiry`, `exp_month`, `exp_year`,
+    `card_exp`, `cardExpiry`, `card%5Bexp%5D`) is secret only when the same
+    JSON object also holds a card number or a CVC. A card number is a value
+    that the card rule matches, or a value under a card-number name. A CVC
+    is a `cvc`, `cvv`, or `cvv2` name, which is always secret. All pairs of
+    one query or form body, and all parameters of one SQL statement, count
+    as one object. There, strings and numbers under expiry names are masked,
+    numbers in place. The check reads the object before any member is
+    masked, and secret names now run before field rules, so a card that a
+    field rule masks still counts. Elsewhere expiry names stay raw: a JWT
+    `exp` claim (RFC 7519) and `cache_expiry` are kept, and a header named
+    `exp` is no longer secret. The rule applies in capture, journal, sink,
+    and the re-mask and scan of `keep`. The `keep` scan also counts a mask
+    next to an expiry as a card, so it fails closed.
+    - Costs: an expiry in an object with no card or CVC stays in clear (a
+      separate expiry form step). The `keep` scan can refuse a raw expiry
+      string next to a phone, SSN, or field-rule mask.
+    - The flaky test `a_kept_check_holds_no_card_expiry_or_cvc` was a
+      product defect: the scrub replaced a secret everywhere, also inside a
+      mask whose random hex held the 4-digit CVC, so the mask broke. It
+      failed 3 times in 1,500 runs on the DGX. The scrub now replaces only
+      outside masks (`mask_spans`), and it failed 0 times in 1,500 runs.
+    - Tests: the three `a_card_expiry_*` redact tests,
+      `journal_records_lose_card_expiry_and_cvc`,
+      `the_scan_refuses_a_card_expiry_only_next_to_a_card`, and
+      `the_scrub_leaves_each_mask_whole`.
+198. **Every `sqlx` column type, and `query_with`.** In record mode a column
+    type that the SDK could not turn into JSON, such as NUMERIC, gave the
+    app an error. That broke the rule that an SDK fault never changes an
+    app response. Now the app always gets its live rows, and one codec
+    (`hooks/sqlx/codec.rs`) reads each raw binary cell into JSON, and back
+    into the same bytes for the replay row server.
+    - Readable forms, so redaction reads them: bool, the integers, money,
+      float4 and float8 (NaN and the infinities as strings), NUMERIC as an
+      exact decimal string (never through f64), the text types, void, uuid,
+      json, jsonb, date, timestamp, timestamptz, and one-dimensional arrays
+      of these. An array field records its element OID as `element`.
+    - Exact `\x` hex, replayed byte for byte: bytea, "char", oid, time,
+      timetz, interval, inet, cidr, macaddr, macaddr8, bit, varbit, the
+      geometric types, and the built-in ranges. This is an allowlist, so a
+      text-bearing type such as tsvector never goes to hex unseen.
+    - A type of one database (an enum, a composite, `citext`, `hstore`,
+      `ltree`, `cube`), an array of one, or a multi-dimensional array is
+      not recorded: the app gets its live rows, the value is null in the
+      capture, and the capture is `incomplete` with the column and the
+      reason. Replay of such a type needs the catalog queries that `sqlx`
+      sends for an unknown OID. A version with those answers and JSON forms
+      for every type was about 500 lines over the SDK limit of 4,000
+      (decision 193). To replay them, the owner must raise that limit.
+    - `sqlx::query_with`, `query_as_with`, `query_scalar_with`, and
+      `sqlx::postgres::PgArguments` are banned. The `reproit::sqlx` forms
+      have the same names. The wrapper `PgArguments` keeps its values as
+      params, because the `sqlx` type is opaque binary that redaction and the
+      call key cannot read. An app that maps the `add` error with
+      `sqlx::Error::Encode` needs a manual edit, which the build after
+      `init` reports.
+    - Tests: `live_rows_and_replayed_rows_decode_the_same` (Postgres 17 in
+      Docker, 28 columns and a NULL row, decoded by `sqlx` from the live and
+      the replayed rows), `numeric_text_is_exact_both_ways`,
+      `a_type_of_one_database_gives_the_live_rows_and_a_null`, the
+      `/decode` and `/mood` routes of `origins_then_seeded_replay`, and
+      `query_with_and_its_arguments_change_only_paths`.
+199. **The quickstart test starts from the committed example.** The test
+    copied the working tree, so a quickstart that ran before in the same
+    checkout (the bug fixed, keys in `reproit.toml`, kept checks) changed
+    its output: `fix` gave `fixed` where the README expects `still_fails`.
+    `quickstart-test.sh` now takes `examples/quickstart` from the last
+    commit. Test: the script passed on strix in a checkout where the bug
+    was already fixed and a kept check was left over.
+200. **Decision 196 in the code.**
+    - The scheme of `[sink] url` selects the sink. A config that still sets
+      `kind` is refused with an error that says to delete the line. An
+      unknown scheme is also refused, so a typo never becomes a local
+      directory.
+    - The `triaged/` prefix, the `wanted` field, and the plain journal
+      test are removed. The lifecycle rules cover `captures/` and
+      `subjects/`, and the Azure rule is named `reproit-subjects`.
+    - The test journal key is named only in the code and the tests.
+    - Subjects: the shape rules already added the mask of each email and
+      phone number to the capture's subjects and to the clear journal
+      frame, and `remove --subject` normalizes the typed value as the shape
+      rule does. New tests prove it end to end
+      (`remove_subject_finds_emails_and_phone_numbers_in_free_text`,
+      `journal_subjects_include_shape_masked_emails_and_phone_numbers`). A
+      phone number typed as bare digits does not match. Card and SSN masks
+      are subjects too, which is wider than decision 196 says, and is kept,
+      because a narrower rule would make `remove --subject` find less.
+    - Streams: the engine marks a capture `unsupported` when its request
+      has `Upgrade: websocket`, its response has status 101, or its
+      response `Content-Type` is `text/event-stream`, in any case and with
+      any parameters. The check is in `assemble_capture`, so both SDKs and
+      sealed crash objects get it, and it wins over `incomplete`. Two
+      defects came with it: the Rust layer buffered every response, so an
+      event stream reached the client only when it ended, and the Express
+      middleware kept every chunk of a stream in memory. Both now pass a
+      stream on and keep no body. Tests: four engine tests in
+      `buffer/tests.rs`, `an_event_stream_is_passed_on_and_unsupported`,
+      and `stream.test.ts`.
+201. **`unsupported` does not block `check` (decision 178).** The design
+    text of decision 196 said that `unsupported` always fails `check`. The
+    owner's decision 178 and the code say that it does not, because a
+    capture that replay cannot run (a stream, seeded replay on Windows)
+    says nothing about the fix. `design.md` now states decision 178.
+    `[check] block` can still list it.

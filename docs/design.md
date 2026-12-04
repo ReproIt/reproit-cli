@@ -694,8 +694,10 @@ None needs privileges. If the sandbox cannot start, the command fails.
 | Failure | `fixed`, `still_fails`, `different_failure`, `diverged`, `incomplete`, `unsupported`, `stale` |
 | Success | `same`, `changed`, `diverged`, `incomplete`, `unsupported`, `stale` |
 
-`diverged`, `incomplete`, and `unsupported` always fail `check`, because
-they prove nothing.
+`diverged` and `incomplete` always fail `check`, because they prove
+nothing. `unsupported` fails `check` only when `[check] block` lists it,
+because a capture that replay cannot run (a stream, seeded replay on
+Windows) says nothing about the fix.
 
 - Each verdict says how it was proven: `fixed (recorded)`, `fixed (seeded)`,
   or `fixed (2 answered calls: <names>)`, and they combine. `--json` gives
@@ -1125,20 +1127,16 @@ A release is ready when all of these pass on the final source:
 Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 14 rejected the release. Next, in order:
 
-1. **Done (decision 195): trial 15 fixes:** unique versions per publish, one CLI build, a loud
-   error for a missing platform package, card expiry and CVC rules, `sqlx`
-   wrappers that return the library's own row types, `init` that keeps
-   existing keys, and a quickstart that waits for the app.
-2. **Design changes not yet in the code** (decision 196):
-   - `[sink] kind` is removed. The URL scheme selects the sink.
-   - Subjects include shape-masked emails and phone numbers, not only
-     field-rule values.
-   - Remove the code for data from before release: the `triaged/` prefix,
-     the `wanted` field, and the plain journal format. No released user has
-     such data.
-   - `REPROIT_JOURNAL_KEY` is for tests only, and the docs do not name it.
-   - Detect a WebSocket upgrade and a `text/event-stream` response, and
-     mark the capture `unsupported`.
+1. **Done (decision 195): trial 15 fixes:** unique versions per publish,
+   one CLI build, a loud error for a missing platform package, card expiry
+   and CVC rules, `sqlx` wrappers that return the library's own row types,
+   `init` that keeps existing keys, and a quickstart that waits for the app.
+2. **Done (decisions 196 to 202): design changes and trial 15 gaps:** the
+   URL scheme selects the sink, emails and phone numbers are subjects, no
+   code for data from before release, the test journal key is not
+   documented, streams are `unsupported`, every `sqlx` column type, card
+   expiry only next to a card, and a quickstart test that starts from the
+   committed example.
 3. **Step 15, driver adapters:** `mysql2` and `mongodb` in TypeScript, and
    `sqlx` MySQL in Rust. Open points: MongoDB statements need JSON
    redaction, and the SQL parameter rules do not match `?` placeholders.
