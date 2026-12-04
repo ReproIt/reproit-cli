@@ -69,13 +69,19 @@ fn find(trace: &str, file: &str, line: u32) -> String {
     String::new()
 }
 
-/// `location` is `path:line:column`. The backtrace prints a path relative to
+/// `location` is `path:line:column`, or `path:line` on Windows, whose
+/// debug info (PDB) has no column. The backtrace prints a path relative to
 /// the working directory, and `file!()` one relative to the workspace, so
 /// either may end with the other.
 fn same_place(location: &str, file: &str, line: u32) -> bool {
-    let mut parts = location.rsplitn(3, ':');
-    let (Some(_column), Some(at), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+    let Some((head, last)) = location.rsplit_once(':') else {
         return false;
+    };
+    // A path never ends in `:digits`, so a second number is the line and
+    // the last one the column. A drive letter is followed by `\`, not digits.
+    let (path, at) = match head.rsplit_once(':') {
+        Some((path, at)) if !at.is_empty() && at.bytes().all(|b| b.is_ascii_digit()) => (path, at),
+        _ => (head, last),
     };
     if at.parse::<u32>().ok() != Some(line) {
         return false;
@@ -87,8 +93,9 @@ fn same_place(location: &str, file: &str, line: u32) -> bool {
     ends(path, file) || ends(file, path)
 }
 
-/// The symbol without its hash and closure parts, so an async handler and
-/// its body name the same function.
+/// The symbol without its hash, generic arguments, and closure parts, so
+/// an async handler and its body name the same function, and so do two
+/// instances of one generic function.
 fn clean(symbol: &str) -> String {
     let mut name = symbol;
     if let Some((head, hash)) = name.rsplit_once("::h")
@@ -97,14 +104,56 @@ fn clean(symbol: &str) -> String {
     {
         name = head;
     }
-    // `{{closure}}` in the legacy form, `{closure#0}` in the v0 form.
-    while let Some((head, last)) = name.rsplit_once("::")
-        && last.starts_with('{')
-        && last.ends_with('}')
-    {
-        name = head;
+    loop {
+        let before = name.len();
+        name = without_generics(name);
+        // `{{closure}}` in the legacy form, `{closure#0}` in the v0 form,
+        // `closure$0`, `async_fn$0`, and `async_block$0` in the MSVC form.
+        if let Some((head, last)) = name.rsplit_once("::")
+            && (last.starts_with('{') && last.ends_with('}') || is_msvc_closure(last))
+        {
+            name = head;
+        }
+        if name.len() == before {
+            break;
+        }
     }
     name.chars().take(FUNCTION_CHARS).collect()
+}
+
+/// `call_once<void (*)(),tuple$<> >` without its `<...>`. The MSVC form
+/// names the generic arguments of a function, the legacy form does not. A
+/// segment that starts with `<`, such as `<todo::Jobs>`, is a type and stays.
+fn without_generics(name: &str) -> &str {
+    if !name.ends_with('>') {
+        return name;
+    }
+    let mut depth = 0_usize;
+    for (at, byte) in name.bytes().enumerate().rev() {
+        match byte {
+            b'>' => depth += 1,
+            b'<' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    let head = &name[..at];
+                    let segment_start = head.ends_with("::") || head.is_empty();
+                    return if segment_start { name } else { head };
+                }
+            }
+            _ => {}
+        }
+    }
+    name
+}
+
+fn is_msvc_closure(segment: &str) -> bool {
+    ["closure$", "async_fn$", "async_block$"]
+        .iter()
+        .any(|kind| {
+            segment
+                .strip_prefix(kind)
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
 }
 
 #[cfg(test)]
@@ -161,8 +210,38 @@ mod tests {
         assert_eq!(at("C:\\app\\src\\main.rs", 5), "todo::main");
         assert_eq!(at("src/jobs.rs", 7), "<todo::Jobs>::run");
         assert_eq!(at("src/routes.rs", 94), "");
+        assert_eq!(at("src/routes.rs", 9), "");
+        assert_eq!(at("src/main.rs", 1), "");
         assert_eq!(at("outes.rs", 93), "");
         assert_eq!(at("", 93), "");
+    }
+
+    /// Windows (MSVC) prints no column, and closures, async bodies, and
+    /// generic arguments in its own form.
+    #[test]
+    fn a_windows_trace_is_read_by_file_and_line() {
+        let trace = "   4: app::impl$0::run::closure$0<u8>\n\
+                     \x20            at .\\src\\jobs.rs:5\n\
+                     \x20  5: app::Jobs::run<u8>\n\
+                     \x20            at .\\src\\jobs.rs:6\n\
+                     \x20  6: app::routes::create::async_fn$0\n\
+                     \x20            at C:\\work\\app\\src\\routes.rs:9\n\
+                     \x20  7: app::main::async_block$0\n\
+                     \x20            at .\\src\\main.rs:11\n\
+                     \x20  9: core::ops::function::FnOnce::call_once<void (*)(),tuple$<> >\n\
+                     \x20            at /rustc/abc/library/core\\src\\ops\\function.rs:250\n";
+        let at = |file: &str, line: u32| find(trace, file, line);
+        assert_eq!(at("src\\jobs.rs", 5), "app::impl$0::run");
+        assert_eq!(at("src/jobs.rs", 6), "app::Jobs::run");
+        assert_eq!(at("src\\routes.rs", 9), "app::routes::create");
+        assert_eq!(at("examples\\app\\src\\routes.rs", 9), "");
+        assert_eq!(at("src/main.rs", 11), "app::main");
+        assert_eq!(
+            at("src/ops/function.rs", 250),
+            "core::ops::function::FnOnce::call_once"
+        );
+        assert_eq!(at("src/jobs.rs", 7), "");
+        assert_eq!(at("C", 9), "");
     }
 
     #[test]
@@ -171,6 +250,9 @@ mod tests {
         assert_eq!(clean(&long).chars().count(), FUNCTION_CHARS);
         assert_eq!(clean("x::y"), "x::y");
         assert_eq!(clean("x::h12"), "x::h12");
+        assert_eq!(clean("<x::Y>"), "<x::Y>");
+        assert_eq!(clean("<x::Y>::f::closure$1"), "<x::Y>::f");
+        assert_eq!(clean("x::closure$"), "x::closure$");
     }
 
     #[test]
