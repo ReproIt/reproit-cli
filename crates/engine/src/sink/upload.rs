@@ -254,9 +254,8 @@ impl Shared {
             if queue.phase == Phase::Open && retry {
                 return Next::RetrySpool;
             }
-            let waited = self
-                .changed
-                .wait_timeout(queue, left.max(Duration::from_millis(1)));
+            let wait = left.max(Duration::from_millis(1));
+            let waited = self.changed.wait_timeout(queue, wait);
             queue = waited.unwrap_or_else(PoisonError::into_inner).0;
         }
     }
@@ -427,9 +426,8 @@ pub fn subject_key(subject: &str, id: &str) -> String {
 fn put_capture(store: &Store, line: &str, bytes: &[u8]) -> Result<(), SinkError> {
     let mut words = line.split(' ');
     let key = words.next().unwrap_or_default();
-    let id = key
-        .strip_prefix("captures/")
-        .and_then(|name| name.strip_suffix(".json"));
+    let name = key.strip_prefix("captures/");
+    let id = name.and_then(|name| name.strip_suffix(".json"));
     if let Some(id) = id {
         for subject in words {
             store.put(&subject_key(subject, id), b"")?;

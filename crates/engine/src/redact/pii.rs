@@ -275,11 +275,7 @@ fn email(bytes: &[u8], at: usize, kind: Kind, mode: Mode) -> Option<Found> {
             || (!encoded && matches!(b, b'%' | b'+'))
     };
     // A loose scan can see an escape such as `\n` as part of the local part.
-    let limit = if mode == Mode::Strict {
-        LOCAL_BYTES
-    } else {
-        LOCAL_BYTES + 8
-    };
+    let limit = LOCAL_BYTES + if mode == Mode::Strict { 0 } else { 8 };
     let mut start = at;
     while start > 0 && at - start < limit && local(bytes[start - 1]) {
         start -= 1;

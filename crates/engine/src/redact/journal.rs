@@ -54,21 +54,19 @@ impl Redactor {
     /// frame (decision 176): only masks this redaction made for a subject,
     /// and only with a deployment key, as in `redact`.
     pub fn journal_subjects(&self, redacted: &[u8]) -> Vec<[u8; SUBJECT_BYTES]> {
-        if self.key_id.is_none() {
-            return Vec::new();
-        }
+        let mut found = Vec::new();
         let masks = memchr::memmem::find_iter(redacted, MASK_PREFIX.as_bytes()).filter_map(|at| {
             let start = at + MASK_PREFIX.len();
             subject_bytes(redacted.get(start..start + MASK_HEX_CHARS)?)
         });
-        let masks: Vec<_> = masks.collect();
-        if masks.is_empty() {
-            return masks;
+        // Most records hold no mask, and those need no lock.
+        let mut masks = masks.filter(|_| self.key_id.is_some()).peekable();
+        if masks.peek().is_none() {
+            return found;
         }
         let Ok(journaled) = self.journaled.read() else {
-            return Vec::new();
+            return found;
         };
-        let mut found = Vec::new();
         for mask in masks {
             if journaled.subjects.contains(&mask) && !found.contains(&mask) {
                 found.push(mask);

@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use reproit_engine::pg_value::{self, FLOAT8, INT4};
 use serde_json::{Value, json};
+use sqlx::postgres::PgRow;
 use sqlx::postgres::types::{
     Oid, PgCiText, PgCube, PgHstore, PgInterval, PgLQuery, PgLTree, PgMoney, PgRange, PgTimeTz,
 };
@@ -36,6 +37,11 @@ fn each_type_of_one_database_has_one_form() {
         ty(16_410, "again", PgKind::Domain { base: 16_410 }),
         ty(16_411, "mood[]", PgKind::Array { element: 16_400 }),
         ty(16_412, "pair", PgKind::Composite { fields }),
+        ty(
+            16_413,
+            "floatmultirange",
+            PgKind::Multirange { range: 16_407 },
+        ),
     ]);
     let forms = [
         (16_400, Codec::Builtin(TEXT)),
@@ -45,7 +51,9 @@ fn each_type_of_one_database_has_one_form() {
         (16_404, Codec::Builtin(BYTEA)),
         (16_405, Codec::Builtin(INT4)),
         (16_406, Codec::Builtin(INT4)),
-        (16_407, Codec::Builtin(BYTEA)),
+        (16_407, Codec::Range(FLOAT8)),
+        (16_408, Codec::Range(TEXT)),
+        (16_413, Codec::Multirange(16_407)),
         (16_411, Codec::Array(16_400)),
         (16_412, Codec::Composite(&[("m".to_owned(), 16_400)])),
         (INT4, Codec::Builtin(INT4)),
@@ -54,10 +62,8 @@ fn each_type_of_one_database_has_one_form() {
         assert_eq!(catalog.codec(oid), Ok(form), "{oid}");
     }
     let error = |oid: u32| catalog.codec(oid).unwrap_err();
-    // Hex would hide the text of the bounds from redaction.
-    assert_eq!(error(16_408), "type textrange is not supported");
-    assert_eq!(error(16_409), "type seg is not supported");
-    assert_eq!(error(16_410), "a domain is its own base type");
+    assert_eq!(error(16_409), "sqlx does not decode type seg");
+    assert_eq!(error(16_410), "types nest more than 32 deep");
 }
 
 #[test]
@@ -71,9 +77,19 @@ fn recorded_types_are_checked_when_read() {
     let other = error(json!([{"oid": 1, "name": "x", "kind": "other"}]));
     assert!(other.starts_with("the recorded column types: "), "{other}");
     assert!(error(json!({"oid": 1})).contains("recorded column types"));
+    // Any number of types, but a loop or a deep nest is not valid.
     let simple = |oid: u32| json!({"oid": oid, "name": "x", "kind": "simple"});
-    let many: Vec<Value> = (0..65).map(simple).collect();
-    assert!(error(json!(many)).contains("more than 64"));
+    let many: Vec<Value> = (16_400..16_600).map(simple).collect();
+    assert_eq!(PgTypes::parse(&json!(many)).unwrap().0.len(), 200);
+    let domain = |oid: u32| json!({"oid": oid, "name": "d", "kind": "domain", "base": oid + 1});
+    let looped = [
+        domain(16_400),
+        json!({"oid": 16_401, "name": "a", "kind": "array", "element": 16_400}),
+    ];
+    assert!(error(json!(looped)).contains("or in a loop"));
+    let chain = |length: u32| json!((16_400..16_400 + length).map(domain).collect::<Vec<_>>());
+    assert!(PgTypes::parse(&chain(33)).is_ok());
+    assert!(error(chain(34)).contains("nest more than 32 deep"));
 }
 
 /// A Postgres container that is removed when the test ends.
@@ -202,6 +218,14 @@ const CUSTOM_SQL: &str = "SELECT 'sad'::mood AS en, \
     ARRAY['happy', NULL]::mood[] AS ens, \
     ARRAY[ROW(NULL, NULL, NULL, NULL)::pair, NULL] AS cos, '[1,5)'::intrange AS ir";
 
+/// Ranges of any subtype, multiranges, and arrays that `sqlx` does not decode
+/// but an app can read with its own `Decode`, and an anonymous record.
+const SHAPES_SQL: &str = "SELECT '[a,b)'::textrange AS tr, 'empty'::int4range AS re, \
+    '[3,)'::int4range AS ru, '{[1,3), [5,7)}'::int4multirange AS mr, \
+    '{[1,2)}'::intmultirange AS cm, '{{1,NULL},{3,4}}'::int4[] AS a2, \
+    '[0:1][1:2]={{a,b},{c,d}}'::text[] AS t2, \
+    ROW(1, 'a@b.test'::text) AS rc";
+
 /// The live rows of `sql`, recorded, and replayed through `wire`.
 async fn record_and_replay(
     pool: &sqlx::PgPool,
@@ -213,7 +237,7 @@ async fn record_and_replay(
 ) {
     let live = sqlx::query(sql).fetch_all(pool).await.unwrap();
     let fields: Vec<Value> = live[0].columns().iter().map(field_json).collect();
-    let (rows, catalog) = rows_json(&live);
+    let (rows, catalog) = rows_json(pool, &live).await;
     let types = catalog.to_json().unwrap_or_default();
     let result = json!({ "rows": rows, "fields": fields, "types": types });
     let dir = tempfile::tempdir().unwrap();
@@ -281,37 +305,60 @@ async fn live_rows_and_replayed_rows_decode_the_same() {
             "hs": PgHstore, "lt": PgLTree, "lq": PgLQuery, "cu": PgCube,
             "ens": Vec<Option<Mood>>, "cos": Vec<Option<Pair>>, "ir": PgRange<i32>);
     }
+    let nulls = ["NULL"; 8].join(", ");
+    let sql = format!("{SHAPES_SQL} UNION ALL SELECT {nulls}");
+    let (live, result, replayed) = record_and_replay(&pool, &sql).await;
+    let row = &result["rows"][0];
+    let bounds = |lower: Value, upper: Value| json!({"lower": lower, "upper": upper, "lower_inc": true, "upper_inc": false});
+    assert_eq!(row["tr"], bounds(json!("a"), json!("b")));
+    assert_eq!(
+        (&row["re"], &row["ru"]),
+        (&json!({"empty": true}), &bounds(json!(3), Value::Null))
+    );
+    assert_eq!(
+        row["mr"],
+        json!([bounds(json!(1), json!(3)), bounds(json!(5), json!(7))])
+    );
+    assert_eq!(
+        row["a2"],
+        json!({"lower_bounds": [1, 1], "items": [[1, null], [3, 4]]})
+    );
+    let t2 = json!({"lower_bounds": [0, 1], "items": [["a", "b"], ["c", "d"]]});
+    assert_eq!(row["t2"], t2);
+    assert_eq!(row["rc"], json!([[23, 1], [25, "a@b.test"]]));
+    for (live, replayed) in live.iter().zip(&replayed) {
+        same!(live, replayed, "re": PgRange<i32>, "ru": PgRange<i32>);
+        for name in ["tr", "re", "ru", "mr", "cm", "a2", "t2", "rc"] {
+            let bytes = |row: &PgRow| {
+                row.try_get_raw(name)
+                    .unwrap()
+                    .as_bytes()
+                    .ok()
+                    .map(<[u8]>::to_vec)
+            };
+            assert_eq!(bytes(live), bytes(replayed), "{name}");
+        }
+    }
 }
 
 #[tokio::test]
-async fn a_type_outside_the_list_gives_the_live_rows_and_a_null() {
+async fn a_type_that_sqlx_does_not_decode_gives_the_live_rows_and_a_null() {
     let Some(postgres) = Postgres::start() else {
-        eprintln!("SKIPPED a_type_outside_the_list_gives_the_live_rows_and_a_null: no Docker");
+        eprintln!(
+            "SKIPPED a_type_that_sqlx_does_not_decode_gives_the_live_rows_and_a_null: no Docker"
+        );
         return;
     };
     let pool = PgPool::connect(&postgres.url()).await.unwrap();
     raw_sql(TYPES_DDL).execute(&pool).await.unwrap();
     // The app gets its live rows, as before the SDK.
-    let sql = "SELECT 'happy'::mood AS m, '{[1,2)}'::intmultirange AS g, '[a,b)'::textrange AS tr, \
-        'a b'::tsvector AS v, 1 AS k";
+    let sql = "SELECT 'happy'::mood AS m, 'a b'::tsvector AS v, 1 AS k";
     let rows = query(sql).fetch_all(&pool).await.unwrap();
-    let raw = rows[0].try_get_raw("g").unwrap();
+    let raw = rows[0].try_get_raw("v").unwrap();
     assert_ne!(raw.as_bytes().unwrap(), b"");
-    let (recorded, catalog) = rows_json(&rows);
-    let expected = json!({ "m": "happy", "g": null, "tr": null, "v": null, "k": 1 });
-    assert_eq!(recorded, [expected]);
-    let reasons: Vec<String> = rows[0].columns()[1..4]
-        .iter()
-        .map(|column| {
-            let oid = column.type_info().oid().unwrap().0;
-            let bytes = rows[0].try_get_raw(column.ordinal()).unwrap();
-            pg_value::to_json(oid, &catalog, bytes.as_bytes().unwrap()).unwrap_err()
-        })
-        .collect();
-    let expected = [
-        "type intmultirange is not supported",
-        "type textrange is not supported",
-        "type OID 3614 is not supported",
-    ];
-    assert_eq!(reasons, expected);
+    let (recorded, catalog) = rows_json(pool.inner.as_ref().unwrap(), &rows).await;
+    assert_eq!(recorded, [json!({ "m": "happy", "v": null, "k": 1 })]);
+    let oid = rows[0].columns()[1].type_info().oid().unwrap().0;
+    let reason = pg_value::to_json(oid, &catalog, raw.as_bytes().unwrap()).unwrap_err();
+    assert_eq!(reason, "sqlx does not decode type tsvector");
 }

@@ -146,16 +146,14 @@ pub(super) fn empty_reads(capture: &Capture) -> Vec<(String, Vec<Value>)> {
         writes.map(move |_| start)
     });
     let first_write = writes.min();
-    let before = |effect: &Effect| {
+    let before = |effect: &&Effect| {
         let at = effect.at_us;
         at.is_some_and(|at| first_write.is_none_or(|write| at < write))
     };
     let found_nothing = |e: &Effect| e.result["ok"]["rows"].as_array().is_some_and(Vec::is_empty);
     let effects = driven().flat_map(|op| &op.effects);
     let empty = effects.filter(|e| is_select(e) == Some(true) && !e.answered && found_nothing(e));
-    let reads = empty
-        .filter(|e| before(e))
-        .filter_map(|effect| postgres(&effect.call));
+    let reads = empty.filter(before).filter_map(|e| postgres(&e.call));
     reads
         .map(|(sql, params)| (sql.to_owned(), params.to_vec()))
         .collect()
@@ -175,10 +173,8 @@ impl Absent {
             only_terms && !cuts_rows(&words(sql), params)
         };
         let keys = reads.iter().filter(|(sql, params)| shows(sql, params));
-        Absent(
-            keys.filter_map(|(sql, params)| bound_key(schema, sql, params))
-                .collect(),
-        )
+        let keys = keys.filter_map(|(sql, params)| bound_key(schema, sql, params));
+        Absent(keys.collect())
     }
 
     /// True when a read binds a full unique key of `table` that no row has.
@@ -224,13 +220,8 @@ fn bound_key(schema: &Schema, sql: &str, params: &[Value]) -> Option<Key> {
 /// the target.
 pub(super) fn places(capture: &Capture) -> BTreeMap<String, String> {
     let name = |op: &Operation| format!("{} ({})", op.id, op.name);
-    let prefix = capture.prefix.iter();
-    let prefix = prefix.map(|op| {
-        (
-            op,
-            format!("the prefix operation {}, before the target", name(op)),
-        )
-    });
+    let before = |op| format!("the prefix operation {}, before the target", name(op));
+    let prefix = capture.prefix.iter().map(|op| (op, before(op)));
     let target = format!("the target {}", name(&capture.target));
     let children = capture.children.iter();
     let children = children.map(|op| (op, format!("the child operation {}", name(op))));

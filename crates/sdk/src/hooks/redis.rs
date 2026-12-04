@@ -198,41 +198,17 @@ impl Cmd {
 /// A command argument.
 pub struct Arg(Value);
 
-impl From<&str> for Arg {
-    fn from(value: &str) -> Arg {
-        Arg(json!(value))
-    }
+macro_rules! arg_from {
+    ($($source:ty),*) => {$(
+        impl From<$source> for Arg {
+            fn from(value: $source) -> Arg {
+                Arg(json!(value))
+            }
+        }
+    )*};
 }
 
-impl From<String> for Arg {
-    fn from(value: String) -> Arg {
-        Arg(json!(value))
-    }
-}
-
-impl From<&String> for Arg {
-    fn from(value: &String) -> Arg {
-        Arg(json!(value))
-    }
-}
-
-impl From<i64> for Arg {
-    fn from(value: i64) -> Arg {
-        Arg(json!(value))
-    }
-}
-
-impl From<u64> for Arg {
-    fn from(value: u64) -> Arg {
-        Arg(json!(value))
-    }
-}
-
-impl From<i32> for Arg {
-    fn from(value: i32) -> Arg {
-        Arg(json!(value))
-    }
-}
+arg_from!(&str, String, &String, i64, u64, i32);
 
 fn reply_json(reply: redis::Value) -> Result<Value, Value> {
     Ok(match reply {

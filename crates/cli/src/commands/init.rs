@@ -202,13 +202,8 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
             );
         }
     }
-    Ok(finish(
-        dir,
-        report,
-        private_key.as_deref(),
-        mask_key.as_deref(),
-        json,
-    ))
+    let (key, mask) = (private_key.as_deref(), mask_key.as_deref());
+    Ok(finish(dir, report, key, mask, json))
 }
 
 /// A new key pair in place of `[sink] public_key`. The SDK seals only to the
@@ -309,11 +304,9 @@ fn redact_fields(given: &[String], ask_more: bool) -> Result<Vec<String>, CliErr
         let parts = line.split([',', ' ']);
         more = parts.filter(|f| !f.is_empty()).map(str::to_owned).collect();
     }
+    more.retain(|f| !DEFAULT_FIELDS.contains(&f.as_str()));
     let mut fields = DEFAULT_FIELDS.map(str::to_owned).to_vec();
-    fields.extend(
-        more.into_iter()
-            .filter(|f| !DEFAULT_FIELDS.contains(&f.as_str())),
-    );
+    fields.extend(more);
     for field in &fields {
         JsonPath::try_from(field.clone()).map_err(CliError::Usage)?;
     }
@@ -442,10 +435,11 @@ fn init_node(dir: &Path, package: &str, fields: &[String]) -> Result<Init, CliEr
     if !source.contains(REGISTER) {
         updated = format!("import \"{REGISTER}\";\n{source}");
     }
+    let dependencies = &value["dependencies"];
     let used = || {
         FRAMEWORKS
             .iter()
-            .filter(|f| value["dependencies"].get(f.package).is_some())
+            .filter(|f| dependencies.get(f.package).is_some())
     };
     // An app that depends on two frameworks gets the middleware of the one it creates.
     let mut notes = Vec::new();

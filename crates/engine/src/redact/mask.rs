@@ -128,10 +128,8 @@ fn hash_mask(secret: &str, mac: &[u8]) -> Option<String> {
     let (salt, hash) = secret[head.len()..].split_once('$')?;
     (!salt.is_empty() && !hash.is_empty() && is_b64(salt) && is_b64(hash)).then_some(())?;
     // `redacted` is 6 whole bytes of base64, so the salt stays canonical.
-    let (salt, hash) = (
-        STANDARD_NO_PAD.encode(&mac[..10]),
-        STANDARD_NO_PAD.encode(mac),
-    );
+    let salt = STANDARD_NO_PAD.encode(&mac[..10]);
+    let hash = STANDARD_NO_PAD.encode(mac);
     Some(format!("{head}{HASH_MARK}{salt}${hash}"))
 }
 
@@ -205,10 +203,7 @@ fn bcrypt_head(text: &str) -> Option<&str> {
 /// `$argon2id$v=19$m=19456,t=2,p=1$`: all of a PHC string before its salt.
 fn argon2_head(text: &str) -> Option<&str> {
     let variant = text.strip_prefix("$argon2")?;
-    ["id$", "i$", "d$"]
-        .iter()
-        .any(|v| variant.starts_with(v))
-        .then_some(())?;
+    matches!(variant.split_once('$'), Some(("id" | "i" | "d", _))).then_some(())?;
     let (head, _hash) = text.rsplit_once('$')?;
     let (head, _salt) = head.rsplit_once('$')?;
     let param = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"=,$".contains(&b);

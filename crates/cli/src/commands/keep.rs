@@ -74,15 +74,9 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     } else {
         Shrink::Yes
     };
-    let reports = args
-        .ids
-        .iter()
-        .map(|id| keep_one(&replay, id, shrink).inspect(show));
-    Ok(print(
-        json,
-        &reports.collect::<Result<Vec<_>, _>>()?,
-        |_| {},
-    ))
+    let keep = |id: &String| keep_one(&replay, id, shrink).inspect(show);
+    let reports = args.ids.iter().map(keep).collect::<Result<Vec<_>, _>>()?;
+    Ok(print(json, &reports, |_| {}))
 }
 
 pub fn keep_one(replay: &Replay, id: &str, shrink: Shrink) -> Result<KeepReport, CliError> {
@@ -366,10 +360,8 @@ fn app_data(mut capture: Value) -> Value {
             }
         }
     }
-    strip(
-        &mut capture,
-        &["id", "captured_at_ms", "subjects", "mask_key", "crash"],
-    );
+    let recorder_keys = ["id", "captured_at_ms", "subjects", "mask_key", "crash"];
+    strip(&mut capture, &recorder_keys);
     if let Some(ported) = capture.get_mut("ported") {
         strip(ported, &["from"]);
     }

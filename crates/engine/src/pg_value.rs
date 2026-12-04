@@ -1,15 +1,9 @@
 //! The one codec between the binary format of a Postgres value and the JSON
-//! of a capture. Record reads each cell as raw bytes and makes JSON that
-//! redaction can read: text as strings, numbers as numbers, NUMERIC as an
-//! exact decimal string, dates and timestamps as ISO strings, a composite or
-//! an `hstore` as an object. Other types that hold no text (`HEX`, `cube`, a
-//! range) keep their exact bytes as `\x` hex. Replay makes the same bytes
-//! again, so the app decodes the same values.
-//!
-//! A type of one database (an enum, a composite, a domain, an extension
-//! type) has an OID that only that database knows. Record keeps a
-//! description of each such type, and `Types` gives the form of its values
-//! from these descriptions, for record and replay alike.
+//! of a capture. Record makes JSON that redaction can read: text as
+//! strings, numbers as numbers, NUMERIC as exact decimal text, a composite or
+//! a range as an object. Types that hold no text (`HEX`) keep their exact
+//! bytes as `\x` hex. Replay makes the same bytes again. A type of one
+//! database gets its form from its recorded description through `Types`.
 
 use std::fmt::Write as _;
 
@@ -39,19 +33,42 @@ pub const NUMERIC: u32 = 1700;
 pub const VOID: u32 = 2278;
 pub const UUID: u32 = 2950;
 pub const JSONB: u32 = 3802;
-/// "CHAR", OID, TIME, TIMETZ, INTERVAL, and the geometric, network, bit,
-/// and range types, after BYTEA.
-const HEX: [u32; 25] = [
+pub const RECORD: u32 = 2249;
+/// "CHAR", OID, TIME, TIMETZ, INTERVAL, and the geometric, network, and bit
+/// types, after BYTEA.
+const HEX: [u32; 19] = [
     BYTEA, CHAR, OID, 1083, 600, 601, 602, 603, 604, 628, 650, 718, 774, 829, 869, 1186, 1266,
-    1560, 1562, 3904, 3906, 3908, 3910, 3912, 3926,
+    1560, 1562,
 ];
 /// The types whose values are text.
 pub const TEXTS: [u32; 8] = [TEXT, VARCHAR, BPCHAR, NAME, UNKNOWN, VOID, JSON, JSONB];
+/// The other types that the codec reads with no description.
+const SCALARS: [u32; 13] = [
+    BOOL,
+    INT2,
+    INT4,
+    INT8,
+    MONEY,
+    FLOAT4,
+    FLOAT8,
+    NUMERIC,
+    UUID,
+    DATE,
+    TIMESTAMP,
+    TIMESTAMPTZ,
+    RECORD,
+];
 
 const NUMERIC_NEGATIVE: u16 = 0x4000;
 const NUMERIC_SPECIAL: [(u16, &str); 3] =
     [(0xC000, "NaN"), (0xD000, "Infinity"), (0xF000, "-Infinity")];
 const DAY_MICROS: i64 = 86_400_000_000;
+/// Postgres allows at most six array dimensions.
+const MAX_DIMENSIONS: usize = 6;
+const RANGE_EMPTY: u8 = 0x01;
+const RANGE_FLAGS: u8 = 0x1E;
+/// Each bound of a range: its key, and its inclusive and infinite flags.
+const BOUNDS: [(&str, u8, u8); 2] = [("lower", 0x02, 0x08), ("upper", 0x04, 0x10)];
 
 type Res<T> = Result<T, String>;
 
@@ -66,12 +83,24 @@ pub enum Codec<'a> {
     Store,
     Array(u32),
     Composite(&'a [(String, u32)]),
+    /// A range, by the OID of its subtype: an object with its bounds.
+    Range(u32),
+    /// A multirange, by the OID of its range type: an array of ranges.
+    Multirange(u32),
 }
 
 /// The form of the values of each type, from the types that a result
 /// describes. A type that it does not describe is `Codec::Builtin`.
 pub trait Types {
     fn codec(&self, oid: u32) -> Res<Codec<'_>>;
+}
+
+/// Whether the codec reads `oid` with no description: a type that Postgres
+/// defines and `sqlx` decodes.
+pub fn is_builtin(oid: u32) -> bool {
+    [&SCALARS[..], &TEXTS, &HEX]
+        .iter()
+        .any(|oids| oids.contains(&oid))
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -113,6 +142,14 @@ pub fn to_json(oid: u32, types: &dyn Types, bytes: &[u8]) -> Res<Value> {
     let mut r = Reader(bytes);
     let mut object = Map::new();
     let value = match types.codec(oid)? {
+        // An anonymous record: the OID and the value of each field.
+        Codec::Builtin(RECORD) => {
+            let fields = (0..read!(r, i32)).map(|_| {
+                let oid = read!(r, u32);
+                Ok(json!([oid, r.cell(oid, types)?]))
+            });
+            Value::Array(fields.collect::<Res<_>>()?)
+        }
         Codec::Builtin(oid) => scalar_json(oid, &mut r)?,
         Codec::Versioned => json!(r.take(1).and_then(|_| r.text())?),
         Codec::Store => {
@@ -134,6 +171,25 @@ pub fn to_json(oid: u32, types: &dyn Types, bytes: &[u8]) -> Res<Value> {
             }
             Value::Object(object)
         }
+        Codec::Range(subtype) => match read!(r, u8) {
+            RANGE_EMPTY => json!({ "empty": true }),
+            flags if flags & !RANGE_FLAGS == 0 => {
+                for (key, inclusive, infinite) in BOUNDS {
+                    let bound = match flags & infinite {
+                        0 => r.cell(subtype, types)?,
+                        _ => Value::Null,
+                    };
+                    object.insert(key.into(), bound);
+                    object.insert(format!("{key}_inc"), json!(flags & inclusive != 0));
+                }
+                Value::Object(object)
+            }
+            flags => return Err(format!("a range has the unknown flags {flags:#04x}")),
+        },
+        Codec::Multirange(range) => {
+            let ranges = (0..read!(r, i32)).map(|_| r.cell(range, types));
+            Value::Array(ranges.collect::<Res<_>>()?)
+        }
     };
     match r.0 {
         [] => Ok(value),
@@ -141,18 +197,34 @@ pub fn to_json(oid: u32, types: &dyn Types, bytes: &[u8]) -> Res<Value> {
     }
 }
 
+/// A one-dimensional array with a lower bound of 1 is a JSON array. Any
+/// other array is an object with nested arrays as `items` and the lower
+/// bound of each dimension, so replay makes the same bytes.
 fn array_json(element: u32, types: &dyn Types, r: &mut Reader<'_>) -> Res<Value> {
-    let dimensions = read!(r, i32);
+    let dimensions = usize::try_from(read!(r, i32)).ok();
+    let dimensions = dimensions.filter(|d| *d <= MAX_DIMENSIONS);
+    let dimensions = dimensions.ok_or("an array has more than six dimensions")?;
     r.take(8)?; // the NULL flag and the element OID
-    match dimensions {
-        0 => return Ok(json!([])),
-        1 => {}
-        _ => return Err("an array of more than one dimension is not supported".into()),
-    }
-    let length = read!(r, i32);
-    r.take(4)?; // the lower bound
-    let cells = (0..length).map(|_| r.cell(element, types));
-    cells.collect::<Res<_>>().map(Value::Array)
+    let sizes = (0..dimensions).map(|_| Ok((read!(r, i32), read!(r, i32))));
+    let (lengths, lower_bounds): (Vec<i32>, Vec<i32>) =
+        sizes.collect::<Res<Vec<_>>>()?.into_iter().unzip();
+    let items = match lengths[..] {
+        [] => json!([]),
+        _ => nested_json(element, types, &lengths, r)?,
+    };
+    Ok(match lower_bounds[..] {
+        [] | [1] => items,
+        _ => json!({ "lower_bounds": lower_bounds, "items": items }),
+    })
+}
+
+/// The cells of the dimensions `lengths`, the last one varying fastest.
+fn nested_json(element: u32, types: &dyn Types, lengths: &[i32], r: &mut Reader<'_>) -> Res<Value> {
+    let [length, rest @ ..] = lengths else {
+        return r.cell(element, types);
+    };
+    let rows = (0..*length).map(|_| nested_json(element, types, rest, r));
+    rows.collect::<Res<_>>().map(Value::Array)
 }
 
 fn scalar_json(oid: u32, r: &mut Reader<'_>) -> Res<Value> {
@@ -242,6 +314,19 @@ pub fn to_binary(oid: u32, types: &dyn Types, value: &Value) -> Res<Option<Vec<u
     let wrong = |what: &str| format!("{value} is not {what}");
     let object = || value.as_object().ok_or_else(|| wrong("an object"));
     match types.codec(oid)? {
+        Codec::Builtin(RECORD) => {
+            let fields = value.as_array().ok_or_else(|| wrong("an array"))?;
+            out.extend(size(fields.len())?.to_be_bytes());
+            for field in fields {
+                let field = field.as_array().map(Vec::as_slice);
+                let Some([oid, field]) = field else {
+                    return Err(wrong("a record"));
+                };
+                let oid = number::<u32>(oid)?;
+                out.extend(oid.to_be_bytes());
+                write_cell(oid, types, field, &mut out)?;
+            }
+        }
         Codec::Builtin(oid) => scalar_binary(oid, value, &mut out)?,
         Codec::Versioned => {
             out.push(1);
@@ -255,39 +340,96 @@ pub fn to_binary(oid: u32, types: &dyn Types, value: &Value) -> Res<Option<Vec<u
                 write_cell(TEXT, types, value, &mut out)?;
             }
         }
-        Codec::Array(element) => {
-            let items = value.as_array().ok_or_else(|| wrong("an array"))?;
-            let (length, nulls) = (
-                size(items.len())?,
-                i32::from(items.iter().any(Value::is_null)),
-            );
-            // One dimension, or none when empty, and its length and lower bound.
-            let header = [
-                i32::from(length > 0),
-                nulls,
-                element.cast_signed(),
-                length,
-                1,
-            ];
-            let header = &header[..if length > 0 { 5 } else { 3 }];
-            out.extend(header.iter().flat_map(|n| n.to_be_bytes()));
-            for item in items {
-                write_cell(element, types, item, &mut out)?;
-            }
-        }
+        Codec::Array(element) => array_binary(element, types, value, &mut out)?,
         Codec::Composite(fields) => {
             let object = object()?;
             out.extend(size(fields.len())?.to_be_bytes());
             for (name, oid) in fields {
-                let field = object
-                    .get(name)
-                    .ok_or_else(|| format!("field {name} is missing"))?;
+                let field = object.get(name);
+                let field = field.ok_or_else(|| format!("field {name} is missing"))?;
                 out.extend(oid.to_be_bytes());
                 write_cell(*oid, types, field, &mut out)?;
             }
         }
+        Codec::Range(_) if object()?.get("empty") == Some(&json!(true)) => out.push(RANGE_EMPTY),
+        Codec::Range(subtype) => {
+            out.push(0); // the flags, which the bounds set
+            for (key, inclusive, infinite) in BOUNDS {
+                match object()?.get(key).unwrap_or(&Value::Null) {
+                    Value::Null => out[0] |= infinite,
+                    bound => write_cell(subtype, types, bound, &mut out)?,
+                }
+                match object()?.get(&format!("{key}_inc")) {
+                    Some(Value::Bool(true)) => out[0] |= inclusive,
+                    Some(Value::Bool(false)) => {}
+                    _ => return Err(format!("{key}_inc of {value} is not a bool")),
+                }
+            }
+        }
+        Codec::Multirange(range) => {
+            let ranges = value.as_array().ok_or_else(|| wrong("an array"))?;
+            out.extend(size(ranges.len())?.to_be_bytes());
+            for item in ranges {
+                write_cell(range, types, item, &mut out)?;
+            }
+        }
     }
     Ok(Some(out))
+}
+
+/// An array in the form that `array_json` makes.
+fn array_binary(element: u32, types: &dyn Types, value: &Value, out: &mut Vec<u8>) -> Res<()> {
+    let wrong = || format!("{value} is not an array");
+    let (lower_bounds, items) = if let Value::Array(items) = value {
+        (vec![1; usize::from(!items.is_empty())], value)
+    } else {
+        let bounds = value.get("lower_bounds").and_then(Value::as_array);
+        let bounds = bounds.ok_or_else(wrong)?.iter().map(number::<i32>);
+        let items = value.get("items").ok_or_else(wrong)?;
+        (bounds.collect::<Res<Vec<_>>>()?, items)
+    };
+    if lower_bounds.len() > MAX_DIMENSIONS {
+        return Err("an array has more than six dimensions".into());
+    }
+    // The length of each dimension, from the first item at each level.
+    let (mut lengths, mut first) = (Vec::new(), items);
+    for _ in &lower_bounds {
+        let row = first.as_array().ok_or_else(wrong)?;
+        lengths.push(size(row.len())?);
+        first = row.first().unwrap_or(&Value::Null);
+    }
+    let (start, mut nulls) = (out.len(), false);
+    let header = [size(lengths.len())?, 0, element.cast_signed()];
+    let sizes = lengths
+        .iter()
+        .zip(&lower_bounds)
+        .flat_map(|(l, b)| [*l, *b]);
+    out.extend(header.into_iter().chain(sizes).flat_map(i32::to_be_bytes));
+    if !lengths.is_empty() {
+        nested_binary(element, types, items, &lengths, out, &mut nulls)?;
+    }
+    out[start + 7] = u8::from(nulls); // the NULL flag, a big-endian i32
+    Ok(())
+}
+
+fn nested_binary(
+    element: u32,
+    types: &dyn Types,
+    value: &Value,
+    lengths: &[i32],
+    out: &mut Vec<u8>,
+    nulls: &mut bool,
+) -> Res<()> {
+    let [length, rest @ ..] = lengths else {
+        *nulls |= value.is_null();
+        return write_cell(element, types, value, out);
+    };
+    let items = value
+        .as_array()
+        .filter(|items| size(items.len()) == Ok(*length));
+    let items = items.ok_or_else(|| format!("{value} is not an array of {length} items"))?;
+    let mut next = |item| nested_binary(element, types, item, rest, out, nulls);
+    items.iter().try_for_each(&mut next)
 }
 
 /// One cell of type `oid`, as in a data row or an array: its size, -1 for

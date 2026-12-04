@@ -83,8 +83,7 @@ pub fn masked_text_matches(recorded: &str, live: &str) -> bool {
         if !live.get(at..).is_some_and(|rest| rest.starts_with(same)) {
             return false;
         }
-        let mut scanner = Scanner::new(live, Mode::Skip);
-        scanner.at = at + same.len();
+        let mut scanner = Scanner::new(live, Mode::Skip, at + same.len());
         if scanner.value(0, false).is_err() {
             return false;
         }
@@ -142,7 +141,7 @@ fn read(text: &str, mode: &Mode) -> Read {
         Mode::Rules(names) => names.iter().any(|n| text.contains(&format!("\"{n}\""))),
         Mode::Masks | Mode::Skip => false,
     };
-    let mut scanner = Scanner::new(text.as_bytes(), *mode);
+    let mut scanner = Scanner::new(text.as_bytes(), *mode, 0);
     // The scan checks the structure and the depth: a full parse checks
     // numbers, literals, and escapes.
     let readable = text.len() <= JSON_TEXT_BYTES
@@ -173,10 +172,10 @@ struct Scanner<'a> {
 }
 
 impl<'a> Scanner<'a> {
-    fn new(bytes: &'a [u8], mode: Mode<'a>) -> Scanner<'a> {
+    fn new(bytes: &'a [u8], mode: Mode<'a>, at: usize) -> Scanner<'a> {
         Scanner {
             bytes,
-            at: 0,
+            at,
             mode,
             hidden: Vec::new(),
         }
@@ -185,11 +184,7 @@ impl<'a> Scanner<'a> {
     fn document(&mut self) -> Result<(), Stop> {
         self.value(0, false)?;
         self.space();
-        if self.at == self.bytes.len() {
-            Ok(())
-        } else {
-            Err(Stop)
-        }
+        (self.at == self.bytes.len()).then_some(()).ok_or(Stop)
     }
 
     /// Reads one value. `secret` is true under a secret name.
@@ -202,12 +197,9 @@ impl<'a> Scanner<'a> {
             Some(b'"') => {
                 let start = self.at;
                 self.string()?;
-                let masked = matches!(self.mode, Mode::Masks)
-                    && self
-                        .decoded(start)
-                        .as_ref()
-                        .and_then(Value::as_str)
-                        .is_some_and(is_masked);
+                let mask = |value: Value| value.as_str().is_some_and(is_masked);
+                let masked =
+                    matches!(self.mode, Mode::Masks) && self.decoded(start).is_some_and(mask);
                 let secret = secret && matches!(self.mode, Mode::Rules(_));
                 if masked || secret {
                     self.hide(start, false)?;
@@ -279,8 +271,7 @@ impl<'a> Scanner<'a> {
         }
         self.space();
         let start = self.at;
-        let mut inner = Scanner::new(self.bytes, Mode::Skip);
-        inner.at = start;
+        let mut inner = Scanner::new(self.bytes, Mode::Skip, start);
         inner.value(depth, false)?;
         self.at = inner.at;
         if self.bytes.get(start..self.at) != Some(b"null") {
@@ -297,20 +288,12 @@ impl<'a> Scanner<'a> {
             let text = std::str::from_utf8(self.bytes.get(span.clone())?).ok()?;
             serde_json::from_str::<Value>(text).ok()
         };
-        let card = || {
-            object.named
-                || object
-                    .scalars
-                    .iter()
-                    .filter_map(value)
-                    .any(|v| is_card_value(&v))
-        };
-        if object.expiry.is_empty() || !card() {
+        let scalars = || object.scalars.iter().filter_map(value);
+        if object.expiry.is_empty() || !(object.named || scalars().any(|v| is_card_value(&v))) {
             return Ok(());
         }
         for start in object.expiry {
-            let mut inner = Scanner::new(self.bytes, self.mode);
-            inner.at = start;
+            let mut inner = Scanner::new(self.bytes, self.mode, start);
             inner.value(depth, true)?;
             let end = inner.at;
             self.hidden
