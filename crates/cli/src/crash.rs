@@ -6,7 +6,6 @@ use std::process::ExitStatus;
 
 use reproit_record::CrashKind;
 
-/// How a process ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ending {
     /// The exit code. On Windows it is the full 32-bit value.

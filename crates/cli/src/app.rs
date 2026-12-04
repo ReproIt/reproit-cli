@@ -1,9 +1,6 @@
-//! Builds the user app and replays one capture against it.
-//!
-//! Replay starts the app with `REPROIT_MODE=replay` inside the sandbox. The
-//! engine serves the startup effects while the app boots. Then the CLI runs
-//! the prefix operations, then the target, over the control channel, and
-//! reads the target's outcome.
+//! Builds the user app and replays one capture: the app starts in the sandbox,
+//! the engine serves its startup effects, then the CLI runs the prefix and the
+//! target over the control channel.
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -30,8 +27,7 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
 const EXIT_GRACE: Duration = Duration::from_secs(5);
 const LOG_TAIL_LINES: usize = 20;
-/// Environment variables a replayed app keeps: the ones a process needs to
-/// start and to find its tools, none that hold secrets.
+/// The environment a process needs to start and find its tools, no secrets.
 const KEPT_ENV: &str = "PATH HOME USER LANG TMPDIR TEMP TMP SystemRoot SystemDrive USERPROFILE \
                         APPDATA LOCALAPPDATA PATHEXT COMSPEC WINDIR NODE_OPTIONS";
 
@@ -46,7 +42,6 @@ pub struct ReplayFlags {
 }
 
 impl ReplayFlags {
-    /// Runs `[app] build` unless `--no-build`, and gives the replay settings.
     pub fn prepare<'a>(&self, project: &'a Project) -> Result<Replay<'a>, CliError> {
         if let Some(build) = project.config.app.build.as_ref().filter(|_| !self.no_build) {
             let ran = shell(project, build).stdout(Stdio::null()).status();
@@ -81,11 +76,9 @@ pub fn is_node(program: &str) -> bool {
     stem.is_some_and(|stem| stem.eq_ignore_ascii_case("node"))
 }
 
-/// One perturbation, `<operation>.effect.<seq>.result=<json>`: the operation, the
-/// effect seq, and the result.
+/// One perturbation: `<operation>.effect.<seq>.result=<json>`.
 pub type Override = (OperationId, u32, Value);
 
-/// How to replay captures of a project, after its build.
 pub struct Replay<'a> {
     pub project: &'a Project,
     pub sandbox: bool,
@@ -102,8 +95,7 @@ pub struct Replay<'a> {
 
 impl Replay<'_> {
     /// A replay, its comparison, and whether a database or cache call had no
-    /// recording, which seeded replay can still check. With `seeding`, the
-    /// replay is seeded, else strict.
+    /// recording, which seeded replay can still check.
     pub fn run(
         &self,
         capture: &Capture,
@@ -151,8 +143,6 @@ impl Replay<'_> {
         Ok((end, comparison, server.diverged_at_state()))
     }
 
-    /// Starts the app with the replay socket `r.sock` and the log `app.log`
-    /// in `dir`.
     fn start(&self, dir: &Path, token: &str, seeded: &[(&str, String)]) -> Result<Child, CliError> {
         let mut argv = self.project.start_argv()?;
         argv.splice(1..1, self.program_args.iter().cloned());
@@ -244,7 +234,7 @@ fn drive_seeded(
     }
     let mut operations: Vec<&Operation> = driven(capture).chain([&capture.target]).collect();
     operations.sort_by_key(|operation| operation.span.map(|span| span.start_us));
-    server.keep_order(seeding.order());
+    server.keep_order(seeding.order.clone());
     let mut running: Vec<&Operation> = Vec::new();
     let (mut target, mut result) = (None, Ok(()));
     // Before the next operation starts, the running ones that do not overlap
@@ -290,7 +280,6 @@ pub fn driven(capture: &Capture) -> impl Iterator<Item = &Operation> {
     prefix.filter(|op| matches!(op.kind(), Http | Job | Cron))
 }
 
-/// Waits for the control channel while checking that the app still runs.
 fn accept(
     server: &ReplayServer,
     child: &mut Child,
@@ -323,7 +312,6 @@ fn crashed(server: &ReplayServer, since: usize, reason: &str, log: &Path) -> Rep
     diverged.map_or_else(crashed, ReplayEnd::Diverged)
 }
 
-/// `reason`, then the last lines of the app log when it has any.
 fn with_log(reason: &str, log: &Path) -> String {
     let text = std::fs::read(log).unwrap_or_default();
     let text = String::from_utf8_lossy(&text);
@@ -346,7 +334,6 @@ pub(crate) fn wait_up_to(child: &mut Child, limit: Duration) -> Option<ExitStatu
     None
 }
 
-/// 32 random hex characters.
 pub fn random_token() -> String {
     let mut bytes = [0_u8; 16];
     // Without OS randomness the token is predictable, but the socket lives in
@@ -355,7 +342,6 @@ pub fn random_token() -> String {
     hex::encode(bytes)
 }
 
-/// Fills `dest` from the OS random source.
 pub fn fill_random(dest: &mut [u8]) -> Result<(), CliError> {
     getrandom::fill(dest).map_err(|e| CliError::Io("OS random source".into(), e.to_string()))
 }
