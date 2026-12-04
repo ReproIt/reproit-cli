@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::sync::RwLock;
 
 use reproit_record::config::{JsonPath, Redact};
-use reproit_record::effect::{is_secret_header, is_secret_name};
+use reproit_record::effect::{is_card_name, is_secret_header, is_secret_name};
 use reproit_record::encode::to_canonical;
 use reproit_record::{Body, Call, Capture, EffectKind, Input, Outcome, digest};
 use serde_json::Value;
@@ -103,7 +103,7 @@ impl Redactor {
         for path in &self.any_depth {
             path.visit_mut(&mut value, &mut hide);
         }
-        secret_strings(&mut value, false, &mut hide);
+        secret_strings(&mut value, None, &mut hide);
         if let Ok(journaled) = self.journaled.read() {
             journaled.mask_known(&mut value);
         }
@@ -216,7 +216,7 @@ impl Redactor {
                     for path in self.any_depth.iter().filter(|_| app) {
                         path.visit_mut(rows, &mut |f| self.mask_subject(f, secrets));
                     }
-                    secret_strings(rows, false, &mut |found| self.mask_value(found, secrets));
+                    secret_strings(rows, None, &mut |found| self.mask_secret(found, secrets));
                     self.mask_json_texts(rows, secrets);
                 });
             }
@@ -224,7 +224,8 @@ impl Redactor {
     }
 
     /// Masks each positional parameter whose column in the SQL text has a
-    /// field rule's name, or a secret name and a string value (decision 153).
+    /// field rule's name, or a secret name that hides its value (decisions
+    /// 153 and 195).
     fn mask_params(&self, sql: &str, params: &mut [Value], secrets: &mut Secrets) {
         let field = |name: &str| {
             self.names
@@ -232,10 +233,13 @@ impl Redactor {
                 .any(|rule| rule.eq_ignore_ascii_case(name))
         };
         for (index, column) in sql::param_names(sql) {
-            if let Some(param) = params.get_mut(index)
-                && (field(column) || (is_secret_name(column) && param.is_string()))
-            {
+            let Some(param) = params.get_mut(index) else {
+                continue;
+            };
+            if field(column) {
                 self.mask_value(param, secrets);
+            } else if is_secret_name(column) && hides(column, param) {
+                self.mask_secret(param, secrets);
             }
         }
     }
@@ -286,7 +290,7 @@ impl Redactor {
         for path in &self.rules.fields {
             path.visit_mut(value, &mut |found| self.mask_subject(found, secrets));
         }
-        secret_strings(value, false, &mut |found| self.mask_value(found, secrets));
+        secret_strings(value, None, &mut |found| self.mask_secret(found, secrets));
         self.mask_json_texts(value, secrets);
     }
 
@@ -345,6 +349,15 @@ impl Redactor {
         secrets.subjects.extend(hex.map(str::to_owned));
     }
 
+    /// Masks a value under a secret name. A card number such as `12` or
+    /// `2030` is masked in place only: its scrub would mask dates and IDs.
+    fn mask_secret(&self, value: &mut Value, secrets: &mut Secrets) {
+        match value {
+            Value::Number(number) => *value = Value::String(self.mask(&number.to_string())),
+            _ => self.mask_value(value, secrets),
+        }
+    }
+
     fn mask_value(&self, value: &mut Value, secrets: &mut Secrets) {
         let text = match &*value {
             Value::String(text) if secrets.random.contains(text) => return,
@@ -394,18 +407,23 @@ fn header_secrets(name: &str, value: &str) -> Vec<String> {
     parts.into_iter().filter(kept).map(str::to_owned).collect()
 }
 
-/// Calls `visit` with each string under a secret name, at any depth.
-/// Numbers and booleans stay: they hold no credential (`max_tokens`), and an
-/// app computes with them.
-fn secret_strings(value: &mut Value, inside: bool, visit: &mut dyn FnMut(&mut Value)) {
+/// True when the secret name `name` hides `value`. Other numbers and booleans
+/// stay: they hold no credential (`max_tokens`), and an app computes with them.
+fn hides(name: &str, value: &Value) -> bool {
+    value.is_string() || (value.is_number() && is_card_name(name))
+}
+
+/// Calls `visit` with each value that the nearest secret name above it hides.
+fn secret_strings(value: &mut Value, inside: Option<&str>, visit: &mut dyn FnMut(&mut Value)) {
     match value {
         Value::Object(map) => map.iter_mut().for_each(|(key, child)| {
-            secret_strings(child, inside || is_secret_name(key), visit);
+            let name = Some(key.as_str()).filter(|key| is_secret_name(key));
+            secret_strings(child, name.or(inside), visit);
         }),
         Value::Array(items) => items
             .iter_mut()
             .for_each(|item| secret_strings(item, inside, visit)),
-        Value::String(_) if inside => visit(value),
+        leaf if inside.is_some_and(|name| hides(name, leaf)) => visit(leaf),
         _ => {}
     }
 }

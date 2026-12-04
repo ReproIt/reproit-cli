@@ -205,6 +205,10 @@ impl Journaled {
                 patterns.insert(pattern, Found::Name);
             }
         }
+        // `exp` as a word of a secret name. `expi` would find each `expires`.
+        for end in ["\"", "=", "]", "_", "-", ".", "%", "m", "y", "iry"] {
+            patterns.insert(format!("exp{end}"), Found::Name);
+        }
         Journaled {
             patterns,
             secrets: HashMap::new(),
@@ -787,6 +791,44 @@ mod tests {
         );
         let out = redactor.journal(row.as_bytes(), false).unwrap();
         assert!(!std::str::from_utf8(&out).unwrap().contains("hunter2-pw"));
+    }
+
+    /// Regression (trial 15): the scan finds each card expiry and CVC name
+    /// with no forced parse, in a JSON body, a query, and a form body. Only a
+    /// CVC or an expiry month or year hides a number.
+    #[test]
+    fn journal_records_lose_card_expiry_and_cvc() {
+        let redactor = redactor();
+        for name in [
+            "exp",
+            "expiry",
+            "exp_month",
+            "exp_year",
+            "cvc",
+            "cvv",
+            "cvv2",
+            "cardExp",
+        ] {
+            let begin = json!({"t": "begin", "id": "h1", "name": "POST /pay", "parent": null,
+                "input": {"kind": "http", "input": {"method": "POST",
+                "path": format!("/pay?{name}=0130"), "headers": [], "body": {"encoding": "json",
+                "value": {"card": {name: "12/30", "n": {name: 2031}}}}}}});
+            let form = effect(
+                "http",
+                json!({"method": "POST", "url": "https://pay.test/v1", "headers": [],
+                    "body": {"encoding": "text", "text": format!("card%5B{name}%5D=0230")}}),
+                json!({"ok": {"status": 200, "headers": [], "body": {"encoding": "empty"}}}),
+            );
+            for record in [begin.to_string(), form] {
+                let out = redactor.journal(record.as_bytes(), false).unwrap();
+                let out = std::str::from_utf8(&out).unwrap();
+                for clear in ["0130", "12/30", "0230"] {
+                    assert!(!out.contains(clear), "{name} {clear}: {out}");
+                }
+                let card = reproit_record::effect::is_card_name(name);
+                assert!(!card || !out.contains("2031"), "{name}: {out}");
+            }
+        }
     }
 
     #[test]

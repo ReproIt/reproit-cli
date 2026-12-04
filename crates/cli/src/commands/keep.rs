@@ -889,4 +889,40 @@ mod tests {
         assert_eq!(change.before, Value::Null);
         assert!(is_masked(change.after.as_str().unwrap()), "{change:?}");
     }
+
+    /// Regression (trial 15): a kept check held the card expiry under
+    /// `card.exp` in clear, with no `[redact]` rule for it. Keep masks the
+    /// whole check again, and the default rules hide expiry and CVC.
+    #[test]
+    fn a_kept_check_holds_no_card_expiry_or_cvc() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let entry = std::fs::read_dir(root.join("todo-axum/reproit/kept")).unwrap();
+        let bytes = std::fs::read(entry.into_iter().next().unwrap().unwrap().path()).unwrap();
+        let mut capture = reproit_record::decode_capture(&bytes).unwrap();
+        let card = serde_json::json!({"card": {"number": "4242424242424242", "exp": "12/30",
+            "exp_month": 12, "exp_year": 2030, "cvc": "123", "cvv2": "9876"}});
+        capture.target.input = reproit_record::Input::Http {
+            method: "POST".into(),
+            path: "/orders".into(),
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: Body::Json { value: card },
+        };
+        let mut masked = redact_stored(&capture, &example_redactor("todo-axum")).unwrap();
+        audit(&mut masked, &example_redactor("todo-axum"));
+        let reproit_record::Input::Http { body, .. } = &masked.target.input else {
+            panic!("http input expected");
+        };
+        let Body::Json { value } = body else {
+            panic!("json body expected: {body:?}");
+        };
+        for field in ["number", "exp", "exp_month", "exp_year", "cvc", "cvv2"] {
+            let stored = &value["card"][field];
+            assert!(stored.as_str().is_some_and(is_masked), "{field}: {value}");
+        }
+        let text = serde_json::to_string(&masked).unwrap();
+        for clear in ["12/30", "4242424242424242"] {
+            assert!(!text.contains(clear), "{clear}: {text}");
+        }
+        assert_eq!(findings(&masked).unwrap(), Vec::<String>::new());
+    }
 }
