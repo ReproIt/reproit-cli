@@ -4408,3 +4408,103 @@ for each.
       - Windows: the SDK finds no function name for a panic frame
         (`a_moved_line_keeps_the_function_and_the_group`), so Rust error
         groups on Windows have no function. Also at step 13.
+193. **The size ceiling (owner's decision).** The budget of 11,500 lines is
+    replaced by a hard ceiling: record, engine, and the CLI at most 21,000
+    lines, by the count of decision 192. A later feature fits under the
+    ceiling or removes code. Four parts of the decision 192 list are
+    removed. Every other part stays.
+    - **`reproit run`.** The supervisor, its command, `supervise/`,
+      `commands/run.rs`, and `tests/run.rs` are removed (CLI -359, engine
+      -82). A crash is uploaded at the next start from the journal, so the
+      deploy needs a restart policy and a journal on a kept volume. The SDK
+      memory watch now runs whenever a cgroup v2 limit exists. A crash
+      found at the next start is `crashed:unknown`, because only the
+      supervisor saw the exit kind. Sealed crash objects, the crash limit
+      file, and `REPROIT_JOURNAL_KEY` stay, because the next start uses
+      them. The npm launcher no longer starts the app when the CLI package
+      is missing. `examples/crash.sh` tests the restart path, with a
+      `docker kill` during a request and of an idle app.
+    - **Pressure captures are durable before the mark.** Without the
+      supervisor, the SDK memory watch is the only report of an
+      out-of-memory kill. It wrote the pressure mark in the journal before
+      the capture left memory, so a kill between the two lost the capture,
+      and the mark stopped the next start from reporting it (1 of 3
+      `crash-k8s.sh` runs of `todo-express`). The capture now goes to the
+      spool first (a temporary file, then a rename), and the mark follows.
+      A kill between the two can give the operation twice, never zero
+      times. Test: `a_kill_after_the_pressure_mark_still_reports_the_operation`.
+      `crash-k8s.sh` on the DGX: 6 of 6 runs gave exactly one capture.
+    - **The plain journal format.** A journal with the old `RPITJNL1` magic
+      is refused at the header. A live scan skips it, and a scan of ended
+      processes deletes it, because its records are plain JSON and no key
+      turns them into crashes.
+    - **`keep --file`** is removed. `--route`, `--set`, and `--answer`
+      stay.
+    - **`fix --set` takes a JSON pointer**, with the parser of `keep --set`:
+      `reproit fix <id> --set '/target/effects/0/result={"ok":...}'`. The
+      number is the position in the `effects` array, not `seq`. `fix` edits
+      the capture before replay, so the effect override path of the matcher
+      is removed. This closes the flag name item of decision 191.
+194. **Trust and first use (owner's decision).** Four parts, so that a team
+    can judge the data risk and try the product with no cloud.
+    - **`docs/security.md`** (150 lines, linked from "What leaves your
+      server" in the README): what a capture holds, the data flow, custody,
+      rotation, and loss of the seal key and the mask key, the least sink
+      permissions, the upload failure policy with its bounds (a queue of 16
+      captures or 32 MiB, 3 tries, a 3 s connect and 30 s request timeout,
+      a 64 MiB spool, a 5 s drain), and deletion. A new mask key does not
+      change the error groups. A kept check compares masks exactly only
+      with its own mask key ID. `remove --subject` finds only data masked
+      with the key it is given. A capture sealed with a lost key cannot be
+      opened, so `remove` cannot delete it, and it expires with the sink
+      lifecycle rule.
+    - **`reproit init --rotate-key`** makes a new seal key pair, writes the
+      new public key in `[sink] public_key` (one key, the newest, so the SDK
+      seals only with it), and prints the new private key once. It does not
+      change the mask key. `REPROIT_PRIVATE_KEY` can hold up to 16 private
+      keys, separated by white space, and every reader of sealed data
+      (captures, crash objects, journal record keys, `init --check`) opens
+      with any of them. An invalid entry is named by its position, never by
+      its value. Tests: `a_capture_opens_with_any_key_of_a_rotation` and
+      `an_old_capture_opens_after_the_key_rotates`, which runs the real
+      command. The TS SDK seals through the engine, so it needed no change.
+      The CLI has one lint exception, `struct_excessive_bools` on
+      `init::Args`, because each bool is a flag.
+    - **The README quickstart** replaces "First capture".
+      `examples/quickstart` is a one-route Axum app on Postgres in Docker,
+      with one planted bug: the `LEGACY` coupon has a null discount, and the
+      route unwraps it. The steps use a `dir` sink, then `bugs`, `fix`
+      (`still_fails (recorded)`), a one-line fix, `fix` (`fixed
+      (recorded)`), `keep`, and a passing `check`.
+      `examples/quickstart-test.sh` takes the shell blocks between the
+      `quickstart` markers of the README and runs them in one shell, with
+      no copy of the commands. `todo-axum` was not used, because its kept
+      checks of planted bugs still fail by design. The test found a defect:
+      `init` ran clippy in a copy of the crate only, which fails for a
+      member that inherits fields from its workspace. `init` now copies the
+      whole workspace and runs clippy on the member
+      (`a_member_span_is_read_from_the_member`).
+    - **Each verdict says how it was proven:** `fixed (recorded)`, `fixed
+      (seeded)`, `fixed (2 answered calls: a, b)`, and `fixed (seeded, 2
+      answered calls: ...)`, in `fix`, `keep`, and `check` text. JSON and
+      MCP keep the bare enum, with the `seeded` and `answered` fields
+      beside it. `keep` always printed a seeded verdict as not seeded. It
+      now has a `seeded` field. Test: `every_verdict_says_how_it_was_proven`.
+    - **Step 14, Windows.** The 4 failures of decision 192 are fixed:
+      - `a_check_that_cannot_run_does_not_stop_the_others`: the test was
+        wrong for Windows, where seeded replay is `unsupported` (decision
+        97). It now checks that verdict on Windows.
+      - `a_journal_on_disk_is_sealed_and_opens_only_with_its_key`: the test
+        read the live journal through a second handle. It now reads through
+        `Journal::view`, as the product does (decision 75), and then reads
+        the file by path after the journal is closed.
+      - `tls_errors_and_sas_tokens_stay_out_of_the_text`: the fake server
+        closed with the TLS hello unread, so Windows reset the connection.
+        The server now reads before it closes. The SAS assertions now run
+        on Windows too.
+      - `a_moved_line_keeps_the_function_and_the_group`: a product defect.
+        MSVC debug info has no column, so the location parser took the
+        line as the column and found no function. The column is now
+        optional, and the MSVC forms `closure$0`, `async_fn$0`, and
+        generic arguments are removed, so Rust error groups on Windows
+        have the function (`a_windows_trace_is_read_by_file_and_line`).
