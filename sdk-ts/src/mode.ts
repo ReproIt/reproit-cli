@@ -114,9 +114,9 @@ export function init(revision: string): Mode {
   if (startup) return mode;
   process.env.REPROIT_NODE_VERSION = process.versions.node;
   if (addonError !== undefined) {
-    // Replay fails closed. Elsewhere the app runs, with no hooks.
+    // Replay fails closed. Elsewhere the app runs, with no hooks, and
+    // engine.ts has printed the error.
     if (process.env.REPROIT_MODE === "replay") throw new Error(addonError);
-    console.warn(`reproit: ${addonError} Until then, nothing is recorded.`);
     return mode;
   }
   mode = native.init(revision, SDK_VERSION) as Mode;
