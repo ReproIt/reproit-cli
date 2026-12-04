@@ -1,13 +1,22 @@
 //! Memory: the journal mapping, the peak memory of this process, and the
-//! cgroup v2 memory files on Linux. The operating system calls here are the
-//! only unsafe code in the engine.
+//! cgroup v2 memory files on Linux with their pressure episodes. The
+//! operating system calls here are the only unsafe code in the engine.
 
 #![allow(unsafe_code)]
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use memmap2::MmapMut;
+use reproit_record::limits::MEMORY_PRESSURE_PERCENT;
+
+use crate::journal::Memory;
+
+/// Each read of `memory.current` makes the kernel flush per-CPU counters,
+/// about 150 us of CPU on a 20-core host. Every 50 ms costs about 0.35%
+/// of one core and still sees growth of 1 GiB/s within 50 MiB.
+pub const MEMORY_POLL: Duration = Duration::from_millis(50);
 
 pub fn map(file: &File) -> std::io::Result<MmapMut> {
     // SAFETY: the file is created and locked by this process, and no other
@@ -211,9 +220,87 @@ fn group_dir(membership: &str, mounts: &str) -> Option<PathBuf> {
     Some(Path::new(mount_point).join(relative.trim_start_matches('/')))
 }
 
+/// Memory pressure episodes. One starts when cgroup memory use reaches the
+/// threshold, and the next can start only after use falls below it again.
+pub struct Pressure {
+    limit_bytes: u64,
+    above: bool,
+    pub peak_bytes: u64,
+}
+
+impl Pressure {
+    pub fn new(limit_bytes: u64) -> Pressure {
+        Pressure {
+            limit_bytes,
+            above: false,
+            peak_bytes: 0,
+        }
+    }
+
+    /// Records one reading. True when it starts a new episode.
+    pub fn observe(&mut self, current_bytes: u64) -> bool {
+        self.peak_bytes = self.peak_bytes.max(current_bytes);
+        let reached = u128::from(current_bytes) * 100
+            >= u128::from(self.limit_bytes) * u128::from(MEMORY_PRESSURE_PERCENT);
+        let starts = reached && !self.above;
+        self.above = reached;
+        starts
+    }
+}
+
+/// Reads memory use every `MEMORY_POLL` until `wait` gives a value, which it
+/// returns. `wait` waits at most the interval it gets. `on_pressure` runs
+/// once per pressure episode. `reproit run` and the SDKs both watch here.
+pub fn watch<T>(
+    group: &Cgroup,
+    pressure: &mut Pressure,
+    mut wait: impl FnMut(Duration) -> Option<T>,
+    mut on_pressure: impl FnMut(Memory),
+) -> T {
+    loop {
+        if let Some(ended) = wait(MEMORY_POLL) {
+            return ended;
+        }
+        let current = group.current_bytes();
+        if current.is_some_and(|bytes| pressure.observe(bytes)) {
+            on_pressure(Memory {
+                limit_bytes: group.limit_bytes(),
+                peak_bytes: Some(pressure.peak_bytes),
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pressure_starts_at_exactly_ninety_percent() {
+        assert_eq!(MEMORY_PRESSURE_PERCENT, 90);
+        let mut pressure = Pressure::new(1_000);
+        assert!(!pressure.observe(899));
+        assert!(pressure.observe(900));
+        assert_eq!(pressure.peak_bytes, 900);
+    }
+
+    #[test]
+    fn pressure_reports_once_per_episode() {
+        let mut pressure = Pressure::new(1_000);
+        assert!(pressure.observe(950));
+        assert!(!pressure.observe(999));
+        assert!(!pressure.observe(900));
+        assert!(!pressure.observe(899));
+        assert!(pressure.observe(901));
+        assert_eq!(pressure.peak_bytes, 999);
+    }
+
+    #[test]
+    fn pressure_at_the_largest_limit_does_not_overflow() {
+        let mut pressure = Pressure::new(u64::MAX);
+        assert!(!pressure.observe(u64::MAX / 10 * 8));
+        assert!(pressure.observe(u64::MAX));
+    }
 
     #[test]
     fn peak_memory_is_known() {

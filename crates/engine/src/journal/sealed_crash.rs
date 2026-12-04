@@ -63,6 +63,8 @@ struct Op<'a> {
     records: Vec<(usize, &'a [u8])>,
     bytes: usize,
     fatal: bool,
+    /// Reported for memory pressure (`Record::Pressure`), so not a crash.
+    pressure: bool,
 }
 
 impl<'a> Op<'a> {
@@ -112,6 +114,11 @@ impl<'a> Walk<'a> {
                         op.fatal |= frame.kind == Kind::Fatal;
                     }
                 }
+                Kind::Pressure => {
+                    if let Some(op) = walk.open.get_mut(token) {
+                        op.pressure = true;
+                    }
+                }
                 Kind::End => {
                     if let Some(mut op) = walk.open.remove(token) {
                         op.push(index, record);
@@ -157,6 +164,7 @@ pub(crate) fn objects(bytes: &[u8], recorder: &Recorder) -> Option<Vec<(String, 
     let mut targets: Vec<_> = (walk.order.iter())
         .filter(|token| !frame::is_task(token))
         .filter_map(|token| Some((*token, walk.open.get(token)?)))
+        .filter(|(_, op)| !op.pressure)
         .collect();
     let any_fatal = targets.iter().any(|(_, op)| op.fatal);
     targets.retain(|(_, op)| !any_fatal || op.fatal);

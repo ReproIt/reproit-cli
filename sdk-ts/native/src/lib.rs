@@ -103,6 +103,7 @@ pub fn init(revision: String, version: String) -> Result<String> {
         if let Some(recorder) = recorder() {
             guarded(|| {
                 recorder.watch_wanted();
+                recorder.watch_memory();
                 Ok(())
             });
         }

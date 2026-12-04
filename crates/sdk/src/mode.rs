@@ -198,6 +198,7 @@ pub fn init_with_revision(revision: &str) {
         let recorder: &'static Recorder = recorder;
         guarded(|| recorder.watch_wanted());
         guarded(|| recorder.watch_captures());
+        guarded(|| recorder.watch_memory());
         guarded(|| {
             recorder.begin(
                 startup.id.clone(),

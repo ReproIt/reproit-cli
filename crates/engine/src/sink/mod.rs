@@ -207,6 +207,25 @@ impl Store {
         keys.sort();
         Ok(keys)
     }
+
+    /// Deletes at most `most` captures of a local store that were captured
+    /// before `cutoff_ms`, and returns how many. The app cannot open a sealed
+    /// capture, so the time comes from its ID (`Recorder::capture_id`). The
+    /// other kinds expire through their bucket rules (`reproit init`).
+    pub fn delete_expired(&self, cutoff_ms: u64, most: usize) -> usize {
+        if !matches!(self, Store::Local(_)) {
+            return 0;
+        }
+        let captured_ms = |key: &str| key.split('-').nth(1)?.parse::<u64>().ok();
+        let keys = self.list("captures/").unwrap_or_default();
+        let expired = keys
+            .iter()
+            .filter(|key| captured_ms(key).is_some_and(|at| at < cutoff_ms));
+        expired
+            .take(most)
+            .filter(|key| self.delete(key).is_ok())
+            .count()
+    }
 }
 
 impl RemoteStore {
@@ -358,6 +377,26 @@ mod tests {
         assert_eq!(store.get("captures/a.json").unwrap(), None);
         assert!(store.put("../x.json", b"{}").is_err());
         assert!(store.put("captures/../../x.json", b"{}").is_err());
+    }
+
+    /// Step 14: the app deletes expired captures of a `dir` sink at start,
+    /// at most `most` each time. A capture at the cutoff stays.
+    #[test]
+    fn expired_captures_go_at_and_beyond_the_cutoff_within_the_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::Local(dir.path().to_path_buf());
+        let names = ["f-999-0a", "s-500-1b", "f-1000-2c", "s-2000-3d", "other"];
+        for name in names {
+            store.put(&format!("captures/{name}.json"), b"{}").unwrap();
+        }
+        assert_eq!(store.delete_expired(1000, 1), 1);
+        assert_eq!(store.delete_expired(1000, 10), 1);
+        assert_eq!(store.delete_expired(1000, 10), 0);
+        let left = ["captures/f-1000-2c.json", "captures/other.json"];
+        assert_eq!(
+            store.list("captures/").unwrap(),
+            [left[0], left[1], "captures/s-2000-3d.json"]
+        );
     }
 
     #[test]
