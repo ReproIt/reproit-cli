@@ -67,8 +67,8 @@ fn send(port: u16, request: &str) {
     }
 }
 
-fn login_request(email: &str, fail: bool) -> String {
-    let body = format!("{{\"email\":\"{email}\",\"fail\":{fail}}}");
+fn login_request(field: &str, value: &str, fail: bool) -> String {
+    let body = format!("{{\"{field}\":\"{value}\",\"fail\":{fail}}}");
     format!(
         "POST /login HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\n\
          content-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -76,11 +76,12 @@ fn login_request(email: &str, fail: bool) -> String {
     )
 }
 
-/// Runs one app process that sends `logins` (email, fail) and ends cleanly,
-/// so the upload queue drains into the sink. Each login uploads a capture,
-/// and the next login waits for it: the response can reach the client
-/// before the operation ends, and only an ended operation is in the prefix.
-fn record(dir: &Path, key: Option<&str>, logins: &[(&str, bool)]) {
+/// Runs one app process that sends `logins` (body field, value, fail) and
+/// ends cleanly, so the upload queue drains into the sink. Each login
+/// uploads a capture, and the next login waits for it: the response can
+/// reach the client before the operation ends, and only an ended operation
+/// is in the prefix.
+fn record(dir: &Path, key: Option<&str>, logins: &[(&str, &str, bool)]) {
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -101,12 +102,12 @@ fn record(dir: &Path, key: Option<&str>, logins: &[(&str, bool)]) {
         command.env("REPROIT_REDACT_KEY", key);
     }
     let mut app = command.spawn().unwrap();
-    for (email, fail) in logins {
+    for (field, value, fail) in logins {
         let count = stored(dir).len();
-        send(port, &login_request(email, *fail));
+        send(port, &login_request(field, value, *fail));
         let deadline = Instant::now() + DEADLINE;
         while stored(dir).len() == count {
-            assert!(Instant::now() < deadline, "no capture of {email}");
+            assert!(Instant::now() < deadline, "no capture of {value}");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -178,23 +179,81 @@ fn now_ms() -> u64 {
     u64::try_from(elapsed.as_millis()).unwrap()
 }
 
-#[test]
-fn remove_subject_deletes_every_capture_that_holds_the_person_and_no_other() {
-    let project = tempfile::tempdir().unwrap();
-    let dir = project.path();
+fn write_config(dir: &Path) {
     let config = format!(
         "[app]\nstart = \"x\"\n\n[sink]\nkind = \"dir\"\nurl = \"sink\"\npublic_key = \"{}\"\n\n\
          [redact]\nfields = [\"$.email\"]\n",
         SEAL.0
     );
     std::fs::write(dir.join("reproit.toml"), config).unwrap();
+}
+
+/// Decision 196: an email or a phone number in free text, which no field
+/// rule names, is a subject. `remove --subject` finds it by the value the
+/// user types, in another case or format. A field-rule value still works.
+#[test]
+fn remove_subject_finds_emails_and_phone_numbers_in_free_text() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    write_config(dir);
+    // One person in each process, so the captures of a process are the
+    // captures of its person.
+    let people = [
+        ("note", "please mail erin@corp.io today", "Erin@Corp.io"),
+        ("note", "call me on +1 (212) 555-0199", "212.555.0199"),
+        ("email", "frank@corp.io", "frank@corp.io"),
+    ];
+    let mut windows = Vec::new();
+    for (field, value, _) in people {
+        let start_ms = now_ms();
+        record(dir, Some(KEY), &[(field, value, true)]);
+        windows.push(start_ms..=now_ms());
+    }
+    let all = stored(dir);
+    for (key, capture) in &all {
+        let text =
+            String::from_utf8_lossy(&reproit_record::encode_capture(capture).unwrap()).into_owned();
+        for raw in ["erin@corp.io", "555-0199", "frank@corp.io"] {
+            assert!(!text.contains(raw), "{raw} in {key}");
+        }
+    }
+    let mut removed_count = 0;
+    for ((_, _, typed), window) in people.iter().zip(&windows) {
+        let before = stored(dir);
+        let mut expected: Vec<String> = (before.iter())
+            .filter(|(_, c)| window.contains(&c.captured_at_ms))
+            .map(|(key, _)| key.clone())
+            .collect();
+        assert!(!expected.is_empty(), "{typed}");
+        expected.sort();
+        let report = json(&reproit(dir, &["remove", "--subject", typed, "--json"]));
+        let keys = report["removed"].as_array().unwrap().iter();
+        let mut removed: Vec<String> = keys.map(|k| k.as_str().unwrap().to_owned()).collect();
+        removed.sort();
+        assert_eq!(removed, expected, "{typed}");
+        removed_count += removed.len();
+        let left = stored(dir);
+        assert_eq!(left.len(), before.len() - removed.len(), "{typed}");
+        assert!(!left.iter().any(|(_, c)| window.contains(&c.captured_at_ms)));
+    }
+    assert_eq!(removed_count, all.len(), "each capture held one person");
+}
+
+#[test]
+fn remove_subject_deletes_every_capture_that_holds_the_person_and_no_other() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    write_config(dir);
     // Alice's success is in the prefix of Bob's failure. Each process also
     // uploads the new success path of /quit, whose prefix holds the logins.
-    let logins = [("alice@corp.io", false), ("bob@corp.io", true)];
+    let logins = [
+        ("email", "alice@corp.io", false),
+        ("email", "bob@corp.io", true),
+    ];
     record(dir, Some(KEY), &logins);
     let first_run_end_ms = now_ms();
-    record(dir, Some(KEY), &[("carol@corp.io", true)]);
-    record(dir, None, &[("dave@corp.io", true)]);
+    record(dir, Some(KEY), &[("email", "carol@corp.io", true)]);
+    record(dir, None, &[("email", "dave@corp.io", true)]);
     let all = stored(dir);
     let first: Vec<&(String, Capture)> = (all.iter())
         .filter(|(_, c)| c.captured_at_ms <= first_run_end_ms)

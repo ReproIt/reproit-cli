@@ -277,7 +277,9 @@ captures at startup. Keys and sink access: [docs/security.md](docs/security.md).
 `reproit remove <id> --reason <text>` deletes a kept check.
 `reproit remove --subject alice@corp.io --dry-run` lists every capture and
 kept check that holds a person's masked value, and without `--dry-run`
-deletes them. It needs the server's `REPROIT_REDACT_KEY`.
+deletes them. The value can be a `[redact] fields` value, an email, or a
+phone number in any format, such as `+1 212 555 0199` or `(212) 555-0199`.
+It needs the server's `REPROIT_REDACT_KEY`.
 
 ## Limits
 

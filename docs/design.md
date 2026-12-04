@@ -377,9 +377,17 @@ Kept checks are plain JSON in git. `keep` protects them:
 ### Deletion
 
 - Each upload indexes the masked identities it holds under `subjects/`. A
-  subject is the mask of a field-rule value, an email, or a phone number.
+  subject is the mask of a field-rule value, an email, or a phone number,
+  also one that only the shape rules find in free text. A US SSN or a card
+  number that the shape rules mask is also a subject. The journal frame of a
+  record keeps the same masks in clear, so a sealed crash is in the index.
+  A capture holds at most 4,096 subjects. The SDK drops a capture with more.
+  A journal frame keeps the first 255 subjects of its record.
 - `reproit remove --subject <value>` deletes every capture in the index and
-  every kept check whose text holds the mask. `--dry-run` lists them.
+  every kept check whose text holds the mask. `--dry-run` lists them. The
+  value is masked as redaction masks it: an email is trimmed and lowercased,
+  and a phone number gets its normal form, so any case or format the shape
+  rules find gives the same mask.
 - A capture made with no `REPROIT_REDACT_KEY`, or with another key, is not in
   the index.
 
