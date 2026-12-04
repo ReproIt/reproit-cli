@@ -202,7 +202,13 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
             );
         }
     }
-    Ok(finish(dir, report, mask_key.as_deref(), json))
+    Ok(finish(
+        dir,
+        report,
+        private_key.as_deref(),
+        mask_key.as_deref(),
+        json,
+    ))
 }
 
 /// A new key pair in place of `[sink] public_key`. The SDK seals only to the
@@ -250,8 +256,14 @@ fn rotate_key(path: &Path, json: bool) -> Result<ExitCode, CliError> {
 
 /// Runs the checks, sets the lifecycle rule, and prints the server secret.
 /// A check that cannot run (no lockfile yet) is a note, not a failure.
-fn finish(dir: &Path, mut report: Value, mask_key: Option<&str>, json: bool) -> ExitCode {
-    let (check, failed) = coverage::check(dir, json).unwrap_or_else(|error| {
+fn finish(
+    dir: &Path,
+    mut report: Value,
+    new_key: Option<&str>,
+    mask_key: Option<&str>,
+    json: bool,
+) -> ExitCode {
+    let (check, failed) = coverage::check(dir, json, new_key).unwrap_or_else(|error| {
         let error = format!("{error}. Fix it, then run reproit init --check");
         (json!({ "error": error }), false)
     });
