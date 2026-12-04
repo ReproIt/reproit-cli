@@ -8,7 +8,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
-use reproit::sqlx::{PgPool, query_as, raw_sql};
+use reproit::sqlx::{PgPool, query_scalar, raw_sql};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tower_http::catch_panic::CatchPanicLayer;
@@ -25,23 +25,19 @@ struct PriceRequest {
     amount: i64,
 }
 
-/// The `LEGACY` coupon has a NULL discount.
-#[derive(Deserialize)]
-struct Coupon {
-    discount: Option<i64>,
-}
-
 async fn price(
     State(db): State<PgPool>,
     Json(body): Json<PriceRequest>,
 ) -> Result<Json<Value>, StatusCode> {
-    let coupon: Option<Coupon> = query_as("SELECT discount FROM coupons WHERE code = $1")
-        .bind(&body.code)
-        .fetch_optional(&db)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let coupon = coupon.ok_or(StatusCode::NOT_FOUND)?;
-    let discount = coupon.discount.unwrap(); // the planted bug
+    // The `LEGACY` coupon has a NULL discount.
+    let discount: Option<Option<i32>> =
+        query_scalar("SELECT discount FROM coupons WHERE code = $1")
+            .bind(&body.code)
+            .fetch_optional(&db)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let discount = discount.ok_or(StatusCode::NOT_FOUND)?;
+    let discount = i64::from(discount.unwrap()); // the planted bug
     let price = body.amount - body.amount * discount / 100;
     Ok(Json(json!({ "price": price })))
 }

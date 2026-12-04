@@ -56,13 +56,13 @@ async fn ship() -> (StatusCode, String) {
         return (StatusCode::SERVICE_UNAVAILABLE, "no database".into());
     };
     let sql = "SELECT shipping_cents FROM regions WHERE code = $1";
-    let region = reproit::sqlx::query_as::<_, Value>(sql).bind("EU");
-    let Ok(Some(region)) = region.fetch_optional(&pool).await else {
+    let cents = reproit::sqlx::query_scalar::<_, i32>(sql).bind("EU");
+    let Ok(Some(cents)) = cents.fetch_optional(&pool).await else {
         return (StatusCode::NOT_FOUND, "no region".into());
     };
     let charge = reproit::http::Client::new()
         .post("http://payments.test/charge")
-        .json(&json!({"cents": region["shipping_cents"]}))
+        .json(&json!({"cents": cents}))
         .send()
         .await;
     match charge {

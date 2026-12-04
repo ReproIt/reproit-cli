@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::routing::get;
+use reproit::sqlx::{PgRow, Row};
 use reproit_engine::matcher::Matcher;
 use reproit_engine::serve::{
     ENV_MODE, ENV_SEEDED_DATABASE, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS, ENV_SOCKET, ENV_TOKEN,
@@ -26,6 +27,7 @@ use reproit_engine::serve::{
 };
 use reproit_record::{Call, Capture, Input, Operation, OperationId, decode_capture};
 use serde_json::{Value, json};
+use sqlx::Column;
 
 /// A key pair made at run time, so no private key is committed.
 static KEYS: std::sync::LazyLock<(String, String)> =
@@ -62,12 +64,78 @@ struct State {
     redis: reproit::redis::Connection,
 }
 
+/// Each row as a JSON object. The columns here are `int8`, `int4`, or text.
 async fn rows(state: &State, sql: &str) -> Value {
-    let rows: Vec<Value> = reproit::sqlx::query_as::<_, Value>(sql)
+    let rows = reproit::sqlx::query(sql)
         .fetch_all(&state.pool)
         .await
         .unwrap();
-    json!(rows)
+    let cell = |row: &PgRow, index: usize| -> Value {
+        let int = row.try_get::<Option<i64>, _>(index).map(Value::from);
+        let int = int.or_else(|_| row.try_get::<Option<i32>, _>(index).map(Value::from));
+        int.unwrap_or_else(|_| row.get::<Option<String>, _>(index).into())
+    };
+    let object = |row: &PgRow| -> Value {
+        let columns = row.columns().iter().enumerate();
+        columns
+            .map(|(i, c)| (c.name().to_owned(), cell(row, i)))
+            .collect()
+    };
+    rows.iter().map(object).collect()
+}
+
+/// A null in the last column, so `Option` decodes both ways.
+const DECODE_SQL: &str = "SELECT id, title, CASE WHEN id = 1 THEN 7 END AS owner \
+    FROM todos WHERE id <= 2 ORDER BY id";
+const TYPES_SQL: &str = "SELECT true AS b, 1.5::float4 AS f, \
+    '2026-01-02T03:04:05.123456Z'::timestamptz AS t, \
+    'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid AS u, '{\"a\": [1]}'::jsonb AS j, \
+    'x'::varchar AS v, 3::int2 AS s, NULL::text AS n";
+
+#[derive(sqlx::FromRow)]
+struct Todo {
+    id: i64,
+    title: String,
+    owner: Option<i32>,
+}
+
+/// Decodes rows the ways `sqlx` code does: tuples, a `FromRow` struct, a
+/// scalar, and `Row::get` by index and by name.
+async fn decode(axum::extract::State(state): axum::extract::State<State>) -> axum::Json<Value> {
+    let pool = &state.pool;
+    let tuples = reproit::sqlx::query_as::<_, (i64, String, Option<i32>)>(DECODE_SQL)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    let structs = reproit::sqlx::query_as::<_, Todo>(DECODE_SQL)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    let structs: Vec<_> = structs
+        .into_iter()
+        .map(|t| (t.id, t.title, t.owner))
+        .collect();
+    let count: i64 = reproit::sqlx::query_scalar("SELECT count(*) FROM todos WHERE id <= $1")
+        .bind(2_i64)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let row = reproit::sqlx::query(TYPES_SQL)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let types = json!([
+        row.get::<bool, _>(0),
+        row.get::<f32, _>("f"),
+        row.get::<chrono::DateTime<chrono::Utc>, _>("t")
+            .to_rfc3339(),
+        row.get::<uuid::Uuid, _>("u").to_string(),
+        row.get::<Value, _>("j"),
+        row.get::<String, _>("v"),
+        row.try_get::<i16, _>(6).unwrap(),
+        row.get::<Option<String>, _>("n"),
+    ]);
+    axum::Json(json!({ "tuples": tuples, "structs": structs, "count": count, "types": types }))
 }
 
 async fn list(axum::extract::State(state): axum::extract::State<State>) -> axum::Json<Value> {
@@ -130,6 +198,7 @@ fn app() {
             .route("/join", get(join))
             .route("/cache", get(cache))
             .route("/wait", get(wait))
+            .route("/decode", get(decode))
             .with_state(State { pool, redis })
             .layer(reproit::Layer::new());
         let port: u16 = std::env::var("SEEDED_PORT").map_or(0, |port| port.parse().unwrap());
@@ -395,6 +464,11 @@ fn origins_then_seeded_replay() {
     write_config(dir.path(), "[app]\nstart = \"x\"\n");
     let captures = record(dir.path(), pg_port, redis_port);
     check_origins(&captures);
+    let decoded = captures
+        .iter()
+        .find(|c| c.target.name == "GET /decode")
+        .unwrap();
+    plain_replay(dir.path(), decoded);
 
     // A row that only the live database has.
     assert!(postgres.exec(&[
@@ -432,10 +506,10 @@ fn record(dir: &Path, pg_port: u16, redis_port: u16) -> Vec<Capture> {
             ("REDIS_URL", format!("redis://127.0.0.1:{redis_port}")),
         ],
     );
-    for path in ["/list", "/count", "/join", "/cache"] {
+    for path in ["/list", "/count", "/join", "/cache", "/decode"] {
         assert_eq!(get_status(port, path), 200, "{path}");
     }
-    let captures = wait_for_captures(dir, 4);
+    let captures = wait_for_captures(dir, 5);
     let _ = app.kill();
     let _ = app.wait();
     captures
@@ -502,4 +576,37 @@ fn seeded_replay(dir: &Path, list: &Capture, sockets: &Path, redis_socket: &Path
     assert_eq!(server.divergence_since(0), None);
     control.shutdown();
     let _ = app.wait();
+}
+
+/// Replays `/decode` from the capture alone: the rows come from the recording
+/// and decode to the values that the live rows gave (trial 15).
+fn plain_replay(dir: &Path, capture: &Capture) {
+    let expected = json!({
+        "tuples": [[1, "write", 7], [2, "test", null]],
+        "structs": [[1, "write", 7], [2, "test", null]],
+        "count": 2,
+        "types": [true, 1.5, "2026-01-02T03:04:05.123456+00:00",
+            "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", {"a": [1]}, "x", 3, null],
+    });
+    let recorded = serde_json::to_value(&capture.expected.body).unwrap();
+    assert_eq!(recorded["value"], expected, "record mode");
+    let socket = dir.join("plain.sock");
+    let server = ReplayServer::bind(&socket, "token".into(), Matcher::new(capture)).unwrap();
+    let mut app = spawn_app(
+        dir,
+        &[
+            (ENV_MODE, "replay".into()),
+            (ENV_SOCKET, socket.display().to_string()),
+            (ENV_TOKEN, "token".into()),
+        ],
+    );
+    let mut control = server.accept_control(Duration::from_secs(30)).unwrap();
+    let ran = control
+        .run(&capture.target, Duration::from_secs(20))
+        .unwrap();
+    control.shutdown();
+    let _ = app.wait();
+    assert_eq!(server.divergence_since(0), None);
+    let replayed = serde_json::to_value(&ran.outcome.body).unwrap();
+    assert_eq!(replayed["value"], expected, "replay");
 }
