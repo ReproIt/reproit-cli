@@ -1,11 +1,10 @@
-//! The port of `reproit keep`: `--route`, `--set`, and `--file` translate a
-//! check to a reworked API, and `--answer` fills in a call that replay
+//! The port of `reproit keep`: `--route` and `--set` translate a check
+//! to a reworked API, and `--answer` fills in a call that replay
 //! stopped at (decision 178). Changed calls get new call keys. The port is
 //! kept through `keep::expect` and `keep::finish` with every change stored,
 //! so the reviewer sees the translation. It does not shrink.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 
 use reproit_record::{Capture, PortChange, Ported, Verdict, decode_capture};
 use serde::{Deserialize, Serialize};
@@ -29,10 +28,6 @@ pub struct Edits {
     /// `/target/input/body/value/title="x"`.
     #[arg(long = "set")]
     pub set: Vec<String>,
-    /// Port: the whole edited capture as a JSON file.
-    #[arg(long)]
-    #[serde(skip)]
-    pub file: Option<PathBuf>,
     /// Answer the call where replay stopped: `--answer <call_key> <file>`.
     /// The file holds the result as a capture stores it, `{"ok": ...}` or
     /// `{"error": ...}`. An http call, an env read, and a database read
@@ -49,10 +44,9 @@ impl Edits {
         let Edits {
             routes,
             set,
-            file,
             answers,
         } = self;
-        !routes.is_empty() || !set.is_empty() || file.is_some() || !answers.is_empty()
+        !routes.is_empty() || !set.is_empty() || !answers.is_empty()
     }
 }
 
@@ -86,7 +80,7 @@ pub fn port_one(
 ) -> Result<PortReport, CliError> {
     let (original, source) = sink::load(replay.project, id)?;
     let before = serde_json::to_value(&original).map_err(|e| CliError::capture(id, e))?;
-    let mut ported = rebuild(&edited(&before, edits, id)?, id)?;
+    let mut ported = rebuild(&edited(&before, edits)?, id)?;
     let mut answers = answer::read(&edits.answers, &ported)?;
     if changes_of(&before, &ported).is_empty() && answers.is_empty() {
         return Err(CliError::Usage("the port changes nothing".into()));
@@ -122,16 +116,9 @@ pub fn port_one(
     })
 }
 
-/// The capture as JSON with the file, the route renames, and the `--set`
-/// values.
-fn edited(before: &Value, edits: &Edits, id: &str) -> Result<Value, CliError> {
-    let mut after = match &edits.file {
-        Some(path) => {
-            let text = std::fs::read(path).map_err(|e| CliError::io(path.display(), &e))?;
-            serde_json::from_slice(&text).map_err(|e| CliError::capture(id, e))?
-        }
-        None => before.clone(),
-    };
+/// The capture as JSON with the route renames and the `--set` values.
+fn edited(before: &Value, edits: &Edits) -> Result<Value, CliError> {
+    let mut after = before.clone();
     for rename in &edits.routes {
         rename_route(&mut after, rename)?;
     }
@@ -145,12 +132,7 @@ fn edited(before: &Value, edits: &Edits, id: &str) -> Result<Value, CliError> {
 
 /// The keep command as given, so the printed one adds only the next answer.
 fn command(id: &str, edits: &Edits, flags: &ReplayFlags) -> String {
-    let file = edits
-        .file
-        .as_ref()
-        .map(|file| file.to_string_lossy().into_owned());
-    let named = (file.iter().map(|file| ("--file", file)))
-        .chain(edits.routes.iter().map(|route| ("--route", route)))
+    let named = (edits.routes.iter().map(|route| ("--route", route)))
         .chain(edits.set.iter().map(|set| ("--set", set)));
     answer::repeated("keep", id, flags, named, &edits.answers)
 }
@@ -276,7 +258,6 @@ mod tests {
             routes: vec!["/todos=/tasks".into()],
             set: vec!["/target/input/body/value/title=\"a b\"".into()],
             answers: vec!["sha256:aa".into(), "paid answer.json".into()],
-            ..Edits::default()
         };
         let flags = ReplayFlags {
             no_sandbox: true,

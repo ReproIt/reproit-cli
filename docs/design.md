@@ -680,9 +680,9 @@ After a large API rework, some kept checks no longer apply.
 - **Porting:** flags of `reproit keep <id>` let a developer or agent rewrite
   the input and remap recorded calls to the new API, then replay it:
   `--route` renames a path prefix in every recorded request, `--set` changes
-  one JSON pointer in the capture, `--file` gives the whole edited capture,
-  and `--answer` fills in a call where replay stopped. The ported check
-  stores a diff to the original, so the reviewer sees the translation.
+  one JSON pointer in the capture, and `--answer` fills in a call where
+  replay stopped. The ported check stores a diff to the original, so the
+  reviewer sees the translation.
 - **Expiry:** a check that stays `stale` for more than 50 commits fails the
   check until it is ported or removed with `reproit remove <id> --reason`.
 
@@ -994,7 +994,7 @@ All limits are explicit and tested at the boundary. Initial values:
   lost, only bucket tools delete it (decision 166).
 - On macOS the app can run on after a `SIGKILL` of the supervisor
   (decision 171).
-- A check that `keep` ports (`--route`, `--set`, `--file`, or `--answer`)
+- A check that `keep` ports (`--route`, `--set`, or `--answer`)
   is not shrunk. Run `reproit keep` on it again (decision 185).
 
 ## Cloud

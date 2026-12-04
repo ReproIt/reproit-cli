@@ -59,7 +59,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let replay = args.replay.prepare(&project)?;
     if args.edits.any() {
         let [id] = args.ids.as_slice() else {
-            let usage = "--route, --set, --file, and --answer port one capture ID";
+            let usage = "--route, --set, and --answer port one capture ID";
             return Err(CliError::Usage(usage.into()));
         };
         let report = port::port_one(&replay, id, &args.edits, &args.replay)?;
