@@ -25,9 +25,12 @@ const DEADLINE: Duration = Duration::from_secs(30);
 
 /// Fails before the fix. The fix charges the card first, a call that the
 /// capture never recorded. The fix is a file, so replay of the same binary
-/// runs the new code.
+/// runs the new code. A shop named `closed` refuses the order, which lets
+/// `fix --set` change the replayed result.
 async fn order() -> (StatusCode, &'static str) {
-    let _ = reproit::env::var("SHOP_NAME");
+    if reproit::env::var("SHOP_NAME").is_ok_and(|name| name == "closed") {
+        return (StatusCode::SERVICE_UNAVAILABLE, "closed");
+    }
     if !Path::new("fixed").exists() {
         return (StatusCode::INTERNAL_SERVER_ERROR, "no payment");
     }
@@ -363,6 +366,37 @@ fn fix_names_the_stop_and_replays_with_the_answer() {
         "{shown}"
     );
     assert!(!dir.join("reproit/kept").exists(), "fix keeps nothing");
+}
+
+/// `fix --set` takes a JSON pointer into the capture, as `keep --set` does,
+/// and replay returns the new effect result.
+#[test]
+fn fix_set_changes_a_recorded_result() {
+    let (project, id) = recorded_failure("/orders", "");
+    let dir = project.path();
+    let capture = captures(dir).into_iter().find(|c| c.id.as_str() == id);
+    let effects = capture.unwrap().target.effects;
+    let env = effects.iter().position(|e| e.kind().as_str() == "env");
+    let set = format!(
+        "/target/effects/{}/result={{\"ok\":{{\"value\":\"closed\"}}}}",
+        env.unwrap()
+    );
+    let verdict = |args: &[&str]| {
+        let fixed = reproit(
+            dir,
+            &[&["fix", &id, "--no-sandbox", "--json"], args].concat(),
+        );
+        assert!(fixed.status.success(), "{}", text(&fixed));
+        let report: Value = serde_json::from_slice(&fixed.stdout).unwrap();
+        report["verdict"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(verdict(&[]), "still_fails");
+    assert_eq!(verdict(&["--set", &set]), "different_failure");
+    let missing = reproit(
+        dir,
+        &["fix", &id, "--no-sandbox", "--set", "/target/nothing=1"],
+    );
+    assert_eq!(missing.status.code(), Some(2), "{}", text(&missing));
 }
 
 /// Regression (trial 11): `port` wrote a check with no secret scan of the

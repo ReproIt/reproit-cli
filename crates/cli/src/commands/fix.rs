@@ -8,14 +8,13 @@ use std::process::ExitCode;
 use reproit_engine::compare::{Comparison, ReplayEnd};
 use reproit_engine::diff::{Diff, DiffError, diff_failure, diff_identity};
 use reproit_record::config::shell_split;
-use reproit_record::{Capture, CaptureId, OperationId, Verdict};
+use reproit_record::{Capture, CaptureId, Verdict};
 use serde::Serialize;
-use serde_json::Value;
 
 use crate::answer::{self, Answer, Stop};
-use crate::app::{self, Override, Replay, ReplayFlags};
+use crate::app::{self, Replay, ReplayFlags};
 use crate::commands::check::{self, Decided};
-use crate::commands::print;
+use crate::commands::{port, print};
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
@@ -31,7 +30,8 @@ pub struct Args {
     /// same flags to save the check.
     #[arg(long = "answer", num_args = 2, value_names = ["CALL_KEY", "FILE"])]
     pub answers: Vec<String>,
-    /// Change one recorded effect: `effect.<seq>.result=<json>`.
+    /// Change one value of the capture before replay, as `keep --set` does:
+    /// `<json pointer>=<json>`, for example `/target/effects/0/result={"ok":1}`.
     #[arg(long = "set")]
     pub set: Vec<String>,
     /// Start the app under a debugger, or `node --inspect` for Node.js.
@@ -89,8 +89,8 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
 
 pub fn fix_one(replay: &mut Replay, args: &Args) -> Result<FixReport, CliError> {
     let id = CaptureId::try_from(args.id.clone()).map_err(CliError::Usage)?;
-    let (mut capture, _) = sink::load(replay.project, id.as_str())?;
-    replay.overrides = parse_overrides(&args.set, &capture.target.id)?;
+    let (capture, _) = sink::load(replay.project, id.as_str())?;
+    let mut capture = port::with_set(capture, &args.set)?;
     attach_debugger(replay, args)?;
     let mut answers = answer::read(&args.answers, &capture)?;
     let (end, Comparison { verdict, detail }, seeded) =
@@ -204,58 +204,4 @@ fn debugger() -> Result<Vec<String>, CliError> {
         _ => ["gdb", "--args"],
     };
     Ok(wrapper.map(str::to_owned).to_vec())
-}
-
-/// Each `effect.<seq>.result=<json>`, or `<operation>.effect.<seq>.result=<json>`.
-pub fn parse_overrides(set: &[String], target: &OperationId) -> Result<Vec<Override>, CliError> {
-    const FORM: &str = "effect.<seq>.result=<json>";
-    let parse = |text: &String| {
-        let (path, result) = split_set(text, FORM)?;
-        let (operation, rest) = match path.rsplit_once(".effect.") {
-            Some((operation, rest)) => (OperationId::try_from(operation.to_owned()), Some(rest)),
-            None => (Ok(target.clone()), path.strip_prefix("effect.")),
-        };
-        let operation = operation.map_err(CliError::Usage)?;
-        let seq = rest.and_then(|rest| rest.strip_suffix(".result")?.parse::<u32>().ok());
-        let seq = seq.ok_or_else(|| set_error(text, &format!("expected {FORM}")))?;
-        Ok((operation, seq, result))
-    };
-    set.iter().map(parse).collect()
-}
-
-fn set_error(text: &str, why: &str) -> CliError {
-    CliError::Usage(format!("--set {text:?}: {why}"))
-}
-
-/// Splits a `--set` value at `=` and reads the JSON after it. `form` is the
-/// expected shape, for the error.
-pub fn split_set<'a>(text: &'a str, form: &str) -> Result<(&'a str, Value), CliError> {
-    let (path, json) = text
-        .split_once('=')
-        .ok_or_else(|| set_error(text, &format!("expected {form}")))?;
-    let value = serde_json::from_str(json);
-    let value = value.map_err(|e| set_error(text, &format!("the value is not JSON: {e}")))?;
-    Ok((path, value))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn overrides_parse() {
-        let target = OperationId::try_from("h3".to_owned()).unwrap();
-        let parse = |texts: &[&str]| {
-            let set: Vec<String> = texts.iter().map(|text| (*text).to_owned()).collect();
-            parse_overrides(&set, &target)
-        };
-        let parsed = parse(&["effect.12.result={\"ok\":1}", "h1.effect.0.result=null"]).unwrap();
-        assert_eq!((parsed[0].0.as_str(), parsed[0].1), ("h3", 12));
-        assert_eq!((parsed[1].0.as_str(), parsed[1].1), ("h1", 0));
-        assert!(parse(&["effect.x.result=1"]).is_err());
-        assert!(parse(&["effect.1.result=not json"]).is_err());
-        // One bad value fails the whole list.
-        assert!(parse(&["effect.1.result=1", "effect.2"]).is_err());
-        assert_eq!(parse(&[]).unwrap(), Vec::<Override>::new());
-    }
 }

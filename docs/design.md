@@ -698,7 +698,7 @@ Replay is deterministic, so every rerun reaches the same point. `reproit fix
 |---|---|
 | Debugger | `reproit fix <id> --debugger` starts replay under `lldb` (macOS), `gdb` (Linux), `cdb` (Windows), or the command in `REPROIT_DEBUGGER` (Rust), or under `node --inspect` (TypeScript) |
 | Reverse debugging | `reproit fix <id> --rr` records the replay with rr. Linux only |
-| Perturbation | `reproit fix <id> --set effect.12.result=...` changes one recorded effect, such as a row, the clock, or an HTTP response |
+| Perturbation | `reproit fix <id> --set /target/effects/12/result=...` changes one value of the capture before replay, such as a row, the clock, or an HTTP response. It takes the JSON pointer of `keep --set` |
 | Unrecorded call | `reproit fix <id> --answer <call_key> <file>` fills in the call where replay stopped |
 | Logging | Add print statements and rerun. Any code change works if the dependency calls stay the same |
 
