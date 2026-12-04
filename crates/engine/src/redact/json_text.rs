@@ -7,11 +7,11 @@
 //! rule applies by its last name at any depth. The scrub cannot do this: it
 //! skips values under `MIN_SCRUB_CHARS` (`Mug` in trial 11) and escapes.
 
-use reproit_record::effect::is_secret_name;
+use reproit_record::effect::{CardField, card_field, is_secret_name};
 use reproit_record::limits::{JSON_TEXT_BYTES, JSON_TEXT_DEPTH};
 use serde_json::Value;
 
-use super::{Redactor, Secrets, each_leaf, is_masked, shape};
+use super::{Redactor, Secrets, each_leaf, is_card_value, is_masked, shape};
 
 impl Redactor {
     /// Applies the rules inside each string of `value` that is JSON text.
@@ -93,6 +93,15 @@ pub fn masked_text_matches(recorded: &str, live: &str) -> bool {
     !masks.is_empty() && live.get(at..) == Some(&recorded[from..])
 }
 
+/// What one object holds for a card expiry (decision 197).
+#[derive(Default)]
+struct ObjectCard {
+    /// A CVC name, or a card number name with a value.
+    named: bool,
+    scalars: Vec<std::ops::Range<usize>>,
+    expiry: Vec<usize>,
+}
+
 struct Hidden {
     start: usize,
     end: usize,
@@ -140,7 +149,12 @@ fn read(text: &str, mode: &Mode) -> Read {
         && scanner.document().is_ok()
         && serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok();
     match (readable, quotes_a_field()) {
-        (true, _) => Read::Hidden(scanner.hidden),
+        (true, _) => {
+            // A card expiry is found at the end of its object, after the
+            // values that follow it.
+            scanner.hidden.sort_by_key(|hidden| hidden.start);
+            Read::Hidden(scanner.hidden)
+        }
         // Text that looks like JSON and names a rule's key, but that is too
         // large, too deep, or not valid, can still hold a hidden value.
         (false, true) => Read::Unreadable,
@@ -210,6 +224,9 @@ impl<'a> Scanner<'a> {
         if self.eat(b'}') {
             return Ok(());
         }
+        // Each card expiry value, hidden only when the object holds a card,
+        // and the span of each scalar, read for a card only then.
+        let mut object = ObjectCard::default();
         loop {
             self.space();
             let key_start = self.at;
@@ -223,10 +240,27 @@ impl<'a> Scanner<'a> {
             if !self.eat(b':') {
                 return Err(Stop);
             }
+            self.space();
+            let start = self.at;
             self.member(depth, secret, key)?;
+            if let Mode::Rules(names) = self.mode {
+                let null = self.bytes.get(start..self.at) == Some(b"null");
+                match card_field(key) {
+                    Some(CardField::Cvc) => object.named = true,
+                    Some(CardField::Number) => object.named |= !null,
+                    Some(CardField::Expiry) if !secret && !is_secret_name(key) => {
+                        let field = names.iter().any(|name| name == key);
+                        object.expiry.extend((!field).then_some(start));
+                    }
+                    _ => {}
+                }
+                if matches!(self.bytes.get(start), Some(b'"' | b'-' | b'0'..=b'9')) {
+                    object.scalars.push(start..self.at);
+                }
+            }
             self.space();
             if self.eat(b'}') {
-                return Ok(());
+                return self.hide_expiry(depth, object);
             }
             if !self.eat(b',') {
                 return Err(Stop);
@@ -251,6 +285,37 @@ impl<'a> Scanner<'a> {
         self.at = inner.at;
         if self.bytes.get(start..self.at) != Some(b"null") {
             self.hide(start, true)?;
+        }
+        Ok(())
+    }
+
+    /// Reads each card expiry value of `object` again as secret when the
+    /// object holds a card (`holds_card`). That read replaces what the first
+    /// one hid.
+    fn hide_expiry(&mut self, depth: usize, object: ObjectCard) -> Result<(), Stop> {
+        let value = |span: &std::ops::Range<usize>| {
+            let text = std::str::from_utf8(self.bytes.get(span.clone())?).ok()?;
+            serde_json::from_str::<Value>(text).ok()
+        };
+        let card = || {
+            object.named
+                || object
+                    .scalars
+                    .iter()
+                    .filter_map(value)
+                    .any(|v| is_card_value(&v))
+        };
+        if object.expiry.is_empty() || !card() {
+            return Ok(());
+        }
+        for start in object.expiry {
+            let mut inner = Scanner::new(self.bytes, self.mode);
+            inner.at = start;
+            inner.value(depth, true)?;
+            let end = inner.at;
+            self.hidden
+                .retain(|hidden| hidden.start < start || hidden.start >= end);
+            self.hidden.append(&mut inner.hidden);
         }
         Ok(())
     }

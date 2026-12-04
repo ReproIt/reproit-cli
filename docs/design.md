@@ -325,8 +325,16 @@ code.
   `-`, `.`, `/`, or runs of 2 to 3 spaces separate the groups, with one
   separator kind per number. After `.`, `/`, or a run of spaces the groups
   must have a card shape. A run that fails is searched for sub-runs that
-  match. A letter or `_` next to the run blocks the match. Card expiry and
-  CVC fields are masked by name.
+  match. A letter or `_` next to the run blocks the match. A `cvc`, `cvv`,
+  or `cvv2` name is always secret. A card expiry name (the word `exp` or
+  `expiry`, as in `exp_month`, `cardExpiry`, or `card[exp]`) hides its
+  value only when the same JSON object also holds a card number (a value
+  that the card rule matches, or a value under a card number name) or a CVC
+  name. All pairs of one query or form body, and all parameters of one SQL
+  statement, count as one object. There a string is masked, and a number is
+  masked in place. Elsewhere the value stays, so a JWT `exp` claim and
+  `cache_expiry` stay raw. `keep` uses the same rule, and its scan also
+  counts a mask next to the expiry as a card.
 - **Crypto:** `*_sign` output is masked. `*_hash` output gets a mask with the
   shape of a hash. JWT claims are masked after redaction.
 - **Error messages:** known secrets are removed, and the home directory
