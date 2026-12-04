@@ -1,7 +1,9 @@
 use reproit_record::{Effect, OperationId, Span};
 
 use super::*;
+use crate::serve::SeededCall;
 use crate::test_support::{capture_with, http_input};
+use reproit_record::limits::SEEDED_ROWS;
 
 #[allow(clippy::needless_pass_by_value)]
 fn query(sql: &str, params: Value, result: Value) -> (Call, Value) {

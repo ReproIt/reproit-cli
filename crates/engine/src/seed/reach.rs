@@ -1,25 +1,15 @@
-//! Reads that can reach no row the capture never read, although no seeded
-//! row has their key (decision 186). Decision 96 asks of each live read of
-//! a table that the capture read only in part that a parameter is a unique
-//! key of a seeded row. A long-running process carries earlier, unrelated
-//! requests in the prefix, and trial 13 found one there that read by a null
-//! key. These reads fail that rule and still can read no unread row:
-//! - A recorded read that replay makes again at its place, with the same
-//!   result. The app then saw what production gave it.
-//! - A term `column = $n` with a null parameter. `= NULL` is never true, so
-//!   the read matches no row.
-//! - A term whose parameter Postgres cannot convert to the column type. The
-//!   statement fails when the parameter is bound, before it reads a row.
-//! - A read by a full unique key that a recorded read found absent before
-//!   any write of the capture. The seeded database then lacks no row with
-//!   that key.
+//! Reads that can reach no row the capture never read, although no seeded row
+//! has their key (decision 186). Decision 96 alone failed on unrelated prefix
+//! requests (trial 13). Such a read: gives its recorded result at its place,
+//! binds a null parameter, binds a parameter the column type refuses, or binds
+//! a full unique key that a recorded read found absent before any write.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use reproit_record::{Capture, Effect, OperationId};
+use reproit_record::{Capture, Effect, Operation, OperationId};
 use serde_json::Value;
 
-use super::{Schema, Table, clause_value, key_text, postgres, unique_keys, words};
+use super::{Column, Schema, Table, clause_value, key_text, postgres, unique_keys, verb, words};
 use crate::redact::is_masked;
 use crate::redact::sql::{Filter, filter};
 use crate::serve::SeededCall;
@@ -34,11 +24,8 @@ impl Results {
     pub fn of(capture: &Capture) -> Results {
         let mut results = Results::default();
         for operation in capture.operations() {
-            for effect in operation
-                .effects
-                .iter()
-                .filter(|e| is_select(e) && !e.answered)
-            {
+            let selects = operation.effects.iter();
+            for effect in selects.filter(|e| is_select(e) == Some(true) && !e.answered) {
                 let key = (operation.id.to_string(), effect.call.key());
                 let list = results.0.entry(key).or_default();
                 list.push(state_of(&effect.result));
@@ -71,33 +58,30 @@ impl Places {
     }
 }
 
-fn is_select(effect: &Effect) -> bool {
-    postgres(&effect.call).is_some_and(|(sql, _)| starts_with_select(sql))
+/// `Some(true)` for a Postgres `SELECT`, `Some(false)` for another statement.
+fn is_select(effect: &Effect) -> Option<bool> {
+    postgres(&effect.call).map(|(sql, _)| verb(sql) == "select")
 }
 
-fn starts_with_select(sql: &str) -> bool {
-    words(sql).first().is_some_and(|word| word == "select")
-}
-
-/// True when a one-table `SELECT` can return no row and read no row: a
-/// term that every row must meet has a null parameter, or a parameter that
-/// the column type refuses.
+/// True when a one-table `SELECT` can return no row and read no row: a term
+/// that every row must meet has a null parameter, or one the column type
+/// refuses.
 pub(super) fn matches_no_row(schema: &Schema, sql: &str, params: &[Value]) -> bool {
     let Some(filter) = filter(sql) else {
         return false;
     };
     let table = table_of(schema, &filter);
-    filter.terms.iter().any(|&(index, column)| {
+    filter.terms.iter().any(|&(index, name)| {
         let Some(param) = params.get(index) else {
             return false;
         };
-        let kind = table.and_then(|table| column_type(table, column));
-        param.is_null() || kind.is_some_and(|kind| refused(kind, param))
+        let column = table.and_then(|table| column(table, name));
+        param.is_null() || column.is_some_and(|c| refused(&c.type_name, param))
     })
 }
 
-/// The table of a filter: `public.t` is `t`. A name with no exact match
-/// takes the lowercase one, as Postgres folds a name that is not quoted.
+/// The table of a filter: `public.t` is `t`. A name with no exact match takes
+/// the lowercase one, as Postgres folds a name that is not quoted.
 fn table_of<'a>(schema: &'a Schema, filter: &Filter) -> Option<&'a Table> {
     let name = match filter.table.as_slice() {
         [table] | ["public", table] => (*table).to_owned(),
@@ -110,26 +94,20 @@ fn table_of<'a>(schema: &'a Schema, filter: &Filter) -> Option<&'a Table> {
         .or_else(|| tables.get(&name.to_ascii_lowercase()))
 }
 
-fn column_name<'a>(table: &'a Table, column: &str) -> Option<&'a str> {
-    let lower = column.to_ascii_lowercase();
-    let found = table.columns.iter().find(|c| c.name == column);
-    let found = found.or_else(|| table.columns.iter().find(|c| c.name == lower));
-    found.map(|c| c.name.as_str())
-}
-
-fn column_type<'a>(table: &'a Table, column: &str) -> Option<&'a str> {
-    let name = column_name(table, column)?;
+/// The column `name`, or its lowercase form.
+fn column<'a>(table: &'a Table, name: &str) -> Option<&'a Column> {
+    let lower = name.to_ascii_lowercase();
     let found = table.columns.iter().find(|c| c.name == name);
-    found.map(|c| c.type_name.as_str())
+    found.or_else(|| table.columns.iter().find(|c| c.name == lower))
 }
 
 /// True when Postgres refuses `param` for a column of type `kind` before it
-/// reads a row. Only sure cases count: an integer from text with no digit
-/// and a UUID that does not have the UUID form. A text parameter (Node.js
-/// `pg`) fails in the type's input function, and a typed one (Rust) has no
-/// `=` operator with the column type. A number for an integer column can
-/// compare as a `numeric`, and a mask stands for a value that the app had,
-/// so neither counts.
+/// reads a row. Only sure cases count: an integer from text with no digit and
+/// a UUID that does not have the UUID form. A text parameter (Node.js `pg`)
+/// fails in the type's input function, and a typed one (Rust) has no `=`
+/// operator with the column type. A number for an integer column can compare
+/// as a `numeric`, and a mask stands for a value that the app had, so neither
+/// counts.
 fn refused(kind: &str, param: &Value) -> bool {
     match (kind, param) {
         (_, Value::String(text)) if is_masked(text) => false,
@@ -143,9 +121,8 @@ fn refused(kind: &str, param: &Value) -> bool {
     }
 }
 
-/// True when `text` can be a UUID for Postgres: 32 hex digits, maybe with
-/// `-` and braces. Text with fewer or more digits, or another character, is
-/// refused.
+/// True when `text` can be a UUID for Postgres: 32 hex digits, maybe with `-`
+/// and braces.
 fn uuid_form(text: &str) -> bool {
     let allowed = |c: char| c.is_ascii_hexdigit() || matches!(c, '-' | '{' | '}');
     let digits = text.chars().filter(char::is_ascii_hexdigit).count();
@@ -155,41 +132,33 @@ fn uuid_form(text: &str) -> bool {
 /// A table, the columns of one of its unique keys, and their values.
 type Key = (String, Vec<String>, Vec<String>);
 
-/// The recorded `SELECT`s that found no row and finished before any write
-/// of the capture could start, as (SQL, parameters). Before that first
-/// write, no operation of the capture can have removed a row (by a delete,
-/// a cascade, or a trigger), so an empty result shows the seeded state.
-/// The startup runs before the seed in both places, so it does not count.
-/// A capture without times gives none.
+/// The recorded `SELECT`s that found no row and finished before any write of
+/// the capture could start, as (SQL, parameters). Before that write no
+/// operation can have removed a row, so an empty result shows the seeded
+/// state. The startup runs before the seed in both places, so it does not
+/// count. A capture without times gives none.
 pub(super) fn empty_reads(capture: &Capture) -> Vec<(String, Vec<Value>)> {
     let startup = OperationId::startup();
     let driven = || capture.operations().filter(|op| op.id != startup);
     let writes = driven().flat_map(|op| {
         let start = op.span.map_or(0, |span| span.start_us);
-        let writes = op.effects.iter().filter(|e| is_write(e));
+        let writes = op.effects.iter().filter(|e| is_select(e) == Some(false));
         writes.map(move |_| start)
     });
     let first_write = writes.min();
-    let before = |effect: &&Effect| {
+    let before = |effect: &Effect| {
         let at = effect.at_us;
         at.is_some_and(|at| first_write.is_none_or(|write| at < write))
     };
+    let found_nothing = |e: &Effect| e.result["ok"]["rows"].as_array().is_some_and(Vec::is_empty);
     let effects = driven().flat_map(|op| &op.effects);
-    let empty = effects.filter(|e| is_select(e) && !e.answered && found_nothing(e));
+    let empty = effects.filter(|e| is_select(e) == Some(true) && !e.answered && found_nothing(e));
     let reads = empty
-        .filter(before)
-        .filter_map(|effect| postgres(&effect.call))
-        .map(|(sql, params)| (sql.to_owned(), params.to_vec()));
-    reads.collect()
-}
-
-fn is_write(effect: &Effect) -> bool {
-    postgres(&effect.call).is_some_and(|(sql, _)| !starts_with_select(sql))
-}
-
-fn found_nothing(effect: &Effect) -> bool {
-    let rows = &effect.result["ok"]["rows"];
-    rows.as_array().is_some_and(Vec::is_empty)
+        .filter(|e| before(e))
+        .filter_map(|effect| postgres(&effect.call));
+    reads
+        .map(|(sql, params)| (sql.to_owned(), params.to_vec()))
+        .collect()
 }
 
 /// The unique keys that the empty reads bind in full: no row has them.
@@ -202,13 +171,14 @@ impl Absent {
     /// the key.
     pub fn of(schema: &Schema, reads: &[(String, Vec<Value>)]) -> Absent {
         let shows = |sql: &str, params: &[Value]| {
-            let words = words(sql);
             let only_terms = filter(sql).is_some_and(|filter| filter.only_terms);
-            only_terms && !cuts_rows(&words, params)
+            only_terms && !cuts_rows(&words(sql), params)
         };
         let keys = reads.iter().filter(|(sql, params)| shows(sql, params));
-        let keys = keys.filter_map(|(sql, params)| bound_key(schema, sql, params));
-        Absent(keys.collect())
+        Absent(
+            keys.filter_map(|(sql, params)| bound_key(schema, sql, params))
+                .collect(),
+        )
     }
 
     /// True when a read binds a full unique key of `table` that no row has.
@@ -236,9 +206,9 @@ fn bound_key(schema: &Schema, sql: &str, params: &[Value]) -> Option<Key> {
     let filter = filter(sql)?;
     let table = table_of(schema, &filter)?;
     let mut bound: BTreeMap<&str, String> = BTreeMap::new();
-    for &(index, column) in &filter.terms {
-        if let (Some(name), Some(value)) = (column_name(table, column), params.get(index)) {
-            bound.insert(name, key_text(value)?);
+    for &(index, name) in &filter.terms {
+        if let (Some(column), Some(value)) = (column(table, name), params.get(index)) {
+            bound.insert(&column.name, key_text(value)?);
         }
     }
     unique_keys(table).into_iter().find_map(|key| {
@@ -253,20 +223,21 @@ fn bound_key(schema: &Schema, sql: &str, params: &[Value]) -> Option<Key> {
 /// hold many requests, and the one that stopped replay can be unrelated to
 /// the target.
 pub(super) fn places(capture: &Capture) -> BTreeMap<String, String> {
-    let mut places = BTreeMap::new();
-    let name = |op: &reproit_record::Operation| format!("{} ({})", op.id, op.name);
-    places.insert(capture.startup.id.to_string(), "the startup".to_owned());
-    for op in &capture.prefix {
-        let text = format!("the prefix operation {}, before the target", name(op));
-        places.insert(op.id.to_string(), text);
-    }
+    let name = |op: &Operation| format!("{} ({})", op.id, op.name);
+    let prefix = capture.prefix.iter();
+    let prefix = prefix.map(|op| {
+        (
+            op,
+            format!("the prefix operation {}, before the target", name(op)),
+        )
+    });
     let target = format!("the target {}", name(&capture.target));
-    places.insert(capture.target.id.to_string(), target);
-    for op in &capture.children {
-        places.insert(
-            op.id.to_string(),
-            format!("the child operation {}", name(op)),
-        );
-    }
-    places
+    let children = capture.children.iter();
+    let children = children.map(|op| (op, format!("the child operation {}", name(op))));
+    let startup = [(&capture.startup, "the startup".to_owned())].into_iter();
+    let all = startup
+        .chain(prefix)
+        .chain([(&capture.target, target)])
+        .chain(children);
+    all.map(|(op, text)| (op.id.to_string(), text)).collect()
 }

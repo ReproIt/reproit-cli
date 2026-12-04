@@ -1,20 +1,15 @@
-//! The replay socket between the CLI and the app.
-//!
-//! The CLI listens on a Unix domain socket. The SDK in the app connects
-//! twice: an effects channel, where it asks for the recorded result of each
-//! hooked call, and a control channel, where the CLI tells it which recorded
-//! operation to run and the SDK answers with the outcome. The SDK dispatches
-//! each operation to the app in-process, so the app needs no port.
-//!
-//! A frame is a 4-byte big-endian length, then canonical JSON. A frame is at
-//! most `FRAME_BYTES`.
+//! The replay socket between the CLI and the app. The SDK connects twice: an
+//! effects channel, where it asks for the recorded result of each hooked call,
+//! and a control channel, where the CLI names the operation to run and the SDK
+//! answers with its outcome. A frame is a 4-byte big-endian length, then
+//! canonical JSON, at most `FRAME_BYTES`.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use reproit_record::encode::to_canonical;
@@ -32,14 +27,12 @@ pub use uds_windows::{UnixListener, UnixStream};
 use crate::matcher::Matcher;
 use crate::seed::Table;
 
-/// The environment the CLI passes to the app.
 pub const ENV_MODE: &str = "REPROIT_MODE";
 pub const ENV_SOCKET: &str = "REPROIT_REPLAY_SOCKET";
 pub const ENV_TOKEN: &str = "REPROIT_REPLAY_TOKEN";
-/// Seeded replay: the directory that holds the Postgres socket
-/// (`.s.PGSQL.5432`), the database name, and the Redis socket path. With
-/// them set, the SDK runs database and cache calls live against these servers
-/// (user `reproit`, no password) and reports each one as `SdkMessage::Seeded`.
+/// Seeded replay: the directory of the Postgres socket, the database name, and
+/// the Redis socket path. With them set, the SDK runs database and cache calls
+/// live (user `reproit`, no password) and reports each as `SdkMessage::Seeded`.
 pub const ENV_SEEDED_POSTGRES: &str = "REPROIT_SEEDED_POSTGRES";
 pub const ENV_SEEDED_DATABASE: &str = "REPROIT_SEEDED_DATABASE";
 pub const ENV_SEEDED_REDIS: &str = "REPROIT_SEEDED_REDIS";
@@ -115,8 +108,7 @@ pub struct Ran {
     pub outcome: Outcome,
     /// False when no route or job handler took the input.
     pub handled: bool,
-    /// The peak memory of the app process when the operation ended. Replay
-    /// of an out-of-memory crash compares it with the recorded limit.
+    /// Replay of an out-of-memory crash compares it with the recorded limit.
     #[serde(default)]
     pub peak_memory_bytes: Option<u64>,
 }
@@ -195,10 +187,9 @@ struct Shared {
 /// calls an operation makes does not wait: see `Order::may_run`.
 pub const TURN_WAIT: Duration = Duration::from_secs(2);
 
-/// Seeded replay: the order of the database and cache calls of the
-/// operations that replay drives (`turns`). A live call waits until the calls
-/// before it in other operations are done, so a race happens again the way
-/// it happened in production (decisions 104 and 178).
+/// Seeded replay: a live state call waits until the calls before it in other
+/// operations are done, so a race happens again as in production (decisions
+/// 104 and 178).
 #[derive(Default)]
 struct Order {
     /// (operation, index among its state calls), in the order of this run.
@@ -226,8 +217,8 @@ pub fn is_ordered_state_call(call: &Call) -> bool {
         .is_some_and(|(_, statement, _)| statement != "CONNECT")
 }
 
-/// The live calls of a seeded replay, in arrival order. At most
-/// `SEEDED_ROWS` are kept: a replay that makes more is incomplete.
+/// The live calls of a seeded replay, in arrival order. At most `SEEDED_ROWS`
+/// are kept: a replay that makes more is incomplete.
 #[derive(Clone, Debug, Default)]
 pub struct SeededCalls {
     pub calls: Vec<SeededCall>,
@@ -247,7 +238,7 @@ pub struct Unrecorded {
 }
 
 /// Why replay stopped. `unrecorded` is the call when one had no recording,
-/// so `reproit port --answer` can fill it in.
+/// so `--answer` can fill it in.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Divergence {
     pub reason: String,
@@ -263,6 +254,17 @@ impl Divergence {
             unrecorded: None,
         }
     }
+
+    /// A divergence at `call` of `operation`, which had no recording.
+    pub fn at(reason: String, operation: &OperationId, call: &Call, table: Option<Table>) -> Self {
+        let (operation, call) = (operation.clone(), call.clone());
+        let unrecorded = Some(Unrecorded {
+            operation,
+            call,
+            table,
+        });
+        Divergence { reason, unrecorded }
+    }
 }
 
 impl From<&str> for Divergence {
@@ -277,8 +279,8 @@ impl From<&str> for Divergence {
 struct Divergences {
     count: usize,
     kept: Vec<Divergence>,
-    /// A call to the database or the cache had no recording: seeded replay
-    /// can still prove the fix.
+    /// A database or cache call had no recording: seeded replay can still
+    /// prove the fix.
     at_state: bool,
 }
 
@@ -309,7 +311,6 @@ impl ReplayServer {
         Ok(ControlChannel(stream))
     }
 
-    /// How many calls had no recording so far.
     pub fn divergence_count(&self) -> usize {
         self.shared.divergences.lock().map_or(0, |d| d.count)
     }
@@ -343,7 +344,6 @@ impl ReplayServer {
         self.shared.turned.notify_all();
     }
 
-    /// The live calls of a seeded replay so far.
     pub fn seeded_calls(&self) -> SeededCalls {
         let seeded = self.shared.seeded.lock();
         seeded.map(|s| s.clone()).unwrap_or_default()
@@ -410,14 +410,8 @@ fn answer(shared: &Shared, id: u64, operation: &OperationId, call: &Call) -> Cli
         divergences.count += 1;
         divergences.at_state |= call.statement().is_some();
         if divergences.kept.len() < KEPT_DIVERGENCES {
-            let operation = operation.clone();
-            let unrecorded = Some(Unrecorded {
-                operation,
-                call: call.clone(),
-                table: None,
-            });
-            let reason = reason.clone();
-            divergences.kept.push(Divergence { reason, unrecorded });
+            let divergence = Divergence::at(reason.clone(), operation, call, None);
+            divergences.kept.push(divergence);
         }
     }
     CliMessage::Diverged { id, reason }
@@ -572,7 +566,7 @@ impl ReplayClient {
         }
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, UnixStream>, ServeError> {
+    fn lock(&self) -> Result<MutexGuard<'_, UnixStream>, ServeError> {
         let poisoned = |_| ServeError::Message("replay client lock poisoned".into());
         self.stream.lock().map_err(poisoned)
     }
