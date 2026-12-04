@@ -12,9 +12,9 @@ fix it, and prove the fix with real traffic.
 
 - Web server backends.
 - Two SDKs: Rust and TypeScript (Node.js). The engine and CLI are Rust.
-- The CLI commands stay the same: `login`, `init`, `list`, `triage`, `debug`,
-  `check`, `keep`, `remove`, `mcp`. New commands: `port`, `run`, `want`,
-  `diff`, and `prune`.
+- CLI commands, from step 14 (see "Simple product"): `init`, `bugs`, `fix`,
+  `keep`, `check`, and `remove`. `mcp` serves the same actions to agents.
+  `login` comes with Cloud. `run` stays as an option, not a step of setup.
 - Replay runs locally and in CI on macOS, Linux, and Windows, with no
   database, network, or secrets. Cloud is optional. Seeded replay (see
   "Seeded replay") is the one exception: it uses a temporary local database.
@@ -119,12 +119,41 @@ One import, `import "@reproit/sdk/register"`, patches:
 - Randomness: `Math.random`, `crypto.randomUUID`, `crypto.getRandomValues`,
   `crypto.randomBytes`.
 - Outbound HTTP: `undici` (which backs `fetch`), `http`, and `https`.
-- Drivers: `pg`, `mysql2`, `redis`, `ioredis`, and `mongodb`. These cover
-  Prisma with driver adapters, Drizzle, and Knex.
+- Drivers: `pg`, `redis`, and `ioredis`. These cover Prisma with driver
+  adapters, Drizzle, and Knex on Postgres. `mysql2` and `mongodb` come in
+  step 15, through "Driver adapters".
 - Secret crypto: `jsonwebtoken`, `jose`, `bcrypt`, and `argon2`.
 - Environment: `process.env`.
 
 Middleware for Express, Fastify, and Hono captures inbound requests.
+
+### Driver adapters
+
+Each new database or queue must be a small adapter, not a change across the
+engine. Today `Call::Database` holds only `sql` and `params`, and seeded
+replay knows Postgres and Redis by name. Step 14 sets this contract:
+
+- `Call::Database` gets a `system` field, an enum (`postgres`, `mysql`,
+  `sqlite`, `mongodb`, `redis`, later `sqs` and `kafka`). The statement is
+  text for SQL systems and canonical JSON for document and queue systems.
+- An adapter does only three things: it turns a library call into a `Call`,
+  it turns the library result into a `Value`, and in replay it turns a
+  `Value` back into the library result type. It has no matching,
+  redaction, call key, journal, or upload code. The engine owns those for
+  every system.
+- Seeded replay is an optional second part of an adapter: how to start the
+  temporary server and how to write recorded rows into it. A system with no
+  seed part still replays from recorded results, and a capture that needs
+  seeding reports `unsupported (seeded)`.
+- The compat matrix gets one entry for each adapter, at its oldest and
+  newest supported library version.
+- Done when `pg`, `sqlx`, `redis`, and `ioredis` use the contract with no
+  behavior change, and an adapter needs no edit outside its own file, its
+  enum value, and its matrix entry.
+
+Step 15 proves the contract with `mysql2` and `mongodb` in TypeScript and
+`sqlx` MySQL in Rust. Each must fit the rules above. If one does not, the
+contract changes before the next adapter.
 
 ## Dependencies and secrets in replay
 
@@ -532,6 +561,35 @@ Proving a fix for a wrong result with no error:
   business rules, `run`, sinks, and the `check` workflow.
 - `keep` of a success with a known path names the kept check that already
   covers that path.
+
+## Simple product
+
+From step 14, a user learns six commands. Every other action is a flag of
+one of them, or happens on its own.
+
+| Command | Job | Replaces |
+|---|---|---|
+| `reproit init` | Asks for the bucket, makes the seal key and the mask key, adds the SDK to the code, and runs the coverage and sink check. It ends by printing the one secret to set on the server. | `init --check`, key setup |
+| `reproit bugs` | Lists failure groups, newest first, with counts and routes. | `list`, `triage` |
+| `reproit fix <id>` | Pulls the capture, replays it, and prints the verdict with the `diff` clues. When replay stops at an unrecorded call, it prints the call and the `--answer` flag to give it. Run it again after each edit. | `debug`, `diff`, `port`, `minimize` |
+| `reproit keep <id>` | Saves the replay as a check, after the privacy scan and review. | `keep`, `port` writes |
+| `reproit check` | Runs the kept checks in CI. | no change |
+| `reproit remove` | Deletes a person's data (`--subject`) or a check. | no change |
+
+What happens on its own:
+
+- **Deploy needs no wrapper.** The SDK reads the cgroup memory files itself
+  and uploads at 90%, as the supervisor does today. After a crash, the next
+  start uploads it from the journal. The README tells Kubernetes users to put
+  the journal on an `emptyDir` volume. `reproit run` stays for one case: a
+  crash must upload even when the process never starts again. It is not in
+  the README's first path.
+- **Retention.** `init` sets a bucket lifecycle rule where the sink supports
+  it (`s3`, `gcs`, `azure`). For the `dir` sink, the SDK deletes expired
+  captures at startup. `prune` is removed.
+- **`want` is removed** with its wanted prefix and its ring check. A wrong
+  result with no error is captured through a soft assertion. The finished
+  operation ring stays only if crash replay needs it.
 
 ## Adoption
 
@@ -1119,6 +1177,25 @@ Rules:
     column origins in the SDKs, and seeded replay in `check`. Also the
     journal privacy rules and `journal_mib` in "Journal".
 13. Adoption, as specified in "Adoption".
+14. Simple product and readability (decision 190). In this order:
+    1. The six commands and the automatic parts in "Simple product". Remove
+       `want`, `prune`, `diff`, `debug`, `list`, `triage`, `minimize`, and
+       `port` as commands, with their code where nothing else uses it.
+    2. The contract in "Driver adapters", with `pg`, `sqlx`, `redis`, and
+       `ioredis` moved onto it.
+    3. The trial 14 leaks and false results: card forms with `+`, `%20`, a
+       tab, or `%3D`, and the `$.name` rule on Postgres error fields. The
+       other trial 14 findings stay in the backlog.
+    4. The readability pass: split each file over 1,000 lines, remove
+       duplicates, and keep one implementation of each rule. Every test of
+       a kept behavior passes with no change to its assertions.
+    5. A README of at most 300 lines that shows the six commands. Limits go
+       in one section.
+    6. Then one adoption trial with a fresh agent, as a check and not a
+       loop. Its findings go to the backlog, except a blocker by decision
+       188.
+15. Driver adapters for `mysql2`, `mongodb`, and `sqlx` MySQL, as specified
+    in "Driver adapters".
 
 Done when:
 
@@ -1129,11 +1206,17 @@ Done when:
 - No redacted field appears in a stored or uploaded capture.
 - An SDK fault in `record` mode never changes an app response.
 - A request that panics, segfaults, gets `SIGKILL`, or runs out of memory
-  gives a capture that replays as `still_fails`, both with and without
-  `reproit run`, in a container with a memory limit.
+  gives a capture that replays as `still_fails`, in a container with a
+  memory limit. Without `reproit run`, the journal is on a volume that the
+  restart keeps. With `reproit run`, no restart is needed.
 - A request the app catches and logs as an error gives a failure capture.
-- `want` returns a past request that no rule flagged, and it replays.
-- `diff` names the field that separates the failures from the successes.
+- A wrong result with no error gives a capture through a soft assertion.
+- `reproit fix` names the field that separates the failures from the
+  successes.
+- A new user goes from install to a passing CI check with only `init`,
+  `fix`, `keep`, and `check`, and no wrapper in the deploy.
+- A new driver adapter needs no edit outside its own file, its `system`
+  value, and its compat matrix entry.
 - A race fixed with an atomic update and a stale cache fixed with an
   invalidation each go from `still_fails (seeded)` to `fixed (seeded)`.
 - A new user installs and integrates from the README alone, with no source
@@ -1150,8 +1233,9 @@ Done when:
   `reproit-engine`, and the CLI at most 11,500 lines together. History: 8,000
   through step 9, 9,000 after the journal and supervisor (step 10), 10,100
   after step 11 (10,089 measured, decision 87). Step 12 ends with a
-  trim pass that keeps every behavior and removes duplication. Each SDK at
-  most 4,000 lines.
+  trim pass that keeps every behavior and removes duplication. Step 13 ended
+  at about 19,150 (decision 149). Step 14 must reach 11,500, with no budget
+  raise (decision 190). Each SDK at most 4,000 lines.
 
 ## Backlog
 
@@ -4128,3 +4212,19 @@ for each.
     Tests: `an_environment_number_outside_an_effect_needs_no_parse`, which
     also checks that the port is still masked inside an effect, and
     `the_prefilter_decodes_as_the_scan_decodes`.
+190. **Simple product and driver adapters (owner's decision).** The owner
+    found the product hard to learn: about 15 commands, a wrapper in the
+    deploy, two keys, and a 1,200-line README. Step 14 changes this:
+    - Six commands: `init`, `bugs`, `fix`, `keep`, `check`, and `remove`
+      (see "Simple product"). `want` and `prune` are removed. `list`,
+      `triage`, `debug`, `diff`, `minimize`, and `port` become `bugs`,
+      `fix`, or flags of them.
+    - The deploy needs no wrapper. The SDK does the memory-pressure upload
+      itself, and the next start uploads a crash from the journal.
+      `reproit run` stays only as an option for a crash with no restart.
+    - Databases and queues go through one adapter contract (see "Driver
+      adapters"). The engine owns matching, redaction, and call keys for
+      every system. Step 15 adds MySQL and MongoDB through it.
+    - The size budget stays at 11,500 lines for record, engine, and CLI.
+      Removing commands and duplicate rules pays for the adapter contract.
+    - One adoption trial runs after step 14, as a check and not a loop.
