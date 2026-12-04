@@ -55,7 +55,6 @@ pub struct Item {
     pub stock: i32,
 }
 
-#[derive(FromRow)]
 pub struct ItemStock {
     pub id: i64,
     pub stock: i32,
@@ -90,6 +89,12 @@ pub struct Coupon {
 pub struct Counts {
     pub total: i64,
     pub done: i64,
+}
+
+#[derive(FromRow)]
+struct Flags {
+    done: bool,
+    archived: bool,
 }
 
 /// What the worker needs to write a notification email.
@@ -216,13 +221,9 @@ pub async fn todo_belongs_to(pool: &PgPool, user_id: i64, todo_id: i64) -> Resul
 }
 
 pub async fn todo_counts(pool: &PgPool, user_id: i64) -> Result<Counts, Error> {
-    let flags = query(TODO_FLAGS).bind(user_id).fetch_all(pool).await?;
-    let total = flags
-        .iter()
-        .filter(|todo| !todo.get::<bool, _>("archived"))
-        .count();
-    // Column 0 is `done`.
-    let done = flags.iter().filter(|todo| todo.get::<bool, _>(0)).count(); // BUG B
+    let flags: Vec<Flags> = query_as(TODO_FLAGS).bind(user_id).fetch_all(pool).await?;
+    let total = flags.iter().filter(|todo| !todo.archived).count();
+    let done = flags.iter().filter(|todo| todo.done).count(); // BUG B
     Ok(Counts {
         total: i64::try_from(total).unwrap_or(i64::MAX),
         done: i64::try_from(done).unwrap_or(i64::MAX),
@@ -289,11 +290,16 @@ pub async fn list_items(pool: &PgPool) -> Result<Vec<Item>, Error> {
         .await
 }
 
+/// `Row::get` by index and by name, so the init test covers both.
 pub async fn find_item(pool: &PgPool, item_id: i64) -> Result<Option<ItemStock>, Error> {
-    query_as("SELECT id, stock FROM items WHERE id = $1")
+    let row = query("SELECT id, stock FROM items WHERE id = $1")
         .bind(item_id)
         .fetch_optional(pool)
-        .await
+        .await?;
+    Ok(row.map(|row| ItemStock {
+        id: row.get(0),
+        stock: row.get("stock"),
+    }))
 }
 
 /// The stock after the order. `None` means the update matched no row.
