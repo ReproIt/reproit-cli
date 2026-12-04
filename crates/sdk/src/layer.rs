@@ -13,7 +13,7 @@ use axum::body::{Body as AxumBody, Bytes};
 use axum::extract::MatchedPath;
 use axum::http::{HeaderMap, Request, Response};
 use futures_util::FutureExt as _;
-use http_body_util::BodyExt as _;
+use http_body_util::{BodyExt as _, Collected};
 use reproit_engine::buffer::Recorder;
 use reproit_engine::serve::{ControlClient, RunOperation, ServeError};
 use reproit_record::limits::BODY_BYTES;
@@ -186,11 +186,8 @@ async fn outcome_of(
     let (bytes, body) = if media.eq_ignore_ascii_case("text/event-stream") {
         (Bytes::new(), body)
     } else {
-        let bytes = body
-            .collect()
-            .await
-            .map(http_body_util::Collected::to_bytes)
-            .unwrap_or_default();
+        let bytes = body.collect().await.map(Collected::to_bytes);
+        let bytes = bytes.unwrap_or_default();
         (bytes.clone(), AxumBody::from(bytes))
     };
     let stored = Body::capture(&bytes, content_type(&parts.headers).as_deref(), BODY_BYTES);
