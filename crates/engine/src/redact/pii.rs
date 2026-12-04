@@ -322,7 +322,7 @@ pub const RESERVED_DOMAINS: &[&str] = &[
     ".example.org",
 ];
 
-fn is_reserved_domain(domain: &str) -> bool {
+pub fn is_reserved_domain(domain: &str) -> bool {
     let domain = format!(".{}", domain.to_ascii_lowercase());
     RESERVED_DOMAINS.iter().any(|end| domain.ends_with(end))
 }
