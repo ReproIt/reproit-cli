@@ -453,18 +453,4 @@ fn url_password(text: &str) -> Option<&str> {
 }
 
 #[cfg(test)]
-impl Redactor {
-    pub fn with_test_key(key: [u8; 32], fields: Vec<JsonPath>) -> Redactor {
-        Redactor {
-            key,
-            key_id: None,
-            ..Redactor::new(Redact {
-                fields,
-                ..Redact::default()
-            })
-        }
-    }
-}
-
-#[cfg(test)]
 mod tests;

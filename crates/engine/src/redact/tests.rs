@@ -6,6 +6,19 @@ use super::*;
 use crate::test_support::{capture_with, http_input};
 use reproit_record::System;
 
+impl Redactor {
+    pub fn with_test_key(key: [u8; 32], fields: Vec<JsonPath>) -> Redactor {
+        Redactor {
+            key,
+            key_id: None,
+            ..Redactor::new(Redact {
+                fields,
+                ..Redact::default()
+            })
+        }
+    }
+}
+
 fn redactor() -> Redactor {
     let fields = ["$.email", "$.password", "$.token"]
         .map(|path| JsonPath::try_from(path.to_owned()).unwrap())
