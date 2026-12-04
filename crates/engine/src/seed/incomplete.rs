@@ -48,9 +48,8 @@ impl Plan {
         let texts: BTreeSet<String> = params.iter().filter_map(key_text).collect();
         let is_param = |value: &Value| key_text(value).is_some_and(|p| texts.contains(&p));
         let result = seeded.result.get("ok").unwrap_or(&Value::Null);
-        let computed = items(&result["origins"])
-            .iter()
-            .any(|o| o["table"].is_null());
+        let origins = items(&result["origins"]);
+        let computed = origins.iter().any(|o| o["table"].is_null());
         let partly_read = |t: &&String| names_table(&words, t) && !self.full.contains(*t);
         for table in schema.tables.keys().filter(partly_read) {
             let definition = &schema.tables[table];
@@ -72,22 +71,16 @@ impl Plan {
             // that seeded replay can prove.
             let key = seeded.call.key();
             if self.reads.contains(&key) {
-                let unplaced = self.unplaced.contains_key(&key);
-                return Some(Divergence::text(recorded_read(
-                    &summary, definition, unplaced,
-                )));
+                let reason = recorded_read(&summary, definition, self.unplaced.contains_key(&key));
+                return Some(Divergence::text(reason));
             }
             let reason = format!(
                 "{summary}: it can read rows of {table} that the capture never read \
                  (no parameter is the key of a seeded row)"
             );
             let (operation, call) = (&seeded.operation_id, &seeded.call);
-            return Some(Divergence::at(
-                reason,
-                operation,
-                call,
-                Some(definition.clone()),
-            ));
+            let table = Some(definition.clone());
+            return Some(Divergence::at(reason, operation, call, table));
         }
         self.default_value(schema, seeded, &summary)
     }
@@ -123,11 +116,8 @@ impl Plan {
 fn recorded_read(summary: &str, table: &Table, unplaced: bool) -> String {
     let name = &table.name;
     let pk = table.primary_key.as_deref().unwrap_or_default().join(", ");
-    let keys: Vec<String> = unique_keys(table)
-        .iter()
-        .map(|key| key.join(", "))
-        .collect();
-    let keys = keys.join(" or ");
+    let keys = unique_keys(table).into_iter().map(|key| key.join(", "));
+    let keys = keys.collect::<Vec<_>>().join(" or ");
     let filter = format!(
         "Seeded replay proves a read only when it filters with column = $n by a unique \
          key of {name} ({keys}), or reads the whole table"

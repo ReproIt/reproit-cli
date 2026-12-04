@@ -308,10 +308,8 @@ impl RemoteStore {
             }
             Err(http::Failure(http::Cause::Connect, reason)) => {
                 let origin = self.target.1.unwrap_or("the network");
-                (
-                    format!("cannot connect to {host}: {reason}"),
-                    format!(" Check {origin}."),
-                )
+                let reason = format!("cannot connect to {host}: {reason}");
+                (reason, format!(" Check {origin}."))
             }
             Err(http::Failure(http::Cause::Tls, reason)) => {
                 (reason, format!(" Check the TLS certificate of {host}."))
@@ -354,9 +352,8 @@ impl RemoteStore {
 /// The provider's error code: `<Code>` in S3 and Azure XML, or the reason
 /// in GCS JSON. Only a short word, because the body is not trusted.
 fn error_code(body: &[u8]) -> Option<String> {
-    let xml = http::xml_values(&String::from_utf8_lossy(body), "Code")
-        .into_iter()
-        .next();
+    let text = String::from_utf8_lossy(body);
+    let xml = http::xml_values(&text, "Code").into_iter().next();
     let json = || serde_json::from_slice::<serde_json::Value>(body).ok();
     let json = || Some(json()?["error"]["errors"][0]["reason"].as_str()?.to_owned());
     let word = |code: &String| code.len() <= 64 && code.bytes().all(|b| b.is_ascii_alphanumeric());

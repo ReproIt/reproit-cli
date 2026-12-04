@@ -430,13 +430,9 @@ impl Recorder {
         }
     }
 
-    fn assemble_pending(&self, capture: Pending) -> Option<CaptureId> {
-        let (startup, target) = (capture.startup, capture.target);
-        let earlier = capture.ring.operations();
-        self.submit(
-            self.assemble(startup, earlier, target, capture.incomplete)?,
-            false,
-        )
+    fn assemble_pending(&self, p: Pending) -> Option<CaptureId> {
+        let capture = self.assemble(p.startup, p.ring.operations(), p.target, p.incomplete)?;
+        self.submit(capture, false)
     }
 
     /// Marks an open operation as one that replay cannot reproduce in full.
@@ -469,10 +465,8 @@ impl Recorder {
     }
 
     fn inject(&self, fault: Fault) {
-        assert!(
-            self.settings.fault != Some(fault),
-            "injected fault: {fault:?}"
-        );
+        let injected = self.settings.fault == Some(fault);
+        assert!(!injected, "injected fault: {fault:?}");
     }
 
     /// Whether a finished operation is captured. It counts against the
@@ -622,14 +616,11 @@ fn stream_reason(target: &Operation) -> Option<String> {
         let mut named = list.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name));
         named.any(|(_, v)| v.split(split).any(|t| t.trim().eq_ignore_ascii_case(token)))
     };
+    let response = &target.outcome.headers;
+    let events = has(response, "content-type", ';', "text/event-stream");
     let stream = if target.outcome.status == 101 || has(headers, "upgrade", ',', "websocket") {
         "the request is a WebSocket upgrade"
-    } else if has(
-        &target.outcome.headers,
-        "content-type",
-        ';',
-        "text/event-stream",
-    ) {
+    } else if events {
         "the response is a server-sent event stream"
     } else {
         return None;

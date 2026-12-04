@@ -115,9 +115,8 @@ impl Recorded {
                 continue;
             };
             let made = self.created.iter().filter(|(t, _)| t == table);
-            let mut known = self
-                .reads_of(definition)
-                .chain(made.map(|(_, row)| row.clone()));
+            let made = made.map(|(_, row)| row.clone());
+            let mut known = self.reads_of(definition).chain(made);
             let hides = known.any(|row| same_key(definition, &row, columns));
             let key = schema.row_key(table, columns).filter(|_| !hides);
             let rows = plan.seeded.entry(table.clone()).or_default();

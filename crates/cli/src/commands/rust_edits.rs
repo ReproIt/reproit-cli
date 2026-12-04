@@ -125,10 +125,8 @@ fn confirm(out: &impl Fn(&str)) -> Result<bool, CliError> {
         out("Nothing changed: no terminal to confirm. Run reproit init --yes to apply.");
         return Ok(false);
     }
-    Ok(matches!(
-        ask("Apply these changes? [y/N] ")?.trim(),
-        "y" | "Y" | "yes"
-    ))
+    let answer = ask("Apply these changes? [y/N] ")?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
 }
 
 /// The workspace root of the project at `dir`, and the path of `dir` in it.
@@ -195,10 +193,8 @@ fn setup(
     };
     edit("Cargo.toml", with_dependency(manifest, sdk_path))?;
     let absent = |rel: &str| !copy.join(rel).exists();
-    edit(
-        "clippy.toml",
-        absent("clippy.toml").then(|| clippy_toml(manifest)),
-    )?;
+    let clippy = absent("clippy.toml").then(|| clippy_toml(manifest));
+    edit("clippy.toml", clippy)?;
     let custom = |l: &str| {
         l.trim()
             .strip_prefix("build")
@@ -223,11 +219,8 @@ fn setup(
 fn with_dependency(manifest: &str, sdk_path: Option<&Path>) -> Option<String> {
     // Only `[dependencies]` counts: a `[patch]` may also name the crate.
     let table: toml::Table = toml::from_str(manifest).ok()?;
-    if table
-        .get("dependencies")
-        .and_then(|d| d.get("reproit"))
-        .is_some()
-    {
+    let dependencies = table.get("dependencies");
+    if dependencies.is_some_and(|d| d.get("reproit").is_some()) {
         return None;
     }
     let line = match sdk_path {
@@ -274,11 +267,8 @@ fn log_layer(
             continue;
         };
         let rest = &text[registry..];
-        let Some(at) = [".init()", ".try_init()"]
-            .iter()
-            .filter_map(|end| rest.find(end))
-            .min()
-        else {
+        let ends = [".init()", ".try_init()"].map(|end| rest.find(end));
+        let Some(at) = ends.into_iter().flatten().min() else {
             continue;
         };
         let (head, tail) = text.split_at(registry + at);
@@ -449,12 +439,7 @@ fn use_items(text: &str) -> Vec<(usize, usize)> {
 /// `jwt::decode::<Claims>` becomes `reproit::crypto::decode::<Claims>`.
 fn replaced_path(found: &str, replacement: &str) -> String {
     let generics = found.find('<').map_or("", |at| {
-        let at = if found[..at].ends_with("::") {
-            at - 2
-        } else {
-            at
-        };
-        &found[at..]
+        &found[found[..at].strip_suffix("::").map_or(at, str::len)..]
     });
     format!("{replacement}{generics}")
 }
@@ -520,14 +505,10 @@ fn rewrite_use(item: &str, item_start: usize, leaves: &[Leaf<'_>]) -> Vec<String
 fn leaf_name(leaf: &str) -> &str {
     let (path, alias) = leaf.split_once(" as ").unwrap_or((leaf, ""));
     let alias = alias.trim().trim_end_matches(';').trim();
-    if alias.is_empty() {
-        path.trim()
-            .trim_end_matches(';')
-            .rsplit("::")
-            .next()
-            .unwrap_or("")
-    } else {
-        alias
+    let last = path.trim().trim_end_matches(';').rsplit("::").next();
+    match alias {
+        "" => last.unwrap_or(""),
+        alias => alias,
     }
 }
 

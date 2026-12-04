@@ -170,10 +170,7 @@ pub(crate) fn filter(sql: &str) -> Option<Filter<'_>> {
     let only_terms = !calls && (start + 1..end).all(|at| in_term(at) || joins(at));
     Some(Filter {
         table: table_name(&tokens[from + 1..start]),
-        terms: terms
-            .into_iter()
-            .map(|(index, col, _)| (index, col))
-            .collect(),
+        terms: terms.into_iter().map(|(i, col, _)| (i, col)).collect(),
         only_terms,
     })
 }

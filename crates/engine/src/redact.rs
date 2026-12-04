@@ -175,7 +175,7 @@ impl Redactor {
                 self.mask_url(path, secrets);
                 self.mask_parts(headers, body, secrets);
             }
-            Input::Job { message } => self.mask_json(message, secrets),
+            Input::Job { message } => self.mask_json(message, &self.rules.fields, secrets),
             _ => {}
         }
     }
@@ -209,17 +209,12 @@ impl Redactor {
                     self.mask_value(output, secrets);
                 }
                 without_schema(call, result, |rows| {
-                    // Secret names first: a field rule can mask a card that
-                    // makes an expiry secret (decision 197).
-                    secret_strings(rows, None, &mut |found| self.mask_secret(found, secrets));
                     // A field rule names app data, not the fields of a driver
                     // error: `$.name` masked each Postgres error name `error`
                     // (trial 14). The scrub still masks rule values in it.
                     let app = rows.get("error").is_none();
-                    for path in self.any_depth.iter().filter(|_| app) {
-                        path.visit_mut(rows, &mut |f| self.mask_subject(f, secrets));
-                    }
-                    self.mask_json_texts(rows, secrets);
+                    let paths = if app { self.any_depth.as_slice() } else { &[] };
+                    self.mask_json(rows, paths, secrets);
                 });
             }
         }
@@ -230,15 +225,9 @@ impl Redactor {
     /// 153 and 195). The parameters of one statement are one object for a
     /// card expiry (decision 197).
     fn mask_params(&self, sql: &str, params: &mut [Value], secrets: &mut Secrets) {
-        let field = |name: &str| {
-            self.names
-                .iter()
-                .any(|rule| rule.eq_ignore_ascii_case(name))
-        };
+        let field = |name: &str| (self.names.iter()).any(|rule| rule.eq_ignore_ascii_case(name));
         let named = sql::param_names(sql);
-        let columns = named
-            .iter()
-            .filter_map(|(at, c)| Some((*c, params.get(*at)?)));
+        let columns = (named.iter()).filter_map(|(at, c)| Some((*c, params.get(*at)?)));
         let card = holds_card(columns, false) || params.iter().any(is_card_value);
         for (index, column) in named {
             let Some(param) = params.get_mut(index) else {
@@ -281,7 +270,7 @@ impl Redactor {
 
     fn mask_body(&self, body: &mut Body, secrets: &mut Secrets) {
         match body {
-            Body::Json { value } => self.mask_json(value, secrets),
+            Body::Json { value } => self.mask_json(value, &self.rules.fields, secrets),
             // Text that is not JSON and has no space is a form body, which
             // has the shape of a query.
             Body::Text { text } => {
@@ -294,11 +283,11 @@ impl Redactor {
         }
     }
 
-    fn mask_json(&self, value: &mut Value, secrets: &mut Secrets) {
+    fn mask_json(&self, value: &mut Value, paths: &[JsonPath], secrets: &mut Secrets) {
         // Secret names first: a field rule can mask a card that makes an
         // expiry secret (decision 197).
         secret_strings(value, None, &mut |found| self.mask_secret(found, secrets));
-        for path in &self.rules.fields {
+        for path in paths {
             path.visit_mut(value, &mut |found| self.mask_subject(found, secrets));
         }
         self.mask_json_texts(value, secrets);
@@ -479,9 +468,7 @@ fn secret_strings(value: &mut Value, inside: Option<&str>, visit: &mut dyn FnMut
     match value {
         Value::Object(map) => {
             // Only an object with an expiry name needs the card search.
-            let expiry = map
-                .keys()
-                .any(|key| card_field(key) == Some(CardField::Expiry));
+            let expiry = map.keys().any(|k| card_field(k) == Some(CardField::Expiry));
             let members = map.iter().map(|(key, value)| (key.as_str(), value));
             let card = expiry && holds_card(members, false);
             map.iter_mut().for_each(|(key, child)| {
@@ -511,9 +498,7 @@ fn each_leaf(value: &mut Value, f: &mut dyn FnMut(&mut Value)) {
 /// form of each 16-byte one, as both SDKs make it.
 pub fn random_forms(capture: &Capture) -> BTreeSet<String> {
     let mut forms = BTreeSet::new();
-    let effects = capture
-        .operations()
-        .flat_map(|operation| &operation.effects);
+    let effects = capture.operations().flat_map(|op| &op.effects);
     for effect in effects.filter(|e| matches!(e.call, Call::Random { .. })) {
         let Some(text) = effect.result.get("ok").and_then(Value::as_str) else {
             continue;

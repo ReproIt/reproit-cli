@@ -90,9 +90,7 @@ impl KeyIndex {
         for (columns, values) in held(definition, row) {
             let entry = self.0.entry((table.to_owned(), columns, values));
             let entry = entry.or_default();
-            if entry.is_none() {
-                entry.clone_from(&primary);
-            }
+            *entry = entry.take().or_else(|| primary.clone());
         }
     }
 

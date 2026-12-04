@@ -214,9 +214,8 @@ fn origin_tables(origins: &[Value]) -> BTreeSet<&str> {
 /// Each table row of each row of a database result.
 fn result_rows(result: &Value) -> impl Iterator<Item = (String, Map<String, Value>)> + '_ {
     let origins = items(&result["origins"]);
-    items(&result["rows"])
-        .iter()
-        .flat_map(|row| row_columns(origins, row))
+    let rows = items(&result["rows"]).iter();
+    rows.flat_map(|row| row_columns(origins, row))
 }
 
 /// The values of one result row by the table and column each came from, in

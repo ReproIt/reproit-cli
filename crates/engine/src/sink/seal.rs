@@ -58,12 +58,8 @@ impl Opener {
                 ))
             })
         };
-        let keys = keys
-            .iter()
-            .enumerate()
-            .map(parse)
-            .collect::<Result<_, _>>()?;
-        Ok(Opener(keys))
+        let parsed: Result<Vec<Identity>, _> = keys.iter().enumerate().map(parse).collect();
+        Ok(Opener(parsed?))
     }
 
     /// Opens `sealed` with the first key that matches it.

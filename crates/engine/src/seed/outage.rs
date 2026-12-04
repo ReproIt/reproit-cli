@@ -50,12 +50,10 @@ fn broken(error: &Value) -> bool {
 }
 
 fn text(error: &Value) -> String {
-    match error {
-        Value::String(text) => text.clone(),
-        _ => match error.get("message").and_then(Value::as_str) {
-            Some(message) => message.to_owned(),
-            None => error.to_string(),
-        },
+    match (error, error.get("message").and_then(Value::as_str)) {
+        (Value::String(text), _) => text.clone(),
+        (_, Some(message)) => message.to_owned(),
+        _ => error.to_string(),
     }
 }
 

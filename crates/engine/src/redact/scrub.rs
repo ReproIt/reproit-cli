@@ -55,11 +55,7 @@ impl Secrets {
             // An alias has its own mask, also when a rule added its text.
             set.retain(|s| s.chars().count() >= MIN_SCRUB_CHARS && !self.aliases.contains_key(*s));
             let pairs = set.into_iter().map(|s| (s.clone(), redactor.mask(s)));
-            let aliases = self
-                .aliases
-                .iter()
-                .map(|(raw, mask)| (raw.clone(), mask.clone()));
-            let mut pairs: Vec<(String, String)> = pairs.chain(aliases).collect();
+            let mut pairs: Vec<(String, String)> = pairs.chain(self.aliases.clone()).collect();
             // Longer secrets first, so a secret that contains another one is
             // replaced whole.
             pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
@@ -107,10 +103,8 @@ impl Scrub {
     }
 
     pub(super) fn outcome(&self, outcome: &mut Outcome) {
-        let (headers, body) = (&mut outcome.headers, &mut outcome.body);
-        message_parts(headers, body, &mut |part| {
-            self.write(part, &self.everywhere);
-        });
+        let mut write = |part: Part| self.write(part, &self.everywhere);
+        message_parts(&mut outcome.headers, &mut outcome.body, &mut write);
         outcome.body_digest = outcome.body.digest();
         // A message can hold a stack trace with home paths, and a kept check
         // is committed. The message is not part of the error identity.

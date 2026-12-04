@@ -1,9 +1,9 @@
 //! At most one crash capture per error group per `FAILURE_INTERVAL`. A crash
 //! loop starts a new process each time, so the limit lives in a file in the
-//! journal directory, read by each next start. A file
-//! that is too large, does not parse, or cannot be locked counts as empty,
-//! and the groups in memory still apply: a damaged file costs at most one
-//! more capture per group, and never stops a crash report.
+//! journal directory, read by each next start. A file that is too large, does
+//! not parse, or cannot be locked counts as empty, and the groups in memory
+//! still apply: a damaged file costs at most one more capture per group, and
+//! never stops a crash report.
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};

@@ -1,11 +1,10 @@
 //! Crash captures of a process whose journal key is gone (decision 176). The
-//! next start finds the
-//! unfinished operations from the clear frames and uploads, for each one, a
-//! sealed crash object: the still sealed records of the startup, the
-//! operation, and the operations before it, with the record key sealed to
-//! `[sink] public_key`. The CLI opens it with `REPROIT_PRIVATE_KEY` (`open`).
+//! next start finds the unfinished operations from the clear frames and
+//! uploads, for each one, a sealed crash object: the still sealed records of
+//! the startup, the operation, and the operations before it, with the record
+//! key sealed to `[sink] public_key`. The CLI opens it with
+//! `REPROIT_PRIVATE_KEY` (`open`).
 
-use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use base64::Engine as _;
@@ -90,15 +89,11 @@ impl<'a> Walk<'a> {
             let token = frame.token;
             match frame.kind {
                 Kind::Begin => {
-                    let op = match walk.open.entry(token) {
-                        Entry::Occupied(entry) => entry.into_mut(),
-                        Entry::Vacant(entry) => {
-                            walk.order.push(token);
-                            entry.insert(Op::default())
-                        }
-                    };
-                    *op = Op::default();
+                    let mut op = Op::default();
                     op.push(index, record);
+                    if walk.open.insert(token, op).is_none() {
+                        walk.order.push(token);
+                    }
                 }
                 Kind::Input | Kind::Effect | Kind::Incomplete | Kind::Fatal => {
                     if let Some(op) = walk.open.get_mut(token) {
@@ -180,13 +175,8 @@ pub(crate) fn objects(bytes: &[u8], recorder: &Recorder) -> Option<Vec<(String, 
         let json = serde_json::to_vec(&object).ok()?;
         (json.len() <= CAPTURE_BYTES).then(|| (format!("captures/{}.json", object.id), json))
     };
-    Some(
-        targets
-            .into_iter()
-            .take(UPLOAD_CAPTURES)
-            .filter_map(object)
-            .collect(),
-    )
+    let objects = targets.into_iter().take(UPLOAD_CAPTURES).filter_map(object);
+    Some(objects.collect())
 }
 
 /// The records of the startup, the target, and the newest ended operations
@@ -208,12 +198,9 @@ fn select<'a>(
         used += op.bytes;
         chosen.push(op);
     }
-    let mut records: Vec<_> = chosen
-        .into_iter()
-        .flat_map(|op| op.records.iter().copied())
-        .collect();
+    let mut records: Vec<_> = chosen.iter().flat_map(|op| &op.records).collect();
     records.sort_unstable_by_key(|(index, _)| *index);
-    Some(records.into_iter().map(|(_, record)| record).collect())
+    Some(records.into_iter().map(|&(_, record)| record).collect())
 }
 
 /// The subject masks in the frames of `records`, sorted, as a capture holds

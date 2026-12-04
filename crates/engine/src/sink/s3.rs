@@ -100,10 +100,8 @@ impl Remote for S3Store {
     /// Repro It names each of its rules `reproit-...`.
     fn foreign_rules(&self, current: &[u8], _rules: &Value) -> bool {
         let xml = String::from_utf8_lossy(current);
-        let ours = xml_values(&xml, "ID")
-            .iter()
-            .filter(|id| id.starts_with("reproit-"))
-            .count();
+        let ids = xml_values(&xml, "ID");
+        let ours = ids.iter().filter(|id| id.starts_with("reproit-")).count();
         xml.matches("<Rule>").count() != ours
     }
 }

@@ -221,12 +221,9 @@ impl Turns {
             }
             done_us = done_us.min(other.at_us);
         }
-        let mut moves = Vec::with_capacity(earlier.len() + later.len());
-        for step in 0..earlier.len().max(later.len()) {
-            moves.extend(earlier.get(step).copied());
-            moves.extend(later.get(step).copied());
-        }
-        moves
+        let steps = 0..earlier.len().max(later.len());
+        let pairs = steps.flat_map(|step| [earlier.get(step), later.get(step)]);
+        pairs.flatten().copied().collect()
     }
 }
 
@@ -234,9 +231,7 @@ impl Turns {
 pub(crate) fn state_of(result: &Value) -> Value {
     let mut result = result.clone();
     if let Some(ok) = result.get_mut("ok").and_then(Value::as_object_mut) {
-        for field in SERVER_FIELDS {
-            ok.remove(field);
-        }
+        ok.retain(|field, _| !SERVER_FIELDS.contains(&field.as_str()));
     }
     result
 }

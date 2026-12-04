@@ -86,11 +86,8 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let errors = count(|r| matches!(r, Checked::Error(_)));
     let failed = count(|r| matches!(r, Checked::Verdict(v) if v.blocks));
     let _ = print(json, &results, |all| {
-        let could_not = if errors == 0 {
-            String::new()
-        } else {
-            format!(", {errors} could not run")
-        };
+        let could_not = (errors > 0).then(|| format!(", {errors} could not run"));
+        let could_not = could_not.unwrap_or_default();
         println!("{} checked, {failed} failed{could_not}", all.len());
     });
     Ok(ExitCode::from(match (errors, failed) {
