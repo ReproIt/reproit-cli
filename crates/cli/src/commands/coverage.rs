@@ -90,9 +90,11 @@ pub fn run(dir: &Path, json: bool) -> Result<ExitCode, CliError> {
 /// prints the result at once.
 pub fn check(dir: &Path, json: bool) -> Result<(Value, bool), CliError> {
     let dir = std::fs::canonicalize(dir).map_err(|e| CliError::io(dir.display(), &e))?;
+    let mut native = None;
     let (sdk, (lockfile, mut found)) = if dir.join("Cargo.toml").is_file() {
         (compat().rust, cargo_dependencies(&dir)?)
     } else if dir.join("package.json").is_file() {
+        native = missing_platform_package(&dir, &node_platform());
         (compat().node, npm_dependencies(&dir)?)
     } else {
         let reason = format!("{} has no Cargo.toml or package.json", dir.display());
@@ -105,14 +107,18 @@ pub fn check(dir: &Path, json: bool) -> Result<(Value, bool), CliError> {
     // reads the same in replay.
     let file_reads = file_reads::scan(&dir);
     let failed = dependencies.iter().any(|d| d.status == Status::Unhooked)
-        || steps.iter().any(|(_, result)| result.is_err());
+        || steps.iter().any(|(_, result)| result.is_err())
+        || native.is_some();
     let step = |(step, result): (_, Result<_, _>)| json!({ "step": step, "error": result.err() });
     let steps: Vec<_> = steps.into_iter().map(step).collect();
     if !json {
+        if let Some(error) = &native {
+            println!("error: {error}");
+        }
         text(&lockfile, &dependencies, &store, &steps);
         file_reads_text(&file_reads);
     }
-    let report = json!({ "lockfile": lockfile, "dependencies": dependencies,
+    let report = json!({ "lockfile": lockfile, "dependencies": dependencies, "native": native,
         "sink": store, "steps": steps, "file_reads": file_reads, "ok": !failed });
     Ok((report, failed))
 }
@@ -356,6 +362,40 @@ fn npm_dependencies(dir: &Path) -> Found {
     Ok((lock_path, found))
 }
 
+/// The npm name of this machine, as `src/platform.ts` of the SDK gives it.
+fn node_platform() -> String {
+    use std::env::consts::{ARCH, OS};
+    let os = OS.replace("macos", "darwin").replace("windows", "win32");
+    let arch = ARCH.replace("x86_64", "x64").replace("aarch64", "arm64");
+    match os.as_str() {
+        "linux" if cfg!(target_env = "musl") => format!("linux-{arch}-musl"),
+        "linux" => format!("linux-{arch}-gnu"),
+        _ => format!("{os}-{arch}"),
+    }
+}
+
+/// The SDK's error when it is installed and its platform package is not
+/// (trial 15: npm ci skipped it, and the app recorded nothing). npm puts the
+/// package beside the SDK or in it. A source build has `native/`.
+fn missing_platform_package(dir: &Path, platform: &str) -> Option<String> {
+    let mut ups = dir.ancestors().map(|up| up.join("node_modules/@reproit"));
+    let reproit = ups.find(|modules| modules.join("sdk").is_dir())?;
+    let (sdk, name) = (reproit.join("sdk"), format!("sdk-{platform}"));
+    let nested = sdk.join("node_modules/@reproit").join(&name);
+    let source_build = sdk.join(format!("native/reproit.{platform}.node"));
+    if reproit.join(&name).exists() || nested.exists() || source_build.exists() {
+        return None;
+    }
+    let package = read(&sdk.join("package.json"), MAX_FILE_BYTES).unwrap_or_default();
+    let package: Value = serde_json::from_str(&package).unwrap_or_default();
+    let version = package["version"].as_str().unwrap_or("latest");
+    let spec = format!("@reproit/{name}@{version}");
+    Some(format!(
+        "@reproit/sdk cannot run on {platform}: the package {spec} is not installed. \
+         Fix: run npm install --save-optional {spec}, and install without --omit=optional."
+    ))
+}
+
 pub(crate) fn read(path: &Path, limit: u64) -> Result<String, CliError> {
     let file = std::fs::File::open(path).map_err(|e| CliError::io(path.display(), &e))?;
     let mut text = String::new();
@@ -543,6 +583,45 @@ mod tests {
         );
         let error = npm_dependencies(&app).unwrap_err().to_string();
         assert!(error.contains("is not in package-lock.json"), "{error}");
+    }
+
+    #[test]
+    fn a_node_project_without_its_platform_package_fails_the_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("packages/api");
+        std::fs::create_dir_all(&app).unwrap();
+        assert_eq!(missing_platform_package(&app, "linux-x64-gnu"), None);
+        write(
+            dir.path(),
+            "node_modules/@reproit/sdk/package.json",
+            r#"{"version": "0.1.0"}"#,
+        );
+        let error = missing_platform_package(&app, "linux-x64-gnu").unwrap();
+        let fix = "npm install --save-optional @reproit/sdk-linux-x64-gnu@0.1.0, and";
+        assert!(error.contains(fix), "{error}");
+        // npm hoists the package beside the SDK, or nests it in the SDK.
+        let nested = "node_modules/@reproit/sdk/node_modules/@reproit/sdk-linux-x64-gnu";
+        write(dir.path(), &format!("{nested}/package.json"), "{}");
+        assert_eq!(missing_platform_package(&app, "linux-x64-gnu"), None);
+        assert!(missing_platform_package(&app, "darwin-arm64").is_some());
+        write(
+            dir.path(),
+            "node_modules/@reproit/sdk-darwin-arm64/package.json",
+            "{}",
+        );
+        assert_eq!(missing_platform_package(&app, "darwin-arm64"), None);
+        let platforms = [
+            "linux-x64-gnu",
+            "linux-x64-musl",
+            "linux-arm64-gnu",
+            "linux-arm64-musl",
+        ];
+        let platforms = [&platforms[..], &["darwin-x64", "darwin-arm64", "win32-x64"]].concat();
+        assert!(
+            platforms.contains(&node_platform().as_str()),
+            "{}",
+            node_platform()
+        );
     }
 
     #[test]

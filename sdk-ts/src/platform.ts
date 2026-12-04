@@ -65,9 +65,20 @@ export function binary(kind: "addon" | "cli", native = NATIVE, pkg = packageDir(
   if (pkg !== undefined) {
     throw new Error(`@reproit/sdk-${name} in ${pkg} has no ${file}. Run npm install again.`);
   }
-  throw new Error(
-    `@reproit/sdk cannot find its ${what} for ${name}: the package @reproit/sdk-${name} is not ` +
-      "installed. npm skips it when optional dependencies are omitted, or when node_modules " +
-      "comes from another platform. Run npm install --include=optional in this project.",
+  throw new Error(missingPackage(name));
+}
+
+/** The one message for a missing platform package, from the launcher and at
+ * startup. Trial 15: npm ci gave only a warning ("seems to be corrupted")
+ * when the tarball did not match the lockfile, and skipped the package. */
+export function missingPackage(name: string): string {
+  const { version } = require("../package.json") as { version: string };
+  const spec = `@reproit/sdk-${name}@${version}`;
+  return (
+    `@reproit/sdk cannot run on ${name}: the package ${spec} is not installed. npm skips this ` +
+    "optional package with only a warning when its tarball does not match the lockfile or its " +
+    "download fails, and always with --omit=optional or a node_modules from another platform. " +
+    `Fix: run npm install --save-optional ${spec}, commit package.json and package-lock.json, ` +
+    "and install again without --omit=optional."
   );
 }
