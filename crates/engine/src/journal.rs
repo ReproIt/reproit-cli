@@ -31,9 +31,8 @@ use self::seal::{JournalKey, OVERHEAD, RecordKey};
 use crate::sink::seal::{PUBLIC_KEY, Seal};
 
 const SCAN_FILES: usize = 64;
-/// Sealed records with clear frames. A journal from before decision 176
-/// (`RPITJNL1`, plain JSON records) is not a journal: it is not read, and
-/// an ended one is deleted (decision 193).
+/// Sealed records with clear frames. A file without it is not a journal: it
+/// is not read, and an ended one is deleted.
 const MAGIC: &[u8; 8] = b"RPITJNL2";
 pub const STATE_AT: usize = 8;
 pub const ACTIVE_AT: usize = 12;

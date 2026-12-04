@@ -2,7 +2,7 @@
 //! both. A kept check needs a reason, which the user puts in the commit.
 //! `--subject` removes every capture that holds one person: it masks the
 //! value with the deployment key and reads the `subjects/<hex>/` index that
-//! the uploader writes. Erasure also removes old captures under `triaged/`.
+//! the uploader writes.
 
 use std::process::ExitCode;
 
@@ -38,7 +38,7 @@ pub struct Args {
 #[derive(Debug, Serialize)]
 pub struct SubjectReport {
     pub dry_run: bool,
-    /// `captures/<id>.json`, `triaged/<id>.json`, or `reproit/kept/<id>.json`.
+    /// `captures/<id>.json` or `reproit/kept/<id>.json`.
     pub removed: Vec<String>,
 }
 
@@ -225,7 +225,7 @@ mod tests {
         let store = project.store().unwrap();
         for (key, id, subjects) in [
             ("captures/a.json", "a", vec![hex, &other]),
-            ("triaged/b.json", "b", vec![hex]),
+            ("captures/b.json", "b", vec![hex]),
         ] {
             let mut sorted = subjects.clone();
             sorted.sort_unstable();
@@ -244,17 +244,16 @@ mod tests {
         assert!(matches!(refused, Err(CliError::Usage(m)) if m.contains("2 captures")));
         assert_eq!(
             store.list("captures/").unwrap().len(),
-            2,
+            3,
             "nothing is deleted"
         );
         let report =
             remove_subject(&project, &redactor, "ANN@corp.io", false, 2, &mut keys()).unwrap();
         assert_eq!(
             report.removed,
-            ["captures/a.json", "triaged/b.json", "reproit/kept/k.json"]
+            ["captures/a.json", "captures/b.json", "reproit/kept/k.json"]
         );
         assert_eq!(store.list("captures/").unwrap(), ["captures/c.json"]);
-        assert_eq!(store.list("triaged/").unwrap(), Vec::<String>::new());
         assert_eq!(
             store.list(&format!("subjects/{hex}/")).unwrap(),
             Vec::<String>::new()

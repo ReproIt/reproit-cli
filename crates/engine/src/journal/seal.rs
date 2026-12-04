@@ -1,6 +1,6 @@
 //! Sealed journal records (decision 176). The journal key is made per
-//! process, or read from `REPROIT_JOURNAL_KEY` (tests set it to open the
-//! journals), and never written to disk. Each journal's record
+//! process, or in tests read from the environment, and never written to
+//! disk. Each journal's record
 //! key is the HMAC of its random salt, so two journals never share one. Each
 //! record is AES-256-GCM with a counter nonce under the writer lock, so no
 //! nonce repeats. AES-256-GCM sealed a 221-byte record in 208 ns and
@@ -18,6 +18,8 @@ use sha2::Sha256;
 use super::frame;
 use crate::sink::seal::{Opener as PrivateKey, Seal};
 
+/// For tests only, so they can open the journals. It is not documented: a
+/// deployment that shares one key would let any process read every journal.
 pub const ENV_KEY: &str = "REPROIT_JOURNAL_KEY";
 pub const SALT_BYTES: usize = 16;
 pub const CHECK_BYTES: usize = 16;
@@ -28,8 +30,8 @@ const TAG_BYTES: usize = 16;
 pub const OVERHEAD: usize = SEQ_BYTES + TAG_BYTES;
 const TOKEN_HEX: usize = 16;
 
-/// The secret that opens the journals of one process, or of every process
-/// that gets the same `REPROIT_JOURNAL_KEY`.
+/// The secret that opens the journals of one process, or in tests of every
+/// process that gets the same `ENV_KEY`.
 #[derive(Clone)]
 pub struct JournalKey([u8; KEY_BYTES]);
 
@@ -53,7 +55,7 @@ impl JournalKey {
         Ok(JournalKey(key))
     }
 
-    /// The key in `REPROIT_JOURNAL_KEY`, else a random one. The second value
+    /// The key in `ENV_KEY` (tests only), else a random one. The second value
     /// warns about a value that is not a key.
     pub fn from_environment() -> (std::io::Result<JournalKey>, Option<String>) {
         let Some(value) = std::env::var_os(ENV_KEY) else {
@@ -62,10 +64,9 @@ impl JournalKey {
         if let Some(key) = value.to_str().and_then(JournalKey::parse) {
             return (Ok(key), None);
         }
-        let warning = format!(
-            "reproit: {ENV_KEY} is not 64 hex digits. The journal uses a random key, so only \
-             this process can read it"
-        );
+        let warning = "reproit: the test journal key is not 64 hex digits. The journal uses a \
+                       random key, so only this process can read it"
+            .to_owned();
         (JournalKey::random(), Some(warning))
     }
 
@@ -305,10 +306,7 @@ mod tests {
 
     use reproit_record::{Input, OperationId};
 
-    use crate::journal::{
-        HEADER_BYTES, Journal, META_AT, Meta, Record, Unreadable, read, scan, scan_with,
-        sealed_crash,
-    };
+    use crate::journal::{Journal, Meta, Record, Unreadable, read, scan, scan_with, sealed_crash};
     use crate::test_support::http_input;
 
     fn journal(dir: &Path, key: &JournalKey) -> Journal {
@@ -424,21 +422,12 @@ mod tests {
         assert!(!path.exists(), "no key can open it any more");
     }
 
-    /// A journal from before decision 176 (`RPITJNL1`, plain JSON records) is
-    /// not read any more (decision 193). An ended one is deleted like any
-    /// other file that is not a journal.
+    /// A `.journal` file that is not a journal is never read or reported.
+    /// An ended one is deleted like a journal.
     #[test]
-    fn a_plain_journal_from_before_sealing_is_refused_and_deleted() {
+    fn a_file_that_is_not_a_journal_is_refused_and_deleted() {
         let mut bytes = vec![0_u8; 8 << 20];
-        bytes[..8].copy_from_slice(b"RPITJNL1");
-        let meta = br#"{"revision":"abcdef0","runtime":"","sdk_version":"","pid":1,"started_at_ms":1,"memory_limit_bytes":null}"#;
-        bytes[META_AT..META_AT + 4]
-            .copy_from_slice(&u32::try_from(meta.len()).unwrap().to_le_bytes());
-        bytes[META_AT + 4..META_AT + 4 + meta.len()].copy_from_slice(meta);
-        let record = begin("h1", "r");
-        let at = HEADER_BYTES;
-        bytes[at..at + 4].copy_from_slice(&u32::try_from(record.len()).unwrap().to_le_bytes());
-        bytes[at + 4..at + 4 + record.len()].copy_from_slice(&record);
+        bytes[..8].copy_from_slice(b"NOTJOURN");
         let key = JournalKey::random().unwrap();
         assert!(matches!(
             read(&bytes, Some(&key)),

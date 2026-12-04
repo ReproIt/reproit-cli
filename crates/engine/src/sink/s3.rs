@@ -260,14 +260,12 @@ mod tests {
     use super::*;
     use crate::sink::Store;
     use crate::sink::http::stub::{self, Stub};
-    use reproit_record::config::SinkKind;
 
     const CREDS: &str = r#"{"Code":"Success","AccessKeyId":"KEYFROMSTUB","SecretAccessKey":"s",
         "Token":"session-token","Expiration":"2099-01-01T00:00:00Z"}"#;
 
     fn store(stub: &Stub, env: &[(&str, &str)]) -> Store {
         let sink = Sink {
-            kind: SinkKind::S3,
             url: "s3://bucket/prefix".into(),
             endpoint: Some(stub.url.clone()),
             region: None,

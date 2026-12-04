@@ -143,27 +143,13 @@ impl App {
     }
 }
 
-named_enum!(
-    #[derive(Default)]
-    SinkKind {
-        S3 = "s3",
-        Gcs = "gcs",
-        Azure = "azure",
-        #[default]
-        Dir = "dir",
-        Cloud = "cloud",
-    }
-);
-
+/// `[sink]`. The scheme of `url` selects the sink.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "SinkKeys")]
 pub struct Sink {
-    /// Without `kind` and `url`, captures stay in `.reproit/`.
-    #[serde(default)]
-    pub kind: SinkKind,
     /// `s3://bucket/prefix`, `gs://bucket/prefix`, `azure://account/container/prefix`,
-    /// or for `dir` a path or `dir://` and an absolute path.
-    #[serde(default = "local_url")]
+    /// or a path or `dir://` and an absolute path. Without it, captures stay
+    /// in `.reproit/`.
     pub url: String,
     /// The endpoint of an emulator or an S3-compatible store (`MinIO`).
     pub endpoint: Option<String>,
@@ -171,6 +157,38 @@ pub struct Sink {
     pub retention_days: Option<u32>,
     /// The age public key that the SDK seals each capture to.
     pub public_key: Option<String>,
+}
+
+/// The keys of `[sink]` as written, so that a removed key gets a clear error
+/// instead of the generic unknown-key error.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SinkKeys {
+    kind: Option<serde::de::IgnoredAny>,
+    #[serde(default = "local_url")]
+    url: String,
+    endpoint: Option<String>,
+    region: Option<String>,
+    retention_days: Option<u32>,
+    public_key: Option<String>,
+}
+
+impl TryFrom<SinkKeys> for Sink {
+    type Error = &'static str;
+
+    fn try_from(keys: SinkKeys) -> Result<Sink, Self::Error> {
+        if keys.kind.is_some() {
+            return Err("[sink] kind is removed: delete the kind line, because the \
+                        scheme of url selects the sink");
+        }
+        Ok(Sink {
+            url: keys.url,
+            endpoint: keys.endpoint,
+            region: keys.region,
+            retention_days: keys.retention_days,
+            public_key: keys.public_key,
+        })
+    }
 }
 
 fn local_url() -> String {
@@ -215,32 +233,34 @@ impl Sink {
     }
 
     pub fn location(&self) -> Result<SinkLocation, ConfigError> {
-        Ok(match self.kind {
-            SinkKind::S3 => self
-                .names("s3://")
-                .map(|[bucket, prefix]| SinkLocation::S3 { bucket, prefix })?,
-            SinkKind::Gcs => self
-                .names("gs://")
-                .map(|[bucket, prefix]| SinkLocation::Gcs { bucket, prefix })?,
-            SinkKind::Azure => {
-                let [account, container, prefix] = self.names("azure://")?;
-                SinkLocation::Azure {
-                    account,
-                    container,
-                    prefix,
-                }
+        let url = self.url.as_str();
+        Ok(if url.starts_with("s3://") {
+            let [bucket, prefix] = self.names("s3://")?;
+            SinkLocation::S3 { bucket, prefix }
+        } else if url.starts_with("gs://") {
+            let [bucket, prefix] = self.names("gs://")?;
+            SinkLocation::Gcs { bucket, prefix }
+        } else if url.starts_with("azure://") {
+            let [account, container, prefix] = self.names("azure://")?;
+            SinkLocation::Azure {
+                account,
+                container,
+                prefix,
             }
-            SinkKind::Dir => {
-                let path = self.url.strip_prefix("dir://").unwrap_or(&self.url);
-                // After `dir://` the path must be absolute on this host:
-                // `dir:///var/caps`, or `dir://C:\caps` on Windows.
-                let url_form = path.len() < self.url.len();
-                if path.is_empty() || (url_form && !std::path::Path::new(path).is_absolute()) {
-                    return Err(self.invalid("expected a path or dir:// and an absolute path"));
-                }
-                SinkLocation::Dir(path.into())
+        } else if url.starts_with("cloud://") {
+            SinkLocation::Cloud
+        } else if let Some(path) = url.strip_prefix("dir://") {
+            // After `dir://` the path must be absolute on this host:
+            // `dir:///var/caps`, or `dir://C:\caps` on Windows.
+            if !std::path::Path::new(path).is_absolute() {
+                return Err(self.invalid("expected dir:// and an absolute path"));
             }
-            SinkKind::Cloud => SinkLocation::Cloud,
+            SinkLocation::Dir(path.into())
+        } else if url.is_empty() || url.contains("://") {
+            // An unknown scheme (`gcs://`) must not become a local directory.
+            return Err(self.invalid("expected s3://, gs://, azure://, dir://, or a path"));
+        } else {
+            SinkLocation::Dir(url.into())
         })
     }
 
@@ -576,7 +596,6 @@ start = "./target/release/todo"
 port = 8080
 
 [sink]
-kind = "s3"
 url = "s3://acme-captures/todo"
 
 [compare]
@@ -618,8 +637,7 @@ fields = ["$.email", "$.password"]
     #[test]
     fn retention_days_holds_at_its_bounds_and_error_logs_default_on() {
         let parse = |extra: &str| {
-            let text =
-                format!("[app]\nstart = \"x\"\n[sink]\nkind = \"dir\"\nurl = \"c\"\n{extra}");
+            let text = format!("[app]\nstart = \"x\"\n[sink]\nurl = \"c\"\n{extra}");
             Config::parse(&text, "t")
         };
         let default = parse("").unwrap();
@@ -697,15 +715,14 @@ fields = ["$.email", "$.password"]
 
     #[test]
     fn sink_urls_parse_and_bad_ones_are_rejected() {
-        let sink = |kind, url: &str| Sink {
-            kind,
+        let sink = |url: &str| Sink {
             url: url.into(),
             endpoint: None,
             region: None,
             retention_days: None,
             public_key: None,
         };
-        let azure = sink(SinkKind::Azure, "azure://acct/caps/a/b/");
+        let azure = sink("azure://acct/caps/a/b/");
         let expected = SinkLocation::Azure {
             account: "acct".into(),
             container: "caps".into(),
@@ -716,28 +733,48 @@ fields = ["$.email", "$.password"]
             bucket: "b".into(),
             prefix: String::new(),
         };
-        assert_eq!(sink(SinkKind::Gcs, "gs://b").location().unwrap(), gcs);
+        assert_eq!(sink("gs://b").location().unwrap(), gcs);
+        let s3 = SinkLocation::S3 {
+            bucket: "b".into(),
+            prefix: "p".into(),
+        };
+        assert_eq!(sink("s3://b/p").location().unwrap(), s3);
+        assert_eq!(
+            sink("cloud://team").location().unwrap(),
+            SinkLocation::Cloud
+        );
         let absolute = if cfg!(windows) {
             "C:\\var\\caps"
         } else {
             "/var/caps"
         };
-        let dir = sink(SinkKind::Dir, &format!("dir://{absolute}"))
-            .location()
-            .unwrap();
+        let dir = sink(&format!("dir://{absolute}")).location().unwrap();
         assert_eq!(dir, SinkLocation::Dir(absolute.into()));
-        let relative = sink(SinkKind::Dir, "caps").location().unwrap();
+        let relative = sink("caps").location().unwrap();
         assert_eq!(relative, SinkLocation::Dir("caps".into()));
-        for (kind, url) in [
-            (SinkKind::S3, "gs://b/p"),
-            (SinkKind::S3, "s3:///p"),
-            (SinkKind::S3, "s3://b/../x"),
-            (SinkKind::Gcs, "gs://b?x/p"),
-            (SinkKind::Azure, "azure://acct"),
-            (SinkKind::Dir, "dir://relative"),
-            (SinkKind::Dir, ""),
+        for url in [
+            "s3:///p",
+            "s3://b/../x",
+            "gs://b?x/p",
+            "azure://acct",
+            "dir://relative",
+            "dir://",
+            "",
+            "gcs://b/p",
+            "S3://b/p",
+            "https://b/p",
         ] {
-            assert!(sink(kind, url).location().is_err(), "{url}");
+            assert!(sink(url).location().is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_sink_kind_is_refused_with_a_clear_error() {
+        for kind in ["\"s3\"", "\"dir\"", "\"other\"", "1"] {
+            let text = format!("[app]\nstart = \"x\"\n[sink]\nkind = {kind}\nurl = \"s3://b/p\"\n");
+            let error = Config::parse(&text, "t").unwrap_err().to_string();
+            assert!(error.contains("[sink] kind is removed"), "{kind}: {error}");
+            assert!(error.contains("scheme of url selects the sink"), "{error}");
         }
     }
 

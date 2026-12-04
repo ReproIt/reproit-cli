@@ -3,7 +3,6 @@
 start = "unused in the image"
 
 [sink]
-kind = "s3"
 url = "s3://captures/todo-axum"
 endpoint = "http://minio:9000"
 region = "us-east-1"

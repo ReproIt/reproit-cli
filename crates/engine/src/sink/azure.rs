@@ -170,13 +170,11 @@ mod tests {
     use super::*;
     use crate::sink::Store;
     use crate::sink::http::stub::{self, Stub};
-    use reproit_record::config::SinkKind;
 
     const TOKEN: &str = r#"{"access_token":"mi-token","expires_on":"4102444800"}"#;
 
     fn store(stub: &Stub, env: &[(&str, &str)]) -> Store {
         let sink = Sink {
-            kind: SinkKind::Azure,
             url: "azure://acct/caps/prefix".into(),
             endpoint: Some(stub.url.clone()),
             region: None,

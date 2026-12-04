@@ -40,8 +40,8 @@ pub enum SinkError {
 pub type Checked = Vec<(&'static str, Result<(), SinkError>)>;
 
 const LIST_PAGES: usize = 1_000;
-const NO_CLOUD: &str = "the Cloud sink is not available in this build: use kind = \"s3\", \
-                        \"gcs\", \"azure\", or \"dir\", or no [sink]";
+const NO_CLOUD: &str = "the Cloud sink is not available in this build: use an s3://, gs://, \
+                        azure://, or dir:// url, a path, or no [sink]";
 
 /// Names on one list page, and the token of the next page.
 type Page = (Vec<String>, Option<String>);
@@ -463,7 +463,6 @@ mod tests {
 
     fn s3(sink_endpoint: Option<&str>, region: Option<&str>, env: &[(&str, &str)]) -> Store {
         let sink = Sink {
-            kind: reproit_record::config::SinkKind::S3,
             url: "s3://caps/app".into(),
             endpoint: sink_endpoint.map(Into::into),
             region: region.map(Into::into),
@@ -532,13 +531,24 @@ mod tests {
 
     fn s3_sink() -> Sink {
         Sink {
-            kind: reproit_record::config::SinkKind::S3,
             url: "s3://caps/app".into(),
             endpoint: None,
             region: None,
             retention_days: None,
             public_key: None,
         }
+    }
+
+    #[test]
+    fn a_cloud_url_fails_with_a_clear_error() {
+        let sink = Sink {
+            url: "cloud://team".into(),
+            ..s3_sink()
+        };
+        let Err(error) = Store::open(Some(&sink), "/".as_ref()) else {
+            panic!("a cloud:// sink opened");
+        };
+        assert_eq!(error.to_string(), format!("sink configuration: {NO_CLOUD}"));
     }
 
     fn put_error(store: &Store) -> String {
@@ -616,7 +626,6 @@ mod tests {
             )
         });
         let sink = Sink {
-            kind: reproit_record::config::SinkKind::Azure,
             url: "azure://acct/caps/app".into(),
             endpoint: Some(stub.url.clone()),
             ..s3_sink()

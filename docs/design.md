@@ -466,6 +466,10 @@ platform gives an identity.
 | `azure://account/container/prefix` | Azure Blob Storage | A SAS token or account key from the environment, then managed identity |
 | `dir:///path` or a path | A local disk, NFS, or any mounted volume | File permissions |
 
+- `cloud://` is kept for Cloud and fails with a clear error. Any other
+  scheme is refused, so a typo never becomes a local directory. `[sink]` has
+  no `kind` key: a config that sets one is refused with an error that says
+  to delete it.
 - S3 endpoint: `[sink] endpoint`, then `AWS_ENDPOINT_URL_S3`, then
   `AWS_ENDPOINT_URL`, then AWS. Region: `[sink] region`, then `AWS_REGION`,
   then `AWS_DEFAULT_REGION`, then `us-east-1`. Path-style URLs everywhere. An

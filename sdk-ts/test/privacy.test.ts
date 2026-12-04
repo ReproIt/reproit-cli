@@ -100,7 +100,7 @@ async function run(config: string, work: (port: number, dir: string) => Promise<
 
 void test("the journal and the spool hold no secret", async () => {
   // The sink is a file, so every upload fails and the capture is spooled.
-  const config = `[app]\nstart = "x"\n[sink]\nkind = "dir"\nurl = "reproit.toml"\n${sinkKey}${RULES}`;
+  const config = `[app]\nstart = "x"\n[sink]\nurl = "reproit.toml"\n${sinkKey}${RULES}`;
   const left = await run(config, async (port) => {
     assert.equal((await login(port, false)).status, 200);
     assert.equal((await login(port, true)).status, 500);

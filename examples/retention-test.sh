@@ -29,8 +29,8 @@ mkdir -p "$LC"
 # A package.json project: init then only prints the rule. A Cargo.toml would
 # start the Rust edit pass (clippy), which needs a real crate.
 printf '{"name":"lc","private":true}\n' > "$LC/package.json"
-rule() { # KIND URL [ENDPOINT]: the rule that init prints
-  printf '[app]\nstart = "x"\n\n[sink]\nkind = "%s"\nurl = "%s"\n' "$1" "$2" > "$LC/reproit.toml"
+rule() { # NAME URL [ENDPOINT]: the rule that init prints
+  printf '[app]\nstart = "x"\n\n[sink]\nurl = "%s"\n' "$2" > "$LC/reproit.toml"
   [ -n "${3:-}" ] && printf 'endpoint = "%s"\n' "$3" >> "$LC/reproit.toml"
   "$REPROIT" init --json --redact '$.email' --dir "$LC" | jq '.lifecycle.rule'
 }
@@ -56,13 +56,13 @@ import sys
 from google.cloud.storage.bucket import LifecycleRuleDelete
 
 given = json.load(open(sys.argv[1]))
-held = ["lifecycle/triaged/", "lifecycle/subjects/"]
+held = ["lifecycle/subjects/"]
 expected = {"rule": [dict(LifecycleRuleDelete(age=30, matches_prefix=["lifecycle/captures/"])),
                      dict(LifecycleRuleDelete(age=365, matches_prefix=held))]}
 if given != expected:
     sys.exit(f"the GCS rule {given} is not the client's {expected}")
 PY
-pass "gcs: the init rules are the rules google-cloud-storage sends (captures/ 30 days, triaged/ and subjects/ 365)"
+pass "gcs: the init rules are the rules google-cloud-storage sends (captures/ 30 days, subjects/ 365)"
 
 rule azure "azure://devstoreaccount1/captures/lifecycle" "" > "$WORK/azure.json"
 uv run --quiet --no-project --with azure-mgmt-storage python - "$WORK/azure.json" <<'PY'
@@ -84,9 +84,9 @@ def rule(name, days, prefixes):
     )
 
 
-held = ["captures/lifecycle/triaged/", "captures/lifecycle/subjects/"]
+held = ["captures/lifecycle/subjects/"]
 rules = [rule("reproit-captures", 30, ["captures/lifecycle/captures/"]),
-         rule("reproit-held", 365, held)]
+         rule("reproit-subjects", 365, held)]
 expected = m.ManagementPolicySchema(rules=rules).as_dict()
 if given != expected:
     sys.exit(f"the Azure rule {given} is not the model's {expected}")

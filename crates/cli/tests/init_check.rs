@@ -30,14 +30,14 @@ fn check(dir: &tempfile::TempDir) -> serde_json::Value {
 #[test]
 fn init_check_prints_the_lifecycle_rule_of_a_cloud_sink() {
     // A closed port: the sink steps fail fast, and the rule still prints.
-    let s3 = "[sink]\nkind = \"s3\"\nurl = \"s3://caps/app\"\nendpoint = \"http://127.0.0.1:9\"\n";
+    let s3 = "[sink]\nurl = \"s3://caps/app\"\nendpoint = \"http://127.0.0.1:9\"\n";
     let report = check(&project(s3));
     let apply = report["lifecycle"]["apply"].as_str().unwrap_or_default();
     assert!(apply.contains("--bucket caps"), "{report}");
     let rules = &report["lifecycle"]["rule"]["Rules"];
     assert_eq!(rules[0]["Filter"]["Prefix"], "app/captures/", "{report}");
 
-    let local = check(&project("[sink]\nkind = \"dir\"\nurl = \"store\"\n"));
+    let local = check(&project("[sink]\nurl = \"store\"\n"));
     assert!(
         local["lifecycle"].is_null(),
         "a dir sink uses `reproit prune`"
@@ -77,10 +77,7 @@ fn init_writes_the_sink_and_keys_and_prints_one_server_secret() {
         config.contains("[sink]\npublic_key = \"age1pq1"),
         "{config}"
     );
-    assert!(
-        config.contains("kind = \"dir\"\nurl = \"store\"\n"),
-        "{config}"
-    );
+    assert!(config.contains("url = \"store\"\n"), "{config}");
     let steps = report["check"]["steps"].as_array().unwrap();
     assert!(steps.iter().all(|step| step["error"].is_null()), "{report}");
     assert_eq!(steps.len(), 5, "write, read, list, delete, seal: {report}");

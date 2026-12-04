@@ -290,9 +290,7 @@ fn trial_9_personal_data_in_free_text_is_masked_in_the_capture() {
     subjects.sort();
     assert_eq!(redacted.subjects, subjects);
     // A redacted capture is redacted again with no change.
-    let mut again = redacted.clone();
-    again.wanted = true;
-    let again = redactor.redact(again);
+    let again = redactor.redact(redacted.clone());
     assert_eq!(
         (again.target, again.expected),
         (redacted.target, redacted.expected)

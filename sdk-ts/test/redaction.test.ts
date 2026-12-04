@@ -81,7 +81,7 @@ after(() => {
   if (hasDocker) spawnSync("docker", ["rm", "-f", NAME], { stdio: "ignore" });
 });
 
-const SPOOL_SINK = `[sink]\nkind = "dir"\nurl = "reproit.toml"\n${sinkKey}`;
+const SPOOL_SINK = `[sink]\nurl = "reproit.toml"\n${sinkKey}`;
 
 /** The ID of the stored capture of each route. */
 async function captures(dir: string): Promise<Map<string, string>> {

@@ -346,7 +346,12 @@ fn subjects_are_the_field_rule_masks_of_the_whole_capture() {
     // The journal holds masks: they are still subjects, but the key that
     // made them is not known.
     let mut journaled = redacted.clone();
-    journaled.wanted = true;
+    journaled.crash = Some(reproit_record::Crash {
+        source: reproit_record::CrashSource::Crashed,
+        kind: reproit_record::CrashKind::Unknown,
+        memory_limit_bytes: None,
+        peak_memory_bytes: None,
+    });
     let again = redactor.redact(journaled);
     assert_eq!((again.subjects, again.mask_key), (expected, None));
     // A key per process gives no index.
