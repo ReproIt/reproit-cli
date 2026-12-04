@@ -3650,3 +3650,18 @@ for each.
     - Size: the engine and CLI were simplified by 174 lines and the SDK by
       92, with no test removed. Record, engine, and CLI are 20,929 lines,
       and the SDK is 3,984.
+207. **Closing checks after decision 206.** The published build is commit
+    `7acd25906dae`, version `0.1.0-dev.20261204213836`. It replaces the
+    build of decision 205.
+    - Size: record 1,982, engine 12,497, CLI 6,450, together 20,929, under
+      21,000. The Rust SDK is 3,984, under 4,000.
+    - strix: clippy with warnings as errors on the workspace, 438 Rust
+      tests passed and 0 failed, TS lint, typecheck, and 70 of 70 tests,
+      and `examples/quickstart-test.sh` with two runs in one copy.
+    - Windows (VM): 428 passed, 0 failed.
+    - The DGX: `init-test.sh` and `acceptance.sh todo-axum` passed.
+    - `examples/install-test.sh` passed on strix and the DGX (`node:22`
+      and `node:22-alpine`), the Windows VM, and the Mac. The registry
+      holds only `0.1.0-dev` versions.
+    - Stranger check: passed on this build.
+    - Not run: as in decision 203.
