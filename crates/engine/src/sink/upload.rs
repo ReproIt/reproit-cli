@@ -43,8 +43,6 @@ struct Shared {
     check: AtomicBool,
     /// Without a public key, nothing is written or uploaded.
     seal: Option<Seal>,
-    /// This process sends the spooled captures.
-    retries_spool: bool,
 }
 
 #[derive(Default)]
@@ -93,30 +91,12 @@ impl Uploader {
         fault: bool,
         seal: Option<Seal>,
     ) -> Uploader {
-        Uploader::launch(store, spool, Some(retry), fault, seal)
-    }
-
-    /// For `reproit run`: its app retries the same spool, and two retrying
-    /// processes each warned once for one outage. Failed captures still spool.
-    pub fn start_without_spool_retry(store: Store, spool: PathBuf, seal: Option<Seal>) -> Uploader {
-        Uploader::launch(store, spool, None, false, seal)
-    }
-
-    fn launch(
-        store: Store,
-        spool: PathBuf,
-        retry: Option<Duration>,
-        fault: bool,
-        seal: Option<Seal>,
-    ) -> Uploader {
         let shared = Arc::new(Shared {
             spool: Spool::new(spool),
             seal,
-            retries_spool: retry.is_some(),
             ..Shared::default()
         });
         let worker = Arc::clone(&shared);
-        let retry = retry.unwrap_or(SPOOL_RETRY);
         let work = move || run(&worker, &store, retry, fault);
         let thread = std::thread::Builder::new().name("reproit-upload".into());
         if thread.spawn(work).is_err() {
@@ -261,16 +241,12 @@ impl Shared {
                 return Next::Upload(item);
             }
             let left = spool_due.saturating_duration_since(Instant::now());
-            if self.retries_spool && queue.phase == Phase::Open && left.is_zero() {
+            if queue.phase == Phase::Open && left.is_zero() {
                 return Next::RetrySpool;
             }
-            // A process that does not retry the spool waits only for a change.
-            let left = if self.retries_spool {
-                left.max(Duration::from_millis(1))
-            } else {
-                Duration::MAX
-            };
-            let waited = self.changed.wait_timeout(queue, left);
+            let waited = self
+                .changed
+                .wait_timeout(queue, left.max(Duration::from_millis(1)));
             queue = waited.unwrap_or_else(PoisonError::into_inner).0;
         }
     }
@@ -588,16 +564,16 @@ mod tests {
 
     #[test]
     fn a_process_that_sends_spooled_captures_says_so_also_without_the_outage() {
-        // Trial 10: the app saw the outage and spooled 4 captures. Then
-        // `reproit run`, which shares the spool and saw no failure, sent
-        // them, and no line said so.
-        let mut supervisor = Outage::default();
+        // Trial 10: one process saw the outage and spooled 4 captures. Then
+        // a process that shares the spool and saw no failure sent them, and
+        // no line said so.
+        let mut sender = Outage::default();
         for _ in 0..4 {
-            assert_eq!(supervisor.note(&Ok(()), true, true), None);
+            assert_eq!(sender.note(&Ok(()), true, true), None);
         }
         let line = "reproit: uploads to the sink work again, 4 spooled captures sent";
-        assert_eq!(supervisor.spool_empty().as_deref(), Some(line));
-        assert_eq!(supervisor.spool_empty(), None);
+        assert_eq!(sender.spool_empty().as_deref(), Some(line));
+        assert_eq!(sender.spool_empty(), None);
         // The app sees the sink work again, with an empty spool.
         let mut app = Outage::default();
         assert!(app.note(&slow_down(), false, true).is_some());
@@ -804,31 +780,6 @@ mod tests {
             Some(keys().0.clone()),
         );
         assert!(wait_until(Duration::from_secs(5), || second.uploaded() == 1));
-        assert_eq!(files(&spool), 0);
-    }
-
-    /// Trial 12: `reproit run` and its app both retried the shared spool, so
-    /// one outage gave the warning twice. The supervisor uploader leaves the
-    /// spool to the app, and still uploads and spools its own captures.
-    #[test]
-    fn the_supervisor_uploader_leaves_the_spool_to_the_app() {
-        let dir = tempfile::tempdir().unwrap();
-        let (store, root) = stopped_store(dir.path());
-        let spool = dir.path().join("spool");
-        let seal = || Some(keys().0.clone());
-        let app = Uploader::start(store, spool.clone(), SPOOL_RETRY, false, seal());
-        assert!(app.submit("captures/a.json".into(), b"{}"));
-        assert_eq!(app.drain(Duration::ZERO), 1);
-        std::fs::remove_file(&root).unwrap();
-        let store = || Store::Local(root.clone());
-        let supervisor = Uploader::start_without_spool_retry(store(), spool.clone(), seal());
-        assert!(supervisor.submit("captures/b.json".into(), b"{}"));
-        assert!(wait_until(Duration::from_secs(5), || supervisor.uploaded() == 1));
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!((files(&spool), supervisor.uploaded()), (1, 1));
-        assert!(!root.join("captures/a.json").exists());
-        let next_app = Uploader::start(store(), spool.clone(), SPOOL_RETRY, false, seal());
-        assert!(wait_until(Duration::from_secs(5), || next_app.uploaded() == 1));
         assert_eq!(files(&spool), 0);
     }
 

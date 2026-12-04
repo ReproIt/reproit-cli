@@ -391,7 +391,7 @@ pub struct Unfinished {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unreadable {
     NotAJournal(String),
-    /// Sealed with the key of another supervisor or process, which is gone.
+    /// Sealed with the key of another process, which is gone.
     OtherKey,
 }
 
@@ -633,21 +633,16 @@ pub(crate) type Admit<'a> = dyn FnMut(&ErrorIdentity) -> bool + 'a;
 pub(crate) type Assemble<'a> =
     dyn Fn(Operation, Vec<Operation>, Operation, Option<String>) -> Option<Capture> + 'a;
 
-/// How a process ended: source, kind, peak memory, and the operations already
+/// Why the capture is made, the peak memory, and the operations already
 /// reported for pressure.
-pub(crate) type HowEnded<'a> = (
-    CrashSource,
-    &'a CrashKind,
-    Option<u64>,
-    Option<&'a HashSet<OperationId>>,
-);
+pub(crate) type HowEnded<'a> = (CrashSource, Option<u64>, Option<&'a HashSet<OperationId>>);
 
 /// The crash captures of the unfinished operations that `admit` takes, with
 /// the revision and runtime of the recording process. When a fatal error
 /// names an operation, only that one is captured: it stopped the others.
 pub(crate) fn crash_captures_with(
     recovered: Recovered,
-    (source, kind, peak_bytes, reported): HowEnded<'_>,
+    (source, peak_bytes, reported): HowEnded<'_>,
     assemble: &Assemble<'_>,
     admit: &mut Admit<'_>,
 ) -> Vec<Capture> {
@@ -660,24 +655,22 @@ pub(crate) fn crash_captures_with(
     candidates.retain(|item| !reported.is_some_and(|r| r.contains(&item.operation.id)));
     let any_fatal = candidates.iter().any(|item| item.fatal.is_some());
     let earlier = recovered.finished.operations();
-    let killed = matches!(kind, CrashKind::Signal { name } if name == "SIGKILL");
-    let reason = if recovered.lossy {
-        Some("the journal was above its limit")
-    } else {
-        (source == CrashSource::Crashed && killed)
-            .then_some("the process was killed from outside (SIGKILL, not out of memory)")
+    let reason = (recovered.lossy).then_some("the journal was above its limit");
+    // A next start cannot see how the process ended.
+    let (kind, error_type) = match source {
+        CrashSource::Crashed => (CrashKind::Unknown, "crashed:unknown"),
+        CrashSource::MemoryPressure => (CrashKind::OutOfMemory, "memory_pressure"),
     };
     let crash = Crash {
         source,
-        kind: kind.clone(),
+        kind,
         memory_limit_bytes: meta.memory_limit_bytes,
         peak_memory_bytes: peak_bytes,
     };
-    let error_type = crash_type(source, kind);
     let admitted = (candidates.into_iter())
         .filter(|item| !any_fatal || item.fatal.is_some())
         .map(|mut item| {
-            let error = crash_identity(&error_type, item.fatal.take(), &item.operation.name);
+            let error = crash_identity(error_type, item.fatal.take(), &item.operation.name);
             (item, error)
         })
         // Before the capture is made, so a refused one costs no memory.
@@ -697,18 +690,6 @@ pub(crate) fn crash_captures_with(
             Some(capture)
         })
         .collect()
-}
-
-/// The error type names how the process ended, so a crash group always
-/// names its kind, also with no fatal error (decision 178).
-fn crash_type(source: CrashSource, kind: &CrashKind) -> String {
-    match (source, kind) {
-        (CrashSource::MemoryPressure, _) => "memory_pressure".to_owned(),
-        (_, CrashKind::Signal { name }) => format!("crashed:{name}"),
-        (_, CrashKind::ExitCode { code }) => format!("crashed:exit_{code}"),
-        (_, CrashKind::OutOfMemory) => "crashed:out_of_memory".to_owned(),
-        (_, CrashKind::Unknown) => "crashed:unknown".to_owned(),
-    }
 }
 
 /// The crash kind and the route. A fatal error adds its frame, function, and
@@ -753,7 +734,7 @@ pub(crate) fn scan_with(
         let file = OpenOptions::new().read(true).write(true).open(&path).ok()?;
         (file.try_lock().is_ok() == ended).then_some(())?;
         // Mapped, not copied: near the cgroup memory limit a large heap
-        // allocation can make the kernel kill the supervisor too.
+        // allocation can make the kernel kill the app.
         let map = memory::map_read(&file).ok();
         let recovered = map.as_ref().map(|map| read(map, key));
         if ended
@@ -790,12 +771,11 @@ pub struct Memory {
 pub(crate) fn crash_captures(
     recovered: Recovered,
     source: CrashSource,
-    kind: &CrashKind,
     peak_bytes: Option<u64>,
     reported: Option<&HashSet<OperationId>>,
     recorder: &crate::buffer::Recorder,
 ) -> Vec<Capture> {
-    let how = (source, kind, peak_bytes, reported);
+    let how = (source, peak_bytes, reported);
     let assemble = |startup, earlier, target, incomplete| {
         recorder.assemble(startup, earlier, target, incomplete)
     };

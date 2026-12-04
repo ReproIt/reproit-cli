@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Images of the example apps for the crash acceptance test (examples/crash.sh).
-# Build from the repository root. Each image has the app and `reproit` for
-# `reproit run`.
+# Build from the repository root. Each image has the app and its journal
+# directory, which compose.yml keeps on a volume.
 
 FROM rust:1-bookworm AS rust
 WORKDIR /src
@@ -10,18 +10,18 @@ ARG REPROIT_REVISION
 ENV REPROIT_REVISION=${REPROIT_REVISION}
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release -p reproit-cli -p todo-axum -p reproit-node \
+    cargo build --release -p todo-axum -p reproit-node \
     && mkdir /out \
-    && cp target/release/reproit target/release/todo-axum target/release/libreproit_node.so /out/
+    && cp target/release/todo-axum target/release/libreproit_node.so /out/
 
 FROM debian:bookworm-slim AS axum
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=rust /out/reproit /out/todo-axum /usr/local/bin/
+COPY --from=rust /out/todo-axum /usr/local/bin/
 WORKDIR /app
 COPY examples/crash/reproit-axum.toml /app/reproit.toml
 ENV REPROIT_JOURNAL_DIR=/journal
-CMD ["reproit", "run", "--", "todo-axum"]
+CMD ["todo-axum"]
 
 FROM node:26-bookworm AS node-build
 WORKDIR /src
@@ -35,10 +35,9 @@ RUN cp /tmp/libreproit_node.so "sdk-ts/native/reproit.linux-$(node -p process.ar
 FROM node:26-bookworm-slim AS express
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=rust /out/reproit /usr/local/bin/
 COPY --from=node-build /src/sdk-ts /src/sdk-ts
 COPY --from=node-build /src/examples/todo-express /src/examples/todo-express
 WORKDIR /src/examples/todo-express
 COPY examples/crash/reproit-express.toml reproit.toml
 ENV REPROIT_JOURNAL_DIR=/journal
-CMD ["reproit", "run", "--", "node", "src/server.ts"]
+CMD ["node", "src/server.ts"]

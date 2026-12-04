@@ -152,10 +152,8 @@ its journal (`REPROIT_JOURNAL_DIR`, default `.reproit/journal/`):
   `docker build --build-arg REPROIT_REVISION=$(git rev-parse HEAD) .` with
   `ARG REPROIT_REVISION` and `ENV REPROIT_REVISION=$REPROIT_REVISION` in the
   Dockerfile. Without it the app runs and records nothing.
-- **No restart.** If a crash must upload also when the process never starts
-  again, start the app with `reproit run -- node server.js`. It passes
-  signals on and exits with the exit code of the app. Do not use `npx` in a
-  container `CMD`: it does not pass `SIGTERM` on.
+- **Restart.** A crash is uploaded only when the app starts again. Use a
+  restart policy (`restart: unless-stopped`, a Kubernetes pod, systemd).
 
 ## What is captured
 

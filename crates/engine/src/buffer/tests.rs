@@ -425,7 +425,6 @@ fn assert_crash_replays(recorder: &Recorder, journal: &std::path::Path, sql: &st
     let crash = journal::crash_captures(
         recovered,
         reproit_record::CrashSource::Crashed,
-        &CrashKind::Unknown,
         None,
         None,
         recorder,

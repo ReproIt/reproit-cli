@@ -1,6 +1,5 @@
-//! How a process ended, as a portable crash kind. `reproit run` uses it for
-//! the supervised app, and replay uses it for the replayed app, so a crash
-//! recorded on Linux compares with a replay on macOS or Windows.
+//! How a replayed app ended, as a portable crash kind, so a crash recorded
+//! on Linux compares with a replay on macOS or Windows.
 
 use std::process::ExitStatus;
 
@@ -25,12 +24,10 @@ impl From<ExitStatus> for Ending {
     }
 }
 
-/// `None` for exit code 0. A cgroup out-of-memory kill replaces the code or
-/// the signal, but never exit code 0.
-pub fn kind_of(ending: Ending, out_of_memory: bool) -> Option<CrashKind> {
+/// `None` for exit code 0.
+pub fn kind_of(ending: Ending) -> Option<CrashKind> {
     Some(match ending {
         Ending::Code(0) => return None,
-        _ if out_of_memory => CrashKind::OutOfMemory,
         #[cfg(unix)]
         Ending::Signal(signal) => CrashKind::Signal {
             name: signal_name(signal),
@@ -87,7 +84,7 @@ mod tests {
                 .status()
                 .unwrap()
         };
-        let kind = |script: &str| kind_of(status(script).into(), false);
+        let kind = |script: &str| kind_of(status(script).into());
         assert_eq!(kind("kill -SEGV $$"), Some(signal("SIGSEGV")));
         assert_eq!(kind("exit 3"), Some(CrashKind::ExitCode { code: 3 }));
         assert_eq!(kind("exit 0"), None);

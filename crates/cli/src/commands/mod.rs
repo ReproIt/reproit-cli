@@ -17,7 +17,6 @@ pub mod port;
 pub mod remove;
 pub mod retention;
 pub mod review;
-pub mod run;
 pub mod rust_edits;
 
 /// Prints the output of a command: `value` as JSON with `--json`, else

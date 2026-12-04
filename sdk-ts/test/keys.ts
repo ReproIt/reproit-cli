@@ -43,8 +43,8 @@ export async function readSpooled(bytes: Buffer): Promise<string> {
   return openSealed(bytes.subarray(end + 1));
 }
 
-// The engine seals each journal record with a key that `reproit run` gives in
-// REPROIT_JOURNAL_KEY (decision 176). Each test process makes its own key, so
+// The engine seals each journal record with the key in REPROIT_JOURNAL_KEY,
+// or with a random key when it is not set (decision 176). Each test process makes its own key, so
 // a test can open the journals that its app processes write.
 export const journalKey = randomBytes(32).toString("hex");
 process.env.REPROIT_JOURNAL_KEY = journalKey;

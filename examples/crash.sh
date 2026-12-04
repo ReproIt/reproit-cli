@@ -7,15 +7,13 @@
 #   examples/crash.sh todo-axum
 #   examples/crash.sh todo-express
 #
-# 1. With `reproit run`: a fatal panic or throw, a segfault, and an
-#    allocation past the memory limit. The supervisor uploads each capture.
-# 2. Without `reproit run`: the same crashes. The SDK uploads each capture
-#    at the next start, from the journal on the volume.
-# 3. `docker kill -s KILL` during a request: a `crashed` capture at the next
-#    start.
-# 4. SIGKILL of the app process only, with `reproit run` alive: a
-#    `crashed:SIGKILL` capture during a request, no capture when idle, and
-#    one supervisor line each time.
+# 1. A fatal panic or throw, a segfault, and an allocation past the memory
+#    limit. The SDK uploads each capture at the next start from the journal
+#    on the volume, or before the kill for memory pressure.
+# 2. `docker kill -s KILL` during a request: a `crashed:unknown` capture and
+#    one line at the next start.
+# 3. `docker kill -s KILL` of the idle app: no capture and one line at the
+#    next start.
 set -euo pipefail
 
 APP="${1:?usage: crash.sh todo-axum|todo-express}"
@@ -128,100 +126,74 @@ fix_route() { # route: the edit that fixes it
   fi
 }
 
-start() { # supervised|unsupervised
-  local command=""
-  [ "$1" = unsupervised ] && command="$APP_COMMAND"
-  AXUM_COMMAND="${command:-reproit run -- todo-axum}" \
-    EXPRESS_COMMAND="${command:-reproit run -- node src/server.ts}" \
-    "${COMPOSE[@]}" up -d "$SERVICE" >/dev/null
+start() {
+  "${COMPOSE[@]}" up -d "$SERVICE" >/dev/null
   wait_up
 }
 
-# crash_case MODE ROUTE: crash the app, find the capture, replay it before and
-# after the fix.
+restart() {
+  "${COMPOSE[@]}" start "$SERVICE" >/dev/null
+  wait_up
+}
+
+start_line() { # the SDK line of the last start after a crash
+  "${COMPOSE[@]}" logs "$SERVICE" 2>&1 |
+    grep -o 'reproit: an earlier process ended without a clean exit: .*' | tail -1
+}
+
+# crash_case ROUTE: crash the app, restart it, find the capture, and replay it
+# before and after the fix.
 crash_case() {
   "${COMPOSE[@]}" down -v >/dev/null 2>&1
-  start "$1"
-  curl -s -m 30 -o /dev/null -w "  /crash/$2 answered %{http_code} in %{time_total} s\n" "$URL/crash/$2" || true
+  start
+  curl -s -m 30 -o /dev/null -w "  /crash/$1 answered %{http_code} in %{time_total} s\n" "$URL/crash/$1" || true
   wait_stopped
-  if [ "$1" = unsupervised ]; then
-    "${COMPOSE[@]}" start "$SERVICE" >/dev/null
-    wait_up
-  fi
+  restart
   local id kind before after
-  id="$(wait_capture "$2")"
+  id="$(wait_capture "$1")"
   kind="$("$REPROIT" bugs --captures --json | jq -r --arg id "$id" '.[] | select(.id == $id) | (.error // "") | split(" at ")[0]')"
   before="$(verdict "$id")"
-  fix_route "$2"
+  fix_route "$1"
   after="$(verdict "$id")"
   restore_source
   [ "$before" = still_fails ] && [ "$after" = fixed ] ||
-    fail "$1 /crash/$2 ($id, $kind): want still_fails then fixed, got $before then $after"
-  pass "$1 /crash/$2: capture $id ($kind), still_fails, then fixed after the fix"
+    fail "/crash/$1 ($id, $kind): want still_fails then fixed, got $before then $after"
+  pass "/crash/$1: capture $id ($kind), still_fails, then fixed after the fix"
 }
 
 clear_captures
-for mode in supervised unsupervised; do
-  for route in "$FATAL" segfault memory; do
-    crash_case "$mode" "$route"
-  done
+for route in "$FATAL" segfault memory; do
+  crash_case "$route"
 done
 
 # --- docker kill -s KILL during a request -----------------------------------
 "${COMPOSE[@]}" down -v >/dev/null 2>&1
-start supervised
+clear_captures
+start
 curl -s -m 30 -o /dev/null "$URL/crash/slow" &
 sleep 2
 docker kill -s KILL "$("${COMPOSE[@]}" ps -q "$SERVICE")" >/dev/null
 wait || true
-"${COMPOSE[@]}" start "$SERVICE" >/dev/null
-wait_up
+restart
 ID="$(wait_capture slow)"
 TYPE="$("$REPROIT" bugs --captures --json | jq -r --arg id "$ID" '.[] | select(.id == $id) | (.error // "") | split(" at ")[0]')"
 # Decision 178: a crash with no fatal error is crashed:<kind>.
 [ "$TYPE" = crashed:unknown ] || fail "docker kill gave $ID with error type $TYPE, want crashed:unknown"
-pass "docker kill -s KILL during a request: a crashed capture $ID at the next start"
-# --- SIGKILL of the app process only, as trial 12 did -------------------------
-# The supervisor stays up. A request in flight gives a crashed:SIGKILL
-# capture, and an idle app gives no capture. Each kill gives one line.
-kill_app() {
-  # The app is the child of `reproit run`. The match reads the argv of the
-  # parent. The pattern is built from `$r`, so the argv of this shell does
-  # not match it, and its own helpers live.
-  "${COMPOSE[@]}" exec -T "$SERVICE" sh -c 'r=reproit; for p in /proc/[0-9]*; do
-    parent=$(cut -d" " -f4 "$p/stat" 2>/dev/null) || continue
-    argv=$(tr "\0" " " < "/proc/$parent/cmdline" 2>/dev/null) || continue
-    case "$argv" in "$r run "*|*"/$r run "*) kill -9 "${p#/proc/}";; esac
-  done'
-}
-crash_line() { # the supervisor line of the last crash
-  "${COMPOSE[@]}" logs "$SERVICE" 2>&1 | grep -o 'reproit run: the app ended with .*' | tail -1
-}
-"${COMPOSE[@]}" down -v >/dev/null 2>&1
-clear_captures
-start supervised
-curl -s -m 30 -o /dev/null "$URL/crash/slow" &
-sleep 2
-kill_app
-wait || true
-wait_stopped
-LINE="$(crash_line)"
-[ "$LINE" = "reproit run: the app ended with SIGKILL: 1 crash capture" ] ||
-  fail "a kill of the app during a request printed: ${LINE:-no line}"
-ID="$(wait_capture slow)"
-TYPE="$("$REPROIT" bugs --captures --json | jq -r --arg id "$ID" '.[] | select(.id == $id) | (.error // "") | split(" at ")[0]')"
-[ "$TYPE" = crashed:SIGKILL ] || fail "a kill of the app gave $ID with error type $TYPE"
-pass "SIGKILL of the app during a request: capture $ID ($TYPE) and one line"
-"${COMPOSE[@]}" start "$SERVICE" >/dev/null
-wait_up
-# The last health check of wait_up must end before the kill.
+LINE="$(start_line)"
+[ "$LINE" = "reproit: an earlier process ended without a clean exit: 1 crash capture" ] ||
+  fail "the start after a kill during a request printed: ${LINE:-no line}"
+pass "docker kill -s KILL during a request: capture $ID ($TYPE) and one line at the next start"
+# --- docker kill -s KILL of the idle app --------------------------------------
+# The last health check of restart must end before the kill.
 sleep 1
-kill_app
+docker kill -s KILL "$("${COMPOSE[@]}" ps -q "$SERVICE")" >/dev/null
 wait_stopped
-LINE="$(crash_line)"
-IDLE="reproit run: the app ended with SIGKILL: no operation was in flight, so there is no crash capture"
-[ "$LINE" = "$IDLE" ] || fail "a kill of the idle app printed: ${LINE:-no line}"
-pass "SIGKILL of the idle app: no capture and one line"
+restart
+LINE="$(start_line)"
+IDLE="reproit: an earlier process ended without a clean exit: no operation was in flight, so there is no crash capture"
+[ "$LINE" = "$IDLE" ] || fail "the start after a kill of the idle app printed: ${LINE:-no line}"
+[ "$(crash_ids slow | wc -l)" -eq 1 ] || fail "a kill of the idle app gave a capture"
+pass "docker kill -s KILL of the idle app: no capture and one line at the next start"
 # --- A dir sink on a mounted volume ------------------------------------------
 # The container writes captures to a host directory mounted at /captures, and
 # the host replays them from that directory.

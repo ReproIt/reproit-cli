@@ -1,5 +1,5 @@
-//! Crash captures of a process whose journal key is gone (decision 176): no
-//! supervisor, or a container killed with it. The next start finds the
+//! Crash captures of a process whose journal key is gone (decision 176). The
+//! next start finds the
 //! unfinished operations from the clear frames and uploads, for each one, a
 //! sealed crash object: the still sealed records of the startup, the
 //! operation, and the operations before it, with the record key sealed to
@@ -13,7 +13,7 @@ use base64::engine::general_purpose::STANDARD;
 use reproit_record::limits::{
     CAPTURE_BYTES, PREFIX_BYTES, PREFIX_OPERATIONS, SUBJECTS_PER_CAPTURE, UPLOAD_CAPTURES,
 };
-use reproit_record::{Capture, CaptureId, CrashKind, CrashSource, Label, Revision};
+use reproit_record::{Capture, CaptureId, CrashSource, Label, Revision};
 use serde::{Deserialize, Serialize};
 
 use super::frame::{self, Kind};
@@ -227,8 +227,8 @@ fn subjects(records: &[&[u8]]) -> Vec<String> {
 }
 
 /// The crash capture in `plain`, a sink object that `REPROIT_PRIVATE_KEY`
-/// opened, or `None` when it is not a sealed crash object. It is made as the
-/// supervisor makes it, for a process that ended in a way no one saw.
+/// opened, or `None` when it is not a sealed crash object. It is made as a
+/// next start makes it, for a process that ended in a way no one saw.
 pub fn open(plain: &[u8], private: &PrivateKey) -> Result<Option<Capture>, String> {
     if !plain.starts_with(START) {
         return Ok(None);
@@ -282,10 +282,10 @@ pub fn open(plain: &[u8], private: &PrivateKey) -> Result<Option<Capture>, Strin
         let id = |_| Some(object.id.clone());
         assemble_capture(&settings, id, startup, earlier, op, incomplete)
     };
-    let how = (CrashSource::Crashed, &CrashKind::Unknown, None, None);
+    let how = (CrashSource::Crashed, None, None);
     let mut captures = crash_captures_with(recovered, how, &assemble, &mut |_| true);
     let at = (captures.iter().position(|c| c.target.id == target)).ok_or(missing)?;
-    // As the supervisor, it redacts again, which also fills the body digests.
+    // As at a next start, it redacts again, which also fills the body digests.
     // Masking a mask changes nothing.
     let mut capture = rules_redactor().redact(captures.swap_remove(at));
     capture.captured_at_ms = object.captured_at_ms;
@@ -304,7 +304,7 @@ mod tests {
 
     use super::*;
     use crate::journal::seal::JournalKey;
-    use crate::journal::{CrashReporter, Journal, Memory};
+    use crate::journal::{CrashReporter, Journal};
     use crate::sink::{SPOOL_RETRY, Store, Uploader, subject_key};
     use crate::test_support::{http_input, keys};
 
@@ -346,8 +346,7 @@ mod tests {
         journal.write_json(json.as_bytes());
     }
 
-    /// The process wrote its journal with a key that is gone: no supervisor,
-    /// or a container killed with its supervisor.
+    /// The process wrote its journal with a key that is gone.
     fn crashed_journal(dir: &Path) -> Vec<u8> {
         let meta = Meta {
             revision: "abcdef0".into(),
@@ -382,8 +381,8 @@ mod tests {
         objects
     }
 
-    /// Trial 9 follow-up: a crash with no supervisor, or a kill of the whole
-    /// container, still gives a capture at the next start, as before decision
+    /// Trial 9 follow-up: a crash, or a kill of the whole container, still
+    /// gives a capture at the next start, as before decision
     /// 176. The next start uploads the records still sealed, and the CLI
     /// makes the capture with the project private key.
     #[test]
@@ -396,9 +395,7 @@ mod tests {
         // h2 and the job are unfinished (a task is replayed inside its
         // parent). Their routes are sealed, so they are one group, and the
         // crash limit takes the first.
-        let queued = reporter
-            .report_ended(&CrashKind::Unknown, Memory::default())
-            .queued;
+        let queued = reporter.report_ended().queued;
         assert_eq!(queued, 1);
         let left = || std::fs::read_dir(&journals).unwrap().count();
         assert_eq!(left(), 1, "only the crash limit file is left");
@@ -406,11 +403,7 @@ mod tests {
         // The next process of a crash loop, in the same interval.
         crashed_journal(&journals);
         let next = CrashReporter::new(journals.clone(), recorder(dir.path()), key);
-        assert_eq!(
-            next.report_ended(&CrashKind::Unknown, Memory::default())
-                .queued,
-            0
-        );
+        assert_eq!(next.report_ended().queued, 0);
         assert_eq!(left(), 1, "a refused journal is deleted too");
         next.finish(Duration::from_secs(5));
         let objects = sink_objects(dir.path());
@@ -430,7 +423,8 @@ mod tests {
             assert_eq!(capture.id.as_str(), id);
             assert_eq!(capture.revision.as_str(), "abcdef0");
             assert_eq!(capture.runtime, "node");
-            assert_eq!(capture.crash.as_ref().unwrap().kind, CrashKind::Unknown);
+            let kind = &capture.crash.as_ref().unwrap().kind;
+            assert_eq!(*kind, reproit_record::CrashKind::Unknown);
             let error = capture.target.outcome.error.as_ref().unwrap();
             assert_eq!(error.error_type, "crashed:unknown");
             assert_eq!(capture.startup.id.as_str(), "startup");

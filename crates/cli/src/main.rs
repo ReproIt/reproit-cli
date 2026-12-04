@@ -10,13 +10,12 @@ mod error;
 mod sandbox;
 mod seeded;
 mod sink;
-mod supervise;
 
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-use crate::commands::{bugs, check, fix, init, keep, mcp, remove, run};
+use crate::commands::{bugs, check, fix, init, keep, mcp, remove};
 
 /// Replay production failures and successes locally.
 #[derive(Parser, Debug)]
@@ -46,9 +45,6 @@ enum Command {
     Check(check::Args),
     /// Remove a kept check or a raw capture.
     Remove(remove::Args),
-    /// Run the app as a child and report its crashes. Optional: use it only
-    /// when a crash must upload even if the app never starts again.
-    Run(run::Args),
     /// Serve the CLI operations to agents over MCP on stdio.
     Mcp,
 }
@@ -66,7 +62,6 @@ fn main() -> ExitCode {
         Command::Keep(args) => keep::run(args, cli.json),
         Command::Check(args) => check::run(args, cli.json),
         Command::Remove(args) => remove::run(args, cli.json),
-        Command::Run(args) => run::run(args),
         Command::Mcp => mcp::run(),
     };
     result.unwrap_or_else(|error| {
