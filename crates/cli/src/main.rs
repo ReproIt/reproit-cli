@@ -38,8 +38,8 @@ enum Command {
     /// Replay one capture, print its verdict, and show what separates it
     /// from a success.
     Fix(fix::Args),
-    /// Keep a capture as a check in reproit/kept/. --route, --set, --file,
-    /// and --answer translate it to a reworked API first.
+    /// Keep a capture as a check in reproit/kept/. --route, --set, and
+    /// --answer translate it to a reworked API first.
     Keep(keep::Args),
     /// Replay kept checks or captures and compare their outcomes.
     #[command(after_help = check::FAILS)]
