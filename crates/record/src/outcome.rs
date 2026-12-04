@@ -90,16 +90,6 @@ impl ErrorIdentity {
         short_digest(&serde_json::json!(parts))
     }
 
-    /// The key before decision 178, with the line. Triage items stored
-    /// under it still apply to the captures that have it.
-    pub fn legacy_key(&self) -> String {
-        short_digest(&serde_json::json!([
-            self.error_type,
-            self.frame,
-            self.route
-        ]))
-    }
-
     /// The same bug as `other`. A capture from before decision 178 has no
     /// function, so the function counts only when both have one.
     pub fn same_identity(&self, other: &ErrorIdentity) -> bool {
@@ -201,7 +191,6 @@ mod tests {
         };
         assert_eq!(before.key(), moved.key());
         assert!(before.same_identity(&moved));
-        assert_ne!(before.legacy_key(), moved.legacy_key());
         // Another function, file, or error kind is another group.
         let other_function = ErrorIdentity {
             function: "todos::create".into(),
@@ -233,10 +222,6 @@ mod tests {
         // The serialized form of an identity with no function is unchanged.
         let json = serde_json::to_value(&old).unwrap();
         assert!(json.get("function").is_none());
-        assert_eq!(old.legacy_key(), {
-            let parts = ["panic", "src/main.rs:30", "GET /todos"];
-            short_digest(&serde_json::json!(parts))
-        });
     }
 
     #[test]

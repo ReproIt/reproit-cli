@@ -209,27 +209,17 @@ fn remove_subject_deletes_every_capture_that_holds_the_person_and_no_other() {
     }
     let bob = first.iter().find(|(_, c)| c.target.outcome.status == 500);
     let bob = &bob.unwrap().1;
-    // A kept check of Bob's failure, and an open triage group that moves the
-    // failures to triaged/.
+    // A kept check of Bob's failure.
     std::fs::create_dir_all(dir.join("reproit/kept")).unwrap();
     let kept = format!("reproit/kept/{}.json", bob.id);
     let bob_json = reproit_record::encode_capture(bob).unwrap();
     std::fs::write(dir.join(&kept), bob_json).unwrap();
-    let identity = json(&reproit(dir, &["triage", "--json"]))[0]["identity"].clone();
-    reproit(
-        dir,
-        &["triage", identity.as_str().unwrap(), "--priority", "high"],
-    );
 
     let ids = |keep: &dyn Fn(&Capture) -> bool| -> Vec<String> {
         let all = stored(dir).into_iter().filter(|(_, c)| keep(c));
         all.map(|(key, _)| key).collect()
     };
     let mut expected = ids(&|c| c.captured_at_ms <= first_run_end_ms);
-    assert!(
-        expected.iter().any(|key| key.starts_with("triaged/")),
-        "{expected:?}"
-    );
     expected.push(kept.clone());
     expected.sort();
     let args = ["remove", "--subject", " Alice@Corp.io ", "--json"];

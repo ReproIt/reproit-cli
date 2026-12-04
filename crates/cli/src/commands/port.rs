@@ -1,46 +1,43 @@
-//! `reproit port`: translates a check to a reworked API and replays it.
+//! The port of `reproit keep`: translates a check to a reworked API,
+//! replays it, and keeps it.
 //!
 //! A developer or an agent rewrites the recorded input (`--route` renames a
 //! path prefix in every recorded request, `--set` changes one JSON pointer
 //! in the capture, `--file` gives the whole edited capture). Changed calls
 //! get new call keys. `--answer` fills in a call that replay stopped at
 //! (decision 178). The ported check is kept only when replay accepts it,
-//! and it stores every change, so the reviewer sees the translation. Port
-//! writes through the pipeline of `keep` (`keep::expect` and
+//! and it stores every change, so the reviewer sees the translation. The
+//! port writes through the pipeline of `keep` (`keep::expect` and
 //! `keep::finish`): the new expected outcome masked as record masks it,
 //! fresh random values, the scan, and the review list. It does not shrink.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::process::ExitCode;
 
-use reproit_engine::compare::{Comparison, ReplayEnd};
+use reproit_engine::compare::Comparison;
 use reproit_record::{Capture, PortChange, Ported, Verdict, decode_capture};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::answer::{self, Answer, quoted};
+use crate::answer;
 use crate::app::{Replay, ReplayFlags};
-use crate::commands::check::{self, Decided};
 use crate::commands::keep::{self, Shrink};
-use crate::commands::{debug, print, review};
-use crate::config::Project;
+use crate::commands::{fix, review};
 use crate::error::CliError;
 use crate::sink::{self, Source};
 
+/// The edits of a port. `keep` ports a check when any of them is given.
 #[derive(clap::Args, Debug, Default, Deserialize)]
 #[serde(default)]
-pub struct Args {
-    /// A capture or kept check ID.
-    pub id: String,
-    /// Rename a path prefix in every recorded request: `/todos=/tasks`.
+pub struct Edits {
+    /// Port: rename a path prefix in every recorded request: `/todos=/tasks`.
     #[arg(long = "route")]
     pub routes: Vec<String>,
-    /// Set one value: `<json pointer>=<json>`, for example
+    /// Port: set one value: `<json pointer>=<json>`, for example
     /// `/target/input/body/value/title="x"`.
     #[arg(long = "set")]
     pub set: Vec<String>,
-    /// The whole edited capture as a JSON file.
+    /// Port: the whole edited capture as a JSON file.
     #[arg(long)]
     #[serde(skip)]
     pub file: Option<PathBuf>,
@@ -53,9 +50,18 @@ pub struct Args {
     #[arg(long = "answer", num_args = 2, value_names = ["CALL_KEY", "FILE"])]
     #[serde(skip)]
     pub answers: Vec<String>,
-    #[command(flatten)]
-    #[serde(skip)]
-    pub replay: ReplayFlags,
+}
+
+impl Edits {
+    pub fn any(&self) -> bool {
+        let Edits {
+            routes,
+            set,
+            file,
+            answers,
+        } = self;
+        !routes.is_empty() || !set.is_empty() || file.is_some() || !answers.is_empty()
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -73,35 +79,35 @@ pub struct PortReport {
     pub answered: Vec<String>,
 }
 
-pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
-    let project = Project::find()?;
-    let replay = args.replay.prepare(&project)?;
-    Ok(print(json, &port_one(&replay, args)?, |report| {
-        let verdict = answer::verdict_text(report.verdict, report.seeded, &report.answered);
-        let (id, path) = (&report.id, &report.path);
-        println!("ported {id}: {verdict} -> {path}");
-        for change in &report.changes {
-            let (before, after) = (review::shown(&change.before), review::shown(&change.after));
-            println!("  {}: {before} -> {after}", change.pointer);
-        }
-        review::print_fields(&report.fields);
-    }))
+pub fn print_report(report: &PortReport) {
+    let verdict = answer::verdict_text(report.verdict, report.seeded, &report.answered);
+    let (id, path) = (&report.id, &report.path);
+    println!("ported {id}: {verdict} -> {path}");
+    for change in &report.changes {
+        let (before, after) = (review::shown(&change.before), review::shown(&change.after));
+        println!("  {}: {before} -> {after}", change.pointer);
+    }
+    review::print_fields(&report.fields);
 }
 
-pub fn port_one(replay: &Replay, args: &Args) -> Result<PortReport, CliError> {
-    let id = &args.id;
+pub fn port_one(
+    replay: &Replay,
+    id: &str,
+    edits: &Edits,
+    flags: &ReplayFlags,
+) -> Result<PortReport, CliError> {
     let (original, source) = sink::load(replay.project, id)?;
     let before = serde_json::to_value(&original).map_err(|e| CliError::capture(id, e))?;
-    let mut ported = rebuild(&edited(&before, args, id)?, id)?;
-    let mut answers = answer::read(&args.answers, &ported)?;
+    let mut ported = rebuild(&edited(&before, edits, id)?, id)?;
+    let mut answers = answer::read(&edits.answers, &ported)?;
     if changes_of(&before, &ported).is_empty() && answers.is_empty() {
         return Err(CliError::Usage("the port changes nothing".into()));
     }
-    let decided = replay_answered(replay, &mut ported, &mut answers)?;
+    let decided = fix::replay_answered(replay, &mut ported, &mut answers)?;
     // The translation, before `expect` sets a new expected outcome: the
     // review list shows that outcome, and the changes show the edits.
     let changes = changes_of(&before, &ported);
-    let holds = keep::expect(&mut ported, &decided, "ported", &command(args))?;
+    let holds = keep::expect(&mut ported, &decided, "ported", &command(id, edits, flags))?;
     answer::refuse_unused(&answers)?;
     ported.ported = Some(Ported {
         from: original.id.clone(),
@@ -109,7 +115,8 @@ pub fn port_one(replay: &Replay, args: &Args) -> Result<PortReport, CliError> {
     });
     let (_, Comparison { verdict, detail }, seeded) = decided;
     // Not shrunk: the changes are pointers into the capture as ported, and
-    // a shrink moves or drops them. `reproit keep` shrinks a ported check.
+    // a shrink moves or drops them. `reproit keep` with no edits shrinks a
+    // ported check.
     let is_new = !matches!(source, Source::Kept(_));
     let (ported, path) = keep::finish(replay, &ported, holds, seeded, Shrink::No, is_new)?;
     Ok(PortReport {
@@ -129,71 +136,38 @@ pub fn port_one(replay: &Replay, args: &Args) -> Result<PortReport, CliError> {
     })
 }
 
-/// The capture as JSON with the edits of `args`: the file, the route
-/// renames, and the `--set` values.
-fn edited(before: &Value, args: &Args, id: &str) -> Result<Value, CliError> {
-    let mut after = match &args.file {
+/// The capture as JSON with the edits: the file, the route renames, and
+/// the `--set` values.
+fn edited(before: &Value, edits: &Edits, id: &str) -> Result<Value, CliError> {
+    let mut after = match &edits.file {
         Some(path) => {
             let text = std::fs::read(path).map_err(|e| CliError::io(path.display(), &e))?;
             serde_json::from_slice(&text).map_err(|e| CliError::capture(id, e))?
         }
         None => before.clone(),
     };
-    for rename in &args.routes {
+    for rename in &edits.routes {
         rename_route(&mut after, rename)?;
     }
-    for setting in &args.set {
-        let (pointer, value) = debug::split_set(setting, "<pointer>=<json>")?;
+    for setting in &edits.set {
+        let (pointer, value) = fix::split_set(setting, "<pointer>=<json>")?;
         let missing = || CliError::Usage(format!("--set: {pointer} is not in the capture"));
         *after.pointer_mut(pointer).ok_or_else(missing)? = value;
     }
     Ok(after)
 }
 
-/// Replays as `check` does. While replay stops at a call that an answer
-/// fills, adds the answer and replays again. Each answer is used once, so
-/// this replays at most once more than there are answers.
-fn replay_answered(
-    replay: &Replay,
-    ported: &mut Capture,
-    answers: &mut [Answer],
-) -> Result<Decided, CliError> {
-    let mut decided = check::decide(replay, ported, false)?;
-    loop {
-        let (end, comparison, _) = &decided;
-        let stop = end.as_ref().and_then(ReplayEnd::unrecorded).cloned();
-        let stopped = matches!(comparison.verdict, Verdict::Diverged | Verdict::Incomplete);
-        let stop = stop.filter(|_| stopped);
-        match stop {
-            Some(stop) if answer::fill(ported, &stop, answers)? => {
-                decided = check::decide(replay, ported, false)?;
-            }
-            _ => return Ok(decided),
-        }
-    }
-}
-
-/// The port command as given, so the printed one adds only the next answer.
-fn command(args: &Args) -> String {
-    let mut parts = vec![answer::port_command(&args.id, !args.replay.no_sandbox)];
-    let file = args
+/// The keep command as given, so the printed one adds only the next answer.
+fn command(id: &str, edits: &Edits, flags: &ReplayFlags) -> String {
+    let file = edits
         .file
         .iter()
         .map(|file| file.to_string_lossy().into_owned());
-    let flags = (file.map(|file| ("--file", file)))
-        .chain(args.routes.iter().map(|route| ("--route", route.clone())))
-        .chain(args.set.iter().map(|set| ("--set", set.clone())));
-    for (flag, value) in flags {
-        parts.extend([flag.to_owned(), quoted(&value)]);
-    }
-    for pair in args.answers.chunks(2) {
-        parts.push("--answer".into());
-        parts.extend(pair.iter().map(|part| quoted(part)));
-    }
-    if args.replay.no_build {
-        parts.push("--no-build".into());
-    }
-    parts.join(" ")
+    let file: Vec<String> = file.collect();
+    let named = (file.iter().map(|file| ("--file", file)))
+        .chain(edits.routes.iter().map(|route| ("--route", route)))
+        .chain(edits.set.iter().map(|set| ("--set", set)));
+    answer::repeated("keep", id, flags, named, &edits.answers)
 }
 
 fn changes_of(before: &Value, ported: &Capture) -> Vec<PortChange> {
@@ -319,20 +293,19 @@ mod tests {
     /// The printed command repeats the port as given and adds the answer.
     #[test]
     fn the_printed_port_command_repeats_every_flag() {
-        let args = Args {
-            id: "f-1".into(),
+        let edits = Edits {
             routes: vec!["/todos=/tasks".into()],
             set: vec!["/target/input/body/value/title=\"a b\"".into()],
             answers: vec!["sha256:aa".into(), "paid answer.json".into()],
-            replay: ReplayFlags {
-                no_sandbox: true,
-                no_build: true,
-            },
-            ..Args::default()
+            ..Edits::default()
+        };
+        let flags = ReplayFlags {
+            no_sandbox: true,
+            no_build: true,
         };
         assert_eq!(
-            command(&args),
-            "reproit port f-1 --no-sandbox --route /todos=/tasks \
+            command("f-1", &edits, &flags),
+            "reproit keep f-1 --no-sandbox --route /todos=/tasks \
              --set '/target/input/body/value/title=\"a b\"' \
              --answer sha256:aa 'paid answer.json' --no-build"
         );

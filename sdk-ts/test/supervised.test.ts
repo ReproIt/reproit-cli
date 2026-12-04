@@ -1,5 +1,5 @@
-// `reproit run` with each framework (trial 12). A kill of the app during a request
-// gives one crashed capture and one log line. A kill with no request in
+// `reproit run` with each framework (trial 12). A kill of the app during a
+// request gives one crashed capture and one log line. A kill with no request in
 // flight gives the line only. Needs `npm run build:native`. Unix only:
 // Windows has no SIGKILL that a test can send.
 import assert from "node:assert/strict";
@@ -107,7 +107,7 @@ for (const framework of ["express", "fastify"]) {
       process.kill(first.app, "SIGKILL");
       assert.equal(await first.exited, 137);
       assert.match(first.stderr(), /reproit run: the app ended with SIGKILL: 1 crash capture\n/);
-      const listed = JSON.parse(reproit(dir, ["list", "--json"])) as Listed[];
+      const listed = JSON.parse(reproit(dir, ["bugs", "--captures", "--json"])) as Listed[];
       const crashes = listed.filter((row) => row.route === "POST /hang");
       assert.equal(crashes.length, 1, JSON.stringify(listed));
       assert.match(crashes[0]!.error ?? "", /^crashed:SIGKILL/);

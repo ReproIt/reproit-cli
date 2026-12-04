@@ -99,7 +99,7 @@ for (const framework of ["express", "fastify"]) {
       assert.deepEqual(capture.target.effects, [], "a request that was not sampled records no effect");
     }
 
-    const listed = spawnSync(cli, ["list", "--json"], { cwd: dir, encoding: "utf8" });
+    const listed = spawnSync(cli, ["bugs", "--captures", "--json"], { cwd: dir, encoding: "utf8" });
     assert.equal(listed.status, 0, listed.stderr);
     const ids = (JSON.parse(listed.stdout) as { id: string }[]).map((row) => row.id);
     const checked = spawnSync(cli, ["check", "--json", ...ids], { cwd: dir, encoding: "utf8" });

@@ -1,4 +1,4 @@
-//! `reproit diff` on stored captures of the todo-axum example: the `GET
+//! `reproit fix --no-replay` on stored captures of the todo-axum example: the `GET
 //! /stats` failure got `archived: true` where the success got `false`.
 
 use std::path::Path;
@@ -63,7 +63,7 @@ fn diff(project: &tempfile::TempDir, target: &str) -> Output {
 fn diff_with(project: &tempfile::TempDir, target: &str, key: Option<&str>) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_reproit"));
     command
-        .args(["--json", "diff", target])
+        .args(["--json", "fix", "--no-replay", target])
         .current_dir(project.path())
         .env_remove("REPROIT_PRIVATE_KEY");
     if let Some(key) = key {

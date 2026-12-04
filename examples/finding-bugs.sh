@@ -9,7 +9,7 @@
 #    that replays as still_fails. With error_logs = false it gives none.
 # 2. A repeated success uploads once, a new path uploads, and the budget per
 #    interval still holds.
-# 3. Bug D: a NULL coupon discount from the database. `reproit diff` names
+# 3. Bug D: a NULL coupon discount from the database. `reproit fix` names
 #    `discount` for one failure and for its error identity. The redacted
 #    email shows as different, with no value.
 set -euo pipefail
@@ -82,7 +82,7 @@ post() {
 
 # captures ROUTE LABEL SINCE_MS: the IDs, oldest first.
 captures() {
-  (cd "$DIR" && "$REPROIT" list --json) |
+  (cd "$DIR" && "$REPROIT" bugs --captures --json) |
     jq -r --arg r "$1" --arg l "$2" --argjson t "$3" \
       '[.[] | select(.route == $r and .label == $l and .captured_at_ms >= $t)]
        | sort_by(.captured_at_ms) | .[].id'
@@ -117,7 +117,7 @@ sleep 2
 stop_all
 LOGGED="$(captures "$ROUTE_IMPORT" failure "$T1" | head -1)"
 [ -n "$LOGGED" ] || fail "the logged import error gave no failure capture"
-error="$(cd "$DIR" && "$REPROIT" list --json | jq -r --arg id "$LOGGED" '.[] | select(.id == $id) | .error')"
+error="$(cd "$DIR" && "$REPROIT" bugs --captures --json | jq -r --arg id "$LOGGED" '.[] | select(.id == $id) | .error')"
 [[ "$error" == error_log* ]] || fail "$LOGGED is not an error log failure: $error"
 [ "$(verdict "$LOGGED")" = still_fails ] || fail "$LOGGED does not replay as still_fails"
 pass "a caught and logged error ($got) is failure $LOGGED ($error), and replays as still_fails"
@@ -150,7 +150,7 @@ IMPORTS="$(captures "$ROUTE_IMPORT" success "$T2" | wc -l | tr -d ' ')"
 [ "$IMPORTS" = 2 ] || fail "imports of 1, 1, 2, and 3 titles uploaded $IMPORTS, want 2"
 pass "3 identical successes uploaded 1; imports with paths 1, 1, 2, 3 uploaded 2 (new paths, budget 2 per interval)"
 
-# --- 3. Bug D and reproit diff ------------------------------------------------
+# --- 3. Bug D and reproit fix ------------------------------------------------
 coupon() { # PORT CODE N
   post "$1" /coupons/apply "$(printf '{"code":"%s","amount":100,"email":"buyer-%s@mailbox.org"}' "$2" "$3")"
 }
@@ -166,10 +166,10 @@ stop_all
 FAILS="$(captures "$ROUTE_COUPON" failure "$T2")"
 [ "$(wc -l <<<"$FAILS" | tr -d ' ')" = 2 ] || fail "bug D gave failures: $FAILS"
 FIRST="$(head -1 <<<"$FAILS")"
-IDENTITY="$(cd "$DIR" && "$REPROIT" list --json | jq -r --arg id "$FIRST" '.[] | select(.id == $id) | .identity')"
-(cd "$DIR" && "$REPROIT" diff --json "$FIRST") > "$WORK/diff-one.json"
-(cd "$DIR" && "$REPROIT" diff --json "$IDENTITY") > "$WORK/diff-identity.json"
-(cd "$DIR" && "$REPROIT" diff "$IDENTITY") > "$WORK/diff-identity.txt"
+IDENTITY="$(cd "$DIR" && "$REPROIT" bugs --captures --json | jq -r --arg id "$FIRST" '.[] | select(.id == $id) | .identity')"
+(cd "$DIR" && "$REPROIT" fix --no-replay --json "$FIRST") > "$WORK/diff-one.json"
+(cd "$DIR" && "$REPROIT" fix --json "$IDENTITY") > "$WORK/diff-identity.json"
+(cd "$DIR" && "$REPROIT" fix "$IDENTITY") > "$WORK/diff-identity.txt"
 jq -e '[.differences[].field | select(test("discount"))] | length > 0' "$WORK/diff-one.json" >/dev/null ||
   fail "diff $FIRST does not name discount: $(cat "$WORK/diff-one.json")"
 first="$(jq -r '.differences[0].field' "$WORK/diff-identity.json")"

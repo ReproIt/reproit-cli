@@ -111,7 +111,7 @@ void test("a dir sink keeps sealed captures that only the private key opens", as
   assert.ok(opened.some((text) => text.includes("fixture boom")), "the opened failure keeps its error");
   assert.ok(!opened.join("").includes(SECRET), "an environment value leaked");
 
-  const listed = reproit(dir, ["list", "--json"], identity);
+  const listed = reproit(dir, ["bugs", "--captures", "--json"], identity);
   assert.equal(listed.status, 0, listed.stderr);
   const rows = JSON.parse(listed.stdout) as { id: string; route: string }[];
   assert.deepEqual(rows.map((row) => row.route).sort(), routes);
@@ -123,7 +123,7 @@ void test("a dir sink keeps sealed captures that only the private key opens", as
     assert.equal(verdict.verdict, verdict.label === "failure" ? "still_fails" : "same", `${verdict.route}: ${verdict.detail}`);
   }
 
-  for (const args of [["list", "--json"], ["check", "--json", ...ids]]) {
+  for (const args of [["bugs", "--captures", "--json"], ["check", "--json", ...ids]]) {
     const without = reproit(dir, args, undefined);
     assert.notEqual(without.status, 0, `${args[0]} without a key: ${without.stdout}`);
     assert.match(without.stderr, /REPROIT_PRIVATE_KEY is not set/, args[0]);

@@ -24,7 +24,7 @@ pub const FAILS: &str = "Check fails (exit code 1) when a verdict is `diverged`,
 verdict is in `[check] block` in reproit.toml. The default list is `still_fails`, \
 `different_failure`, and `changed`. `diverged` always fails, whatever the list says: replay \
 met a call with no recording, so the result proves nothing. The output names the call and \
-prints the `reproit port <id> --answer <call_key> <file>` command that fills it in. A check \
+prints the `reproit keep <id> --answer <call_key> <file>` command that fills it in. A check \
 that cannot run (seeded replay with no Docker or Podman and no [seeded] binaries) gets an \
 error in place of a verdict. The other checks still run, and check exits with code 2.";
 
@@ -54,7 +54,7 @@ pub struct CheckResult {
     /// The verdict comes from seeded replay against a real database.
     pub seeded: bool,
     pub blocks: bool,
-    /// The calls answered with `port --answer`: what the verdict assumes.
+    /// The calls answered with `--answer`: what the verdict assumes.
     pub answered: Vec<String>,
     /// The call where replay stopped, when it had no recording.
     pub stopped_at: Option<Stop>,
@@ -138,8 +138,8 @@ pub fn check_one(
     force_seeded: bool,
 ) -> Result<CheckResult, CliError> {
     let (end, comparison, seeded) = decide(replay, capture, force_seeded)?;
-    let port = answer::port_command(capture.id.as_str(), replay.sandbox);
-    let stopped_at = Stop::of(end.as_ref(), comparison.verdict, capture, &port);
+    let command = answer::command("keep", capture.id.as_str(), replay.sandbox);
+    let stopped_at = Stop::of(end.as_ref(), comparison.verdict, capture, &command);
     Ok(CheckResult {
         id: capture.id.to_string(),
         label: capture.label,

@@ -145,7 +145,7 @@ with seeded replay.
   have a NULL discount. The coupon route assumes a number, so it fails with
   a 500 (Rust: `expect` panics, TypeScript: a thrown `TypeError`). It has no
   fix in the acceptance script: `examples/finding-bugs.sh` shows that
-  `reproit diff` names the `discount` field.
+  `reproit fix` names the `discount` field.
 - **Bug E (a race).** The order route reads the stock, checks it, and then
   subtracts in a second statement. The read is awaited before the update, so
   two orders at the same time for an item with stock 1 both pass the check,

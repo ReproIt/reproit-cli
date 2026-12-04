@@ -4,7 +4,7 @@
 //!
 //! `--subject` removes every capture that holds one person: it masks the
 //! value with the deployment key and reads the `subjects/<hex>/` index that
-//! the uploader writes. Erasure also removes captures of open triage groups.
+//! the uploader writes. Erasure also removes old captures under `triaged/`.
 
 use std::process::ExitCode;
 
