@@ -47,6 +47,7 @@ pub struct Args {
 pub struct KeepReport {
     pub id: String,
     pub verdict: Verdict,
+    pub seeded: bool,
     pub path: String,
     pub fields: Vec<String>,
     pub prefix_before: usize,
@@ -97,6 +98,7 @@ pub fn keep_one(replay: &Replay, id: &str, shrink: Shrink) -> Result<KeepReport,
     Ok(KeepReport {
         id: capture.id.to_string(),
         verdict: decided.1.verdict,
+        seeded: decided.2,
         path: path.display().to_string(),
         fields: review::stored_fields(&capture),
         prefix_before,
@@ -120,7 +122,7 @@ pub fn expect(
     verb: &str,
     command: &str,
 ) -> Result<Verdict, CliError> {
-    let (end, comparison, _) = decided;
+    let (end, comparison, seeded) = decided;
     let end = end.clone().unwrap_or(ReplayEnd::Crashed(String::new()));
     // A wanted capture expects only its status. A kept check compares it all.
     if capture.wanted
@@ -142,6 +144,7 @@ pub fn expect(
         (_, verdict, end) => {
             let stop = Stop::after(Stop::of(Some(end), verdict, capture, command).as_ref());
             let detail = &comparison.detail;
+            let verdict = answer::verdict_text(verdict, *seeded, &answer::answered(capture));
             let reason = format!("not {verb}: replay gives {verdict}: {detail}{stop}");
             Err(CliError::capture(&capture.id, reason))
         }
@@ -283,7 +286,7 @@ fn set_expected(capture: &mut Capture, outcome: &Outcome) {
 }
 
 fn print_report(report: &KeepReport) {
-    let verdict = answer::verdict_text(report.verdict, false, &report.answered);
+    let verdict = answer::verdict_text(report.verdict, report.seeded, &report.answered);
     println!("kept {}: {verdict} -> {}", report.id, report.path);
     let (before, after) = (report.prefix_before, report.prefix_after);
     if after != before {

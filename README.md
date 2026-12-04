@@ -57,7 +57,7 @@ is not on crates.io yet.
    `reproit fix <id>` replays one capture with your current code and prints
    the verdict and the fields that separate the failures of the route from
    its successes (every failure got `discount: null`, every success a
-   number). Edit the code and run it again until it says `fixed`.
+   number). Edit the code and run it again until it says `fixed (recorded)`.
 
 4. **Keep it.** `reproit keep <id>` masks the capture again with today's
    rules, shrinks it, gives it fresh random values, scans it for secrets, and
@@ -218,10 +218,11 @@ reproit fix <id> --answer <call_key> paid.json   # {"ok": {"status": 200, ...}}
 reproit keep <id> --answer <call_key> paid.json  # save the check with the answer
 ```
 
-An answer never replaces a recorded call, and verdicts list the answered
-calls. `reproit fix <id> --set /target/effects/12/result=<json>` changes one
-value of the capture before replay. It takes the same JSON pointer as `keep
---set`. `--debugger` starts replay under a debugger, and `--rr` records it.
+An answer never replaces a recorded call. Each verdict says how it was
+proven: `fixed (recorded)`, `fixed (seeded)`, or `fixed (2 answered calls)`.
+`reproit fix <id> --set /target/effects/12/result=<json>` changes one value
+before replay, with the JSON pointer of `keep --set`. `--debugger` starts
+replay under a debugger, and `--rr` records it.
 
 When the fix changes a database or cache call (an atomic update for a race, a
 cache invalidation), `check` and `keep` use seeded replay: a temporary
