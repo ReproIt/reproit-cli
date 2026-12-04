@@ -3562,3 +3562,41 @@ for each.
       the Rust sink and lifecycle tests cover the same rules), the macOS
       sandbox with the row server, the p99 gate, and the adoption trial,
       which is for the owner.
+204. **Every `sqlx` column type replays (replaces the limit in decision
+    198).** Decision 198 left the types of one database out, so their
+    captures were `incomplete`. The owner requires every type that `sqlx`
+    decodes for Postgres. `sqlx` knows the types that Postgres defines by
+    their OIDs, and asks the catalog of the database for any other type
+    (`describe.rs`, `fetch_type_by_oid`).
+    - Each result records `types` next to `fields`: every array type and
+      every type of one database that the columns reach through arrays,
+      domains, composite fields, and ranges. Each has its `sqlx` name, its
+      kind, and its labels, fields, base type, element type, or subtype. A
+      result reaches at most 64 types.
+    - In replay, the row server answers the four catalog queries of `sqlx`
+      (`pg_type`, `pg_enum`, `pg_attribute`, `pg_range`) from `types`, so
+      derived `sqlx` types decode the same values as in record mode.
+    - One function (`PgTypes::codec`) gives the value form for record and
+      replay: an enum and `citext` are text, `ltree` and `lquery` their
+      text, `hstore` and a composite JSON objects, a domain the form of its
+      base type, an array a JSON array, and `cube` and a range of a type
+      with no text exact hex. Redaction and seeded turns treat `types` as
+      schema, as they do `fields`.
+    - Still `incomplete`, with the live rows to the app: a result over 64
+      types, a multi-dimensional array and a multirange (`sqlx` decodes
+      neither), a type that `sqlx` cannot decode without the app's own
+      `Decode` (such as `tsvector`), and a range of text, because hex would
+      hide its text from redaction.
+    - Size: the binary and JSON codec moved to `reproit-engine`
+      (`pg_value.rs`), and the type catalog stays in the SDK. Record,
+      engine, and CLI are 20,961 lines, and the SDK is 3,999.
+    - Tests: `live_rows_and_replayed_rows_decode_the_same` (Postgres 17 in
+      Docker) adds an enum, a composite with a nested enum, a domain, and a
+      text array, a domain over int4, `citext`, `hstore` with a NULL,
+      `ltree`, `lquery`, `cube`, an enum array with a NULL, a composite
+      array, a custom int4 range, and a row of NULLs, each decoded through
+      `#[derive(sqlx::Type)]` types from the live and the replayed rows.
+      Also `recorded_types_answer_the_catalog_queries_of_sqlx`,
+      `a_type_outside_the_list_gives_the_live_rows_and_a_null`, and the
+      `/mood` route of `origins_then_seeded_replay`, which replays a derived
+      enum with no database.
