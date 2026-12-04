@@ -260,7 +260,11 @@ fn finish(dir: &Path, mut report: Value, mask_key: Option<&str>, json: bool) -> 
             "Set this one secret in the server's environment, and keep it in your secret \
              store: `reproit remove --subject` needs it.\n{REDACT_KEY}={key}"
         ),
-        None => println!("The keys exist from an earlier init. The server keeps its {REDACT_KEY}."),
+        None => println!(
+            "The keys exist from an earlier init, so init changed no key. That init printed \
+             the private key once and saved it nowhere. The server keeps its {REDACT_KEY}. \
+             For a new key pair, run reproit init --rotate-key."
+        ),
     });
     ExitCode::from(u8::from(failed))
 }
