@@ -571,6 +571,14 @@ Proving a fix for a wrong result with no error:
 - `@reproit/sdk` ships prebuilt native binaries for Linux (x64 and arm64,
   glibc and musl), macOS (x64 and arm64), and Windows (x64), one optional
   package per platform (decision 136). An install never compiles Rust.
+- Every build has its own version, `0.1.0-dev.<UTC time>`, and a version is
+  never published twice (decision 195). `reproit --version` prints
+  `reproit <version> (build <commit>)`.
+- npm is the one way to get the CLI: `npx reproit` in a Node.js app, and
+  `npm install -g @reproit/sdk` for a Rust app (decision 195).
+- When the platform package is missing, the SDK prints one error that names
+  the package and the fix, and the app runs with nothing recorded. The
+  launcher and `reproit init --check` fail with the same message.
 - `reproit init` reads the start command from `package.json` (`scripts.start`,
   then `main`) or from `Cargo.toml`. It never guesses a path.
 - The README is the complete guide for a new user: install, the Rust
@@ -4530,3 +4538,110 @@ for each.
         `examples/install-test.sh` passes on strix and the DGX (`node:22`
         and `node:22-alpine`), the Windows VM, and the Mac.
       - The adoption trial of step 14 item 6 is for the owner.
+195. **Trial 15 findings (owner's decision).** Trial 15 rejected the product
+    for a Node.js install that recorded nothing, a documented
+    `--rotate-key` that the installed CLI refused, and a card expiry in
+    clear in a kept check. Seven items fix the findings.
+    - **Unique versions.** The registry was started again empty, and 0.1.0
+      was published a second time with other bytes. The tester got an old
+      CLI. `prebuild.sh` now chooses `0.1.0-dev.<UTC YYYYMMDDHHMMSS>` once
+      per run. The clock gives a number that grows and never repeats, also
+      when a registry loses its storage. Every build gets it as
+      `REPROIT_VERSION`, with the commit as `REPROIT_BUILD_ID`.
+      `native/VERSION` keeps it, and a stamp per platform lets
+      `stage-packages.mjs` stop when `native/` mixes two builds. The
+      registry keeps its storage on the host. `registry.sh publish` stops
+      before any upload if one of the eight versions exists. The install
+      test installs the exact version with an empty npm cache. It requires
+      that `reproit --version` names that version, and that the help of
+      each command lists every flag that the README names with it.
+    - **One CLI.** npm is the one way to get the CLI: `npx reproit` in a
+      Node.js app, and `npm install -g @reproit/sdk` for a Rust app and
+      the quickstart. The README has no `cargo install` line. A Rust app
+      gets the `reproit` crate from git, and `init` adds it.
+      `reproit --version` and `-V` print `reproit <version> (build <id>)`.
+      `crates/cli/build.rs` takes the version from `REPROIT_VERSION` or
+      the package, and the id from `REPROIT_BUILD_ID` or the 12-digit
+      commit, with `-dirty` for a changed tree, or `unknown` with no git.
+      A bad value stops the build. Test: `tests/version.rs`.
+    - **A missing platform package fails loudly.** The cause in the trial
+      was not the lockfile, which held all seven platform entries. Its
+      integrity came from another publish of 0.1.0 than the registry
+      served. `npm ci` warned twice that the tarball "seems to be
+      corrupted", skipped the optional package, and exited 0. A clean
+      `node:22` container gave the same result. Unique versions remove
+      the cause. The SDK has one message for a missing platform package.
+      It names `@reproit/sdk-<platform>@<version>`, why npm skips it, and
+      the fix: `npm install --save-optional <package>@<version>`, a commit
+      of `package.json` and `package-lock.json`, and an install without
+      `--omit=optional`. That was the only command that fixed the broken
+      install. The SDK prints the message once, as an error, when the app
+      imports `@reproit/sdk/register` or `@reproit/sdk`. The app keeps
+      serving and records nothing, because the SDK never stops the app
+      for a hook failure (decision 160). Replay still exits 70. The
+      launcher prints the same message and exits 1, so `npx reproit init
+      --check` fails. The Rust `init --check` also fails in a Node.js
+      project with the SDK and no package for this machine. This replaces
+      the `npm install --include=optional` advice of decision 160. Tests:
+      `without the addon the app runs and prints one error`, `without the
+      platform package reproit init --check fails with the message`, and
+      `a_node_project_without_its_platform_package_fails_the_check`.
+    - **Card expiry and CVC by default.** A name is secret when it holds
+      the word `exp` or `expiry`. The word ends at a character that is not
+      a letter or digit, at a URL escape, or at a change to upper case. So
+      `exp`, `exp_month`, `exp_year`, `card_exp`, `cardExpiry`, and
+      `card%5Bexp%5D` are secret, and `expires`, `export`, and `regexp` are
+      not. `cvc`, `cvv`, and `cvv2` were secret before. The rule applies
+      wherever secret names apply: capture, journal, sink, and the re-mask
+      of `keep`. A string under these names is masked. A number is masked
+      only under a CVC name or an expiry month or year name, in place,
+      because a scrub of `12` or `2030` would also change dates and IDs. A
+      number under `exp` or `expiry` alone stays: it is often the JWT
+      `exp` claim (RFC 7519), and a mask would break each replayed
+      `jwt_verify`. Costs: an expiry sent as one number under `exp`, such
+      as `1230`, stays in clear. A string such as `cache_expiry` is
+      masked. An app that reads `exp_month` as an integer gets a mask
+      string in replay, as with card numbers (decision 179). Tests:
+      `a_kept_check_holds_no_card_expiry_or_cvc` and the redact tests
+      for every name in JSON, nested JSON, the query, and a form body.
+    - **sqlx rows.** The wrapper returned its own `PgRow`, a JSON map, and
+      decoded `query_as` with serde. A tuple is a serde type, so
+      `query_as::<_, (i64, String)>` compiled and failed at run time.
+      `init` builds the app after its edits (`rust_edits.rs`), so a
+      compiler error would have stopped it. The failure came only when a
+      row was decoded, and the init fixture decoded only named structs.
+      Now the wrapper returns `sqlx::postgres::PgRow`, and `query_as` and
+      the new `query_scalar` take `sqlx::FromRow`, so a wrong row type is
+      a compiler error that `init` reports. Record mode gives the app the
+      live rows, and records the name and type OID of each column as
+      `fields`, in the form of the TypeScript SDK. sqlx makes a `PgRow`
+      only from the wire protocol, so replay serves the recorded rows to
+      one `PgConnection` from a server in the app: a Unix socket in the
+      replay directory, and on Windows a loopback socket in the same
+      AppContainer, which the container can reach. A capture without
+      `fields`, or with two columns of one name, fails replay with the
+      reason. `init` no longer bans `sqlx::postgres::PgRow` and bans
+      `sqlx::query_scalar`. `todo-axum` decodes with tuples, `FromRow`,
+      `query_scalar`, and `Row::get`, and its kept checks were made again
+      with `fields`. Tests:
+      `recorded_rows_decode_as_tuples_structs_and_by_index_and_name`,
+      `every_recorded_type_decodes`,
+      `rows_that_cannot_replay_fail_with_the_reason`, the `/decode` route
+      of `origins_then_seeded_replay`, and `init-test.sh`, where `check`
+      gives `same` for a success that decodes a tuple.
+    - **Key setup that runs again.** A second `init` changes no key and no
+      file, exits 0, and says that the first `init` printed the private
+      key once and saved it nowhere, and that `--rotate-key` makes a new
+      pair. In the trial a second quickstart run got no private key. The
+      quickstart now appends the `init` output to its git-ignored
+      `init.log` with `tee -a`, so a later run finds the key. `init` still
+      saves no private key. The demo clone keeps the key in `init.log`.
+      Tests: `a_second_init_changes_nothing_and_names_rotate_key`, and
+      `quickstart-test.sh`, which runs the quickstart twice in one copy.
+    - **The first quickstart request waits for the app.** `curl -sS
+      --retry-connrefused` printed "connection refused" while the app
+      started. curl now tries once a second for up to 30 s with no error
+      for each try, and the step prints one message and fails after 30 s.
+      The app opens its database and schema before it binds the port, so
+      the listen socket is the ready signal. A health route was not added,
+      because `reproit::Layer` would record each poll.
