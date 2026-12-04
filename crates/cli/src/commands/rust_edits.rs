@@ -70,12 +70,15 @@ struct Report {
 pub fn run(args: &Args, manifest: &str, json: bool) -> Result<Option<ExitCode>, CliError> {
     let (dir, dry_run) = (args.dir.as_path(), args.dry_run);
     let work = tempfile::tempdir().map_err(|e| CliError::io("temporary directory", &e))?;
-    let copy = work.path().join("project");
-    copy_tree(dir, &copy, &mut 0)?;
+    // A workspace member inherits from the root manifest and can name other
+    // members by path, so clippy needs the whole workspace in the copy.
+    let (root, prefix) = workspace_of(dir, work.path())?;
+    copy_tree(&root, &work.path().join("project"), &mut 0)?;
+    let copy = work.path().join("project").join(&prefix);
     let formatted = cargo(&copy, work.path(), &["fmt", "--all", "--check"]).unwrap_or(false);
     let mut touched = BTreeSet::new();
     let notes = setup(&copy, manifest, args.sdk_path.as_deref(), &mut touched)?;
-    let unfixed = fix_bans(&copy, work.path(), &mut touched)?;
+    let unfixed = fix_bans(&copy, &prefix, work.path(), &mut touched)?;
     if formatted && !cargo(&copy, work.path(), &["fmt", "--all"])? {
         return Err(cargo_error(work.path(), "cargo fmt"));
     }
@@ -90,7 +93,7 @@ pub fn run(args: &Args, manifest: &str, json: bool) -> Result<Option<ExitCode>, 
             println!("{text}");
         }
     };
-    let diff = diff(dir, work.path(), &changed);
+    let diff = diff(dir, work.path(), &prefix, &changed);
     if !diff.is_empty() {
         out(&diff);
     }
@@ -126,6 +129,25 @@ fn confirm(out: &impl Fn(&str)) -> Result<bool, CliError> {
         ask("Apply these changes? [y/N] ")?.trim(),
         "y" | "Y" | "yes"
     ))
+}
+
+/// The workspace root of the project at `dir`, and the path of `dir` in it.
+/// A project that is its own root, or that cargo cannot place, gets an empty
+/// path.
+fn workspace_of(dir: &Path, work: &Path) -> Result<(PathBuf, PathBuf), CliError> {
+    let own = || (dir.to_path_buf(), PathBuf::new());
+    let args = ["locate-project", "--workspace", "--message-format", "plain"];
+    if !cargo(dir, work, &args)? {
+        return Ok(own());
+    }
+    let manifest = PathBuf::from(cargo_output(work)?.trim());
+    let canonical = |path: &Path| std::fs::canonicalize(path).ok();
+    let root = manifest.parent().and_then(canonical);
+    let place = root.zip(canonical(dir)).and_then(|(root, dir)| {
+        let prefix = dir.strip_prefix(&root).ok()?.to_path_buf();
+        Some((root, prefix))
+    });
+    Ok(place.unwrap_or_else(own))
 }
 
 /// Copies the project without build output, version control, or captures.
@@ -292,13 +314,14 @@ fn rust_files(dir: &Path, rel: &str) -> Result<Vec<PathBuf>, CliError> {
 /// init can fix. Returns one line for each ban that is left.
 fn fix_bans(
     copy: &Path,
+    prefix: &Path,
     work: &Path,
     touched: &mut BTreeSet<PathBuf>,
 ) -> Result<Vec<String>, CliError> {
     let table = ban_table();
     let mut known_unused: Option<HashSet<(PathBuf, String)>> = None;
     for _ in 0..PASSES {
-        let report = clippy(copy, work)?;
+        let report = clippy(copy, prefix, work)?;
         if let Some(error) = report.errors.first() {
             return Err(CliError::Build(format!("cargo clippy failed: {error}")));
         }
@@ -524,14 +547,13 @@ fn apply(text: &str, mut edits: Vec<Edit>) -> String {
 }
 
 /// One clippy pass over every target. Spans outside the project are not
-/// the app's code, so they are left out.
-fn clippy(copy: &Path, work: &Path) -> Result<Report, CliError> {
-    let args = [
-        "clippy",
-        "--workspace",
-        "--all-targets",
-        "--message-format=json",
-    ];
+/// the app's code, so they are left out. In a workspace member, cargo checks
+/// only that member and names its files from the workspace root, under
+/// `prefix`.
+fn clippy(copy: &Path, prefix: &Path, work: &Path) -> Result<Report, CliError> {
+    let all = prefix.as_os_str().is_empty().then_some("--workspace");
+    let args = ["clippy", "--all-targets", "--message-format=json"];
+    let args: Vec<&str> = args.into_iter().chain(all).collect();
     let success = cargo(copy, work, &args)?;
     let output = cargo_output(work)?;
     let mut report = Report::default();
@@ -547,26 +569,26 @@ fn clippy(copy: &Path, work: &Path) -> Result<Report, CliError> {
         return Err(cargo_error(work, "cargo clippy"));
     }
     for message in &messages {
-        read_message(&message["message"], copy, &mut report);
+        read_message(&message["message"], copy, prefix, &mut report);
     }
     Ok(report)
 }
 
-fn read_message(message: &Value, copy: &Path, report: &mut Report) {
+fn read_message(message: &Value, copy: &Path, prefix: &Path, report: &mut Report) {
     let code = message["code"]["code"].as_str().unwrap_or("");
     let text = message["message"].as_str().unwrap_or("");
     let spans = message["spans"].as_array().map_or(&[][..], Vec::as_slice);
     let primary = spans
         .iter()
         .find(|s| s["is_primary"] == true)
-        .and_then(|s| span(s, copy));
+        .and_then(|s| span(s, copy, prefix));
     if code.starts_with("clippy::disallowed_") {
         let banned = text.split('`').nth(1).unwrap_or("").to_owned();
         report.bans.extend(primary.map(|span| (span, banned)));
     } else if code == "unused_imports" {
         // One message can name several imports, each with a primary span.
         let names = spans.iter().filter(|s| s["is_primary"] == true);
-        for name in names.filter_map(|s| span(s, copy)) {
+        for name in names.filter_map(|s| span(s, copy, prefix)) {
             report
                 .unused
                 .insert(((name.file.clone(), text.to_owned()), name));
@@ -582,8 +604,10 @@ fn read_message(message: &Value, copy: &Path, report: &mut Report) {
     }
 }
 
-fn span(value: &Value, copy: &Path) -> Option<Span> {
-    let file = PathBuf::from(value["file_name"].as_str()?);
+fn span(value: &Value, copy: &Path, prefix: &Path) -> Option<Span> {
+    // Cargo names a file from the workspace root.
+    let file = Path::new(value["file_name"].as_str()?);
+    let file = file.strip_prefix(prefix).ok()?.to_path_buf();
     let inside = file.is_relative() && copy.join(&file).is_file();
     inside.then_some(Span {
         file,
@@ -632,7 +656,7 @@ fn cargo_output(work: &Path) -> Result<String, CliError> {
 
 /// A unified diff of each changed file, from `git diff --no-index`. Without
 /// git it lists the files.
-fn diff(dir: &Path, work: &Path, changed: &[&PathBuf]) -> String {
+fn diff(dir: &Path, work: &Path, prefix: &Path, changed: &[&PathBuf]) -> String {
     let mut out = String::new();
     for rel in changed {
         let old = dir.join(rel);
@@ -644,7 +668,7 @@ fn diff(dir: &Path, work: &Path, changed: &[&PathBuf]) -> String {
         } else {
             PathBuf::from("/dev/null")
         };
-        let new_arg = Path::new("project").join(rel);
+        let new_arg = Path::new("project").join(prefix).join(rel);
         let run = Command::new("git")
             .args(["diff", "--no-index", "--no-color", "--"])
             .args([&old_arg, &new_arg])
@@ -653,8 +677,11 @@ fn diff(dir: &Path, work: &Path, changed: &[&PathBuf]) -> String {
         match run {
             Ok(output) if output.status.code() == Some(1) => {
                 let text = String::from_utf8_lossy(&output.stdout);
-                let text = text.replace(" a/old/", " a/").replace(" a/project/", " a/");
-                out.push_str(&text.replace(" b/project/", " b/"));
+                let copy = Path::new("project").join(prefix).join("");
+                let copy = copy.to_string_lossy();
+                let text = text.replace(&format!(" a/{copy}"), " a/");
+                let text = text.replace(" a/old/", " a/");
+                out.push_str(&text.replace(&format!(" b/{copy}"), " b/"));
             }
             _ => out.extend(["changed: ", &rel.to_string_lossy(), "\n"]),
         }
@@ -803,5 +830,26 @@ mod tests {
         // A patch entry is not a dependency.
         let patched = format!("{manifest}\n[patch.crates-io]\nreproit = {{ path = \"x\" }}\n");
         assert!(with_dependency(&patched, None).is_some_and(|m| m.contains(SDK_DEPENDENCY)));
+    }
+
+    /// In a workspace member, cargo names files from the workspace root. A
+    /// span in the member is read from the member, and a span in another
+    /// member is not the app's code.
+    #[test]
+    fn a_member_span_is_read_from_the_member() {
+        let root = tempfile::tempdir().unwrap();
+        let member = root.path().join("examples/app");
+        std::fs::create_dir_all(member.join("src")).unwrap();
+        std::fs::write(member.join("src/main.rs"), "fn main() {}\n").unwrap();
+        let value = |file: &str| {
+            serde_json::json!({ "file_name": file, "byte_start": 0, "byte_end": 2,
+                "line_start": 1, "column_start": 1 })
+        };
+        let prefix = Path::new("examples/app");
+        let found = span(&value("examples/app/src/main.rs"), &member, prefix).unwrap();
+        assert_eq!(found.file, Path::new("src/main.rs"));
+        assert!(span(&value("crates/other/src/lib.rs"), &member, prefix).is_none());
+        let own = span(&value("src/main.rs"), &member, Path::new("")).unwrap();
+        assert_eq!(own.file, Path::new("src/main.rs"));
     }
 }
