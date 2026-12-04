@@ -4,7 +4,9 @@
 #
 # 1. Copy the repository (tracked and new files) to a temporary directory and
 #    commit it there: the quickstart edits the source, and the SDK names the
-#    git commit in each capture.
+#    git commit in each capture. examples/quickstart comes from the last
+#    commit, so a quickstart already run in this checkout (the bug fixed,
+#    keys in reproit.toml, kept checks) does not change the output.
 # 2. Build the CLI in the copy and put `reproit` on PATH, as Install does.
 # 3. Read the blocks between `<!-- quickstart -->` and `<!-- /quickstart -->`.
 #    A `<!-- quickstart-expect WORD -->` line after a block means the output
@@ -64,6 +66,8 @@ mkdir -p "$COPY"
 (cd "$ROOT" && git ls-files -z --cached --others --exclude-standard \
   | while IFS= read -r -d '' file; do [ -e "$file" ] && printf '%s\0' "$file"; done \
   | tar --null -T - -cf -) | tar -C "$COPY" -xf -
+rm -rf "${COPY:?}/examples/quickstart"
+git -C "$ROOT" archive HEAD examples/quickstart | tar -C "$COPY" -xf -
 git -C "$COPY" init -q
 git -C "$COPY" add -A
 git -C "$COPY" -c user.name=quickstart-test -c user.email=quickstart-test@example.test \
