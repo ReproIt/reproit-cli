@@ -2,20 +2,19 @@
 //! it also writes `clippy.toml` (the ban list that makes the compiler enforce
 //! complete capture), `build.rs` (the git revision), and offline `sqlx`
 //! builds. For TypeScript it adds the register import and the middleware of
-//! the framework. It lists the dependencies it knows the SDK does not hook.
-//! For an `s3`, `gcs`, or `azure` sink it prints the bucket lifecycle rule
-//! that expires captures.
+//! the framework. It writes the sink, makes the seal key pair and the mask
+//! key, runs the checks of `init --check`, and sets the bucket lifecycle
+//! rule that expires captures. It ends with the one secret for the server.
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use reproit_engine::sink::seal::{PRIVATE_KEY, PUBLIC_KEY, generate};
-use reproit_record::config::{Config, FILE_NAME, JsonPath, Sink, SinkLocation};
-use reproit_record::limits::RETENTION_DAYS_MAX;
+use reproit_record::config::{FILE_NAME, JsonPath, Sink};
 use serde_json::{Value, json};
 
-use crate::commands::{coverage, print, rust_edits};
+use crate::commands::{coverage, print, retention, rust_edits};
 use crate::error::CliError;
 
 #[derive(clap::Args, Debug)]
@@ -39,9 +38,15 @@ pub struct Args {
     /// Rust: print the code edits and change nothing.
     #[arg(long)]
     pub dry_run: bool,
-    /// Rust: apply the code edits without asking.
+    /// Ask nothing: apply the Rust code edits, and skip the questions for
+    /// the sink and the redact rules.
     #[arg(long)]
     pub yes: bool,
+    /// Where captures go: `s3://bucket/prefix`, `gs://bucket/prefix`,
+    /// `azure://account/container/prefix`, or a directory. init writes it
+    /// under `[sink]` in reproit.toml. Without it, init asks on a terminal.
+    #[arg(long)]
+    pub sink: Option<String>,
     /// Rust: depend on the SDK at this path instead of the git repository.
     #[arg(long)]
     pub sdk_path: Option<PathBuf>,
@@ -146,43 +151,32 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
             return Ok(code);
         }
     }
-    let compat = coverage::compat();
-    let fields = redact_fields(&args.redact)?;
-    let ((start, mut written, mut notes), unhooked) = if dir.join("Cargo.toml").is_file() {
-        let manifest = read(&dir.join("Cargo.toml"))?;
-        let unhooked = dependencies_in(&manifest, &compat.rust.unhooked_io);
-        (init_rust(dir, &manifest, &fields)?, unhooked)
+    let fields = redact_fields(&args.redact, !args.yes)?;
+    // The check that runs last lists the dependencies that no hook records.
+    let (start, mut written, mut notes) = if dir.join("Cargo.toml").is_file() {
+        init_rust(dir, &read(&dir.join("Cargo.toml"))?, &fields)?
     } else if dir.join("package.json").is_file() {
-        let package = read(&dir.join("package.json"))?;
-        let unhooked = dependencies_in(&package, &compat.node.unhooked_io);
-        (init_node(dir, &package, &fields)?, unhooked)
+        init_node(dir, &read(&dir.join("package.json"))?, &fields)?
     } else {
         let reason = format!("{} has no Cargo.toml or package.json", dir.display());
         return Err(CliError::Usage(reason));
     };
     written.extend(ignore_local_store(dir)?);
-    let private_key = add_key(&dir.join(FILE_NAME))?;
+    let path = dir.join(FILE_NAME);
+    let private_key = add_key(&path, ask_sink(args, &path).as_deref())?;
+    // The mask key goes with a new key pair, so a second run keeps the masks.
+    let mask_key = private_key.as_ref().map(|_| new_mask_key()).transpose()?;
     // An existing reproit.toml is the user's, with its own start command.
     if start.is_none() && written.iter().any(|path| path.ends_with(FILE_NAME)) {
         notes.push(NO_START);
     }
-    notes.push(REDACT_KEY);
-    let config = Config::load(&dir.join(FILE_NAME)).ok();
-    let rule = config.and_then(|config| config.sink.as_ref().and_then(lifecycle));
     let report = json!({
-        "written": written, "start": start, "notes": notes, "unhooked": unhooked,
-        "lifecycle": rule.as_ref().map(|(rule, apply)| json!({ "rule": rule, "apply": apply })),
+        "written": written, "start": start, "notes": notes,
         "private_key": private_key,
     });
-    Ok(print(json, &report, |_| {
-        if let Some((rule, apply)) = &rule {
-            print_lifecycle(rule, apply);
-        }
-        let why = "does I/O that Repro It does not record. Replay reports it as diverged";
+    if !json {
         let wrote = written.iter().map(|path| format!("wrote {path}"));
-        let notes = notes.iter().map(ToString::to_string);
-        let warnings = unhooked.iter().map(|name| format!("warning: {name} {why}"));
-        for line in wrote.chain(notes).chain(warnings) {
+        for line in wrote.chain(notes.iter().map(ToString::to_string)) {
             println!("{line}");
         }
         if let Some(key) = &private_key {
@@ -193,90 +187,39 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
                  Keep it in a secret store and in the CI secret {PRIVATE_KEY}. Never commit it."
             );
         }
-    }))
-}
-
-/// Prints the bucket rules of `lifecycle` and how to apply them.
-pub fn print_lifecycle(rule: &Value, apply: &str) {
-    let rule = serde_json::to_string_pretty(rule).unwrap_or_default();
-    println!(
-        "Lifecycle rule for the sink bucket. Save it as reproit-lifecycle.json:\n{rule}\n\
-         Apply it with: {apply}\nThis replaces the rules the bucket has. Merge them \
-         first. triaged/ holds the failures of open triage groups. When a group is fixed \
-         or ignored, they move back to captures/ and expire."
-    );
-}
-
-/// The bucket rules, and the command that applies them: `captures/`
-/// expires after the retention days, and `triaged/` (open triage groups) and
-/// the `subjects/` index after the most days. `None` for `dir`, which uses
-/// `reproit prune`.
-pub fn lifecycle(sink: &Sink) -> Option<(Value, String)> {
-    let (days, most) = (sink.retention_days(), RETENTION_DAYS_MAX);
-    let under = |p: &str, dir: &str| format!("{p}/{dir}").trim_start_matches('/').to_owned();
-    let held = ["triaged/", "subjects/"];
-    let file = "reproit-lifecycle.json";
-    match sink.location().ok()? {
-        SinkLocation::S3 { bucket, prefix } => {
-            let rule = |dir: &str, days| {
-                json!({ "ID": format!("reproit-{}", dir.trim_end_matches('/')), "Status": "Enabled",
-                    "Filter": { "Prefix": under(&prefix, dir) }, "Expiration": { "Days": days } })
-            };
-            let rules = [
-                rule("captures/", days),
-                rule(held[0], most),
-                rule(held[1], most),
-            ];
-            let apply = format!(
-                "aws s3api put-bucket-lifecycle-configuration --bucket {bucket} \
-                 --lifecycle-configuration file://{file}"
-            );
-            Some((json!({ "Rules": rules }), apply))
-        }
-        SinkLocation::Gcs { bucket, prefix } => {
-            let rule = |dirs: &[&str], days| {
-                let dirs: Vec<String> = dirs.iter().map(|dir| under(&prefix, dir)).collect();
-                json!({ "action": { "type": "Delete" },
-                    "condition": { "age": days, "matchesPrefix": dirs } })
-            };
-            let rules = json!({ "rule": [rule(&["captures/"], days), rule(&held, most)] });
-            let apply =
-                format!("gcloud storage buckets update gs://{bucket} --lifecycle-file={file}");
-            Some((rules, apply))
-        }
-        SinkLocation::Azure {
-            account,
-            container,
-            prefix,
-        } => {
-            let rule = |name: &str, dirs: &[&str], days| {
-                let dirs: Vec<String> = dirs
-                    .iter()
-                    .map(|dir| format!("{container}/{}", under(&prefix, dir)))
-                    .collect();
-                json!({ "enabled": true, "name": name, "type": "Lifecycle", "definition": {
-                    "actions": { "baseBlob": { "delete": { "daysAfterModificationGreaterThan": days } } },
-                    "filters": { "blobTypes": ["blockBlob"], "prefixMatch": dirs } } })
-            };
-            let rules = [
-                rule("reproit-captures", &["captures/"], days),
-                rule("reproit-held", &held, most),
-            ];
-            let apply = format!(
-                "az storage account management-policy create --account-name {account} \
-                 --resource-group <group> --policy @{file}"
-            );
-            Some((json!({ "rules": rules }), apply))
-        }
-        SinkLocation::Dir(_) | SinkLocation::Cloud => None,
     }
+    Ok(finish(dir, report, mask_key.as_deref(), json))
+}
+
+/// Runs the checks, sets the lifecycle rule, and prints the server secret.
+/// A check that cannot run (no lockfile yet) is a note, not a failure.
+fn finish(dir: &Path, mut report: Value, mask_key: Option<&str>, json: bool) -> ExitCode {
+    let (check, failed) = coverage::check(dir, json).unwrap_or_else(|error| {
+        let error = format!("{error}. Fix it, then run reproit init --check");
+        (json!({ "error": error }), false)
+    });
+    if let (false, Some(error)) = (json, check["error"].as_str()) {
+        println!("The check did not run: {error}");
+    }
+    report["check"] = check;
+    report["lifecycle"] = retention::set(dir, json).unwrap_or_default();
+    report["server_secret"] =
+        json!(mask_key.map(|key| json!({ "name": REDACT_KEY, "value": key })));
+    let _ = print(json, &report, |_| match mask_key {
+        Some(key) => println!(
+            "Set this one secret in the server's environment, and keep it in your secret \
+             store: `reproit remove --subject` needs it.\n{REDACT_KEY}={key}"
+        ),
+        None => println!("The keys exist from an earlier init. The server keeps its {REDACT_KEY}."),
+    });
+    ExitCode::from(u8::from(failed))
 }
 
 /// The defaults and the given rules. A rule list that replaced the defaults
 /// dropped `$.token`, and live tokens were stored (step 13 trial).
-fn redact_fields(given: &[String]) -> Result<Vec<String>, CliError> {
+fn redact_fields(given: &[String], ask: bool) -> Result<Vec<String>, CliError> {
     let mut more = given.to_vec();
-    if more.is_empty() && std::io::stdin().is_terminal() {
+    if more.is_empty() && ask && std::io::stdin().is_terminal() {
         print!(
             "More body fields to redact, besides {}: ",
             DEFAULT_FIELDS.join(", ")
@@ -298,10 +241,9 @@ fn redact_fields(given: &[String]) -> Result<Vec<String>, CliError> {
     Ok(fields)
 }
 
-const REDACT_KEY: &str = "Set REPROIT_REDACT_KEY in the app's environment to a random secret of \
-                          32 or more bytes, kept out of the sink and the repository. Without it, \
-                          masks use a key per process, and `reproit remove --subject` cannot \
-                          find a person's captures";
+/// The mask key: the one secret that the server needs. The public key in
+/// reproit.toml is not secret, and the private key stays with developers.
+const REDACT_KEY: &str = "REPROIT_REDACT_KEY";
 
 const NO_START: &str = "reproit.toml has no start command: add start = \"<the command that \
                         starts your server>\" under [app]";
@@ -540,33 +482,107 @@ fn ignore_local_store(dir: &Path) -> Result<Vec<String>, CliError> {
     Ok(vec![".gitignore".into()])
 }
 
-/// Adds a new public key under `[sink]` when the config has none, and returns
-/// the private key. The result must parse, so a bad edit is never written.
-/// The file may still lack a start command, so it is read as plain TOML.
-fn add_key(path: &Path) -> Result<Option<String>, CliError> {
+/// Adds a new public key under `[sink]` when the config has none, and the
+/// sink URL when it is given and the config has none. Returns the private
+/// key. The result must parse, so a bad edit is never written. The file may
+/// still lack a start command, so it is read as plain TOML.
+fn add_key(path: &Path, url: Option<&str>) -> Result<Option<String>, CliError> {
     let text = read(path)?;
     let table = |text: &str| -> Result<toml::Table, CliError> {
         toml::from_str(text).map_err(|e| CliError::Config(e.to_string()))
     };
-    if table(&text)?
-        .get("sink")
-        .and_then(|sink| sink.get("public_key"))
-        .is_some()
-    {
+    let sink = table(&text)?.remove("sink");
+    let set = |key: &str| sink.as_ref().and_then(|sink| sink.get(key)).cloned();
+    let mut new = Vec::new();
+    match (url, set("url")) {
+        (Some(url), Some(set)) if set.as_str() != Some(url) => {
+            let why = format!("{FILE_NAME} sets [sink] url = {set} already: change it there");
+            return Err(CliError::Usage(why));
+        }
+        (Some(url), None) => new.push(sink_lines(url)?),
+        _ => {}
+    }
+    let private = set("public_key")
+        .is_none()
+        .then(generate)
+        .map(|(public, private)| {
+            new.insert(0, format!("public_key = \"{public}\"\n"));
+            private
+        });
+    if new.is_empty() {
         return Ok(None);
     }
-    let (public, private) = generate();
     let mut lines: Vec<String> = text.lines().map(|line| format!("{line}\n")).collect();
     let at = lines.iter().position(|line| line.trim() == "[sink]");
     let at = at.unwrap_or_else(|| {
         lines.push("\n[sink]\n".into());
         lines.len() - 1
     });
-    lines.insert(at + 1, format!("public_key = \"{public}\"\n"));
+    lines.insert(at + 1, new.concat());
     let text = lines.concat();
     table(&text)?;
     std::fs::write(path, text).map_err(|e| CliError::io(path.display(), &e))?;
-    Ok(Some(private))
+    Ok(private)
+}
+
+/// The `kind` and `url` lines of a sink URL, checked as `[sink]` checks them.
+fn sink_lines(url: &str) -> Result<String, CliError> {
+    let schemes = [("s3://", "s3"), ("gs://", "gcs"), ("azure://", "azure")];
+    let kind = schemes.iter().find(|(scheme, _)| url.starts_with(scheme));
+    let kind = toml::Value::from(kind.map_or("dir", |(_, kind)| kind));
+    let lines = format!("kind = {kind}\nurl = {}\n", toml::Value::from(url));
+    let sink: Sink = toml::from_str(&lines).map_err(|e| CliError::Usage(e.to_string()))?;
+    sink.check().map_err(|e| CliError::Usage(e.to_string()))?;
+    Ok(lines)
+}
+
+/// The checked `[sink]` of reproit.toml, also when `[app]` lacks a start
+/// command. `None` without the file or a `[sink]`.
+pub fn sink_of(path: &Path) -> Result<Option<Sink>, String> {
+    let invalid = |e: &dyn std::fmt::Display| format!("{} [sink]: {e}", path.display());
+    let sink = sink_table(path)?
+        .map(toml::Value::try_into::<Sink>)
+        .transpose();
+    let sink = sink.map_err(|e| invalid(&e))?;
+    sink.as_ref()
+        .map(Sink::check)
+        .transpose()
+        .map_err(|e| invalid(&e))?;
+    Ok(sink)
+}
+
+fn sink_table(path: &Path) -> Result<Option<toml::Value>, String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Ok(None);
+    };
+    let table: Result<toml::Table, _> = toml::from_str(&text);
+    let mut table = table.map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(table.remove("sink"))
+}
+
+/// The `--sink` URL, or the answer on a terminal when reproit.toml sets no
+/// sink URL yet. `None` keeps captures in `.reproit/`.
+fn ask_sink(args: &Args, path: &Path) -> Option<String> {
+    let sink = sink_table(path).ok().flatten();
+    let has_url = sink.is_some_and(|sink| sink.get("url").is_some());
+    if args.sink.is_some() || args.yes || has_url || !std::io::stdin().is_terminal() {
+        return args.sink.clone();
+    }
+    print!(
+        "Where do captures go? s3://bucket/prefix, gs://bucket/prefix, \
+         azure://account/container/prefix, or a directory. Empty keeps them in .reproit/: "
+    );
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    let _ = std::io::stdin().lock().read_line(&mut line);
+    Some(line.trim().to_owned()).filter(|url| !url.is_empty())
+}
+
+/// 32 random bytes as hex, as `openssl rand -hex 32` makes them.
+fn new_mask_key() -> Result<String, CliError> {
+    let mut key = [0_u8; 32];
+    getrandom::fill(&mut key).map_err(|e| CliError::Config(format!("no OS randomness: {e}")))?;
+    Ok(hex::encode(key))
 }
 
 /// Writes a file only when it does not exist yet, so init never overwrites
@@ -595,54 +611,10 @@ pub(crate) fn has_dependency(manifest: &str, krate: &str) -> bool {
     lines.any(|line| line.trim().strip_prefix(krate).is_some_and(declares))
 }
 
-/// The `names` that the manifest depends on.
-/// Prisma through its pg adapter goes through the hooked `pg`.
-fn dependencies_in(manifest: &str, names: &[String]) -> Vec<String> {
-    let adapter = manifest.contains("\"@prisma/adapter-pg\":");
-    names
-        .iter()
-        .filter(|name| has_dependency(manifest, name) || manifest.contains(&format!("\"{name}\":")))
-        .filter(|name| !(adapter && *name == "@prisma/client"))
-        .cloned()
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn lifecycle_rules_expire_only_captures_after_the_retention_days() {
-        let sink = |text: &str| -> Sink {
-            let config = Config::parse(&format!("[app]\nstart = \"x\"\n[sink]\n{text}"), "t");
-            config.unwrap().sink.unwrap()
-        };
-        let (s3, apply) = lifecycle(&sink("kind = \"s3\"\nurl = \"s3://caps/todo\"")).unwrap();
-        assert_eq!(s3["Rules"][0]["Filter"]["Prefix"], "todo/captures/");
-        assert_eq!(s3["Rules"][0]["Expiration"]["Days"], 30);
-        assert!(apply.contains("--bucket caps"));
-        let gcs = sink("kind = \"gcs\"\nurl = \"gs://caps\"\nretention_days = 7");
-        let (gcs, _) = lifecycle(&gcs).unwrap();
-        assert_eq!(
-            gcs["rule"][0]["condition"],
-            json!({"age": 7, "matchesPrefix": ["captures/"]})
-        );
-        let (azure, _) =
-            lifecycle(&sink("kind = \"azure\"\nurl = \"azure://acct/caps/p\"")).unwrap();
-        let filters = &azure["rules"][0]["definition"]["filters"];
-        assert_eq!(filters["prefixMatch"], json!(["caps/p/captures/"]));
-        assert!(lifecycle(&sink("kind = \"dir\"\nurl = \"caps\"")).is_none());
-        // Open triage groups and the subject index expire after the most days.
-        assert_eq!(s3["Rules"][1]["Filter"]["Prefix"], "todo/triaged/");
-        assert_eq!(s3["Rules"][2]["Expiration"]["Days"], RETENTION_DAYS_MAX);
-        let held = json!({"age": RETENTION_DAYS_MAX, "matchesPrefix": ["triaged/", "subjects/"]});
-        assert_eq!(gcs["rule"][1]["condition"], held);
-        let filters = &azure["rules"][1]["definition"]["filters"];
-        assert_eq!(
-            filters["prefixMatch"],
-            json!(["caps/p/triaged/", "caps/p/subjects/"])
-        );
-    }
+    use reproit_record::config::{Config, SinkLocation};
 
     #[test]
     fn every_ban_has_a_path_a_crate_and_a_replacement() {
@@ -709,6 +681,7 @@ mod tests {
             dry_run: false,
             yes: false,
             sdk_path: None,
+            sink: None,
         };
         assert_eq!(run(&args, true).unwrap(), ExitCode::SUCCESS);
         let config = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
@@ -745,19 +718,23 @@ mod tests {
             "[app]\nstart = \"x\"\n[sink]\nkind = \"dir\"\nurl = \"c\"",
         )
         .unwrap();
-        open(&add_key(&path).unwrap().unwrap());
+        open(&add_key(&path, None).unwrap().unwrap());
         let config = Config::load(&path).unwrap();
         let sink = config.sink.unwrap();
         assert!(sink.public_key.unwrap().starts_with("age1pq1"));
         assert_eq!(sink.url, "c");
-        assert_eq!(add_key(&path).unwrap(), None, "a second run keeps the key");
+        assert_eq!(
+            add_key(&path, None).unwrap(),
+            None,
+            "a second run keeps the key"
+        );
 
         std::fs::write(&path, "[app]\nstart = \"x\"\n").unwrap();
-        open(&add_key(&path).unwrap().unwrap());
+        open(&add_key(&path, None).unwrap().unwrap());
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("[app]\nstart = \"x\"\n\n[sink]\npublic_key = \"age1pq1"));
         std::fs::write(&path, "[app\n").unwrap();
-        assert!(add_key(&path).is_err());
+        assert!(add_key(&path, None).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "[app\n");
     }
 
@@ -767,24 +744,10 @@ mod tests {
     fn redact_rules_add_to_the_defaults() {
         let given = ["$.phone".to_owned(), "$.email".to_owned()];
         assert_eq!(
-            redact_fields(&given).unwrap(),
+            redact_fields(&given, false).unwrap(),
             ["$.email", "$.password", "$.token", "$.phone"]
         );
-        assert!(redact_fields(&["email".to_owned()]).is_err());
-    }
-
-    #[test]
-    fn unhooked_dependencies_are_found() {
-        let compat = coverage::compat();
-        let (rust, node) = (&compat.rust.unhooked_io, &compat.node.unhooked_io);
-        let manifest = "[dependencies]\ndiesel = \"2\"\naxum = \"0.8\"\n";
-        assert_eq!(dependencies_in(manifest, rust), ["diesel"]);
-        let package = r#"{"dependencies": {"mongoose": "8", "express": "5"}}"#;
-        assert_eq!(dependencies_in(package, node), ["mongoose"]);
-        let prisma = r#"{"dependencies": {"@prisma/client": "7"}}"#;
-        assert_eq!(dependencies_in(prisma, node), ["@prisma/client"]);
-        let adapter = r#"{"dependencies": {"@prisma/client": "7", "@prisma/adapter-pg": "7"}}"#;
-        assert_eq!(dependencies_in(adapter, node), [] as [&str; 0]);
+        assert!(redact_fields(&["email".to_owned()], false).is_err());
     }
 
     /// Runs init on a project with `dependencies` and `server.js`, and

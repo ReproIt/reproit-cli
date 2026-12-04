@@ -2,8 +2,8 @@
 //! against `compat.json`, the versions CI tests, and tests the sink. It fails
 //! on a dependency that does I/O no hook records, and on a failed sink step.
 //! It warns on file reads in app code, which no hook records either. For an
-//! `s3`, `gcs`, or `azure` sink it prints the bucket lifecycle rule, as
-//! `init` does.
+//! `s3`, `gcs`, or `azure` sink it prints the bucket lifecycle rule. `init`
+//! runs the same checks.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -12,11 +12,11 @@ use std::process::ExitCode;
 
 use reproit_engine::sink::seal::{Opener, PRIVATE_KEY, PUBLIC_KEY, Seal};
 use reproit_engine::sink::{SinkError, Store};
-use reproit_record::config::{Config, FILE_NAME};
+use reproit_record::config::FILE_NAME;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{file_reads, init, print};
+use crate::commands::{file_reads, init, print, retention};
 use crate::error::CliError;
 
 const COMPAT: &str = include_str!("../../../../compat.json");
@@ -27,15 +27,15 @@ const UNHOOKED: &str = "does I/O that Repro It does not record";
 const NPM_ONLY: &str = "is not supported: init --check reads package-lock.json from npm";
 
 #[derive(Deserialize)]
-pub struct Compat {
-    pub rust: Sdk,
-    pub node: Sdk,
+struct Compat {
+    rust: Sdk,
+    node: Sdk,
 }
 
 #[derive(Deserialize)]
-pub struct Sdk {
+struct Sdk {
     hooked: BTreeMap<String, Tested>,
-    pub unhooked_io: Vec<String>,
+    unhooked_io: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -69,11 +69,29 @@ struct Dependency {
 type Found = Result<(PathBuf, Vec<(String, String)>), CliError>;
 type Steps = Vec<(&'static str, Result<(), String>)>;
 
-pub fn compat() -> Compat {
+fn compat() -> Compat {
     serde_json::from_str(COMPAT).expect("compat.json is valid, a test checks it")
 }
 
 pub fn run(dir: &Path, json: bool) -> Result<ExitCode, CliError> {
+    let (mut report, failed) = check(dir, json)?;
+    let sink = init::sink_of(&dir.join(FILE_NAME)).ok().flatten();
+    let rule = sink.and_then(|sink| retention::lifecycle(&sink));
+    let lifecycle = rule
+        .as_ref()
+        .map(|(rule, apply)| json!({ "rule": rule, "apply": apply }));
+    report["lifecycle"] = lifecycle.unwrap_or_default();
+    let _ = print(json, &report, |_| {
+        if let Some((rule, apply)) = &rule {
+            retention::print_lifecycle(rule, apply);
+        }
+    });
+    Ok(ExitCode::from(u8::from(failed)))
+}
+
+/// Runs the checks: the report, and true when one failed. In text mode it
+/// prints the result at once.
+pub fn check(dir: &Path, json: bool) -> Result<(Value, bool), CliError> {
     let dir = std::fs::canonicalize(dir).map_err(|e| CliError::io(dir.display(), &e))?;
     let (sdk, (lockfile, mut found)) = if dir.join("Cargo.toml").is_file() {
         (compat().rust, cargo_dependencies(&dir)?)
@@ -86,10 +104,6 @@ pub fn run(dir: &Path, json: bool) -> Result<ExitCode, CliError> {
     found.sort();
     let dependencies = classify(&sdk, found);
     let (store, steps) = test_sink(&dir);
-    // `init` writes no `[sink] kind`, so this is where most projects first
-    // see the rule (trial 12).
-    let config = Config::load(&dir.join(FILE_NAME)).ok();
-    let rule = config.and_then(|config| config.sink.as_ref().and_then(init::lifecycle));
     // A file read is a warning, not a failure: a file that the app ships
     // reads the same in replay.
     let file_reads = file_reads::scan(&dir);
@@ -97,21 +111,13 @@ pub fn run(dir: &Path, json: bool) -> Result<ExitCode, CliError> {
         || steps.iter().any(|(_, result)| result.is_err());
     let step = |(step, result): (_, Result<_, _>)| json!({ "step": step, "error": result.err() });
     let steps: Vec<_> = steps.into_iter().map(step).collect();
-    let lifecycle = rule
-        .as_ref()
-        .map(|(rule, apply)| json!({ "rule": rule, "apply": apply }));
-    let report = json!({ "lockfile": lockfile, "dependencies": dependencies,
-        "sink": store, "steps": steps, "lifecycle": lifecycle, "file_reads": file_reads,
-        "ok": !failed });
-    let show = |_: &Value| {
+    if !json {
         text(&lockfile, &dependencies, &store, &steps);
-        if let Some((rule, apply)) = &rule {
-            init::print_lifecycle(rule, apply);
-        }
         file_reads_text(&file_reads);
-    };
-    let _ = print(json, &report, show);
-    Ok(ExitCode::from(u8::from(failed)))
+    }
+    let report = json!({ "lockfile": lockfile, "dependencies": dependencies,
+        "sink": store, "steps": steps, "file_reads": file_reads, "ok": !failed });
+    Ok((report, failed))
 }
 
 fn file_reads_text(scan: &file_reads::Scan) {
@@ -210,12 +216,12 @@ fn in_range(version: &str, tested: &Tested) -> bool {
 /// is none. A sink that cannot open is one failed step.
 fn test_sink(dir: &Path) -> (String, Steps) {
     let open_failed = |error: String| vec![("open", Err(error))];
-    let path = dir.join(FILE_NAME);
-    let config = match path.is_file().then(|| Config::load(&path)).transpose() {
-        Ok(config) => config,
-        Err(error) => return (FILE_NAME.into(), open_failed(error.to_string())),
+    // Only `[sink]` counts here, so a file with no start command yet passes.
+    let sink = match init::sink_of(&dir.join(FILE_NAME)) {
+        Ok(sink) => sink,
+        Err(error) => return (FILE_NAME.into(), open_failed(error)),
     };
-    let sink = config.as_ref().and_then(|config| config.sink.as_ref());
+    let sink = sink.as_ref();
     let name = sink.map_or_else(|| ".reproit/ (no [sink])".into(), |sink| sink.url.clone());
     let store = match Store::open(sink, dir) {
         Ok(store) => store,

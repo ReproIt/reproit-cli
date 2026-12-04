@@ -17,6 +17,7 @@ base64.workspace = true
 getrandom = "0.4.3"
 hex.workspace = true
 hmac = "0.13.0"
+md-5 = "0.10.6"
 httpdate = "1.0.3"
 http = "1.4.0"
 memchr = "2.8.3"

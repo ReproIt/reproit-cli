@@ -215,6 +215,16 @@ impl Sink {
         self.retention_days.unwrap_or(RETENTION_DAYS)
     }
 
+    /// The checks of `[sink]`. `init` runs them before `[app]` is complete.
+    pub fn check(&self) -> Result<(), ConfigError> {
+        self.location()?;
+        if !(1..=RETENTION_DAYS_MAX).contains(&self.retention_days()) {
+            let reason = format!("[sink] retention_days must be 1 to {RETENTION_DAYS_MAX}");
+            return Err(ConfigError::Invalid(reason));
+        }
+        Ok(())
+    }
+
     pub fn location(&self) -> Result<SinkLocation, ConfigError> {
         Ok(match self.kind {
             SinkKind::S3 => self
@@ -522,13 +532,7 @@ impl Config {
                 format!("[capture] journal_mib must be {JOURNAL_MIB_MIN} to {JOURNAL_MIB_MAX}");
             return Err(ConfigError::Invalid(reason));
         }
-        if let Some(sink) = &config.sink {
-            sink.location()?;
-            if !(1..=RETENTION_DAYS_MAX).contains(&sink.retention_days()) {
-                let reason = format!("[sink] retention_days must be 1 to {RETENTION_DAYS_MAX}");
-                return Err(ConfigError::Invalid(reason));
-            }
-        }
+        config.sink.as_ref().map_or(Ok(()), Sink::check)?;
         Ok(config)
     }
 

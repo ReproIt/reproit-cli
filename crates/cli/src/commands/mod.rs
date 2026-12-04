@@ -16,6 +16,7 @@ pub mod minimize;
 pub mod port;
 pub mod prune;
 pub mod remove;
+pub mod retention;
 pub mod review;
 pub mod run;
 pub mod rust_edits;

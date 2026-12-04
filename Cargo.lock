@@ -2848,6 +2848,7 @@ dependencies = [
  "http",
  "httpdate",
  "libc",
+ "md-5",
  "memchr",
  "memmap2",
  "percent-encoding",

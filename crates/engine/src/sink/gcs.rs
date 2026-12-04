@@ -8,6 +8,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use reproit_record::config::Sink;
 use reqwest::Method;
 use reqwest::blocking::RequestBuilder;
+use serde_json::Value;
 
 use super::http::{self, Cached, Env, Fetched, Response, encode, http_url, param};
 use super::{Opened, Page, Remote};
@@ -89,6 +90,36 @@ impl Remote for GcsStore {
         let listing: Listing = serde_json::from_slice(page).ok()?;
         let names = listing.items.into_iter().map(|item| item.name).collect();
         Some((names, listing.next_page_token))
+    }
+
+    fn lifecycle(&self, rules: Option<&Value>) -> Option<Response> {
+        let (endpoint, bucket) = (&self.endpoint, &self.bucket);
+        let url = format!("{endpoint}/storage/v1/b/{bucket}?fields=lifecycle");
+        Some(match rules {
+            None => self.send(Method::GET, &url, &[]),
+            Some(rules) => {
+                let body = serde_json::json!({ "lifecycle": rules }).to_string();
+                self.send(Method::PATCH, &url, body.as_bytes())
+            }
+        })
+    }
+
+    /// A GCS rule has no name, so a rule is ours when it matches the same
+    /// prefixes as one of `rules`. A body that does not parse is foreign.
+    fn foreign_rules(&self, current: &[u8], rules: &Value) -> bool {
+        let Ok(current) = serde_json::from_slice::<Value>(current) else {
+            return true;
+        };
+        let prefixes = |rules: &Value| -> Vec<Value> {
+            let rules = rules["rule"].as_array().into_iter().flatten();
+            rules
+                .map(|rule| rule["condition"]["matchesPrefix"].clone())
+                .collect()
+        };
+        let ours = prefixes(rules);
+        prefixes(&current["lifecycle"])
+            .iter()
+            .any(|theirs| !ours.contains(theirs))
     }
 }
 
@@ -251,5 +282,39 @@ mod tests {
                 &URL_SAFE_NO_PAD.decode(signature).unwrap(),
             )
             .unwrap();
+    }
+
+    /// `init` sets the rules with one PATCH of the bucket `lifecycle`, and
+    /// refuses to drop a rule that it did not write.
+    #[test]
+    fn lifecycle_rules_are_patched_unless_the_bucket_has_its_own() {
+        let rules = serde_json::json!({ "rule": [{ "action": { "type": "Delete" },
+            "condition": { "age": 30, "matchesPrefix": ["prefix/captures/"] } }] });
+        let current = |body: &'static str| {
+            stub::serve(move |line| (200, if line.starts_with("GET") { body } else { "" }.into()))
+        };
+        let emulator = |stub: &Stub| store(stub, &[("STORAGE_EMULATOR_HOST", &stub.url)]);
+        let none = current("{}");
+        assert!(emulator(&none).set_lifecycle(&rules).unwrap());
+        let patch = &none.requests("patch /storage/v1/b/bucket?fields=lifecycle")[0];
+        let body = serde_json::json!({ "lifecycle": rules })
+            .to_string()
+            .to_lowercase();
+        assert!(patch.ends_with(&body), "{patch}");
+
+        let ours =
+            r#"{"lifecycle":{"rule":[{"condition":{"matchesPrefix":["prefix/captures/"]}}]}}"#;
+        assert!(emulator(&current(ours)).set_lifecycle(&rules).unwrap());
+        let theirs = r#"{"lifecycle":{"rule":[{"condition":{"age":9}}]}}"#;
+        let theirs = current(theirs);
+        let error = emulator(&theirs)
+            .set_lifecycle(&rules)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("rules that Repro It did not write"),
+            "{error}"
+        );
+        assert_eq!(theirs.requests("patch "), Vec::<String>::new());
     }
 }
