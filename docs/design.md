@@ -489,6 +489,13 @@ hosted replay.
 Clock and randomness are replayed, so most output noise is gone. For the rest,
 `[compare] ignore` lists JSON paths and headers.
 
+Every verdict that `fix`, `keep`, and `check` print says how it was proven:
+`fixed (recorded)` for strict replay, `fixed (seeded)` for seeded replay,
+and `fixed (2 answered calls: <names>)` when answers filled calls that the
+capture did not record. Seeded replay with answers gives
+`fixed (seeded, 2 answered calls: <names>)`. JSON keeps the bare label in
+`verdict`, with `seeded` and `answered` beside it.
+
 `keep` on a `changed` success records the new outcome as expected. This is how
 an intended behavior change is accepted.
 
@@ -544,8 +551,8 @@ holds the recorded state.
   corrects that order from the live results (decision 178). A capture with
   overlap runs 20 times. The result is `fixed` only when every run passes,
   and `still_fails` when any run fails.
-- **Verdict:** the same labels as strict replay, marked `seeded`, so an agent
-  and CI know the proof used a real database and not the recording. A
+- **Verdict:** the same labels as strict replay, marked `(seeded)`, so an
+  agent and CI know the proof used a real database and not the recording. A
   result that depends on a value that could not be seeded is `incomplete`.
 
 Proving a fix for a wrong result with no error:

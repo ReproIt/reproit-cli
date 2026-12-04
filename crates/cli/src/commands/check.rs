@@ -210,7 +210,7 @@ fn print_checked(checked: &Checked) {
             let verdict = answer::verdict_text(r.verdict, r.seeded, &r.answered);
             let mark = if r.blocks { "FAIL" } else { "ok" };
             let sandbox = sandbox_label(r.sandboxed);
-            let head = format!("{mark:<4} {verdict:<18} {:<34} {}{sandbox}", r.id, r.route);
+            let head = format!("{mark:<4} {verdict:<22} {:<34} {}{sandbox}", r.id, r.route);
             let stop = r.stopped_at.iter().flat_map(Stop::lines);
             let lines = r.detail.lines().map(str::to_owned).chain(stop);
             (head, lines.filter(|_| r.verdict != Verdict::Same).collect())

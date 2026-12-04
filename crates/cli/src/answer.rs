@@ -307,8 +307,9 @@ fn label(call: &Call) -> String {
     }
 }
 
-/// A verdict with its notes: `fixed (seeded, 1 answered call: POST
-/// payments.test/charge)`.
+/// A verdict with how it was proven, never bare: `fixed (recorded)`,
+/// `fixed (seeded)`, `fixed (1 answered call: POST payments.test/charge)`,
+/// or `fixed (seeded, 2 answered calls: ...)`.
 pub fn verdict_text(verdict: Verdict, seeded: bool, answered: &[String]) -> String {
     let mut notes = Vec::new();
     if seeded {
@@ -322,7 +323,7 @@ pub fn verdict_text(verdict: Verdict, seeded: bool, answered: &[String]) -> Stri
         ));
     }
     if notes.is_empty() {
-        return verdict.as_str().to_owned();
+        notes.push("recorded".to_owned());
     }
     format!("{verdict} ({})", notes.join(", "))
 }
@@ -471,8 +472,10 @@ mod tests {
     }
 
     #[test]
-    fn verdicts_name_their_answered_calls() {
-        assert_eq!(verdict_text(Verdict::Fixed, false, &[]), "fixed");
+    fn every_verdict_says_how_it_was_proven() {
+        let recorded = verdict_text(Verdict::StillFails, false, &[]);
+        assert_eq!(recorded, "still_fails (recorded)");
+        assert_eq!(verdict_text(Verdict::Fixed, true, &[]), "fixed (seeded)");
         let one = ["POST payments/charge".to_owned()];
         let text = verdict_text(Verdict::Fixed, false, &one);
         assert_eq!(text, "fixed (1 answered call: POST payments/charge)");
