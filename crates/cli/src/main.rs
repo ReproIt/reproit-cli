@@ -17,9 +17,19 @@ use clap::{Parser, Subcommand};
 
 use crate::commands::{bugs, check, fix, init, keep, mcp, remove};
 
+/// `reproit --version` names the build, set by `build.rs`, so a user can tell
+/// which CLI runs (trial 15 ran a build that did not match the docs).
+const VERSION: &str = concat!(
+    env!("REPROIT_BUILD_VERSION"),
+    " (build ",
+    env!("REPROIT_BUILD_ID"),
+    ")"
+);
+
 /// Replay production failures and successes locally.
 #[derive(Parser, Debug)]
-#[command(name = "reproit", bin_name = "reproit", version, verbatim_doc_comment)]
+#[command(name = "reproit", bin_name = "reproit", verbatim_doc_comment)]
+#[command(version = VERSION)]
 struct Cli {
     /// Print machine-readable JSON.
     #[arg(long, global = true)]
