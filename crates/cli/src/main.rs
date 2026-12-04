@@ -11,7 +11,6 @@ mod commands;
 mod config;
 mod crash;
 mod error;
-mod pressure;
 mod sandbox;
 mod seeded;
 mod sink;

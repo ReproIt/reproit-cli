@@ -18,8 +18,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use reproit_record::config::{self, CaptureRules, Config, SampleRate};
 use reproit_record::encode::to_canonical;
 use reproit_record::limits::{
-    CAPTURE_WAIT, CHILD_OPERATIONS, EFFECTS_PER_OPERATION, FRAME_BYTES, PREFIX_BYTES,
-    PREFIX_OPERATIONS,
+    CAPTURE_WAIT, CHILD_OPERATIONS, EFFECTS_PER_OPERATION, EXPIRED_CAPTURES, FRAME_BYTES,
+    PREFIX_BYTES, PREFIX_OPERATIONS, RETENTION_DAYS,
 };
 use reproit_record::{
     Body, Call, Capture, CaptureId, CrashKind, Effect, EffectKind, ErrorIdentity, Input, Label,
@@ -180,6 +180,15 @@ impl Recorder {
         let root = parent.unwrap_or(Path::new("."));
         let sink = config.as_ref().and_then(|c| c.sink.as_ref());
         let store = Store::open(sink, root).map_err(|error| error.to_string())?;
+        // On its own thread, so a large `dir` sink never slows the start.
+        if let (Process::App, Ok(store)) = (process, Store::open(sink, root)) {
+            let days = sink.map_or(RETENTION_DAYS, config::Sink::retention_days);
+            let cutoff_ms = now_ms().saturating_sub(u64::from(days) * 86_400_000);
+            let expire = move || store.delete_expired(cutoff_ms, EXPIRED_CAPTURES);
+            let _ = std::thread::Builder::new()
+                .name("reproit-retention".into())
+                .spawn(expire);
+        }
         let public_key = sink.and_then(|sink| sink.public_key.as_deref());
         let seal = public_key.map(Seal::parse).transpose();
         let seal = seal.map_err(|error| error.to_string())?;

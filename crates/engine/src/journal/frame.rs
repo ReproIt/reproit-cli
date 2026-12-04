@@ -3,7 +3,7 @@
 //! no journal key reads the frames to find the unfinished operations, and
 //! uploads their records still sealed (`sealed_crash`).
 //!
-//! No frame holds personal data. A kind is one of six fixed values. A token
+//! No frame holds personal data. A kind is one of seven fixed values. A token
 //! is an operation ID that the SDK made from counters (`startup`, `h12`,
 //! `h12/t3`), or a keyed digest of any other ID (`seal::RecordKey::token`).
 //! A subject is a mask: the subject index already stores it in clear.
@@ -30,6 +30,7 @@ pub(crate) enum Kind {
     Incomplete = 4,
     End = 5,
     Fatal = 6,
+    Pressure = 7,
 }
 
 impl Kind {
@@ -41,6 +42,7 @@ impl Kind {
             b"incomplete" => Kind::Incomplete,
             b"end" => Kind::End,
             b"fatal" => Kind::Fatal,
+            b"pressure" => Kind::Pressure,
             _ => Kind::Other,
         }
     }
@@ -53,6 +55,7 @@ impl Kind {
             Kind::Incomplete,
             Kind::End,
             Kind::Fatal,
+            Kind::Pressure,
         ]
         .into_iter()
         .find(|kind| *kind as u8 == byte)

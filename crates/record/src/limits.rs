@@ -46,6 +46,8 @@ pub const JOURNAL_SECRETS: usize = 4_096;
 pub const DISK_RETRY: Duration = Duration::from_secs(30);
 /// Days a capture stays in the sink unless a triage item references it.
 pub const RETENTION_DAYS: u32 = 30;
+/// Expired captures that the app deletes from a `dir` sink at one start.
+pub const EXPIRED_CAPTURES: usize = 10_000;
 /// The largest `[sink] retention_days`, and the age at which every capture
 /// expires, also one that an open triage group holds.
 pub const RETENTION_DAYS_MAX: u32 = 365;

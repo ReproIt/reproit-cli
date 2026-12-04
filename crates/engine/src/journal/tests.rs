@@ -487,3 +487,61 @@ fn an_idle_crash_is_counted_with_no_capture() {
     let refused = Ended { queued: 0, ..both };
     assert_eq!(refused.summary(), format!("no crash capture: {held}"));
 }
+
+/// Step 14: the app reports memory pressure itself, with no `reproit run`.
+/// One episode gives one `memory_pressure` capture, and the journal marks
+/// the operation, so the next start does not report it again as a crash:
+/// with the key, and as a sealed crash object without it.
+#[test]
+fn the_app_reports_memory_pressure_once_and_not_again_as_a_crash() {
+    use crate::memory::{Cgroup, MEMORY_POLL};
+    let dir = tempfile::tempdir().unwrap();
+    let mut recorder = recorder(&dir.path().join("r"));
+    recorder.journal_spec = Some((dir.path().join("journal"), meta(), 8 << 20, key()));
+    recorder.open_journal(None);
+    let recorder: &'static Recorder = Box::leak(Box::new(recorder));
+    recorder.begin(id("startup"), "startup".into(), None, Input::Startup {});
+    recorder.end(&id("startup"), Outcome::new(200, vec![], Body::Empty, None));
+    let input = http_input("GET", "/x", Value::Null);
+    recorder.begin(id("h1"), "GET /x".into(), None, input);
+    let view = || recorder.journal().unwrap().view().unwrap();
+    assert_eq!(read(&view(), Some(&key())).unwrap().unfinished.len(), 1);
+    let group = tempfile::tempdir().unwrap();
+    let write = |file: &str, text: &str| std::fs::write(group.path().join(file), text).unwrap();
+    write("memory.max", "1000\n");
+    write("memory.current", "100\n");
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let wait = move |poll| stopped.recv_timeout(poll).ok();
+    let watch = recorder.watch_memory_of(Cgroup::at(group.path()), wait);
+    let captures = dir.path().join("r/sink/captures");
+    let count = || std::fs::read_dir(&captures).map_or(0, Iterator::count);
+    for reading in ["950", "990", "899", "100"] {
+        write("memory.current", reading);
+        std::thread::sleep(MEMORY_POLL * 4);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while count() == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(MEMORY_POLL);
+    }
+    stop.send(()).unwrap();
+    assert_eq!(watch.unwrap().join().unwrap(), Some(()));
+    let names: Vec<_> = std::fs::read_dir(&captures).unwrap().flatten().collect();
+    assert_eq!(names.len(), 1, "one capture for one episode");
+    let capture = crate::test_support::opened(&std::fs::read(names[0].path()).unwrap());
+    let error = capture.target.outcome.error.unwrap();
+    assert_eq!(error.error_type, "memory_pressure");
+    assert_eq!(read(&view(), Some(&key())).unwrap().unfinished.len(), 0);
+    let objects = sealed_crash::objects(&view(), recorder).unwrap();
+    assert!(objects.is_empty(), "no sealed crash object for h1");
+}
+
+/// Under `reproit run` the supervisor reports memory pressure, and the app
+/// does not. The supervisor alone sets `REPROIT_JOURNAL_KEY` for the app.
+#[test]
+fn only_an_app_with_no_supervisor_watches_its_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let group = || Some(crate::memory::Cgroup::at(dir.path()));
+    let key = std::ffi::OsString::from("11".repeat(32));
+    assert!(reporter::own_group(Some(&key), group).is_none());
+    assert!(reporter::own_group(None, group).is_some());
+}

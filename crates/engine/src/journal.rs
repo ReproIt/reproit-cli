@@ -132,6 +132,11 @@ pub enum Record {
         id: Option<OperationId>,
         error: ErrorIdentity,
     },
+    /// The app reported the operation for memory pressure, so a later crash
+    /// does not report it again.
+    Pressure {
+        id: OperationId,
+    },
 }
 
 /// An effect record as JSON, made from references: record mode writes one for
@@ -395,6 +400,7 @@ pub struct Recovered {
     open: HashMap<OperationId, Open>,
     order: Vec<OperationId>,
     fatal: HashMap<Option<OperationId>, ErrorIdentity>,
+    pressure: HashSet<OperationId>,
 }
 
 /// An operation with no `end` record. Its outcome is a placeholder.
@@ -591,12 +597,16 @@ impl Recovered {
             Record::Fatal { id, error } => {
                 self.fatal.entry(id).or_insert(error);
             }
+            Record::Pressure { id } => {
+                self.pressure.insert(id);
+            }
         }
     }
 
     fn finish(&mut self) {
         let pending = Outcome::undigested(500, vec![], Body::Empty, None);
         self.unfinished = (self.order.iter())
+            .filter(|id| !self.pressure.contains(*id))
             .filter_map(|id| {
                 let open = self.open.remove(id)?;
                 let (operation, incomplete) = open.operation(id.clone(), pending.clone(), None)?;

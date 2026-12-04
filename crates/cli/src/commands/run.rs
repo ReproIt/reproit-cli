@@ -10,19 +10,13 @@ use std::time::Duration;
 
 use reproit_engine::journal::seal::{self, JournalKey};
 use reproit_engine::journal::{self, CrashReporter, Ended, Memory};
-use reproit_engine::memory::Cgroup;
+use reproit_engine::memory::{self, Cgroup, Pressure};
 use reproit_record::CrashKind;
 use reproit_record::limits::UPLOAD_DRAIN;
 
 use crate::crash::{self, Ending};
 use crate::error::CliError;
-use crate::pressure::Pressure;
 use crate::supervise;
-
-/// Each read of `memory.current` makes the kernel flush per-CPU counters,
-/// about 150 us of CPU on a 20-core host. Every 50 ms costs about 0.35%
-/// of one core and still sees growth of 1 GiB/s within 50 MiB.
-const MEMORY_POLL: Duration = Duration::from_millis(50);
 
 #[derive(clap::Args, Debug)]
 pub struct Args {
@@ -69,8 +63,8 @@ pub fn run(args: &Args) -> Result<ExitCode, CliError> {
     });
     let mut pressure = limit_bytes.map(Pressure::new);
     let ending = match (&group, &mut pressure) {
-        (Some(group), Some(pressure)) => watch(&endings, group, pressure, |memory| {
-            guard(&mut reporter, |r| r.report_pressure(memory));
+        (Some(group), Some(pressure)) => memory::watch(group, pressure, receive(&endings), |m| {
+            guard(&mut reporter, |r| r.report_pressure(m));
         }),
         _ => endings.recv().expect("the wait thread sends the ending"),
     };
@@ -94,27 +88,12 @@ pub fn run(args: &Args) -> Result<ExitCode, CliError> {
     std::process::exit(exit_code(ending));
 }
 
-/// Waits for the child and polls memory use meanwhile. `on_pressure` runs
-/// once per pressure episode.
-fn watch(
-    endings: &Receiver<Ending>,
-    group: &Cgroup,
-    pressure: &mut Pressure,
-    mut on_pressure: impl FnMut(Memory),
-) -> Ending {
-    loop {
-        match endings.recv_timeout(MEMORY_POLL) {
-            Ok(ending) => return ending,
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => panic!("the wait thread ended without a result"),
-        }
-        let current = group.current_bytes();
-        if current.is_some_and(|bytes| pressure.observe(bytes)) {
-            on_pressure(Memory {
-                limit_bytes: group.limit_bytes(),
-                peak_bytes: Some(pressure.peak_bytes),
-            });
-        }
+/// Waits at most the given time for the child to end.
+fn receive(endings: &Receiver<Ending>) -> impl FnMut(Duration) -> Option<Ending> {
+    |poll| match endings.recv_timeout(poll) {
+        Ok(ending) => Some(ending),
+        Err(RecvTimeoutError::Timeout) => None,
+        Err(RecvTimeoutError::Disconnected) => panic!("the wait thread ended without a result"),
     }
 }
 
@@ -219,13 +198,13 @@ mod tests {
             let feeder = scope.spawn(|| {
                 for reading in readings {
                     write("memory.current", reading);
-                    std::thread::sleep(MEMORY_POLL * 4);
+                    std::thread::sleep(memory::MEMORY_POLL * 4);
                 }
                 sender.send(Ending::Code(3)).unwrap();
             });
             let mut reports = Vec::new();
             let mut pressure = Pressure::new(1000);
-            let ending = watch(&endings, &group, &mut pressure, |memory| {
+            let ending = memory::watch(&group, &mut pressure, receive(&endings), |memory| {
                 reports.push(memory);
             });
             (feeder.join(), ending, reports)
