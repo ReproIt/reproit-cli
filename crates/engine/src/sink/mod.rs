@@ -18,6 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use reproit_record::config::{Sink, SinkLocation};
 use reqwest::{Method, StatusCode};
+use serde_json::Value;
 
 pub use upload::{SPOOL_RETRY, Uploader, subject_key};
 
@@ -59,6 +60,17 @@ trait Remote: Send + Sync {
     fn list(&self, prefix: &str, token: Option<&str>) -> http::Response;
     /// `None` when the page is not valid.
     fn parse(&self, page: &[u8]) -> Option<Page>;
+    /// Reads the bucket lifecycle rules (`None`), or replaces them. `None`
+    /// when data credentials cannot set them: an Azure policy is a call to
+    /// Azure Resource Manager.
+    fn lifecycle(&self, _rules: Option<&Value>) -> Option<http::Response> {
+        None
+    }
+    /// True when the current rules hold a rule that `rules` does not
+    /// replace, so a replace would drop a rule of the user.
+    fn foreign_rules(&self, _current: &[u8], _rules: &Value) -> bool {
+        true
+    }
 }
 
 /// A capture store. `Local` is a directory: the `dir` sink, or `.reproit/`.
@@ -147,6 +159,33 @@ impl Store {
             }
         });
         steps.zip([write, read, list, self.delete(&key)]).collect()
+    }
+
+    /// Replaces the bucket lifecycle rules with `rules`, in the form that
+    /// `reproit init` prints. `Ok(false)` when this kind cannot set them. It
+    /// refuses when the bucket has a rule that Repro It did not write.
+    pub fn set_lifecycle(&self, rules: &Value) -> Result<bool, SinkError> {
+        let Store::Remote(store) = self else {
+            return Ok(false);
+        };
+        let Some(current) = store.remote.lifecycle(None) else {
+            return Ok(false);
+        };
+        let none =
+            |body: &[u8]| error_code(body).is_some_and(|c| c == "NoSuchLifecycleConfiguration");
+        let current = match current {
+            Ok((StatusCode::NOT_FOUND, body)) if none(&body) => Vec::new(),
+            current => store.checked("GET lifecycle", "", current)?,
+        };
+        if !current.is_empty() && store.remote.foreign_rules(&current, rules) {
+            let why = "the bucket has lifecycle rules that Repro It did not write";
+            let hint = " Merge them with the rules below, because a replace drops them.";
+            return Err(store.error("PUT lifecycle", "", why, hint));
+        }
+        let Some(set) = store.remote.lifecycle(Some(rules)) else {
+            return Ok(false);
+        };
+        store.checked("PUT lifecycle", "", set).map(|_| true)
     }
 
     pub fn put(&self, key: &str, bytes: &[u8]) -> Result<(), SinkError> {

@@ -6,8 +6,11 @@ use aws_credential_types::Credentials;
 use aws_sigv4::http_request::{PayloadChecksumKind, SignableBody, SignableRequest};
 use aws_sigv4::http_request::{SigningSettings, sign};
 use aws_sigv4::sign::v4;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use reproit_record::config::Sink;
 use reqwest::Method;
+use serde_json::Value;
 
 use super::http::{self, Cached, Env, Expiring, Response, credential, encode, http_url, param};
 use super::http::{Fetched, env_url, xml_values};
@@ -42,7 +45,8 @@ pub(super) fn open(sink: &Sink, bucket: &str, env: Env) -> Opened {
 }
 
 impl S3Store {
-    fn send(&self, method: &Method, url: &str, body: &[u8]) -> Response {
+    /// Signs `headers` too, so a store cannot take them off.
+    fn send(&self, method: &Method, url: &str, body: &[u8], headers: &[(&str, &str)]) -> Response {
         let fetch = |env: &Env| aws_credentials(env, &self.region);
         let identity = self.credentials.get(fetch)?.into();
         let mut settings = SigningSettings::default();
@@ -52,12 +56,13 @@ impl S3Store {
         let params = params.time(SystemTime::now()).build();
         let params = params.map_err(|e| e.to_string())?;
         let signable = SignableBody::Bytes(body);
-        let signable = SignableRequest::new(method.as_str(), url, std::iter::empty(), signable);
+        let signable =
+            SignableRequest::new(method.as_str(), url, headers.iter().copied(), signable);
         let signed = sign(signable.map_err(|e| e.to_string())?, &params.into());
         let (instructions, _) = signed.map_err(|e| e.to_string())?.into_parts();
         let request = http::client()?.request(method.clone(), url);
-        let headers = instructions.headers();
-        let request = headers.fold(request, |r, (n, v)| r.header(n, v));
+        let signed = instructions.headers().chain(headers.iter().copied());
+        let request = signed.fold(request, |r, (n, v)| r.header(n, v));
         http::send(request.body(body.to_vec()), http::OBJECT_BYTES)
     }
 }
@@ -65,13 +70,13 @@ impl S3Store {
 impl Remote for S3Store {
     fn object(&self, method: &Method, name: &str, body: &[u8]) -> Response {
         let url = format!("{}/{}", self.bucket_url, encode(name, true));
-        self.send(method, &url, body)
+        self.send(method, &url, body, &[])
     }
 
     fn list(&self, prefix: &str, token: Option<&str>) -> Response {
         let (prefix, token) = (encode(prefix, false), param("continuation-token", token));
         let url = format!("{}?list-type=2&prefix={prefix}{token}", self.bucket_url);
-        self.send(&Method::GET, &url, &[])
+        self.send(&Method::GET, &url, &[], &[])
     }
 
     fn parse(&self, page: &[u8]) -> Option<Page> {
@@ -79,6 +84,60 @@ impl Remote for S3Store {
         let next = xml_values(&xml, "NextContinuationToken").into_iter().next();
         Some((xml_values(&xml, "Key"), next))
     }
+
+    /// `Content-MD5`: S3 asked for it on this call before 2025, and some
+    /// S3-compatible stores still do.
+    fn lifecycle(&self, rules: Option<&Value>) -> Option<Response> {
+        let url = format!("{}?lifecycle", self.bucket_url);
+        let Some(rules) = rules else {
+            return Some(self.send(&Method::GET, &url, &[], &[]));
+        };
+        let xml = lifecycle_xml(rules);
+        let md5 = STANDARD.encode(<md5::Md5 as md5::Digest>::digest(&xml));
+        Some(self.send(&Method::PUT, &url, xml.as_bytes(), &[("content-md5", &md5)]))
+    }
+
+    /// Repro It names each of its rules `reproit-...`.
+    fn foreign_rules(&self, current: &[u8], _rules: &Value) -> bool {
+        let xml = String::from_utf8_lossy(current);
+        let ours = xml_values(&xml, "ID")
+            .iter()
+            .filter(|id| id.starts_with("reproit-"))
+            .count();
+        xml.matches("<Rule>").count() != ours
+    }
+}
+
+/// The S3 XML of the rules in the JSON form that the AWS CLI takes.
+fn lifecycle_xml(rules: &Value) -> String {
+    let text = |value: &Value| {
+        let text = value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_owned);
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let rule = |rule: &Value| {
+        let (id, status) = (text(&rule["ID"]), text(&rule["Status"]));
+        let (prefix, days) = (
+            text(&rule["Filter"]["Prefix"]),
+            text(&rule["Expiration"]["Days"]),
+        );
+        format!(
+            "<Rule><ID>{id}</ID><Filter><Prefix>{prefix}</Prefix></Filter><Status>{status}\
+             </Status><Expiration><Days>{days}</Days></Expiration></Rule>"
+        )
+    };
+    let rules: String = rules["Rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(rule)
+        .collect();
+    format!(
+        "<LifecycleConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">{rules}</LifecycleConfiguration>"
+    )
 }
 
 /// The AWS default chain, in the order of the AWS SDKs: environment
@@ -336,5 +395,49 @@ mod tests {
             text.contains("status 500") && !text.contains("AKIASECRET"),
             "{text}"
         );
+    }
+
+    /// `init` sets the rules with one signed PUT that carries `Content-MD5`,
+    /// and refuses to drop a rule that it did not write.
+    #[test]
+    fn lifecycle_rules_are_put_as_signed_xml_unless_the_bucket_has_its_own() {
+        let rules = serde_json::json!({ "Rules": [{ "ID": "reproit-captures",
+            "Status": "Enabled", "Filter": { "Prefix": "prefix/captures/" },
+            "Expiration": { "Days": 30 } }] });
+        let env = [
+            ("AWS_ACCESS_KEY_ID", "ENVKEY"),
+            ("AWS_SECRET_ACCESS_KEY", "s"),
+        ];
+        let current = |xml: &'static str| {
+            stub::serve(move |line| match line.starts_with("GET") {
+                true if xml.is_empty() => (404, "<Code>NoSuchLifecycleConfiguration</Code>".into()),
+                true => (200, xml.into()),
+                false => (200, String::new()),
+            })
+        };
+        let none = current("");
+        assert!(store(&none, &env).set_lifecycle(&rules).unwrap());
+        let put = &none.requests("put /bucket?lifecycle")[0];
+        assert!(put.contains("content-md5: "), "{put}");
+        assert!(
+            put.contains("signedheaders=content-md5;"),
+            "the MD5 is signed: {put}"
+        );
+        let rule = "<rule><id>reproit-captures</id><filter><prefix>prefix/captures/</prefix>\
+                    </filter><status>enabled</status><expiration><days>30</days></expiration>";
+        assert!(put.contains(rule), "{put}");
+
+        let ours = current("<Rule><ID>reproit-captures</ID></Rule>");
+        assert!(store(&ours, &env).set_lifecycle(&rules).unwrap());
+        let theirs = current("<Rule><ID>reproit-captures</ID></Rule><Rule><ID>logs</ID></Rule>");
+        let error = store(&theirs, &env)
+            .set_lifecycle(&rules)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("rules that Repro It did not write"),
+            "{error}"
+        );
+        assert_eq!(theirs.requests("put "), Vec::<String>::new());
     }
 }

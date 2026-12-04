@@ -43,3 +43,94 @@ fn init_check_prints_the_lifecycle_rule_of_a_cloud_sink() {
         "a dir sink uses `reproit prune`"
     );
 }
+
+/// A Node.js project with a lockfile and no reproit.toml.
+fn fresh() -> tempfile::TempDir {
+    let dir = project("");
+    std::fs::remove_file(dir.path().join("reproit.toml")).unwrap();
+    dir
+}
+
+fn init(dir: &tempfile::TempDir, args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_reproit"));
+    command
+        .args(["init", "--yes", "--dir"])
+        .arg(dir.path())
+        .args(args);
+    command
+        .env_remove("AWS_ENDPOINT_URL")
+        .env_remove("REPROIT_PRIVATE_KEY");
+    command.envs(env.iter().copied()).output().unwrap()
+}
+
+/// `init --sink --yes` asks nothing. It writes the sink and the public key,
+/// runs the check, and ends with the one server secret. No secret is saved
+/// in the project.
+#[test]
+fn init_writes_the_sink_and_keys_and_prints_one_server_secret() {
+    let dir = fresh();
+    let output = init(&dir, &["--sink", "store", "--json"], &[]);
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let config = std::fs::read_to_string(dir.path().join("reproit.toml")).unwrap();
+    assert!(
+        config.contains("[sink]\npublic_key = \"age1pq1"),
+        "{config}"
+    );
+    assert!(
+        config.contains("kind = \"dir\"\nurl = \"store\"\n"),
+        "{config}"
+    );
+    let steps = report["check"]["steps"].as_array().unwrap();
+    assert!(steps.iter().all(|step| step["error"].is_null()), "{report}");
+    assert_eq!(steps.len(), 5, "write, read, list, delete, seal: {report}");
+    assert_eq!(report["server_secret"]["name"], "REPROIT_REDACT_KEY");
+    let mask_key = report["server_secret"]["value"].as_str().unwrap();
+    assert!(mask_key.len() == 64 && mask_key.bytes().all(|b| b.is_ascii_hexdigit()));
+    let private_key = report["private_key"].as_str().unwrap();
+    for entry in std::fs::read_dir(dir.path()).unwrap() {
+        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap_or_default();
+        assert!(!text.contains(private_key) && !text.contains(mask_key));
+    }
+
+    // A second run keeps the keys, so it prints no new secret.
+    let again = init(&dir, &["--sink", "store"], &[]);
+    let text = String::from_utf8(again.stdout).unwrap();
+    assert!(!text.contains("REPROIT_REDACT_KEY="), "{text}");
+    let other = init(&dir, &["--sink", "elsewhere"], &[]);
+    assert!(!other.status.success(), "a second sink URL is refused");
+}
+
+/// In text mode the last line is the server secret. A lifecycle rule that
+/// cannot be set is printed with the error, and init goes on.
+#[test]
+fn init_prints_the_rule_it_cannot_set_and_ends_with_the_secret() {
+    let dir = fresh();
+    let env = [
+        ("AWS_ENDPOINT_URL_S3", "http://127.0.0.1:9"),
+        ("AWS_ACCESS_KEY_ID", "KEY"),
+        ("AWS_SECRET_ACCESS_KEY", "secret"),
+    ];
+    let output = init(&dir, &["--sink", "s3://caps/app"], &env);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "the sink check fails: {text}"
+    );
+    assert!(text.contains("\"Prefix\": \"app/captures/\""), "{text}");
+    assert!(
+        text.contains("init could not set this rule: S3 GET lifecycle"),
+        "{text}"
+    );
+    let last = text.lines().last().unwrap_or_default();
+    assert!(
+        last.starts_with("REPROIT_REDACT_KEY=") && last.len() == 19 + 64,
+        "{text}"
+    );
+    assert_eq!(text.matches("REPROIT_REDACT_KEY=").count(), 1, "{text}");
+    assert!(
+        text.contains("export REPROIT_PRIVATE_KEY='AGE-SECRET-KEY-PQ-1"),
+        "{text}"
+    );
+}
