@@ -1,14 +1,9 @@
 //! Redaction of the crash journal, one record at a time, before the record
-//! is written. Records come in causal order, so a secret is known before a
-//! later record holds it. The masks are the ones the capture redaction of
-//! this process gives, and masking a mask changes nothing, so a crash capture
-//! made from the journal is redacted again with no change.
-//!
-//! One scan finds the known secrets, their digests, the field keys of
-//! `[redact] fields`, and the secret header names. Most records have no hit.
-//! A hit on known secrets only, or on a rule whose value is a known secret,
-//! is replaced in the bytes. Anything else is parsed and redacted with the
-//! capture rules.
+//! is written, with the masks of capture redaction. Records come in causal
+//! order, so a secret is known before a later record holds it. One scan
+//! finds known secrets, their digests, rule keys, and secret header names.
+//! Most records have no hit. A hit on known secrets only is replaced in the
+//! bytes. Anything else is parsed and redacted with the capture rules.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -19,10 +14,9 @@ use reproit_record::limits::JOURNAL_SECRETS;
 use reproit_record::{Call, digest};
 use serde_json::Value;
 
-use super::{
-    MASK_HEX_CHARS, MASK_PREFIX, MIN_SCRUB_CHARS, Redactor, Secrets, header_secrets, is_masked,
-    pii, replace_all, scrub_value, shape,
-};
+use super::mask::{MASK_HEX_CHARS, MASK_PREFIX};
+use super::scrub::{MIN_SCRUB_CHARS, input_parts, replace_all};
+use super::{Redactor, Secrets, each_leaf, header_secrets, is_masked, pii, scrub_value, shape};
 use crate::journal::SUBJECT_BYTES;
 use crate::journal::{Record, input_of};
 
@@ -56,11 +50,9 @@ impl Redactor {
         self.rewrite(json, secrets).map(Cow::Owned)
     }
 
-    /// The subject masks in a journal record that `journal` redacted, for
-    /// the clear frame of the record (decision 176). Only the masks that
-    /// this redaction made for a subject count, and only with a deployment
-    /// key, as in `redact`. Most records hold no mask, and one search finds
-    /// that.
+    /// The subject masks in a record that `journal` redacted, for its clear
+    /// frame (decision 176): only masks this redaction made for a subject,
+    /// and only with a deployment key, as in `redact`.
     pub fn journal_subjects(&self, redacted: &[u8]) -> Vec<[u8; SUBJECT_BYTES]> {
         if self.key_id.is_none() {
             return Vec::new();
@@ -85,7 +77,6 @@ impl Redactor {
         found
     }
 
-    /// Parses the record and redacts it with the capture rules.
     fn rewrite(&self, json: &[u8], mut secrets: Secrets) -> Option<Vec<u8>> {
         let mut record: Record = serde_json::from_slice(json).ok()?;
         let (mut parsed, mut other, mut from_env) = (None, None, false);
@@ -94,7 +85,7 @@ impl Redactor {
                 let mut input = input_of(input.take())?;
                 self.mask_input(&mut input, &mut secrets);
                 self.pii_text(name, &mut secrets);
-                self.pii_input(&input, &mut secrets);
+                input_parts(&mut input, &mut |part| self.pii_part(part, &mut secrets));
                 parsed = Some(input);
             }
             Record::Effect { call, result, .. } => {
@@ -137,9 +128,7 @@ impl Redactor {
     }
 
     /// The scan patterns that changed since the last call, as `+pattern` and
-    /// `-pattern`. The first call returns every pattern. Tests use it to see
-    /// the scan. The Node.js SDK had its own scan, until each record went
-    /// to the engine to be sealed (decision 176).
+    /// `-pattern`. The first call returns every pattern.
     #[cfg(test)]
     pub fn journal_changes(&self) -> Vec<String> {
         let Ok(mut journaled) = self.journaled.write() else {
@@ -166,14 +155,12 @@ struct Known {
 pub(super) struct Journaled {
     patterns: Patterns,
     secrets: HashMap<String, Known>,
-    /// Each secret in the order it was found, and whether it came from the
-    /// environment.
+    /// Each secret in the order it was found, and if it came from the environment.
     order: VecDeque<(String, bool)>,
     /// A field rule ends in an index or a wildcard, so no key finds it: every
     /// HTTP body is parsed.
     blind_fields: bool,
-    /// The subject masks this redaction made, at most `JOURNAL_SECRETS`, the
-    /// oldest forgotten first. A record's frame names the ones it holds.
+    /// The subject masks this redaction made, at most `JOURNAL_SECRETS`.
     subjects: HashSet<[u8; SUBJECT_BYTES]>,
     subject_order: VecDeque<[u8; SUBJECT_BYTES]>,
 }
@@ -191,16 +178,11 @@ impl Journaled {
             let escaped = json_text(&json_text(name));
             patterns.insert(escaped[1..escaped.len() - 1].to_owned(), Found::Name);
             // A column in SQL text names a positional parameter.
-            for column in [
-                name.to_owned(),
-                format!(" {name}"),
-                format!("({name}"),
-                format!(",{name}"),
-            ] {
-                patterns.insert(column, Found::Column);
+            for prefix in ["", " ", "(", ","] {
+                patterns.insert(format!("{prefix}{name}"), Found::Column);
             }
-            for query in [format!("?{name}="), format!("&{name}=")] {
-                patterns.insert(query, Found::Name);
+            for prefix in ['?', '&'] {
+                patterns.insert(format!("{prefix}{name}="), Found::Name);
             }
         }
         let headers = rules.headers.iter().map(String::as_str);
@@ -233,18 +215,14 @@ impl Journaled {
         }
     }
 
-    /// Replaces each string in `value` that is a known secret with its mask.
     pub(super) fn mask_known(&self, value: &mut Value) {
-        match value {
-            Value::String(text) => {
-                if let Some(known) = self.secrets.get(text.as_str()) {
-                    text.clone_from(&known.mask);
-                }
+        each_leaf(value, &mut |leaf| {
+            if let Value::String(text) = leaf
+                && let Some(known) = self.secrets.get(text.as_str())
+            {
+                text.clone_from(&known.mask);
             }
-            Value::Array(items) => items.iter_mut().for_each(|item| self.mask_known(item)),
-            Value::Object(map) => map.values_mut().for_each(|item| self.mask_known(item)),
-            _ => {}
-        }
+        });
     }
 
     /// Only a parse can redact the record: a Node.js body (raw base64)
@@ -275,8 +253,8 @@ impl Journaled {
     fn substitute<'a>(&self, json: &'a [u8], hits: &[Hit<'_>]) -> Option<Cow<'a, [u8]>> {
         // Outside a string these bytes can only be the record kind. An
         // effect inside a row would only make more text masked.
-        let effect = memchr::memmem::find(json, br#""t":"effect""#).is_some();
         let has = |kind: &[u8]| memchr::memmem::find(json, kind).is_some();
+        let effect = has(br#""t":"effect""#);
         if effect && (has(br#""kind":"clock""#) || has(br#""kind":"random""#)) {
             return None;
         }
@@ -293,8 +271,13 @@ impl Journaled {
         // A rule name in the recorder's own parts needs no parse. A known
         // secret there is still replaced.
         let rules_hit = hits.iter().any(|hit| !matches!(hit.2, Found::Secret(_)));
-        let recorder = rules_hit.then(|| shape::RecorderParts::of(json, database));
-        let recorder = recorder.unwrap_or_default();
+        let recorder = rules_hit.then(|| shape::recorder_parts(json, database));
+        let parts = recorder.unwrap_or_default();
+        let held = |at, len| {
+            parts
+                .iter()
+                .any(|part| part.contains(&at) && at + len <= part.end)
+        };
         let mut spans = Vec::new();
         for &(at, pattern, found) in hits {
             let rest = &json[at + pattern.len()..];
@@ -313,7 +296,7 @@ impl Journaled {
                     spans.push((at, pattern.len(), text));
                     continue;
                 }
-                _ if recorder.hold(at, pattern.len()) => continue,
+                _ if held(at, pattern.len()) => continue,
                 Found::Name => return None,
                 Found::Column if database => return None,
                 Found::Column => continue,
@@ -395,17 +378,16 @@ impl Journaled {
             self.patterns
                 .insert(pattern, Found::Secret(text.to_owned()));
         }
-        let text = text.to_owned();
-        self.order.push_back((text.clone(), from_env));
-        self.secrets.insert(text, Known { env_only, mask });
+        self.order.push_back((text.to_owned(), from_env));
+        self.secrets
+            .insert(text.to_owned(), Known { env_only, mask });
     }
 }
 
-/// The fields of an end, fatal, or incomplete record that the recorder
-/// writes: the record type, the operation ID, the status, and the time
-/// `at_us`. A time of 13 digits or more can pass the Luhn check of a card
-/// number, and a mask in its place would break the record. Each other field
-/// (the error, the reason, and any field this list does not know) is read.
+/// The recorder's own fields of an end, fatal, or incomplete record. A time
+/// `at_us` of 13 digits or more can pass the Luhn check of a card number,
+/// and a mask in its place would break the record. Every other field (the
+/// error, the reason, and any field this list does not know) is read.
 fn is_recorder_key(key: &str) -> bool {
     matches!(key, "t" | "id" | "status" | "at_us")
 }
@@ -415,7 +397,7 @@ fn app_fields(record: &Value) -> impl Iterator<Item = (&String, &Value)> {
     map.filter(|(key, _)| !is_recorder_key(key))
 }
 
-/// The bytes of a subject mask's hex, which is lowercase.
+/// A subject mask's hex is lowercase.
 fn subject_bytes(hex_text: &[u8]) -> Option<[u8; SUBJECT_BYTES]> {
     let mut subject = [0_u8; SUBJECT_BYTES];
     let lower = hex_text.iter().all(|b| !b.is_ascii_uppercase());
@@ -424,15 +406,8 @@ fn subject_bytes(hex_text: &[u8]) -> Option<[u8; SUBJECT_BYTES]> {
 
 /// The byte range of the JSON string value after `key`, escapes included.
 fn string_span(json: &[u8], key: &[u8]) -> Option<(usize, usize)> {
-    let start = memchr::memmem::find(json, key)? + key.len() + 1;
-    let mut at = start;
-    while let Some(next) = memchr::memchr2(b'"', b'\\', json.get(at..)?) {
-        match json[at + next] {
-            b'\\' => at += next + 2,
-            _ => return Some((start, at + next)),
-        }
-    }
-    None
+    let quote = memchr::memmem::find(json, key)? + key.len();
+    Some((quote + 1, shape::string_end(json, quote)? - 1))
 }
 
 /// The text of a JSON string that starts `bytes`, when it has no escapes.
@@ -451,49 +426,41 @@ fn patterns_of(text: &str) -> impl Iterator<Item = String> {
     escaped.into_iter().chain([digest(text.as_bytes())])
 }
 
-/// A string as JSON, with its quotes.
 fn json_text(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into())
 }
 
-/// What a scan pattern found.
 enum Found {
     /// The key of a `[redact] fields` rule.
     Field,
-    /// A secret header name.
     Header,
     /// A part of a secret name (`token`), or a field rule's query name: the
     /// value is not at a known place.
     Name,
     /// A field rule's name as a column in SQL text.
     Column,
-    /// A known secret, or its digest.
+    /// A known secret or its digest.
     Secret(String),
 }
 
-/// Where a pattern starts, the pattern, and what it means.
+/// Where a pattern starts, the pattern, and what it found.
 type Hit<'p> = (usize, &'p str, &'p Found);
 
-/// Bits of the hash of a pattern's first four bytes.
 const HASH_BITS: u32 = 18;
 
 /// Finds many patterns in one pass: a rolling hash of the last four bytes
 /// selects the few patterns to compare.
 #[derive(Default)]
 struct Patterns {
-    /// One bit for each hash that a pattern starts with. A bitmap stays in
-    /// the CPU cache, which a table of counts did not.
+    /// One bit for each hash a pattern starts with: a bitmap stays in cache.
     starts: Vec<u8>,
     buckets: HashMap<u32, Vec<String>>,
     meaning: HashMap<String, Found>,
-    /// Pattern changes, once a test asked for them.
     changes: Option<Vec<String>>,
 }
 
-/// The hash ignores ASCII case, because a name is secret in any case: `| 0x20`
-/// folds letters with one instruction and also folds some rare punctuation
-/// pairs, which only costs a compare. A known secret matches only in its own
-/// case.
+/// The hash ignores ASCII case, because a name is secret in any case. `| 0x20`
+/// also folds some punctuation, which costs only a compare.
 fn roll(hash: u32, byte: u8) -> u32 {
     ((hash << 5) ^ u32::from(byte | 0x20)) & ((1 << HASH_BITS) - 1)
 }

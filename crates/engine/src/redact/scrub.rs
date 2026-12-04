@@ -1,0 +1,354 @@
+//! The scrub: each secret that the rules and the detector collected is
+//! replaced with its mask in the rest of a capture or journal record.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use reproit_record::{Body, Call, EffectKind, Input, Operation, Outcome, digest};
+use serde_json::Value;
+
+use super::{Redactor, each_leaf, is_masked, pii, without_schema};
+
+/// Shorter values are not replaced inside other text: a short value such as
+/// `1` or `true` would match unrelated text.
+pub(super) const MIN_SCRUB_CHARS: usize = 4;
+
+#[derive(Default)]
+pub(super) struct Secrets {
+    /// Replaced everywhere in the capture.
+    pub(super) everywhere: BTreeSet<String>,
+    /// Environment values. They are replaced only inside dependency calls
+    /// and results, because a short value such as a bucket name can also be a
+    /// word in a request path.
+    pub(super) env: BTreeSet<String>,
+    /// The mask hex of each value a field rule hid: the subject index.
+    pub(super) subjects: BTreeSet<String>,
+    /// The hex and UUID forms of the capture's random results. Replay needs
+    /// them raw, and `keep` gives them fresh values, so a secret equal to one
+    /// (a session ID) stays raw too, or replay sees the raw value where the
+    /// capture has its mask.
+    pub(super) random: BTreeSet<String>,
+    /// The personal data that the detector found. Only these are replaced in
+    /// SQL text, because an environment value can also be a table name.
+    pub(super) pii: BTreeSet<String>,
+    /// The URL-encoded form of a value (`carol%40corp.io`), and the mask in
+    /// the same form.
+    pub(super) aliases: BTreeMap<String, String>,
+}
+
+impl Secrets {
+    /// Adds a secret that is not a mask yet, to `env` when `env_only`.
+    pub(super) fn add(&mut self, text: &str, env_only: bool) {
+        if !text.is_empty() && !is_masked(text) && !self.random.contains(text) {
+            let set = if env_only {
+                &mut self.env
+            } else {
+                &mut self.everywhere
+            };
+            set.insert(text.to_owned());
+        }
+    }
+
+    pub(super) fn into_scrub(self, redactor: &Redactor) -> Scrub {
+        let all: BTreeSet<&String> = self.everywhere.iter().chain(&self.env).collect();
+        let pairs = |mut set: Vec<&String>| {
+            // An alias has its own mask, also when a rule added its text.
+            set.retain(|s| s.chars().count() >= MIN_SCRUB_CHARS && !self.aliases.contains_key(*s));
+            let pairs = set.into_iter().map(|s| (s.clone(), redactor.mask(s)));
+            let aliases = self
+                .aliases
+                .iter()
+                .map(|(raw, mask)| (raw.clone(), mask.clone()));
+            let mut pairs: Vec<(String, String)> = pairs.chain(aliases).collect();
+            // Longer secrets first, so a secret that contains another one is
+            // replaced whole.
+            pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+            pairs
+        };
+        let digest_mask = |secret: &&String| (digest(secret.as_bytes()), redactor.mask(secret));
+        Scrub {
+            everywhere: pairs(self.everywhere.iter().collect()),
+            in_effects: pairs(all.iter().copied().collect()),
+            in_sql: pairs(self.pii.iter().collect()),
+            digests: all.iter().map(digest_mask).collect(),
+        }
+    }
+}
+
+pub(super) struct Scrub {
+    pub(super) everywhere: Vec<(String, String)>,
+    in_effects: Vec<(String, String)>,
+    in_sql: Vec<(String, String)>,
+    /// Plain digests of secrets, as the SDK puts them in crypto calls.
+    digests: BTreeMap<String, String>,
+}
+
+impl Scrub {
+    pub(super) fn operation(&self, operation: &mut Operation) {
+        operation.name = replace_all(&operation.name, &self.everywhere);
+        self.input(&mut operation.input);
+        self.outcome(&mut operation.outcome);
+        for effect in &mut operation.effects {
+            self.effect(&mut effect.call, &mut effect.result);
+            effect.call_key = effect.call.key();
+        }
+    }
+
+    pub(super) fn input(&self, input: &mut Input) {
+        input_parts(input, &mut |part| self.write(part, &self.everywhere));
+    }
+
+    fn write(&self, part: Part, pairs: &[(String, String)]) {
+        match part {
+            Part::Text(text) => *text = replace_all(text, pairs),
+            Part::Json(value) => scrub_value(value, pairs),
+            Part::Sql(sql) => *sql = replace_all(sql, &self.in_sql),
+        }
+    }
+
+    pub(super) fn outcome(&self, outcome: &mut Outcome) {
+        let (headers, body) = (&mut outcome.headers, &mut outcome.body);
+        message_parts(headers, body, &mut |part| {
+            self.write(part, &self.everywhere);
+        });
+        outcome.body_digest = outcome.body.digest();
+        // A message can hold a stack trace with home paths, and a kept check
+        // is committed. The message is not part of the error identity.
+        if let Some(error) = &mut outcome.error {
+            // A container's home is often `/`, which must stay as it is.
+            let home = ["HOME", "USERPROFILE"]
+                .iter()
+                .find_map(|k| std::env::var(k).ok());
+            let home = home.filter(|h| h.len() > 1).map(|h| (h, "~".to_owned()));
+            // The SDK cuts a message at 1,000 characters, which can cut a
+            // secret or the home path in two: the start left at the end goes.
+            for (value, with) in self.everywhere.iter().chain(&home) {
+                let mut text = error.message.replace(value, with);
+                let cut = |n: &usize| value.is_char_boundary(*n) && text.ends_with(&value[..*n]);
+                if let Some(n) = (2..value.len()).rev().find(cut) {
+                    text.replace_range(text.len() - n.., with);
+                }
+                error.message = text;
+            }
+        }
+    }
+
+    pub(super) fn effect(&self, call: &mut Call, result: &mut Value) {
+        let pairs = &self.in_effects;
+        if !matches!(call.kind(), EffectKind::Random | EffectKind::Clock) {
+            without_schema(call, result, |rows| scrub_value(rows, pairs));
+        }
+        if let Call::Crypto {
+            input_digest,
+            key_digest,
+            ..
+        } = call
+        {
+            for digest in [input_digest, key_digest] {
+                if let Some(mask) = self.digests.get(digest.as_str()) {
+                    digest.clone_from(mask);
+                }
+            }
+        }
+        call_parts(call, &mut |part| self.write(part, pairs));
+    }
+}
+
+/// A text part of a record: what the detector reads and the scrub writes.
+pub(super) enum Part<'a> {
+    Text(&'a mut String),
+    Json(&'a mut Value),
+    /// SQL text, where only personal data is replaced.
+    Sql(&'a mut String),
+}
+
+pub(super) fn input_parts(input: &mut Input, each: &mut dyn FnMut(Part)) {
+    match input {
+        Input::Http {
+            path,
+            headers,
+            body,
+            ..
+        } => {
+            each(Part::Text(path));
+            message_parts(headers, body, each);
+        }
+        Input::Job { message } => each(Part::Json(message)),
+        Input::Startup {} | Input::Task {} | Input::Cron { .. } => {}
+    }
+}
+
+pub(super) fn message_parts(
+    headers: &mut [(String, String)],
+    body: &mut Body,
+    each: &mut dyn FnMut(Part),
+) {
+    for (_, value) in headers.iter_mut() {
+        each(Part::Text(value));
+    }
+    match body {
+        Body::Json { value } => each(Part::Json(value)),
+        Body::Text { text } => each(Part::Text(text)),
+        Body::Empty | Body::Base64 { .. } | Body::Digest { .. } => {}
+    }
+}
+
+/// The text parts of a call. A crypto call holds only digests.
+pub(super) fn call_parts(call: &mut Call, each: &mut dyn FnMut(Part)) {
+    match call {
+        Call::Http {
+            url, headers, body, ..
+        } => {
+            each(Part::Text(url));
+            message_parts(headers, body, each);
+        }
+        Call::Database { sql, .. } => each(Part::Sql(sql)),
+        _ => {}
+    }
+    for param in call.params_mut().into_iter().flatten() {
+        each(Part::Json(param));
+    }
+}
+
+pub(super) fn replace_all(text: &str, pairs: &[(String, String)]) -> String {
+    pairs.iter().fold(text.to_owned(), |out, (secret, mask)| {
+        out.replace(secret, mask)
+    })
+}
+
+/// Replaces each `(old, new)` text pair in every string of `value`, and a
+/// card number that is a JSON number with the mask of its digits (a string).
+pub fn scrub_value(value: &mut Value, pairs: &[(String, String)]) {
+    each_leaf(value, &mut |leaf| match leaf {
+        Value::String(text) => *text = replace_all(text, pairs),
+        Value::Number(number) => {
+            let text = pii::card_number(number);
+            let pair = text.and_then(|text| pairs.iter().find(|(secret, _)| *secret == text));
+            if let Some((_, mask)) = pair {
+                *leaf = Value::String(mask.clone());
+            }
+        }
+        _ => {}
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use reproit_record::config::JsonPath;
+    use reproit_record::{Effect, ErrorIdentity};
+    use serde_json::json;
+
+    use super::*;
+    use crate::test_support::{capture_with, http_input};
+
+    fn redactor() -> Redactor {
+        let fields = ["$.email", "$.password", "$.token"]
+            .map(|path| JsonPath::try_from(path.to_owned()).unwrap())
+            .to_vec();
+        Redactor::with_test_key([7; 32], fields)
+    }
+
+    fn error(message: String) -> ErrorIdentity {
+        ErrorIdentity {
+            error_type: "error_log".into(),
+            frame: "server.js:1".into(),
+            route: "GET /x".into(),
+            function: String::new(),
+            message,
+        }
+    }
+
+    fn with_token(token: &str) -> reproit_record::Capture {
+        let mut capture = capture_with(http_input("GET", "/x", Value::Null), vec![], Value::Null);
+        capture.target.input = Input::Http {
+            method: "GET".into(),
+            path: "/x".into(),
+            headers: vec![("authorization".into(), format!("Bearer {token}"))],
+            body: Body::Empty,
+        };
+        capture
+    }
+
+    /// Regression (step 12 trial): a logged Prisma error put home paths and
+    /// could put a secret into the message of a kept check.
+    #[test]
+    fn error_messages_lose_home_paths_and_secrets() {
+        let Ok(home) = std::env::var("HOME") else {
+            return;
+        };
+        let token = "tok-1234567890";
+        let mut capture = with_token(token);
+        let message = format!("failed {token} at {home}/app/node_modules/x.js");
+        capture.expected.error = Some(error(message));
+        let error = redactor().redact(capture).expected.error.unwrap();
+        assert!(
+            !error.message.contains(&home) && !error.message.contains(token),
+            "{}",
+            error.message
+        );
+        assert!(
+            error.message.contains("at ~/app/node_modules/x.js"),
+            "{}",
+            error.message
+        );
+    }
+
+    /// Regression (step 12 trial 3): the SDK cut a message inside a
+    /// `file://` URL of the home path, and the start of the path stayed.
+    #[test]
+    fn a_message_cut_inside_a_home_path_or_secret_loses_the_start() {
+        let Ok(home) = std::env::var("HOME") else {
+            return;
+        };
+        let token = "tok-1234567890";
+        let cut_home = &home[..home.len().min(4)];
+        for (tail, kept) in [
+            (format!("at file://{cut_home}"), "at file://~"),
+            ("x tok-12".to_owned(), "x "),
+        ] {
+            let mut capture = with_token(token);
+            capture.expected.error = Some(error(tail));
+            let message = redactor().redact(capture).expected.error.unwrap().message;
+            assert!(
+                message.starts_with(kept) && !message.contains("tok-1"),
+                "{message}"
+            );
+            assert!(
+                !message.contains(cut_home) || cut_home.len() < 2,
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn env_values_are_not_replaced_in_request_paths() {
+        let input = http_input("GET", "/todos/1/attachments", Value::Null);
+        let effects = vec![
+            Effect::new(
+                0,
+                Call::Env {
+                    name: "S3_BUCKET".into(),
+                },
+                json!({"ok": {"value": "attachments"}}),
+            ),
+            Effect::new(
+                1,
+                Call::Http {
+                    method: "GET".into(),
+                    url: "http://s3.local/attachments/k".into(),
+                    headers: vec![],
+                    body: Body::Empty,
+                },
+                json!({"ok": {"status": 200}}),
+            ),
+        ];
+        let redacted = redactor().redact(capture_with(input, effects, Value::Null));
+        let Input::Http { path, .. } = &redacted.target.input else {
+            panic!("http input expected");
+        };
+        assert_eq!(path, "/todos/1/attachments");
+        let Call::Http { url, .. } = &redacted.target.effects[1].call else {
+            panic!("http call expected");
+        };
+        assert!(!url.contains("/attachments/"), "{url}");
+    }
+}

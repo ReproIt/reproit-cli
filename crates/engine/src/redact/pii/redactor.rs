@@ -1,85 +1,57 @@
-//! Collects the personal data that the detector finds into `Secrets`, so
-//! that the scrub of the capture or of a journal record replaces it.
+//! Collects the personal data that the detector finds into `Secrets` for the
+//! scrub.
 
-use reproit_record::{Body, Call, Capture, Input, Outcome};
+use reproit_record::{Call, Capture, EffectKind, Outcome};
 use serde_json::Value;
 
 use super::{Kind, card_number, find, url_text};
-use crate::redact::{Redactor, Secrets, is_masked, mask_hex};
+use crate::redact::scrub::{Part, call_parts, input_parts, message_parts};
+use crate::redact::{Redactor, Secrets, each_leaf, is_masked, mask_hex};
 
 impl Redactor {
-    /// Adds the personal data in each string of `capture` that the scrub
-    /// reaches.
-    pub(in crate::redact) fn pii_capture(&self, capture: &Capture, secrets: &mut Secrets) {
-        for operation in capture.operations() {
+    pub(in crate::redact) fn pii_capture(&self, capture: &mut Capture, secrets: &mut Secrets) {
+        for operation in capture.operations_mut() {
             self.pii_text(&operation.name, secrets);
-            self.pii_input(&operation.input, secrets);
-            self.pii_outcome(&operation.outcome, secrets);
-            for effect in &operation.effects {
-                self.pii_effect(&effect.call, &effect.result, secrets);
+            input_parts(&mut operation.input, &mut |part| {
+                self.pii_part(part, secrets);
+            });
+            self.pii_outcome(&mut operation.outcome, secrets);
+            for effect in &mut operation.effects {
+                self.pii_effect(&mut effect.call, &effect.result, secrets);
             }
         }
-        self.pii_outcome(&capture.expected, secrets);
+        self.pii_outcome(&mut capture.expected, secrets);
     }
 
-    pub(in crate::redact) fn pii_input(&self, input: &Input, secrets: &mut Secrets) {
-        match input {
-            Input::Http {
-                path,
-                headers,
-                body,
-                ..
-            } => {
-                self.pii_text(path, secrets);
-                self.pii_parts(headers, body, secrets);
-            }
-            Input::Job { message } => self.pii_json(message, secrets),
-            Input::Startup {} | Input::Task {} | Input::Cron { .. } => {}
+    pub(in crate::redact) fn pii_part(&self, part: Part, secrets: &mut Secrets) {
+        match part {
+            Part::Text(text) | Part::Sql(text) => self.pii_text(text, secrets),
+            Part::Json(value) => self.pii_json(value, secrets),
         }
     }
 
-    pub(in crate::redact) fn pii_outcome(&self, outcome: &Outcome, secrets: &mut Secrets) {
-        self.pii_parts(&outcome.headers, &outcome.body, secrets);
+    pub(in crate::redact) fn pii_outcome(&self, outcome: &mut Outcome, secrets: &mut Secrets) {
+        let (headers, body) = (&mut outcome.headers, &mut outcome.body);
+        message_parts(headers, body, &mut |part| self.pii_part(part, secrets));
         if let Some(error) = &outcome.error {
             self.pii_text(&error.message, secrets);
         }
     }
 
-    /// The call and its result. A clock or random result is never changed,
-    /// and a crypto call holds only digests.
-    pub(in crate::redact) fn pii_effect(&self, call: &Call, result: &Value, secrets: &mut Secrets) {
-        match call {
-            Call::Http {
-                url, headers, body, ..
-            } => {
-                self.pii_text(url, secrets);
-                self.pii_parts(headers, body, secrets);
-            }
-            Call::Database { sql, params, .. } => {
-                self.pii_text(sql, secrets);
-                for param in params {
-                    self.pii_json(param, secrets);
-                }
-            }
-            Call::Cache { args, .. } => args.iter().for_each(|arg| self.pii_json(arg, secrets)),
-            Call::Clock { .. } | Call::Random { .. } => return,
-            Call::Timer { .. } | Call::Env { .. } | Call::Crypto { .. } | Call::Spawn { .. } => {}
-        }
-        self.pii_json(result, secrets);
-    }
-
-    fn pii_parts(&self, headers: &[(String, String)], body: &Body, secrets: &mut Secrets) {
-        for (_, value) in headers {
-            self.pii_text(value, secrets);
-        }
-        match body {
-            Body::Json { value } => self.pii_json(value, secrets),
-            Body::Text { text } => self.pii_text(text, secrets),
-            Body::Empty | Body::Base64 { .. } | Body::Digest { .. } => {}
+    /// A clock or random result is never changed.
+    pub(in crate::redact) fn pii_effect(
+        &self,
+        call: &mut Call,
+        result: &Value,
+        secrets: &mut Secrets,
+    ) {
+        if !matches!(call.kind(), EffectKind::Random | EffectKind::Clock) {
+            call_parts(call, &mut |part| self.pii_part(part, secrets));
+            self.pii_json(result, secrets);
         }
     }
 
-    /// Each string of `value`. Keys are names, which the scrub keeps.
+    /// Keys are names, which the scrub keeps.
     pub(in crate::redact) fn pii_json(&self, value: &Value, secrets: &mut Secrets) {
         match value {
             Value::String(text) => self.pii_text(text, secrets),
@@ -134,7 +106,7 @@ impl Redactor {
     /// Replaces the personal data in each string of `value` with its mask,
     /// as the capture holds it, so record and replay digest the same claims.
     pub(in crate::redact) fn mask_pii(&self, value: &mut Value) {
-        match value {
+        each_leaf(value, &mut |leaf| match leaf {
             Value::String(text) => {
                 for found in find(text).iter().rev() {
                     let raw = &text[found.span.clone()];
@@ -145,14 +117,12 @@ impl Redactor {
                     text.replace_range(found.span.clone(), &mask);
                 }
             }
-            Value::Array(items) => items.iter_mut().for_each(|item| self.mask_pii(item)),
-            Value::Object(map) => map.values_mut().for_each(|item| self.mask_pii(item)),
             Value::Number(number) => {
                 if let Some(text) = card_number(number) {
-                    *value = Value::String(self.mask(&text));
+                    *leaf = Value::String(self.mask(&text));
                 }
             }
-            Value::Null | Value::Bool(_) => {}
-        }
+            _ => {}
+        });
     }
 }

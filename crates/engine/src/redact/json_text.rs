@@ -1,50 +1,26 @@
-//! Field rules and secret names inside JSON text (decision 180).
-//!
-//! An app can carry a value that a rule hides as JSON text: a database row
+//! Field rules and secret names inside JSON text (decision 180): a row
 //! cached with `JSON.stringify`, a JSON body sent as text, a JSON parameter.
-//! Redaction does not parse the text and write it again, because the app
-//! gets the recorded bytes back, and its own writer decides the key order,
-//! the spacing, and the escapes (decision 153). Only the bytes of each hidden
-//! value change, to the mask as a JSON string. A mask holds only ASCII
-//! letters, digits, and `-.@:/$+=`, which neither `JSON.stringify` nor
-//! `serde_json` escapes, so the replayed app writes the same bytes when it
-//! serializes the masked value.
-//!
-//! Inside JSON text a rule has no path, so it applies by its last name at
-//! any depth, as it does in a dependency result.
-//!
-//! The scrub of known secrets cannot do this. It replaces a value in other
-//! text only when the value has `MIN_SCRUB_CHARS` (4) or more characters,
-//! because a short value such as `1` or `Mug` also matches unrelated text.
-//! So in trial 11 the name `Mug` stayed in clear in a cached row, and a
-//! value with an escape (`\"`) never matched its text at all.
+//! The app gets the recorded bytes back, and its own writer decides the key
+//! order, spacing, and escapes (decision 153), so only the bytes of each
+//! hidden value change, to the mask as a JSON string. A mask holds only
+//! ASCII letters, digits, and `-.@:/$+=`, which no JSON writer escapes. A
+//! rule applies by its last name at any depth. The scrub cannot do this: it
+//! skips values under `MIN_SCRUB_CHARS` (`Mug` in trial 11) and escapes.
 
-use reproit_record::config::JsonPath;
 use reproit_record::effect::is_secret_name;
 use reproit_record::limits::{JSON_TEXT_BYTES, JSON_TEXT_DEPTH};
 use serde_json::Value;
 
-use super::{Redactor, Secrets, is_masked};
+use super::{Redactor, Secrets, each_leaf, is_masked, shape};
 
 impl Redactor {
     /// Applies the rules inside each string of `value` that is JSON text.
     pub(super) fn mask_json_texts(&self, value: &mut Value, secrets: &mut Secrets) {
-        match value {
-            Value::String(text) => {
+        each_leaf(value, &mut |leaf| {
+            if let Value::String(text) = leaf {
                 self.mask_json_text(text, secrets);
             }
-            Value::Array(items) => {
-                for item in items {
-                    self.mask_json_texts(item, secrets);
-                }
-            }
-            Value::Object(map) => {
-                for item in map.values_mut() {
-                    self.mask_json_texts(item, secrets);
-                }
-            }
-            Value::Null | Value::Bool(_) | Value::Number(_) => {}
-        }
+        });
     }
 
     /// Applies the rules inside `text` when it is JSON text, and returns
@@ -53,13 +29,7 @@ impl Redactor {
         if !starts_json(text) {
             return false;
         }
-        let names: Vec<&str> = self
-            .rules
-            .fields
-            .iter()
-            .filter_map(JsonPath::last_field)
-            .collect();
-        let hidden = match read(text, &Mode::Rules(&names)) {
+        let hidden = match read(text, &Mode::Rules(&self.names)) {
             Read::NotJson => return false,
             Read::Hidden(hidden) => hidden,
             // Fail closed: a value that the rules hide cannot be found, so
@@ -73,24 +43,18 @@ impl Redactor {
         };
         let mut out = String::with_capacity(text.len());
         let (mut at, mut changed) = (0, false);
-        for Hidden {
-            start,
-            end,
-            value,
-            field,
-        } in hidden
-        {
-            let mut masked = value.clone();
-            if field {
+        for hidden in hidden {
+            let mut masked = hidden.value.clone();
+            if hidden.field {
                 self.mask_subject(&mut masked, secrets);
             } else {
                 self.mask_value(&mut masked, secrets);
             }
             // A value that stays (a random result) keeps its own bytes.
-            if masked != value {
-                out.push_str(&text[at..start]);
+            if masked != hidden.value {
+                out.push_str(&text[at..hidden.start]);
                 out.push_str(&masked.to_string());
-                (at, changed) = (end, true);
+                (at, changed) = (hidden.end, true);
             }
         }
         if changed {
@@ -102,10 +66,8 @@ impl Redactor {
 }
 
 /// True when `live` is `recorded` with any JSON value where `recorded` holds
-/// a mask. The app can make a hidden value itself (a name from a constant,
-/// or from an input that no rule reached), so replay holds the real value
-/// where the recording holds its mask, as for a database parameter
-/// (decision 165).
+/// a mask. The app can make a hidden value itself (a constant), as for a
+/// database parameter (decision 165).
 pub fn masked_text_matches(recorded: &str, live: &str) -> bool {
     // Every mask holds this word, so most texts need no scan.
     if live.len() > JSON_TEXT_BYTES || !recorded.contains("redacted") {
@@ -131,7 +93,6 @@ pub fn masked_text_matches(recorded: &str, live: &str) -> bool {
     !masks.is_empty() && live.get(at..) == Some(&recorded[from..])
 }
 
-/// A value that a rule hides in JSON text, by its byte range.
 struct Hidden {
     start: usize,
     end: usize,
@@ -148,11 +109,11 @@ enum Read {
     Unreadable,
 }
 
-/// What a scan collects: the values that the rules hide (any value under a
-/// field name, each string under a secret name), or the masks.
+/// What a scan collects.
 #[derive(Clone, Copy)]
 enum Mode<'a> {
-    Rules(&'a [&'a str]),
+    /// Any value under a field name, each string under a secret name.
+    Rules(&'a [String]),
     Masks,
     /// Only the end of a value.
     Skip,
@@ -190,7 +151,6 @@ fn read(text: &str, mode: &Mode) -> Read {
 /// The text is not JSON, or it is over a limit.
 struct Stop;
 
-/// A one-pass reader of JSON structure that keeps byte positions.
 struct Scanner<'a> {
     bytes: &'a [u8],
     at: usize,
@@ -280,7 +240,7 @@ impl<'a> Scanner<'a> {
         let Mode::Rules(names) = self.mode else {
             return self.value(depth, secret);
         };
-        if !names.contains(&key) {
+        if !names.iter().any(|name| name == key) {
             return self.value(depth, secret || is_secret_name(key));
         }
         self.space();
@@ -314,16 +274,8 @@ impl<'a> Scanner<'a> {
     }
 
     fn string(&mut self) -> Result<(), Stop> {
-        self.at += 1;
-        loop {
-            let rest = self.bytes.get(self.at..).ok_or(Stop)?;
-            let next = memchr::memchr2(b'"', b'\\', rest).ok_or(Stop)?;
-            self.at += next + 1;
-            if rest[next] == b'"' {
-                return Ok(());
-            }
-            self.at += 1;
-        }
+        self.at = shape::string_end(self.bytes, self.at).ok_or(Stop)?;
+        Ok(())
     }
 
     /// A number or a literal. The full parse in `read` checks its form.

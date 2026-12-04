@@ -1,21 +1,9 @@
-//! Payment card numbers, by one rule (decisions 177, 179, and 187): a
-//! number of 13 to 19 digits, in a string or a JSON number, that passes the
-//! Luhn check. The brand is not checked, so about 1 in 10 runs of this
-//! length that are not cards (microsecond timestamps, 19-digit IDs) is
-//! masked too.
-//!
-//! The digits can have separators between them: one space, `-`, `.`, `/`,
-//! a run of 2 or 3 spaces, or a tab. A number uses one kind of separator, or
-//! none. With `.`, `/`, 2 or 3 spaces, or a tab, the groups have the shape of
-//! a card (`dotted`), so dates, versions, IP addresses, and columns of
-//! numbers do not match. With one space or `-`, the groups are free.
-//!
-//! A run is maximal: it holds digits, and each separator that stands
-//! between two digits, of any kind. A run that mixes kinds is not a card.
-//! So a leading `-` or a trailing separator is not part of the run, and
-//! does not stop the match. A run that touches an ASCII letter or `_` is
-//! part of a word (a hex digest, a mask, `id4111...`), not a number, and
-//! does not match.
+//! Card numbers (decisions 177, 179, 187): 13 to 19 digits, in a string or
+//! a JSON number, that pass the Luhn check, with no brand check. The digits
+//! can have one kind of separator: one space or `-` with free groups, or
+//! `.`, `/`, 2 or 3 spaces, or a tab with the groups of a card (`dotted`),
+//! so dates, versions, and IP addresses do not match. A run is maximal and
+//! does not match when an ASCII letter or `_` touches it (a hex digest).
 
 use std::ops::{Range, RangeInclusive};
 
@@ -35,8 +23,7 @@ fn is_separator(byte: u8) -> bool {
     matches!(byte, b' ' | b'.' | b'-' | b'/' | b'\t' | b'\\' | b't')
 }
 
-/// The kinds of separator, as bits, so that a run can tell when it mixes
-/// them.
+/// The kinds of separator, as bits, so a run can tell when it mixes them.
 const ONE_SPACE: u8 = 1;
 const DASH: u8 = 2;
 const DOT: u8 = 4;
@@ -86,8 +73,6 @@ fn is_word(byte: Option<&u8>) -> bool {
     byte.is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
 }
 
-/// A run of digits: where it ends, how many digits it has, its Luhn sum,
-/// the kinds of its separators, and the digits in each group.
 struct Run {
     end: usize,
     len: usize,
@@ -95,8 +80,7 @@ struct Run {
     /// check digit) and with it doubled. Each new digit swaps the roles.
     sums: (u32, u32),
     kinds: u8,
-    /// The digits of the first groups. A card shape has at most 5 groups,
-    /// so the later ones are only counted.
+    /// The digits of the first groups. A card has at most 5 groups.
     groups: [u8; GROUPS],
     count: usize,
 }
@@ -107,8 +91,8 @@ const GROUPS: usize = 6;
 const DOUBLED: [u32; 10] = [0, 2, 4, 6, 8, 1, 3, 5, 7, 9];
 
 impl Run {
-    /// The run that starts at `start`, a digit. A long run costs linear
-    /// work once: callers go on after its end.
+    /// The run that starts at the digit at `start`. Callers go on after its
+    /// end, so a long run costs linear work once.
     fn at(bytes: &[u8], start: usize) -> Run {
         let mut run = Run {
             end: start,
@@ -142,9 +126,6 @@ impl Run {
         }
     }
 
-    /// 13 to 19 digits that pass the Luhn check, with one kind of
-    /// separator or none, and the shape of a card after `.`, `/`, or a run
-    /// of spaces.
     fn card(&self) -> bool {
         let digits = CARD_DIGITS.contains(&self.len) && self.sums.0.is_multiple_of(10);
         let shaped = || {
@@ -155,8 +136,7 @@ impl Run {
 }
 
 /// The groups of a card: groups of 4 with a last group of 1 to 4 digits, or
-/// the American Express and Diners Club forms 4-6-5 and 4-6-4. Decimals,
-/// dates, versions, and IP addresses have other groups.
+/// the American Express and Diners Club forms 4-6-5 and 4-6-4.
 fn dotted(groups: &[u8]) -> bool {
     let Some((last, init)) = groups.split_last() else {
         return false;
@@ -194,14 +174,10 @@ pub(super) fn find(bytes: &[u8], each: &mut dyn FnMut(Found) -> bool) {
 
 /// True when raw JSON bytes can hold a card that `find` finds in a string,
 /// or a JSON number that `card_number` finds. A false hit costs a parse.
-///
-/// Each card, and each JSON number that can be one, spans 4 or more bytes.
-/// The loop looks at every fourth byte, and reads a run only from a digit
-/// at it or just after it. Each 4 bytes of a card or a number hold such a
-/// byte: a digit, or a separator, `.`, `e`, or a sign that a digit comes
-/// after within two bytes. A run of 2 or 3 spaces and an escaped tab are the
-/// exceptions, but those cards have the shape of a card, and each group of 4
-/// digits holds a byte that the loop reads.
+/// The loop reads every fourth byte: each 4 bytes of a card or a number hold
+/// a digit, or a separator, `.`, `e`, or a sign with a digit within two
+/// bytes after it. In a card with 2 or 3 spaces or an escaped tab, each
+/// group of 4 digits holds such a byte.
 pub(super) fn has_card(bytes: &[u8]) -> bool {
     let run_byte = |b: u8| b.is_ascii_digit() || is_separator(b);
     let digit = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_digit);
@@ -216,14 +192,13 @@ pub(super) fn has_card(bytes: &[u8]) -> bool {
                 continue;
             }
         };
-        // The digits and separators around: each run in them, and more.
         let mut start = digit;
         while start > 0 && run_byte(bytes[start - 1]) {
             start -= 1;
         }
         let end = digit + bytes[digit..].iter().take_while(|b| run_byte(**b)).count();
-        // A card spans 13 bytes or more. Most runs (IDs, dates, prices) are
-        // shorter: only the bytes around them are read, for an exponent.
+        // Most runs (IDs, dates, prices) are shorter than a card: only the
+        // bytes around them are read, for an exponent.
         if end - start >= *CARD_DIGITS.start() {
             if long_card(bytes, start, end) {
                 return true;
@@ -257,8 +232,8 @@ fn long_card(bytes: &[u8], start: usize, end: usize) -> bool {
     false
 }
 
-/// Bytes that can be in a card or a JSON number: 1 for a digit, 2 for a
-/// byte that a digit comes after there. One load tells most bytes apart.
+/// 1 for a digit, 2 for a byte that a digit can come after in a card or a
+/// JSON number.
 const NEAR: [u8; 256] = {
     let mut table = [0; 256];
     let mut byte = b'0';
@@ -276,9 +251,8 @@ const NEAR: [u8; 256] = {
 };
 
 /// The card test of `find` on raw JSON. The byte before the run is not
-/// read: a JSON escape such as `\n` or `\u001f` can end there, and the
-/// string holds another byte. The hex digits of a `\u` escape can also
-/// join the run, so the run after the escape is read too.
+/// read, because a JSON escape can end there. The hex digits of a `\u`
+/// escape can join the run, so the run after the escape is read too.
 fn raw_card(bytes: &[u8], start: usize, run: &Run) -> bool {
     let alone = |run: &Run| !is_word(bytes.get(run.end));
     if (run.card() && alone(run)) || sub_run::any(bytes, start, run) {
@@ -307,9 +281,8 @@ fn escape_end(bytes: &[u8], start: usize) -> Option<usize> {
         .filter(|&end| end <= bytes.len())
 }
 
-/// True when the run from `start` to `end` can be part of a JSON number
-/// with an exponent: `e` stands after it, or before it with or without a
-/// sign. Most runs have none, and this costs three loads.
+/// True when an `e` of a JSON number exponent stands after the run, or
+/// before it with or without a sign.
 fn near_exponent(bytes: &[u8], start: usize, end: usize) -> bool {
     let exponent = |at: usize| bytes.get(at).is_some_and(|b| b | 0x20 == b'e');
     exponent(end) || exponent(start.wrapping_sub(1)) || exponent(start.wrapping_sub(2))
@@ -342,14 +315,10 @@ fn number_card(bytes: &[u8], at: usize) -> bool {
 }
 
 /// The digits of a JSON number that is a card, which redaction masks and
-/// `keep` refuses: a number that is not negative and whose value is a whole
-/// number of 13 to 19 digits that pass the Luhn check. `serde_json` holds
-/// each integer up to 19 digits exactly. A number with a fraction or an
-/// exponent is an f64, whose digits above 2^53 can differ from the ones
-/// the sender wrote.
+/// `keep` refuses: not negative, and a whole number with the card digits.
+/// An f64 above 2^53 can have other digits than the sender wrote.
 pub fn card_number(number: &serde_json::Number) -> Option<String> {
     let text = match number.as_u64() {
-        // Most numbers are short: no text is made for them.
         Some(value) if !(1_000_000_000_000..10_000_000_000_000_000_000).contains(&value) => {
             return None;
         }
@@ -363,3 +332,6 @@ pub fn card_number(number: &serde_json::Number) -> Option<String> {
     let run = Run::at(text.as_bytes(), 0);
     (run.end == text.len() && run.card()).then_some(text)
 }
+
+#[cfg(test)]
+mod tests;
