@@ -1214,8 +1214,8 @@ Done when:
 - An SDK fault in `record` mode never changes an app response.
 - A request that panics, segfaults, gets `SIGKILL`, or runs out of memory
   gives a capture that replays as `still_fails`, in a container with a
-  memory limit. Without `reproit run`, the journal is on a volume that the
-  restart keeps. With `reproit run`, no restart is needed.
+  memory limit. The journal is on a volume that the restart keeps, and the
+  next start uploads the capture (decision 193).
 - A request the app catches and logs as an error gives a failure capture.
 - A wrong result with no error gives a capture through a soft assertion.
 - `reproit fix` names the field that separates the failures from the
@@ -1236,13 +1236,13 @@ Done when:
 - A new user reaches a capture in MinIO, `check`, `keep`, and a passing CI
   run from the README alone, in a slim container image with no CA package.
 - A full disk never stops or slows the app.
-- Source size stays within budget, tests excluded: `reproit-record`,
-  `reproit-engine`, and the CLI at most 11,500 lines together. History: 8,000
-  through step 9, 9,000 after the journal and supervisor (step 10), 10,100
-  after step 11 (10,089 measured, decision 87). Step 12 ends with a
-  trim pass that keeps every behavior and removes duplication. Step 13 ended
-  at about 19,150 (decision 149). Step 14 must reach 11,500, with no budget
-  raise (decision 190). Each SDK at most 4,000 lines.
+- Source size stays under a hard ceiling, tests excluded: `reproit-record`,
+  `reproit-engine`, and the CLI at most 21,000 lines together, by the count
+  of decision 192 (decision 193). A later feature fits under the ceiling or
+  removes code. The ceiling is not raised. History: 8,000 through step 9,
+  9,000 after step 10, 10,100 after step 11 (decision 87), 11,500 after
+  step 12, 21,559 at the end of step 13 and 20,641 after the step 14
+  readability pass (decision 192). Each SDK at most 4,000 lines.
 
 ## Backlog
 
@@ -1257,13 +1257,6 @@ Done when:
   macOS does not match on Linux, because the SDK signs a user agent that
   names the OS. Match such calls without the signature, or record the
   platform and say that the check needs it.
-- `reproit run` resets the child's signal handling to the default before it
-  starts the app. A supervisor started from a background job inherits
-  SIGINT as ignored, and `sh` cannot trap a signal that was ignored at its
-  start, so `signals_pass_through_to_the_child` failed when the test ran
-  under `&`. The test also leaves its child running when it fails, and that
-  child kept a machine-wide build lock.
-
 - Support Express 4: its router has no `router` package, so the error hook
   does not attach (decision 141).
 - Test that `axios`, `node-fetch`, and `got` go through the hooked `http`
@@ -2866,6 +2859,11 @@ for each.
     feature, limit, or test was removed to fit, and no trim pass ran in
     step 13. The owner kept the budget (decision 164), and step 14 is a
     readability pass.
+
+    Decision 193 replaces the 11,500 budget with a hard ceiling of 21,000
+    lines for record, engine, and the CLI, by the count of decision 192. The
+    history below uses the older count, which stopped at the first
+    `#[cfg(test)]` in a file.
 
     After the trial 9 blockers (decisions 174 to 176), record, engine, and
     the CLI are 16,804 lines (record 1,753, engine 9,282, CLI 5,769), and

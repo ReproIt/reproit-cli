@@ -144,16 +144,14 @@ its journal (`REPROIT_JOURNAL_DIR`, default `.reproit/journal/`):
 
 - **Crashes.** When a request kills the process (a panic, a segfault,
   `SIGKILL`, out of memory), the next start of the app uploads it from the
-  journal. Keep the app-writable journal directory across restarts: a volume
-  in Docker, an `emptyDir` volume in Kubernetes.
+  journal. Keep the journal directory across restarts (a Docker volume, a
+  Kubernetes `emptyDir`), and use a restart policy.
 - **Memory.** On Linux, at 90% of the cgroup memory limit, the SDK uploads
   the requests in flight, before an out-of-memory kill.
 - **Revision.** Each capture names its git commit. Without `.git`, pass it:
   `docker build --build-arg REPROIT_REVISION=$(git rev-parse HEAD) .` with
   `ARG REPROIT_REVISION` and `ENV REPROIT_REVISION=$REPROIT_REVISION` in the
   Dockerfile. Without it the app runs and records nothing.
-- **Restart.** A crash is uploaded only when the app starts again. Use a
-  restart policy (`restart: unless-stopped`, a Kubernetes pod, systemd).
 
 ## What is captured
 
