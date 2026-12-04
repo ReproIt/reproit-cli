@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 
 use super::*;
+use reproit_record::System;
 
 fn capture() -> Capture {
     let outcome = json!({"status": 200, "headers": [], "body": {"encoding": "empty"},
@@ -188,6 +189,7 @@ fn an_outage_is_an_error_and_never_a_verdict() {
         operation_id: OperationId::startup(),
         seq: 0,
         call: reproit_record::Call::Database {
+            system: System::Postgres,
             sql: "SELECT 1".into(),
             params: Vec::new(),
         },

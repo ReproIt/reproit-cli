@@ -505,7 +505,7 @@ export async function effect<T>(
   const path = pathOf();
   if (path.kind === "replay") {
     const built = call();
-    if (seededTargets && (built.kind === "database" || built.kind === "cache")) {
+    if (seededTargets && native.runsSeeded(JSON.stringify(built))) {
       return seededCall(path.context, built, live, errorOf);
     }
     return fromRecorded(replayLookup(path.context, built).value);

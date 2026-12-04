@@ -90,7 +90,7 @@ fn is_b64(text: &str) -> bool {
 mod tests {
     use argon2::password_hash::{PasswordHash, PasswordHasher, SaltString};
     use reproit_record::config::{JsonPath, Redact};
-    use reproit_record::{Call, digest, encode_capture};
+    use reproit_record::{Call, System, digest, encode_capture};
     use serde_json::{Value, json};
 
     use super::super::{Redactor, crypto_digest, is_masked};
@@ -158,6 +158,7 @@ mod tests {
             reproit_record::Effect::new(
                 1,
                 Call::Database {
+                    system: System::Postgres,
                     sql: "INSERT INTO users (h) VALUES ($1)".into(),
                     params: vec![json!(BCRYPT)],
                 },
@@ -183,6 +184,7 @@ mod tests {
         assert_eq!(
             effects[1].call,
             Call::Database {
+                system: System::Postgres,
                 sql: "INSERT INTO users (h) VALUES ($1)".into(),
                 params: vec![json!(mask)],
             }

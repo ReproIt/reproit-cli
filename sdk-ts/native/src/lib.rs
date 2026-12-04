@@ -390,6 +390,13 @@ pub fn call_summary(call_json: String) -> Result<String> {
     Ok(call.summary())
 }
 
+/// True when seeded replay runs `call` live (`Call::runs_seeded`).
+#[napi]
+pub fn runs_seeded(call_json: String) -> Result<bool> {
+    let call: Call = parse("call", &call_json)?;
+    Ok(call.runs_seeded())
+}
+
 /// Seeded replay: reports a database or cache call that ran live, with its
 /// result in the record format. The CLI does not reply.
 #[napi]

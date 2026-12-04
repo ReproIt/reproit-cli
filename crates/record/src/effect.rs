@@ -82,6 +82,22 @@ named_enum!(EffectKind {
     Spawn = "spawn",
 });
 
+named_enum!(
+    /// The system of a database or queue call, which its driver adapter
+    /// gives. The engine has the same rules for every system.
+    #[derive(Default)]
+    System { #[default] Postgres = "postgres", Mysql = "mysql", Sqlite = "sqlite",
+        Mongodb = "mongodb", Redis = "redis", }
+);
+
+impl System {
+    /// Captures from before `system` hold Postgres calls without it, so
+    /// Postgres stays out of the stored form and the call key.
+    pub fn is_postgres(&self) -> bool {
+        *self == System::Postgres
+    }
+}
+
 /// The content of a hooked call. The serialized form is
 /// `{"kind": "...", "call": {...}}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -93,11 +109,15 @@ pub enum Call {
         headers: Vec<(String, String)>,
         body: Body,
     },
-    /// `sql` is `CONNECT` for a pool connection.
+    /// `sql` is the statement: SQL text, canonical JSON for a document or
+    /// queue system, or `CONNECT` for a pool connection.
     Database {
+        #[serde(default, skip_serializing_if = "System::is_postgres")]
+        system: System,
         sql: String,
         params: Vec<Value>,
     },
+    /// A Redis command: the stored form of a `System::Redis` call.
     Cache {
         command: String,
         args: Vec<Value>,
@@ -158,10 +178,17 @@ impl Call {
                 "headers": key_headers(headers),
                 "body": body.digest(),
             }),
-            Call::Database { sql, params } => json!({
-                "sql": collapse_whitespace(sql),
-                "params": params,
-            }),
+            Call::Database {
+                system,
+                sql,
+                params,
+            } => {
+                let mut fields = json!({ "sql": collapse_whitespace(sql), "params": params });
+                if !system.is_postgres() {
+                    fields["system"] = json!(system);
+                }
+                fields
+            }
             Call::Cache { command, args } => json!({
                 "command": command.to_ascii_uppercase(),
                 "args": args,
@@ -207,11 +234,42 @@ impl Call {
         }
     }
 
+    /// A database or cache call as its system, statement, and parameters.
+    pub fn statement(&self) -> Option<(System, &str, &[Value])> {
+        match self {
+            Call::Database {
+                system,
+                sql,
+                params,
+            } => Some((*system, sql, params)),
+            Call::Cache { command, args } => Some((System::Redis, command, args)),
+            _ => None,
+        }
+    }
+
+    /// True when seeded replay runs this call live: a call of a system with a
+    /// seed part, which starts a temporary server and writes recorded state.
+    pub fn runs_seeded(&self) -> bool {
+        matches!(
+            self.statement(),
+            Some((System::Postgres | System::Redis, ..))
+        )
+    }
+
+    /// The parameters of a database or cache call, to change in place.
+    pub fn params_mut(&mut self) -> Option<&mut Vec<Value>> {
+        match self {
+            Call::Database { params, .. } => Some(params),
+            Call::Cache { args, .. } => Some(args),
+            _ => None,
+        }
+    }
+
     /// A short description for a `diverged` message.
     pub fn summary(&self) -> String {
         let text = match self {
             Call::Http { method, url, .. } => format!("http {method} {url}"),
-            Call::Database { sql, params } => {
+            Call::Database { sql, params, .. } => {
                 format!("database {} {}", collapse_whitespace(sql), json!(params))
             }
             Call::Cache { command, args } => format!("cache {command} {}", json!(args)),
@@ -315,6 +373,7 @@ mod tests {
     #[test]
     fn shape_drops_values() {
         let query = |id: i64| Call::Database {
+            system: System::Postgres,
             sql: "SELECT *\n FROM todos WHERE id = $1".into(),
             params: vec![json!(id)],
         };
@@ -342,14 +401,17 @@ mod tests {
     #[test]
     fn database_key_ignores_whitespace_but_not_params() {
         let first = Call::Database {
+            system: System::Postgres,
             sql: "SELECT *\n  FROM todos WHERE id = $1".into(),
             params: vec![json!(1)],
         };
         let second = Call::Database {
+            system: System::Postgres,
             sql: "SELECT * FROM todos WHERE id = $1".into(),
             params: vec![json!(1)],
         };
         let third = Call::Database {
+            system: System::Postgres,
             sql: "SELECT * FROM todos WHERE id = $1".into(),
             params: vec![json!(2)],
         };
@@ -457,6 +519,57 @@ mod tests {
             }
             .key()
         );
+    }
+
+    /// Kept checks and captures made before `system` existed must keep their
+    /// call keys, or every one of them diverges.
+    #[test]
+    fn a_postgres_call_keeps_its_stored_form_and_key() {
+        let stored = json!({"kind": "database", "call": {"sql": "SELECT $1", "params": [1]}});
+        let call: Call = serde_json::from_value(stored.clone()).unwrap();
+        assert!(matches!(
+            call,
+            Call::Database {
+                system: System::Postgres,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(&call).unwrap(), stored);
+        let fields = json!({"sql": "SELECT $1", "params": [1]});
+        let key = digest_json(&json!({"kind": "database", "fields": fields}));
+        assert_eq!(call.key(), key);
+        let Call::Database { sql, params, .. } = call else {
+            unreachable!()
+        };
+        let mysql = Call::Database {
+            system: System::Mysql,
+            sql,
+            params,
+        };
+        assert_ne!(mysql.key(), key);
+        assert_eq!(
+            serde_json::to_value(&mysql).unwrap()["call"]["system"],
+            "mysql"
+        );
+    }
+
+    #[test]
+    fn redis_and_postgres_have_seed_parts_and_other_systems_replay_recorded() {
+        let get = Call::Cache {
+            command: "GET".into(),
+            args: vec![json!("k")],
+        };
+        assert_eq!(get.statement().map(|s| s.0), Some(System::Redis));
+        let query = |system| Call::Database {
+            system,
+            sql: "SELECT 1".into(),
+            params: vec![],
+        };
+        assert!(get.runs_seeded() && query(System::Postgres).runs_seeded());
+        for system in [System::Mysql, System::Sqlite, System::Mongodb] {
+            assert!(!query(system).runs_seeded(), "{system}");
+        }
+        assert!(!Call::Env { name: "X".into() }.runs_seeded());
     }
 
     #[test]

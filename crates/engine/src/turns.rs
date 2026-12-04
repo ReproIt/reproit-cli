@@ -270,7 +270,7 @@ fn same(recorded: &Value, live: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use reproit_record::limits::SEEDED_RUNS;
-    use reproit_record::{Call, Effect, Span};
+    use reproit_record::{Call, Effect, Span, System};
     use serde_json::json;
 
     use super::*;
@@ -281,7 +281,11 @@ mod tests {
 
     fn query(sql: &str) -> Call {
         let (sql, params) = (sql.into(), vec![json!(1)]);
-        Call::Database { sql, params }
+        Call::Database {
+            system: System::Postgres,
+            sql,
+            params,
+        }
     }
 
     fn rows(stock: i64) -> Value {

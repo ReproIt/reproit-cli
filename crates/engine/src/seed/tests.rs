@@ -8,6 +8,7 @@ fn query(sql: &str, params: Value, result: Value) -> (Call, Value) {
     let params = params.as_array().cloned().unwrap_or_default();
     (
         Call::Database {
+            system: System::Postgres,
             sql: sql.into(),
             params,
         },
@@ -811,4 +812,17 @@ fn an_incomplete_read_names_its_operation() {
     let reason = plan.incomplete(&schema, &[at("h1", read())]).unwrap();
     let place = "in the target h1 (POST /orders):";
     assert!(reason.reason.contains(place), "{}", reason.reason);
+}
+
+/// Each seed part takes only the calls of its own system: rows that a MySQL
+/// read returned never become Postgres rows.
+#[test]
+fn a_system_with_no_seed_part_seeds_nothing() {
+    let (mut read, result) = items_read();
+    if let Call::Database { system, .. } = &mut read {
+        *system = System::Mysql;
+    }
+    let plan = Recorded::of(&capture(vec![(read, result)])).plan(&schema());
+    assert!(!plan.sql.contains("INSERT"), "{}", plan.sql);
+    assert_eq!(plan.incomplete, None);
 }

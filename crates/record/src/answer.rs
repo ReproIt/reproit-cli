@@ -126,6 +126,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::effect::System;
 
     fn http() -> Call {
         Call::Http {
@@ -189,6 +190,7 @@ mod tests {
     #[test]
     fn a_database_answer_is_rows_by_column() {
         let query = Call::Database {
+            system: System::Postgres,
             sql: "SELECT shipping_cents FROM regions WHERE code = $1".into(),
             params: vec![json!("EU")],
         };

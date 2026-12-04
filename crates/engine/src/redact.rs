@@ -292,19 +292,11 @@ impl Redactor {
                 // A signed token is a credential, and a password hash can be cracked.
                 let secret = |op: &str| op.ends_with("_sign") || op.ends_with("_hash");
                 let signed = matches!(call, Call::Crypto { op, .. } if secret(op));
-                match call {
-                    Call::Database { sql, params } => {
-                        self.mask_params(sql, params, secrets);
-                        for param in params.iter_mut() {
-                            self.mask_json_texts(param, secrets);
-                        }
-                    }
-                    Call::Cache { args, .. } => {
-                        for arg in args.iter_mut() {
-                            self.mask_json_texts(arg, secrets);
-                        }
-                    }
-                    _ => {}
+                if let Call::Database { sql, params, .. } = call {
+                    self.mask_params(sql, params, secrets);
+                }
+                for param in call.params_mut().into_iter().flatten() {
+                    self.mask_json_texts(param, secrets);
                 }
                 if let Some(output) = result.pointer_mut("/ok/output").filter(|_| signed) {
                     self.mask_value(output, secrets);
@@ -705,13 +697,7 @@ impl Scrub {
                 *url = replace_all(url, pairs);
                 scrub_parts(headers, body, pairs);
             }
-            Call::Database { sql, params } => {
-                *sql = replace_all(sql, &self.in_sql);
-                for param in params {
-                    scrub_value(param, pairs);
-                }
-            }
-            Call::Cache { args, .. } => args.iter_mut().for_each(|v| scrub_value(v, pairs)),
+            Call::Database { sql, .. } => *sql = replace_all(sql, &self.in_sql),
             Call::Crypto {
                 input_digest,
                 key_digest,
@@ -723,12 +709,10 @@ impl Scrub {
                     }
                 }
             }
-            Call::Clock { .. }
-            | Call::Random { .. }
-            | Call::Timer { .. }
-            | Call::Env { .. }
-            | Call::Spawn { .. } => {}
+            _ => {}
         }
+        let params = call.params_mut().into_iter().flatten();
+        params.for_each(|param| scrub_value(param, pairs));
     }
 }
 
@@ -789,6 +773,7 @@ mod tests {
 
     use super::*;
     use crate::test_support::{capture_with, http_input};
+    use reproit_record::System;
 
     fn redactor() -> Redactor {
         let fields = ["$.email", "$.password", "$.token"]
@@ -904,6 +889,7 @@ mod tests {
             Effect::new(
                 0,
                 Call::Database {
+                    system: System::Postgres,
                     sql: "SELECT * FROM users WHERE email = $1".into(),
                     params: vec![json!(email)],
                 },
@@ -1018,6 +1004,7 @@ mod tests {
             effect(
                 0,
                 Call::Database {
+                    system: System::Postgres,
                     sql: "SELECT * FROM users".into(),
                     params: vec![],
                 },
@@ -1042,8 +1029,7 @@ mod tests {
         let mut capture = capture_with(
             input,
             effects,
-            json!({"token_type": "Bearer",
-            "reset_token": "rst_live_abcdef"}),
+            json!({"token_type": "Bearer", "reset_token": "rst_live_abcdef"}),
         );
         capture.target.outcome.headers =
             vec![("x-access-token".into(), "hdr_SECRET_xaccess_999".into())];
@@ -1228,6 +1214,7 @@ mod tests {
         );
         let row = json!({"ok": {"rows": [{"email": "dan@corp.io", "session_id": "s-123456"}]}});
         let call = Call::Database {
+            system: System::Postgres,
             sql: "SELECT 1".into(),
             params: vec![],
         };
@@ -1272,6 +1259,7 @@ mod tests {
             name: "S3_BUCKET".into(),
         };
         let database = Call::Database {
+            system: System::Postgres,
             sql: "SELECT object_key FROM attachments".into(),
             params: vec![],
         };
@@ -1303,6 +1291,7 @@ mod tests {
     #[test]
     fn a_field_rule_leaves_column_names_and_cached_json_keys() {
         let database = Call::Database {
+            system: System::Postgres,
             sql: "SELECT sku, name FROM products".into(),
             params: vec![],
         };

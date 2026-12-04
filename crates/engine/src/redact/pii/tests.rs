@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use reproit_record::config::Redact;
-use reproit_record::{Body, Call, Effect, ErrorIdentity, Input, encode_capture};
+use reproit_record::{Body, Call, Effect, ErrorIdentity, Input, System, encode_capture};
 use serde_json::{Value, json};
 
 use super::{Kind, find, has_any, normal_form};
@@ -225,6 +225,7 @@ fn trial_9_personal_data_in_free_text_is_masked_in_the_capture() {
         Effect::new(
             0,
             Call::Database {
+                system: System::Postgres,
                 sql: sql.into(),
                 params: vec![json!(GIFT)],
             },
@@ -969,6 +970,7 @@ fn trial_11_card_forms_are_masked_in_the_capture() {
     let redactor = keyed();
     let row = json!({"ok": {"rows": [{"pan": 4_111_111_111_111_111_u64, "n": 7}]}});
     let call = Call::Database {
+        system: System::Postgres,
         sql: "SELECT pan FROM cards WHERE id = $1".into(),
         params: vec![json!(5_555_555_555_554_444_u64)],
     };

@@ -16,10 +16,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use reproit_record::{Call, Capture, Effect, OperationId};
+use reproit_record::{Capture, Effect, OperationId};
 use serde_json::Value;
 
-use super::{Schema, Table, clause_value, key_text, unique_keys, words};
+use super::{Schema, Table, clause_value, key_text, postgres, unique_keys, words};
 use crate::redact::is_masked;
 use crate::redact::sql::{Filter, filter};
 use crate::serve::SeededCall;
@@ -72,7 +72,7 @@ impl Places {
 }
 
 fn is_select(effect: &Effect) -> bool {
-    matches!(&effect.call, Call::Database { sql, .. } if starts_with_select(sql))
+    postgres(&effect.call).is_some_and(|(sql, _)| starts_with_select(sql))
 }
 
 fn starts_with_select(sql: &str) -> bool {
@@ -178,15 +178,13 @@ pub(super) fn empty_reads(capture: &Capture) -> Vec<(String, Vec<Value>)> {
     let empty = effects.filter(|e| is_select(e) && !e.answered && found_nothing(e));
     let reads = empty
         .filter(before)
-        .filter_map(|effect| match &effect.call {
-            Call::Database { sql, params } => Some((sql.clone(), params.clone())),
-            _ => None,
-        });
+        .filter_map(|effect| postgres(&effect.call))
+        .map(|(sql, params)| (sql.to_owned(), params.to_vec()));
     reads.collect()
 }
 
 fn is_write(effect: &Effect) -> bool {
-    matches!(&effect.call, Call::Database { sql, .. } if !starts_with_select(sql))
+    postgres(&effect.call).is_some_and(|(sql, _)| !starts_with_select(sql))
 }
 
 fn found_nothing(effect: &Effect) -> bool {

@@ -739,9 +739,9 @@ fn call_size(call: &Call) -> usize {
         Call::Http {
             url, headers, body, ..
         } => url.len() + headers_size(headers) + body_size(body),
-        Call::Database { sql, params } => sql.len() + sum(params, value_size),
-        Call::Cache { command, args } => command.len() + sum(args, value_size),
-        _ => 64,
+        _ => {
+            (call.statement()).map_or(64, |(_, text, params)| text.len() + sum(params, value_size))
+        }
     }
 }
 
@@ -800,6 +800,7 @@ mod tests {
     use crate::sink::Store;
     use crate::test_support::http_input;
     use crate::test_support::{keys, opened};
+    use reproit_record::System;
 
     fn recorder(dir: &std::path::Path) -> Recorder {
         let settings = RecordSettings {
@@ -1147,6 +1148,7 @@ mod tests {
             recorder.effect(&id(op), env, json!({"ok": {"value": password}}));
             let params = vec![json!(email), json!(password)];
             let query = Call::Database {
+                system: System::Postgres,
                 sql: sql.into(),
                 params,
             };
@@ -1228,6 +1230,7 @@ mod tests {
         let masked_key = effects[0].result["ok"]["value"].clone();
         let replayed = [
             Call::Database {
+                system: System::Postgres,
                 sql: sql.into(),
                 params: vec![masked_email, masked_key.clone()],
             },

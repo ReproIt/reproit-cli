@@ -264,7 +264,7 @@ fn edit_distance(left: &[String], right: &[String]) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use reproit_record::{Call, CaptureId, Effect, ErrorIdentity};
+    use reproit_record::{Call, CaptureId, Effect, ErrorIdentity, System};
 
     use super::*;
     use crate::test_support::{capture_with, http_input};
@@ -290,6 +290,7 @@ mod tests {
             Effect::new(
                 1,
                 Call::Database {
+                    system: System::Postgres,
                     sql: SQL.into(),
                     params: vec![json!(code)],
                 },

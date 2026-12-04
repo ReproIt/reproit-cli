@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use reproit_record::encode::to_canonical;
 use reproit_record::limits::{FRAME_BYTES, SEEDED_ROWS};
-use reproit_record::{Call, EffectKind, Input, Operation, OperationId, Outcome};
+use reproit_record::{Call, Input, Operation, OperationId, Outcome};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -222,11 +222,8 @@ impl Order {
 
 /// A database or cache call that seeded replay orders. A connect is driver work.
 pub fn is_ordered_state_call(call: &Call) -> bool {
-    match call {
-        Call::Database { sql, .. } => sql != "CONNECT",
-        Call::Cache { command, .. } => command != "CONNECT",
-        _ => false,
-    }
+    call.statement()
+        .is_some_and(|(_, statement, _)| statement != "CONNECT")
 }
 
 /// The live calls of a seeded replay, in arrival order. At most
@@ -411,7 +408,7 @@ fn answer(shared: &Shared, id: u64, operation: &OperationId, call: &Call) -> Cli
     };
     if let Ok(mut divergences) = shared.divergences.lock() {
         divergences.count += 1;
-        divergences.at_state |= matches!(call.kind(), EffectKind::Database | EffectKind::Cache);
+        divergences.at_state |= call.statement().is_some();
         if divergences.kept.len() < KEPT_DIVERGENCES {
             let operation = operation.clone();
             let unrecorded = Some(Unrecorded {
@@ -648,6 +645,7 @@ mod tests {
 
     use super::*;
     use crate::test_support::{capture_with, http_input};
+    use reproit_record::System;
 
     #[test]
     fn frame_limit_holds_at_and_above_boundary() {
@@ -727,6 +725,7 @@ mod tests {
                 &run.id,
                 1,
                 &Call::Database {
+                    system: System::Postgres,
                     sql: "SELECT 1".into(),
                     params: vec![],
                 },
@@ -760,6 +759,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("replay.sock");
         let call = Call::Database {
+            system: System::Postgres,
             sql: "SELECT 1".into(),
             params: vec![],
         };
@@ -830,6 +830,7 @@ mod tests {
         let server = ReplayServer::bind(&path, "t".into(), Matcher::new(&capture)).unwrap();
         let client = ReplayClient::connect(&path, "t", "test", "0").unwrap();
         let call = Call::Database {
+            system: System::Postgres,
             sql: "SELECT 1".into(),
             params: vec![],
         };

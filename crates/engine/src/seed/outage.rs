@@ -61,7 +61,7 @@ fn text(error: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use reproit_record::{Call, OperationId};
+    use reproit_record::{Call, OperationId, System};
     use serde_json::json;
 
     use super::*;
@@ -71,6 +71,7 @@ mod tests {
             operation_id: OperationId::startup(),
             seq: 0,
             call: Call::Database {
+                system: System::Postgres,
                 sql: "SELECT 1".into(),
                 params: Vec::new(),
             },

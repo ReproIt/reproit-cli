@@ -22,6 +22,7 @@ interface Native {
   limits(): string;
   replayEffect(operation: string, seq: number, callJson: string): string;
   callSummary(callJson: string): string;
+  runsSeeded(callJson: string): boolean;
   seeded(operation: string, seq: number, callJson: string, resultJson: string): void;
   connectControl(version: string): void;
   nextOperation(): Promise<string | null>;

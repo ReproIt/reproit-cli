@@ -180,7 +180,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::body::Body;
     use crate::capture::{CaptureId, Label, Revision};
-    use crate::effect::{Call, Effect};
+    use crate::effect::{Call, Effect, System};
     use crate::operation::OperationId;
     use crate::outcome::Outcome;
 
@@ -206,6 +206,7 @@ pub(crate) mod tests {
         let effect = Effect::new(
             0,
             Call::Database {
+                system: System::Postgres,
                 sql: "SELECT 1".into(),
                 params: vec![],
             },

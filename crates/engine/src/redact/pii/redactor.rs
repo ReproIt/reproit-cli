@@ -55,7 +55,7 @@ impl Redactor {
                 self.pii_url(url, secrets);
                 self.pii_parts(headers, body, secrets);
             }
-            Call::Database { sql, params } => {
+            Call::Database { sql, params, .. } => {
                 self.pii_text(sql, secrets);
                 for param in params {
                     self.pii_json(param, secrets);
