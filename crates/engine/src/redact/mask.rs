@@ -135,6 +135,35 @@ fn hash_mask(secret: &str, mac: &[u8]) -> Option<String> {
     Some(format!("{head}{HASH_MARK}{salt}${hash}"))
 }
 
+/// The byte ranges of the masks in `text`, in order. The scrub must not
+/// change a mask: a secret of 4 characters, such as a CVC `9876`, is part of
+/// the hex of about one mask in 2,000.
+pub(super) fn mask_spans(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
+    for (at, _) in text.match_indices(HASH_MARK) {
+        let rest = &text[at..];
+        let all = |range: std::ops::Range<usize>, ok: fn(u8) -> bool| {
+            rest.get(range).is_some_and(|part| part.bytes().all(ok))
+        };
+        let hex = |b: u8| b.is_ascii_hexdigit();
+        let b64 = |b: u8| b.is_ascii_alphanumeric() || b == b'+' || b == b'/';
+        let dot = |b: u8| b == b'.';
+        let len = if rest.starts_with(MASK_PREFIX) && all(9..41, hex) {
+            41
+        } else if all(8..21, hex) && all(22..52, hex) && all(21..22, dot) && all(52..53, dot) {
+            53
+        } else if all(8..22, b64) && all(23..66, b64) && all(22..23, |b| b == b'$') {
+            66
+        } else {
+            continue;
+        };
+        if spans.last().is_none_or(|last| last.end <= at) {
+            spans.push(at..at + len);
+        }
+    }
+    spans
+}
+
 fn is_hash_mask(text: &str) -> bool {
     let hex = |part: &str| part.bytes().all(|b| b.is_ascii_hexdigit());
     if let Some(head) = bcrypt_head(text) {

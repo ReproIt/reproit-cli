@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use reproit_record::{Body, Call, EffectKind, Input, Operation, Outcome, digest};
 use serde_json::Value;
 
+use super::mask::mask_spans;
 use super::{Redactor, each_leaf, is_masked, pii, without_schema};
 
 /// Shorter values are not replaced inside other text: a short value such as
@@ -209,9 +210,22 @@ pub(super) fn call_parts(call: &mut Call, each: &mut dyn FnMut(Part)) {
     }
 }
 
+/// Replaces each secret outside the masks in `text`, also the masks that an
+/// earlier pair put there: a mask whose hex holds a short secret stays whole.
 pub(super) fn replace_all(text: &str, pairs: &[(String, String)]) -> String {
     pairs.iter().fold(text.to_owned(), |out, (secret, mask)| {
-        out.replace(secret, mask)
+        if !out.contains(secret.as_str()) {
+            return out;
+        }
+        let mut done = String::with_capacity(out.len());
+        let mut from = 0;
+        for span in mask_spans(&out) {
+            done.push_str(&out[from..span.start].replace(secret, mask));
+            done.push_str(&out[span.clone()]);
+            from = span.end;
+        }
+        done.push_str(&out[from..].replace(secret, mask));
+        done
     })
 }
 
@@ -350,5 +364,37 @@ mod tests {
             panic!("http call expected");
         };
         assert!(!url.contains("/attachments/"), "{url}");
+    }
+
+    /// Regression (flaky `a_kept_check_holds_no_card_expiry_or_cvc`): with a
+    /// random key, the mask of one value could hold a short secret such as
+    /// the CVC `9876` in its hex. The scrub replaced it there, so the mask
+    /// was no mask. Now no secret is replaced inside a mask of any form.
+    #[test]
+    fn the_scrub_leaves_each_mask_whole() {
+        let redactor = redactor();
+        let bcrypt = format!("$2b$10${}", "a".repeat(53));
+        let argon2 = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNo";
+        for value in [
+            "12/30",
+            "x@y.io",
+            "https://u:p@h.io",
+            bcrypt.as_str(),
+            argon2,
+        ] {
+            let mask = redactor.mask(value);
+            assert!(is_masked(&mask), "{mask}");
+            let hex = mask.split("redacted").nth(1).unwrap();
+            for at in [1, 9, 20] {
+                let secret = &hex[at..at + 4];
+                let pairs = [
+                    (secret.to_owned(), "S".to_owned()),
+                    ("raw".into(), mask.clone()),
+                ];
+                let text = format!("{secret} raw {mask}");
+                let out = replace_all(&text, &pairs);
+                assert_eq!(out, format!("S {mask} {mask}"), "{secret}");
+            }
+        }
     }
 }
