@@ -1,0 +1,11 @@
+# `reproit init` adds the public key and the sink under [sink].
+[app]
+build = "cargo build -p quickstart"
+start = "../../target/debug/quickstart"
+port = 8080
+
+[compare]
+ignore = []
+
+[redact]
+fields = ["$.email", "$.password", "$.token"]
