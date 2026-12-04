@@ -252,7 +252,9 @@ with its result, the clock and random values, the environment values the app
 read, and the earlier requests of the same process. The SDK seals each
 capture to `[sink] public_key` (age, with the post-quantum ML-KEM-768 and
 X25519 recipient), so only `REPROIT_PRIVATE_KEY` opens it. Without the key, a
-reader of the bucket sees only object names, sizes, and times.
+reader of the bucket sees only object names, sizes, and times. To rotate, run
+`reproit init --rotate-key`, and keep the old key in `REPROIT_PRIVATE_KEY` too
+until its captures expire.
 
 **Redaction** runs before anything is written or sent. It replaces with a
 keyed mask: credential headers and `[redact] headers`, each value under a
