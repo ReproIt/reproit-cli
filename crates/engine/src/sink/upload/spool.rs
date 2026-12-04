@@ -1,12 +1,8 @@
-//! The disk spool: captures that could not be uploaded wait here, in the
-//! journal directory, for a later retry.
-//!
-//! A file `<order>.capture` holds the store key line (the key and the
-//! subjects), a newline, and the sealed capture. `<order>` starts with the time in milliseconds, so names sort
-//! from oldest to newest. Writes go to `<order>.tmp` and then a rename, so a
-//! reader never sees a partial capture. Several processes can share one
-//! directory: a process claims a file by renaming it to `<order>.claim`, and
-//! only the process whose rename succeeds uploads it.
+//! The disk spool: failed uploads wait in the journal directory. A file
+//! `<ms>-<pid>-<seq>.capture` holds the key line, a newline, and the sealed
+//! capture, so names sort oldest first. Writes go to `.tmp` and then a
+//! rename. Several processes share the directory: a process claims a file by
+//! renaming it to `.claim`, and only the process whose rename succeeds sends it.
 
 use std::io::ErrorKind::NotFound;
 use std::path::{Path, PathBuf};
@@ -34,7 +30,6 @@ pub(super) struct Claim {
 }
 
 impl Claim {
-    /// The claimed capture is in the store.
     pub(super) fn done(self) {
         let _ = std::fs::remove_file(&self.path);
     }

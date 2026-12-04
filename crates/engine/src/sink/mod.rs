@@ -2,8 +2,6 @@
 //! object storage on S3, Google Cloud Storage, or Azure Blob Storage. The
 //! SDK writes through a bounded background uploader. The CLI reads, lists,
 //! and deletes through the same `Store`.
-//!
-//! Layout: `captures/<id>.json` and `triage/<error identity>.json`.
 
 mod azure;
 mod gcs;
@@ -14,7 +12,7 @@ mod upload;
 
 use std::io::ErrorKind::NotFound;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use reproit_record::config::{Sink, SinkLocation};
 use reqwest::{Method, StatusCode};
@@ -47,27 +45,22 @@ const NO_CLOUD: &str = "the Cloud sink is not available in this build: use kind 
 
 /// Names on one list page, and the token of the next page.
 type Page = (Vec<String>, Option<String>);
-/// The requests, and the endpoint and bucket that errors name.
 type Opened = Result<(Box<dyn Remote>, http::Endpoint), SinkError>;
 type Found = Result<Option<Vec<u8>>, SinkError>;
 
-/// An object store, which only makes requests. Names are full object names.
-/// `RemoteStore` checks the status, follows the pages, and applies the
-/// limits, the same for each kind.
+/// An object store that only makes requests, with full object names.
+/// `RemoteStore` checks the status, follows pages, and applies the limits.
 trait Remote: Send + Sync {
     fn object(&self, method: &Method, name: &str, body: &[u8]) -> http::Response;
-    /// One list page of the names that start with `prefix`.
     fn list(&self, prefix: &str, token: Option<&str>) -> http::Response;
     /// `None` when the page is not valid.
     fn parse(&self, page: &[u8]) -> Option<Page>;
-    /// Reads the bucket lifecycle rules (`None`), or replaces them. `None`
-    /// when data credentials cannot set them: an Azure policy is a call to
-    /// Azure Resource Manager.
+    /// Reads (`None`) or replaces the bucket lifecycle rules. `None` when
+    /// data credentials cannot set them: an Azure policy is an ARM call.
     fn lifecycle(&self, _rules: Option<&Value>) -> Option<http::Response> {
         None
     }
-    /// True when the current rules hold a rule that `rules` does not
-    /// replace, so a replace would drop a rule of the user.
+    /// True when `current` holds a rule that `rules` does not replace.
     fn foreign_rules(&self, _current: &[u8], _rules: &Value) -> bool {
         true
     }
@@ -79,12 +72,11 @@ pub enum Store {
     Remote(RemoteStore),
 }
 
-/// An S3, GCS, or Azure store.
 pub struct RemoteStore {
     kind: &'static str,
     prefix: String,
     remote: Box<dyn Remote>,
-    /// The endpoint and bucket, and the setting the endpoint came from.
+    /// The bucket URL, and the setting the endpoint came from.
     target: http::Endpoint,
 }
 
@@ -132,11 +124,9 @@ impl Store {
     /// Writes, reads, lists, and deletes one test object under `check/`.
     /// After a failed write, the other steps do not run.
     pub fn check(&self) -> Checked {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        let key = format!("check/{}-{}.json", now.as_nanos(), std::process::id());
-        let body = format!("{{\"check\":{}}}", now.as_nanos());
+        let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos();
+        let key = format!("check/{now}-{}.json", std::process::id());
+        let body = format!("{{\"check\":{now}}}");
         let failed = |what: &str| Err(SinkError::Check(format!("{}: {what}", self.describe())));
         let steps = ["write", "read", "list", "delete"].into_iter();
         let write = self.put(&key, body.as_bytes());
@@ -150,14 +140,11 @@ impl Store {
             Ok(None) => failed("the object written is not found"),
             Err(error) => Err(error),
         };
-        let list = self.list("check/").map(|keys| keys.contains(&key));
-        let list = list.and_then(|found| {
-            if found {
-                Ok(())
-            } else {
-                failed("the list misses it")
-            }
-        });
+        let list = match self.list("check/") {
+            Ok(keys) if keys.contains(&key) => Ok(()),
+            Ok(_) => failed("the list misses it"),
+            Err(error) => Err(error),
+        };
         steps.zip([write, read, list, self.delete(&key)]).collect()
     }
 
@@ -260,10 +247,8 @@ impl Store {
         let expired = keys
             .iter()
             .filter(|key| captured_ms(key).is_some_and(|at| at < cutoff_ms));
-        expired
-            .take(most)
-            .filter(|key| self.delete(key).is_ok())
-            .count()
+        let deleted = expired.take(most).filter(|key| self.delete(key).is_ok());
+        deleted.count()
     }
 }
 
@@ -287,8 +272,7 @@ impl RemoteStore {
         let strip = object_name(&self.prefix, "");
         let (mut keys, mut token) = (Vec::new(), None);
         for _ in 0..LIST_PAGES {
-            let page = self.remote.list(&full, token.as_deref());
-            let page = self.checked("LIST", &full, page)?;
+            let page = self.checked("LIST", &full, self.remote.list(&full, token.as_deref()))?;
             let invalid = || self.error("LIST", &full, "the list response is not valid", "");
             let (names, next) = self.remote.parse(&page).ok_or_else(invalid)?;
             let relative = names.iter().filter_map(|name| name.strip_prefix(&strip));

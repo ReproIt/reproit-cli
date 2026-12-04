@@ -59,8 +59,7 @@ struct Queue {
     worker_gone: bool,
 }
 
-/// The store key with the subjects of the capture after it, separated by
-/// spaces, and the sealed capture.
+/// The key line (the store key, then the subjects), and the sealed capture.
 type Item = (String, Vec<u8>);
 
 #[derive(Default, serde::Deserialize)]
@@ -97,10 +96,8 @@ impl Uploader {
         Uploader::launch(store, spool, Some(retry), fault, seal)
     }
 
-    /// An uploader that never retries the spool, for `reproit run`. Its app
-    /// retries the same spool. Two retrying processes each warned once for
-    /// one outage (trial 12). A capture that fails here still goes to the
-    /// spool, and the app sends it.
+    /// For `reproit run`: its app retries the same spool, and two retrying
+    /// processes each warned once for one outage. Failed captures still spool.
     pub fn start_without_spool_retry(store: Store, spool: PathBuf, seal: Option<Seal>) -> Uploader {
         Uploader::launch(store, spool, None, false, seal)
     }
@@ -263,18 +260,16 @@ impl Shared {
                 queue.in_flight = Some(Arc::clone(&item));
                 return Next::Upload(item);
             }
-            if !self.retries_spool {
-                queue = self
-                    .changed
-                    .wait(queue)
-                    .unwrap_or_else(PoisonError::into_inner);
-                continue;
-            }
             let left = spool_due.saturating_duration_since(Instant::now());
-            if queue.phase == Phase::Open && left.is_zero() {
+            if self.retries_spool && queue.phase == Phase::Open && left.is_zero() {
                 return Next::RetrySpool;
             }
-            let left = left.max(Duration::from_millis(1));
+            // A process that does not retry the spool waits only for a change.
+            let left = if self.retries_spool {
+                left.max(Duration::from_millis(1))
+            } else {
+                Duration::MAX
+            };
             let waited = self.changed.wait_timeout(queue, left);
             queue = waited.unwrap_or_else(PoisonError::into_inner).0;
         }
@@ -331,11 +326,9 @@ enum SinkState {
     },
 }
 
-/// Uploads that fail after their retries, until the sink takes a capture
-/// again and the spool is empty: one line when it starts and one when it
-/// ends, never one per capture. Several processes share one spool (the app
-/// and `reproit run`), so the process that sends the spooled captures can be
-/// one that saw no failure. It prints the end line too (trial 10 saw none).
+/// One line when uploads start to fail and one when the sink takes a capture
+/// again and the spool is empty, never one per capture. The process that
+/// sends the shared spool can be one that saw no failure: it says so too.
 #[derive(Default)]
 struct Outage {
     state: SinkState,
@@ -344,10 +337,9 @@ struct Outage {
 }
 
 impl Outage {
-    /// The line to log for one upload result, if any. `kept` is whether the
-    /// failed capture is in the spool. One warning starts the outage. One
-    /// more comes when the spool stops taking captures (a full disk), so no
-    /// line says that captures wait while they are dropped.
+    /// The line to log for one upload result. `kept`: the failed capture is
+    /// in the spool. One more warning comes when the spool stops taking
+    /// captures, so no line says that captures wait while they are dropped.
     fn note(
         &mut self,
         result: &Result<(), SinkError>,
