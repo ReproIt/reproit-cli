@@ -151,7 +151,7 @@ fn shown_text(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use reproit_record::Call;
+    use reproit_record::{Call, System};
     use serde_json::json;
 
     use super::*;
@@ -193,6 +193,7 @@ mod tests {
     #[test]
     fn the_review_list_shows_parameters_rows_answers_and_every_item() {
         let insert = Call::Database {
+            system: System::Postgres,
             sql: "INSERT INTO users (name, city) VALUES ($1, $2)".into(),
             params: vec![json!("Dag Hammar"), json!("Oslo")],
         };

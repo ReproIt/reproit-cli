@@ -25,7 +25,7 @@ use reproit_engine::serve::{
     ReplayClient, ReplayError, is_ordered_state_call,
 };
 use reproit_record::limits::UPLOAD_DRAIN;
-use reproit_record::{Body, Call, EffectKind, ErrorIdentity, Input, OperationId, Outcome};
+use reproit_record::{Body, Call, ErrorIdentity, Input, OperationId, Outcome};
 use serde_json::{Value, json};
 
 use crate::function::function_at;
@@ -255,10 +255,10 @@ pub(crate) fn seeded() -> Option<&'static Seeded> {
     SEEDED.get()
 }
 
-/// True when a call runs live in this replay: a database or cache call in a
-/// seeded replay. Every other call still comes from the recording.
+/// True when a call runs live in this replay: a call of a system with a seed
+/// part in a seeded replay. Every other call still comes from the recording.
 fn runs_live(seeded: bool, call: &Call) -> bool {
-    seeded && matches!(call.kind(), EffectKind::Database | EffectKind::Cache)
+    seeded && call.runs_seeded()
 }
 
 pub(crate) fn replay_socket() -> Option<(PathBuf, String)> {
@@ -624,6 +624,7 @@ fn frame(file: &str, line: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reproit_record::System;
 
     #[test]
     fn seeded_needs_all_three_values() {
@@ -650,6 +651,7 @@ mod tests {
     #[test]
     fn only_database_and_cache_calls_run_live_when_seeded() {
         let database = Call::Database {
+            system: System::Postgres,
             sql: "SELECT 1".into(),
             params: Vec::new(),
         };

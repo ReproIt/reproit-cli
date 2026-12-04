@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use reproit_record::limits::SEEDED_ROWS;
-use reproit_record::{Call, Capture, Operation};
+use reproit_record::{Call, Capture, Operation, System};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -169,18 +169,21 @@ impl Recorded {
         let mut operations: Vec<&Operation> = capture.operations().collect();
         operations.sort_by_key(|operation| operation.span.map(|span| span.start_us));
         let mut recorded = Recorded::default();
+        // Each seed part takes the calls of its own system.
         for effect in operations.iter().flat_map(|operation| &operation.effects) {
-            match (&effect.call, effect.result.get("ok")) {
-                (Call::Database { .. }, Some(ok)) if effect.answered => {
+            match (effect.call.statement(), effect.result.get("ok")) {
+                (Some((System::Postgres, ..)), Some(ok)) if effect.answered => {
                     let rows = items(&ok["rows"]).iter();
                     let origins = items(&ok["origins"]);
                     let rows = rows.flat_map(|row| row_columns(origins, row));
                     recorded.answered.extend(rows);
                 }
-                (Call::Database { sql, params }, Some(ok)) => {
+                (Some((System::Postgres, sql, params)), Some(ok)) => {
                     recorded.database(&effect.call, sql, params, ok);
                 }
-                (Call::Cache { command, args }, Some(ok)) => recorded.cache(command, args, ok),
+                (Some((System::Redis, command, args)), Some(ok)) => {
+                    recorded.cache(command, args, ok);
+                }
                 _ => {}
             }
         }
@@ -403,7 +406,7 @@ impl Recorded {
 /// True when a read can take rows as an answer: a `SELECT`, or a `WITH`
 /// query. Seeded replay runs a write against the seeded rows.
 pub fn answerable_read(call: &Call) -> bool {
-    let Call::Database { sql, .. } = call else {
+    let Some((sql, _)) = postgres(call) else {
         return false;
     };
     words(sql)
@@ -422,7 +425,7 @@ pub fn answer_rows(
     call: &Call,
     result: &Value,
 ) -> Result<Value, String> {
-    let (Call::Database { params, .. }, true) = (call, answerable_read(call)) else {
+    let (Some((_, params)), true) = (postgres(call), answerable_read(call)) else {
         return Err(
             "a write takes no answer: seeded replay runs it against the seeded rows".into(),
         );
@@ -563,9 +566,7 @@ impl Plan {
     /// (decision 186).
     pub fn incomplete(&self, schema: &Schema, calls: &[SeededCall]) -> Option<Divergence> {
         let mut places = reach::Places::default();
-        let mut database = calls
-            .iter()
-            .filter(|c| matches!(c.call, Call::Database { .. }));
+        let mut database = calls.iter().filter(|c| postgres(&c.call).is_some());
         let found = || {
             database.find_map(|c| {
                 let nth = places.next(c);
@@ -577,9 +578,7 @@ impl Plan {
     }
 
     fn call_incomplete(&self, schema: &Schema, seeded: &SeededCall) -> Option<Divergence> {
-        let Call::Database { sql, params } = &seeded.call else {
-            return None;
-        };
+        let (sql, params) = postgres(&seeded.call)?;
         let words = words(sql);
         if !words.first().is_some_and(|w| READS.contains(&w.as_str())) {
             return None;
@@ -648,9 +647,7 @@ impl Plan {
         seeded: &SeededCall,
         summary: &str,
     ) -> Option<Divergence> {
-        let Call::Database { sql, params } = &seeded.call else {
-            return None;
-        };
+        let (sql, params) = postgres(&seeded.call)?;
         let result = seeded.result.get("ok").unwrap_or(&Value::Null);
         let origins = items(&result["origins"]);
         let rows = items(&result["rows"]).iter();
@@ -669,6 +666,15 @@ impl Plan {
                 "{summary}: {table}.{column} of a seeded row was never read, so it holds a default"
             )))
         })
+    }
+}
+
+/// The SQL and parameters of a Postgres call, the calls that the Postgres
+/// seed part reads.
+fn postgres(call: &Call) -> Option<(&str, &[Value])> {
+    match call.statement()? {
+        (System::Postgres, sql, params) => Some((sql, params)),
+        _ => None,
     }
 }
 

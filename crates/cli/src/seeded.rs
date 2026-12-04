@@ -105,25 +105,19 @@ fn with_machine_paths(
     file: &config::Seeded,
     (postgres, redis): (Option<OsString>, Option<OsString>),
 ) -> Result<config::Seeded, CliError> {
-    let checked = |name: &str, value: Option<OsString>, directory: bool| {
+    let checked = |name: &str, value: Option<OsString>, (fits, kind): (fn(&Path) -> bool, &str)| {
         let Some(path) = value.map(PathBuf::from) else {
             return Ok(None);
         };
-        let kind = if directory { "a directory" } else { "a file" };
-        let fits = if directory {
-            path.is_dir()
-        } else {
-            path.is_file()
-        };
-        if path.is_absolute() && fits {
+        if path.is_absolute() && fits(&path) {
             return Ok(Some(path));
         }
         let shown = path.display();
         let reason = format!("{name} must be the absolute path of {kind}, not \"{shown}\"");
         Err(CliError::Usage(reason))
     };
-    let postgres = checked(ENV_POSTGRES_BIN, postgres, true)?;
-    let redis = checked(ENV_REDIS_SERVER, redis, false)?;
+    let postgres = checked(ENV_POSTGRES_BIN, postgres, (Path::is_dir, "a directory"))?;
+    let redis = checked(ENV_REDIS_SERVER, redis, (Path::is_file, "a file"))?;
     Ok(config::Seeded {
         postgres: postgres.or_else(|| file.postgres.clone()),
         redis: redis.or_else(|| file.redis.clone()),
@@ -437,8 +431,7 @@ impl Servers {
     fn wait_ready(&self) -> Result<(), CliError> {
         let started = Instant::now();
         while started.elapsed() <= READY_TIMEOUT {
-            let redis_ready = || self.redis("PING\n").is_ok();
-            if self.initialized() && self.psql("postgres", "SELECT 1;").is_ok() && redis_ready() {
+            if self.initialized() && self.alive().is_ok() {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(200));

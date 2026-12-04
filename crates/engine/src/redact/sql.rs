@@ -290,7 +290,7 @@ fn list<'a>(tokens: &[Token<'a>], mut at: usize) -> Option<(Vec<Token<'a>>, usiz
 #[cfg(test)]
 mod tests {
     use reproit_record::config::{JsonPath, Redact};
-    use reproit_record::{Call, Effect, encode_capture};
+    use reproit_record::{Call, Effect, System, encode_capture};
     use serde_json::{Value, json};
 
     use super::super::{Redactor, is_masked};
@@ -453,6 +453,7 @@ mod tests {
             json!(30),
         ];
         let call = Call::Database {
+            system: System::Postgres,
             sql: sql.into(),
             params,
         };

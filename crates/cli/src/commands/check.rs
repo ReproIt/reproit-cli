@@ -161,15 +161,29 @@ pub type Decided = (Option<ReplayEnd>, Comparison, bool);
 /// database or cache call changed, for any strict verdict. A changed write in
 /// the prefix (a cache delete) leaves the target reading recorded state that
 /// the current code no longer makes, so even `still_fails` can be wrong.
+/// A changed call of a system with no seed part cannot be seeded.
 pub fn decide(replay: &Replay, capture: &Capture, force_seeded: bool) -> Result<Decided, CliError> {
     if !force_seeded {
         let (end, comparison, at_state) = replay.run(capture, None)?;
         if !at_state {
             return Ok((Some(end), comparison, false));
         }
+        if let Some(comparison) = unseedable(&end) {
+            return Ok((Some(end), comparison, true));
+        }
     }
     let (end, comparison) = seeded::check(replay, capture)?;
     Ok((end, comparison, true))
+}
+
+/// `unsupported` when strict replay stopped at a call of a system that has
+/// no seed part: seeded replay cannot run that call live.
+fn unseedable(end: &ReplayEnd) -> Option<Comparison> {
+    let call = &end.unrecorded()?.call;
+    let (system, ..) = call.statement().filter(|_| !call.runs_seeded())?;
+    let detail = format!("a {system} call changed, and seeded replay cannot seed {system}");
+    let verdict = Verdict::Unsupported;
+    Some(Comparison { verdict, detail })
 }
 
 /// `diverged` and `incomplete` always block, whatever `[check] block` says:
@@ -233,4 +247,39 @@ fn print_result(result: &CheckResult) {
 
 pub fn sandbox_label(sandboxed: bool) -> &'static str {
     if sandboxed { "" } else { " (unsandboxed)" }
+}
+
+#[cfg(test)]
+mod tests {
+    use reproit_engine::serve::{Divergence, Unrecorded};
+    use reproit_record::{Call, OperationId, System};
+
+    use super::*;
+
+    fn stopped_at(system: System) -> ReplayEnd {
+        let call = Call::Database {
+            system,
+            sql: "SELECT 1".into(),
+            params: Vec::new(),
+        };
+        let unrecorded = Unrecorded {
+            operation: OperationId::startup(),
+            call,
+            table: None,
+        };
+        let (reason, unrecorded) = ("changed".into(), Some(unrecorded));
+        ReplayEnd::Diverged(Divergence { reason, unrecorded })
+    }
+
+    #[test]
+    fn a_changed_call_of_a_system_with_no_seed_part_is_unsupported_seeded() {
+        let found = unseedable(&stopped_at(System::Mysql)).unwrap();
+        assert_eq!(found.verdict, Verdict::Unsupported);
+        assert!(
+            found.detail.contains("cannot seed mysql"),
+            "{}",
+            found.detail
+        );
+        assert_eq!(unseedable(&stopped_at(System::Postgres)), None);
+    }
 }

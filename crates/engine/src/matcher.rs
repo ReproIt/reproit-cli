@@ -34,7 +34,7 @@ impl Matcher {
         let slots = |operation: &Operation| {
             // Answered rows are seed state for seeded replay, not a result:
             // strict replay of that read diverges and goes to seeded replay.
-            let state = |e: &Effect| matches!(e.kind(), EffectKind::Database | EffectKind::Cache);
+            let state = |e: &Effect| e.call.statement().is_some();
             let effects = operation
                 .effects
                 .iter()
@@ -166,47 +166,30 @@ fn masked_match(recorded: &Effect, live: &Call) -> bool {
                 .collect::<Vec<_>>()
         })
     };
-    let rebuilt = match (&recorded.call, live) {
-        (Call::Database { params: masks, .. }, Call::Database { sql, params }) => {
-            let Some(params) = list(masks, params) else {
-                return false;
-            };
-            let sql = sql.clone();
-            Call::Database { sql, params }
-        }
-        (Call::Cache { args: masks, .. }, Call::Cache { command, args }) => {
-            let Some(args) = list(masks, args) else {
-                return false;
-            };
-            let command = command.clone();
-            Call::Cache { command, args }
-        }
+    let mut rebuilt = live.clone();
+    let adopted = match (&recorded.call, &mut rebuilt) {
         (
             Call::Http {
                 body: Body::Json { value: masks },
                 ..
             },
             Call::Http {
-                method,
-                url,
-                headers,
                 body: Body::Json { value },
+                ..
             },
-        ) => {
-            let Some(value) = with_recorded_masks(masks, value) else {
-                return false;
-            };
-            Call::Http {
-                method: method.clone(),
-                url: url.clone(),
-                headers: headers.clone(),
-                body: Body::Json { value },
-            }
+        ) => with_recorded_masks(masks, value).map(|adopted| *value = adopted),
+        (stored, rebuilt) => {
+            let masks = stored.statement().map(|(_, _, masks)| masks);
+            let values = live.statement().map(|(_, _, values)| values);
+            let params = masks.zip(values).and_then(|(m, v)| list(m, v));
+            params
+                .zip(rebuilt.params_mut())
+                .map(|(params, old)| *old = params)
         }
-        _ => return false,
     };
-    rebuilt.key() == recorded.call_key
+    adopted.is_some() && rebuilt.key() == recorded.call_key
 }
+
 /// The first field in which the closest unused recording of the same kind
 /// differs from `call`, so a divergence names the exact change.
 fn nearest_difference(call: &Call, slots: &[Slot]) -> String {
@@ -236,9 +219,11 @@ mod tests {
 
     use super::*;
     use crate::test_support::{capture_with, http_input};
+    use reproit_record::System;
 
     fn query(id: i64) -> Call {
         Call::Database {
+            system: System::Postgres,
             sql: "SELECT * FROM todos WHERE id = $1".into(),
             params: vec![json!(id)],
         }
@@ -431,6 +416,7 @@ mod tests {
     fn a_masked_parameter_matches_any_string() {
         let mask = "redacted-0123456789abcdef0123456789abcdef";
         let insert = |code: Value, n: i64| Call::Database {
+            system: System::Postgres,
             sql: "INSERT INTO t (reset_code, n) VALUES ($1, $2)".into(),
             params: vec![code, json!(n)],
         };
@@ -462,6 +448,7 @@ mod tests {
         const STAMP: u64 = 1_796_315_793_713;
         let mask = json!("redacted-0123456789abcdef0123456789abcdef");
         let insert = |at: Value, n: i64| Call::Database {
+            system: System::Postgres,
             sql: "INSERT INTO t (at, n) VALUES ($1, $2)".into(),
             params: vec![at, json!(n)],
         };

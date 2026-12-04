@@ -19,7 +19,7 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use reproit_record::Call;
+use reproit_record::{Call, System};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 pub use sqlx::Postgres;
@@ -114,6 +114,7 @@ impl PgPoolOptions {
     pub async fn connect(self, url: &str) -> Result<PgPool, Error> {
         let options = self.0;
         let call = || Call::Database {
+            system: System::Postgres,
             sql: "CONNECT".into(),
             params: Vec::new(),
         };
@@ -316,6 +317,7 @@ impl Query {
 
     async fn run(self, pool: &PgPool, want_rows: bool) -> Result<Value, Error> {
         let call = || Call::Database {
+            system: System::Postgres,
             sql: self.sql.clone(),
             params: self.params.iter().map(Param::to_json).collect(),
         };

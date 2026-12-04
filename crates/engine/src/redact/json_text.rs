@@ -373,7 +373,7 @@ impl<'a> Scanner<'a> {
 mod tests {
     use reproit_record::config::JsonPath;
     use reproit_record::limits::{JSON_TEXT_BYTES, JSON_TEXT_DEPTH};
-    use reproit_record::{Body, Call, Capture, Effect, encode_capture};
+    use reproit_record::{Body, Call, Capture, Effect, System, encode_capture};
     use serde::Serialize;
     use serde_json::{Value, json};
 
@@ -425,6 +425,7 @@ mod tests {
     #[test]
     fn a_field_rule_masks_a_value_inside_cached_json_text() {
         let select = Call::Database {
+            system: System::Postgres,
             sql: "SELECT id, name, price_cents, stock FROM mugs WHERE id = $1".into(),
             params: vec![json!(1)],
         };
@@ -465,6 +466,7 @@ mod tests {
         let text = "{ \"b\" : \"caf\\u00e9\",\n  \"name\" : \"Tom \\\"Big\\\" \\u00e9\", \"price\": 1200 }";
         let row = json!({"name": "Tom \"Big\" \u{e9}", "price": 1200});
         let select = Call::Database {
+            system: System::Postgres,
             sql: "SELECT name, price FROM t".into(),
             params: vec![],
         };
