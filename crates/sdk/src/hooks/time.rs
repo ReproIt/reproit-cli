@@ -76,9 +76,7 @@ impl Instant {
 
 /// Waits for `duration`. In replay it returns at once.
 pub async fn sleep(duration: Duration) {
-    let call = || Call::Timer {
-        delay_ms: u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
-    };
+    let call = || timer_call(duration);
     if mode::outside_operation_in_replay() {
         tokio::time::sleep(duration).await;
         return;
@@ -110,9 +108,7 @@ pub struct Elapsed;
 /// Runs `future` with a deadline. In replay the recorded result decides:
 /// when the deadline passed in record mode, the future does not run.
 pub async fn timeout<F: Future>(duration: Duration, future: F) -> Result<F::Output, Elapsed> {
-    let call = || Call::Timer {
-        delay_ms: u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
-    };
+    let call = || timer_call(duration);
     if !mode::outside_operation_in_replay()
         && let Some(found) = mode::replay_lookup(&call())
     {
@@ -187,6 +183,11 @@ fn nanos_since(time: SystemTime, earlier: SystemTime) -> u64 {
     time.duration_since(earlier).map_or(0, |elapsed| {
         u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
     })
+}
+
+fn timer_call(duration: Duration) -> Call {
+    let delay_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+    Call::Timer { delay_ms }
 }
 
 fn as_u64(value: &Value) -> u64 {

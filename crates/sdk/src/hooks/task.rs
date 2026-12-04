@@ -14,7 +14,7 @@ use std::pin::Pin;
 use std::sync::{Arc, LazyLock, RwLock};
 
 use futures_util::FutureExt as _;
-use reproit_record::{Body, Call, ErrorIdentity, Input, OperationId, Outcome};
+use reproit_record::{Body, Call, Input, OperationId, Outcome};
 use serde_json::{Value, json};
 
 use crate::mode::{self, Mode, OPERATION, OpContext};
@@ -53,7 +53,8 @@ where
     tokio::spawn(async move {
         let result = scoped.await;
         if let Some(recorder) = mode::recorder() {
-            let outcome = finished(&child, result.is_ok());
+            let panicked = result.is_err().then(|| "the task panicked".to_owned());
+            let outcome = job_outcome(&child, panicked);
             mode::guarded(|| recorder.end(&child.id, outcome));
         }
         match result {
@@ -164,22 +165,8 @@ pub(crate) async fn run_job_operation(
 }
 
 fn job_outcome(context: &OpContext, error: Option<String>) -> Outcome {
-    let identity = context.failure().or_else(|| {
-        error.map(|message| ErrorIdentity {
-            error_type: "job_error".into(),
-            frame: String::new(),
-            route: context.name.clone(),
-            function: String::new(),
-            message,
-        })
-    });
+    let error = error.map(|message| context.error("job_error", None, message));
+    let identity = context.failure().or(error);
     let status = if identity.is_some() { 500 } else { 200 };
     Outcome::new(status, Vec::new(), Body::Empty, identity)
-}
-
-fn finished(context: &OpContext, completed: bool) -> Outcome {
-    job_outcome(
-        context,
-        (!completed).then(|| "the task panicked".to_owned()),
-    )
 }

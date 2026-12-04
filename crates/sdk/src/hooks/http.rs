@@ -51,10 +51,7 @@ impl Response {
     }
 
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
+        find(&self.headers, name)
     }
 
     pub fn into_bytes(self) -> Vec<u8> {
@@ -143,11 +140,7 @@ impl Client {
                 .bytes()
                 .await
                 .map_err(|error| json!(error.to_string()))?;
-            let body = Body::capture(
-                &bytes,
-                find(&headers, "content-type").as_deref(),
-                BODY_BYTES,
-            );
+            let body = Body::capture(&bytes, find(&headers, "content-type"), BODY_BYTES);
             if body.is_digest_only() {
                 mode::mark_incomplete("an outbound response body is above its limit");
             }
@@ -251,12 +244,12 @@ fn call_of(request: &reqwest::Request) -> Call {
         .body()
         .and_then(reqwest::Body::as_bytes)
         .unwrap_or_default();
-    let content_type = find(&headers, "content-type");
+    let body = Body::capture(bytes, find(&headers, "content-type"), BODY_BYTES);
     Call::Http {
         method: request.method().to_string(),
         url: request.url().to_string(),
         headers,
-        body: Body::capture(bytes, content_type.as_deref(), BODY_BYTES),
+        body,
     }
 }
 
@@ -279,23 +272,16 @@ fn response_of(result: &Value) -> Response {
     }
 }
 
+/// Sorted, so the call key does not depend on header order.
 fn header_pairs(headers: &reqwest::header::HeaderMap) -> Vec<(String, String)> {
-    let mut pairs: Vec<(String, String)> = headers
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_owned(),
-                String::from_utf8_lossy(value.as_bytes()).into_owned(),
-            )
-        })
-        .collect();
+    let mut pairs = crate::layer::header_pairs(headers);
     pairs.sort();
     pairs
 }
 
-fn find(headers: &[(String, String)], name: &str) -> Option<String> {
+fn find<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     headers
         .iter()
         .find(|(key, _)| key.eq_ignore_ascii_case(name))
-        .map(|(_, value)| value.clone())
+        .map(|(_, value)| value.as_str())
 }

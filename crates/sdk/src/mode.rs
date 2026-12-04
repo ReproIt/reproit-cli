@@ -158,6 +158,24 @@ impl OpContext {
             guard.get_or_insert(identity);
         }
     }
+
+    /// An error of this operation. `at` is the app's file and line, if known.
+    pub(crate) fn error(
+        &self,
+        error_type: impl Into<String>,
+        at: Option<(&str, u32)>,
+        message: String,
+    ) -> ErrorIdentity {
+        ErrorIdentity {
+            error_type: error_type.into(),
+            frame: at.map(|(file, line)| frame(file, line)).unwrap_or_default(),
+            route: self.name.clone(),
+            function: at
+                .map(|(file, line)| function_at(file, line))
+                .unwrap_or_default(),
+            message,
+        }
+    }
 }
 
 tokio::task_local! {
@@ -346,25 +364,7 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<Value, Value>>,
 {
-    match (RUNTIME.get(), current()) {
-        (Some(Runtime::Replay(client)), context) => {
-            let call = call();
-            if !runs_live(seeded().is_some(), &call) {
-                return replay(client, context, &call);
-            }
-            wait_turn(client, context.as_deref(), &call).await?;
-            let result = live().await;
-            report_seeded(client, context.as_deref(), &call, &result)?;
-            result.map_err(HookError::Failed)
-        }
-        (Some(Runtime::Record(recorder)), Some(context)) if context.sampled => {
-            let call = call();
-            let result = live().await;
-            record(recorder, &context, call, &result);
-            result.map_err(HookError::Failed)
-        }
-        _ => live().await.map_err(HookError::Failed),
-    }
+    run_effect(call, live, |value| value, |value| value, |value| value).await
 }
 
 /// `effect` for a call whose live result for the app differs from what is
@@ -379,25 +379,50 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<(Value, T), Value>>,
 {
-    match (RUNTIME.get(), current()) {
+    run_effect(
+        call,
+        live,
+        |(value, _)| value,
+        |(_, app)| app,
+        from_recorded,
+    )
+    .await
+}
+
+/// The body of `effect` and `effect_with`. `stored_part` borrows the recorded
+/// part of a live result, so nothing is cloned when the call is not recorded.
+async fn run_effect<R, T, F, Fut>(
+    call: impl FnOnce() -> Call,
+    live: F,
+    stored_part: impl Fn(&R) -> &Value,
+    app: impl FnOnce(R) -> T,
+    from_recorded: impl FnOnce(Value) -> T,
+) -> Result<T, HookError>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<R, Value>>,
+{
+    let result = match (RUNTIME.get(), current()) {
         (Some(Runtime::Replay(client)), context) => {
             let call = call();
             if !runs_live(seeded().is_some(), &call) {
                 return replay(client, context, &call).map(from_recorded);
             }
             wait_turn(client, context.as_deref(), &call).await?;
-            let outcome = live().await;
-            report_seeded(client, context.as_deref(), &call, &recorded_part(&outcome))?;
-            outcome.map(|(_, app)| app).map_err(HookError::Failed)
+            let result = live().await;
+            let wire = result.as_ref().map(&stored_part);
+            report_seeded(client, context.as_deref(), &call, wire)?;
+            result
         }
         (Some(Runtime::Record(recorder)), Some(context)) if context.sampled => {
             let call = call();
-            let outcome = live().await;
-            record(recorder, &context, call, &recorded_part(&outcome));
-            outcome.map(|(_, app)| app).map_err(HookError::Failed)
+            let result = live().await;
+            record(recorder, &context, call, result.as_ref().map(&stored_part));
+            result
         }
-        _ => live().await.map(|(_, app)| app).map_err(HookError::Failed),
-    }
+        _ => live().await,
+    };
+    result.map(app).map_err(HookError::Failed)
 }
 
 /// Marks the current operation incomplete in record mode.
@@ -420,7 +445,7 @@ pub(crate) fn effect_sync(
         (Some(Runtime::Record(recorder)), Some(context)) if context.sampled => {
             let call = call();
             let result = live();
-            record(recorder, &context, call, &result);
+            record(recorder, &context, call, result.as_ref());
             result.map_err(HookError::Failed)
         }
         _ => live().map_err(HookError::Failed),
@@ -433,22 +458,15 @@ pub(crate) fn outside_operation_in_replay() -> bool {
     matches!(RUNTIME.get(), Some(Runtime::Replay(_))) && current().is_none()
 }
 
-fn recorded_part<T>(outcome: &Result<(Value, T), Value>) -> Result<Value, Value> {
-    outcome
-        .as_ref()
-        .map(|(value, _)| value.clone())
-        .map_err(Clone::clone)
-}
-
 /// The stored form of a result, in a capture and in a seeded message.
-fn wire(result: &Result<Value, Value>) -> Value {
+fn wire(result: Result<&Value, &Value>) -> Value {
     match result {
         Ok(value) => json!({ "ok": value }),
         Err(error) => json!({ "error": error }),
     }
 }
 
-fn record(recorder: &Recorder, context: &OpContext, call: Call, result: &Result<Value, Value>) {
+fn record(recorder: &Recorder, context: &OpContext, call: Call, result: Result<&Value, &Value>) {
     let wire = wire(result);
     guarded(|| recorder.effect(&context.id, call, wire));
 }
@@ -465,10 +483,8 @@ async fn wait_turn(
         return Ok(());
     };
     let operation = context.id.clone();
-    let turn = tokio::task::spawn_blocking(move || client.turn(&operation)).await;
-    match turn {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(error)) => Err(HookError::Diverged(error.to_string())),
+    match tokio::task::spawn_blocking(move || client.turn(&operation)).await {
+        Ok(turn) => turn.map_err(|error| HookError::Diverged(error.to_string())),
         Err(error) => Err(HookError::Diverged(error.to_string())),
     }
 }
@@ -480,7 +496,7 @@ fn report_seeded(
     client: &ReplayClient,
     context: Option<&OpContext>,
     call: &Call,
-    result: &Result<Value, Value>,
+    result: Result<&Value, &Value>,
 ) -> Result<(), HookError> {
     let Some(context) = context else {
         return Ok(());
@@ -496,12 +512,8 @@ fn replay(
     context: Option<Arc<OpContext>>,
     call: &Call,
 ) -> Result<Value, HookError> {
-    let Some(context) = context else {
-        return Err(HookError::Diverged(format!(
-            "{} outside any operation",
-            call.summary()
-        )));
-    };
+    let outside = || HookError::Diverged(format!("{} outside any operation", call.summary()));
+    let context = context.ok_or_else(outside)?;
     ask(client, &context, call).map(|(_, value)| value)
 }
 
@@ -524,19 +536,14 @@ fn ask(client: &ReplayClient, context: &OpContext, call: &Call) -> Result<(u32, 
             ReplayError::Diverged(reason) => HookError::Diverged(reason),
             ReplayError::Serve(error) => HookError::Diverged(error.to_string()),
         })?;
+    let bad = || HookError::Diverged(format!("{}: bad recording", call.summary()));
     let Value::Object(mut wire) = wire else {
-        return Err(HookError::Diverged(format!(
-            "{}: bad recording",
-            call.summary()
-        )));
+        return Err(bad());
     };
     match (wire.remove("ok"), wire.remove("error")) {
         (Some(value), _) => Ok((position, value)),
         (None, Some(error)) => Err(HookError::Failed(error)),
-        (None, None) => Err(HookError::Diverged(format!(
-            "{}: bad recording",
-            call.summary()
-        ))),
+        (None, None) => Err(bad()),
     }
 }
 
@@ -546,13 +553,8 @@ fn ask(client: &ReplayClient, context: &OpContext, call: &Call) -> Result<(u32, 
 pub fn fail(message: &str) {
     let location = Location::caller();
     if let Some(context) = current() {
-        context.set_failure(ErrorIdentity {
-            error_type: "assertion".into(),
-            frame: frame(location.file(), location.line()),
-            route: context.name.clone(),
-            function: function_at(location.file(), location.line()),
-            message: message.chars().take(1_000).collect(),
-        });
+        let at = Some((location.file(), location.line()));
+        context.set_failure(context.error("assertion", at, message.chars().take(1_000).collect()));
     }
 }
 
@@ -563,13 +565,7 @@ pub(crate) fn error_log(file: &str, line: u32, message: &str) {
         return;
     }
     if let Some(context) = current() {
-        context.set_failure(ErrorIdentity {
-            error_type: "error_log".into(),
-            frame: frame(file, line),
-            route: context.name.clone(),
-            function: function_at(file, line),
-            message: message.to_owned(),
-        });
+        context.set_failure(context.error("error_log", Some((file, line)), message.to_owned()));
     }
 }
 
@@ -579,24 +575,14 @@ fn install_panic_hook() {
         if !IN_SDK.with(std::cell::Cell::get)
             && let Some(context) = current()
         {
-            let location = info.location();
-            let frame = location
-                .map(|l| frame(l.file(), l.line()))
-                .unwrap_or_default();
-            let function = (location.map(|l| function_at(l.file(), l.line()))).unwrap_or_default();
+            let at = info.location().map(|l| (l.file(), l.line()));
             let message = info
                 .payload()
                 .downcast_ref::<&str>()
                 .map(|text| (*text).to_owned())
                 .or_else(|| info.payload().downcast_ref::<String>().cloned())
                 .unwrap_or_default();
-            let identity = ErrorIdentity {
-                error_type: "panic".into(),
-                frame,
-                route: context.name.clone(),
-                function,
-                message: message.chars().take(1_000).collect(),
-            };
+            let identity = context.error("panic", at, message.chars().take(1_000).collect());
             // The panic may abort the process (`panic = "abort"`, or a panic
             // that cannot unwind), so the journal gets it before the hook
             // returns.
