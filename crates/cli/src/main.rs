@@ -1,9 +1,5 @@
-//! The `reproit` command.
-//!
-//! Flow: `config` finds the project, `sink` reads captures, `app` builds the
-//! user app and replays a capture inside the `sandbox`, and each command in
-//! `commands` combines them. Every command prints machine-readable output
-//! with `--json`.
+//! The `reproit` command: `config` finds the project, `sink` reads captures,
+//! `app` replays a capture in the `sandbox`, and `commands` combine them.
 
 mod answer;
 mod app;

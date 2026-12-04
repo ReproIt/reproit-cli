@@ -1,15 +1,9 @@
-//! Seeded replay (decisions 94 to 97). Strict replay cannot prove a fix that
-//! changes a database or cache call. Seeded replay runs the code against a
-//! real temporary Postgres and Redis that hold what the capture read. Every
-//! other call still comes from the recording.
-//!
-//! Flow: start the servers (Docker or Podman, else the `[seeded]` binaries).
-//! Each run gets a new database and an empty Redis. The app starts in the
-//! sandbox and reaches the servers only through relays on Unix sockets in
-//! the replay directory. After its startup the CLI writes the recorded state,
-//! then runs the operations, the ones that overlapped at the same time. A
-//! capture with overlap runs `SEEDED_RUNS` times, and each run after the
-//! first moves the calls whose live result differed (`Turns`, decision 178).
+//! Seeded replay (decisions 94 to 97): the code runs against a real temporary
+//! Postgres and Redis that hold what the capture read, and every other call
+//! comes from the recording. The app reaches the servers only through relays
+//! on Unix sockets in the replay directory. A capture with overlap runs
+//! `SEEDED_RUNS` times, and each later run moves the calls whose live result
+//! differed (`Turns`, decision 178).
 
 use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
@@ -29,18 +23,23 @@ use reproit_engine::turns::Turns;
 use reproit_record::limits::{SEEDED_RUNS, SEEDED_TIME};
 use reproit_record::{Capture, OperationId, Verdict, config};
 
+use crate::answer;
 use crate::app::{self, Replay};
 use crate::error::CliError;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
-/// The major version for a capture that does not name one.
 const DEFAULT_MAJOR: u64 = 17;
 /// A temporary database needs no durability, and replay runs faster without.
 const POSTGRES_FAST: &str = "-c fsync=off -c synchronous_commit=off -c full_page_writes=off";
-/// `redis-server` without persistence.
 const REDIS_ARGS: [&str; 4] = ["--save", "", "--appendonly", "no"];
+/// The database that `[seeded] migrate` fills once and each run copies.
+const TEMPLATE: &str = "seed_template";
+const STALLED: &str = "seeded replay could not keep the recorded order of the overlapping requests";
+/// The `[seeded]` binaries of this machine take the place of the values in
+/// the committed `reproit.toml` (decision 186).
+pub const ENV_POSTGRES_BIN: &str = "REPROIT_SEEDED_POSTGRES_BIN";
+pub const ENV_REDIS_SERVER: &str = "REPROIT_SEEDED_REDIS_SERVER";
 
-/// The verdict of seeded replay, with the end of the last run.
 pub fn check(
     replay: &Replay,
     capture: &Capture,
@@ -51,14 +50,15 @@ pub fn check(
     }
     let recorded = Recorded::of(capture);
     let major = recorded.major.unwrap_or(DEFAULT_MAJOR);
-    let machine = std::env::var_os(ENV_POSTGRES_BIN);
-    let machine = (machine, std::env::var_os(ENV_REDIS_SERVER));
+    let machine = (
+        std::env::var_os(ENV_POSTGRES_BIN),
+        std::env::var_os(ENV_REDIS_SERVER),
+    );
     // A machine that names its binaries means them, also where Docker runs
     // but cannot serve the CLI (a CLI in a container with the host socket).
     let containers = machine.0.is_none() && machine.1.is_none();
     let seeded = with_machine_paths(&replay.project.config.seeded, machine)?;
     let servers = Servers::start(&seeded, major, containers)?;
-    // The schema command runs once, into the template every run copies.
     servers.psql("postgres", &format!("CREATE DATABASE {TEMPLATE};"))?;
     if let Some(command) = &replay.project.config.seeded.migrate {
         let mut migrate = app::shell(replay.project, command);
@@ -91,16 +91,8 @@ pub fn check(
     Ok((Some(end), Comparison { detail, ..last }))
 }
 
-/// The `[seeded]` binaries of one machine. CI and a developer's machine
-/// keep them in other places, so these take the place of the values in the
-/// committed `reproit.toml` (decision 186).
-pub const ENV_POSTGRES_BIN: &str = "REPROIT_SEEDED_POSTGRES_BIN";
-pub const ENV_REDIS_SERVER: &str = "REPROIT_SEEDED_REDIS_SERVER";
-
-/// `file` with the paths that `ENV_POSTGRES_BIN` and `ENV_REDIS_SERVER`
-/// give, as (Postgres, Redis). A value must be an absolute path to a
-/// directory (Postgres) or a file (Redis). An empty or wrong value is an
-/// error, never a silent fallback to the file.
+/// `file` with the machine paths (Postgres, Redis). An empty or wrong value
+/// is an error, never a silent fallback to the file.
 fn with_machine_paths(
     file: &config::Seeded,
     (postgres, redis): (Option<OsString>, Option<OsString>),
@@ -124,9 +116,6 @@ fn with_machine_paths(
         migrate: file.migrate.clone(),
     })
 }
-
-/// The database that `[seeded] migrate` fills once and each run copies.
-const TEMPLATE: &str = "seed_template";
 
 fn verdict(verdict: Verdict, detail: String) -> Comparison {
     Comparison { verdict, detail }
@@ -162,19 +151,14 @@ fn one_run(
         fault: None,
     };
     let (end, comparison, _) = replay.run(capture, Some(&mut run))?;
-    let Run {
-        seeded,
-        calls,
-        fault,
-        ..
-    } = run;
+    let calls = run.calls;
     // The app sees a failed server as an error of its own, so the verdict
     // would be about the code. Check the servers before any verdict.
-    if let Some(cause) = outage(fault, servers.alive(), &calls.calls) {
+    if let Some(cause) = outage(run.fault, servers.alive(), &calls.calls) {
         return Err(CliError::Replay(cause));
     }
     turns.learn(&calls.calls);
-    let incomplete = match seeded {
+    let incomplete = match run.seeded {
         Some(Err(reason)) => return Err(CliError::Replay(format!("seeded replay: {reason}"))),
         _ if calls.overflow => Some("the replay made more live calls than the seeded limit".into()),
         Some(Ok((schema, plan))) => plan.incomplete(&schema, &calls.calls),
@@ -187,16 +171,17 @@ fn one_run(
         .stalled
         .filter(|_| matches!(v, Verdict::Fixed | Verdict::Same));
     let (end, comparison) = match (incomplete.filter(|_| !decided), stalled) {
+        (Some(found), _) if found.unrecorded.is_none() => {
+            (end, verdict(Verdict::Incomplete, found.reason))
+        }
         // The end names the read where seeded replay stopped, so the output
         // can print the `--answer` command for it.
         (Some(found), _) => {
             let detail = found.reason.clone();
-            let end = if found.unrecorded.is_some() {
-                ReplayEnd::Diverged(found)
-            } else {
-                end
-            };
-            (end, verdict(Verdict::Incomplete, detail))
+            (
+                ReplayEnd::Diverged(found),
+                verdict(Verdict::Incomplete, detail),
+            )
         }
         (None, Some(id)) => (end, verdict(Verdict::Diverged, format!("{STALLED} ({id})"))),
         (None, None) => (end, comparison),
@@ -205,9 +190,7 @@ fn one_run(
 }
 
 /// Why a seeded run proves nothing about the code, when its servers or the
-/// connections to them failed (decision 183): a relay could not reach a
-/// server, a server stopped answering, or a live call failed on its
-/// connection.
+/// connections to them failed (decision 183).
 fn outage(
     relay_fault: Option<String>,
     alive: Result<(), CliError>,
@@ -243,11 +226,7 @@ fn name_first_left(
     if at(stop) == at(left.unrecorded.as_ref()) {
         return (end, comparison);
     }
-    let held = |u: &Unrecorded| {
-        let key = u.call.key();
-        let mut effects = capture.operations().flat_map(|op| &op.effects);
-        effects.any(|e| e.call_key == key)
-    };
+    let held = |u: &Unrecorded| answer::recorded_in(capture, &u.call.key()).is_some();
     let (detail, reason) = (&comparison.detail, &left.reason);
     comparison.detail = format!("{detail}\nreplay first left the recording at {reason}");
     if stop.is_none_or(held) {
@@ -256,28 +235,24 @@ fn name_first_left(
     (end, comparison)
 }
 
-const STALLED: &str = "seeded replay could not keep the recorded order of the overlapping requests";
-
 /// One seeded run (decisions 94 and 95): what a replay needs besides the
-/// recording. The relays, then the state it wrote and saw.
+/// recording.
 pub struct Run<'a> {
     servers: &'a Servers,
     recorded: &'a Recorded,
     database: String,
     #[cfg(unix)]
     relays: Vec<relay::Relay>,
-    /// What `seed` wrote, or why it failed.
     seeded: Option<Result<(Schema, Plan), String>>,
     calls: SeededCalls,
-    /// The order of the live state calls in this run (`Turns::order`).
-    order: Vec<(OperationId, usize)>,
+    /// The order of the live state calls in this run.
+    pub order: Vec<(OperationId, usize)>,
     /// The first failure of a relay to reach a server.
     fault: Option<String>,
 }
 
 impl Run<'_> {
-    /// Starts the relays to the servers in the replay directory, and gives
-    /// the app's seeded environment.
+    /// Starts the relays and gives the app's seeded environment.
     pub fn prepare(&mut self, dir: &Path) -> Result<Vec<(&'static str, String)>, String> {
         let postgres = dir.join("pg");
         std::fs::create_dir(&postgres).map_err(|e| e.to_string())?;
@@ -322,11 +297,6 @@ impl Run<'_> {
         result
     }
 
-    /// The order of the live state calls in this run.
-    pub fn order(&self) -> Vec<(OperationId, usize)> {
-        self.order.clone()
-    }
-
     /// Takes the live calls of the replay when it ends.
     pub fn finish(&mut self, calls: SeededCalls) {
         self.calls = calls;
@@ -345,22 +315,20 @@ pub enum Address {
     Tcp(String),
 }
 
-enum Hosted {
-    /// `docker` or `podman`, with the Postgres and Redis container names.
-    Containers(String, [String; 2]),
-    /// The `[seeded]` server processes, and `pg_ctl stop`: a killed Postgres
-    /// keeps its shared memory, and macOS allows only 32 segments.
-    Local(Vec<Child>, Command),
-}
-
 /// The temporary Postgres and Redis. Dropping them stops them.
 struct Servers {
-    hosted: Hosted,
     postgres: Address,
     redis: Address,
     /// The `psql` and `redis-cli` command lines that reach the servers.
     psql_command: Vec<OsString>,
     redis_command: Vec<OsString>,
+    /// Containers: the `logs` command of the Postgres container.
+    logs_command: Option<Vec<OsString>>,
+    /// `rm -f` of the containers, or `pg_ctl stop`: a killed Postgres keeps
+    /// its shared memory, and macOS allows only 32 segments.
+    stop_command: Command,
+    /// The local server processes.
+    processes: Vec<Child>,
     _dir: tempfile::TempDir,
 }
 
@@ -408,13 +376,11 @@ impl Servers {
         }
     }
 
-    /// `Ok` when both servers still answer.
     fn alive(&self) -> Result<(), CliError> {
-        let postgres = self.psql("postgres", "SELECT 1;");
-        let postgres = postgres.map_err(|e| CliError::Replay(format!("Postgres: {e}")));
-        postgres?;
-        let redis = self.redis("PING\n");
-        redis.map_err(|e| CliError::Replay(format!("Redis: {e}")))
+        let failed = |server: &str, e: CliError| CliError::Replay(format!("{server}: {e}"));
+        self.psql("postgres", "SELECT 1;")
+            .map_err(|e| failed("Postgres", e))?;
+        self.redis("PING\n").map_err(|e| failed("Redis", e))
     }
 
     /// A `DATABASE_URL` for `[seeded] migrate`.
@@ -444,10 +410,10 @@ impl Servers {
     /// The image's first start runs a temporary server, then the real one:
     /// each logs that it is ready.
     fn initialized(&self) -> bool {
-        let Hosted::Containers(tool, names) = &self.hosted else {
+        let Some(logs) = &self.logs_command else {
             return true;
         };
-        let logs = Command::new(tool).arg("logs").arg(&names[0]).output();
+        let logs = Command::new(&logs[0]).args(&logs[1..]).output();
         logs.is_ok_and(|logs| {
             let text =
                 String::from_utf8_lossy(&logs.stderr) + String::from_utf8_lossy(&logs.stdout);
@@ -458,17 +424,9 @@ impl Servers {
 
     /// Stops the servers and gives how each local process ended.
     fn stop(&mut self) -> Vec<std::process::ExitStatus> {
+        let _ = output(&mut self.stop_command, "", "stop");
         let end = |mut child: Child| (child.kill(), child.wait()).1.ok();
-        match &mut self.hosted {
-            Hosted::Containers(tool, names) => {
-                let _ = output(Command::new(tool).args(["rm", "-f"]).args(names), "", "rm");
-                Vec::new()
-            }
-            Hosted::Local(processes, stop_postgres) => {
-                let _ = output(stop_postgres, "", "pg_ctl");
-                processes.drain(..).filter_map(end).collect()
-            }
-        }
+        self.processes.drain(..).filter_map(end).collect()
     }
 }
 
@@ -491,11 +449,15 @@ fn run_containers(tool: &str, major: u64, dir: tempfile::TempDir) -> Result<Serv
         redis_command.extend(argv(&["-s", "/sock/redis.sock"]));
     }
     let root = dir.path().to_owned();
+    let mut stop_command = Command::new(tool);
+    stop_command.args(["rm", "-f"]).args(&names);
     // Built first, so an error below still removes the containers.
     let mut servers = Servers {
         psql_command: exec(&names[0], "psql"),
         redis_command,
-        hosted: Hosted::Containers(tool.to_owned(), names),
+        logs_command: Some(argv(&[tool, "logs", names[0].as_str()])),
+        stop_command,
+        processes: Vec::new(),
         postgres: Address::Unix(PathBuf::new()),
         redis: Address::Unix(PathBuf::new()),
         _dir: dir,
@@ -576,11 +538,15 @@ fn local(bin: &Path, redis_server: &Path, dir: tempfile::TempDir) -> Result<Serv
     let postgres = postgres.stdout(out).stderr(err).spawn();
     let mut processes = vec![postgres.map_err(|e| CliError::Replay(format!("postgres: {e}")))?];
     let redis = redis.spawn().map(|redis| processes.push(redis));
-    let mut stop = Command::new(bin.join("pg_ctl"));
-    stop.args(["stop", "-m", "fast", "-w", "-D"]).arg(&data);
+    let mut stop_command = Command::new(bin.join("pg_ctl"));
+    stop_command
+        .args(["stop", "-m", "fast", "-w", "-D"])
+        .arg(&data);
     let (psql, redis_cli) = (bin.join("psql"), redis_server.with_file_name("redis-cli"));
     let servers = Servers {
-        hosted: Hosted::Local(processes, stop),
+        logs_command: None,
+        stop_command,
+        processes,
         postgres: Address::Unix(path.join(".s.PGSQL.5432")),
         redis: Address::Unix(socket.clone()),
         psql_command: argv(&[psql.as_os_str(), "-h".as_ref(), path.as_os_str()]),
@@ -634,16 +600,13 @@ mod relay {
     pub const RELAYED: usize = 64;
 
     /// The first failure on the way to a server, shared by the relay
-    /// threads. The app sees such a failure as an error of its own, so the
-    /// run must report it apart (decision 183).
-    #[derive(Clone, Default)]
-    pub struct Fault(Arc<Mutex<Option<String>>>);
+    /// threads. The app sees it as an error of its own, so the run must
+    /// report it apart (decision 183).
+    type Fault = Arc<Mutex<Option<String>>>;
 
-    impl Fault {
-        fn record(&self, text: String) {
-            if let Ok(mut slot) = self.0.lock() {
-                slot.get_or_insert(text);
-            }
+    fn record(fault: &Fault, text: String) {
+        if let Ok(mut slot) = fault.lock() {
+            slot.get_or_insert(text);
         }
     }
 
@@ -670,18 +633,24 @@ mod relay {
                         Ok((client, _)) if active.load(Ordering::Relaxed) < 2 * RELAYED => {
                             let _ = client.set_nonblocking(false);
                             if let Err(error) = pipe(client, &to, &active, &found, &server) {
-                                found.record(format!("cannot reach the seeded {server}: {error}"));
+                                record(
+                                    &found,
+                                    format!("cannot reach the seeded {server}: {error}"),
+                                );
                             }
                         }
-                        Ok(_) => found.record(format!(
-                            "the app opened more than {RELAYED} connections to the seeded \
+                        Ok(_) => record(
+                            &found,
+                            format!(
+                                "the app opened more than {RELAYED} connections to the seeded \
                              {server} at once"
-                        )),
+                            ),
+                        ),
                         Err(error) if error.kind() == ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(5));
                         }
                         Err(error) => {
-                            found.record(format!("the relay to the seeded {server}: {error}"));
+                            record(&found, format!("the relay to the seeded {server}: {error}"));
                             return;
                         }
                     }
@@ -697,7 +666,7 @@ mod relay {
 
         /// The first failure on the way to the server, if any.
         pub fn fault(&self) -> Option<String> {
-            self.fault.0.lock().ok()?.clone()
+            self.fault.lock().ok()?.clone()
         }
     }
 
@@ -752,7 +721,10 @@ mod relay {
                     Err(error) if error.kind() == ErrorKind::Interrupted => continue,
                     Err(error) => {
                         if let Some((fault, name)) = &server {
-                            fault.record(format!("the seeded {name} broke a connection: {error}"));
+                            record(
+                                fault,
+                                format!("the seeded {name} broke a connection: {error}"),
+                            );
                         }
                         break;
                     }

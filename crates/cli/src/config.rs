@@ -1,5 +1,4 @@
-//! The project: the directory that holds `reproit.toml`, its config, and the
-//! places where captures and kept checks live.
+//! The project: the directory that holds `reproit.toml`, and its config.
 
 use std::path::PathBuf;
 
@@ -37,11 +36,12 @@ impl Project {
     }
 
     pub fn start_argv(&self) -> Result<Vec<String>, CliError> {
-        let argv = self.config.app.start_argv();
-        argv.map_err(|e| CliError::Config(e.to_string()))
+        self.config
+            .app
+            .start_argv()
+            .map_err(|e| CliError::Config(e.to_string()))
     }
 
-    /// The configured sink, or `.reproit/` when there is none.
     pub fn store(&self) -> Result<Store, CliError> {
         Ok(Store::open(self.config.sink.as_ref(), &self.root)?)
     }

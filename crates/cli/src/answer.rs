@@ -1,11 +1,7 @@
-//! Answers for calls that have no recording (decision 178).
-//!
-//! When replay stops at a call that the capture does not hold, `check`,
-//! `keep`, and `fix` name the call and print the `--answer` flag that fills
-//! it in. The developer writes only the result. An
-//! answer is checked against the call kind, is used only for its call key,
-//! and never replaces a recorded call. Each answered effect is marked, so
-//! every verdict of the check names the calls that the fix assumed.
+//! Answers for calls that have no recording (decision 178). An answer is
+//! checked against the call kind, is used only for its call key, and never
+//! replaces a recorded call. Each answered effect is marked, so every verdict
+//! names the calls that the fix assumed.
 
 use std::io::Read as _;
 use std::path::PathBuf;
@@ -84,7 +80,6 @@ impl Stop {
         })
     }
 
-    /// The lines of `stop` that follow a message.
     pub fn after(stop: Option<&Stop>) -> String {
         stop.map(|stop| format!("\n{}", stop.lines().join("\n")))
             .unwrap_or_default()
@@ -171,7 +166,7 @@ pub fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-/// One `--answer <call_key> <file>`, read and not yet used.
+/// One `--answer <call_key> <file>`.
 pub struct Answer {
     pub call_key: String,
     pub file: PathBuf,
@@ -286,7 +281,7 @@ fn refuse_recorded(capture: &Capture, call_key: &str) -> Result<(), CliError> {
     }
 }
 
-fn recorded_in(capture: &Capture, call_key: &str) -> Option<String> {
+pub fn recorded_in(capture: &Capture, call_key: &str) -> Option<String> {
     let mut operations = capture.operations();
     let holds = |op: &&reproit_record::Operation| op.effects.iter().any(|e| e.call_key == call_key);
     operations.find(holds).map(|op| op.id.to_string())

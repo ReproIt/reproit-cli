@@ -1,7 +1,5 @@
-//! Reads captures: kept checks from `reproit/kept/`, and raw captures from
-//! the configured sink or `.reproit/`. A raw capture is under `captures/`, or
-//! under `triaged/`, where triage put the failures of open groups before
-//! step 14. Old captures there stay readable and removable.
+//! Reads kept checks from `reproit/kept/` and raw captures from the sink.
+//! Raw captures that triage put under `triaged/` stay readable and removable.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -61,7 +59,6 @@ pub fn kept(project: &Project) -> Result<Vec<(PathBuf, Capture)>, CliError> {
     Ok(checks)
 }
 
-/// The `.json` files in `reproit/kept/`.
 pub fn kept_paths(project: &Project) -> Result<Vec<PathBuf>, CliError> {
     let dir = project.kept_dir();
     let entries = match std::fs::read_dir(&dir) {
@@ -75,10 +72,8 @@ pub fn kept_paths(project: &Project) -> Result<Vec<PathBuf>, CliError> {
         .collect())
 }
 
-/// Where raw captures are stored.
 pub const PREFIXES: [&str; 2] = ["captures/", "triaged/"];
 
-/// The key and bytes of a raw capture.
 pub fn stored_key(store: &Store, id: &str) -> Result<Option<(String, Vec<u8>)>, CliError> {
     for prefix in PREFIXES {
         let key = format!("{prefix}{id}.json");
@@ -136,7 +131,6 @@ pub fn delete_capture(store: &Store, key: &str, bytes: &[u8]) -> Result<(), CliE
     Ok(store.delete(key)?)
 }
 
-/// Writes a kept check atomically.
 pub fn write_kept(project: &Project, capture: &Capture) -> Result<PathBuf, CliError> {
     let bytes = encode_capture(capture).map_err(|e| CliError::capture(&capture.id, e))?;
     let path = project.kept_path(capture.id.as_str());
@@ -152,7 +146,6 @@ pub fn write_kept(project: &Project, capture: &Capture) -> Result<PathBuf, CliEr
     Ok(path)
 }
 
-/// The names of the `.json` objects under `prefix`.
 fn names(store: &Store, prefix: &str) -> Result<Vec<String>, CliError> {
     let name = |key: String| Some(key.strip_prefix(prefix)?.strip_suffix(".json")?.to_owned());
     Ok(store.list(prefix)?.into_iter().filter_map(name).collect())
