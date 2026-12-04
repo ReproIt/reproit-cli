@@ -269,8 +269,8 @@ field for your review.
 
 **Retention and deletion.** A capture expires after `retention_days`. For
 `s3` and `gcs`, `init` sets the bucket lifecycle rule. For `azure` it prints
-the rule and the `az` command, because data-plane credentials cannot set it.
-For a `dir` sink, the app deletes expired captures at startup.
+the rule and the `az` command. For a `dir` sink, the app deletes expired
+captures at startup. Keys and sink access: [docs/security.md](docs/security.md).
 `reproit remove <id>` deletes one capture, and
 `reproit remove <id> --reason <text>` deletes a kept check.
 `reproit remove --subject alice@corp.io --dry-run` lists every capture and

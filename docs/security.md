@@ -1,0 +1,150 @@
+# Security and data handling
+
+What Repro It stores, where the data goes, who holds the keys, and how data
+is deleted.
+
+## What a capture holds
+
+A capture is one request that failed, crashed, or took a new success path.
+
+| Part | Content |
+|---|---|
+| Request | Method, path, headers, and body. A body above 256 KiB keeps only its digest and size. |
+| Response | Status, headers, body, and the error identity (type, frame, function, route, message). |
+| Effects | Each dependency call and its result: HTTP, database (SQL, parameters, rows), cache, clock, random values, timers, environment reads, crypto, and spawned jobs. |
+| Prefix | At most 64 earlier operations of the same process, at most 4 MiB. |
+| Metadata | Revision, runtime, SDK version, request ID, the masked subjects, and the ID of the mask key. |
+
+Redaction runs in the engine before data is written to disk or sent. It
+replaces each of these values with a keyed mask:
+
+- Credential headers (`authorization`, `cookie`, `set-cookie`, `x-api-key`,
+  and others) and `[redact] headers`.
+- Each string under a secret name (`password`, `token`, `secret`, `api_key`,
+  `session_id`, `cvv`, `card_number`, and similar), in bodies, queries, SQL
+  parameters, and result rows.
+- The `[redact] fields` rules. `init` adds `$.email`, `$.password`, `$.token`.
+- Environment values, except `NODE_ENV`, `TZ`, `RUST_LOG`, and
+  `[redact] keep_env`. Also connection URL passwords.
+- Signed tokens and password hashes that crypto calls make.
+- Emails, phone numbers, US Social Security numbers, and card numbers in any
+  text, also URL-encoded.
+
+A mask keeps the shape of the value, so replay still matches it. Names and
+street addresses stay in clear unless a `[redact] fields` rule names them.
+Never stored: the clear value of a masked field, the input and key of a
+crypto call (only their digests), the journal key (never written to disk), and
+`REPROIT_PRIVATE_KEY` (the app never reads it).
+
+## Data flow
+
+| Step | Where | What is stored |
+|---|---|---|
+| 1. App and SDK | Server process | The SDK hooks record each operation in memory. |
+| 2. Journal | Server disk, `REPROIT_JOURNAL_DIR` (default `.reproit/journal/`) | Redacted records, sealed with a per-process key. File mode `0600`. The file is deleted after a clean exit. |
+| 3. Sealed capture | Server process | The engine redacts the capture, then seals it to `[sink] public_key` (age, ML-KEM-768 and X25519). |
+| 4. Spool | Journal directory, `spool/` | Sealed captures that could not upload yet. |
+| 5. Sink | Your bucket or directory | `captures/<id>.json` (sealed), and one empty `subjects/<mask>/<id>.json` per subject. |
+| 6. CLI | Developer machine or CI | `bugs`, `fix`, `keep`, and `check` read the sink and open captures with `REPROIT_PRIVATE_KEY`. |
+| 7. Kept checks | Repository, `reproit/kept/<id>.json` | Minimized, redacted, and not sealed. `keep` gives each random value new bytes, refuses data that looks secret, and lists each stored field for review. |
+
+Without `[sink] public_key`, the SDK writes and uploads no capture. A reader
+of the sink without the private key sees object names, sizes, and times. The
+names under `subjects/` hold masks, not clear values.
+
+## Keys
+
+| Key | Kind | Where it lives | Who holds it |
+|---|---|---|---|
+| Seal public key | age public key | `[sink] public_key` in `reproit.toml` | The repository and the app |
+| Seal private key | age private key | `REPROIT_PRIVATE_KEY` | Developers and CI. Never the server. |
+| Mask key | 32 or more random bytes | `REPROIT_REDACT_KEY` | The server, and the secret store for `remove --subject` |
+
+`reproit init` makes the seal key pair and the mask key, and prints each secret
+one time. The mask key is the one secret of the server. Never commit a secret.
+
+**Seal key rotation.** `reproit init --rotate-key` makes a new key pair. It
+writes the new public key to `[sink] public_key`, so the SDK seals only with
+the newest key. It prints the new private key one time. `REPROIT_PRIVATE_KEY`
+can hold several private keys, one per line or separated by spaces. The CLI
+opens a capture with any key that it has. Keep the old private key until the
+captures sealed with it expire (`retention_days`).
+
+**Mask key rotation.** Set a new `REPROIT_REDACT_KEY` on the server. The same
+value then gets a different mask. The effects are:
+
+- Grouping does not change. The group key is the error type, the file, the
+  function, and the route. Masks are not part of it.
+- Kept checks still run. A check compares masks exactly only when its mask
+  key ID is the key of the replay. Otherwise any value matches a mask.
+- `remove --subject` finds only data masked with the key it is given. To
+  erase a person from older captures and kept checks, run it again with the
+  old key in `REPROIT_REDACT_KEY`. Keep the old key while that data exists.
+
+Without a valid mask key (not set, or below 32 bytes), the SDK logs a warning
+and uses a random key per process. Its captures get no subject index.
+
+**Loss and leaks.**
+
+| Event | Effect | What to do |
+|---|---|---|
+| Seal private key lost | Nobody can open the captures sealed with it. `remove` opens a capture before it deletes it, so it fails for these captures. | Rotate the key. The old captures expire with `retention_days`. You can also delete them in the bucket. |
+| Seal private key leaked | A reader of the sink can open the captures sealed with it. | Rotate the key. Delete the captures sealed with the old key. Remove the old key from all holders after that. |
+| Mask key lost | `remove --subject` cannot find the older data. | Set a new key. The older captures expire. Review older kept checks by hand. |
+| Mask key leaked | A holder can mask a guessed value and find it in a capture, a kept check, or a `subjects/` name. | Set a new key. Keep the old key only in the secret store for `remove --subject`. |
+
+## Sink permissions
+
+Give the app and the developers different credentials. Paths are relative to
+the sink prefix. The app writes `captures/` and `subjects/`. At each start it
+also writes, reads, lists, and deletes one object under `check/`. Without that
+access, it logs one failed check and still uploads. Developers and CI read,
+list, and delete in `captures/`, `subjects/`, `triaged/`, and `check/`.
+
+| Kind | App | Developers |
+|---|---|---|
+| `s3` | `s3:PutObject` on `captures/*`, `subjects/*`. For the start check: `s3:GetObject`, `s3:DeleteObject` on `check/*`, `s3:ListBucket` with prefix `check/`. | `s3:GetObject`, `s3:ListBucket`, `s3:DeleteObject`. For `init`: `s3:GetLifecycleConfiguration`, `s3:PutLifecycleConfiguration`. |
+| `gcs` | `storage.objects.create`. For the start check: `storage.objects.get`, `storage.objects.list`, `storage.objects.delete`. | `storage.objects.get`, `list`, `delete`. For `init`: `storage.buckets.get`, `storage.buckets.update`. |
+| `azure` | SAS or role with create and write. For the start check: read, list, delete. | Read, list, delete. The lifecycle policy needs Azure Resource Manager access. |
+| `dir` | Write to the directory, list and delete in `captures/`. | Read, list, delete. |
+
+`init` sets the lifecycle rule for `s3` and `gcs`. It refuses to replace a
+bucket rule that Repro It did not write, and prints the rule to merge. For
+`azure`, it prints the rule and the `az storage account management-policy
+create` command. The rule deletes `captures/` after `retention_days`, and
+`subjects/` and `triaged/` after 365 days.
+
+## Upload failure policy
+
+A slow or failed sink never blocks a request. Uploads run on one background
+thread. It logs one line when uploads start to fail and one when they work
+again. These bounds apply to each process:
+
+| Bound | Value | Source |
+|---|---|---|
+| Upload queue | 16 captures and 32 MiB. A full queue drops the capture and counts it. | `crates/record/src/limits.rs:22-23` |
+| Attempts per capture | 1, then 3 retries with a pause of 200 ms that doubles | `limits.rs:25`, `crates/engine/src/sink/upload.rs:19` |
+| HTTP timeouts | 3 s to connect, 30 s per request, 5 s for a metadata server | `crates/engine/src/sink/http.rs:16-19` |
+| Disk spool | 64 MiB. When full, the oldest capture is deleted first. One warning. | `limits.rs:86`, `sink/upload/spool.rs` |
+| Spool retry | At start, after each success, and every 30 s | `upload.rs:20` |
+| Disk full | The journal and the spool stop, with one warning. A thread tries again every 30 s. The app runs on. | `limits.rs:37`, `crates/engine/src/disk.rs` |
+| Shutdown (`SIGTERM`) | The queue drains for at most 5 s. The rest goes to the spool. | `limits.rs:90` |
+| Memory pressure | At 90% of the cgroup memory limit, read every 50 ms, the SDK uploads the unfinished operations. | `limits.rs:88`, `crates/engine/src/memory.rs:17` |
+| Journal size | 256 MiB default, 64 MiB to 16 GiB. A cgroup limit makes it smaller, down to 8 MiB. | `limits.rs:26-30` |
+
+## Deletion
+
+- **Retention.** A capture expires after `[sink] retention_days`: default 30,
+  at most 365. The bucket lifecycle rule deletes it for `s3`, `gcs`, and
+  `azure`. For a `dir` sink, and for `.reproit/captures/` with no sink, the
+  app deletes expired captures at each start, on its own thread, at most
+  10,000 each time.
+- **One capture.** `reproit remove <id>` deletes the capture and its subject
+  index objects. For a kept check, it needs `--reason <text>`.
+- **One person.** `reproit remove --subject <value> --dry-run` lists every
+  capture and kept check that holds the mask of the value. Without
+  `--dry-run`, it deletes them and their index objects. It needs the
+  `REPROIT_REDACT_KEY` that the app recorded with. It refuses more than
+  100,000 captures before it deletes anything. Commit the removed kept checks.
+- The SDK drops a capture with more than 4,096 subjects, because
+  `remove --subject` could not find all of them.
