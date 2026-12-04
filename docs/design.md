@@ -4645,3 +4645,22 @@ for each.
       The app opens its database and schema before it binds the port, so
       the listen socket is the ready signal. A health route was not added,
       because `reproit::Layer` would record each poll.
+    - **Checks on the final source** (commit `1beb7f96c785`):
+      - Size: record 1,948, engine 11,932, CLI 6,492, together 20,372 by
+        the count of decision 192, under the ceiling of 21,000.
+      - Linux (strix): fmt, clippy with warnings as errors, 413 Rust tests
+        passed and 0 failed (6 ignored), TS lint, typecheck, and 69 of 69
+        tests, and `examples/quickstart-test.sh` with two runs in one copy.
+      - Windows (VM, line tables): 403 passed, 0 failed.
+      - Sandboxed replay of database rows on the Windows VM: `still_fails`
+        and `same`, with `"sandboxed": true`. `acceptance.sh todo-axum`
+        and `init-test.sh` pass on the DGX.
+      - Published `0.1.0-dev.20261204191543` to the DGX registry. A second
+        publish of it stops before any upload. `examples/install-test.sh`
+        passes from an empty npm cache on strix (`node:22` and
+        `node:22-alpine`), the DGX (the same), the Windows VM, and the
+        Mac. Each run checks the README flags and the build id
+        `1beb7f96c785`. `npm install -g` in `node:22` puts the same build
+        on PATH.
+      - Not run: the macOS sandbox with the new row server, and the
+        adoption trial, which is for the owner.
