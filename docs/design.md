@@ -80,7 +80,7 @@ forward them to the engine.
 | Mode | Set by | On an SDK error |
 |---|---|---|
 | `record` | Production default | Fail open: the app continues and the capture is dropped and counted |
-| `replay` | `reproit check` and `debug` | Fail closed: the replay stops with a clear result |
+| `replay` | `reproit check`, `fix`, and `keep` | Fail closed: the replay stops with a clear result |
 | `off` | `REPROIT_MODE=off` | The SDK does nothing |
 
 The SDK must never change application behavior in `record` mode.
@@ -235,7 +235,6 @@ Outcome
   values removed. A repeated path is not uploaded again, so storage follows
   the number of distinct behaviors, not the traffic. A budget per interval
   still bounds the uploads.
-- **Wanted request:** see "Wanted requests".
 - **Prefix:** each process keeps a bounded ring buffer of recent operations. A
   failure capture includes it. So every sampled operation is recorded in
   memory. `[record] sample` decides which inbound HTTP requests are sampled
@@ -304,8 +303,8 @@ The SDK sends them to a sink:
   credentials").
 
 The SDK buffers and retries within fixed limits. A capture that still fails to
-upload goes to the disk spool (see "Capture in any deployment"). `reproit list`
-and `debug` read from the configured sink.
+upload goes to the disk spool (see "Capture in any deployment"). `reproit bugs`,
+`fix`, and `keep` read from the configured sink.
 
 ## Capture in any deployment
 
@@ -331,9 +330,10 @@ Fly, Render, Cloud Run), and a self-hosted machine under systemd or Docker.
 - Location: `REPROIT_JOURNAL_DIR`, default `.reproit/journal/` in the working
   directory. The journal is bounded (see "Limits").
 - Size: `[capture] journal_mib` sets the size, from 64 MiB to 16 GiB, default
-  256 MiB. A larger journal keeps more history for `want`. At about 10 KB per
-  operation and 100 operations per second, 256 MiB holds about 4 minutes and
-  4 GiB about 1 hour.
+  256 MiB. The journal also keeps a ring of finished operations, because a
+  crash capture takes its prefix from it. A larger journal keeps a longer
+  prefix history. At about 10 KB per operation and 100 operations per
+  second, 256 MiB holds about 4 minutes and 4 GiB about 1 hour.
 - Privacy: the journal and the spool hold only redacted data. Redaction runs
   in the engine before a record is written, for both SDKs (the Node.js SDK
   sends each record to it). Then the record is sealed (decision 176). The
@@ -343,8 +343,23 @@ Fly, Render, Cloud Run), and a self-hosted machine under systemd or Docker.
 
 ### Supervisor
 
-`reproit run -- <command>` starts the app as a child process. It is the
-recommended entry point in a Dockerfile or a systemd unit.
+The deploy needs no wrapper. The SDK does the two jobs that a crash needs:
+
+- At startup, the SDK reads the journal and uploads the crashes of the
+  previous process. This works when the restart keeps the journal
+  directory: a VM, systemd, or a Kubernetes `emptyDir` volume.
+- On Linux, the SDK reads the cgroup v2 `memory.current` and `memory.max`
+  files on its own thread (engine `memory::watch`, through
+  `Recorder::watch_memory`). When memory use reaches 90% of the limit, it
+  uploads the unfinished operations at once as `memory_pressure` captures. A
+  Kubernetes OOM kill can stop every process in the container, so this
+  upload must happen before the kill. The SDK writes a pressure mark for
+  each reported operation in the journal, so the next start does not report
+  the same operation again as a crash.
+
+`reproit run -- <command>` is an option for one case: a crash must upload
+even when the process never starts again. It starts the app as a child
+process.
 
 - It passes signals to the child, and it exits with the exit code of the
   child. Restart policy stays with the platform.
@@ -352,14 +367,10 @@ recommended entry point in a Dockerfile or a systemd unit.
   shutdown, the supervisor reads the journal and uploads one `crashed` capture
   for each unfinished operation. The error identity has the signal or exit
   code, and the route of the operation.
-- On Linux it reads the cgroup v2 `memory.current` and `memory.max` files.
-  When memory use reaches 90% of the limit, it uploads the unfinished
-  operations at once as `memory_pressure` captures. A Kubernetes OOM kill can
-  stop every process in the container, also the supervisor, so this upload
-  must happen before the kill.
-- Without the supervisor, the SDK reads the journal at startup and uploads
-  the crashes of the previous process. This works when the restart keeps the
-  journal directory: a VM, systemd, or a Kubernetes `emptyDir` volume.
+- It watches the cgroup memory with the same engine code as the SDK. It
+  gives the child `REPROIT_JOURNAL_KEY`, and the SDK does not watch memory
+  when that variable is set. So under `reproit run` only the supervisor
+  reports, and one pressure episode gives one report.
 
 ### Spool and shutdown
 
@@ -385,8 +396,8 @@ an identity.
 | `dir` | Self-hosted: a local disk, NFS, or any mounted volume | The file permissions of the process. |
 
 - The Node.js SDK uploads through the engine, so it uses the same code.
-- The CLI reads captures from the same sink kinds for `list`, `debug`, and
-  `check`.
+- The CLI reads captures from the same sink kinds for `bugs`, `fix`, `keep`,
+  and `check`.
 - Each kind uses the same object layout (see "Implementation details").
 
 ### Replay of a crash
@@ -460,10 +471,11 @@ hosted replay.
 5. Schema migrations at startup are no-ops, because the database is replayed.
 6. A call with no recording stops the replay with `diverged: <call>`. The live
    system is never used. `check` always fails on `diverged` and on
-   `incomplete`. The output names the call kind, target, and `call_key`, and
-   prints the `reproit port <id> --answer <call_key> <file>` command. An
-   answer is used only for its call key, and never replaces a recorded call
-   (decision 178).
+   `incomplete`. The output names the call kind, target, and `call_key`.
+   `check` and `keep` print the `reproit keep <id> --answer <call_key>
+   <file>` command. `fix` prints `reproit fix <id> ... --answer <call_key>
+   <file>`, with the flags that it got. An answer is used only for its call
+   key, and never replaces a recorded call (decision 178).
 7. A child operation (job, task) is replayed with its parent when the capture
    contains it.
 
@@ -579,17 +591,19 @@ one of them, or happens on its own.
 What happens on its own:
 
 - **Deploy needs no wrapper.** The SDK reads the cgroup memory files itself
-  and uploads at 90%, as the supervisor does today. After a crash, the next
+  and uploads at 90%, with the same code as the supervisor (see
+  "Supervisor"). After a crash, the next
   start uploads it from the journal. The README tells Kubernetes users to put
   the journal on an `emptyDir` volume. `reproit run` stays for one case: a
   crash must upload even when the process never starts again. It is not in
   the README's first path.
-- **Retention.** `init` sets a bucket lifecycle rule where the sink supports
-  it (`s3`, `gcs`, `azure`). For the `dir` sink, the SDK deletes expired
-  captures at startup. `prune` is removed.
-- **`want` is removed** with its wanted prefix and its ring check. A wrong
-  result with no error is captured through a soft assertion. The finished
-  operation ring stays only if crash replay needs it.
+- **Retention.** `init` sets a bucket lifecycle rule for `s3` and `gcs`,
+  and prints it for `azure` (see "Storage"). For the `dir` sink, the SDK
+  deletes expired captures at startup. `prune` is removed.
+- **`want` is removed** with its wanted prefix and its polling of the sink.
+  A wrong result with no error is captured through a soft assertion. The
+  finished operation ring stays, because a crash capture takes its prefix
+  from it.
 
 ## Adoption
 
@@ -606,10 +620,11 @@ it can trust what leaves its servers.
   prints.
 - **TypeScript setup by `init`:** it adds the `register` import and the
   middleware for the detected framework.
-- **Coverage check:** `reproit init --check` reads the lockfile and lists
-  each dependency as hooked, hooked but outside the tested versions, or not
-  hooked. It exits non-zero when a dependency that does I/O is not hooked, so
-  CI can enforce coverage.
+- **Coverage check:** `reproit init` ends with a check that reads the
+  lockfile and lists each dependency as hooked, hooked but outside the
+  tested versions, or not hooked. It exits 1 when a dependency that does I/O
+  is not hooked or a sink step fails. `reproit init --check` runs only the
+  check and writes nothing, so CI can enforce coverage.
 - **Tested versions:** CI tests each hooked library at its oldest supported
   and newest version. The README table of supported libraries comes from that
   CI matrix.
@@ -632,9 +647,10 @@ first sink setup failed. These rules make the first setup work:
   common cause. For example: `PUT https://s3.us-east-1.amazonaws.com/
   reproit-captures: 403 AccessDenied. For MinIO or another S3-compatible
   store, set [sink] endpoint.`
-- **`reproit init --check` tests the sink:** it writes, reads, lists, and
-  deletes one test object, and prints the result of each operation. A team
-  sees a sink problem at setup, not after the first bug.
+- **`reproit init` tests the sink:** it takes the sink URL from `--sink`, or
+  asks for it on a terminal. Its check writes, reads, lists, and deletes one
+  test object, and prints the result of each operation. A team sees a sink
+  problem at setup, not after the first bug.
 - **The app reports sink health:** at startup, `record` mode makes the same
   test once in the background and logs one line with the result. It never
   blocks or fails the app.
@@ -648,8 +664,9 @@ first sink setup failed. These rules make the first setup work:
   stops capturing, logs one warning, and the app continues. Capturing
   resumes when space returns.
 - **The first loop in the README:** a "First capture" section takes a new
-  user from install to a capture in the sink, `reproit list`, `reproit
-  check <id>`, `reproit keep`, and CI, with the expected output of each step.
+  user from install to a capture in the sink, `reproit bugs`, `reproit
+  fix <id>`, `reproit keep`, `reproit check`, and CI, with the expected
+  output of each step.
 
 ## API changes
 
@@ -660,62 +677,52 @@ After a large API rework, some kept checks no longer apply.
 - **Policy:** `[check] block` in `reproit.toml` lists the results that fail
   the check. The default is `still_fails`, `different_failure`, and `changed`.
   `stale` is a warning.
-- **Porting:** `reproit port <id>` lets a developer or agent rewrite the
-  input and remap recorded calls to the new API, then replay it. The ported
-  check stores a diff to the original, so the reviewer sees the translation.
+- **Porting:** flags of `reproit keep <id>` let a developer or agent rewrite
+  the input and remap recorded calls to the new API, then replay it:
+  `--route` renames a path prefix in every recorded request, `--set` changes
+  one JSON pointer in the capture, `--file` gives the whole edited capture,
+  and `--answer` fills in a call where replay stopped. The ported check
+  stores a diff to the original, so the reviewer sees the translation.
 - **Expiry:** a check that stays `stale` for more than 50 commits fails the
   check until it is ported or removed with `reproit remove <id> --reason`.
 
 ## Debugging
 
-Replay is deterministic, so every rerun reaches the same point.
+Replay is deterministic, so every rerun reaches the same point. `reproit fix
+<id>` replays one capture, and its flags give the debugging tools.
 
 | Tool | Command |
 |---|---|
-| Debugger | `reproit debug <id>` starts replay under `lldb`, `gdb`, or the Windows debugger (Rust), or `node --inspect` (TypeScript) |
-| Reverse debugging | `reproit debug <id> --rr` records the replay with rr. Linux only |
-| Perturbation | `reproit debug <id> --set effect.12.result=...` changes one recorded effect, such as a row, the clock, or an HTTP response |
+| Debugger | `reproit fix <id> --debugger` starts replay under `lldb` (macOS), `gdb` (Linux), `cdb` (Windows), or the command in `REPROIT_DEBUGGER` (Rust), or under `node --inspect` (TypeScript) |
+| Reverse debugging | `reproit fix <id> --rr` records the replay with rr. Linux only |
+| Perturbation | `reproit fix <id> --set effect.12.result=...` changes one recorded effect, such as a row, the clock, or an HTTP response |
+| Unrecorded call | `reproit fix <id> --answer <call_key> <file>` fills in the call where replay stopped |
 | Logging | Add print statements and rerun. Any code change works if the dependency calls stay the same |
-
-## Wanted requests
-
-A wrong result with no error, assertion, or error log is not captured. A user
-reports it later, for example "my balance was wrong at 09:14".
-
-- The journal keeps finished operations on local disk in a bounded ring (see
-  "Limits"), not only the in-flight ones. Nothing leaves the instance.
-- `reproit want <request-id>` writes `wanted/<request-id>` to the sink. The
-  request ID comes from the request ID header, which the frontend or a load
-  balancer sets and the app logs.
-- Each process checks `wanted/` at a fixed interval. A process that still has
-  the operation in its ring uploads it as a capture with its prefix, and
-  writes the capture ID back to the wanted entry.
-- `want` waits for a bounded time and then reports the capture, or that no
-  instance still had the request.
-- This uses only the sink, so it works on any cloud and on self-hosted
-  machines, with no network access to the instances.
 
 ## Root cause
 
-A capture is evidence, not only a test. `reproit diff` shows what is
+A capture is evidence, not only a test. `reproit fix` shows what is
 different about the failing requests.
 
-- `reproit diff <failure>` finds the success of the same route whose path is
-  closest, and prints the first differences: input fields, rows of a
-  database result, and dependency responses. For example, every failure got
-  `discount: null` from the coupons query, and the success got a number.
-- `reproit diff <error-identity>` compares all failures of one error identity
-  with the successes of the same route, and prints the values that all
-  failures share and no success has.
-- The diff reads only stored captures. It does no replay.
+- `reproit fix <failure>` replays the capture, then finds the success of the
+  same route whose path is closest, and prints the first differences: input
+  fields, rows of a database result, and dependency responses. For example,
+  every failure got `discount: null` from the coupons query, and the success
+  got a number.
+- `reproit fix <error-identity>` (16 hex characters) compares all failures
+  of one error identity with the successes of the same route, and prints the
+  values that all failures share and no success has. It does no replay.
+- `reproit fix <failure> --no-replay` prints only the differences, with no
+  replay.
+- The differences come only from stored captures.
 - Redacted values compare by digest, so the diff shows that values differ but
   not the values.
 
 ## Agent tools
 
-`reproit mcp` exposes the same operations as the CLI: list, get, triage,
-replay with overrides, compare, diff, want, port, keep, and remove. The CLI
-also prints machine-readable output with `--json`.
+`reproit mcp` exposes the operations of the CLI as tools: `bugs`, `get`,
+`fix`, `keep`, `check`, and `remove`. The CLI also prints machine-readable
+output with `--json`.
 
 ## Minimize
 
@@ -729,13 +736,23 @@ also prints machine-readable output with `--json`.
 ## Storage
 
 - Raw captures stay in the sink, or in `.reproit/captures/`, which git ignores.
-- Retention: a capture in the sink expires after 30 days, unless an open
-  triage item references it. A fixed or ignored group's captures expire
-  like the others, and no capture lives longer than 365 days.
-  `[sink] retention_days` changes the value, up to 365 (decision 168). For `s3`,
-  `gcs`, and `azure`, `reproit init` prints the lifecycle rule for the bucket.
-  `reproit prune` deletes expired captures from any sink, and is the method
-  for `dir`.
+- Retention: a capture in the sink expires after 30 days. `[sink]
+  retention_days` changes the value, up to 365 (decision 168). No command
+  deletes expired captures. The sink itself does it:
+  - For `s3` and `gcs`, `reproit init` sets the bucket lifecycle rule with
+    the credentials of its machine (`PUT ?lifecycle` for `s3`, a `PATCH` of
+    the bucket `lifecycle` for `gcs`). The rule expires `captures/` after
+    the retention days, and the `subjects/` index and `triaged/` (data from
+    the removed triage) after 365 days. It refuses to replace a bucket rule
+    that Repro It did not write, and prints the rule to merge. When it
+    cannot set the rule, it prints the rule and the error.
+  - For `azure`, a lifecycle policy needs Azure Resource Manager, not the
+    data credentials of the sink. `reproit init` prints the rule and the
+    `az storage account management-policy create` command that applies it.
+  - For `dir`, and for `.reproit/captures/` when no sink is set, the SDK
+    deletes expired captures at each start, on its own thread, at most
+    10,000 each time. The SDK cannot open a sealed capture, so it reads the
+    capture time from the capture ID.
 - A kept check is the minimized, redacted capture in `reproit/kept/<id>.json`.
   It is committed, so CI and every developer can run it without an account.
 
@@ -753,17 +770,16 @@ All limits are explicit and tested at the boundary. Initial values:
 | Upload buffer per process | 16 captures, 32 MiB |
 | Upload retries per capture | 3 |
 | Journal file per process, with the ring of finished operations | 256 MiB default, 64 MiB to 16 GiB with `[capture] journal_mib` |
-| Wanted check interval | 30 seconds |
-| `want` wait | 2 minutes |
 | Capture retention in the sink | 30 days |
-| Capture life in the sink, any state | 365 days |
+| Largest `[sink] retention_days`, and the life of `subjects/` and `triaged/` in the lifecycle rule | 365 days |
+| Expired captures the SDK deletes from a `dir` sink at one start (`EXPIRED_CAPTURES`) | 10,000 |
 | Route boost after a failure that was not sampled (`SAMPLE_BOOST`) | 10 minutes |
 | Routes boosted at the same time (`BOOSTED_ROUTES`) | 64 |
 | Crash captures per crash group, per journal directory | 1 per minute |
 | Crash groups in the crash limit file (`CRASH_GROUPS`) | 1,024 (64 KiB) |
 | JSON text that redaction reads (`JSON_TEXT_BYTES`, `JSON_TEXT_DEPTH`) | 256 KiB, 64 levels |
 | Function names kept per process (Rust SDK) | 1,024 sites |
-| Answer file for `port --answer` | 1 MiB |
+| Answer file for `keep --answer` and `fix --answer` | 1 MiB |
 | Files that `init --check` scans for file reads | 5,000, 1 MiB each |
 | Subjects per capture | 4,096 |
 | Captures one `remove --subject` deletes | 100,000 |
@@ -779,10 +795,9 @@ All limits are explicit and tested at the boundary. Initial values:
 | Seeded runs of a capture with overlap | 20 |
 | Seeded replay time per capture | 120 seconds |
 | Success paths remembered per process | 4,096 |
-| Wanted entries read in one check | 64 |
-| Differences listed by `diff` | 20 |
-| Fields `diff` reads from one capture | 4,096 |
-| Captures `diff` compares, on each side | 256 |
+| Differences listed by `fix` | 20 |
+| Fields `fix` reads from one capture for its differences | 4,096 |
+| Captures `fix` compares for its differences, on each side | 256 |
 
 ## Known limits
 
@@ -795,7 +810,7 @@ All limits are explicit and tested at the boundary. Initial values:
   brings them back.
 - A fix that makes a new HTTP call or reads an environment variable that the
   capture did not read stops replay with `diverged: <new call>`, and `check`
-  fails. `reproit port <id> --answer <call_key> <file>` fills in the call,
+  fails. `reproit keep <id> --answer <call_key> <file>` fills in the call,
   and every verdict of that check lists it as an answered call. A new
   database read in seeded replay that can find rows the capture never read
   takes rows as its answer. A write, a cache read, and a new crypto, clock,
@@ -841,8 +856,8 @@ All limits are explicit and tested at the boundary. Initial values:
   server or connection fails is an error, not a verdict. A server that
   restarts during a run and then answers again is seen only through a call
   that failed (decision 183).
-- The printed `port` command quotes arguments for a POSIX shell. On Windows
-  `cmd`, a quoted argument must be typed again.
+- The printed `keep` and `fix` commands quote arguments for a POSIX shell.
+  On Windows `cmd`, a quoted argument must be typed again.
 - A file read is not recorded. Replay reads the file on the replay machine,
   or fails when it is not there, usually as `different_failure` at startup.
   `init --check` warns about each file read that it finds in the app source,
@@ -878,8 +893,8 @@ All limits are explicit and tested at the boundary. Initial values:
 - A name, a street address, or the last four digits of a card in free text
   is masked only by a rule (decision 176).
 - With `[record] sample` below 1.0, a failure that occurs only once gives an
-  incomplete capture, the prefix holds only sampled operations, and `want`
-  finds only sampled requests (decision 175).
+  incomplete capture, and the prefix holds only sampled operations
+  (decision 175).
 - Seeded replay knows only the rows the capture read. A fix that reads other
   rows sees them as missing. Redacted values are seeded as their digests, so
   logic that depends on a redacted value can give a different result.
@@ -907,12 +922,9 @@ All limits are explicit and tested at the boundary. Initial values:
 - An out-of-memory crash from a slow leak over many operations does not
   reproduce from the prefix. The capture shows the memory growth, and replay
   reports `incomplete`.
-- A crash is lost when the supervisor is not used, the platform kills the
-  whole container before memory pressure is detected, and the restart gets a
-  new filesystem.
-- `want` finds a request only while its instance runs and the request is
-  still in the ring. With the default size, a busy instance holds minutes of
-  traffic, not days. `[capture] journal_mib` trades disk for history.
+- A crash is lost when the platform kills the whole container before memory
+  pressure is detected, and the restart gets a new filesystem. `reproit run`
+  does not help when the kill also stops the supervisor.
 - Serverless functions (AWS Lambda, Vercel functions) are out of scope. They
   freeze or stop the process after the response, so the upload and the
   journal are not reliable.
@@ -930,12 +942,6 @@ All limits are explicit and tested at the boundary. Initial values:
   is ignored by the kernel. A real fault still ends PID 1.
 - The crash journal costs about 19 us (Axum) and 14 us (Express) of CPU per
   request in the examples (decision 81).
-- A wanted request has no recorded response body, because the journal keeps
-  only the status and error of a finished operation. Its replay compares
-  the status only, until it is kept (decision 84).
-- A failure of a triaged error identity that arrives after the triage item
-  stays under `captures/` until `prune` or `triage` moves it, so a bucket
-  lifecycle rule can expire it first (decision 84).
 - An error log counts only from the app's own code. A library that logs an
   error it handles does not fail the operation (decisions 84 and 86).
 - Express 4 is not supported: the error hook needs Express 5's router.
@@ -983,12 +989,13 @@ All limits are explicit and tested at the boundary. Initial values:
   subject index, so `remove --subject` does not find it. Kept checks in
   git history are not erased (decision 168).
 - A capture that does not open with `REPROIT_PRIVATE_KEY` (sealed to an
-  old key) stops `list`, `prune`, and `triage`, fail closed. Deleting a
+  old key) stops `bugs`, fail closed. Deleting a
   capture that names other subjects needs the private key. If the key is
   lost, only bucket tools delete it (decision 166).
 - On macOS the app can run on after a `SIGKILL` of the supervisor
   (decision 171).
-- A ported check is not shrunk. Run `reproit keep` on it (decision 185).
+- A check that `keep` ports (`--route`, `--set`, `--file`, or `--answer`)
+  is not shrunk. Run `reproit keep` on it again (decision 185).
 
 ## Cloud
 
@@ -1060,10 +1067,11 @@ Redacted values enter the key as their digest.
   an OAuth token from Application Default Credentials), `azure` (the Blob REST
   API with a SAS token, account key, or managed identity), and `dir`. All use
   `reqwest`. Do not add a full cloud SDK for one call.
-- Layout: `captures/<id>.json` and `triage/<error_identity>.json`, which holds
-  priority, assignee, and state.
-- `list` and `triage` read and write the sink, or `.reproit/captures/` when no
-  sink is set.
+- Layout: `captures/<id>.json`, and `subjects/<subject>/<id>.json` for the
+  subject index. The CLI still reads captures under `triaged/`, which the
+  removed triage wrote.
+- `bugs`, `fix`, `keep`, and `remove` read the sink, or `.reproit/captures/`
+  when no sink is set.
 
 ### Cloud and login
 
@@ -1083,7 +1091,7 @@ order reads the system in the order it runs:
 
 ```text
 SDK hook -> engine buffer -> redact -> sample -> sink
-  -> CLI list -> replay (serve, match, timers) -> compare -> minimize -> keep
+  -> CLI bugs -> replay (serve, match, timers) -> compare -> minimize -> keep
 ```
 
 ```text
@@ -1099,27 +1107,30 @@ crates/
     sink/            mod.rs (Store), s3.rs, gcs.rs, azure.rs, http.rs,
                      upload.rs (queue, drain), upload/spool.rs
     buffer.rs        ring buffer of operations (record mode)
-    journal.rs       crash journal, and crash captures from it
-    memory.rs        journal mapping, peak memory, cgroup v2 files
+    journal.rs       crash journal
+    journal/         reporter.rs (crash and memory pressure captures),
+                     frame.rs, seal.rs, sealed_crash.rs
+    memory.rs        journal mapping, peak memory, cgroup v2 files, and
+                     `memory::watch` for pressure (SDK and `reproit run`)
+    disk.rs          disk full: stop writing, retry on the `watch_disk` thread
     redact.rs
     sample.rs        failures, and successes by new path
-    wanted.rs        answer `reproit want` from the journal ring
     serve.rs         replay socket for the SDK
     matcher.rs       find the recorded result for a call
     timers.rs        virtual timers
     compare.rs
-    diff.rs          root cause from stored captures
+    diff.rs          root cause from stored captures, for `fix`
     minimize.rs
   cli/
-    commands/        one file per command: init, list, triage, diff,
-                     want, prune, debug, check, keep, port, remove,
-                     login, mcp
+    commands/        one file per command: init, bugs, fix, keep, check,
+                     remove, run, mcp. Helpers: port.rs (the port flags
+                     of keep), retention.rs (bucket lifecycle rule),
+                     coverage.rs (the check of init), minimize.rs
     app.rs           build and start the user app
     sandbox/         linux.rs, macos.rs, windows.rs
     sink.rs          read captures from Cloud or object storage
     commands/run.rs  `reproit run`: the supervisor
     supervise/       unix.rs, windows.rs: start the child, pass signals
-    pressure.rs      memory pressure episodes
     crash.rs         portable crash kinds of an exit
     config.rs        reproit.toml
   sdk/               the Rust SDK
@@ -1264,9 +1275,6 @@ Done when:
   to the hooked list.
 - Run `.github/workflows/compat.yml` on GitHub. Every entry passed locally
   with the same runner, but the workflow itself has not run.
-- Triage groups by error identity, which holds the line, so an edit above
-  the throw starts a new group. Decide whether `triage` merges them
-  (decision 162).
 - Capture the body when the Express middleware comes after a body parser,
   from the parsed `req.body`, so an app that has it in the wrong place
   still replays (decision 142).
@@ -4228,3 +4236,63 @@ for each.
     - The size budget stays at 11,500 lines for record, engine, and CLI.
       Removing commands and duplicate rules pays for the adapter contract.
     - One adoption trial runs after step 14, as a check and not a loop.
+191. **Step 14 item 1: six commands, and the automatic parts.** The CLI
+    now has `init`, `bugs`, `fix`, `keep`, `check`, and `remove`, with
+    `run` as an option and `mcp` for agents. The choices of each part:
+    - **Removed commands.** `list`, `triage`, `debug`, `diff`, `port`,
+      `want`, and `prune` are removed. Triage state goes with `triage`:
+      priority, assignee, state, the `triage/` items, and open groups that
+      hold captures. `want` goes with the engine `wanted.rs` and the
+      polling of `wanted/`. The ring of finished operations stays, because
+      a crash capture takes its prefix from it. Stored captures with the
+      wanted flag still decode and compare by status.
+    - **`bugs`.** It lists failure groups, newest first. `bugs --captures
+      [--label failure|success]` gives the rows of the old `list`.
+    - **`fix`.** Its flags are `--answer`, `--set
+      effect.<seq>.result=<json>`, `--debugger`, `--rr`, and `--no-replay`.
+      It replays and then prints the differences of the old `diff`. An
+      error identity (16 hex characters) prints only the differences. It
+      prints `reproit fix <id> ... --answer` when replay stops at an
+      unrecorded call.
+    - **`keep`.** The write flags of `port` (`--route`, `--set` with a JSON
+      pointer, `--file`, and `--answer`) are now flags of `keep`, and write
+      through the same path. The stop hints of `check` and `keep` name
+      `reproit keep <id> --answer`.
+    - **Disk retry.** The disk-full retry ran on the wanted thread. It now
+      has its own thread, `watch_disk`, with `REPROIT_DISK_RETRY_MS` for
+      tests.
+    - **Memory pressure in the SDK.** The SDK watches the cgroup v2 memory
+      itself (engine `memory::watch` through `Recorder::watch_memory`, the
+      same code as `reproit run`). It does this only when
+      `REPROIT_JOURNAL_KEY` is not set, so under `reproit run` only the
+      supervisor reports. A pressure mark in the journal stops the next
+      start from reporting the same operation again as a crash.
+    - **Expired captures.** At start, the SDK deletes `dir` sink captures,
+      and local `.reproit` captures, that are older than `retention_days`.
+      It reads the capture time from the capture ID, because it cannot open
+      a sealed capture. New limit: `EXPIRED_CAPTURES`, 10,000 deletions per
+      start.
+    - **`init`.** It takes `--sink <url>`, or asks for the sink on a
+      terminal. It makes the seal key pair and the mask key
+      (`REPROIT_REDACT_KEY`), and runs the coverage and sink check. It
+      prints the private key once and ends with the one server secret,
+      `REPROIT_REDACT_KEY`. It sets the lifecycle rule for `s3` (`PUT
+      ?lifecycle`) and `gcs` (`PATCH` of the bucket `lifecycle`). It
+      refuses to replace a bucket rule that it did not write. For `azure`
+      it prints the rule and the `az` command, because a lifecycle policy
+      needs Azure Resource Manager. Plain `init` exits 1 when the check
+      fails.
+    - **Size.** Record, engine, and the CLI went from 21,250 lines to
+      21,159 lines.
+
+    Backlog:
+    - The lifecycle rule still keeps `triaged/` for 365 days, for old data
+      that the removed triage wrote.
+    - `sink::load` does not validate the ID before it builds the kept path.
+      `keep`, `check`, and the MCP `get` tool give it an ID that is not
+      validated first. `fix` and `remove` validate the ID first.
+    - `keep --set` (a JSON pointer) and `fix --set` (an effect) share a
+      flag name with two meanings.
+    - The GCS token scope that the lifecycle `PATCH` needs is not known.
+    - `init --sink` sets no S3 endpoint.
+    - MinIO and LocalStack could not be tested on strix.
