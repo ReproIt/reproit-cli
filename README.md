@@ -39,7 +39,10 @@ reproit init --yes --sink "dir://$PWD/captures" | tee init.log
 eval "$(grep '^export REPROIT_PRIVATE_KEY=' init.log)"
 cargo build -q -p quickstart
 ../../target/debug/quickstart &
-curl -sSw "\n" --retry 5 --retry-connrefused --json '{"code":"SAVE10","amount":100}' localhost:8080/price
+# Waits up to 30 s until the app listens. No request reaches it before then.
+curl -sw "\n" --retry 30 --retry-delay 1 --retry-connrefused \
+  --json '{"code":"SAVE10","amount":100}' localhost:8080/price \
+  || { echo "the app did not answer on port 8080 in 30 s" >&2; false; }
 curl -sSw "\n" --json '{"code":"LEGACY","amount":100}' localhost:8080/price   # no discount: a panic, 500
 kill $! && wait $!
 ```
