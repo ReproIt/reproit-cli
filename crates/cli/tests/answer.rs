@@ -194,9 +194,12 @@ fn recorded_posts(posts: &[(&str, &str)], config: &str) -> (tempfile::TempDir, V
     let project = tempfile::tempdir().unwrap();
     let dir = project.path();
     let exe = std::env::current_exe().unwrap();
+    // The shell quotes keep the backslashes of a Windows path, and the TOML
+    // string needs each backslash doubled.
+    let start = format!("'{}' --ignored --exact app --nocapture", exe.display());
+    let start = start.replace('\\', "\\\\");
     let config = format!(
-        "[app]\nstart = \"{} --ignored --exact app --nocapture\"\n\n[sink]\npublic_key = \"{}\"\n{config}",
-        exe.display(),
+        "[app]\nstart = \"{start}\"\n\n[sink]\npublic_key = \"{}\"\n{config}",
         SEAL.0
     );
     std::fs::write(dir.join("reproit.toml"), config).unwrap();
