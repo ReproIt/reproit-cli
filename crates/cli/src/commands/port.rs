@@ -100,17 +100,14 @@ pub fn port_one(
     let is_new = !matches!(source, Source::Kept(_));
     let (seeded, comparison) = (decided.2, decided.1);
     let (ported, path) = keep::finish(replay, &ported, holds, seeded, Shrink::No, is_new)?;
+    // From the written check: fresh values replaced the recorded ones.
+    let changes = ported.ported.as_ref().map(|p| p.changes.clone());
     Ok(PortReport {
         id: ported.id.to_string(),
         verdict: comparison.verdict,
         seeded,
         detail: comparison.detail,
-        // From the written check: fresh values replaced the recorded ones.
-        changes: ported
-            .ported
-            .as_ref()
-            .map(|p| p.changes.clone())
-            .unwrap_or_default(),
+        changes: changes.unwrap_or_default(),
         path: path.display().to_string(),
         fields: review::stored_fields(&ported),
         answered: answer::answered(&ported),
@@ -221,22 +218,17 @@ fn diff_at(pointer: &str, before: &Value, after: &Value, out: &mut Vec<PortChang
             .map(|index| (index.to_string(), left.get(index), right.get(index)))
             .collect(),
         (left, right) if left != right => {
-            let (before, after) = (left.clone(), right.clone());
             return out.push(PortChange {
                 pointer: pointer.to_owned(),
-                before,
-                after,
+                before: left.clone(),
+                after: right.clone(),
             });
         }
         _ => return,
     };
     for (key, l, r) in children {
-        diff_at(
-            &format!("{pointer}/{key}"),
-            l.unwrap_or(&NULL),
-            r.unwrap_or(&NULL),
-            out,
-        );
+        let child = format!("{pointer}/{key}");
+        diff_at(&child, l.unwrap_or(&NULL), r.unwrap_or(&NULL), out);
     }
 }
 

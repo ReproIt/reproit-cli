@@ -171,17 +171,14 @@ fn one_run(
         .stalled
         .filter(|_| matches!(v, Verdict::Fixed | Verdict::Same));
     let (end, comparison) = match (incomplete.filter(|_| !decided), stalled) {
-        (Some(found), _) if found.unrecorded.is_none() => {
-            (end, verdict(Verdict::Incomplete, found.reason))
-        }
         // The end names the read where seeded replay stopped, so the output
         // can print the `--answer` command for it.
         (Some(found), _) => {
-            let detail = found.reason.clone();
-            (
-                ReplayEnd::Diverged(found),
-                verdict(Verdict::Incomplete, detail),
-            )
+            let comparison = verdict(Verdict::Incomplete, found.reason.clone());
+            match found.unrecorded {
+                Some(_) => (ReplayEnd::Diverged(found), comparison),
+                None => (end, comparison),
+            }
         }
         (None, Some(id)) => (end, verdict(Verdict::Diverged, format!("{STALLED} ({id})"))),
         (None, None) => (end, comparison),

@@ -57,15 +57,10 @@ impl Stop {
             .unwrap_or(&summary);
         let held = recorded_in(capture, &call_key).is_some();
         let named = capture.operations().find(|op| op.id == *operation);
+        let no = |why: &str| (false, why.to_owned());
         let (answerable, answer) = match (held, named.is_some()) {
-            (true, _) => (
-                false,
-                "the capture already holds this call, and the app made it once more".into(),
-            ),
-            (_, false) => (
-                false,
-                "the capture does not hold this operation, so it takes no answer".into(),
-            ),
+            (true, _) => no("the capture already holds this call, and the app made it once more"),
+            (_, false) => no("the capture does not hold this operation, so it takes no answer"),
             _ => advice(call, table.as_ref()),
         };
         Some(Stop {
@@ -317,10 +312,8 @@ pub fn verdict_text(verdict: Verdict, seeded: bool, answered: &[String]) -> Stri
     }
     if !answered.is_empty() {
         let (count, plural) = (answered.len(), if answered.len() == 1 { "" } else { "s" });
-        notes.push(format!(
-            "{count} answered call{plural}: {}",
-            answered.join(", ")
-        ));
+        let calls = answered.join(", ");
+        notes.push(format!("{count} answered call{plural}: {calls}"));
     }
     if notes.is_empty() {
         notes.push("recorded".to_owned());

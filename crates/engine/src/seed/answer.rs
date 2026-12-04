@@ -45,7 +45,7 @@ pub fn answer_rows(
     let known: Vec<Map<String, Value>> = recorded.reads_of(table).chain(others).collect();
     let params: BTreeSet<String> = params.iter().filter_map(key_text).collect();
     let is_param = |value: &Value| key_text(value).is_some_and(|v| params.contains(&v));
-    let mut addressed = false;
+    let (mut addressed, mut names) = (false, BTreeSet::new());
     for (index, row) in rows.iter().enumerate() {
         let row = row
             .as_object()
@@ -71,17 +71,13 @@ pub fn answer_rows(
             ));
         }
         addressed |= addresses(table, row, &is_param);
+        names.extend(row.keys());
     }
     if !addressed {
         return Err(format!(
             "no row has the key of {name} that the query asks for"
         ));
     }
-    let names: BTreeSet<&String> = rows
-        .iter()
-        .filter_map(Value::as_object)
-        .flat_map(Map::keys)
-        .collect();
     let origin = |c: &String| json!({"name": c, "table": name, "column": c});
     let origins: Vec<Value> = names.into_iter().map(origin).collect();
     Ok(json!({"ok": {"rows": rows, "origins": origins}}))
