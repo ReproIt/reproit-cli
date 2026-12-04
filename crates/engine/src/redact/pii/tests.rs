@@ -447,6 +447,9 @@ fn trial_10_card_numbers_are_found_by_shape() {
         ("order-5555555555554444", "5555555555554444"),
         ("/cards/5555555555554444/x", "5555555555554444"),
         ("-4111111111111111", "4111111111111111"),
+        // Regression (trial 14): an encoded `=` joined the digits to a word.
+        ("card%3D4111111111111111", "4111111111111111"),
+        ("card%5Bnumber%5D%3D4242424242424242", "4242424242424242"),
     ] {
         assert_eq!(found(text), [(value, Kind::Card)], "{text}");
     }
@@ -514,6 +517,13 @@ fn trial_11_dotted_cards_and_more_brands_are_found() {
         "4111  1111  1111  1111",
         "4111   1111   1111   1111",
         "3782  822463  10005",
+        // Regression (trial 14): a tab, also as a JSON escape in JSON text,
+        // and a URL-encoded space.
+        "4111\t1111\t1111\t1111",
+        "3782\t822463\t10005",
+        "4111\\t1111\\t1111\\t1111",
+        "4000+0566+5566+5556",
+        "6011%200009%209013%209424",
         // With one space or `-`, the groups are free.
         "411 1111 1111 11111",
         "41-11111111-111111",
@@ -530,7 +540,13 @@ fn trial_11_dotted_cards_and_more_brands_are_found() {
         normal_form("4111.1111.1111.1111").as_deref(),
         Some("4111111111111111")
     );
-    for text in ["4111/1111/1111/1111", "4111  1111  1111  1111"] {
+    for text in [
+        "4111/1111/1111/1111",
+        "4111  1111  1111  1111",
+        "4111\t1111\t1111\t1111",
+        "4111+1111+1111+1111",
+        "4111%201111%201111%201111",
+    ] {
         assert_eq!(normal_form(text).as_deref(), Some("4111111111111111"));
     }
     for text in [
@@ -566,6 +582,9 @@ fn trial_11_dotted_cards_and_more_brands_are_found() {
         "41111  11111  111111",
         // 4 spaces are not one separator: these are four short runs.
         "4111    1111    1111    1111",
+        // A tab needs the groups of a card, so columns of numbers stay.
+        "411\t11111\t11111\t111",
+        "4111\t1111 1111 1111",
     ] {
         assert_eq!(found(text), [], "{text}");
         let json = serde_json::to_vec(&json!({"t": "end", "message": text})).unwrap();
@@ -707,6 +726,12 @@ fn the_prefilter_finds_each_card_at_each_offset() {
         "4111  1111  1111  1111",
         "4111   1111   1111   1111",
         "3782   822463   10005",
+        "4111\t1111\t1111\t1111",
+        "3782\t822463\t10005",
+        "4111\\t1111\\t1111\\t1111",
+        "4000+0566+5566+5556",
+        "6011%200009%209013%209424",
+        "card%3D4111111111111111",
     ];
     for pad in 0..8 {
         let key = "k".repeat(pad + 1);
@@ -864,19 +889,25 @@ fn luhn_rule_body() -> Value {
         "mixed": "5105 1051-0510.5100", "wrong": "card 6759649826438454",
         "short": "411111111117", "long": "12345678901234567894",
         "date": "2024/01/15", "version": "1.2.3.4",
-        "id": 1_796_286_916_351_234_u64})
+        "id": 1_796_286_916_351_234_u64, "plus": "pay=4000+0566+5566+5556&x=1",
+        "pct": "6011%200009%209013%209424", "eq": "card%3D4012888888881881",
+        "tab": "3782\t822463\t10005", "columns": "411\t11111\t11111\t111"})
 }
 
 /// Values that redaction must mask, and values that must stay raw.
-const LUHN_MASKED: [&str; 6] = [
+const LUHN_MASKED: [&str; 10] = [
     "4111111111111111",
     "4111.1111.1111.1111",
     "6759649826438453",
     "5555/5555/5555/4444",
     "4012  8888  8888  1881",
     "6759649826438453003",
+    "4000+0566+5566+5556",
+    "6011%200009%209013%209424",
+    "4012888888881881",
+    r"3782\t822463\t10005",
 ];
-const LUHN_RAW: [&str; 7] = [
+const LUHN_RAW: [&str; 8] = [
     "6759649826438454",
     "411111111117",
     "12345678901234567894",
@@ -884,6 +915,7 @@ const LUHN_RAW: [&str; 7] = [
     "2024/01/15",
     "1.2.3.4",
     "1796286916351234",
+    r"411\t11111\t11111\t111",
 ];
 
 #[test]

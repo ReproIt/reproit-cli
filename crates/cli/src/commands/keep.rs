@@ -671,6 +671,12 @@ mod tests {
             // is refused: the owner chose this false positive.
             "7012345678901232",
             "9012345678901238",
+            // Regression (trial 14): URL-encoded spaces, a tab, and an
+            // encoded `=` before the number.
+            "4000+0566+5566+5556",
+            "6011%200009%209013%209424",
+            "4111\t1111\t1111\t1111",
+            "card%5Bnumber%5D%3D4242424242424242",
         ] {
             assert_eq!(findings_in(text), card, "{text}");
         }
@@ -694,6 +700,7 @@ mod tests {
             "2024/01/15",
             "1.2.3.4",
             "4111 1111-1111.1111",
+            "411\t11111\t11111\t111",
         ] {
             assert_eq!(findings_in(text), Vec::<String>::new(), "{text}");
         }

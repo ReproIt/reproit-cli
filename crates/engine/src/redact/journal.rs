@@ -93,7 +93,7 @@ impl Redactor {
             Record::Begin { input, name, .. } | Record::Input { input, name, .. } => {
                 let mut input = input_of(input.take())?;
                 self.mask_input(&mut input, &mut secrets);
-                self.pii_url(name, &mut secrets);
+                self.pii_text(name, &mut secrets);
                 self.pii_input(&input, &mut secrets);
                 parsed = Some(input);
             }

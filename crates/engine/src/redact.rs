@@ -174,7 +174,10 @@ impl Redactor {
                 *found = Value::String("redacted".into());
             }
         };
-        self.visit_result_fields(&mut value, &mut hide);
+        for path in &self.any_depth {
+            path.visit_mut(&mut value, &mut hide);
+        }
+        secret_strings(&mut value, false, &mut hide);
         if let Ok(journaled) = self.journaled.read() {
             journaled.mask_known(&mut value);
         }
@@ -302,10 +305,14 @@ impl Redactor {
                     self.mask_value(output, secrets);
                 }
                 without_schema(call, result, |rows| {
-                    any_depth(&self.any_depth, rows, &mut |f| {
-                        self.mask_subject(f, secrets);
-                    });
-                    self.visit_result_fields(rows, &mut |found| self.mask_value(found, secrets));
+                    // A field rule names app data, not the fields of a driver
+                    // error: `$.name` masked each Postgres error name `error`
+                    // (trial 14). The scrub still masks rule values in it.
+                    let app = rows.get("error").is_none();
+                    for path in self.any_depth.iter().filter(|_| app) {
+                        path.visit_mut(rows, &mut |f| self.mask_subject(f, secrets));
+                    }
+                    secret_strings(rows, false, &mut |found| self.mask_value(found, secrets));
                     self.mask_json_texts(rows, secrets);
                 });
             }
@@ -397,8 +404,7 @@ impl Redactor {
         let field = |name: &str| fields.iter().any(|f| f.last_field() == Some(name));
         let masked = pairs.split('&').map(|pair| match pair.split_once('=') {
             Some((name, value)) if !value.is_empty() && (is_secret_name(name) || field(name)) => {
-                let plus = value.replace('+', " ");
-                let decoded = percent_encoding::percent_decode_str(&plus).decode_utf8_lossy();
+                let decoded = pii::url_text(value);
                 secrets.add(value, false);
                 secrets.add(&decoded, false);
                 let masked = self.mask(&decoded);
@@ -431,14 +437,6 @@ impl Redactor {
             self.mask_body(&mut parsed, secrets);
             *body = serde_json::to_value(parsed).unwrap_or(Value::Null);
         }
-    }
-
-    /// Calls `visit` with each value that a rule hides in JSON with no fixed
-    /// shape (a database row, a cache value, JWT claims): any value under a
-    /// field rule's name and each string under a secret name, at any depth.
-    fn visit_result_fields(&self, value: &mut Value, visit: &mut dyn FnMut(&mut Value)) {
-        any_depth(&self.any_depth, value, visit);
-        secret_strings(value, false, visit);
     }
 
     /// Masks a value that a `[redact] fields` rule hides: an identity, such
@@ -483,14 +481,6 @@ fn without_schema(call: &Call, result: &mut Value, f: impl FnOnce(&mut Value)) {
     f(result);
     if let Some(ok) = result.get_mut("ok").and_then(Value::as_object_mut) {
         ok.extend(schema.into_iter().flatten().map(|(k, v)| (k.to_owned(), v)));
-    }
-}
-
-/// Calls `visit` with each value that a path of `Redactor::any_depth` finds:
-/// each value under the last name of a field rule, at any depth.
-fn any_depth(paths: &[JsonPath], value: &mut Value, visit: &mut dyn FnMut(&mut Value)) {
-    for path in paths {
-        path.visit_mut(value, visit);
     }
 }
 
@@ -1318,6 +1308,98 @@ mod tests {
         let arg = args[1].as_str().unwrap();
         assert!(arg.contains(r#""name":"#), "{arg}");
         assert!(!arg.contains("Ann Example"), "{arg}");
+    }
+
+    /// A failed `pg` query by `id = 'NaN'`, and a row with a name, under a
+    /// `$.name` rule.
+    fn postgres_error_capture() -> (Capture, Redactor) {
+        let select = |sql: &str| Call::Database {
+            sql: sql.into(),
+            params: vec![],
+        };
+        let error = json!({"name": "error", "code": "22P02",
+            "message": "invalid input syntax for type integer: \"NaN\""});
+        let rows = json!({"ok": {"rows": [{"name": "Zendaya Example"}]}});
+        let effects = vec![
+            effect(0, select("SELECT name FROM users"), rows),
+            effect(
+                1,
+                select("SELECT * FROM users WHERE id = 'NaN'"),
+                json!({"error": error}),
+            ),
+        ];
+        let input = http_input("GET", "/users/NaN", Value::Null);
+        let mut capture = capture_with(input, effects, Value::Null);
+        capture.label = reproit_record::Label::Failure;
+        capture.target.outcome = Outcome::new(500, vec![], Body::Empty, Some(thrown("error")));
+        capture.expected = capture.target.outcome.clone();
+        let rule = JsonPath::try_from("$.name".to_owned()).unwrap();
+        (capture, Redactor::with_test_key([7; 32], vec![rule]))
+    }
+
+    /// The error that the app throws from a failed query: the SDK gives it
+    /// the recorded name.
+    fn thrown(name: &str) -> reproit_record::ErrorIdentity {
+        reproit_record::ErrorIdentity {
+            error_type: name.into(),
+            frame: "server.js:45".into(),
+            route: "GET /users/:id".into(),
+            function: "loadUser".into(),
+            message: "invalid input syntax".into(),
+        }
+    }
+
+    /// Regression (trial 14): a `$.name` rule masked the name `error` of
+    /// each Postgres error. Replay threw the error with the mask as its name,
+    /// so the unchanged app gave `different_failure`.
+    #[test]
+    fn a_postgres_error_with_a_name_rule_still_fails_in_replay() {
+        let (capture, redactor) = postgres_error_capture();
+        let redacted = redactor.redact(capture);
+        let rows = &redacted.target.effects[0].result["ok"]["rows"];
+        assert!(is_masked(rows[0]["name"].as_str().unwrap()), "{rows}");
+        let error = &redacted.target.effects[1].result["error"];
+        let outcome = Outcome::new(
+            500,
+            vec![],
+            Body::Empty,
+            Some(thrown(error["name"].as_str().unwrap())),
+        );
+        let end = crate::compare::ReplayEnd::Outcome {
+            outcome,
+            handled: true,
+            peak_memory_bytes: None,
+        };
+        let verdict = crate::compare::compare(&redacted, &end, &[]).verdict;
+        assert_eq!(verdict, reproit_record::Verdict::StillFails, "{error}");
+    }
+
+    /// Regression (trial 14): the masked error name `error` was a secret,
+    /// so the scrub replaced the word in other text, in the capture and in
+    /// each later journal record (`total_redacted-..._replies`).
+    #[test]
+    fn a_name_rule_leaves_the_word_error_in_other_text() {
+        let (mut capture, redactor) = postgres_error_capture();
+        let info = Call::Cache {
+            command: "INFO".into(),
+            args: vec![json!("stats")],
+        };
+        let reply = json!({"ok": "# Stats\r\ntotal_error_replies:0\r\n"});
+        capture
+            .target
+            .effects
+            .push(effect(2, info.clone(), reply.clone()));
+        let redacted = redactor.redact(capture.clone());
+        assert_eq!(redacted.target.effects[2].result, reply);
+        for effect in &capture.target.effects {
+            let mut record = json!({"t": "effect", "id": "h1", "result": effect.result});
+            record["call"] = serde_json::to_value(&effect.call).unwrap();
+            let json = record.to_string();
+            let out = redactor.journal(json.as_bytes(), false).unwrap();
+            if effect.call == info {
+                assert_eq!(String::from_utf8_lossy(&out), json);
+            }
+        }
     }
 
     /// Regression (step 13 acceptance): the login's session UUID came from a
