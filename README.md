@@ -102,7 +102,7 @@ the clippy ban list reports. Then `cargo clippy` reports each new bypass.
 
 | Instead of | Use |
 |---|---|
-| `sqlx::PgPool`, `query`, `query_as`, `PgRow` | `reproit::sqlx::...` with the same names |
+| `sqlx::PgPool`, `query`, `query_as`, `query_scalar` | `reproit::sqlx::...` with the same names. Rows stay `sqlx::postgres::PgRow`. |
 | `redis::Client`, `redis::cmd` | `reproit::redis::Client`, `reproit::redis::cmd` |
 | `reqwest::Client`, `std::env::var` | `reproit::http::Client`, `reproit::env::var` |
 | `SystemTime::now`, `Instant::now`, `chrono::Utc::now` | `reproit::time::now`, `reproit::time::Instant::now`, `reproit::time::utc` |

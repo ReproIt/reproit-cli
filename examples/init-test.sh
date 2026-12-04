@@ -11,7 +11,9 @@
 #    It writes a public key in reproit.toml and prints the private key once.
 # 4. The app records a planted bug against the example services, and
 #    `reproit check` gives still_fails with the private key
-#    that init printed.
+#    that init printed. The coupon query decodes a tuple. `reproit check`
+#    gives same for a success of that route, so replayed rows decode as
+#    `sqlx` rows (trial 15).
 #
 # Usage: examples/init-test.sh   (the services stack is started or reused)
 set -euo pipefail
@@ -98,6 +100,9 @@ done
 status="$(curl -s -o /dev/null -w "%{http_code}" -H 'Content-Type: application/json' \
   --data '{"code":"LEGACY","amount":100}' "http://127.0.0.1:$PORT/coupons/apply")"
 [ "$status" = 500 ] || fail "bug D answered $status: $(tail -5 "$WORK/app.log")"
+status="$(curl -s -o /dev/null -w "%{http_code}" -H 'Content-Type: application/json' \
+  --data '{"code":"SAVE10","amount":100}' "http://127.0.0.1:$PORT/coupons/apply")"
+[ "$status" = 200 ] || fail "SAVE10 answered $status: $(tail -5 "$WORK/app.log")"
 sleep 2
 # Ctrl-C is the app's own shutdown signal: serve then drains the captures.
 kill -INT "$APP_PID"
@@ -110,3 +115,9 @@ id="$("$REPROIT" bugs --captures --json | jq -r \
 verdict="$("$REPROIT" --json check "$id" | jq -r '.[0].verdict')" || true
 [ "$verdict" = still_fails ] || fail "reproit check $id gave $verdict"
 pass "recorded bug D as $id, and reproit check gives still_fails"
+ok="$("$REPROIT" bugs --captures --json | jq -r \
+  '[.[] | select(.route == "POST /coupons/apply" and .label == "success")][0].id // empty')"
+[ -n "$ok" ] || fail "no success capture of POST /coupons/apply"
+verdict="$("$REPROIT" --json check "$ok" | jq -r '.[0].verdict')" || true
+[ "$verdict" = same ] || fail "reproit check $ok gave $verdict"
+pass "the coupon success $ok replays its tuple row: reproit check gives same"
