@@ -296,7 +296,7 @@ fn the_journal_size_holds_at_and_beyond_its_bounds() {
     assert!(sized(configured) && !sized(configured + 1));
     let journal = |len: usize| {
         let mut bytes = vec![0; len];
-        bytes[..PLAIN_MAGIC.len()].copy_from_slice(PLAIN_MAGIC);
+        bytes[..MAGIC.len()].copy_from_slice(MAGIC);
         put_u32(&mut bytes, META_AT, 2);
         bytes[META_AT + 4..META_AT + 6].copy_from_slice(b"{}");
         match header(&bytes, None) {

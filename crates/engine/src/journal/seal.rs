@@ -205,21 +205,6 @@ impl RecordKey {
     }
 }
 
-pub(crate) enum Opener {
-    /// A journal from before decision 176, with plain JSON records.
-    Plain,
-    Sealed(RecordKey),
-}
-
-impl Opener {
-    pub(crate) fn open<'a>(&self, record: &'a [u8]) -> Option<Cow<'a, [u8]>> {
-        match self {
-            Opener::Plain => Some(Cow::Borrowed(record)),
-            Opener::Sealed(key) => key.open(record).map(Cow::Owned),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,8 +305,8 @@ mod tests {
     use reproit_record::{Input, OperationId};
 
     use crate::journal::{
-        HEADER_BYTES, Journal, META_AT, Meta, PLAIN_MAGIC, Record, Unreadable, read, scan,
-        scan_with, sealed_crash,
+        HEADER_BYTES, Journal, META_AT, Meta, Record, Unreadable, read, scan, scan_with,
+        sealed_crash,
     };
     use crate::test_support::http_input;
 
@@ -429,23 +414,37 @@ mod tests {
         assert!(!path.exists(), "no key can open it any more");
     }
 
-    /// A journal written before decision 176 still gives its crashes.
+    /// A journal from before decision 176 (`RPITJNL1`, plain JSON records) is
+    /// not read any more (decision 193). An ended one is deleted like any
+    /// other file that is not a journal.
     #[test]
-    fn a_plain_journal_from_before_sealing_is_still_read() {
+    fn a_plain_journal_from_before_sealing_is_refused_and_deleted() {
         let mut bytes = vec![0_u8; 8 << 20];
-        bytes[..8].copy_from_slice(PLAIN_MAGIC);
+        bytes[..8].copy_from_slice(b"RPITJNL1");
         let meta = br#"{"revision":"abcdef0","runtime":"","sdk_version":"","pid":1,"started_at_ms":1,"memory_limit_bytes":null}"#;
         bytes[META_AT..META_AT + 4]
             .copy_from_slice(&u32::try_from(meta.len()).unwrap().to_le_bytes());
         bytes[META_AT + 4..META_AT + 4 + meta.len()].copy_from_slice(meta);
-        let mut at = HEADER_BYTES;
-        for record in [begin("startup", "s"), end("startup"), begin("h1", "r")] {
-            bytes[at..at + 4].copy_from_slice(&u32::try_from(record.len()).unwrap().to_le_bytes());
-            bytes[at + 4..at + 4 + record.len()].copy_from_slice(&record);
-            at += 4 + record.len();
-        }
-        let recovered = read(&bytes, None).unwrap();
-        assert!(recovered.startup.is_some());
-        assert_eq!(recovered.unfinished.len(), 1);
+        let record = begin("h1", "r");
+        let at = HEADER_BYTES;
+        bytes[at..at + 4].copy_from_slice(&u32::try_from(record.len()).unwrap().to_le_bytes());
+        bytes[at + 4..at + 4 + record.len()].copy_from_slice(&record);
+        let key = JournalKey::random().unwrap();
+        assert!(matches!(
+            read(&bytes, Some(&key)),
+            Err(Unreadable::NotAJournal(_))
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.journal");
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(scan(dir.path(), false, Some(&key)).len(), 0);
+        assert!(path.exists(), "a live scan never deletes");
+        let mut asked = 0;
+        let found = scan_with(dir.path(), true, Some(&key), &mut |_| {
+            asked += 1;
+            true
+        });
+        assert_eq!((found.len(), asked), (0, 0));
+        assert!(!path.exists());
     }
 }

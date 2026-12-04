@@ -278,6 +278,9 @@ Outcome
   record key sealed to it, so a crash whose journal key is gone is uploaded
   as a sealed crash object that only `REPROIT_PRIVATE_KEY` opens (decision
   176).
+- A journal in the plain format from before decision 176 is not read. An
+  ended one is deleted like any other file that is not a journal (decision
+  193).
 - `reproit init` asks for body field rules (for example `$.email`). A redacted
   value becomes a stable digest, so matching still works.
 - `reproit remove` and the sink support deletion of captures on request.
