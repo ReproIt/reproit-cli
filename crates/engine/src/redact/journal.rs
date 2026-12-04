@@ -930,4 +930,37 @@ mod tests {
             .into_owned();
         assert_eq!(process.journal_subjects(&out), Vec::<[u8; 16]>::new());
     }
+
+    /// Decision 196: an email or phone number that only its shape masks is a
+    /// subject in the clear frame too, so `remove --subject` finds a sealed
+    /// crash by the email or phone the user types.
+    #[test]
+    fn journal_subjects_include_shape_masked_emails_and_phone_numbers() {
+        let key = super::super::checked_key(&[9; 32]).unwrap();
+        let keyed = Redactor::with_key(reproit_record::config::Redact::default(), key);
+        let body = json!({"note": "write to Erin@Corp.io or call (212) 555-0199"});
+        let input = crate::test_support::http_input("POST", "/a", body);
+        let record =
+            json!({"t": "begin", "id": "h1", "name": "POST /a", "parent": null, "input": input})
+                .to_string();
+        let out = keyed
+            .journal(record.as_bytes(), false)
+            .unwrap()
+            .into_owned();
+        let text = String::from_utf8_lossy(&out);
+        assert!(
+            !text.contains("Corp.io") && !text.contains("555-0199"),
+            "{text}"
+        );
+        let mut found: Vec<String> = keyed
+            .journal_subjects(&out)
+            .iter()
+            .map(hex::encode)
+            .collect();
+        found.sort();
+        let typed = ["erin@corp.io", "+1 212 555 0199"].map(|value| keyed.mask(value));
+        let mut want = typed.map(|mask| super::super::mask_hex(&mask).unwrap().to_owned());
+        want.sort();
+        assert_eq!(found, want);
+    }
 }
