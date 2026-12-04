@@ -11,7 +11,7 @@ use std::task::{Context, Poll};
 
 use axum::body::{Body as AxumBody, Bytes};
 use axum::extract::MatchedPath;
-use axum::http::{HeaderMap, Request, Response};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, Response, Uri};
 use futures_util::FutureExt as _;
 use http_body_util::{BodyExt as _, Collected};
 use reproit_engine::buffer::Recorder;
@@ -107,33 +107,23 @@ where
     let context = OpContext::new(mode::next_http_id(), name.clone());
     let input = Input::Http {
         method: parts.method.to_string(),
-        path: parts
-            .uri
-            .path_and_query()
-            .map_or_else(|| parts.uri.path().to_owned(), ToString::to_string),
+        path: path_and_query(&parts.uri),
         headers: header_pairs(&parts.headers),
         body: stored,
     };
     mode::guarded(|| recorder.begin(context.id.clone(), name, None, input));
     let request = Request::from_parts(parts, body);
     let call = AssertUnwindSafe(inner.oneshot(request)).catch_unwind();
-    match OPERATION.scope(Arc::clone(&context), call).await {
+    let (result, outcome) = match OPERATION.scope(Arc::clone(&context), call).await {
         Ok(Ok(response)) => {
             let (response, outcome) = outcome_of(response, &context).await;
-            mode::guarded(|| recorder.end(&context.id, outcome));
-            Ok(response)
+            (Ok(Ok(response)), outcome)
         }
-        Ok(Err(error)) => {
-            let outcome = failed_outcome(&context, "service_error");
-            mode::guarded(|| recorder.end(&context.id, outcome));
-            Err(error)
-        }
-        Err(panic) => {
-            let outcome = failed_outcome(&context, "panic");
-            mode::guarded(|| recorder.end(&context.id, outcome));
-            std::panic::resume_unwind(panic)
-        }
-    }
+        Ok(Err(error)) => (Ok(Err(error)), failed_outcome(&context, "service_error")),
+        Err(panic) => (Err(panic), failed_outcome(&context, "panic")),
+    };
+    mode::guarded(|| recorder.end(&context.id, outcome));
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 /// Reads the request body up to its limit. A larger body is passed on in
@@ -192,21 +182,17 @@ async fn outcome_of(
     };
     let stored = Body::capture(&bytes, content_type(&parts.headers).as_deref(), BODY_BYTES);
     let status = parts.status.as_u16();
-    let error = context.failure().or_else(|| server_error(context, status));
+    let error = http_error(context, status);
     // The digest is filled when the operation is captured, or before replay
     // sends the outcome: most recorded operations are never captured.
     let outcome = Outcome::undigested(status, header_pairs(&parts.headers), stored, error);
     (Response::from_parts(parts, body), outcome)
 }
 
-fn server_error(context: &OpContext, status: u16) -> Option<ErrorIdentity> {
-    (status >= 500).then(|| ErrorIdentity {
-        error_type: format!("http_{status}"),
-        frame: String::new(),
-        route: context.name.clone(),
-        function: String::new(),
-        message: String::new(),
-    })
+/// The failure of the operation, or else an error for a 5xx status.
+fn http_error(context: &OpContext, status: u16) -> Option<ErrorIdentity> {
+    let server = || context.error(format!("http_{status}"), None, String::new());
+    context.failure().or_else(|| (status >= 500).then(server))
 }
 
 fn failed_outcome(context: &OpContext, error_type: &str) -> Outcome {
@@ -215,13 +201,9 @@ fn failed_outcome(context: &OpContext, error_type: &str) -> Outcome {
 }
 
 fn failure_of(context: &OpContext, error_type: &str) -> ErrorIdentity {
-    context.failure().unwrap_or_else(|| ErrorIdentity {
-        error_type: error_type.into(),
-        frame: String::new(),
-        route: context.name.clone(),
-        function: String::new(),
-        message: String::new(),
-    })
+    context
+        .failure()
+        .unwrap_or_else(|| context.error(error_type, None, String::new()))
 }
 
 /// A request that `[record] sample` left out. It runs as in `off` mode, in
@@ -247,28 +229,20 @@ where
     let (status, error) = match &result {
         Ok(Ok(response)) => {
             let status = response.status().as_u16();
-            (
-                status,
-                context.failure().or_else(|| server_error(&context, status)),
-            )
+            (status, http_error(&context, status))
         }
         Ok(Err(_)) => (500, Some(failure_of(&context, "service_error"))),
         Err(_) => (500, Some(failure_of(&context, "panic"))),
     };
     let failed = || {
-        let path = uri
-            .path_and_query()
-            .map_or_else(|| uri.path().to_owned(), ToString::to_string);
-        let value =
-            |v: &axum::http::HeaderValue| String::from_utf8_lossy(v.as_bytes()).into_owned();
-        let headers = request_id.iter().map(|v| (REQUEST_ID.to_owned(), value(v)));
-        let body = Body::Empty;
-        let method = method.to_string();
+        let headers = request_id
+            .iter()
+            .map(|v| (REQUEST_ID.to_owned(), header_text(v)));
         let input = Input::Http {
-            method,
-            path,
+            method: method.to_string(),
+            path: path_and_query(&uri),
             headers: headers.collect(),
-            body,
+            body: Body::Empty,
         };
         (context.name.clone(), input)
     };
@@ -296,16 +270,19 @@ fn content_type(headers: &HeaderMap) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
-    headers
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_owned(),
-                String::from_utf8_lossy(value.as_bytes()).into_owned(),
-            )
-        })
-        .collect()
+fn path_and_query(uri: &Uri) -> String {
+    uri.path_and_query()
+        .map_or_else(|| uri.path().to_owned(), ToString::to_string)
+}
+
+fn header_text(value: &HeaderValue) -> String {
+    String::from_utf8_lossy(value.as_bytes()).into_owned()
+}
+
+/// The headers in their order. Outbound HTTP uses it too.
+pub(crate) fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
+    let pair = |(name, value): (&HeaderName, _)| (name.as_str().to_owned(), header_text(value));
+    headers.iter().map(pair).collect()
 }
 
 /// A TCP listener, like `tokio::net::TcpListener`. In replay mode it binds no
@@ -486,12 +463,7 @@ async fn run_operation(
     operation: RunOperation,
 ) -> (OperationId, Outcome, bool) {
     let id = operation.id.clone();
-    let (outcome, handled) = run_input(&router, operation).await;
-    (id, outcome, handled)
-}
-
-async fn run_input(router: &axum::Router, operation: RunOperation) -> (Outcome, bool) {
-    let context = OpContext::new(operation.id.clone(), operation.name.clone());
+    let context = OpContext::new(operation.id, operation.name.clone());
     let outcome = match operation.input {
         Input::Http {
             method,
@@ -500,9 +472,9 @@ async fn run_input(router: &axum::Router, operation: RunOperation) -> (Outcome, 
             body,
         } => {
             let Some(request) = build_request(&method, &path, &headers, &body) else {
-                return (failed_outcome(&context, "replay_request"), false);
+                return (id, failed_outcome(&context, "replay_request"), false);
             };
-            let call = AssertUnwindSafe(router.clone().oneshot(request)).catch_unwind();
+            let call = AssertUnwindSafe(router.oneshot(request)).catch_unwind();
             match OPERATION.scope(Arc::clone(&context), call).await {
                 Ok(Ok(response)) => {
                     let mut outcome = outcome_of(response, &context).await.1;
@@ -520,7 +492,7 @@ async fn run_input(router: &axum::Router, operation: RunOperation) -> (Outcome, 
             failed_outcome(&context, "unsupported_operation")
         }
     };
-    (outcome, context.handled())
+    (id, outcome, context.handled())
 }
 
 fn build_request(
