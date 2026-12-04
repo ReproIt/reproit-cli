@@ -6,24 +6,31 @@
 # containers on strix (x64) and dgx (arm64), with the Node.js of the Windows
 # VM, and with the Node.js of this Mac. Hosts are reached with `on`.
 #
-# Usage: REGISTRY=URL examples/install-test.sh [strix] [dgx] [win] [mac]
+# It installs exactly VERSION with an empty npm cache, and checks that the
+# CLI help lists each flag that README.md names.
+#
+# Usage: REGISTRY=URL VERSION=V examples/install-test.sh [strix] [dgx] [win] [mac]
 #        (default: strix dgx win)
+# INSTALL_WORK moves the work directory on strix and dgx.
 # Publish to the registry first:
-#   sdk-ts/scripts/prebuild.sh
+#   sdk-ts/scripts/prebuild.sh                   (V is in sdk-ts/native/VERSION)
 #   examples/registry/registry.sh start dgx      (prints URL)
 #   examples/registry/registry.sh publish URL
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-WORK="agent-work/reproit-step12-pack/install"
+WORK="${INSTALL_WORK:-agent-work/reproit-step12-pack/install}"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "${STAGE:?}"' EXIT
 HOSTS=("$@")
 [ ${#HOSTS[@]} -gt 0 ] || HOSTS=(strix dgx win)
 
 REGISTRY="${REGISTRY:?set REGISTRY to the URL that examples/registry/registry.sh start printed}"
+VERSION="${VERSION:?set VERSION to the version to test, for example from sdk-ts/native/VERSION}"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
+  || { echo "install-test: VERSION $VERSION is not a version" >&2; exit 2; }
 mkdir -p "$STAGE/install"
-cp "$ROOT/examples/install-test.mjs" "$STAGE/install/"
+cp "$ROOT/examples/install-test.mjs" "$ROOT/README.md" "$STAGE/install/"
 
 # The guest sshd closes some connections before login when other sessions
 # are busy, and `on` then exits with 255. Only that exit is tried again.
@@ -51,7 +58,7 @@ for host in "${HOSTS[@]}"; do
         # network needs no Docker bridge, which a firewalld fault can break.
         on "$host" "docker run --rm --pull always --network host -e NPM_CONFIG_UPDATE_NOTIFIER=false \
           -v ~/$WORK:/test:ro,z $image \
-          sh -c '! command -v cargo && ! command -v rustc && node /test/install-test.mjs $REGISTRY /tmp/work'" \
+          sh -c '! command -v cargo && ! command -v rustc && node /test/install-test.mjs $REGISTRY $VERSION /tmp/work'" \
           || failed=1
       done
       ;;
@@ -67,12 +74,12 @@ for host in "${HOSTS[@]}"; do
       on_win "cd $local_dir\\install
         \$env:PATH = (\$env:PATH -split ';' | Where-Object { \$_ -notmatch 'cargo' }) -join ';'
         if (Get-Command cargo -ErrorAction SilentlyContinue) { exit 3 }
-        node install-test.mjs $REGISTRY $local_dir\\install\\work; \
+        node install-test.mjs $REGISTRY $VERSION $local_dir\\install\\work; \
         exit \$LASTEXITCODE" || failed=1
       ;;
     mac)
       echo "== mac"
-      node "$STAGE/install/install-test.mjs" "$REGISTRY" "$STAGE/work" || failed=1
+      node "$STAGE/install/install-test.mjs" "$REGISTRY" "$VERSION" "$STAGE/work" || failed=1
       ;;
     *) echo "install-test: unknown host $host" >&2; exit 2 ;;
   esac
