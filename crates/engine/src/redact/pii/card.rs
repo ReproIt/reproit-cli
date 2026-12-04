@@ -5,10 +5,10 @@
 //! masked too.
 //!
 //! The digits can have separators between them: one space, `-`, `.`, `/`,
-//! or a run of 2 or 3 spaces. A number uses one kind of separator, or none.
-//! With `.`, `/`, or 2 or 3 spaces, the groups have the shape of a card
-//! (`dotted`), so dates, versions, and IP addresses do not match. With one
-//! space or `-`, the groups are free.
+//! a run of 2 or 3 spaces, or a tab. A number uses one kind of separator, or
+//! none. With `.`, `/`, 2 or 3 spaces, or a tab, the groups have the shape of
+//! a card (`dotted`), so dates, versions, IP addresses, and columns of
+//! numbers do not match. With one space or `-`, the groups are free.
 //!
 //! A run is maximal: it holds digits, and each separator that stands
 //! between two digits, of any kind. A run that mixes kinds is not a card.
@@ -30,8 +30,9 @@ const NUMBER_BYTES: usize = 40;
 /// The longest run of spaces that is one separator.
 const SPACES: usize = 3;
 
+/// A separator byte, also of a tab as a JSON escape (`\t`).
 fn is_separator(byte: u8) -> bool {
-    matches!(byte, b' ' | b'.' | b'-' | b'/')
+    matches!(byte, b' ' | b'.' | b'-' | b'/' | b'\t' | b'\\' | b't')
 }
 
 /// The kinds of separator, as bits, so that a run can tell when it mixes
@@ -41,8 +42,9 @@ const DASH: u8 = 2;
 const DOT: u8 = 4;
 const SLASH: u8 = 8;
 const SPACES_KIND: u8 = 16;
+const TAB: u8 = 32;
 /// The kinds after which the groups must have the shape of a card.
-const SHAPED: u8 = DOT | SLASH | SPACES_KIND;
+const SHAPED: u8 = DOT | SLASH | SPACES_KIND | TAB;
 
 /// The separator at `at`, after a digit: its kind and its length in bytes,
 /// when a digit comes after it.
@@ -64,6 +66,14 @@ fn separator(bytes: &[u8], at: usize) -> Option<(u8, usize)> {
         b'-' => (DASH, 1),
         b'.' => (DOT, 1),
         b'/' => (SLASH, 1),
+        b'\t' => (TAB, 1),
+        // A tab as a JSON escape, with one more `\\` in each level of JSON
+        // text in a string, so the prefilter takes what `find` takes.
+        b'\\' => {
+            let rest = bytes.get(at..).unwrap_or_default();
+            let len = rest.iter().take_while(|b| **b == b'\\').count();
+            (bytes.get(at + len) == Some(&b't')).then_some((TAB, len + 1))?
+        }
         _ => return None,
     };
     bytes
@@ -189,9 +199,9 @@ pub(super) fn find(bytes: &[u8], each: &mut dyn FnMut(Found) -> bool) {
 /// The loop looks at every fourth byte, and reads a run only from a digit
 /// at it or just after it. Each 4 bytes of a card or a number hold such a
 /// byte: a digit, or a separator, `.`, `e`, or a sign that a digit comes
-/// after within two bytes. A run of 2 or 3 spaces is the exception, but
-/// those cards have the shape of a card, and each group of 4 digits holds
-/// a byte that the loop reads.
+/// after within two bytes. A run of 2 or 3 spaces and an escaped tab are the
+/// exceptions, but those cards have the shape of a card, and each group of 4
+/// digits holds a byte that the loop reads.
 pub(super) fn has_card(bytes: &[u8]) -> bool {
     let run_byte = |b: u8| b.is_ascii_digit() || is_separator(b);
     let digit = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_digit);

@@ -11,6 +11,8 @@
 //! exception at the start: its local part takes all the bytes it can, so it
 //! also matches after `/` (`/users/carol@corp.io`). A card number has its
 //! own rule (`card`): any run of 13 to 19 digits that passes the Luhn check.
+//! Each text is also read URL-decoded, as an app reads a form body or a
+//! query (`4111+1111+1111+1111`, `card%3D4111111111111111`, trial 14).
 
 use std::ops::Range;
 
@@ -57,31 +59,48 @@ pub struct Found {
     pub kind: Kind,
 }
 
-/// The personal data in `text`, in order, at most `MATCHES_PER_TEXT`.
+/// The personal data in `text`, in order, at most `MATCHES_PER_TEXT`. The
+/// matches are ASCII, so each span of valid UTF-8 is on char boundaries. A
+/// match in the decoded text has the span of its raw form, and an email
+/// with an escape in it is an `EncodedEmail`, whose value is `url_text`.
 pub fn find(text: &str) -> Vec<Found> {
-    find_bytes(text.as_bytes())
+    let bytes = text.as_bytes();
+    if bytes.len() > TEXT_BYTES {
+        return Vec::new();
+    }
+    let mut found = find_plain(bytes);
+    if url_coded(bytes) {
+        let (decoded, starts) = url_decode(bytes, 0);
+        for hit in find_plain(&decoded) {
+            let span = starts[hit.span.start]..starts[hit.span.end];
+            let kind = match hit.kind {
+                Kind::Email if bytes[span.clone()] != decoded[hit.span] => Kind::EncodedEmail,
+                kind => kind,
+            };
+            found.push(Found { span, kind });
+        }
+    }
+    disjoint(found)
 }
 
-/// The matches are ASCII, so each span of valid UTF-8 is on char boundaries.
-fn find_bytes(bytes: &[u8]) -> Vec<Found> {
-    let (mut found, mut cards) = (Vec::new(), Vec::new());
-    if bytes.len() > TEXT_BYTES {
-        return found;
-    }
+/// The matches in `bytes` as they are.
+fn find_plain(bytes: &[u8]) -> Vec<Found> {
+    let (mut found, mut cards) = (Vec::new(), 0);
     scan(bytes, Mode::Strict, &mut |hit| {
         found.push(hit);
         found.len() < MATCHES_PER_TEXT
     });
     card::find(bytes, &mut |hit| {
-        cards.push(hit);
-        cards.len() < MATCHES_PER_TEXT
+        found.push(hit);
+        cards += 1;
+        cards < MATCHES_PER_TEXT
     });
-    if cards.is_empty() {
-        return found;
-    }
-    // A card run can hold a phone number (`+86 138 0013 8000`). The earlier
-    // match stays, and either one masks the digits.
-    found.append(&mut cards);
+    found
+}
+
+/// The matches in order with no overlap: a card run can hold a phone number
+/// (`+86 138 0013 8000`). The earlier match stays, and either one masks.
+fn disjoint(mut found: Vec<Found>) -> Vec<Found> {
     found.sort_by_key(|hit| hit.span.start);
     let mut end = 0;
     found.retain(|hit| {
@@ -91,6 +110,11 @@ fn find_bytes(bytes: &[u8]) -> Vec<Found> {
     });
     found.truncate(MATCHES_PER_TEXT);
     found
+}
+
+/// The decoded text of a URL-encoded value, with `+` as a space.
+pub fn url_text(raw: &str) -> String {
+    String::from_utf8_lossy(&url_decoded(raw.as_bytes(), 0)).into_owned()
 }
 
 /// True when a journal record (JSON bytes) can hold personal data. It finds
@@ -126,10 +150,13 @@ pub fn normal_form(value: &str) -> Option<String> {
     if *span != (0..text.len()) {
         return None;
     }
-    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    // An encoded form (`%2B1+212+555+0199`) has the digits of its value.
+    let value = url_text(text);
+    let digits: String = value.chars().filter(char::is_ascii_digit).collect();
+    let plus = text.starts_with('+') || value.starts_with('+');
     match kind {
         Kind::Ssn | Kind::Card => Some(digits),
-        Kind::Phone if !text.starts_with('+') && digits.len() == 10 => Some(format!("+1{digits}")),
+        Kind::Phone if !plus && digits.len() == 10 => Some(format!("+1{digits}")),
         Kind::Phone => Some(format!("+{digits}")),
         Kind::Email | Kind::EncodedEmail => None,
     }
@@ -451,8 +478,9 @@ fn e164(bytes: &[u8], at: usize) -> Option<usize> {
 }
 
 /// True when decoding a URL can make a match that the raw bytes lack: an
-/// escaped `+`, space, parenthesis, `-`, or `.`, or `+` (a space in a query)
-/// before a digit or parenthesis.
+/// escaped `+`, space, parenthesis, `-`, or `.`, an escape before a digit
+/// (`%3D4111`, where the `D` joins the digits to a word), or `+` (a space
+/// in a query) before a digit or parenthesis.
 fn url_coded(bytes: &[u8]) -> bool {
     memchr::memchr2_iter(b'%', b'+', bytes).any(|at| {
         let next = bytes.get(at + 1..).unwrap_or_default();
@@ -462,7 +490,7 @@ fn url_coded(bytes: &[u8]) -> bool {
                 .is_some_and(|b| b.is_ascii_digit() || *b == b'(');
         }
         let code = |c: &[u8]| c[0] == b'2' && b"B089DE".contains(&c[1].to_ascii_uppercase());
-        next.get(..2).is_some_and(code)
+        next.get(..2).is_some_and(code) || next.get(2).is_some_and(u8::is_ascii_digit)
     })
 }
 

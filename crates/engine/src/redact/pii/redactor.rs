@@ -4,7 +4,7 @@
 use reproit_record::{Body, Call, Capture, Input, Outcome};
 use serde_json::Value;
 
-use super::{Kind, card_number, find, find_bytes, url_decode};
+use super::{Kind, card_number, find, url_text};
 use crate::redact::{Redactor, Secrets, is_masked, mask_hex};
 
 impl Redactor {
@@ -12,7 +12,7 @@ impl Redactor {
     /// reaches.
     pub(in crate::redact) fn pii_capture(&self, capture: &Capture, secrets: &mut Secrets) {
         for operation in capture.operations() {
-            self.pii_url(&operation.name, secrets);
+            self.pii_text(&operation.name, secrets);
             self.pii_input(&operation.input, secrets);
             self.pii_outcome(&operation.outcome, secrets);
             for effect in &operation.effects {
@@ -30,7 +30,7 @@ impl Redactor {
                 body,
                 ..
             } => {
-                self.pii_url(path, secrets);
+                self.pii_text(path, secrets);
                 self.pii_parts(headers, body, secrets);
             }
             Input::Job { message } => self.pii_json(message, secrets),
@@ -52,7 +52,7 @@ impl Redactor {
             Call::Http {
                 url, headers, body, ..
             } => {
-                self.pii_url(url, secrets);
+                self.pii_text(url, secrets);
                 self.pii_parts(headers, body, secrets);
             }
             Call::Database { sql, params } => {
@@ -74,10 +74,6 @@ impl Redactor {
         }
         match body {
             Body::Json { value } => self.pii_json(value, secrets),
-            // A form body has the shape of a query.
-            Body::Text { text } if !text.contains(char::is_whitespace) => {
-                self.pii_decoded(text, 0, secrets);
-            }
             Body::Text { text } => self.pii_text(text, secrets),
             Body::Empty | Body::Base64 { .. } | Body::Digest { .. } => {}
         }
@@ -100,53 +96,26 @@ impl Redactor {
         }
     }
 
+    /// Each match in `text`, also in URL-encoded form. An encoded phone
+    /// number or card gets the mask of its value (`normal_form`), and an
+    /// encoded email the mask of its value, encoded as the text has it.
     pub(in crate::redact) fn pii_text(&self, text: &str, secrets: &mut Secrets) {
         for found in find(text) {
             let Some(raw) = text.get(found.span) else {
                 continue;
             };
             match found.kind {
-                Kind::EncodedEmail => self.pii_alias(raw, &raw.replacen("%40", "@", 1), secrets),
+                Kind::EncodedEmail => {
+                    let value = url_text(raw);
+                    if !is_masked(&value) {
+                        self.pii_value(&value, secrets);
+                        let mask = self.mask(&value).replace('@', "%40");
+                        secrets.aliases.insert(raw.to_owned(), mask);
+                    }
+                }
                 Kind::Email | Kind::Phone | Kind::Ssn | Kind::Card => self.pii_value(raw, secrets),
             }
         }
-    }
-
-    /// A URL, or a request line with a URL (an operation name). Its query
-    /// is also read decoded, as the app reads it.
-    pub(in crate::redact) fn pii_url(&self, text: &str, secrets: &mut Secrets) {
-        self.pii_decoded(text, text.find('?').unwrap_or(text.len()), secrets);
-    }
-
-    /// The text as it is and decoded, with `+` as a space from `plus_from`.
-    /// A value found in the decoded text is masked where the app passes it
-    /// on, and its raw form is masked in this text.
-    fn pii_decoded(&self, text: &str, plus_from: usize, secrets: &mut Secrets) {
-        self.pii_text(text, secrets);
-        if !text.contains(['%', '+']) {
-            return;
-        }
-        let (decoded, starts) = url_decode(text.as_bytes(), plus_from);
-        for found in find_bytes(&decoded) {
-            let value = std::str::from_utf8(&decoded[found.span.clone()]);
-            let raw = text.get(starts[found.span.start]..starts[found.span.end]);
-            match (value, raw) {
-                (Ok(value), Some(raw)) if value == raw => self.pii_value(value, secrets),
-                (Ok(value), Some(raw)) => self.pii_alias(raw, value, secrets),
-                _ => {}
-            }
-        }
-    }
-
-    /// `raw` is the URL-encoded form of `value`: it gets the mask of the
-    /// value, encoded as the URL had it.
-    fn pii_alias(&self, raw: &str, value: &str, secrets: &mut Secrets) {
-        if is_masked(value) {
-            return;
-        }
-        self.pii_value(value, secrets);
-        let mask = self.mask(value).replace('@', "%40");
-        secrets.aliases.insert(raw.to_owned(), mask);
     }
 
     /// Masked identities are subjects, as field rule masks are (decision 168).
@@ -170,9 +139,7 @@ impl Redactor {
                 for found in find(text).iter().rev() {
                     let raw = &text[found.span.clone()];
                     let mask = match found.kind {
-                        Kind::EncodedEmail => {
-                            self.mask(&raw.replacen("%40", "@", 1)).replace('@', "%40")
-                        }
+                        Kind::EncodedEmail => self.mask(&url_text(raw)).replace('@', "%40"),
                         Kind::Email | Kind::Phone | Kind::Ssn | Kind::Card => self.mask(raw),
                     };
                     text.replace_range(found.span.clone(), &mask);
