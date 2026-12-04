@@ -173,15 +173,25 @@ async fn buffer_request(mut body: AxumBody, content_type: Option<String>) -> (Bo
 }
 
 /// Buffers the response body so its outcome can be stored, then rebuilds the
-/// response with the same bytes.
+/// response with the same bytes. An event stream can stay open forever, so
+/// it is passed on as it comes, with no stored body. The engine marks its
+/// capture unsupported.
 async fn outcome_of(
     response: Response<AxumBody>,
     context: &OpContext,
 ) -> (Response<AxumBody>, Outcome) {
     let (parts, body) = response.into_parts();
-    let bytes = match body.collect().await {
-        Ok(collected) => collected.to_bytes(),
-        Err(_) => Bytes::new(),
+    let media = content_type(&parts.headers).unwrap_or_default();
+    let media = media.split(';').next().unwrap_or_default().trim();
+    let (bytes, body) = if media.eq_ignore_ascii_case("text/event-stream") {
+        (Bytes::new(), body)
+    } else {
+        let bytes = body
+            .collect()
+            .await
+            .map(http_body_util::Collected::to_bytes)
+            .unwrap_or_default();
+        (bytes.clone(), AxumBody::from(bytes))
     };
     let stored = Body::capture(&bytes, content_type(&parts.headers).as_deref(), BODY_BYTES);
     let status = parts.status.as_u16();
@@ -189,7 +199,7 @@ async fn outcome_of(
     // The digest is filled when the operation is captured, or before replay
     // sends the outcome: most recorded operations are never captured.
     let outcome = Outcome::undigested(status, header_pairs(&parts.headers), stored, error);
-    (Response::from_parts(parts, AxumBody::from(bytes)), outcome)
+    (Response::from_parts(parts, body), outcome)
 }
 
 fn server_error(context: &OpContext, status: u16) -> Option<ErrorIdentity> {
