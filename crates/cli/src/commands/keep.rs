@@ -1,21 +1,8 @@
-//! `reproit keep`: turns a capture into a kept check in `reproit/kept/`.
-//!
-//! Keep replays the capture first. A success that is `same` is kept as it
-//! is, and one that is `changed` is kept with the new outcome as expected:
-//! this is how an intended behavior change is accepted. A failure that
-//! `still_fails` is minimized and kept, so the check fails until the bug is
-//! fixed. A failure that is `fixed` is kept with the new outcome as expected,
-//! so it also becomes a positive check.
-//!
-//! Kept checks are committed to git, so keep scans each one for unredacted
-//! emails, tokens, and keys, and for an unmasked value under a secret name (a
-//! JSON key, header, or query parameter). It refuses a match and prints the
-//! stored fields. An email at a reserved example domain is test data.
-//!
-//! The port (`--route`, `--set`, `--file`, `--answer`, see `port`) writes
-//! through the same two steps: `expect` sets the verdict that
-//! the check holds and its masked expected outcome, and `finish` gives fresh
-//! random values, shrinks for keep only, and writes through the scan.
+//! `reproit keep`: replays a capture and writes it to `reproit/kept/`. A
+//! `same` success and a `still_fails` failure (shrunk) are kept as they are. A
+//! `changed` success or a `fixed` failure is kept with the new outcome as
+//! expected. Kept checks are committed to git, so each one goes through the
+//! rules of redaction, fresh random values, and a scan for secrets first.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -26,7 +13,7 @@ use regex::Regex;
 use reproit_engine::buffer;
 use reproit_engine::compare::{self, ReplayEnd};
 use reproit_engine::minimize::corpus_key;
-use reproit_engine::redact::pii::{self, RESERVED_DOMAINS};
+use reproit_engine::redact::pii;
 use reproit_engine::redact::{Redactor, is_masked, random_forms};
 use reproit_record::effect::{is_secret_header, is_secret_name};
 use reproit_record::limits::{KEPT_CHECKS, MINIMIZER_REPLAYS};
@@ -64,7 +51,6 @@ pub struct KeepReport {
     pub fields: Vec<String>,
     pub prefix_before: usize,
     pub prefix_after: usize,
-    /// The answered calls of the kept check.
     pub answered: Vec<String>,
 }
 
@@ -81,30 +67,36 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     }
     // Text shows each report as soon as it is ready, JSON all at the end.
     let show: fn(&KeepReport) = if json { |_| {} } else { print_report };
-    let mut reports = Vec::new();
-    for id in &args.ids {
-        reports.push(keep_one(&replay, id, !args.no_minimize).inspect(show)?);
-    }
-    Ok(print(json, &reports, |_| {}))
+    let shrink = if args.no_minimize {
+        Shrink::No
+    } else {
+        Shrink::Yes
+    };
+    let reports = args
+        .ids
+        .iter()
+        .map(|id| keep_one(&replay, id, shrink).inspect(show));
+    Ok(print(
+        json,
+        &reports.collect::<Result<Vec<_>, _>>()?,
+        |_| {},
+    ))
 }
 
-pub fn keep_one(replay: &Replay, id: &str, shrink: bool) -> Result<KeepReport, CliError> {
-    let project = replay.project;
-    let (mut capture, source) = sink::load(project, id)?;
+pub fn keep_one(replay: &Replay, id: &str, shrink: Shrink) -> Result<KeepReport, CliError> {
+    let (mut capture, source) = sink::load(replay.project, id)?;
     let is_new = !matches!(source, Source::Kept(_));
-    if is_new && let Some(twin) = corpus_twin(&sink::kept(project)?, &capture) {
+    if is_new && let Some(twin) = corpus_twin(&sink::kept(replay.project)?, &capture) {
         return Err(CliError::capture(&capture.id, covered(twin)));
     }
     let decided = check::decide(replay, &capture, false)?;
     let prefix_before = capture.prefix.len();
     let command = answer::command("keep", capture.id.as_str(), replay.sandbox);
     let holds = expect(&mut capture, &decided, "kept", &command)?;
-    let shrink = if shrink { Shrink::Yes } else { Shrink::No };
-    let (_, comparison, seeded) = decided;
-    let (capture, path) = finish(replay, &capture, holds, seeded, shrink, is_new)?;
+    let (capture, path) = finish(replay, &capture, holds, decided.2, shrink, is_new)?;
     Ok(KeepReport {
         id: capture.id.to_string(),
-        verdict: comparison.verdict,
+        verdict: decided.1.verdict,
         path: path.display().to_string(),
         fields: review::stored_fields(&capture),
         prefix_before,
@@ -113,19 +105,15 @@ pub fn keep_one(replay: &Replay, id: &str, shrink: bool) -> Result<KeepReport, C
     })
 }
 
-/// Whether `finish` shrinks the check before it writes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shrink {
     Yes,
     No,
 }
 
-/// The verdict that the kept check must hold from now on, for `keep` and
-/// `port`. A `changed` success or a `fixed` failure stores the replayed
-/// outcome as expected, masked as record masks it, so it holds `same` or
-/// `fixed`. Any other verdict that does not hold as it is gets a refusal
-/// that starts `not <verb>` and, at an unrecorded call, names the `keep`
-/// command that answers it.
+/// The verdict that the kept check holds from now on. A `changed` success or
+/// a `fixed` failure stores the replayed outcome as expected. Any other
+/// verdict that does not hold is refused as `not <verb>`, with the stop.
 pub fn expect(
     capture: &mut Capture,
     decided: &check::Decided,
@@ -134,8 +122,7 @@ pub fn expect(
 ) -> Result<Verdict, CliError> {
     let (end, comparison, _) = decided;
     let end = end.clone().unwrap_or(ReplayEnd::Crashed(String::new()));
-    // A wanted request has only its status as expected. The kept check
-    // compares the whole replayed outcome from now on.
+    // A wanted capture expects only its status. A kept check compares it all.
     if capture.wanted
         && let ReplayEnd::Outcome { outcome, .. } = &end
     {
@@ -153,8 +140,7 @@ pub fn expect(
             })
         }
         (_, verdict, end) => {
-            let stop = Stop::of(Some(end), verdict, capture, command);
-            let stop = Stop::after(stop.as_ref());
+            let stop = Stop::after(Stop::of(Some(end), verdict, capture, command).as_ref());
             let detail = &comparison.detail;
             let reason = format!("not {verb}: replay gives {verdict}: {detail}{stop}");
             Err(CliError::capture(&capture.id, reason))
@@ -162,10 +148,8 @@ pub fn expect(
     }
 }
 
-/// The one way a check reaches `reproit/kept/`, for `keep` and `port`. It
-/// gives each recorded random value fresh bytes (decision 167), shrinks
-/// when asked, holds the limit of kept checks, and writes through the scan.
-/// `capture` must already hold its expected outcome from `expect`.
+/// The one way a check reaches `reproit/kept/`, after `expect`: redaction,
+/// fresh random values (decision 167), the shrink, the limit, and the scan.
 pub fn finish(
     replay: &Replay,
     capture: &Capture,
@@ -184,22 +168,22 @@ pub fn finish(
         };
         compared.map(|comparison| comparison.verdict)
     };
-    // The rules of the project that `Project::find` read, not of the
-    // current directory, so a run from a subdirectory masks the same.
+    // The rules of the project that `Project::find` read, so a run from a
+    // subdirectory masks the same.
     let redactor = Redactor::new(replay.project.config.redact.clone());
     let capture = redacted(capture, &redactor, holds, &mut verdict_of)?;
-    // Fresh values next, while the capture still has the operation that
-    // drew each one: shrinking can drop a login whose session ID a later
-    // operation still holds.
+    // Fresh values before the shrink, while the capture still has the
+    // operation that drew each one: a later operation can still hold it.
     let draws = fresh::draws(&capture, app::fill_random)?;
     let mut capture = fresh::fresh(&capture, &draws, holds, &mut budget, &mut verdict_of)?;
     // The minimizer replays strictly, so it cannot shrink a seeded check.
     if shrink == Shrink::Yes && !seeded {
         let smaller = minimize::shrink(replay, &capture, holds, &mut budget)?;
         let masked = fresh::mask_orphans(&smaller, &capture)?;
-        capture = match verdict_of(&masked)? {
-            verdict if verdict == holds => masked,
-            _ => smaller,
+        capture = if verdict_of(&masked)? == holds {
+            masked
+        } else {
+            smaller
         };
     }
     audit(&mut capture, &redactor);
@@ -212,12 +196,9 @@ pub fn finish(
     Ok((capture, path))
 }
 
-/// `capture` with every value it stores through the redaction of record:
-/// an answer, a `--set` value, a new expected outcome, and a value that was
-/// recorded before a rule named it (trial 13 kept a name in an SQL
-/// parameter). When this masks something new, replay must still give
-/// `holds`, or the check is refused: a mask that changes the verdict cannot
-/// be stored, and the raw value must not be.
+/// `capture` with every stored value through the redaction of record, also
+/// a value recorded before a rule named it (trial 13). A new mask that
+/// changes the verdict is refused: the raw value must not be stored.
 fn redacted(
     capture: &Capture,
     redactor: &Redactor,
@@ -240,10 +221,8 @@ fn redacted(
     }
 }
 
-/// `capture` as `redactor` masks it, or `None` when nothing changes. The
-/// key rules are those of a new expected outcome (`set_expected`): with
-/// the key that made the capture's masks, new subjects join the index.
-/// Without it, the capture names no key, so each mask matches any value.
+/// `capture` as `redactor` masks it, or `None` when nothing changes. The key
+/// rules are those of `set_expected`.
 fn redact_stored(capture: &Capture, redactor: &Redactor) -> Option<Capture> {
     let same_key = capture.mask_key.is_some() && capture.mask_key.as_deref() == redactor.key_id();
     let mut masked = redactor.redact(capture.clone());
@@ -253,21 +232,21 @@ fn redact_stored(capture: &Capture, redactor: &Redactor) -> Option<Capture> {
         return None;
     }
     if same_key {
-        let all: BTreeSet<String> = capture.subjects.iter().cloned().chain(subjects).collect();
-        masked.subjects = all.into_iter().collect();
+        add_subjects(&mut masked, subjects);
     } else {
         masked.mask_key = None;
     }
     Some(masked)
 }
 
-/// The audit of a port, as the check stores it. The value before a change
-/// is gone from the check, often on purpose (a `--set` that removes a
-/// name), so it is stored as a mask: the reviewer sees that a value was
-/// there and where, not what it was. The value after a change is the value
-/// at its place in the stored check, which went through redaction and
-/// fresh values. A place that is gone (a shrink of a ported check) gets a
-/// mask too, so no value stays in clear.
+fn add_subjects(capture: &mut Capture, more: Vec<String>) {
+    let all: BTreeSet<String> = capture.subjects.drain(..).chain(more).collect();
+    capture.subjects = all.into_iter().collect();
+}
+
+/// The audit of a port as the check stores it. The value before a change is
+/// gone from the check, often on purpose, so it is stored as a mask. The
+/// value after is the stored one, or a mask when its place is gone.
 fn audit(capture: &mut Capture, redactor: &Redactor) {
     let Some(mut ported) = capture.ported.take() else {
         return;
@@ -286,23 +265,17 @@ fn audit(capture: &mut Capture, redactor: &Redactor) {
     capture.ported = Some(ported);
 }
 
-/// Stores the replayed `outcome` as the expected one, masked as record
-/// masks it. The replayed app can make a value that record masks (a time
-/// that passes the Luhn check, decision 179), and a kept check is committed.
-/// The masks come from the redactor that compare uses: with the key that
-/// made the capture's masks, they are the masks record makes, and later
-/// replay compares them exactly. Without that key (CI with no
-/// `REPROIT_REDACT_KEY`), a new mask is from a key of this process only, so
-/// the capture no longer names a key, and each mask matches any value that
-/// redaction masks (decision 158).
+/// Stores the replayed `outcome` as expected, masked as record masks it: the
+/// app can make a value that record masks (decision 179). With the key that
+/// made the capture's masks, later replay compares them exactly. Without it,
+/// the capture names no key, so a mask matches any value (decision 158).
 fn set_expected(capture: &mut Capture, outcome: &Outcome) {
     let same_key = compare::masker(capture).is_some();
     let redactor = buffer::rules_redactor();
     let (masked, subjects) = redactor.redact_outcome(outcome.clone(), random_forms(capture));
     let new_masks = masked.headers != outcome.headers || masked.body != outcome.body;
     if same_key {
-        let all: BTreeSet<String> = capture.subjects.iter().cloned().chain(subjects).collect();
-        capture.subjects = all.into_iter().collect();
+        add_subjects(capture, subjects.into_iter().collect());
     } else if new_masks {
         capture.mask_key = None;
     }
@@ -321,13 +294,11 @@ fn print_report(report: &KeepReport) {
 
 /// How `walk` writes paths: the key separator and the index brackets.
 pub type PathStyle = (&'static str, &'static str, &'static str);
-/// `$.a[0]`, for review.
 pub const JSON_PATH: PathStyle = (".", "[", "]");
-/// `/a/0`, for the secret scan.
 const JSON_POINTER: PathStyle = ("/", "/", "");
 
 /// Visits each leaf of `value` with its path. The review list and the scan
-/// both visit every item, so neither skips a stored value.
+/// both use it, so neither skips a stored value.
 pub fn walk(value: &Value, path: &str, style: PathStyle, visit: &mut dyn FnMut(&str, &Value)) {
     let (dot, open, close) = style;
     match value {
@@ -363,48 +334,41 @@ static DETECTORS: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
     .collect()
 });
 
-/// Writes a kept check. Kept checks are committed to git, so a capture that
-/// holds data that looks secret is refused. Only `finish` calls it: the scan
-/// lets a random value pass under a secret name because `finish` gave it
-/// fresh bytes first.
+/// Writes a kept check, or refuses one that holds data that looks secret.
+/// Only `finish` calls it, after it gave each random value fresh bytes.
 fn write(project: &Project, capture: &Capture) -> Result<PathBuf, CliError> {
     let findings = findings(capture)?;
-    if findings.is_empty() {
-        return sink::write_kept(project, capture);
+    if !findings.is_empty() {
+        let reason = format!(
+            "not kept: it holds data that looks secret. Add [redact] rules and record again:\n{}",
+            findings.join("\n")
+        );
+        return Err(CliError::capture(&capture.id, reason));
     }
-    let reason = format!(
-        "not kept: it holds data that looks secret. Add [redact] rules and record again:\n{}",
-        findings.join("\n")
-    );
-    Err(CliError::capture(&capture.id, reason))
+    sink::write_kept(project, capture)
 }
 
-/// The data in `capture` that looks secret, as `pointer: kind`: the one
-/// scan of `keep` and `port`.
+/// The data in `capture` that looks secret, as `pointer: kind`.
 fn findings(capture: &Capture) -> Result<Vec<String>, CliError> {
-    // A capture that cannot be read is not kept: the scan must see it all.
+    // The scan must see it all, so a capture that cannot be read is not kept.
     let value = serde_json::to_value(capture).map_err(|error| {
-        CliError::capture(
-            &capture.id,
-            format!("not kept: the scan cannot read it: {error}"),
-        )
+        let reason = format!("not kept: the scan cannot read it: {error}");
+        CliError::capture(&capture.id, reason)
     })?;
     Ok(scan_with(&app_data(value), &random_forms(capture)))
 }
 
-/// The capture as JSON without the fields that the recorder writes: IDs,
-/// times, call keys, subject hashes, and the results of clock and random
-/// calls. Redaction never reads them, and a time or an ID of 13 to 19
-/// digits passes the Luhn check of a card number 1 time in 10. The
-/// pointers of the other fields do not change.
+/// The capture without the fields that the recorder writes: IDs, times, call
+/// keys, subject hashes, and clock and random results. A time or an ID of 13
+/// to 19 digits passes the Luhn check of a card 1 time in 10.
 fn app_data(mut capture: Value) -> Value {
-    let strip = |value: &mut Value, keys: &[&str]| {
-        if let Value::Object(map) = value {
+    fn strip(value: &mut Value, keys: &[&str]) {
+        if let Some(map) = value.as_object_mut() {
             for key in keys {
                 map.remove(*key);
             }
         }
-    };
+    }
     strip(
         &mut capture,
         &["id", "captured_at_ms", "subjects", "mask_key", "crash"],
@@ -415,20 +379,17 @@ fn app_data(mut capture: Value) -> Value {
     let Value::Object(map) = &mut capture else {
         return capture;
     };
-    let mut operations: Vec<&mut Value> = Vec::new();
-    for (key, value) in map.iter_mut() {
-        match (key.as_str(), value) {
-            ("startup" | "target", operation) => operations.push(operation),
-            ("prefix" | "children", Value::Array(items)) => operations.extend(items.iter_mut()),
-            _ => {}
-        }
-    }
+    let operations = map
+        .iter_mut()
+        .flat_map(|(key, value)| match (key.as_str(), value) {
+            ("startup" | "target", operation) => vec![operation],
+            ("prefix" | "children", Value::Array(items)) => items.iter_mut().collect(),
+            _ => Vec::new(),
+        });
     for operation in operations {
         strip(operation, &["id", "parent", "span"]);
-        let Some(Value::Array(effects)) = operation.get_mut("effects") else {
-            continue;
-        };
-        for effect in effects {
+        let effects = operation.get_mut("effects").and_then(Value::as_array_mut);
+        for effect in effects.into_iter().flatten() {
             strip(effect, &["seq", "call_key", "at_us"]);
             if matches!(effect["kind"].as_str(), Some("clock" | "random")) {
                 strip(effect, &["result"]);
@@ -438,14 +399,13 @@ fn app_data(mut capture: Value) -> Value {
     capture
 }
 
-/// Every string in `value` that looks secret, as `pointer: kind`.
 #[cfg(test)]
 fn scan(value: &Value) -> Vec<String> {
     scan_with(value, &BTreeSet::new())
 }
 
-/// As `scan`, but a value in `random` passes under a secret name: it is a
-/// fresh random value that `keep` made (a session ID).
+/// Every string in `value` that looks secret. A value in `random` passes
+/// under a secret name: it is a fresh random value that `keep` made.
 fn scan_with(value: &Value, random: &BTreeSet<String>) -> Vec<String> {
     let mut findings = Vec::new();
     walk(value, "", JSON_POINTER, &mut |pointer, leaf| {
@@ -476,15 +436,12 @@ fn scan_with(value: &Value, random: &BTreeSet<String>) -> Vec<String> {
 fn unmasked_name<'a>(root: &'a Value, pointer: &'a str, text: &'a str) -> Option<&'a str> {
     let unmasked =
         |value: &str| !value.is_empty() && !value.contains("redacted-") && !is_masked(value);
-    let pairs = text
+    let query = text
         .split_once('?')
         .map_or("", |(_, query)| query)
         .split('&');
-    let query = pairs.filter_map(|pair| pair.split_once('='));
-    if let Some((name, _)) = query
-        .into_iter()
-        .find(|(n, v)| is_secret_name(n) && unmasked(v))
-    {
+    let mut query = query.filter_map(|pair| pair.split_once('='));
+    if let Some((name, _)) = query.find(|(n, v)| is_secret_name(n) && unmasked(v)) {
         return Some(name);
     }
     // A header is a `[name, value]` pair.
@@ -500,16 +457,13 @@ fn unmasked_name<'a>(root: &'a Value, pointer: &'a str, text: &'a str) -> Option
 
 fn allowed(kind: &str, found: &str) -> bool {
     let token = found.split_whitespace().last().unwrap_or(found);
-    let domain = found
-        .rsplit_once('@')
-        .map(|(_, d)| format!(".{}", d.to_ascii_lowercase()));
-    let reserved = kind == "email"
-        && domain.is_some_and(|d| RESERVED_DOMAINS.iter().any(|end| d.ends_with(end)));
+    let domain = found.rsplit_once('@').map(|(_, domain)| domain);
+    let reserved = kind == "email" && domain.is_some_and(pii::is_reserved_domain);
     is_masked(token) || found.contains("redacted-") || reserved
 }
 
-/// The kept success with the same corpus key (route, status, and effect kinds)
-/// as a new success capture. "Minimize" keeps one success per signature.
+/// The kept success with the same corpus key (route, status, and effect
+/// kinds) as a new success capture: keep holds one success per key.
 fn corpus_twin<'a>(kept: &'a [(PathBuf, Capture)], capture: &Capture) -> Option<&'a Capture> {
     let key = (capture.label == Label::Success).then(|| corpus_key(capture))?;
     kept.iter().map(|(_, other)| other).find(|other| {
@@ -517,8 +471,6 @@ fn corpus_twin<'a>(kept: &'a [(PathBuf, Capture)], capture: &Capture) -> Option<
     })
 }
 
-/// Why a success is not kept, in words for a new user: the corpus key is the
-/// route, the status, and the kinds of calls.
 fn covered(twin: &Capture) -> String {
     let (id, name, status) = (&twin.id, &twin.target.name, twin.target.outcome.status);
     format!(

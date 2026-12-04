@@ -1,9 +1,6 @@
 //! `reproit init --check`: classifies each direct dependency in the lockfile
 //! against `compat.json`, the versions CI tests, and tests the sink. It fails
-//! on a dependency that does I/O no hook records, and on a failed sink step.
-//! It warns on file reads in app code, which no hook records either. For an
-//! `s3`, `gcs`, or `azure` sink it prints the bucket lifecycle rule. `init`
-//! runs the same checks.
+//! on unhooked I/O and on a failed sink step, and warns on file reads.
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -233,10 +230,8 @@ fn test_sink(dir: &Path) -> (String, Steps) {
     let sealed = public_key
         .ok_or_else(|| SinkError::Seal(format!("{PUBLIC_KEY} is not set: run `reproit init`")));
     let sealed = sealed.and_then(|key| sealed_round_trip(&store, &Seal::parse(key)?));
-    let opened = sealed
-        .as_ref()
-        .ok()
-        .filter(|_| std::env::var_os(PRIVATE_KEY).is_some());
+    let has_key = std::env::var_os(PRIVATE_KEY).is_some();
+    let opened = sealed.as_ref().ok().filter(|_| has_key);
     let differs = || SinkError::Check("the opened object is different".into());
     let opened = opened.map(|sealed| {
         let plain = Opener::from_env()?.open(sealed)?;
@@ -249,7 +244,6 @@ fn test_sink(dir: &Path) -> (String, Steps) {
 
 const SEALED_BODY: &[u8] = b"{\"check\":\"sealed\"}";
 
-/// Writes a sealed test object, reads it back, and deletes it.
 fn sealed_round_trip(store: &Store, seal: &Seal) -> Result<Vec<u8>, SinkError> {
     let key = format!("check/sealed-{}.json", std::process::id());
     store.put(&key, &seal.seal(SEALED_BODY)?)?;
@@ -258,7 +252,6 @@ fn sealed_round_trip(store: &Store, seal: &Seal) -> Result<Vec<u8>, SinkError> {
     read.ok_or_else(|| SinkError::Check("the sealed object written is not found".into()))
 }
 
-/// The nearest lockfile at or above `dir`.
 fn lockfile(dir: &Path) -> Option<PathBuf> {
     let lockfiles = |up: &Path| LOCKFILES.split(' ').map(|name| up.join(name)).collect();
     let all: Vec<Vec<PathBuf>> = dir.ancestors().map(lockfiles).collect();
@@ -281,11 +274,10 @@ fn cargo_dependencies(dir: &Path) -> Found {
     let package = manifest.get("package").map(|p| field(p, "name"));
     let no_package = || CliError::Usage("Cargo.toml has no [package]: run in its member".into());
     let package = package.ok_or_else(no_package)?;
-    let targets = manifest
-        .get("target")
-        .and_then(toml::Value::as_table)
-        .into_iter();
-    let tables = targets.flat_map(|t| t.values().filter_map(|t| t.get("dependencies")));
+    let targets = manifest.get("target").and_then(toml::Value::as_table);
+    let tables = targets
+        .into_iter()
+        .flat_map(|t| t.values().filter_map(|t| t.get("dependencies")));
     let tables = manifest.get("dependencies").into_iter().chain(tables);
     let entries = tables.filter_map(toml::Value::as_table).flatten();
     let names = entries.map(|(key, v)| v.get("package").and_then(|p| p.as_str()).unwrap_or(key));
@@ -349,10 +341,7 @@ fn npm_dependencies(dir: &Path) -> Found {
     let under = under.join("node_modules");
     let sections = ["dependencies", "optionalDependencies"].map(|key| package[key].as_object());
     let mut found = Vec::new();
-    let names = sections
-        .into_iter()
-        .flatten()
-        .flat_map(|section| section.keys());
+    let names = sections.iter().flatten().flat_map(|section| section.keys());
     for name in names {
         let member = under.join(name).to_string_lossy().replace('\\', "/");
         let keys = [member, format!("node_modules/{name}")];
@@ -367,7 +356,7 @@ fn npm_dependencies(dir: &Path) -> Found {
     Ok((lock_path, found))
 }
 
-fn read(path: &Path, limit: u64) -> Result<String, CliError> {
+pub(crate) fn read(path: &Path, limit: u64) -> Result<String, CliError> {
     let file = std::fs::File::open(path).map_err(|e| CliError::io(path.display(), &e))?;
     let mut text = String::new();
     let result = file.take(limit + 1).read_to_string(&mut text);

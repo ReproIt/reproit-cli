@@ -33,17 +33,13 @@ pub fn run(args: &Args) -> Result<ExitCode, CliError> {
     };
     // The journal key lives only in this process and its child, so a
     // journal left on disk opens only while this supervisor runs.
-    let key = JournalKey::random()
-        .map_err(|error| warn(&format!("crash reports are off: {error}")))
-        .ok();
+    let off = |error: &dyn std::fmt::Display| warn(&format!("crash reports are off: {error}"));
+    let key = JournalKey::random().map_err(|e| off(&e)).ok();
+    let dir = journal::dir();
     let reporter = key
         .clone()
-        .map(|key| CrashReporter::from_environment(&journal::dir(), key));
-    let mut reporter = reporter
-        .transpose()
-        .map_err(|error| warn(&format!("crash reports are off: {error}")))
-        .ok()
-        .flatten();
+        .map(|key| CrashReporter::from_environment(&dir, key));
+    let mut reporter = reporter.transpose().map_err(|e| off(&e)).ok().flatten();
     let group = Cgroup::of_self();
     let oom_kills_before = group.as_ref().and_then(Cgroup::oom_kills);
     let limit_bytes = group.as_ref().and_then(Cgroup::limit_bytes);

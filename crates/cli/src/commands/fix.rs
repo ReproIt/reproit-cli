@@ -1,21 +1,7 @@
 //! `reproit fix`: replays one capture, prints the verdict, and prints the
-//! clues of what separates it from the successes of its route. Run it again
-//! after each edit. Replay is deterministic, so every rerun reaches the
-//! same point.
-//!
-//! - When replay stops at a call with no recording, fix names the call and
-//!   prints the `--answer <call_key> <file>` flag that fills it in.
-//! - `--set effect.<seq>.result=<json>` changes one recorded effect of the
-//!   target. `<operation>.effect.<seq>.result=<json>` changes one of another
-//!   operation.
-//! - `--debugger` starts the app under `lldb` (macOS), `gdb` (Linux), or
-//!   `cdb` (Windows), or `REPROIT_DEBUGGER`. A Node.js app runs with `node
-//!   --inspect`, which needs a TCP port, so it runs without the network
-//!   sandbox and the result is labeled `unsandboxed`.
-//! - `--rr` records the replay with rr (Linux). Debug it later with
-//!   `rr replay`.
-//! - An error identity (16 hex characters), or `--no-replay`, prints only
-//!   the clues. They come from stored captures, with no replay.
+//! clues of what separates it from the successes of its route. Replay is
+//! deterministic, so each rerun after an edit reaches the same point. An
+//! error identity, or `--no-replay`, prints only the clues.
 
 use std::process::ExitCode;
 
@@ -67,11 +53,8 @@ pub struct FixReport {
     pub verdict: Verdict,
     pub detail: String,
     pub sandboxed: bool,
-    /// The verdict comes from seeded replay against a real database.
     pub seeded: bool,
-    /// The calls that `--answer` filled in.
     pub answered: Vec<String>,
-    /// The call where replay stopped, when it had no recording.
     pub stopped_at: Option<Stop>,
     /// What separates the failure from the closest success of its route.
     pub diff: Option<Diff>,
@@ -115,7 +98,10 @@ pub fn fix_one(replay: &mut Replay, args: &Args) -> Result<FixReport, CliError> 
     answer::refuse_unused(&answers)?;
     let set = args.set.iter().map(|value| ("--set", value));
     let command = answer::repeated("fix", &args.id, &args.replay, set, &args.answers);
-    let clues = clues(replay.project, &capture);
+    // A missing diff does not stop fix.
+    let stored = sink::stored(replay.project).map_err(|e| e.to_string());
+    let clues =
+        stored.and_then(|stored| diff_failure(&capture, &stored).map_err(|e| e.to_string()));
     Ok(FixReport {
         id: capture.id.to_string(),
         verdict,
@@ -130,7 +116,8 @@ pub fn fix_one(replay: &mut Replay, args: &Args) -> Result<FixReport, CliError> 
 }
 
 /// Sets up `--debugger` and `--rr`. Without them, replay runs as `check`
-/// runs it: the app log goes to a file, and every step has a time limit.
+/// runs it: the app log goes to a file, and every step has a time limit. A
+/// Node.js app under `--inspect` needs a TCP port, so it runs unsandboxed.
 fn attach_debugger(replay: &mut Replay, args: &Args) -> Result<(), CliError> {
     if !args.debugger && !args.rr {
         return Ok(());
@@ -150,13 +137,6 @@ fn attach_debugger(replay: &mut Replay, args: &Args) -> Result<(), CliError> {
         replay.wrapper = debugger()?;
     }
     Ok(())
-}
-
-/// The clues of a capture: its diff with the closest success of its route,
-/// or why there is none. A missing diff does not stop fix.
-fn clues(project: &Project, capture: &Capture) -> Result<Diff, String> {
-    let stored = sink::stored(project).map_err(|e| e.to_string())?;
-    diff_failure(capture, &stored).map_err(|e| e.to_string())
 }
 
 /// The diff of a failure capture, or of all failures of an error identity.
@@ -189,23 +169,24 @@ pub fn is_identity(text: &str) -> bool {
     text.len() == 16 && text.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Replays as `check` does. While replay stops at a call that an answer
-/// fills, adds the answer and replays again. Each answer is used once, so
-/// this replays at most once more than there are answers.
+/// Replays as `check` does, and again after each answer that fills the call
+/// where replay stopped. Each answer is used once, so this is bounded.
 pub fn replay_answered(
     replay: &Replay,
     capture: &mut Capture,
     answers: &mut [Answer],
 ) -> Result<Decided, CliError> {
-    let mut decided = check::decide(replay, capture, false)?;
     loop {
+        let decided = check::decide(replay, capture, false)?;
         let (end, comparison, _) = &decided;
-        let stop = end.as_ref().and_then(ReplayEnd::unrecorded).cloned();
         let stopped = matches!(comparison.verdict, Verdict::Diverged | Verdict::Incomplete);
-        match stop.filter(|_| stopped) {
-            Some(stop) if answer::fill(capture, &stop, answers)? => {
-                decided = check::decide(replay, capture, false)?;
-            }
+        let stop = end
+            .as_ref()
+            .and_then(ReplayEnd::unrecorded)
+            .filter(|_| stopped)
+            .cloned();
+        match stop {
+            Some(stop) if answer::fill(capture, &stop, answers)? => {}
             _ => return Ok(decided),
         }
     }
@@ -247,10 +228,11 @@ fn set_error(text: &str, why: &str) -> CliError {
 }
 
 /// Splits a `--set` value at `=` and reads the JSON after it. `form` is the
-/// expected shape, for the error. `fix` and the port of `keep` share it.
+/// expected shape, for the error.
 pub fn split_set<'a>(text: &'a str, form: &str) -> Result<(&'a str, Value), CliError> {
-    let shape = || set_error(text, &format!("expected {form}"));
-    let (path, json) = text.split_once('=').ok_or_else(shape)?;
+    let (path, json) = text
+        .split_once('=')
+        .ok_or_else(|| set_error(text, &format!("expected {form}")))?;
     let value = serde_json::from_str(json);
     let value = value.map_err(|e| set_error(text, &format!("the value is not JSON: {e}")))?;
     Ok((path, value))

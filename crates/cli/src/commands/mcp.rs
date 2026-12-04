@@ -49,14 +49,16 @@ const TOOLS: &str = r#"[
 ]"#;
 
 pub fn run() -> Result<ExitCode, CliError> {
-    let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     let mut line = String::new();
     loop {
         line.clear();
-        let mut limited = stdin.lock().take(LINE_BYTES as u64 + 1);
-        let read = limited.read_line(&mut line);
-        if read.map_err(|e| CliError::io("stdin", &e))? == 0 {
+        let mut limited = std::io::stdin().lock().take(LINE_BYTES as u64 + 1);
+        if limited
+            .read_line(&mut line)
+            .map_err(|e| CliError::io("stdin", &e))?
+            == 0
+        {
             return Ok(ExitCode::SUCCESS);
         }
         let reply = if line.len() > LINE_BYTES {
@@ -87,16 +89,18 @@ fn handle(request: &Value) -> Option<Value> {
         "tools/list" => json!({ "tools": tools() }),
         "tools/call" => {
             let name = request["params"]["name"].as_str().unwrap_or_default();
-            let (value, is_error) = match call(name, &request["params"]["arguments"]) {
-                Ok(value) => (value, false),
-                Err(error) => (json!({ "error": error.to_string() }), true),
-            };
+            let called = call(name, &request["params"]["arguments"]);
+            let is_error = called.is_err();
+            let value = called.unwrap_or_else(|error| json!({ "error": error.to_string() }));
             let text = serde_json::to_string_pretty(&value).unwrap_or_default();
             json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
         }
         _ => {
-            let message = format!("unknown method {method}");
-            return Some(error_reply(&id, -32601, &message));
+            return Some(error_reply(
+                &id,
+                -32601,
+                &format!("unknown method {method}"),
+            ));
         }
     };
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
@@ -138,13 +142,13 @@ fn parse<T: DeserializeOwned>(arguments: &Value) -> Result<T, CliError> {
 fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
     let project = &Project::find()?;
     // Each tool that replays builds the app first, like the CLI without flags.
-    let replays = matches!(name, "fix" | "check" | "keep");
+    let no_build = !matches!(name, "fix" | "check" | "keep");
     let flags = ReplayFlags {
-        no_build: !replays,
+        no_build,
         ..ReplayFlags::default()
     };
     let mut replay = flags.prepare(project)?;
-    let value = match name {
+    Ok(match name {
         "bugs" => {
             let args: bugs::Args = parse(arguments)?;
             if args.captures {
@@ -172,12 +176,8 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
         }
         "check" => {
             let args: check::Args = parse(arguments)?;
-            let selected = check::selected(project, &args.ids)?.into_iter();
-            let checked = selected.map(|(capture, source)| {
-                let result = check::check_one(&replay, &capture, &source, args.seeded);
-                check::Checked::of(result, &capture)
-            });
-            json!(checked.collect::<Vec<_>>())
+            let captures = check::selected(project, &args.ids)?;
+            json!(check::check_all(&replay, captures, args.seeded, |_| {}))
         }
         "keep" => {
             let Capture {
@@ -191,13 +191,12 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
             if edits.any() {
                 json!(port::port_one(&replay, &id, &edits, &flags)?)
             } else {
-                json!(keep::keep_one(&replay, &id, true)?)
+                json!(keep::keep_one(&replay, &id, keep::Shrink::Yes)?)
             }
         }
         "remove" => json!(remove::remove_one(project, &parse(arguments)?)?),
         other => return Err(CliError::Usage(format!("unknown tool {other}"))),
-    };
-    Ok(value)
+    })
 }
 
 #[cfg(test)]

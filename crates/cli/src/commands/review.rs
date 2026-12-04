@@ -1,17 +1,10 @@
-//! The review list of a kept check: each value that the check stores, whole,
-//! with its place. The scan finds values with a shape (a card, a token, an
-//! email). A name or an address has no shape, so a person reads this list
-//! before a commit. `keep` and `port` print it.
-//!
-//! The list skips only what the recorder writes and what holds no app data:
-//! IDs, times, call keys, digests, and the results of clock and random
-//! calls, which `keep` replaces with fresh bytes. It has no cut and no item
-//! limit: a part that it does not show could hold the value that matters.
-//! The capture bounds it, because `decode_capture` refuses a capture above
-//! 8 MiB.
+//! The review list of a kept check: each stored value, whole, with its
+//! place. The scan finds values with a shape. A name or an address has none,
+//! so a person reads this list before a commit. It skips only what the
+//! recorder writes, and it has no cut: a hidden part could hold the value.
 
 use reproit_engine::redact::is_masked;
-use reproit_record::{Body, Capture, Effect, EffectKind, Input, Operation, Outcome};
+use reproit_record::{Body, Capture, Effect, EffectKind, Input, Outcome};
 use serde_json::Value;
 
 use crate::commands::keep::{JSON_PATH, walk};
@@ -35,23 +28,15 @@ pub fn stored_fields(capture: &Capture) -> Vec<String> {
         }
         // The expected outcome follows. The target's own outcome is listed
         // only when it holds other values.
-        if !is_target(capture, operation) || !same_values(&operation.outcome, &capture.expected) {
-            fields.extend(outcome_fields(
-                &format!("{id} response"),
-                &operation.outcome,
-            ));
+        let (now, expected) = (&operation.outcome, &capture.expected);
+        let same = (&now.headers, &now.body, &now.error)
+            == (&expected.headers, &expected.body, &expected.error);
+        if operation.id != capture.target.id || !same {
+            fields.extend(outcome_fields(&format!("{id} response"), now));
         }
     }
     fields.extend(outcome_fields("expected response", &capture.expected));
     fields
-}
-
-fn is_target(capture: &Capture, operation: &Operation) -> bool {
-    operation.id == capture.target.id
-}
-
-fn same_values(left: &Outcome, right: &Outcome) -> bool {
-    (&left.headers, &left.body, &left.error) == (&right.headers, &right.body, &right.error)
 }
 
 fn input_fields(id: &str, input: &Input) -> Vec<String> {
@@ -73,10 +58,8 @@ fn input_fields(id: &str, input: &Input) -> Vec<String> {
     }
 }
 
-/// The call and the result of one effect: SQL parameters and rows, an
-/// outbound request and its response, cache arguments, an env value, and
-/// each answer. A clock or random result is a recorder value, and keep
-/// gives each random result fresh bytes.
+/// The call and the result of one effect. A clock or random result is a
+/// recorder value, and keep gives each random result fresh bytes.
 fn effect_fields(id: &str, effect: &Effect) -> Vec<String> {
     let kind = effect.kind();
     if matches!(kind, EffectKind::Clock | EffectKind::Random) {
@@ -130,10 +113,9 @@ fn value_fields(label: &str, value: &Value) -> Vec<String> {
     fields
 }
 
-/// One value, whole. A cut at 60 characters hid a card number at the end
-/// of a free-text field (trial 13). A string is quoted and escaped, so a
-/// newline, a control character, or a direction mark cannot hide text or
-/// make a false line. A mask shows as `(redacted)`.
+/// One value, whole (a cut hid a card in trial 13). A string is quoted and
+/// escaped, so a newline or a direction mark cannot hide text or make a
+/// false line. A mask shows as `(redacted)`.
 pub fn shown(leaf: &Value) -> String {
     match leaf.as_str() {
         Some(text) => shown_text(text),

@@ -54,14 +54,11 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     }
     Ok(print(json, &groups(&project)?, |groups| {
         for group in groups {
-            let (id, count, route, error) =
-                (&group.identity, group.count, &group.route, &group.error);
-            println!("{id} {count:>3}x {route} {error}");
+            let (id, route, error) = (&group.identity, &group.route, &group.error);
+            println!("{id} {:>3}x {route} {error}", group.count);
         }
-        println!(
-            "{} bugs. Run `reproit fix <identity>` to see what separates them.",
-            groups.len()
-        );
+        let count = groups.len();
+        println!("{count} bugs. Run `reproit fix <identity>` to see what separates them.");
     }))
 }
 
