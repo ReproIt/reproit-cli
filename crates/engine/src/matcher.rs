@@ -98,15 +98,6 @@ impl Matcher {
             None => Err(call.summary() + &nearest_difference(call, slots)),
         }
     }
-
-    /// Replaces the recorded result of one effect: `reproit debug --set`.
-    pub fn set_result(&mut self, op: &OperationId, seq: u32, result: Value) -> Result<(), String> {
-        let mut slots = self.operations.get_mut(op).into_iter().flatten();
-        let slot = slots.find(|slot| slot.effect.seq == seq);
-        let slot = slot.ok_or_else(|| format!("operation {op} has no effect {seq}"))?;
-        slot.effect.result = result;
-        Ok(())
-    }
 }
 
 /// Seeded replay: the first live state call of a driven operation that the
@@ -381,17 +372,6 @@ mod tests {
         let mut matcher = Matcher::new(&capture);
         let error = matcher.answer(&capture.target.id, &query(2)).unwrap_err();
         assert!(error.contains("params[0]: recorded 1, now 2"), "{error}");
-    }
-
-    #[test]
-    fn set_result_changes_one_effect() {
-        let effects = vec![Effect::new(0, query(1), json!("old"))];
-        let capture = capture_with(http_input("GET", "/", Value::Null), effects, Value::Null);
-        let mut matcher = Matcher::new(&capture);
-        let target = capture.target.id.clone();
-        matcher.set_result(&target, 0, json!("new")).unwrap();
-        assert_eq!(matcher.answer(&target, &query(1)).unwrap().1, json!("new"));
-        assert!(matcher.set_result(&target, 9, json!(0)).is_err());
     }
 
     /// A positional parameter masked by its column name holds a value the

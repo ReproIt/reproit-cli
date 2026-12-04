@@ -25,8 +25,9 @@ pub struct Edits {
     /// Port: rename a path prefix in every recorded request: `/todos=/tasks`.
     #[arg(long = "route")]
     pub routes: Vec<String>,
-    /// Port: set one value: `<json pointer>=<json>`, for example
-    /// `/target/input/body/value/title="x"`.
+    /// Port: set one value of the capture: `<json pointer>=<json>`, for
+    /// example `/target/input/body/value/title="x"`. `fix --set` takes the
+    /// same form.
     #[arg(long = "set")]
     pub set: Vec<String>,
     /// Port: the whole edited capture as a JSON file.
@@ -135,12 +136,36 @@ fn edited(before: &Value, edits: &Edits, id: &str) -> Result<Value, CliError> {
     for rename in &edits.routes {
         rename_route(&mut after, rename)?;
     }
-    for setting in &edits.set {
-        let (pointer, value) = fix::split_set(setting, "<pointer>=<json>")?;
-        let missing = || CliError::Usage(format!("--set: {pointer} is not in the capture"));
-        *after.pointer_mut(pointer).ok_or_else(missing)? = value;
-    }
+    set_values(&mut after, &edits.set)?;
     Ok(after)
+}
+
+/// `capture` with each `--set` value, for `fix --set`. With none it is
+/// returned as it is.
+pub fn with_set(capture: Capture, set: &[String]) -> Result<Capture, CliError> {
+    if set.is_empty() {
+        return Ok(capture);
+    }
+    let id = capture.id.to_string();
+    let mut value = serde_json::to_value(&capture).map_err(|e| CliError::capture(&id, e))?;
+    set_values(&mut value, set)?;
+    rebuild(&value, &id)
+}
+
+/// Each `--set <json pointer>=<json>` of `keep` and `fix`, on the capture
+/// as JSON.
+fn set_values(capture: &mut Value, set: &[String]) -> Result<(), CliError> {
+    for setting in set {
+        let error = |why: String| CliError::Usage(format!("--set {setting:?}: {why}"));
+        let (pointer, json) = setting
+            .split_once('=')
+            .ok_or_else(|| error("expected <json pointer>=<json>".into()))?;
+        let value = serde_json::from_str(json);
+        let value = value.map_err(|e| error(format!("the value is not JSON: {e}")))?;
+        let slot = capture.pointer_mut(pointer);
+        *slot.ok_or_else(|| error(format!("{pointer} is not in the capture")))? = value;
+    }
+    Ok(())
 }
 
 /// The keep command as given, so the printed one adds only the next answer.
@@ -249,6 +274,20 @@ mod tests {
         assert_eq!(capture["prefix"][0]["input"]["path"], "/tasks/1");
         assert_eq!(capture["target"]["input"]["path"], "/todosx");
         assert!(rename_route(&mut capture, "todos=tasks").is_err());
+    }
+
+    #[test]
+    fn set_takes_json_pointers() {
+        let mut capture = json!({"target": {"effects": [{"result": {"ok": 1}}]}});
+        let set = |texts: &[&str], capture: &mut Value| {
+            let set: Vec<String> = texts.iter().map(|text| (*text).to_owned()).collect();
+            set_values(capture, &set)
+        };
+        set(&["/target/effects/0/result={\"ok\":2}"], &mut capture).unwrap();
+        assert_eq!(capture["target"]["effects"][0]["result"], json!({"ok": 2}));
+        assert!(set(&["/target/effects/1/result=1"], &mut capture).is_err());
+        assert!(set(&["/target/effects/0/result=not json"], &mut capture).is_err());
+        assert!(set(&["/target/effects/0/result"], &mut capture).is_err());
     }
 
     #[test]

@@ -14,8 +14,7 @@ use reproit_engine::serve::{
     ControlChannel, ENV_MODE, ENV_SOCKET, ENV_TOKEN, Ran, ReplayServer, ServeError,
 };
 use reproit_record::OperationKind::{Cron, Http, Job};
-use reproit_record::{Capture, Operation, OperationId};
-use serde_json::Value;
+use reproit_record::{Capture, Operation};
 
 use crate::config::Project;
 use crate::crash;
@@ -56,7 +55,6 @@ impl ReplayFlags {
             wrapper: Vec::new(),
             launcher: Vec::new(),
             program_args: Vec::new(),
-            overrides: Vec::new(),
             interactive: false,
         })
     }
@@ -76,9 +74,6 @@ pub fn is_node(program: &str) -> bool {
     stem.is_some_and(|stem| stem.eq_ignore_ascii_case("node"))
 }
 
-/// One perturbation: `<operation>.effect.<seq>.result=<json>`.
-pub type Override = (OperationId, u32, Value);
-
 pub struct Replay<'a> {
     pub project: &'a Project,
     pub sandbox: bool,
@@ -88,7 +83,6 @@ pub struct Replay<'a> {
     pub launcher: Vec<String>,
     /// Extra arguments that go right after the program, for `node --inspect`.
     pub program_args: Vec<String>,
-    pub overrides: Vec<Override>,
     /// Debugging: the app shares the terminal and nothing times out.
     pub interactive: bool,
 }
@@ -106,10 +100,6 @@ impl Replay<'_> {
         let token = random_token();
         let mut matcher = Matcher::new(capture);
         matcher.seeded = seeding.is_some();
-        for (operation, seq, result) in &self.overrides {
-            let set = matcher.set_result(operation, *seq, result.clone());
-            set.map_err(CliError::Usage)?;
-        }
         let server = ReplayServer::bind(&dir.path().join("r.sock"), token.clone(), matcher)
             .map_err(|e| CliError::Replay(e.to_string()))?;
         let seeded_env = match &mut seeding {

@@ -1,6 +1,6 @@
 //! `reproit mcp`: the same operations as the CLI for agents, as a Model
 //! Context Protocol server on stdio (JSON-RPC 2.0, one message per line).
-//! Tools: bugs, get, fix (with effect overrides), keep (with port edits),
+//! Tools: bugs, get, fix (with `--set` values), keep (with port edits),
 //! check, and remove. Every tool returns the JSON the CLI prints with
 //! `--json`.
 
@@ -35,7 +35,7 @@ const TOOLS: &str = r#"[
    "schema": {"required": ["id"], "properties": {"id": "ID"}}},
   {"name": "fix",
    "description":
-     "Replay a capture and diff it with a success. An error identity gives only the diff.",
+     "Replay a capture, with set as in keep, and diff it with a success. An identity: diff only.",
    "schema": {"required": ["id"], "properties": {"id": "ID", "set": "STRS",
      "no_replay": {"type": "boolean"}}}},
   {"name": "keep",

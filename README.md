@@ -219,8 +219,9 @@ reproit keep <id> --answer <call_key> paid.json  # save the check with the answe
 ```
 
 An answer never replaces a recorded call, and verdicts list the answered
-calls. `reproit fix <id> --set effect.12.result=<json>` changes one recorded
-result. `--debugger` starts replay under a debugger, and `--rr` records it.
+calls. `reproit fix <id> --set /target/effects/12/result=<json>` changes one
+value of the capture before replay. It takes the same JSON pointer as `keep
+--set`. `--debugger` starts replay under a debugger, and `--rr` records it.
 
 When the fix changes a database or cache call (an atomic update for a race, a
 cache invalidation), `check` and `keep` use seeded replay: a temporary
