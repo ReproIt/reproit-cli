@@ -288,7 +288,7 @@ impl Recorder {
         };
         let (_, startup) = self.startup();
         let reason = Some(NOT_SAMPLED.to_owned());
-        self.submit(self.assemble(startup?, vec![], target, reason)?)
+        self.submit(self.assemble(startup?, vec![], target, reason)?, false)
     }
 
     /// Within the rate limit of its error identity. When allowed, the route

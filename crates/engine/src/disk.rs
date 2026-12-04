@@ -294,7 +294,7 @@ mod tests {
         let (uploader, disk) = (recorder.uploader(), recorder.uploader().disk());
         // After a drain, each capture goes to the spool at once.
         uploader.drain(Duration::ZERO);
-        let submit = |name: &str| uploader.submit(format!("captures/{name}.json"), b"{}");
+        let submit = |name: &str| uploader.submit(format!("captures/{name}.json"), b"{}", false);
         assert!(!submit("a"));
         assert!(disk.stopped());
         std::fs::remove_file(&blocked).unwrap();

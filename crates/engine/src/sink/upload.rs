@@ -41,6 +41,8 @@ struct Shared {
     spool_full: AtomicBool,
     /// The worker runs `Store::check` before its next upload.
     check: AtomicBool,
+    /// The worker retries the spool next, also before `SPOOL_RETRY`.
+    retry_spool: AtomicBool,
     /// Without a public key, nothing is written or uploaded.
     seal: Option<Seal>,
 }
@@ -106,8 +108,10 @@ impl Uploader {
     }
 
     /// Queues one capture. Returns false when it was dropped. After a drain
-    /// started, the capture goes to the spool at once.
-    pub fn submit(&self, key: String, bytes: &[u8]) -> bool {
+    /// started, or with `durable`, the capture goes to the spool at once: it
+    /// is on disk when this returns true, and a kill of the process does not
+    /// lose it. The worker then sends it from the spool.
+    pub fn submit(&self, key: String, bytes: &[u8], durable: bool) -> bool {
         let shared = &self.0;
         let Some(Ok(sealed)) = shared.seal.as_ref().map(|seal| seal.seal(bytes)) else {
             shared.dropped.fetch_add(1, Relaxed);
@@ -121,9 +125,14 @@ impl Uploader {
         let line = std::iter::once(key).chain(subjects.into_iter().filter(hex));
         let item = Arc::new((line.collect::<Vec<_>>().join(" "), sealed));
         let mut queue = shared.lock();
-        if queue.phase != Phase::Open {
+        if queue.phase != Phase::Open || durable {
             drop(queue);
-            return shared.spool_item(&item);
+            let stored = shared.spool_item(&item);
+            shared.retry_spool.fetch_or(stored, Relaxed);
+            // The lock orders the flag before the worker's next wait.
+            drop(shared.lock());
+            shared.changed.notify_all();
+            return stored;
         }
         let size = item.1.len();
         if queue.items.len() >= UPLOAD_CAPTURES || queue.bytes + size > UPLOAD_BYTES {
@@ -241,7 +250,8 @@ impl Shared {
                 return Next::Upload(item);
             }
             let left = spool_due.saturating_duration_since(Instant::now());
-            if queue.phase == Phase::Open && left.is_zero() {
+            let retry = left.is_zero() || self.retry_spool.swap(false, Relaxed);
+            if queue.phase == Phase::Open && retry {
                 return Next::RetrySpool;
             }
             let waited = self
@@ -650,11 +660,15 @@ mod tests {
         uploader.drain(Duration::ZERO);
         let size = usize::try_from(SPOOL_BYTES / 4).unwrap();
         for index in 0..4 {
-            assert!(uploader.submit(format!("captures/{index}.json"), &vec![0; size - 8192]));
+            assert!(uploader.submit(
+                format!("captures/{index}.json"),
+                &vec![0; size - 8192],
+                false
+            ));
         }
         assert!(!uploader.0.spool_full.load(Relaxed));
         // One more capture evicts the oldest.
-        assert!(uploader.submit("captures/4.json".into(), &vec![0; size - 8192]));
+        assert!(uploader.submit("captures/4.json".into(), &vec![0; size - 8192], false));
         assert!(uploader.0.spool_full.load(Relaxed));
         assert_eq!(uploader.dropped(), 1);
     }
@@ -670,7 +684,7 @@ mod tests {
             false,
             Some(keys().0.clone()),
         );
-        assert!(uploader.submit("captures/b.json".into(), b"{}"));
+        assert!(uploader.submit("captures/b.json".into(), b"{}", false));
         assert!(wait_until(Duration::from_secs(2), || uploader.uploaded() == 1));
         assert!(dir.path().join("captures/b.json").exists());
     }
@@ -686,7 +700,11 @@ mod tests {
             false,
             Some(keys().0.clone()),
         );
-        assert!(!uploader.submit("captures/big.json".into(), &vec![0; UPLOAD_BYTES + 1]));
+        assert!(!uploader.submit(
+            "captures/big.json".into(),
+            &vec![0; UPLOAD_BYTES + 1],
+            false
+        ));
         assert_eq!(uploader.dropped(), 1);
     }
 
@@ -697,7 +715,7 @@ mod tests {
         let spool = dir.path().join("spool");
         let retry = Duration::from_millis(100);
         let uploader = Uploader::start(store, spool.clone(), retry, false, Some(keys().0.clone()));
-        assert!(uploader.submit("captures/a.json".into(), b"{}"));
+        assert!(uploader.submit("captures/a.json".into(), b"{}", false));
         assert!(wait_until(Duration::from_secs(5), || uploader.spooled() == 1));
         assert_eq!((files(&spool), uploader.uploaded()), (1, 0));
         std::fs::remove_file(&root).unwrap();
@@ -714,7 +732,7 @@ mod tests {
         let seal = Some(keys().0.clone());
         let uploader = Uploader::start(store, spool.clone(), SPOOL_RETRY, false, seal);
         let plain = b"{\"token\":\"raw\",\"subjects\":[\"ab12\",\"x y\"]}";
-        assert!(uploader.submit("captures/a.json".into(), plain));
+        assert!(uploader.submit("captures/a.json".into(), plain, false));
         assert_eq!(uploader.drain(Duration::ZERO), 1);
         let file = std::fs::read_dir(&spool)
             .unwrap()
@@ -746,9 +764,9 @@ mod tests {
         let store = Store::Local(sink.clone());
         let uploader = Uploader::start(store, spool.clone(), SPOOL_RETRY, false, None);
         uploader.check_sink();
-        assert!(!uploader.submit("captures/a.json".into(), b"{}"));
+        assert!(!uploader.submit("captures/a.json".into(), b"{}", false));
         uploader.drain(Duration::from_millis(100));
-        assert!(!uploader.submit("captures/b.json".into(), b"{}"));
+        assert!(!uploader.submit("captures/b.json".into(), b"{}", false));
         assert_eq!((uploader.dropped(), uploader.uploaded()), (2, 0));
         assert_eq!(
             (files(&sink), files(&spool)),
@@ -769,7 +787,7 @@ mod tests {
             false,
             Some(keys().0.clone()),
         );
-        assert!(first.submit("captures/a.json".into(), b"{}"));
+        assert!(first.submit("captures/a.json".into(), b"{}", false));
         assert_eq!(first.drain(Duration::ZERO), 1);
         std::fs::remove_file(&root).unwrap();
         let second = Uploader::start(
@@ -796,7 +814,7 @@ mod tests {
             Some(keys().0.clone()),
         );
         for index in 0..UPLOAD_CAPTURES {
-            assert!(uploader.submit(format!("captures/{index}.json"), b"{}"));
+            assert!(uploader.submit(format!("captures/{index}.json"), b"{}", false));
         }
         let started = Instant::now();
         assert_eq!(uploader.drain(UPLOAD_DRAIN), 0);
@@ -807,7 +825,7 @@ mod tests {
         );
         assert_eq!(uploader.uploaded(), UPLOAD_CAPTURES as u64);
         // After the drain, a capture goes to the spool, not the store.
-        assert!(uploader.submit("captures/late.json".into(), b"{}"));
+        assert!(uploader.submit("captures/late.json".into(), b"{}", false));
         assert_eq!((files(&spool), uploader.spooled()), (1, 1));
     }
 
@@ -824,7 +842,7 @@ mod tests {
             Some(keys().0.clone()),
         );
         for index in 0..UPLOAD_CAPTURES {
-            assert!(uploader.submit(format!("captures/{index}.json"), b"{}"));
+            assert!(uploader.submit(format!("captures/{index}.json"), b"{}", false));
         }
         let started = Instant::now();
         uploader.drain(UPLOAD_DRAIN);
@@ -866,8 +884,8 @@ mod tests {
             true,
             Some(keys().0.clone()),
         );
-        assert!(uploader.submit("captures/a.json".into(), b"{}"));
-        assert!(uploader.submit("captures/b.json".into(), b"{}"));
+        assert!(uploader.submit("captures/a.json".into(), b"{}", false));
+        assert!(uploader.submit("captures/b.json".into(), b"{}", false));
         std::thread::sleep(Duration::from_millis(100));
         let started = Instant::now();
         assert_eq!(uploader.drain(UPLOAD_DRAIN), 2);

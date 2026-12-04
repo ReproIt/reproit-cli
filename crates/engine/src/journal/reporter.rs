@@ -88,7 +88,7 @@ impl<R: Borrow<Recorder>> CrashReporter<R> {
             }
             let uploader = recorder.uploader();
             ended.queued += (objects.into_iter().take(1))
-                .filter(|(name, json)| uploader.submit(name.clone(), json))
+                .filter(|(name, json)| uploader.submit(name.clone(), json, false))
                 .count();
             true
         };
@@ -99,27 +99,33 @@ impl<R: Borrow<Recorder>> CrashReporter<R> {
             ended.journals += usize::from(!recovered.clean);
             let how = (CrashSource::Crashed, None, None);
             let captures = self.captures(recovered, how, &mut ended.limited);
-            ended.queued += recorder.submit_all(captures);
+            ended.queued += recorder.submit_all(captures, false);
         }
         ended
     }
 
-    /// Queues one `memory_pressure` capture per unfinished operation of the
-    /// live journals not reported yet, one per group. The app also marks
-    /// them in its journal, so its next start does not report them as crashes.
+    /// Writes one `memory_pressure` capture per unfinished operation of the
+    /// live journals not reported yet, one per group, to the spool. Then the
+    /// app marks them in its journal, so its next start does not report them
+    /// as crashes. The kernel can kill the app at any moment, and a mark
+    /// before the capture is on disk loses the capture and the crash.
     pub fn report_pressure(&mut self, memory: Memory) -> usize {
         let (mut queued, recorder) = (0, self.recorder.borrow());
         for (path, mut recovered) in scan(&self.dir, false, self.key.as_ref()) {
             recovered.meta.memory_limit_bytes = memory.limit_bytes;
             let reported = self.reported.entry(path).or_default();
             (recovered.unfinished).retain(|item| reported.insert(item.operation.id.clone()));
-            for item in &recovered.unfinished {
-                let id = item.operation.id.clone();
-                recorder.journal_write(|| Record::Pressure { id });
-            }
+            let ids = (recovered.unfinished.iter()).map(|item| item.operation.id.clone());
+            let ids: Vec<_> = ids.collect();
             let how = (CrashSource::MemoryPressure, memory.peak_bytes, None);
             let captures = self.captures(recovered, how, &mut 0);
-            queued += recorder.submit_all(captures);
+            let count = captures.len();
+            let spooled = recorder.submit_all(captures, true);
+            queued += spooled;
+            // With no mark, a kill still gives a crash capture at the next start.
+            for id in ids.into_iter().filter(|_| spooled == count) {
+                recorder.journal_write(|| Record::Pressure { id });
+            }
         }
         queued
     }
