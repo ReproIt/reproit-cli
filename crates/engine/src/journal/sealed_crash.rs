@@ -1,12 +1,9 @@
-//! Crash captures of a process whose journal key is gone (decision 176): a
-//! process with no supervisor, or a container killed with its supervisor.
-//! The next start cannot open the records, but their frames are in clear.
-//! It finds the unfinished operations from the frames, and for each one it
-//! uploads one sealed crash object: the sealed records of the startup, the
-//! operation, and the operations that ended before it, with the record key
-//! sealed to `[sink] public_key`. The uploader seals the object again, as it
-//! seals any capture. The CLI opens it with `REPROIT_PRIVATE_KEY` and makes
-//! the crash capture as the supervisor does (`open`).
+//! Crash captures of a process whose journal key is gone (decision 176): no
+//! supervisor, or a container killed with it. The next start finds the
+//! unfinished operations from the clear frames and uploads, for each one, a
+//! sealed crash object: the still sealed records of the startup, the
+//! operation, and the operations before it, with the record key sealed to
+//! `[sink] public_key`. The CLI opens it with `REPROIT_PRIVATE_KEY` (`open`).
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -31,7 +28,7 @@ use crate::buffer::{
 use crate::sink::seal::Opener as PrivateKey;
 
 const VERSION: u32 = 1;
-/// How a sealed crash object starts. A capture starts another way.
+/// A capture starts another way.
 const START: &[u8] = br#"{"sealed_crash":"#;
 /// Room in `CAPTURE_BYTES` for the fields around the records.
 const OBJECT_SLACK_BYTES: usize = 64 * 1024;
@@ -45,25 +42,22 @@ struct Object {
     captured_at_ms: u64,
     meta: Meta,
     lossy: bool,
-    /// The frame token of the operation that the capture targets.
+    /// The frame token of the target operation.
     target: String,
-    /// The record key sealed to `[sink] public_key`, in base64.
+    /// Base64 of the record key sealed to `[sink] public_key`.
     record_key: String,
-    /// The sealed records with their frames, in the order they were
-    /// written, in base64.
+    /// Base64 of the sealed records with their frames, in write order.
     records: Vec<String>,
-    /// The subject masks in the frames of the records, for the index.
     subjects: Vec<String>,
 }
 
-/// The records of one operation as they are on disk, each with its place
-/// in the journal.
+/// The records of one operation, each with its place in the journal.
 #[derive(Default)]
 struct Op<'a> {
     records: Vec<(usize, &'a [u8])>,
     bytes: usize,
     fatal: bool,
-    /// Reported for memory pressure (`Record::Pressure`), so not a crash.
+    /// Reported for memory pressure, so not a crash.
     pressure: bool,
 }
 
@@ -79,10 +73,8 @@ impl<'a> Op<'a> {
 struct Walk<'a> {
     startup: Option<Op<'a>>,
     open: HashMap<&'a [u8], Op<'a>>,
-    /// Each begun operation, in the order it began.
     order: Vec<&'a [u8]>,
-    /// The last ended operations within the prefix limits, as the reader
-    /// keeps them (`buffer::Ring`).
+    /// Within the prefix limits, as `buffer::Ring` keeps them.
     finished: VecDeque<Op<'a>>,
     finished_bytes: usize,
 }
@@ -146,9 +138,9 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// The sealed crash objects of an ended journal that no key here opens,
-/// each with its store key. `None` when the journal holds no sealed record
-/// key, because `[sink] public_key` was not set: then nothing can open it.
+/// The sealed crash objects of an ended journal that no key here opens, with
+/// their store keys. `None` when the journal holds no sealed record key
+/// (`[sink] public_key` was not set): then nothing can open it.
 pub(crate) fn objects(bytes: &[u8], recorder: &Recorder) -> Option<Vec<(String, Vec<u8>)>> {
     let wrapped = wrapped_of(bytes)?;
     let meta = meta_of(bytes).ok()?;
@@ -159,8 +151,8 @@ pub(crate) fn objects(bytes: &[u8], recorder: &Recorder) -> Option<Vec<(String, 
     let Some(startup) = &walk.startup else {
         return Some(Vec::new());
     };
-    // As `crash_captures`: no task, and only the operations that a fatal
-    // error names when there is one.
+    // As `crash_captures_with`: no task, and only the operations that a
+    // fatal error names when there is one.
     let mut targets: Vec<_> = (walk.order.iter())
         .filter(|token| !frame::is_task(token))
         .filter_map(|token| Some((*token, walk.open.get(token)?)))
@@ -198,8 +190,8 @@ pub(crate) fn objects(bytes: &[u8], recorder: &Recorder) -> Option<Vec<(String, 
 }
 
 /// The records of the startup, the target, and the newest ended operations
-/// that fit in one capture, in the order they were written. `None` when the
-/// startup and the target alone do not fit.
+/// that fit in one capture, in write order. `None` when the startup and the
+/// target alone do not fit.
 fn select<'a>(
     startup: &Op<'a>,
     target: &Op<'a>,
@@ -224,8 +216,8 @@ fn select<'a>(
     Some(records.into_iter().map(|(_, record)| record).collect())
 }
 
-/// The subject masks in the frames of `records`, sorted, as a capture
-/// holds them.
+/// The subject masks in the frames of `records`, sorted, as a capture holds
+/// them.
 fn subjects(records: &[&[u8]]) -> Vec<String> {
     let frames = records.iter().filter_map(|record| frame::split(record));
     let all: BTreeSet<String> = frames
@@ -234,10 +226,9 @@ fn subjects(records: &[&[u8]]) -> Vec<String> {
     all.into_iter().take(SUBJECTS_PER_CAPTURE).collect()
 }
 
-/// The crash capture in `plain`, an object from the sink that
-/// `REPROIT_PRIVATE_KEY` opened, when it is a sealed crash object. `None`
-/// for any other object, such as a capture. The capture is made as the
-/// supervisor makes it: the process ended in a way that no one saw.
+/// The crash capture in `plain`, a sink object that `REPROIT_PRIVATE_KEY`
+/// opened, or `None` when it is not a sealed crash object. It is made as the
+/// supervisor makes it, for a process that ended in a way no one saw.
 pub fn open(plain: &[u8], private: &PrivateKey) -> Result<Option<Capture>, String> {
     if !plain.starts_with(START) {
         return Ok(None);
@@ -264,10 +255,10 @@ pub fn open(plain: &[u8], private: &PrivateKey) -> Result<Option<Capture>, Strin
     for text in &object.records {
         let record = base64(text)?;
         // A damaged record is left out, as the reader of a journal does.
-        let Some(json) = key.open(&record) else {
-            continue;
-        };
-        let Ok(parsed) = serde_json::from_slice::<Record>(&json) else {
+        let Some(parsed) = key
+            .open(&record)
+            .and_then(|json| serde_json::from_slice::<Record>(&json).ok())
+        else {
             continue;
         };
         if let (Some((frame, _)), Record::Begin { id, .. }) = (frame::split(&record), &parsed)
@@ -294,8 +285,8 @@ pub fn open(plain: &[u8], private: &PrivateKey) -> Result<Option<Capture>, Strin
     let how = (CrashSource::Crashed, &CrashKind::Unknown, None, None);
     let mut captures = crash_captures_with(recovered, how, &assemble, &mut |_| true);
     let at = (captures.iter().position(|c| c.target.id == target)).ok_or(missing)?;
-    // The supervisor redacts each capture again, which also fills the body
-    // digests. Masking a mask changes nothing.
+    // As the supervisor, it redacts again, which also fills the body digests.
+    // Masking a mask changes nothing.
     let mut capture = rules_redactor().redact(captures.swap_remove(at));
     capture.captured_at_ms = object.captured_at_ms;
     capture.subjects = object.subjects;

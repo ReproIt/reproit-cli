@@ -1,18 +1,9 @@
-//! The per-group limit for crash captures: at most one capture per error
-//! group (`ErrorIdentity::key`) per `FAILURE_INTERVAL`, as for failures.
-//!
-//! A failure limit in memory is enough for a process that lives on. A crash
-//! loop starts a new process each time (`restart: on-failure` restarts the
-//! supervisor too), so the limit is kept in a file in the journal directory,
-//! next to the journals it limits. The supervisor and the next start both
-//! read the journals there, so both use the same file.
-//!
-//! Bounds: the file holds at most `CRASH_GROUPS` groups and `FILE_BYTES`
-//! bytes, and entries older than the interval are dropped at each write. The
-//! lock waits at most `LOCK_TRIES` times `LOCK_WAIT`. A file that is too
-//! large, does not parse, or cannot be locked counts as empty, and the
-//! reporter keeps its own groups in memory. So a damaged file costs at most
-//! one more capture per group, and never stops a crash report.
+//! At most one crash capture per error group per `FAILURE_INTERVAL`. A crash
+//! loop starts a new process each time, so the limit lives in a file in the
+//! journal directory, shared by the supervisor and the next start. A file
+//! that is too large, does not parse, or cannot be locked counts as empty,
+//! and the groups in memory still apply: a damaged file costs at most one
+//! more capture per group, and never stops a crash report.
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
@@ -24,8 +15,8 @@ use reproit_record::limits::{CRASH_GROUPS, FAILURE_INTERVAL};
 
 use crate::journal::create_private;
 
-/// The group of every sealed crash object. Its route is sealed with the
-/// record key, so the reporter cannot tell one operation from another.
+/// The group of every sealed crash object: its route is sealed, so the
+/// reporter cannot tell one operation from another.
 pub(crate) const SEALED_GROUP: &str = "crashed:sealed";
 const FILE_NAME: &str = "crash-limit.json";
 /// Each entry is a key of at most `KEY_CHARS` and a time, about 40 bytes.
@@ -39,8 +30,7 @@ type Seen = HashMap<String, u64>;
 
 pub(crate) struct CrashLimit {
     path: PathBuf,
-    /// The groups this reporter admitted, so the limit holds in this
-    /// process also when the file cannot be used.
+    /// The groups this reporter admitted, for when the file cannot be used.
     memory: Seen,
 }
 
@@ -52,9 +42,8 @@ impl CrashLimit {
         }
     }
 
-    /// True when a crash capture of group `key` may be made at `now_ms`.
-    /// An admitted group is stored at once, before its capture is made, so a
-    /// reader that starts meanwhile does not report it too.
+    /// An admitted group is stored before its capture is made, so a reader
+    /// that starts meanwhile does not report it too.
     pub(crate) fn admit(&mut self, key: &str, now_ms: u64) -> bool {
         let file = self.locked();
         let mut seen = file.as_ref().map(read).unwrap_or_default();
@@ -71,16 +60,11 @@ impl CrashLimit {
         admitted
     }
 
-    /// The limit file, opened and locked, or `None` when it cannot be.
     fn locked(&self) -> Option<File> {
-        let opened = OpenOptions::new().read(true).write(true).open(&self.path);
-        let file = match opened {
-            Ok(file) => file,
-            // Another reader can create it first.
-            Err(_) => create_private(&self.path)
-                .or_else(|_| OpenOptions::new().read(true).write(true).open(&self.path))
-                .ok()?,
-        };
+        let open = || OpenOptions::new().read(true).write(true).open(&self.path);
+        // Another reader can create it first.
+        let file = open().or_else(|_| create_private(&self.path).or_else(|_| open()));
+        let file = file.ok()?;
         for _ in 0..LOCK_TRIES {
             if file.try_lock().is_ok() {
                 return Some(file);
@@ -91,8 +75,8 @@ impl CrashLimit {
     }
 }
 
-/// The limit itself, with no file: admits `key` when it gave no capture in
-/// the interval, and drops the groups that are older.
+/// Admits `key` when it gave no capture in the interval, and drops the
+/// groups that are older.
 fn decide(seen: &mut Seen, key: &str, now_ms: u64) -> bool {
     let interval_ms = u64::try_from(FAILURE_INTERVAL.as_millis()).unwrap_or(u64::MAX);
     // A time after now comes from a clock that went back. It is dropped, so
@@ -103,12 +87,9 @@ fn decide(seen: &mut Seen, key: &str, now_ms: u64) -> bool {
         return false;
     }
     if seen.len() >= CRASH_GROUPS
-        && let Some(oldest) = seen
-            .iter()
-            .min_by_key(|(_, at)| **at)
-            .map(|(k, _)| k.clone())
+        && let Some((oldest, _)) = seen.iter().min_by_key(|(_, at)| **at)
     {
-        seen.remove(&oldest);
+        seen.remove(&oldest.clone());
     }
     seen.insert(key.chars().take(KEY_CHARS).collect(), now_ms);
     true

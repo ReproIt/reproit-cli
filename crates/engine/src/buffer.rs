@@ -1,12 +1,8 @@
 //! The record-mode buffer: open operations collect their effects, and each
-//! finished operation enters a bounded ring buffer. When an operation fails,
-//! or a success is sampled, the buffer assembles a capture from the startup
-//! operation, the ring (the prefix), and the operation itself, then redacts
-//! it and hands it to the uploader.
-//!
-//! The SDK calls this from hooked code, so nothing here may block for long or
-//! fail the app. The SDK catches panics. The buffer reports problems by
-//! dropping the capture and counting it.
+//! finished one enters a bounded ring. A failure or a sampled success becomes
+//! a capture of the startup, the ring (the prefix), and the operation. It runs
+//! in hooked code, so it never blocks for long or fails the app: a problem
+//! drops the capture and counts it.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -86,7 +82,7 @@ pub(crate) struct Ring {
     bytes: usize,
 }
 
-/// A capture whose target ended while other operations were open. Each
+/// A capture whose target ended while other operations were open. Each one
 /// joins its prefix when it ends, until the deadline.
 struct Pending {
     startup: Operation,
@@ -97,17 +93,16 @@ struct Pending {
     deadline: Instant,
 }
 
-/// Which process a recorder runs in. The app sends the spooled captures, and
-/// `reproit run` only adds to the spool, so one outage gives one warning.
+/// The app sends the spooled captures and `reproit run` only adds to the
+/// spool, so one outage gives one warning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Process {
     App,
     Supervisor,
 }
 
-/// The revision for record mode: the one the build embedded, else
-/// `REPROIT_REVISION` at start. Without a valid one, record mode stays off and
-/// the app runs (the caller prints the reason once).
+/// The embedded revision, else `REPROIT_REVISION`. Without a valid one,
+/// record mode stays off and the app runs.
 fn record_revision(embedded: &str) -> Result<Revision, String> {
     let revision = match embedded {
         "" => std::env::var("REPROIT_REVISION").unwrap_or_default(),
@@ -117,8 +112,8 @@ fn record_revision(embedded: &str) -> Result<Revision, String> {
     Revision::try_from(revision).map_err(|error| format!("{error}. {hint}"))
 }
 
-/// Microseconds since the engine first ran in this process: the clock of
-/// `Span`. It is monotonic, so a wall clock change cannot reorder operations.
+/// The monotonic clock of `Span`, so a wall clock change cannot reorder
+/// operations.
 pub fn elapsed_us() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     let elapsed = START.get_or_init(Instant::now).elapsed();
@@ -126,10 +121,9 @@ pub fn elapsed_us() -> u64 {
 }
 
 impl Recorder {
-    /// The recorder the SDKs use: `reproit.toml` from `REPROIT_CONFIG` or the
-    /// working directory (defaults when there is none), its sink, and the
-    /// fault switch `REPROIT_FAULT`. It first reports the crashes of ended
-    /// processes, then starts this process's journal.
+    /// The SDK recorder: `reproit.toml` from `REPROIT_CONFIG` or the working
+    /// directory, and `REPROIT_FAULT`. It reports the crashes of ended
+    /// processes first, then starts this process's journal.
     pub fn from_environment(revision: &str, runtime: &str, sdk: &str) -> Result<Self, String> {
         let (key, warning) = JournalKey::from_environment();
         if let Some(warning) = warning {
@@ -138,8 +132,8 @@ impl Recorder {
         let key = key.map_err(|error| eprintln!("reproit: no crash journal: {error}"));
         let recorder = Recorder::configured(revision, runtime, sdk, Process::App)?;
         let reporter = CrashReporter::new(journal::dir(), recorder, key.clone().ok());
-        // Here and not in `configured`: `reproit run` reads the same
-        // settings as its app, and the README promises one line each.
+        // Not in `configured`: `reproit run` reads the same settings, and the
+        // README promises one line each.
         if reporter.recorder.uploader.seal().is_none() {
             eprintln!("reproit: {PUBLIC_KEY} is not set: captures are not uploaded or written");
         }
@@ -195,8 +189,7 @@ impl Recorder {
         let fault = std::env::var("REPROIT_FAULT").ok().map(Value::String);
         let fault: Option<Fault> = fault.and_then(|name| serde_json::from_value(name).ok());
         let sample = config.as_ref().map_or(SampleRate::ALL, |c| c.record.sample);
-        let redact = config.map(|c| c.redact).unwrap_or_default();
-        let redactor = Redactor::new(redact);
+        let redactor = Redactor::new(config.map(|c| c.redact).unwrap_or_default());
         let settings = RecordSettings {
             revision,
             runtime: runtime.to_owned(),
@@ -245,7 +238,7 @@ impl Recorder {
         (running, state.startup.clone())
     }
 
-    /// The record is made only when there is a journal. See `journal_json`.
+    /// The record is made only when there is a journal.
     pub(crate) fn journal_write(&self, record: impl FnOnce() -> JournalRecord) {
         if self.journal().is_some()
             && let Ok(json) = serde_json::to_vec(&record())
@@ -254,15 +247,31 @@ impl Recorder {
         }
     }
 
-    /// Writes one journal record after redaction, which parses it only on a
-    /// scan hit or with `force`. The Node.js SDK sends the records that it
-    /// must not write itself here.
+    /// Writes one journal record after redaction. The Node.js SDK sends the
+    /// records that it must not write itself here.
     pub fn journal_json(&self, json: &[u8], force: bool) {
-        if let Some(journal) = self.journal()
-            && let Some(redacted) = self.redactor.journal(json, force)
-        {
-            let subjects = self.redactor.journal_subjects(&redacted);
-            journal.write_record(&redacted, &subjects);
+        if let Some(journal) = self.journal() {
+            self.write_redacted(journal, json, force);
+        }
+    }
+
+    /// Redaction parses the record only on a scan hit or with `force`.
+    pub(crate) fn write_redacted(&self, journal: &Journal, json: &[u8], force: bool) {
+        if let Some(redacted) = self.redactor.journal(json, force) {
+            journal.write_record(&redacted, &self.redactor.journal_subjects(&redacted));
+        }
+    }
+
+    /// An effect record, redacted. An environment value or a crypto output (a
+    /// signed token, a password hash) is a secret that no scan knows yet.
+    pub(crate) fn redacted_effect<'a>(&self, json: &'a str, call: &Call) -> Option<Cow<'a, [u8]>> {
+        let force = matches!(call, Call::Env { .. } | Call::Crypto { .. });
+        match call.kind() {
+            // No text that a rule masks, and capture redaction never changes them.
+            EffectKind::Clock | EffectKind::Random | EffectKind::Timer | EffectKind::Spawn => {
+                Some(Cow::Borrowed(json.as_bytes()))
+            }
+            _ => self.redactor.journal(json.as_bytes(), force),
         }
     }
 
@@ -271,25 +280,22 @@ impl Recorder {
         &self.redactor
     }
 
-    /// A fatal error the process sees before it ends: a panic that may abort,
-    /// or an uncaught exception.
+    /// A panic that may abort, or an uncaught exception.
     pub fn fatal(&self, operation: Option<&OperationId>, error: &ErrorIdentity) {
         self.fatal_seen.store(true, Ordering::Relaxed);
         let (id, error) = (operation.cloned(), error.clone());
         self.journal_write(|| JournalRecord::Fatal { id, error });
     }
 
-    /// The process ends cleanly: its journal holds no crash.
     pub fn mark_clean(&self) {
         if let Some(journal) = self.journal() {
             journal.mark_clean();
         }
     }
 
-    /// The process ends cleanly after its drain. The journal is marked clean,
-    /// and deleted when no operation is unfinished, no fatal error was seen,
-    /// `keep` is false (the Node.js SDK tracks its own operations), and the
-    /// spool is empty. Otherwise it stays for a later reader, as before.
+    /// Marks the journal clean, and deletes it when no operation is open, no
+    /// fatal error was seen, `keep` is false (the Node.js SDK tracks its own
+    /// operations), and the spool is empty.
     pub fn finish_clean(&self, keep: bool) {
         self.mark_clean();
         let open = self.state.lock().map_or(true, |s| !s.open.is_empty());
@@ -302,9 +308,8 @@ impl Recorder {
         }
     }
 
-    /// Queues captures made elsewhere, such as crash captures from a journal.
-    /// Returns how many were queued. The supervisor has no disk thread, so
-    /// its spool is retried here.
+    /// Queues captures made elsewhere, such as crash captures. The supervisor
+    /// has no disk thread, so its spool is retried here.
     pub fn submit_all(&self, captures: Vec<Capture>) -> usize {
         self.retry_disk();
         captures.into_iter().filter_map(|c| self.submit(c)).count()
@@ -333,26 +338,14 @@ impl Recorder {
         }
     }
 
-    /// Records one finished call. The position in completion order is the
-    /// effect's `seq`.
     pub fn effect(&self, operation: &OperationId, call: Call, result: Value) {
         self.inject(Fault::Effect);
         // Serialized and redacted before the lock, so concurrent requests do
-        // not wait on it. An environment value or a crypto output (a signed token,
-        // a password hash) is a secret that no scan knows yet.
-        let json = self
-            .journal()
-            .and_then(|_| journal::effect_json(operation, &call, &result));
-        let json = json.as_ref().and_then(|json| match call.kind() {
-            // No text that a rule masks, and capture redaction never changes them.
-            EffectKind::Clock | EffectKind::Random | EffectKind::Timer | EffectKind::Spawn => {
-                Some(Cow::Borrowed(json.as_bytes()))
-            }
-            _ => self.redactor.journal(
-                json.as_bytes(),
-                matches!(call, Call::Env { .. } | Call::Crypto { .. }),
-            ),
-        });
+        // not wait on it.
+        let json = (self.journal()).and_then(|_| journal::effect_json(operation, &call, &result));
+        let json = json
+            .as_deref()
+            .and_then(|json| self.redacted_effect(json, &call));
         let subjects = (json.as_deref()).map(|json| self.redactor.journal_subjects(json));
         let mut state = self.state.lock();
         let Some(open) = state.as_mut().ok().and_then(|s| s.open.get_mut(operation)) else {
@@ -368,10 +361,9 @@ impl Recorder {
         open.push(call, result, Some(elapsed_us()));
     }
 
-    /// Finishes an operation and keeps it in the ring buffer. Captures it when
-    /// it fails or is sampled, and returns the capture ID. A capture whose
-    /// target overlapped open operations waits for them (`Pending`), and then
-    /// no ID is returned.
+    /// Keeps the operation in the ring, and captures it when it fails or is
+    /// sampled. A capture that waits for overlapping operations (`Pending`)
+    /// returns no ID.
     pub fn end(&self, id: &OperationId, outcome: Outcome) -> Option<CaptureId> {
         self.inject(Fault::End);
         let ended_us = elapsed_us();
@@ -394,8 +386,7 @@ impl Recorder {
             }
             let waiting = !state.pending.is_empty();
             let settled = waiting.then(|| state.settle(Some(&operation), Instant::now()));
-            // A task runs inside its parent in replay, so it is never a target. A
-            // failing task shows up as a failure of its parent or as a child.
+            // A task runs inside its parent in replay, so it is never a target.
             let (status, error) = (operation.outcome.status, operation.outcome.error.as_ref());
             let captured = operation.kind() != OperationKind::Task
                 && self.wants(&operation.name, status, error, || shapes(&operation));
@@ -427,8 +418,7 @@ impl Recorder {
     }
 
     /// Starts the thread that ends a capture's wait at its deadline, so a
-    /// capture is never lost when no other operation ends. The Rust SDK
-    /// calls it once in record mode.
+    /// capture is never lost when no other operation ends.
     pub fn watch_captures(&'static self) {
         let watch = move || loop {
             let state = self.state.lock().ok();
@@ -444,8 +434,8 @@ impl Recorder {
             .store(thread.spawn(watch).is_ok(), Ordering::Relaxed);
     }
 
-    /// Assembles the captures whose wait is over, or with `all` every one
-    /// (at shutdown: no deadline is later than now plus `CAPTURE_WAIT`).
+    /// Assembles the captures whose wait is over, or with `all` (at shutdown)
+    /// every one.
     pub fn settle_captures(&self, all: bool) {
         let now = Instant::now() + if all { CAPTURE_WAIT } else { Duration::ZERO };
         let due = self.state.lock().map(|mut s| s.settle(None, now));
@@ -496,10 +486,9 @@ impl Recorder {
         );
     }
 
-    /// Whether a finished operation with this route, status, and failure is
-    /// captured. It counts against the sampling budget, so ask once per
-    /// operation. `shapes` gives the call shapes of a success, one per line.
-    /// The Node.js SDK asks first and encodes only what is captured.
+    /// Whether a finished operation is captured. It counts against the
+    /// sampling budget, so ask once per operation. `shapes` gives the call
+    /// shapes of a success, one per line.
     pub fn wants(
         &self,
         name: &str,
@@ -524,9 +513,9 @@ impl Recorder {
         (sampler.as_mut()).is_ok_and(|s| s.allow_success(name, status, path, now))
     }
 
-    /// Captures `target` with the startup operation and the earlier operations
-    /// an SDK kept itself (the Node.js SDK keeps its ring of recent operations
-    /// in JavaScript, so a request that is not captured is never encoded).
+    /// Captures `target` with operations the SDK kept itself: the Node.js SDK
+    /// keeps its ring in JavaScript, so a request not captured is never
+    /// encoded.
     pub fn capture(
         &self,
         startup: Operation,
@@ -572,9 +561,8 @@ impl Recorder {
     }
 }
 
-/// A capture from the startup, the operations before the target, and the
-/// target. `id` names it by its label. A crash capture from a sealed crash
-/// object is made with no recorder (`journal::sealed_crash`).
+/// `id` names the capture by its label. A sealed crash object is assembled
+/// with no recorder (`journal::sealed_crash`).
 pub(crate) fn assemble_capture(
     settings: &RecordSettings,
     id: impl FnOnce(Label) -> Option<CaptureId>,
@@ -650,20 +638,15 @@ fn config_path() -> PathBuf {
     std::env::var("REPROIT_CONFIG").map_or_else(|_| PathBuf::from(config::FILE_NAME), PathBuf::from)
 }
 
-/// `[capture]` from `reproit.toml`, read once. Both modes use it, so replay
-/// counts the same failures as record mode. No file, or a file that is not
-/// valid, gives the defaults.
+/// `[capture]`, read once, so replay counts the same failures as record
+/// mode. A missing or invalid file gives the defaults.
 pub fn capture_rules() -> &'static CaptureRules {
     static RULES: OnceLock<CaptureRules> = OnceLock::new();
-    RULES.get_or_init(|| {
-        project_config()
-            .map(|config| config.capture)
-            .unwrap_or_default()
-    })
+    RULES.get_or_init(|| project_config().map(|c| c.capture).unwrap_or_default())
 }
 
-/// A redactor with the `[redact]` rules and no known secrets, for the crypto
-/// digests of replay, which has no recorder.
+/// The `[redact]` rules with no known secrets, for the crypto digests of
+/// replay, which has no recorder.
 pub fn rules_redactor() -> &'static Redactor {
     static REDACTOR: OnceLock<Redactor> = OnceLock::new();
     REDACTOR.get_or_init(|| Redactor::new(project_config().map(|c| c.redact).unwrap_or_default()))
@@ -707,8 +690,8 @@ impl State {
     }
 }
 
-/// The encoded size of an operation, estimated without encoding it: record
-/// mode runs this for every request, and the ring limit needs no precision.
+/// Estimated without encoding: record mode runs this for every request, and
+/// the ring limit needs no precision.
 pub(crate) fn estimated_size(operation: &Operation) -> usize {
     let input = match &operation.input {
         Input::Http {

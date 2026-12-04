@@ -1,6 +1,5 @@
-//! Memory: the journal mapping, the peak memory of this process, and the
-//! cgroup v2 memory files on Linux with their pressure episodes. The
-//! operating system calls here are the only unsafe code in the engine.
+//! The journal mapping, peak memory, and cgroup v2 memory pressure. These OS
+//! calls are the only unsafe code in the engine.
 
 #![allow(unsafe_code)]
 
@@ -13,9 +12,8 @@ use reproit_record::limits::MEMORY_PRESSURE_PERCENT;
 
 use crate::journal::Memory;
 
-/// Each read of `memory.current` makes the kernel flush per-CPU counters,
-/// about 150 us of CPU on a 20-core host. Every 50 ms costs about 0.35%
-/// of one core and still sees growth of 1 GiB/s within 50 MiB.
+/// A read of `memory.current` costs about 150 us of CPU on a 20-core host.
+/// Every 50 ms is about 0.35% of a core and sees 1 GiB/s within 50 MiB.
 pub const MEMORY_POLL: Duration = Duration::from_millis(50);
 
 pub fn map(file: &File) -> std::io::Result<MmapMut> {
@@ -30,9 +28,8 @@ pub fn map_read(file: &File) -> std::io::Result<memmap2::Mmap> {
     unsafe { memmap2::Mmap::map(file) }
 }
 
-/// Sets the file's length to `bytes` with its disk blocks allocated. A write
-/// through a mapping to a page with no block raises `SIGBUS` on a full disk,
-/// which kills the app. Allocation instead fails here, where it can be handled.
+/// Sets the length with the disk blocks allocated: a mapped write to a page
+/// with no block raises `SIGBUS` on a full disk, which kills the app.
 #[cfg(target_os = "linux")]
 pub fn allocate(file: &File, bytes: u64) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
@@ -40,8 +37,7 @@ pub fn allocate(file: &File, bytes: u64) -> std::io::Result<()> {
     // SAFETY: a plain call on a descriptor that `file` keeps open.
     match unsafe { libc::posix_fallocate(file.as_raw_fd(), 0, len) } {
         0 => Ok(()),
-        // musl does not write blocks itself when the file system has no
-        // fallocate (NFS v3): the file stays sparse, as before.
+        // No fallocate on the file system (NFS v3): the file stays sparse.
         libc::EOPNOTSUPP => file.set_len(bytes),
         code => Err(std::io::Error::from_raw_os_error(code)),
     }
@@ -70,8 +66,7 @@ pub fn allocate(file: &File, bytes: u64) -> std::io::Result<()> {
     file.set_len(bytes)
 }
 
-/// Replaces the file's ACL with one entry: full access for the user of this
-/// process. The ACL is protected, so the directory's entries do not apply.
+/// One protected ACL entry: full access for this process's user only.
 #[cfg(windows)]
 pub fn owner_only(file: &File) -> std::io::Result<()> {
     use std::io::Error;
@@ -117,7 +112,6 @@ pub fn owner_only(file: &File) -> std::io::Result<()> {
     }
 }
 
-/// The peak resident memory of this process.
 #[cfg(unix)]
 pub fn peak_bytes() -> Option<u64> {
     let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
@@ -134,7 +128,6 @@ pub fn peak_bytes() -> Option<u64> {
     Some(max * unit)
 }
 
-/// The peak working set of this process.
 #[cfg(windows)]
 pub fn peak_bytes() -> Option<u64> {
     use windows_sys::Win32::System::ProcessStatus::{
@@ -158,13 +151,12 @@ pub fn peak_bytes() -> Option<u64> {
     None
 }
 
-/// The cgroup v2 directory of a process, with its memory files.
+/// A cgroup v2 directory.
 #[derive(Clone, Debug)]
 pub struct Cgroup(PathBuf);
 
 impl Cgroup {
-    /// The group of this process, from `/proc/self/cgroup` and the cgroup2
-    /// mount in `/proc/self/mountinfo`. None off Linux or without cgroup v2.
+    /// None off Linux or without cgroup v2.
     pub fn of_self() -> Option<Cgroup> {
         let membership = std::fs::read_to_string("/proc/self/cgroup").ok()?;
         let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
@@ -176,7 +168,7 @@ impl Cgroup {
         Cgroup(dir.to_path_buf())
     }
 
-    /// `memory.max`. None when it is `max` (no limit) or cannot be read.
+    /// None when it is `max` (no limit).
     pub fn limit_bytes(&self) -> Option<u64> {
         self.number("memory.max")
     }
@@ -185,12 +177,10 @@ impl Cgroup {
         self.number("memory.current")
     }
 
-    /// `memory.peak`, when the kernel has it.
     pub fn peak_bytes(&self) -> Option<u64> {
         self.number("memory.peak")
     }
 
-    /// The `oom_kill` count in `memory.events`.
     pub fn oom_kills(&self) -> Option<u64> {
         let text = std::fs::read_to_string(self.0.join("memory.events")).ok()?;
         let count = text.lines().find_map(|l| l.strip_prefix("oom_kill "))?;
@@ -203,10 +193,9 @@ impl Cgroup {
     }
 }
 
-/// The group directory: the cgroup2 mount point joined with the group path
-/// relative to the mount root. `/sys/fs/cgroup` when no mount is listed.
+/// The cgroup2 mount point (else `/sys/fs/cgroup`) joined with the group
+/// path relative to the mount root.
 fn group_dir(membership: &str, mounts: &str) -> Option<PathBuf> {
-    // The mount root and mount point of a cgroup2 line in `mountinfo`.
     fn cgroup2(line: &str) -> Option<(&str, &str)> {
         let (fields, rest) = line.split_once(" - ")?;
         (rest.split(' ').next()? == "cgroup2").then_some(())?;
@@ -220,8 +209,8 @@ fn group_dir(membership: &str, mounts: &str) -> Option<PathBuf> {
     Some(Path::new(mount_point).join(relative.trim_start_matches('/')))
 }
 
-/// Memory pressure episodes. One starts when cgroup memory use reaches the
-/// threshold, and the next can start only after use falls below it again.
+/// An episode starts when use reaches the threshold. The next can start only
+/// after use falls below it again.
 pub struct Pressure {
     limit_bytes: u64,
     above: bool,
@@ -249,8 +238,7 @@ impl Pressure {
 }
 
 /// Reads memory use every `MEMORY_POLL` until `wait` gives a value, which it
-/// returns. `wait` waits at most the interval it gets. `on_pressure` runs
-/// once per pressure episode. `reproit run` and the SDKs both watch here.
+/// returns. `on_pressure` runs once per episode.
 pub fn watch<T>(
     group: &Cgroup,
     pressure: &mut Pressure,

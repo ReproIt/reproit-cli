@@ -1,20 +1,10 @@
-//! Which operations record in full, and which finished operations become
-//! uploaded captures.
-//!
-//! `[record] sample` chooses, at the start of each inbound request, whether
-//! it records in full. A request that is not sampled runs as in `off` mode:
-//! no effects, no journal data, and no redaction. Only its ID and method go
-//! to the journal, so a crash during it still gives a capture. When it
-//! fails, it gives a capture marked incomplete, and its route then records
-//! in full until a failure there is captured in full, or until
-//! `SAMPLE_BOOST` ends. So the next failure on that route replays.
-//!
-//! Every failure is captured, at most once per error identity per interval,
-//! and once more when the first capture was incomplete and a full one
-//! follows. A success is captured only when its path (route, status, and the
-//! shapes of its calls) is new in this process, and within a fixed budget per
-//! route and status per interval. Every sampled operation stays in the
-//! prefix buffer either way.
+//! `[record] sample` chooses at the start of each request whether it records
+//! in full. A request that is not sampled journals only its ID and method, so
+//! a crash still gives a capture. Its failure gives an incomplete capture and
+//! boosts its route to record in full until a full failure capture or
+//! `SAMPLE_BOOST` ends, so the next failure there replays. A failure is
+//! captured once per identity per interval. A success is captured only when
+//! its path is new, within a budget per route and status per interval.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -30,15 +20,13 @@ use reproit_record::{Body, CaptureId, ErrorIdentity, Input, Operation, Operation
 
 use crate::buffer::{Recorder, elapsed_us};
 
-/// Keys tracked at once. When full, the oldest windows are forgotten, which
-/// can only allow an extra capture, never block the app.
+/// When full, the oldest windows are forgotten, which can only allow an
+/// extra capture, never block the app.
 const TRACKED_KEYS: usize = 4_096;
 
-/// Why the capture of a request that was not sampled is incomplete.
 pub const NOT_SAMPLED: &str =
     "the request was not sampled ([record] sample), so its calls were not recorded";
 
-/// How a failure was captured.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Captured {
     Full,
@@ -48,17 +36,14 @@ enum Captured {
 #[derive(Default)]
 pub struct Sampler {
     failures: HashMap<String, (Instant, Captured)>,
-    /// When the window of a route and status started, and how much of its
-    /// budget it used.
+    /// The window start of a route and status, and the budget it used.
     successes: HashMap<(String, u16), (Instant, u32)>,
-    /// Digests of the success paths already captured.
     paths: HashSet<u64>,
     /// Routes that record every request in full, and when that ends.
     boosts: HashMap<String, Instant>,
 }
 
-/// The digest of a success path. `shapes` holds the call shapes in order,
-/// one per line (`Call::shape`).
+/// `shapes` holds the call shapes in order, one per line (`Call::shape`).
 pub fn path_digest(route: &str, status: u16, shapes: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     (route, status, shapes).hash(&mut hasher);
@@ -66,15 +51,12 @@ pub fn path_digest(route: &str, status: u16, shapes: &str) -> u64 {
 }
 
 impl Sampler {
-    /// True when a failure with this identity key may be captured in full
-    /// now. A recent incomplete capture of a request that was not sampled
-    /// does not stop it.
+    /// A recent incomplete capture of an unsampled request does not stop a
+    /// full one.
     pub fn allow_failure(&mut self, identity_key: &str, now: Instant) -> bool {
         self.allow(identity_key, now, Captured::Full)
     }
 
-    /// True when the failure of a request that was not sampled may be
-    /// captured now, as an incomplete capture.
     pub fn allow_unsampled_failure(&mut self, identity_key: &str, now: Instant) -> bool {
         self.allow(identity_key, now, Captured::NotSampled)
     }
@@ -95,8 +77,7 @@ impl Sampler {
         true
     }
 
-    /// True when the success path is new and its route and status are within
-    /// the budget. `path` is a `path_digest`.
+    /// `path` is a `path_digest`.
     pub fn allow_success(&mut self, route: &str, status: u16, path: u64, now: Instant) -> bool {
         if self.paths.contains(&path) {
             return false;
@@ -121,9 +102,7 @@ impl Sampler {
         true
     }
 
-    /// Makes every request of `route` record in full until a failure there is
-    /// captured in full, or until `SAMPLE_BOOST` ends. Returns the number of
-    /// routes that record in full.
+    /// Returns the number of routes that record in full.
     pub fn boost(&mut self, route: &str, now: Instant) -> usize {
         self.boosts.retain(|_, until| now < *until);
         let route: String = route.chars().take(TEXT_CHARS).collect();
@@ -138,15 +117,12 @@ impl Sampler {
         self.boosts.len()
     }
 
-    /// A failure on `route` was captured in full. Returns the number of
-    /// routes that still record in full.
     pub fn end_boost(&mut self, route: &str) -> usize {
         self.boosts.remove(route);
         self.boosts.len()
     }
 
-    /// Whether the operation that starts with `name` is on a route that
-    /// records in full, and the number of such routes.
+    /// Whether `name` is on a boosted route, and the number of such routes.
     pub fn boosted(&mut self, name: &str, now: Instant) -> (bool, usize) {
         self.boosts.retain(|_, until| now < *until);
         let on = self.boosts.keys().any(|route| on_route(route, name));
@@ -154,10 +130,9 @@ impl Sampler {
     }
 }
 
-/// True when the operation name `name` (`GET /todos/5`) is on `route`, the
-/// name of a finished operation: the same text, or a route template with
-/// `:id`, `{id}`, `*rest`, or `{*rest}` segments. Express knows the
-/// template only at the end of a request, so at its start it gives the path.
+/// True when `name` (`GET /todos/5`) is `route` or matches its template with
+/// `:id`, `{id}`, `*rest`, or `{*rest}` segments. Express knows the template
+/// only at the end of a request, so at its start it gives the path.
 fn on_route(route: &str, name: &str) -> bool {
     if route == name {
         return true;
@@ -186,14 +161,13 @@ fn on_route(route: &str, name: &str) -> bool {
     segments.next().is_none()
 }
 
-/// A fast random number for each request: `SplitMix64` over one atomic,
-/// seeded from the OS. The sample needs an even spread, not a secret.
+/// `SplitMix64` over one atomic, seeded from the OS: the sample needs an even
+/// spread, not a secret. Without OS randomness the seed is zero.
 struct Coin(AtomicU64);
 
 impl Coin {
     fn new() -> Coin {
         let mut seed = [0_u8; 8];
-        // Without OS randomness the seed is zero. The spread stays even.
         let _ = getrandom::fill(&mut seed);
         Coin(AtomicU64::new(u64::from_le_bytes(seed)))
     }
@@ -208,12 +182,10 @@ impl Coin {
     }
 }
 
-/// The sample decision of a recorder.
 pub(crate) struct Sampling {
     rate: SampleRate,
     coin: Coin,
-    /// The number of routes that record in full. While it is zero, a decision
-    /// takes no lock.
+    /// The number of boosted routes. While it is zero, a decision takes no lock.
     boosted: AtomicUsize,
 }
 
@@ -227,22 +199,16 @@ impl Sampling {
     }
 }
 
-/// The method of an HTTP request as the journal stores it: an uppercase
-/// token, or `OTHER`. A token holds no personal data.
+/// An uppercase token, or `OTHER`: a token holds no personal data.
 fn method_token(method: &str) -> &str {
     let token = (1..=16).contains(&method.len()) && method.bytes().all(|b| b.is_ascii_uppercase());
     if token { method } else { "OTHER" }
 }
 
 impl Recorder {
-    /// The sample rate of this process.
-    pub fn sample_rate(&self) -> SampleRate {
-        self.sampling.rate
-    }
-
-    /// Whether an inbound request records in full. `name` is the operation
-    /// name at its start: the route template in Rust, the method and path in
-    /// Node.js. The SDK asks once, before any hook runs.
+    /// Whether an inbound request records in full. `name` is the route
+    /// template in Rust, the method and path in Node.js. Asked once, before
+    /// any hook runs.
     pub fn sample(&self, name: &str) -> bool {
         let sampling = &self.sampling;
         if sampling.rate.is_all() {
@@ -260,16 +226,13 @@ impl Recorder {
         sampling.rate.admits(sampling.coin.next())
     }
 
-    /// A failure on `route` was captured in full: the route stops recording
-    /// every request.
     pub(crate) fn end_boost(&self, sampler: &mut Sampler, route: &str) {
         let count = sampler.end_boost(route);
         self.sampling.boosted.store(count, Ordering::Relaxed);
     }
 
-    /// Journals the start of a request that is not sampled, so a crash during
-    /// it still gives a capture. The record holds only the ID and the method,
-    /// which hold no personal data, so it skips redaction.
+    /// The record holds only the ID and the method, which hold no personal
+    /// data, so it skips redaction.
     pub fn begin_unsampled(&self, id: &OperationId, method: &str) {
         let Some(journal) = self.journal() else {
             return;
@@ -284,10 +247,9 @@ impl Recorder {
         journal.write_json(json.as_bytes());
     }
 
-    /// Ends a request that was not sampled. A success writes only its end
-    /// record. A failure journals its error, redacted, and goes to
-    /// `capture_unsampled`. `failed` gives the final name and the input of
-    /// the request, only for a failure.
+    /// A success writes only its end record. A failure journals its error,
+    /// redacted, and is captured as incomplete when `allow_unsampled` allows.
+    /// `failed` gives the final name and the input, only for a failure.
     pub fn end_unsampled(
         &self,
         id: &OperationId,
@@ -312,35 +274,26 @@ impl Recorder {
             at_us: Some(at_us),
         });
         let (name, input) = failed();
-        let outcome = Outcome::new(status, vec![], Body::Empty, error);
-        self.capture_unsampled(Operation {
+        if !self.allow_unsampled(&name, status, error.as_ref()) {
+            return None;
+        }
+        let target = Operation {
             id: id.clone(),
             name,
             parent: None,
             input,
             effects: vec![],
-            outcome,
+            outcome: Outcome::new(status, vec![], Body::Empty, error),
             span: None,
-        })
-    }
-
-    /// Captures the failure of a request that was not sampled, as incomplete,
-    /// when `allow_unsampled` allows it. A success gives nothing.
-    fn capture_unsampled(&self, target: Operation) -> Option<CaptureId> {
-        let outcome = &target.outcome;
-        if !self.allow_unsampled(&target.name, outcome.status, outcome.error.as_ref()) {
-            return None;
-        }
+        };
         let (_, startup) = self.startup();
         let reason = Some(NOT_SAMPLED.to_owned());
         self.submit(self.assemble(startup?, vec![], target, reason)?)
     }
 
-    /// Whether the failure of a request that was not sampled is captured,
-    /// within the rate limit of its error identity. When it is, its route
-    /// `name` records every request in full from now on, so the next failure
-    /// there replays. The Node.js SDK asks this, then sends the capture with
-    /// the startup operation it keeps.
+    /// Within the rate limit of its error identity. When allowed, the route
+    /// records every request in full from now on. The Node.js SDK asks this,
+    /// then sends the capture itself.
     pub fn allow_unsampled(&self, name: &str, status: u16, error: Option<&ErrorIdentity>) -> bool {
         if status < 500 && error.is_none() {
             return false;
