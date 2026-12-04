@@ -13,7 +13,7 @@ reproit-record.workspace = true
 argon2 = { version = "0.5.3", features = ["std"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "matched-path"] }
 base64.workspace = true
-chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+chrono = { workspace = true, features = ["clock"] }
 futures-util = { version = "0.3.31", default-features = false, features = ["std"] }
 getrandom = "0.4.3"
 hex.workspace = true
@@ -29,7 +29,7 @@ tokio = { version = "1.53.1", features = ["rt", "macros", "net", "time", "sync",
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 tracing-core = { version = "0.1.36", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std"] }
-uuid = { version = "1.24.0", default-features = false, features = ["std"] }
+uuid.workspace = true
 
 [dev-dependencies]
 # `#[derive(FromRow)]` in the tests, as apps write it, and the types that the

@@ -5,12 +5,13 @@
 //! and `Row::get`, so app code that compiles against `sqlx` compiles here
 //! with no change (trial 15).
 //!
-//! Each query records its SQL, its parameters, its rows as JSON, and the name
+//! Each query records its SQL, its parameters, its rows as JSON, the name
 //! and type OID of each column (`fields`, as the TypeScript SDK records
-//! them). In record mode the app gets the live rows. In replay no database is
-//! opened: `wire` gives the recorded rows to `sqlx` over a socket in the app,
-//! so they are `PgRow`s that decode the same way. In a seeded
-//! replay the pool goes to the seeded Postgres, and each query runs live.
+//! them), and the types of one database that they reach (`types`). In record
+//! mode the app gets the live rows. In replay no database is opened: `wire`
+//! gives the recorded rows to `sqlx` over a socket in the app, so they are
+//! `PgRow`s that decode the same way. In a seeded replay the pool goes to
+//! the seeded Postgres, and each query runs live.
 //!
 //! A result also gets the origin of each column (`origins`) and the server
 //! version (`server_version_num`), so seeded replay can put the recorded rows
@@ -23,6 +24,8 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use pg_types::PgTypes;
+use reproit_engine::pg_value;
 use reproit_record::{Call, System};
 use serde_json::{Value, json};
 use sqlx::Column;
@@ -33,7 +36,7 @@ pub use sqlx::{FromRow, Row};
 
 use crate::mode::{self, HookError, Seeded};
 
-mod codec;
+mod pg_types;
 mod wire;
 
 /// A Postgres pool. In replay it has no connection.
@@ -401,9 +404,13 @@ impl Query {
             // sqlx gives the row description only with a row, so a result
             // with no rows has no fields or origins to name.
             let columns = rows.first().map_or(&[][..], Row::columns);
-            let mut result = json!({ "rows": rows_json(&rows), "rows_affected": rows_affected });
+            let (json_rows, catalog) = rows_json(&rows);
+            let mut result = json!({ "rows": json_rows, "rows_affected": rows_affected });
             if !columns.is_empty() {
                 result["fields"] = columns.iter().map(field_json).collect();
+            }
+            if let Some(types) = catalog.to_json() {
+                result["types"] = types;
             }
             add_origins(inner, columns, &mut result).await;
             Ok((
@@ -424,29 +431,31 @@ impl Query {
 /// type OID to give each value to `sqlx` with its recorded type.
 fn field_json(column: &PgColumn) -> Value {
     let oid = column.type_info().oid().map(|oid| oid.0);
-    let mut field = json!({ "name": column.name(), "dataTypeID": oid });
-    if let Some(element) = codec::Ty::of(column.type_info())
-        .ok()
-        .and_then(|ty| ty.element)
-    {
-        field["element"] = json!(element);
-    }
-    field
+    json!({ "name": column.name(), "dataTypeID": oid })
 }
 
-/// The rows as JSON objects. A value that the codec cannot record is null,
-/// and the capture is marked incomplete with the reason: an SDK fault never
-/// changes what the app gets, which is the live rows.
-fn rows_json(rows: &[PgRow]) -> Vec<Value> {
+/// The rows as JSON objects, and the types of one database that they hold.
+/// A value that the codec cannot record is null, and the capture is marked
+/// incomplete with the reason: an SDK fault never changes what the app
+/// gets, which is the live rows.
+fn rows_json(rows: &[PgRow]) -> (Vec<Value>, PgTypes) {
+    let mut catalog = PgTypes::default();
+    let columns = rows.first().map_or(&[][..], Row::columns);
     let mut failed = None;
+    for column in columns {
+        if let Err(reason) = catalog.add(column.type_info()) {
+            failed.get_or_insert(format!("column {}: {reason}", column.name()));
+        }
+    }
     let json = rows.iter().map(|row| {
         let object = row.columns().iter().map(|column| {
             let raw = row.try_get_raw(column.ordinal()).map_err(|e| e.to_string());
+            let oid = column.type_info().oid().map_or(0, |oid| oid.0);
             // Rows of a prepared statement are in the binary format. A NULL
             // has no bytes.
             let value = raw.and_then(|raw| match raw.as_bytes() {
                 Err(_) => Ok(Value::Null),
-                Ok(bytes) => codec::to_json(codec::Ty::of(column.type_info())?, bytes),
+                Ok(bytes) => pg_value::to_json(oid, &catalog, bytes),
             });
             let value = value.unwrap_or_else(|reason| {
                 failed.get_or_insert_with(|| format!("column {}: {reason}", column.name()));
@@ -460,7 +469,7 @@ fn rows_json(rows: &[PgRow]) -> Vec<Value> {
     if let Some(reason) = failed {
         mode::mark_incomplete(&format!("a database value is not recorded: {reason}"));
     }
-    json
+    (json, catalog)
 }
 
 impl<DB, O> QueryAs<DB, O> {

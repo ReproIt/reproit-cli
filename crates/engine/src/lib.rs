@@ -7,6 +7,7 @@ mod crash_limit;
 pub mod disk;
 pub mod journal;
 pub mod memory;
+pub mod pg_value;
 pub mod redact;
 pub mod sample;
 pub mod sink;

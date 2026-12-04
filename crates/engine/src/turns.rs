@@ -21,7 +21,7 @@ const MOVE_SPAN: usize = 64;
 const GROUP_CALLS: usize = 256;
 
 /// Result fields that describe the server or the schema, not the state.
-const SERVER_FIELDS: [&str; 3] = ["fields", "origins", "server_version_num"];
+const SERVER_FIELDS: [&str; 4] = ["fields", "origins", "types", "server_version_num"];
 
 /// The order of the next seeded run, and what earlier runs taught.
 #[derive(Debug, Default)]

@@ -14,6 +14,7 @@ aws-credential-types = "1.2.13"
 aws-sigv4 = "1.6.6"
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
 base64.workspace = true
+chrono.workspace = true
 getrandom = "0.4.3"
 hex.workspace = true
 hmac = "0.13.0"
@@ -27,6 +28,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
 webpki-root-certs = "1.0.12"
 
 [target.'cfg(unix)'.dependencies]

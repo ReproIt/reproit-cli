@@ -1,5 +1,5 @@
 //! The parts of a journal record that the recorder writes, not the app: the
-//! record's own `name` key, and the column metadata (`fields`, `origins`) of
+//! record's own `name` key, and the column metadata (`fields`, `origins`, `types`) of
 //! a database result. Capture redaction never masks them (`without_schema`),
 //! so a rule name there must not make the journal parse the record (trial
 //! 12). The scan reads only the JSON structure, with no allocation.
@@ -25,7 +25,7 @@ pub(super) fn recorder_parts(json: &[u8], database: bool) -> Vec<Range<usize>> {
         .and_then(|result| result.into_iter().find(|m| m.key == b"ok"))
         .and_then(|ok| members(json, ok.value.start));
     for member in ok.into_iter().flatten() {
-        if member.key == b"fields" || member.key == b"origins" {
+        if [&b"fields"[..], b"origins", b"types"].contains(&member.key) {
             parts.push(member.value);
         }
     }

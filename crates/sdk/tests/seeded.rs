@@ -152,12 +152,17 @@ async fn decode(axum::extract::State(state): axum::extract::State<State>) -> axu
     )
 }
 
-/// A column of a type of this database: the app gets the live row, and the
-/// capture is incomplete, because replay cannot resolve the type.
+#[derive(sqlx::Type, Debug)]
+#[sqlx(type_name = "mood", rename_all = "lowercase")]
+enum Mood {
+    Happy,
+}
+
+/// A column of a type of this database, which `sqlx` looks up in the catalog:
+/// replay answers from the recorded types.
 async fn mood(axum::extract::State(state): axum::extract::State<State>) -> String {
     let rows = reproit::sqlx::query(MOOD_SQL).fetch_all(&state.pool).await;
-    let row = &rows.unwrap()[0];
-    String::from_utf8(row.try_get_raw(0).unwrap().as_bytes().unwrap().to_vec()).unwrap()
+    format!("{:?}", rows.unwrap()[0].get::<Mood, _>("m"))
 }
 
 async fn list(axum::extract::State(state): axum::extract::State<State>) -> axum::Json<Value> {
@@ -427,15 +432,14 @@ fn check_mood(captures: &[Capture]) {
         .iter()
         .find(|c| c.target.name == "GET /mood")
         .unwrap();
-    let reason = "a database value is not recorded: column m: type mood is not supported";
-    let incomplete = Replayability::Incomplete {
-        reason: reason.into(),
-    };
-    assert_eq!(capture.replayability, incomplete);
-    assert_eq!(
-        recorded(captures, "GET /mood", MOOD_SQL)["rows"],
-        json!([{"m": null}])
-    );
+    assert_eq!(capture.replayability, Replayability::Complete);
+    let result = recorded(captures, "GET /mood", MOOD_SQL);
+    assert_eq!(result["rows"], json!([{"m": "happy"}]));
+    let mood = json!({"oid": result["fields"][0]["dataTypeID"], "name": "mood", "kind": "enum",
+        "labels": ["happy"]});
+    assert_eq!(result["types"], json!([mood]));
+    let body = serde_json::to_value(&capture.expected.body).unwrap();
+    assert_eq!(body["text"], json!("Happy"), "{body}");
 }
 
 fn operation(base: &Operation, id: &str, path: &str) -> Operation {
@@ -508,7 +512,10 @@ fn origins_then_seeded_replay() {
         .iter()
         .find(|c| c.target.name == "GET /decode")
         .unwrap();
-    plain_replay(dir.path(), decoded);
+    check_decoded(decoded);
+    plain_replay(dir.path(), decoded, "decode");
+    let mood = captures.iter().find(|c| c.target.name == "GET /mood");
+    plain_replay(dir.path(), mood.unwrap(), "mood");
 
     // A row that only the live database has.
     assert!(postgres.exec(&[
@@ -620,7 +627,8 @@ fn seeded_replay(dir: &Path, list: &Capture, sockets: &Path, redis_socket: &Path
 
 /// Replays `/decode` from the capture alone: the rows come from the recording
 /// and decode to the values that the live rows gave (trial 15).
-fn plain_replay(dir: &Path, capture: &Capture) {
+/// What `/decode` gives in record mode: each form of a row.
+fn check_decoded(capture: &Capture) {
     let expected = json!({
         "tuples": [[1, "write", 7], [2, "test", null]],
         "structs": [[1, "write", 7], [2, "test", null]],
@@ -644,7 +652,11 @@ fn plain_replay(dir: &Path, capture: &Capture) {
     );
     let recorded = serde_json::to_value(&capture.expected.body).unwrap();
     assert_eq!(recorded["value"], expected, "record mode");
-    let socket = dir.join("plain.sock");
+}
+
+/// Replays `capture` with no database: the app answers as in record mode.
+fn plain_replay(dir: &Path, capture: &Capture, name: &str) {
+    let socket = dir.join(format!("{name}.sock"));
     let server = ReplayServer::bind(&socket, "token".into(), Matcher::new(capture)).unwrap();
     let mut app = spawn_app(
         dir,
@@ -662,5 +674,6 @@ fn plain_replay(dir: &Path, capture: &Capture) {
     let _ = app.wait();
     assert_eq!(server.divergence_since(0), None);
     let replayed = serde_json::to_value(&ran.outcome.body).unwrap();
-    assert_eq!(replayed["value"], expected, "replay");
+    let recorded = serde_json::to_value(&capture.expected.body).unwrap();
+    assert_eq!(replayed, recorded, "replay of {}", capture.target.name);
 }
