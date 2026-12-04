@@ -277,7 +277,9 @@ mod tests {
         assert_eq!(new.key.token("h12/t3"), "h12/t3");
         let token = new.key.token("order-555-0100");
         assert!(token.starts_with('#') && token.len() == 1 + TOKEN_HEX);
-        assert!(!token.contains("555"));
+        // Only digest hex follows: a check for "555" failed when the random
+        // key gave a digest that holds those digits.
+        assert!(token[1..].bytes().all(|b| b.is_ascii_hexdigit()));
         assert_eq!(new.key.token("order-555-0100"), token);
         let other = JournalKey::random().unwrap().new_journal(None).unwrap();
         assert_ne!(other.key.token("order-555-0100"), token);
