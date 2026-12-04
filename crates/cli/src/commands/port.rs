@@ -1,20 +1,12 @@
-//! The port of `reproit keep`: translates a check to a reworked API,
-//! replays it, and keeps it.
-//!
-//! A developer or an agent rewrites the recorded input (`--route` renames a
-//! path prefix in every recorded request, `--set` changes one JSON pointer
-//! in the capture, `--file` gives the whole edited capture). Changed calls
-//! get new call keys. `--answer` fills in a call that replay stopped at
-//! (decision 178). The ported check is kept only when replay accepts it,
-//! and it stores every change, so the reviewer sees the translation. The
-//! port writes through the pipeline of `keep` (`keep::expect` and
-//! `keep::finish`): the new expected outcome masked as record masks it,
-//! fresh random values, the scan, and the review list. It does not shrink.
+//! The port of `reproit keep`: `--route`, `--set`, and `--file` translate a
+//! check to a reworked API, and `--answer` fills in a call that replay
+//! stopped at (decision 178). Changed calls get new call keys. The port is
+//! kept through `keep::expect` and `keep::finish` with every change stored,
+//! so the reviewer sees the translation. It does not shrink.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use reproit_engine::compare::Comparison;
 use reproit_record::{Capture, PortChange, Ported, Verdict, decode_capture};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,7 +14,7 @@ use serde_json::Value;
 use crate::answer;
 use crate::app::{Replay, ReplayFlags};
 use crate::commands::keep::{self, Shrink};
-use crate::commands::{fix, review};
+use crate::commands::{fix, fresh, review};
 use crate::error::CliError;
 use crate::sink::{self, Source};
 
@@ -68,21 +60,17 @@ impl Edits {
 pub struct PortReport {
     pub id: String,
     pub verdict: Verdict,
-    /// The verdict comes from seeded replay against a real database.
     pub seeded: bool,
     pub detail: String,
     pub changes: Vec<PortChange>,
     pub path: String,
-    /// The stored fields of the kept check, for review, as `keep` lists them.
     pub fields: Vec<String>,
-    /// The answered calls of the ported check.
     pub answered: Vec<String>,
 }
 
 pub fn print_report(report: &PortReport) {
     let verdict = answer::verdict_text(report.verdict, report.seeded, &report.answered);
-    let (id, path) = (&report.id, &report.path);
-    println!("ported {id}: {verdict} -> {path}");
+    println!("ported {}: {verdict} -> {}", report.id, report.path);
     for change in &report.changes {
         let (before, after) = (review::shown(&change.before), review::shown(&change.after));
         println!("  {}: {before} -> {after}", change.pointer);
@@ -104,8 +92,8 @@ pub fn port_one(
         return Err(CliError::Usage("the port changes nothing".into()));
     }
     let decided = fix::replay_answered(replay, &mut ported, &mut answers)?;
-    // The translation, before `expect` sets a new expected outcome: the
-    // review list shows that outcome, and the changes show the edits.
+    // The changes come before `expect` sets a new expected outcome, which
+    // the review list shows.
     let changes = changes_of(&before, &ported);
     let holds = keep::expect(&mut ported, &decided, "ported", &command(id, edits, flags))?;
     answer::refuse_unused(&answers)?;
@@ -113,17 +101,15 @@ pub fn port_one(
         from: original.id.clone(),
         changes,
     });
-    let (_, Comparison { verdict, detail }, seeded) = decided;
-    // Not shrunk: the changes are pointers into the capture as ported, and
-    // a shrink moves or drops them. `reproit keep` with no edits shrinks a
-    // ported check.
+    // Not shrunk: a shrink moves or drops the places that the changes name.
     let is_new = !matches!(source, Source::Kept(_));
+    let (seeded, comparison) = (decided.2, decided.1);
     let (ported, path) = keep::finish(replay, &ported, holds, seeded, Shrink::No, is_new)?;
     Ok(PortReport {
         id: ported.id.to_string(),
-        verdict,
+        verdict: comparison.verdict,
         seeded,
-        detail,
+        detail: comparison.detail,
         // From the written check: fresh values replaced the recorded ones.
         changes: ported
             .ported
@@ -136,8 +122,8 @@ pub fn port_one(
     })
 }
 
-/// The capture as JSON with the edits: the file, the route renames, and
-/// the `--set` values.
+/// The capture as JSON with the file, the route renames, and the `--set`
+/// values.
 fn edited(before: &Value, edits: &Edits, id: &str) -> Result<Value, CliError> {
     let mut after = match &edits.file {
         Some(path) => {
@@ -161,9 +147,8 @@ fn edited(before: &Value, edits: &Edits, id: &str) -> Result<Value, CliError> {
 fn command(id: &str, edits: &Edits, flags: &ReplayFlags) -> String {
     let file = edits
         .file
-        .iter()
+        .as_ref()
         .map(|file| file.to_string_lossy().into_owned());
-    let file: Vec<String> = file.collect();
     let named = (file.iter().map(|file| ("--file", file)))
         .chain(edits.routes.iter().map(|route| ("--route", route)))
         .chain(edits.set.iter().map(|set| ("--set", set)));
@@ -178,15 +163,7 @@ fn changes_of(before: &Value, ported: &Capture) -> Vec<PortChange> {
 fn rebuild(value: &Value, id: &str) -> Result<Capture, CliError> {
     let mut capture: Capture =
         serde_json::from_value(value.clone()).map_err(|e| CliError::capture(id, e))?;
-    let mut operations = vec![&mut capture.startup, &mut capture.target];
-    operations.extend(capture.prefix.iter_mut().chain(&mut capture.children));
-    for operation in operations {
-        for effect in &mut operation.effects {
-            effect.call_key = effect.call.key();
-        }
-        operation.outcome.body_digest = operation.outcome.body.digest();
-    }
-    capture.expected.body_digest = capture.expected.body.digest();
+    fresh::rekey(&mut capture);
     let bytes = serde_json::to_vec(&capture).map_err(|e| CliError::capture(id, e))?;
     decode_capture(&bytes).map_err(|e| CliError::capture(id, e))
 }
@@ -214,7 +191,7 @@ fn rename_route(capture: &mut Value, rename: &str) -> Result<(), CliError> {
 }
 
 /// Every leaf that differs, as JSON pointers, outside the fields the port
-/// recomputes.
+/// recomputes. An added or removed item (an answered effect) is one change.
 fn diff(before: &Value, after: &Value) -> Vec<PortChange> {
     let mut changes = Vec::new();
     diff_at("", before, after, &mut changes);
@@ -225,32 +202,34 @@ fn diff(before: &Value, after: &Value) -> Vec<PortChange> {
 
 fn diff_at(pointer: &str, before: &Value, after: &Value, out: &mut Vec<PortChange>) {
     const NULL: Value = Value::Null;
-    match (before, after) {
+    let children: Vec<(String, Option<&Value>, Option<&Value>)> = match (before, after) {
         (Value::Object(left), Value::Object(right)) => {
-            for key in left.keys().chain(right.keys()).collect::<BTreeSet<_>>() {
-                let child = format!("{pointer}/{}", key.replace('~', "~0").replace('/', "~1"));
-                let (l, r) = (left.get(key), right.get(key));
-                diff_at(&child, l.unwrap_or(&NULL), r.unwrap_or(&NULL), out);
-            }
+            let keys = left.keys().chain(right.keys()).collect::<BTreeSet<_>>();
+            let escaped = |key: &str| key.replace('~', "~0").replace('/', "~1");
+            keys.into_iter()
+                .map(|k| (escaped(k), left.get(k), right.get(k)))
+                .collect()
         }
-        // An added or removed item, such as an answered effect, is one change.
-        (Value::Array(left), Value::Array(right)) => {
-            for index in 0..left.len().max(right.len()) {
-                let (l, r) = (left.get(index), right.get(index));
-                diff_at(
-                    &format!("{pointer}/{index}"),
-                    l.unwrap_or(&NULL),
-                    r.unwrap_or(&NULL),
-                    out,
-                );
-            }
+        (Value::Array(left), Value::Array(right)) => (0..left.len().max(right.len()))
+            .map(|index| (index.to_string(), left.get(index), right.get(index)))
+            .collect(),
+        (left, right) if left != right => {
+            let (before, after) = (left.clone(), right.clone());
+            return out.push(PortChange {
+                pointer: pointer.to_owned(),
+                before,
+                after,
+            });
         }
-        (left, right) if left != right => out.push(PortChange {
-            pointer: pointer.to_owned(),
-            before: left.clone(),
-            after: right.clone(),
-        }),
-        _ => {}
+        _ => return,
+    };
+    for (key, l, r) in children {
+        diff_at(
+            &format!("{pointer}/{key}"),
+            l.unwrap_or(&NULL),
+            r.unwrap_or(&NULL),
+            out,
+        );
     }
 }
 

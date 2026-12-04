@@ -1,9 +1,6 @@
 //! File reads in app code, for `reproit init --check`. No SDK records a file
-//! read, so a value that the app reads from a file (a mounted secret, a
-//! config file) is not in the capture. Replay then reads the file of the
-//! replay machine, or fails when it is not there. The scan is a line search,
-//! not a parse: it finds the common calls and their imports, and it is
-//! bounded by the file count, the file size, and the number of findings.
+//! read, so replay reads the file of the replay machine, or fails. The scan
+//! is a bounded line search for the common calls and their imports.
 
 use std::path::{Path, PathBuf};
 
@@ -22,29 +19,11 @@ pub const ADVICE: [&str; 2] = [
 ];
 
 /// Directories with no app code, or with test code only.
-const SKIPPED_DIRS: &[&str] = &[
-    "node_modules",
-    "target",
-    "dist",
-    "build",
-    "coverage",
-    "test",
-    "tests",
-    "__tests__",
-    "spec",
-    "benches",
-    "fixtures",
-];
-const NODE_EXTENSIONS: &[&str] = &["js", "mjs", "cjs", "ts", "mts", "cts", "jsx", "tsx"];
+const SKIPPED_DIRS: &str =
+    "node_modules target dist build coverage test tests __tests__ spec benches fixtures";
+const NODE_EXTENSIONS: &str = "js mjs cjs ts mts cts jsx tsx";
 /// Node.js read calls. Each must be followed by `(` or be in an import.
-const NODE_READS: &[&str] = &[
-    "readFileSync",
-    "readFile",
-    "createReadStream",
-    "readdirSync",
-    "readdir",
-    "openSync",
-];
+const NODE_READS: &str = "readFileSync readFile createReadStream readdirSync readdir openSync";
 const NODE_MODULES: &[&str] = &["\"fs\"", "'fs'", "\"fs/promises\"", "'fs/promises'"];
 /// Rust reads. `fs::read` also covers `read_to_string` and `read_dir`, in
 /// `std::fs` and `tokio::fs`, as a call or in a `use`.
@@ -74,7 +53,6 @@ pub struct Scan {
     pub truncated: bool,
 }
 
-/// Finds file reads in the app source under `dir`, outside test code.
 pub fn scan(dir: &Path) -> Scan {
     let language = if dir.join("Cargo.toml").is_file() {
         Language::Rust
@@ -134,7 +112,7 @@ fn source_files(dir: &Path, language: Language, truncated: &mut bool) -> Vec<Pat
 }
 
 fn skipped_dir(name: &str) -> bool {
-    name.starts_with('.') || SKIPPED_DIRS.contains(&name)
+    name.starts_with('.') || SKIPPED_DIRS.split(' ').any(|dir| dir == name)
 }
 
 fn is_app_source(name: &str, language: Language) -> bool {
@@ -148,7 +126,7 @@ fn is_app_source(name: &str, language: Language) -> bool {
             let test = [".test", ".spec", ".d"]
                 .iter()
                 .any(|end| stem.ends_with(end));
-            NODE_EXTENSIONS.contains(&extension) && !test
+            NODE_EXTENSIONS.split(' ').any(|e| e == extension) && !test
         }
     }
 }
@@ -194,7 +172,7 @@ fn reads_in(text: &str, language: Language) -> Vec<(usize, String)> {
 fn node_read(line: &str) -> Option<&'static str> {
     let line = line.replace("node:", "");
     let imports_fs = NODE_MODULES.iter().any(|module| line.contains(module));
-    NODE_READS.iter().copied().find(|name| {
+    NODE_READS.split(' ').find(|name| {
         line.match_indices(name).any(|(at, _)| {
             let before = line[..at].chars().next_back();
             let after = line[at + name.len()..].chars().next();

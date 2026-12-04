@@ -1,8 +1,7 @@
-//! Fresh random values for a kept check. A capture stores random results
-//! raw, because replay needs them, so a committed check could let a reader
-//! make the app's tokens again. Keep gives each one new bytes of the same
-//! length, also where its hex or UUID form appears, so a random ID still
-//! matches. It stores them only when replay still gives the same verdict.
+//! Fresh random values for a kept check. A capture stores random results raw
+//! for replay, so a committed check could let a reader make the app's tokens
+//! again. Keep gives each one new bytes of the same length, also in its hex
+//! and UUID forms, and stores them only when replay gives the same verdict.
 
 use reproit_engine::minimize::ddmin;
 use reproit_engine::redact::{Redactor, random_forms, scrub_value};
@@ -15,8 +14,8 @@ use crate::error::CliError;
 /// A shorter value is not replaced in other text, where it can match by chance.
 const MIN_REPLACED_BYTES: usize = 8;
 
-/// One random result: the operation (in `Capture::operations` order), the
-/// effect index, and the recorded and new bytes.
+/// One random result: (operation in `Capture::operations` order, effect
+/// index), and the recorded and new bytes.
 #[derive(Clone, Debug)]
 pub struct Draw {
     at: (usize, usize),
@@ -36,8 +35,11 @@ pub fn draws(
             if let (EffectKind::Random, Some(Ok(old))) = (recorded.kind(), ok.map(hex::decode)) {
                 let mut new = vec![0; old.len()];
                 fill(&mut new)?;
-                let at = (operation, effect);
-                draws.push(Draw { at, old, new });
+                draws.push(Draw {
+                    at: (operation, effect),
+                    old,
+                    new,
+                });
             }
         }
     }
@@ -66,26 +68,30 @@ pub fn refreshed(capture: &Capture, chosen: &[Draw]) -> Result<Capture, CliError
     Ok(fresh)
 }
 
-/// `capture` with each `(old, new)` text of `pairs` replaced everywhere, and
-/// its call keys and body digests made again.
+/// `capture` with each `(old, new)` text of `pairs` replaced everywhere.
 fn replaced(capture: &Capture, pairs: &[(String, String)]) -> Result<Capture, CliError> {
     let mut value = serde_json::to_value(capture).unwrap_or(Value::Null);
     scrub_value(&mut value, pairs);
     let mut out: Capture = serde_json::from_value(value)
         .map_err(|e| CliError::capture(&capture.id, format!("new random values: {e}")))?;
-    for operation in out.operations_mut() {
+    rekey(&mut out);
+    Ok(out)
+}
+
+/// Makes every call key and body digest of an edited capture again.
+pub fn rekey(capture: &mut Capture) {
+    for operation in capture.operations_mut() {
         for effect in &mut operation.effects {
             effect.call_key = effect.call.key();
         }
         operation.outcome.body_digest = operation.outcome.body.digest();
     }
-    out.expected.body_digest = out.expected.body.digest();
-    Ok(out)
+    capture.expected.body_digest = capture.expected.body.digest();
 }
 
 /// `kept` with a mask in place of each random value of `drawn_from` whose
-/// random call the shrink removed. Nothing draws it any more, so it only
-/// has to match itself, and a kept check holds no session ID.
+/// call the shrink removed. Nothing draws it any more, so it only has to
+/// match itself, and a kept check holds no session ID.
 pub fn mask_orphans(kept: &Capture, drawn_from: &Capture) -> Result<Capture, CliError> {
     let left = random_forms(kept);
     let orphans = random_forms(drawn_from)

@@ -1,7 +1,6 @@
 //! `reproit check`: replays kept checks (or the given captures) and compares
-//! each outcome with the expected one. It fails when a verdict is
-//! `diverged` or in `[check] block`, or when a check stayed `stale` for too
-//! many commits. A check that cannot run gets an error, and the others run.
+//! each outcome with the expected one. A check that cannot run gets an
+//! error, and the others run.
 
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -51,18 +50,14 @@ pub struct CheckResult {
     pub verdict: Verdict,
     pub detail: String,
     pub sandboxed: bool,
-    /// The verdict comes from seeded replay against a real database.
     pub seeded: bool,
     pub blocks: bool,
-    /// The calls answered with `--answer`: what the verdict assumes.
     pub answered: Vec<String>,
-    /// The call where replay stopped, when it had no recording.
     pub stopped_at: Option<Stop>,
 }
 
-/// A check that could not run: its replay stopped with an error, so it has
-/// no verdict. It always blocks, because an unproven result never passes
-/// (decision 178).
+/// A check whose replay stopped with an error. It always blocks: an
+/// unproven result never passes (decision 178).
 #[derive(Clone, Debug, Serialize)]
 pub struct CheckError {
     pub id: String,
@@ -71,28 +66,12 @@ pub struct CheckError {
     pub error: String,
 }
 
-/// The result of one check: a verdict, or the error that stopped it. One
-/// check that cannot run (seeded replay with no Docker in CI) does not stop
-/// the others (decision 186).
+/// A verdict, or the error that stopped one check (decision 186).
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
 pub enum Checked {
     Verdict(CheckResult),
     Error(CheckError),
-}
-
-impl Checked {
-    pub fn of(result: Result<CheckResult, CliError>, capture: &Capture) -> Checked {
-        match result {
-            Ok(result) => Checked::Verdict(result),
-            Err(error) => Checked::Error(CheckError {
-                id: capture.id.to_string(),
-                label: capture.label,
-                route: capture.target.name.clone(),
-                error: error.to_string(),
-            }),
-        }
-    }
 }
 
 /// Exit code 1 when a verdict blocks, and 2 when a check could not run.
@@ -102,36 +81,46 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let replay = args.replay.prepare(&project)?;
     // Text shows each result as soon as it is ready, JSON all at the end.
     let show: fn(&Checked) = if json { |_| {} } else { print_checked };
-    let mut results = Vec::new();
-    for (capture, source) in &captures {
-        let checked = check_one(&replay, capture, source, args.seeded);
-        results.push(Checked::of(checked, capture));
-        show(&results[results.len() - 1]);
-    }
-    let errors = results
-        .iter()
-        .filter(|r| matches!(r, Checked::Error(_)))
-        .count();
-    let failed = results
-        .iter()
-        .filter(|r| matches!(r, Checked::Verdict(v) if v.blocks))
-        .count();
-    let _ = print(json, &results, |all| match errors {
-        0 => println!("{} checked, {failed} failed", all.len()),
-        _ => println!(
-            "{} checked, {failed} failed, {errors} could not run",
-            all.len()
-        ),
+    let results = check_all(&replay, captures, args.seeded, show);
+    let count = |f: fn(&Checked) -> bool| results.iter().filter(|r| f(r)).count();
+    let errors = count(|r| matches!(r, Checked::Error(_)));
+    let failed = count(|r| matches!(r, Checked::Verdict(v) if v.blocks));
+    let _ = print(json, &results, |all| {
+        let could_not = if errors == 0 {
+            String::new()
+        } else {
+            format!(", {errors} could not run")
+        };
+        println!("{} checked, {failed} failed{could_not}", all.len());
     });
-    let code = match (errors, failed) {
+    Ok(ExitCode::from(match (errors, failed) {
         (0, 0) => 0,
         (0, _) => 1,
         _ => 2,
-    };
-    Ok(ExitCode::from(code))
+    }))
 }
 
-pub fn check_one(
+pub fn check_all(
+    replay: &Replay,
+    captures: Vec<(Capture, Source)>,
+    seeded: bool,
+    show: fn(&Checked),
+) -> Vec<Checked> {
+    let checked = captures.into_iter().map(|(capture, source)| {
+        match check_one(replay, &capture, &source, seeded) {
+            Ok(result) => Checked::Verdict(result),
+            Err(error) => Checked::Error(CheckError {
+                id: capture.id.to_string(),
+                label: capture.label,
+                route: capture.target.name.clone(),
+                error: error.to_string(),
+            }),
+        }
+    });
+    checked.inspect(show).collect()
+}
+
+fn check_one(
     replay: &Replay,
     capture: &Capture,
     source: &Source,
@@ -139,29 +128,26 @@ pub fn check_one(
 ) -> Result<CheckResult, CliError> {
     let (end, comparison, seeded) = decide(replay, capture, force_seeded)?;
     let command = answer::command("keep", capture.id.as_str(), replay.sandbox);
-    let stopped_at = Stop::of(end.as_ref(), comparison.verdict, capture, &command);
     Ok(CheckResult {
         id: capture.id.to_string(),
         label: capture.label,
         route: capture.target.name.clone(),
         blocks: blocks(replay.project, comparison.verdict, source),
+        stopped_at: Stop::of(end.as_ref(), comparison.verdict, capture, &command),
         verdict: comparison.verdict,
         detail: comparison.detail,
         sandboxed: replay.sandbox,
         seeded,
         answered: answer::answered(capture),
-        stopped_at,
     })
 }
 
 /// The end of the deciding replay, its comparison, and whether it was seeded.
 pub type Decided = (Option<ReplayEnd>, Comparison, bool);
 
-/// The replay that decides a capture: strict replay, or seeded replay when a
-/// database or cache call changed, for any strict verdict. A changed write in
-/// the prefix (a cache delete) leaves the target reading recorded state that
-/// the current code no longer makes, so even `still_fails` can be wrong.
-/// A changed call of a system with no seed part cannot be seeded.
+/// Strict replay, or seeded replay when a database or cache call changed,
+/// for any strict verdict: a changed write in the prefix (a cache delete)
+/// leaves the target reading state that the code no longer makes.
 pub fn decide(replay: &Replay, capture: &Capture, force_seeded: bool) -> Result<Decided, CliError> {
     if !force_seeded {
         let (end, comparison, at_state) = replay.run(capture, None)?;
@@ -182,12 +168,14 @@ fn unseedable(end: &ReplayEnd) -> Option<Comparison> {
     let call = &end.unrecorded()?.call;
     let (system, ..) = call.statement().filter(|_| !call.runs_seeded())?;
     let detail = format!("a {system} call changed, and seeded replay cannot seed {system}");
-    let verdict = Verdict::Unsupported;
-    Some(Comparison { verdict, detail })
+    Some(Comparison {
+        verdict: Verdict::Unsupported,
+        detail,
+    })
 }
 
-/// `diverged` and `incomplete` always block, whatever `[check] block` says:
-/// an unproven result must never pass (decision 178).
+/// `diverged` and `incomplete` always block: an unproven result must never
+/// pass (decision 178). A check stale for too many commits blocks too.
 fn blocks(project: &Project, verdict: Verdict, source: &Source) -> bool {
     let stale = |path| commits_since_change(&project.root, path).is_some_and(|c| c > STALE_COMMITS);
     matches!(verdict, Verdict::Diverged | Verdict::Incomplete)
@@ -195,8 +183,6 @@ fn blocks(project: &Project, verdict: Verdict, source: &Source) -> bool {
         || matches!(source, Source::Kept(path) if verdict == Verdict::Stale && stale(path))
 }
 
-/// Commits since the kept file last changed. A check that stays stale this
-/// long must be ported or removed.
 fn commits_since_change(root: &Path, path: &Path) -> Option<u32> {
     let git = |args: &[&str]| {
         let output = Command::new("git").args(args).current_dir(root).output();
@@ -211,37 +197,32 @@ fn commits_since_change(root: &Path, path: &Path) -> Option<u32> {
 
 pub fn selected(project: &Project, ids: &[String]) -> Result<Vec<(Capture, Source)>, CliError> {
     if ids.is_empty() {
-        let checks = sink::kept(project)?.into_iter();
-        let kept = |(path, capture)| (capture, Source::Kept(path));
-        return Ok(checks.map(kept).collect());
+        let kept = sink::kept(project)?.into_iter();
+        let kept = kept.map(|(path, capture)| (capture, Source::Kept(path)));
+        return Ok(kept.collect());
     }
     ids.iter().map(|id| sink::load(project, id)).collect()
 }
 
 fn print_checked(checked: &Checked) {
-    match checked {
-        Checked::Verdict(result) => print_result(result),
-        Checked::Error(error) => {
-            let (id, route) = (&error.id, &error.route);
-            println!("FAIL {:<18} {id:<34} {route}", "error");
-            for line in error.error.lines() {
-                println!("       {line}");
-            }
+    let (head, details): (String, Vec<String>) = match checked {
+        Checked::Verdict(r) => {
+            let verdict = answer::verdict_text(r.verdict, r.seeded, &r.answered);
+            let mark = if r.blocks { "FAIL" } else { "ok" };
+            let sandbox = sandbox_label(r.sandboxed);
+            let head = format!("{mark:<4} {verdict:<18} {:<34} {}{sandbox}", r.id, r.route);
+            let stop = r.stopped_at.iter().flat_map(Stop::lines);
+            let lines = r.detail.lines().map(str::to_owned).chain(stop);
+            (head, lines.filter(|_| r.verdict != Verdict::Same).collect())
         }
-    }
-}
-
-fn print_result(result: &CheckResult) {
-    let mark = if result.blocks { "FAIL" } else { "ok" };
-    let sandbox = sandbox_label(result.sandboxed);
-    let verdict = answer::verdict_text(result.verdict, result.seeded, &result.answered);
-    let (id, route) = (&result.id, &result.route);
-    println!("{mark:<4} {verdict:<18} {id:<34} {route}{sandbox}");
-    if result.verdict != Verdict::Same {
-        let stop = result.stopped_at.iter().flat_map(Stop::lines);
-        for line in result.detail.lines().map(str::to_owned).chain(stop) {
-            println!("       {line}");
+        Checked::Error(e) => {
+            let head = format!("FAIL {:<18} {:<34} {}", "error", e.id, e.route);
+            (head, e.error.lines().map(str::to_owned).collect())
         }
+    };
+    println!("{head}");
+    for line in details {
+        println!("       {line}");
     }
 }
 

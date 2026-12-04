@@ -1,7 +1,5 @@
 //! `reproit remove`: deletes a kept check, a raw capture in the sink, or
-//! both. Removing a kept check needs a reason, which the user puts in the
-//! commit. Removing a raw capture also serves deletion on request.
-//!
+//! both. A kept check needs a reason, which the user puts in the commit.
 //! `--subject` removes every capture that holds one person: it masks the
 //! value with the deployment key and reads the `subjects/<hex>/` index that
 //! the uploader writes. Erasure also removes old captures under `triaged/`.
@@ -15,6 +13,7 @@ use serde::Serialize;
 use crate::commands::print;
 use crate::config::Project;
 use crate::error::CliError;
+use crate::sink::{self, Keys};
 
 #[derive(clap::Args, Debug, serde::Deserialize)]
 pub struct Args {
@@ -58,13 +57,14 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         let key = deployment_key().map_err(CliError::Usage)?;
         let key = key.ok_or(CliError::Usage(missing.into()))?;
         let redactor = Redactor::with_key(project.config.redact.clone(), Some(key));
+        let (dry_run, limit) = (args.dry_run, SUBJECT_CAPTURES);
         let report = remove_subject(
             &project,
             &redactor,
             subject,
-            args.dry_run,
-            SUBJECT_CAPTURES,
-            &mut crate::sink::Keys::default(),
+            dry_run,
+            limit,
+            &mut Keys::default(),
         )?;
         return Ok(print(json, &report, |report| {
             let verb = if report.dry_run {
@@ -72,14 +72,11 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
             } else {
                 "removed"
             };
-            report
-                .removed
-                .iter()
-                .for_each(|key| println!("{verb} {key}"));
-            println!(
-                "{verb} {} captures that hold the subject",
-                report.removed.len()
-            );
+            for key in &report.removed {
+                println!("{verb} {key}");
+            }
+            let count = report.removed.len();
+            println!("{verb} {count} captures that hold the subject");
         }));
     }
     let report = remove_one(&project, args)?;
@@ -95,29 +92,28 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
 }
 
 pub fn remove_one(project: &Project, args: &Args) -> Result<RemoveReport, CliError> {
-    let id = args
-        .id
-        .as_deref()
-        .ok_or_else(|| CliError::Usage("give a capture ID".into()))?;
+    let id = args.id.as_deref();
+    let id = id.ok_or_else(|| CliError::Usage("give a capture ID".into()))?;
     let reason = args.reason.as_deref();
     reproit_record::CaptureId::try_from(id.to_owned()).map_err(CliError::Usage)?;
     let kept_path = project.kept_path(id);
     let kept = kept_path.is_file();
     if kept && reason.is_none_or(|r| r.trim().is_empty()) {
-        let message = format!("{id} is a kept check: give --reason");
-        return Err(CliError::Usage(message));
+        return Err(CliError::Usage(format!(
+            "{id} is a kept check: give --reason"
+        )));
     }
     let store = project.store()?;
-    let stored = crate::sink::stored_key(&store, id)?;
+    let stored = sink::stored_key(&store, id)?;
     if !kept && stored.is_none() {
-        return Err(crate::sink::not_found(id));
+        return Err(sink::not_found(id));
     }
     if kept {
         std::fs::remove_file(&kept_path).map_err(|e| CliError::io(kept_path.display(), &e))?;
     }
     if let Some((key, bytes)) = &stored {
-        let plain = crate::sink::Keys::default().open(bytes, key)?;
-        crate::sink::delete_capture(&store, key, &plain)?;
+        let plain = Keys::default().open(bytes, key)?;
+        sink::delete_capture(&store, key, &plain)?;
     }
     Ok(RemoveReport {
         id: id.to_owned(),
@@ -136,7 +132,7 @@ pub fn remove_subject(
     value: &str,
     dry_run: bool,
     limit: usize,
-    sealed: &mut crate::sink::Keys,
+    sealed: &mut Keys,
 ) -> Result<SubjectReport, CliError> {
     let mask = (!value.trim().is_empty()).then(|| redactor.mask(value));
     let hex = mask.as_deref().and_then(mask_hex).map(str::to_owned);
@@ -149,15 +145,12 @@ pub fn remove_subject(
     }
     let mut removed = Vec::new();
     for entry in index {
-        let id = entry
-            .rsplit('/')
-            .next()
-            .and_then(|name| name.strip_suffix(".json"));
+        let name = entry.rsplit('/').next().unwrap_or_default();
+        let id = name.strip_suffix(".json").unwrap_or_default();
         // A capture that expired or was removed leaves its index entry.
-        if let Some((key, bytes)) = crate::sink::stored_key(&store, id.unwrap_or_default())? {
+        if let Some((key, bytes)) = sink::stored_key(&store, id)? {
             if !dry_run {
-                let plain = sealed.open(&bytes, &key)?;
-                crate::sink::delete_capture(&store, &key, &plain)?;
+                sink::delete_capture(&store, &key, &sealed.open(&bytes, &key)?)?;
             }
             removed.push(key);
         }
@@ -166,7 +159,7 @@ pub fn remove_subject(
         }
     }
     let needle = format!("redacted-{hex}");
-    for path in crate::sink::kept_paths(project)? {
+    for path in sink::kept_paths(project)? {
         let text = std::fs::read_to_string(&path).map_err(|e| CliError::io(path.display(), &e))?;
         if text.contains(&needle) {
             if !dry_run {

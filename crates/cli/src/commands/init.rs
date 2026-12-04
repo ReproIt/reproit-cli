@@ -1,10 +1,8 @@
-//! `reproit init`: detects the framework and writes `reproit.toml`. For Rust
-//! it also writes `clippy.toml` (the ban list that makes the compiler enforce
-//! complete capture), `build.rs` (the git revision), and offline `sqlx`
-//! builds. For TypeScript it adds the register import and the middleware of
-//! the framework. It writes the sink, makes the seal key pair and the mask
-//! key, runs the checks of `init --check`, and sets the bucket lifecycle
-//! rule that expires captures. It ends with the one secret for the server.
+//! `reproit init`: writes `reproit.toml`, and for Rust `clippy.toml` (the
+//! ban list that makes the compiler enforce complete capture) and `build.rs`.
+//! For TypeScript it adds the register import and the middleware. It makes
+//! the seal key pair and the mask key, runs the checks of `init --check`, sets
+//! the bucket lifecycle rule, and ends with the one secret for the server.
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -145,16 +143,15 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         return coverage::run(&args.dir, json);
     }
     let dir = &args.dir;
-    if dir.join("Cargo.toml").is_file() {
-        let manifest = read(&dir.join("Cargo.toml"))?;
-        if let Some(code) = rust_edits::run(args, &manifest, json)? {
-            return Ok(code);
-        }
+    let manifest = dir.join("Cargo.toml");
+    if manifest.is_file()
+        && let Some(code) = rust_edits::run(args, &read(&manifest)?, json)?
+    {
+        return Ok(code);
     }
     let fields = redact_fields(&args.redact, !args.yes)?;
-    // The check that runs last lists the dependencies that no hook records.
-    let (start, mut written, mut notes) = if dir.join("Cargo.toml").is_file() {
-        init_rust(dir, &read(&dir.join("Cargo.toml"))?, &fields)?
+    let (start, mut written, mut notes) = if manifest.is_file() {
+        init_rust(dir, &read(&manifest)?, &fields)?
     } else if dir.join("package.json").is_file() {
         init_node(dir, &read(&dir.join("package.json"))?, &fields)?
     } else {
@@ -170,10 +167,8 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     if start.is_none() && written.iter().any(|path| path.ends_with(FILE_NAME)) {
         notes.push(NO_START);
     }
-    let report = json!({
-        "written": written, "start": start, "notes": notes,
-        "private_key": private_key,
-    });
+    let report = json!({ "written": written, "start": start, "notes": notes,
+        "private_key": private_key });
     if !json {
         let wrote = written.iter().map(|path| format!("wrote {path}"));
         for line in wrote.chain(notes.iter().map(ToString::to_string)) {
@@ -215,18 +210,24 @@ fn finish(dir: &Path, mut report: Value, mask_key: Option<&str>, json: bool) -> 
     ExitCode::from(u8::from(failed))
 }
 
+/// Prints `question` and reads one line from the terminal.
+pub(crate) fn ask(question: &str) -> Result<String, CliError> {
+    print!("{question}");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    let read = std::io::stdin().lock().read_line(&mut line);
+    read.map_err(|e| CliError::io("stdin", &e))?;
+    Ok(line)
+}
+
 /// The defaults and the given rules. A rule list that replaced the defaults
 /// dropped `$.token`, and live tokens were stored (step 13 trial).
-fn redact_fields(given: &[String], ask: bool) -> Result<Vec<String>, CliError> {
+fn redact_fields(given: &[String], ask_more: bool) -> Result<Vec<String>, CliError> {
     let mut more = given.to_vec();
-    if more.is_empty() && ask && std::io::stdin().is_terminal() {
-        print!(
-            "More body fields to redact, besides {}: ",
-            DEFAULT_FIELDS.join(", ")
-        );
-        let _ = std::io::stdout().flush();
-        let mut line = String::new();
-        let _ = std::io::stdin().lock().read_line(&mut line);
+    if more.is_empty() && ask_more && std::io::stdin().is_terminal() {
+        let defaults = DEFAULT_FIELDS.join(", ");
+        let line = ask(&format!("More body fields to redact, besides {defaults}: "));
+        let line = line.unwrap_or_default();
         let parts = line.split([',', ' ']);
         more = parts.filter(|f| !f.is_empty()).map(str::to_owned).collect();
     }
@@ -281,7 +282,6 @@ fn rust_start(dir: &Path, manifest: &str) -> Result<Option<String>, CliError> {
         None if dir.join("src/main.rs").is_file() => {
             table.get("package").and_then(|p| p.get("name"))
         }
-        // Several binaries, or none.
         _ => None,
     };
     let name = name.and_then(toml::Value::as_str);
@@ -319,8 +319,7 @@ fn init_rust(dir: &Path, manifest: &str, fields: &[String]) -> Result<Init, CliE
     if has_dependency(manifest, "sqlx") {
         let cargo_config = "[env]\n# Build sqlx query macros without a database.\n\
                             SQLX_OFFLINE = \"true\"\n";
-        let path = dir.join(".cargo").join("config.toml");
-        written.extend(write_new(&path, cargo_config)?);
+        written.extend(write_new(&dir.join(".cargo/config.toml"), cargo_config)?);
     }
     Ok((start, written, Vec::new()))
 }
@@ -360,8 +359,7 @@ fn init_node(dir: &Path, package: &str, fields: &[String]) -> Result<Init, CliEr
         let note = "add import \"@reproit/sdk/register\" as the first line of your entry file";
         return Ok((start, written, vec![note]));
     };
-    let entry_path = dir.join(&entry);
-    let source = read(&entry_path)?;
+    let source = read(&dir.join(&entry))?;
     let mut updated = source.clone();
     if !source.contains(REGISTER) {
         updated = format!("import \"{REGISTER}\";\n{source}");
@@ -372,15 +370,13 @@ fn init_node(dir: &Path, package: &str, fields: &[String]) -> Result<Init, CliEr
             .filter(|f| value["dependencies"].get(f.package).is_some())
     };
     // An app that depends on two frameworks gets the middleware of the one it creates.
-    let notes = match used().find_map(|f| with_middleware(&updated, f)) {
-        Some(text) => {
-            updated = text;
-            Vec::new()
-        }
-        None => used().map(|f| f.note).collect(),
-    };
+    let mut notes = Vec::new();
+    match used().find_map(|f| with_middleware(&updated, f)) {
+        Some(text) => updated = text,
+        None => notes = used().map(|f| f.note).collect(),
+    }
     if updated != source {
-        std::fs::write(&entry_path, updated).map_err(|e| CliError::io(&entry, &e))?;
+        write(&dir.join(&entry), &updated)?;
         written.push(entry);
     }
     Ok((start, written, notes))
@@ -477,8 +473,7 @@ fn ignore_local_store(dir: &Path) -> Result<Vec<String>, CliError> {
     }
     let open_line = !current.is_empty() && !current.ends_with('\n');
     let separator = if open_line { "\n" } else { "" };
-    let text = format!("{current}{separator}.reproit/\n");
-    std::fs::write(&path, text).map_err(|e| CliError::io(".gitignore", &e))?;
+    write(&path, &format!("{current}{separator}.reproit/\n"))?;
     Ok(vec![".gitignore".into()])
 }
 
@@ -521,7 +516,7 @@ fn add_key(path: &Path, url: Option<&str>) -> Result<Option<String>, CliError> {
     lines.insert(at + 1, new.concat());
     let text = lines.concat();
     table(&text)?;
-    std::fs::write(path, text).map_err(|e| CliError::io(path.display(), &e))?;
+    write(path, &text)?;
     Ok(private)
 }
 
@@ -544,10 +539,9 @@ pub fn sink_of(path: &Path) -> Result<Option<Sink>, String> {
         .map(toml::Value::try_into::<Sink>)
         .transpose();
     let sink = sink.map_err(|e| invalid(&e))?;
-    sink.as_ref()
-        .map(Sink::check)
-        .transpose()
-        .map_err(|e| invalid(&e))?;
+    if let Some(sink) = &sink {
+        sink.check().map_err(|e| invalid(&e))?;
+    }
     Ok(sink)
 }
 
@@ -568,14 +562,11 @@ fn ask_sink(args: &Args, path: &Path) -> Option<String> {
     if args.sink.is_some() || args.yes || has_url || !std::io::stdin().is_terminal() {
         return args.sink.clone();
     }
-    print!(
+    let line = ask(
         "Where do captures go? s3://bucket/prefix, gs://bucket/prefix, \
-         azure://account/container/prefix, or a directory. Empty keeps them in .reproit/: "
+         azure://account/container/prefix, or a directory. Empty keeps them in .reproit/: ",
     );
-    let _ = std::io::stdout().flush();
-    let mut line = String::new();
-    let _ = std::io::stdin().lock().read_line(&mut line);
-    Some(line.trim().to_owned()).filter(|url| !url.is_empty())
+    Some(line.unwrap_or_default().trim().to_owned()).filter(|url| !url.is_empty())
 }
 
 /// 32 random bytes as hex, as `openssl rand -hex 32` makes them.
@@ -594,12 +585,16 @@ fn write_new(path: &Path, text: &str) -> Result<Option<String>, CliError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| CliError::io(parent.display(), &e))?;
     }
-    std::fs::write(path, text).map_err(|e| CliError::io(path.display(), &e))?;
+    write(path, text)?;
     Ok(Some(path.display().to_string()))
 }
 
 fn read(path: &Path) -> Result<String, CliError> {
     std::fs::read_to_string(path).map_err(|e| CliError::io(path.display(), &e))
+}
+
+pub(crate) fn write(path: &Path, text: &str) -> Result<(), CliError> {
+    std::fs::write(path, text).map_err(|e| CliError::io(path.display(), &e))
 }
 
 /// A crate in the manifest's dependency tables, by line prefix. The manifest

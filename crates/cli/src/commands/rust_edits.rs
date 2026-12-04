@@ -1,13 +1,11 @@
-//! `reproit init` for Rust: the code edits that send every banned call through
-//! the SDK. It edits a copy of the project. Clippy with the ban list reports
-//! each banned call and type, and init rewrites the reported path to its
-//! replacement, pass after pass, until clippy reports none. So the edits are
-//! complete by the rule that CI enforces. Then it prints the diff and copies
-//! the changed files back after confirmation.
+//! `reproit init` for Rust: in a copy of the project, clippy with the ban list
+//! reports each banned call and type, and init rewrites it to its replacement
+//! until clippy reports none, the rule that CI enforces. Then it prints the
+//! diff and copies the changed files back after confirmation.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
-use std::io::{BufRead, IsTerminal, Read, Write};
+use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
@@ -16,12 +14,12 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::app::wait_up_to;
+use crate::commands::coverage;
 use crate::commands::init::{
-    Args, BUILD_RS, RUST_BANNED_TYPES, RUST_BANS, bans, clippy_toml, has_dependency,
+    Args, BUILD_RS, RUST_BANNED_TYPES, RUST_BANS, ask, bans, clippy_toml, has_dependency, write,
 };
 use crate::error::CliError;
 
-/// Clippy runs until no pass makes progress, at most this often.
 const PASSES: usize = 8;
 const COPY_FILES: usize = 20_000;
 /// A larger source file is not edited.
@@ -44,12 +42,17 @@ struct Span {
 /// A reported range in a `use` item, and its replacement.
 type Leaf<'a> = (usize, usize, &'a str);
 
-/// A text replacement in one file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Edit {
     start: usize,
     end: usize,
     text: String,
+}
+
+impl Edit {
+    fn new(start: usize, end: usize, text: String) -> Edit {
+        Edit { start, end, text }
+    }
 }
 
 /// The parts of `cargo clippy --message-format=json` that init reads.
@@ -103,10 +106,8 @@ pub fn run(args: &Args, manifest: &str, json: bool) -> Result<Option<ExitCode>, 
         }
     }
     if !unfixed.is_empty() {
-        let count = unfixed.len();
-        return Err(CliError::Usage(format!(
-            "{count} banned uses need a manual edit"
-        )));
+        let reason = format!("{} banned uses need a manual edit", unfixed.len());
+        return Err(CliError::Usage(reason));
     }
     Ok(match (dry_run, apply || changed.is_empty()) {
         (true, _) => Some(ExitCode::SUCCESS),
@@ -121,12 +122,10 @@ fn confirm(out: &impl Fn(&str)) -> Result<bool, CliError> {
         out("Nothing changed: no terminal to confirm. Run reproit init --yes to apply.");
         return Ok(false);
     }
-    print!("Apply these changes? [y/N] ");
-    let _ = std::io::stdout().flush();
-    let mut answer = String::new();
-    let read = std::io::stdin().lock().read_line(&mut answer);
-    read.map_err(|e| CliError::io("stdin", &e))?;
-    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
+    Ok(matches!(
+        ask("Apply these changes? [y/N] ")?.trim(),
+        "y" | "Y" | "yes"
+    ))
 }
 
 /// Copies the project without build output, version control, or captures.
@@ -136,17 +135,15 @@ fn copy_tree(from: &Path, to: &Path, count: &mut usize) -> Result<(), CliError> 
     for entry in entries {
         let entry = entry.map_err(|e| CliError::io(from.display(), &e))?;
         let name = entry.file_name();
-        let kind = entry
-            .file_type()
-            .map_err(|e| CliError::io(name.display(), &e))?;
+        let kind = entry.file_type();
+        let kind = kind.map_err(|e| CliError::io(name.display(), &e))?;
         if [".git", "target", ".reproit", "node_modules"].contains(&name.to_str().unwrap_or("")) {
             continue;
         }
         *count += 1;
         if *count > COPY_FILES {
-            return Err(CliError::Usage(format!(
-                "the project has more than {COPY_FILES} files"
-            )));
+            let reason = format!("the project has more than {COPY_FILES} files");
+            return Err(CliError::Usage(reason));
         }
         if kind.is_dir() {
             copy_tree(&entry.path(), &to.join(&name), count)?;
@@ -309,18 +306,13 @@ fn fix_bans(
             .get_or_insert_with(|| report.unused.iter().map(|(key, _)| key.clone()).collect());
         let fixable = report.bans.iter().filter_map(|(span, banned)| {
             let replacement = table.get(banned).filter(|r| !r.starts_with('~'))?;
-            Some((span.clone(), replacement.clone()))
+            Some((span, replacement.as_str()))
         });
-        let mut edits = plan(copy, fixable.collect())?;
+        let mut edits = plan(copy, fixable)?;
         if edits.is_empty() {
             // Imports that only the rewritten calls used.
             let unused = report.unused.iter().filter(|(key, _)| !known.contains(key));
-            edits = plan(
-                copy,
-                unused
-                    .map(|(_, span)| (span.clone(), String::new()))
-                    .collect(),
-            )?;
+            edits = plan(copy, unused.map(|(_, span)| (span, "")))?;
         }
         if edits.is_empty() {
             return Ok(report.bans.iter().map(|ban| unfixed(ban, &table)).collect());
@@ -331,9 +323,8 @@ fn fix_bans(
             touched.insert(rel);
         }
     }
-    Err(CliError::Build(format!(
-        "the edits did not settle after {PASSES} clippy passes"
-    )))
+    let reason = format!("the edits did not settle after {PASSES} clippy passes");
+    Err(CliError::Build(reason))
 }
 
 fn unfixed((span, banned): &(Span, String), table: &BTreeMap<String, String>) -> String {
@@ -342,7 +333,6 @@ fn unfixed((span, banned): &(Span, String), table: &BTreeMap<String, String>) ->
     format!("{place}: {banned} needs a manual edit: use {use_instead}")
 }
 
-/// Banned path to replacement, from both ban tables.
 fn ban_table() -> BTreeMap<String, String> {
     let rows = bans(RUST_BANS).chain(bans(RUST_BANNED_TYPES));
     rows.map(|[path, _, replacement]| (path.to_owned(), replacement.to_owned()))
@@ -351,21 +341,20 @@ fn ban_table() -> BTreeMap<String, String> {
 
 /// The edits for one pass, by file: each span to its replacement path. An
 /// empty replacement removes an import.
-fn plan(copy: &Path, spans: Vec<(Span, String)>) -> Result<BTreeMap<PathBuf, Vec<Edit>>, CliError> {
-    let mut by_file: BTreeMap<PathBuf, Vec<(usize, usize, String)>> = BTreeMap::new();
+fn plan<'a>(
+    copy: &Path,
+    spans: impl Iterator<Item = (&'a Span, &'a str)>,
+) -> Result<BTreeMap<PathBuf, Vec<Edit>>, CliError> {
+    let mut by_file: BTreeMap<&Path, Vec<Leaf<'a>>> = BTreeMap::new();
     for (span, replacement) in spans {
-        by_file
-            .entry(span.file)
-            .or_default()
-            .push((span.start, span.end, replacement));
+        let leaves = by_file.entry(&span.file).or_default();
+        leaves.push((span.start, span.end, replacement));
     }
     let mut plans = BTreeMap::new();
-    for (rel, spans) in by_file {
-        let text = read_source(&copy.join(&rel))?;
-        let spans: Vec<Leaf<'_>> = spans.iter().map(|(s, e, r)| (*s, *e, r.as_str())).collect();
-        let edits = file_edits(&text, &spans);
+    for (rel, leaves) in by_file {
+        let edits = file_edits(&read_source(&copy.join(rel))?, &leaves);
         if !edits.is_empty() {
-            plans.insert(rel, edits);
+            plans.insert(rel.to_owned(), edits);
         }
     }
     Ok(plans)
@@ -381,25 +370,16 @@ fn file_edits(text: &str, spans: &[Leaf<'_>]) -> Vec<Edit> {
             continue;
         };
         if let Some(&item) = items.iter().find(|(s, e)| *s <= start && end <= *e) {
-            in_items
-                .entry(item)
-                .or_default()
-                .push((start, end, replacement));
+            let leaves = in_items.entry(item).or_default();
+            leaves.push((start, end, replacement));
         } else if !replacement.is_empty() && !method_name(text, start, found) {
-            paths.push(Edit {
-                start,
-                end,
-                text: replaced_path(found, replacement),
-            });
+            paths.push(Edit::new(start, end, replaced_path(found, replacement)));
         }
     }
     // A name that a rewritten `use` imports resolves to the replacement once
     // the new `use` is in, so it stays as it is.
-    let imported: HashSet<&str> = in_items
-        .values()
-        .flatten()
-        .map(|l| leaf_name(&text[l.0..l.1]))
-        .collect();
+    let leaves = in_items.values().flatten();
+    let imported: HashSet<&str> = leaves.map(|l| leaf_name(&text[l.0..l.1])).collect();
     paths.retain(|edit| !imported.contains(&text[edit.start..edit.end]));
     let items = in_items.into_iter().map(|((start, end), leaves)| {
         let indent = &text[text[..start].rfind('\n').map_or(0, |at| at + 1)..start];
@@ -407,18 +387,9 @@ fn file_edits(text: &str, spans: &[Leaf<'_>]) -> Vec<Edit> {
         if lines.is_empty() {
             // The whole line goes.
             let end = end + usize::from(text[end..].starts_with('\n'));
-            let start = start - indent.len();
-            return Edit {
-                start,
-                end,
-                text: String::new(),
-            };
+            return Edit::new(start - indent.len(), end, String::new());
         }
-        Edit {
-            start,
-            end,
-            text: lines.join(&format!("\n{indent}")),
-        }
+        Edit::new(start, end, lines.join(&format!("\n{indent}")))
     });
     let mut edits: Vec<Edit> = paths.into_iter().chain(items).collect();
     edits.sort_by_key(|edit| (edit.start, std::cmp::Reverse(edit.end)));
@@ -537,7 +508,6 @@ fn leaf_name(leaf: &str) -> &str {
     }
 }
 
-/// Applies non-overlapping edits, from the last to the first.
 fn apply(text: &str, mut edits: Vec<Edit>) -> String {
     edits.sort_by_key(|edit| std::cmp::Reverse(edit.start));
     edits.dedup_by_key(|edit| edit.start);
@@ -630,12 +600,9 @@ fn span(value: &Value, copy: &Path) -> Option<Span> {
 fn cargo(copy: &Path, work: &Path, args: &[&str]) -> Result<bool, CliError> {
     let file = |name: &str| File::create(work.join(name)).map_err(|e| CliError::io(name, &e));
     let mut command = Command::new("cargo");
+    command.args(args).current_dir(copy).stdin(Stdio::null());
+    command.env("CARGO_TARGET_DIR", work.join("target"));
     command
-        .args(args)
-        .current_dir(copy)
-        .env("CARGO_TARGET_DIR", work.join("target"));
-    command
-        .stdin(Stdio::null())
         .stdout(file("cargo.out")?)
         .stderr(file("cargo.err")?);
     let what = format!("cargo {}", args[0]);
@@ -643,14 +610,12 @@ fn cargo(copy: &Path, work: &Path, args: &[&str]) -> Result<bool, CliError> {
     let Some(status) = wait_up_to(&mut child, CARGO_TIME) else {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(CliError::Usage(format!(
-            "{what} did not finish in {CARGO_TIME:?}"
-        )));
+        let reason = format!("{what} did not finish in {CARGO_TIME:?}");
+        return Err(CliError::Usage(reason));
     };
     Ok(status.success())
 }
 
-/// The end of cargo's error log.
 fn cargo_error(work: &Path, what: &str) -> CliError {
     let log = std::fs::read(work.join("cargo.err")).unwrap_or_default();
     let log = String::from_utf8_lossy(&log[log.len().saturating_sub(4_096)..]).into_owned();
@@ -672,15 +637,13 @@ fn diff(dir: &Path, work: &Path, changed: &[&PathBuf]) -> String {
     for rel in changed {
         let old = dir.join(rel);
         let old_arg = if old.exists() {
+            let copy = work.join("old").join(rel);
+            let _ = copy.parent().map(std::fs::create_dir_all);
+            let _ = std::fs::copy(&old, &copy);
             Path::new("old").join(rel)
         } else {
             PathBuf::from("/dev/null")
         };
-        if old.exists() {
-            let copy = work.join("old").join(rel);
-            let _ = copy.parent().map(std::fs::create_dir_all);
-            let _ = std::fs::copy(&old, &copy);
-        }
         let new_arg = Path::new("project").join(rel);
         let run = Command::new("git")
             .args(["diff", "--no-index", "--no-color", "--"])
@@ -700,20 +663,7 @@ fn diff(dir: &Path, work: &Path, changed: &[&PathBuf]) -> String {
 }
 
 fn read_source(path: &Path) -> Result<String, CliError> {
-    let size = std::fs::metadata(path)
-        .map_err(|e| CliError::io(path.display(), &e))?
-        .len();
-    if size > SOURCE_BYTES {
-        return Err(CliError::Usage(format!(
-            "{} is larger than {SOURCE_BYTES} bytes",
-            path.display()
-        )));
-    }
-    std::fs::read_to_string(path).map_err(|e| CliError::io(path.display(), &e))
-}
-
-fn write(path: &Path, text: &str) -> Result<(), CliError> {
-    std::fs::write(path, text).map_err(|e| CliError::io(path.display(), &e))
+    coverage::read(path, SOURCE_BYTES)
 }
 
 #[cfg(test)]

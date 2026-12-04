@@ -1,9 +1,6 @@
 //! Shrinks a capture before it is kept: delta debugging on the prefix
 //! operations, then on the JSON fields of the target body. A step is kept
-//! only when replay still gives the verdict the check must hold
-//! (`still_fails` for a failure, `same` for a success), so a step that makes
-//! replay diverge is rejected. The replay budget is `MINIMIZER_REPLAYS`,
-//! shared with the search for the random values a check needs.
+//! only when replay still gives the verdict that the check must hold.
 
 use std::collections::HashSet;
 
@@ -14,7 +11,6 @@ use serde_json::Value;
 use crate::app::Replay;
 use crate::error::CliError;
 
-/// `budget` is what is left of `MINIMIZER_REPLAYS` for this capture.
 pub fn shrink(
     replay: &Replay,
     capture: &Capture,

@@ -1,6 +1,5 @@
-//! One file per command, and the parts that commands use: `keep` uses
-//! `minimize`, `port`, `fresh`, and `review`, and `init` uses `coverage`,
-//! `file_reads`, and `rust_edits`.
+//! One file per command. `keep` uses `minimize`, `port`, `fresh`, and
+//! `review`. `init` uses `coverage`, `file_reads`, and `rust_edits`.
 
 use std::process::ExitCode;
 
