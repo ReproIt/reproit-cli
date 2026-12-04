@@ -16,6 +16,10 @@ use crate::commands::{coverage, print, retention, rust_edits};
 use crate::error::CliError;
 
 #[derive(clap::Args, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each one is a command-line flag"
+)]
 pub struct Args {
     /// A body field rule to redact, for example `$.phone`. Repeat it. The
     /// rules add to the defaults `$.email`, `$.password`, and `$.token`.
@@ -48,6 +52,11 @@ pub struct Args {
     /// Rust: depend on the SDK at this path instead of the git repository.
     #[arg(long)]
     pub sdk_path: Option<PathBuf>,
+    /// Replace `[sink] public_key` with a new key pair and print the new
+    /// private key. Keep the old one in `REPROIT_PRIVATE_KEY` too, until the
+    /// captures sealed with it expire. The mask key does not change.
+    #[arg(long, conflicts_with_all = ["check", "sink", "redact"])]
+    pub rotate_key: bool,
 }
 
 const DEFAULT_FIELDS: [&str; 3] = ["$.email", "$.password", "$.token"];
@@ -142,6 +151,9 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     if args.check {
         return coverage::run(&args.dir, json);
     }
+    if args.rotate_key {
+        return rotate_key(&args.dir.join(FILE_NAME), json);
+    }
     let dir = &args.dir;
     let manifest = dir.join("Cargo.toml");
     if manifest.is_file()
@@ -184,6 +196,49 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         }
     }
     Ok(finish(dir, report, mask_key.as_deref(), json))
+}
+
+/// A new key pair in place of `[sink] public_key`. The SDK seals only to the
+/// newest key, and the CLI opens a capture with any key it has.
+fn rotate_key(path: &Path, json: bool) -> Result<ExitCode, CliError> {
+    let has_key = |text: &str| -> Result<bool, CliError> {
+        let table: toml::Table =
+            toml::from_str(text).map_err(|e| CliError::Config(e.to_string()))?;
+        Ok(table
+            .get("sink")
+            .and_then(|sink| sink.get("public_key"))
+            .is_some())
+    };
+    let text = read(path)?;
+    if !has_key(&text)? {
+        let why = format!("{FILE_NAME} has no {PUBLIC_KEY}: run reproit init first");
+        return Err(CliError::Usage(why));
+    }
+    let (mut kept, mut in_sink) = (String::new(), false);
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_sink = trimmed == "[sink]";
+        }
+        if !in_sink || trimmed.split('=').next().map(str::trim) != Some("public_key") {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    if has_key(&kept)? {
+        let why = format!("cannot replace {PUBLIC_KEY} in {FILE_NAME}: edit it to one line");
+        return Err(CliError::Config(why));
+    }
+    write(path, &kept)?;
+    let key = add_key(path, None)?.ok_or_else(|| CliError::Config("no new key".into()))?;
+    Ok(print(json, &json!({ "private_key": key }), |_| {
+        println!(
+            "wrote a new {PUBLIC_KEY} in {FILE_NAME}. The SDK seals to it after the next deploy.\n\
+             The new private key is shown only now. Add it to {PRIVATE_KEY}:\n\
+             export {PRIVATE_KEY}=\"${PRIVATE_KEY} {key}\"\n\
+             Keep the old key there until the captures sealed with it expire (retention_days)."
+        );
+    }))
 }
 
 /// Runs the checks, sets the lifecycle rule, and prints the server secret.
@@ -677,6 +732,7 @@ mod tests {
             yes: false,
             sdk_path: None,
             sink: None,
+            rotate_key: false,
         };
         assert_eq!(run(&args, true).unwrap(), ExitCode::SUCCESS);
         let config = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();

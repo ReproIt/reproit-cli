@@ -143,3 +143,44 @@ fn sealed_captures_need_the_matching_private_key() {
         "{wrong}"
     );
 }
+
+/// `init --rotate-key`: new captures are sealed to the new key, and an old
+/// capture opens while `REPROIT_PRIVATE_KEY` still holds the old key.
+#[test]
+fn an_old_capture_opens_after_the_key_rotates() {
+    let project = project();
+    let config = project.path().join("reproit.toml");
+    let sink = format!(
+        "[app]\nstart = \"true\"\n\n[sink]\npublic_key = \"{}\"\n",
+        KEYS.0
+    );
+    std::fs::write(&config, sink).unwrap();
+    let rotate = Command::new(env!("CARGO_BIN_EXE_reproit"))
+        .args(["--json", "init", "--rotate-key"])
+        .current_dir(project.path())
+        .output()
+        .unwrap();
+    let new = json(&rotate)["private_key"].as_str().unwrap().to_owned();
+    let config = reproit_record::config::Config::load(&config).unwrap();
+    let public = config.sink.unwrap().public_key.unwrap();
+    assert_ne!(public, KEYS.0);
+    let sealed = reproit_engine::sink::seal::Seal::parse(&public).unwrap();
+    let sealed = sealed.seal(b"{}").unwrap();
+    let opener = reproit_engine::sink::seal::Opener::parse(Some(&new)).unwrap();
+    assert_eq!(opener.open(&sealed).unwrap(), b"{}");
+
+    let both = format!("{new}\n{}", KEYS.1);
+    json(&diff_with(&project, &IDS[0][..16], Some(&both)));
+    let only_new = diff_with(&project, &IDS[0][..16], Some(&new));
+    let stderr = String::from_utf8(only_new.stderr).unwrap();
+    assert!(
+        stderr.contains("cannot open it with REPROIT_PRIVATE_KEY"),
+        "{stderr}"
+    );
+    let bad = diff_with(&project, &IDS[0][..16], Some(&format!("{} x", KEYS.1)));
+    let stderr = String::from_utf8(bad.stderr).unwrap();
+    assert!(
+        stderr.contains("REPROIT_PRIVATE_KEY: key 2 of 2 is not"),
+        "{stderr}"
+    );
+}

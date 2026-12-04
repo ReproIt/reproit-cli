@@ -288,6 +288,12 @@ Outcome
   uploaded, and only `REPROIT_PRIVATE_KEY` opens it, because a capture holds
   the raw random values that replay needs (decision 166). `keep` replaces
   those values with fresh ones before it writes a check (decision 167).
+- `reproit init --rotate-key` writes a new `[sink] public_key`, so the SDK
+  seals only to the newest key, and prints the new private key once. It does
+  not change `REPROIT_REDACT_KEY`. `REPROIT_PRIVATE_KEY` holds one or more
+  private keys, separated by whitespace, and every reader of sealed data (a
+  capture, a sealed crash object) opens it with any of them. The old key
+  stays there until the captures sealed with it expire.
 - Kept checks are committed to git, so `keep` scans them for unredacted
   emails, tokens, and keys and refuses to write a match. It prints the stored
   fields for review.
