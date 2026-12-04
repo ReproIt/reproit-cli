@@ -4296,3 +4296,97 @@ for each.
     - The GCS token scope that the lifecycle `PATCH` needs is not known.
     - `init --sink` sets no S3 endpoint.
     - MinIO and LocalStack could not be tested on strix.
+192. **Step 14 items 2 to 5, and the size budget.** Items 2 to 5 are
+    merged. The size budget is not met.
+    - **Item 2, driver adapters.** `Call::Database` has a `system` field
+      (`System`: `postgres`, `mysql`, `sqlite`, `mongodb`, `redis`). A
+      Postgres call is stored without the field, so its call key does not
+      change, and the committed kept checks replay with the same verdicts.
+      `Call::statement()` gives each database and cache call one shape, so
+      matching, masking, and the size rule have one path for every system.
+      `Call::runs_seeded()` is the one rule for which systems have a seed
+      part (Postgres and Redis). A changed call of a system with no seed
+      part gives `unsupported (seeded)`. Redis stays stored as
+      `Call::Cache`: the TS tests and the kept checks assert that form, and
+      a second serde form would cost more lines than it saves. The
+      `sqlx` adapter changed by two lines. `pg`, `redis`, and `ioredis` did
+      not change. Gap: a new seed part still needs an edit in
+      `runs_seeded` and in the server table of the CLI `seeded.rs`, so the
+      Done criterion "no edit outside its own file" holds for an adapter
+      with no seed part only.
+    - **Item 3, trial 14 leaks.** Card forms with `+`, `%20`, a tab, and an
+      encoded `=` (`%3D`) are masked in the capture and the journal, and
+      `keep` refuses them: `pii::find` now also reads each text
+      URL-decoded. A field rule no longer applies to an effect result that
+      has an `error` key, so the `name` field of a Postgres error is not
+      masked, and the word `error` stays in other text. Tests:
+      `a_postgres_error_with_a_name_rule_still_fails_in_replay`,
+      `a_name_rule_leaves_the_word_error_in_other_text`, and new rows in the
+      card form tables. Cost: `has_any` +4% to +5% on plain records, below
+      1 us on a 10 KB record. The p99 gate did not run.
+    - **Item 4, readability.** Seven area passes, each in its own branch.
+      `seed.rs` is split into `seed/schema.rs`, `write.rs`, `incomplete.rs`,
+      and `answer.rs`. `redact.rs` is split into `redact/mask.rs` and
+      `scrub.rs`. The buffer tests went to `buffer/tests.rs`. No file is
+      over 1,000 lines. Duplicates merged: one JSON leaf walker in
+      redaction, one record-part walker for the detector and the scrub, one
+      check loop for `check` and `mcp`, one rekey rule for `keep` and the
+      port step, one journal redaction helper for the live and disk-full
+      paths, one stop path for seeded servers, one `Divergence::at`. One
+      change is close to behavior: when the journal is made again after a
+      full disk, the startup clock, random, timer, and spawn effects skip
+      redaction, as on the live path.
+    - **The count method.** The count stopped at the first `#[cfg(test)]`
+      in a file. `journal.rs` and `keep.rs` had a test-only function in the
+      middle, so about 370 production lines were not counted. The count now
+      stops at a `#[cfg(test)]` module only, as decision 74 says. By this
+      count, step 13 ended at 21,559 lines (not 21,250), and step 14 ends at
+      20,641: record 1,921, engine 11,974, CLI 6,746.
+    - **The budget of 11,500 is not met (owner's decision needed).** Item 4
+      removed 918 lines with no behavior change. Each area pass stopped
+      when the only cuts left changed behavior. Evidence: the record crate
+      without any comment is still about 1,450 lines against its share of
+      1,050. The sink has no repeated code per provider. In each area about
+      60% of the comments give a privacy, cost, or safety reason. The area
+      passes listed cuts that change behavior. Together they are about
+      3,600 lines, so even all of them leave about 17,000:
+      - CLI: the Windows AppContainer sandbox (380), the `reproit run`
+        supervisor (210), seeded servers in one mode only (100), the init
+        prompts and the edit diff (50), `keep --file` (10), `fix --set` as
+        a JSON pointer (20, also closes the flag name item of decision 191).
+      - Sink: the GCS key file, the AWS web identity, ECS, IMDS, and profile
+        sources, Azure managed identity (about 200).
+      - Journal: sealed crash objects (360), the crash limit file (60), the
+        memory watch in the app (50), the old plain journal format (20).
+      - Replay: the race order correction (150), the decision 186 read
+        exceptions (240), seeding by unique keys other than the primary key
+        (120), the turn gate (80), `--answer` (130), `fix <identity>` (35).
+      - Redaction: the journal byte substitution and `shape.rs` (250, costs a
+        parse per record), the card prefilter (100), card sub-runs (190,
+        brings back a leak).
+      The budget of 11,500 needs the owner to remove whole features or to
+      raise the budget. Step 14 does neither.
+    - **Item 5.** The README is 300 lines and shows the six commands. Limits
+      are in one section. `every_readme_flag_is_in_the_help` and
+      `readme_table_matches_compat_json` pass.
+    - **Checks on the final source.** Linux (strix): fmt, clippy with
+      warnings as errors, 412 Rust tests passed and 0 failed (6 ignored),
+      TS lint, typecheck, and 71 of 71 tests. Not run: `examples/seeded.sh`,
+      `acceptance.sh`, and step 4 of `init-test.sh`, which need the local
+      edge proxy of the Mac. The adoption trial is for the owner.
+    - **Backlog.**
+      - `buffer::tests::the_wait_ends_at_its_limit_and_at_shutdown` failed
+        once under load on the DGX (a 3 s wait), then passed 9 times.
+      - Redaction replaces a rule value of 4 or more characters inside other
+        text (`Will` inside `Willow`). A whole-word rule touches the journal
+        byte substitution, so it is a privacy decision.
+      - A card sub-run after an escaped tab in plain text is missed by
+        `find`. The journal prefilter still finds it.
+      - Step 15 contract points: MongoDB statements are JSON and need JSON
+        redaction, and the column rules of `redact/sql.rs` do not match the
+        `?` placeholders of MySQL and SQLite.
+      - The UUID-from-bytes rule is in `fresh::uuid` and in the engine
+        `random_forms`. `app::fill_random` and init share a `getrandom`
+        call with two error texts.
+      - The TS SDK has no test of its own for `redact_outcome`.
+      - `crates/engine/tests/sinks.rs` still writes a `triage/` key.
