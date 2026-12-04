@@ -134,3 +134,44 @@ fn init_prints_the_rule_it_cannot_set_and_ends_with_the_secret() {
         "{text}"
     );
 }
+
+/// Regression (trial 15): a second init must keep the keys and every file it
+/// wrote, and say how to get a new key pair. Only `--rotate-key` changes the key.
+#[test]
+fn a_second_init_changes_nothing_and_names_rotate_key() {
+    let dir = fresh();
+    let package = r#"{"name":"app","version":"1.0.0","main":"server.js",
+        "dependencies":{"express":"5"}}"#;
+    std::fs::write(dir.path().join("package.json"), package).unwrap();
+    std::fs::write(dir.path().join("server.js"), "const app = express();\n").unwrap();
+    let files = || -> Vec<(String, Vec<u8>)> {
+        let names = ["reproit.toml", ".gitignore", "server.js", "package.json"];
+        let read = |name: &str| std::fs::read(dir.path().join(name)).unwrap();
+        names
+            .iter()
+            .map(|name| ((*name).to_owned(), read(name)))
+            .collect()
+    };
+    let first = init(&dir, &["--sink", "store"], &[]);
+    assert!(first.status.success(), "{first:?}");
+    let before = files();
+    let again = init(&dir, &["--sink", "store"], &[]);
+    let text = String::from_utf8(again.stdout).unwrap();
+    assert!(again.status.success(), "{text}");
+    assert_eq!(files(), before, "a second init changes no file");
+    assert!(
+        text.contains("The keys exist from an earlier init"),
+        "{text}"
+    );
+    assert!(text.contains("reproit init --rotate-key"), "{text}");
+    assert!(!text.contains("REPROIT_PRIVATE_KEY=") && !text.contains("REPROIT_REDACT_KEY="));
+
+    let rotate = init(&dir, &["--rotate-key"], &[]);
+    assert!(rotate.status.success(), "{rotate:?}");
+    let config = std::fs::read_to_string(dir.path().join("reproit.toml")).unwrap();
+    assert_ne!(
+        config.as_bytes(),
+        before[0].1,
+        "--rotate-key writes a new public key"
+    );
+}

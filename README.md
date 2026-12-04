@@ -35,7 +35,8 @@ cd examples/quickstart
 docker compose up -d --wait          # Postgres on a free local port
 export DATABASE_URL="postgres://postgres:quickstart@$(docker compose port db 5432)/postgres"
 # Writes the sink and a public key in reproit.toml, and prints the private key once.
-reproit init --yes --sink "dir://$PWD/captures" | tee init.log
+# `tee -a` keeps that key in the git-ignored init.log, so a second run finds it.
+reproit init --yes --sink "dir://$PWD/captures" | tee -a init.log
 eval "$(grep '^export REPROIT_PRIVATE_KEY=' init.log)"
 cargo build -q -p quickstart
 ../../target/debug/quickstart &
