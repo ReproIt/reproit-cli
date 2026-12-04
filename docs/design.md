@@ -4374,6 +4374,15 @@ for each.
       TS lint, typecheck, and 71 of 71 tests. Not run: `examples/seeded.sh`,
       `acceptance.sh`, and step 4 of `init-test.sh`, which need the local
       edge proxy of the Mac. The adoption trial is for the owner.
+    - **Checks on the Windows VM.** The `answer` tests never ran on Windows
+      before: the test config put the backslash path of the app in a TOML
+      basic string, so `reproit.toml` did not parse (also at step 13). The
+      test setup now quotes the path. After that, 7 of 8 `answer` tests and
+      237 of 239 engine unit tests pass. The 3 failures also fail at the
+      end of step 13 or come from a rule older than step 14, so they go to
+      the backlog. The VM disk was full, so the run had no debug info, and
+      the SDK function name test needs line tables. The full workspace run
+      on Windows is not complete.
     - **Backlog.**
       - `buffer::tests::the_wait_ends_at_its_limit_and_at_shutdown` failed
         once under load on the DGX (a 3 s wait), then passed 9 times.
@@ -4390,3 +4399,10 @@ for each.
         call with two error texts.
       - The TS SDK has no test of its own for `redact_outcome`.
       - `crates/engine/tests/sinks.rs` still writes a `triage/` key.
+      - Windows: `a_check_that_cannot_run_does_not_stop_the_others` expects
+        the Docker error, but seeded replay gives `unsupported` on Windows
+        (decision 97). `a_journal_on_disk_is_sealed_and_opens_only_with_its_key`
+        reads the journal through a second handle, which the Windows lock
+        blocks (os error 33). `tls_errors_and_sas_tokens_stay_out_of_the_text`
+        gets a connection abort (os error 10053) and not a TLS error. All
+        three fail the same way at the end of step 13.
