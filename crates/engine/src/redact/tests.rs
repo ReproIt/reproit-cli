@@ -1,0 +1,585 @@
+use reproit_record::config::Redact;
+use reproit_record::{Effect, encode_capture};
+use serde_json::json;
+
+use super::*;
+use crate::test_support::{capture_with, http_input};
+use reproit_record::System;
+
+fn redactor() -> Redactor {
+    let fields = ["$.email", "$.password", "$.token"]
+        .map(|path| JsonPath::try_from(path.to_owned()).unwrap())
+        .to_vec();
+    Redactor::with_test_key([7; 32], fields)
+}
+
+#[test]
+fn secrets_are_masked_everywhere_and_capture_stays_valid() {
+    let email = "alice@example.com";
+    let token = "eyJhbGciOiJIUzI1NiJ9.e30.c2ln";
+    let mut input = http_input(
+        "POST",
+        "/login",
+        json!({"email": email, "password": "hunter22"}),
+    );
+    if let Input::Http { headers, .. } = &mut input {
+        headers.push(("authorization".into(), format!("Bearer {token}")));
+    }
+    let effects = vec![
+        Effect::new(
+            0,
+            Call::Database {
+                system: System::Postgres,
+                sql: "SELECT * FROM users WHERE email = $1".into(),
+                params: vec![json!(email)],
+            },
+            json!({"rows": [{"id": 1, "email": email}]}),
+        ),
+        Effect::new(
+            1,
+            Call::Env {
+                name: "JWT_SECRET".into(),
+            },
+            json!({"ok": {"value": "jwt-key-1"}}),
+        ),
+        Effect::new(
+            2,
+            Call::Crypto {
+                op: "jwt_verify".into(),
+                input_digest: digest(token.as_bytes()),
+                key_digest: digest(b"jwt-key-1"),
+            },
+            json!({"ok": true}),
+        ),
+    ];
+    let capture = capture_with(input, effects, json!({"token": token, "email": email}));
+    let redacted = redactor().redact(capture);
+    let text = String::from_utf8(encode_capture(&redacted).unwrap()).unwrap();
+    for secret in [email, token, "hunter22", "jwt-key-1"] {
+        assert!(!text.contains(secret), "{secret} leaked: {text}");
+    }
+    let Call::Crypto {
+        input_digest,
+        key_digest,
+        ..
+    } = &redacted.target.effects[2].call
+    else {
+        panic!("crypto call expected");
+    };
+    assert_eq!(input_digest, &redactor().mask(token));
+    assert_eq!(key_digest, &redactor().mask("jwt-key-1"));
+}
+
+fn effect(seq: u32, call: Call, result: Value) -> Effect {
+    Effect::new(seq, call, result)
+}
+
+/// Regression (step 13 adoption trial): `password_hash`, `reset_token`,
+/// `x-access-token`, `x-session-id`, and `?access_token=` were stored,
+/// and `[redact] fields` and headers had no effect on them.
+#[test]
+fn secret_names_are_masked_wherever_they_appear() {
+    let rules = Redact {
+        fields: vec![JsonPath::try_from("$.email".to_owned()).unwrap()],
+        headers: vec!["X-Tenant-Key".into()],
+        ..Redact::default()
+    };
+    let redactor = Redactor::new(rules);
+    let path = "/me?access_token=qs_SECRET_token_abc123&page=2&email=bob%40corp.io";
+    let mut input = http_input(
+        "POST",
+        path,
+        json!({"user": {"accessToken": "body-tok-1234"},
+        "token_count": 5}),
+    );
+    if let Input::Http { headers, .. } = &mut input {
+        headers.push(("x-access-token".into(), "hdr_SECRET_xaccess_999".into()));
+        headers.push(("X-Session-Id".into(), "sess_SECRET_777".into()));
+        headers.push(("x-tenant-key".into(), "tenant-key-3333".into()));
+    }
+    let row = json!({"id": 1, "password_hash": "$2b$10$hashhashhash", "email": "bob@corp.io",
+        "reset_token": "rst_live_abcdef"});
+    let http = Call::Http {
+        method: "POST".into(),
+        url: "https://pay.test/charge?api_key=out-key-4321&mode=live".into(),
+        headers: vec![("X-Api-Token".into(), "out-hdr-8765".into())],
+        body: Body::Json {
+            value: json!({"card": {"cvc": "321"}}),
+        },
+    };
+    let effects = vec![
+        effect(
+            0,
+            Call::Database {
+                system: System::Postgres,
+                sql: "SELECT * FROM users".into(),
+                params: vec![],
+            },
+            json!({"ok": {"rows": [row]}}),
+        ),
+        effect(
+            1,
+            Call::Cache {
+                command: "HGETALL".into(),
+                args: vec![json!("s")],
+            },
+            json!({"ok": {"Session": "cache-sess-5678"}}),
+        ),
+        effect(
+            2,
+            http,
+            json!({"ok": {"status": 200,
+            "headers": [["x-session-id", "resp-sess-1111"]],
+            "body": {"encoding": "json", "value": {"client_secret": "up-secret-2222"}}}}),
+        ),
+    ];
+    let mut capture = capture_with(
+        input,
+        effects,
+        json!({"token_type": "Bearer", "reset_token": "rst_live_abcdef"}),
+    );
+    capture.target.outcome.headers =
+        vec![("x-access-token".into(), "hdr_SECRET_xaccess_999".into())];
+    // `reproit list` shows the name, which can be the request line.
+    capture.target.name = format!("GET {path}");
+    let redacted = redactor.redact(capture);
+    let text = String::from_utf8(encode_capture(&redacted).unwrap()).unwrap();
+    for secret in [
+        "qs_SECRET_token_abc123",
+        "hdr_SECRET_xaccess_999",
+        "sess_SECRET_777",
+        "tenant-key-3333",
+        "body-tok-1234",
+        "hashhashhash",
+        "rst_live_abcdef",
+        "bob%40corp.io",
+        "bob@corp.io",
+        "cache-sess-5678",
+        "out-key-4321",
+        "out-hdr-8765",
+        "\"321\"",
+        "resp-sess-1111",
+        "up-secret-2222",
+    ] {
+        assert!(!text.contains(secret), "{secret} leaked: {text}");
+    }
+    for kept in [
+        "\"token_type\":\"Bearer\"",
+        "\"token_count\":5",
+        "page=2",
+        "mode=live",
+    ] {
+        assert!(text.contains(kept), "{kept} changed: {text}");
+    }
+    let Input::Http { path, .. } = &redacted.target.input else {
+        panic!("http input expected");
+    };
+    let email = redactor.mask("bob@corp.io");
+    assert!(path.ends_with(&format!("&email={email}")), "{path}");
+    // The same email in the row gets the same mask, so replay matches.
+    assert_eq!(
+        redacted.target.effects[0].result["ok"]["rows"][0]["email"],
+        json!(email)
+    );
+}
+
+/// Regression (step 13 adoption trial): the email in `jwt.verify` claims
+/// stayed raw when the token was issued before the process started.
+#[test]
+fn field_rules_apply_to_crypto_results() {
+    let crypto = Call::Crypto {
+        op: "jwt_verify".into(),
+        input_digest: digest(b"t"),
+        key_digest: digest(b"k"),
+    };
+    let claims = json!({"ok": {"claims": {"sub": "24", "email": "user24@corp.io"}}});
+    let input = http_input("GET", "/x", Value::Null);
+    let capture = capture_with(input, vec![effect(0, crypto, claims)], json!({"sub": "24"}));
+    let redacted = redactor().redact(capture);
+    let text = String::from_utf8(encode_capture(&redacted).unwrap()).unwrap();
+    assert!(!text.contains("user24@corp.io"), "{text}");
+    assert!(text.contains("\"sub\":\"24\""), "{text}");
+}
+
+/// Regression (step 13 adoption trial): a `jwt.sign` output, a live
+/// credential, was stored when no rule named the field that held it.
+#[test]
+fn a_signed_token_is_masked_everywhere() {
+    let token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI3In0.c2lnbmF0dXJl";
+    let sign = Call::Crypto {
+        op: "jwt_sign".into(),
+        input_digest: digest(b"claims"),
+        key_digest: digest(b"k"),
+    };
+    let input = http_input("POST", "/login", Value::Null);
+    let effects = vec![effect(0, sign, json!({"ok": {"output": token}}))];
+    let mut capture = capture_with(input, effects, json!({"jwt": token}));
+    capture.target.outcome.headers = vec![("set-cookie".into(), format!("auth={token}; Path=/"))];
+    let redactor = Redactor::new(Redact::default());
+    let redacted = redactor.redact(capture);
+    let text = String::from_utf8(encode_capture(&redacted).unwrap()).unwrap();
+    assert!(!text.contains(token), "{text}");
+    // The app gets the recorded mask in replay and returns it.
+    let mask = json!(redactor.mask(token));
+    assert_eq!(redacted.target.effects[0].result["ok"]["output"], mask);
+    let Body::Json { value } = &redacted.target.outcome.body else {
+        panic!("json body expected");
+    };
+    assert_eq!(value["jwt"], mask);
+}
+
+/// Regression (step 13 adoption trial): the JWT claims held the real
+/// email in record and its mask in replay, so replay of unchanged code
+/// diverged at `jwt_sign`.
+#[test]
+fn a_crypto_json_digest_is_the_same_in_record_and_replay() {
+    let fields = vec![JsonPath::try_from("$.email".to_owned()).unwrap()];
+    let rules = Redact {
+        fields,
+        ..Redact::default()
+    };
+    let record = Redactor::new(rules.clone());
+    let email = "alice@corp.io";
+    let row = json!({"t": "effect", "id": "h1", "call": {"kind": "database",
+        "call": {"sql": "SELECT 1", "params": []}},
+        "result": {"ok": {"rows": [{"email": email}]}}});
+    record.journal(row.to_string().as_bytes(), false).unwrap();
+    let claims = |email: &str| {
+        json!({"options": {"expiresIn": "1h"}, "payload": {"sub": 1, "email": email,
+            "alias": email, "session_id": "constant-in-code"}})
+        .to_string()
+    };
+    // Replay has no recorder: the rules alone, with another key.
+    let replay = Redactor::new(rules);
+    let masked = record.mask(email);
+    assert_eq!(
+        record.crypto_json_digest(&claims(email)),
+        replay.crypto_json_digest(&claims(&masked))
+    );
+    assert_ne!(
+        record.crypto_json_digest(&claims(email)),
+        record.crypto_json_digest(&claims("bob@corp.io").replace("\"sub\":1", "\"sub\":2"))
+    );
+    // Claims with nothing to redact keep their digest, so older
+    // captures still replay.
+    let plain = r#"{"options":{"noTimestamp":true},"payload":{"role":"admin","sub":"16"}}"#;
+    assert_eq!(record.crypto_json_digest(plain), digest(plain.as_bytes()));
+    // A session ID is a credential and often random: its value does not
+    // change the digest, so a kept check can get a fresh one.
+    let session = |sid: &str| format!(r#"{{"payload":{{"sid":"{sid}","sub":"16"}}}}"#);
+    assert_eq!(
+        record.crypto_json_digest(&session("73d8a7c3-531d-4049-af96-cbf7e13c2770")),
+        record.crypto_json_digest(&session("abababab-abab-4bab-abab-abababababab"))
+    );
+    assert_eq!(record.crypto_json_digest("not json"), digest(b"not json"));
+}
+
+#[test]
+fn url_password_is_a_secret() {
+    assert_eq!(
+        url_password("postgres://todo:pw-123@db:5432/x"),
+        Some("pw-123")
+    );
+    assert_eq!(url_password("http://host/path"), None);
+}
+
+fn keyed(fields: &[&str]) -> Redactor {
+    let fields = fields
+        .iter()
+        .map(|f| JsonPath::try_from((*f).to_owned()).unwrap());
+    let rules = Redact {
+        fields: fields.collect(),
+        ..Redact::default()
+    };
+    Redactor::with_key(rules, checked_key(&[9; 32]).unwrap())
+}
+
+/// Regression (step 13 adoption trial 8): nothing mapped a person to the
+/// captures that hold them, also through another user's prefix.
+#[test]
+fn subjects_are_the_field_rule_masks_of_the_whole_capture() {
+    let input = http_input(
+        "POST",
+        "/login?email=carol%40corp.io",
+        json!({"email": "bob@corp.io"}),
+    );
+    let row = json!({"ok": {"rows": [{"email": "dan@corp.io", "session_id": "s-123456"}]}});
+    let call = Call::Database {
+        system: System::Postgres,
+        sql: "SELECT 1".into(),
+        params: vec![],
+    };
+    let mut capture = capture_with(input, vec![Effect::new(0, call, row)], Value::Null);
+    let mut earlier = capture.target.clone();
+    earlier.id = "h0".to_owned().try_into().unwrap();
+    earlier.input = http_input("POST", "/login", json!({"email": "alice@corp.io"}));
+    earlier.effects = vec![];
+    capture.prefix.push(earlier);
+    let redactor = keyed(&["$.email"]);
+    let redacted = redactor.redact(capture.clone());
+    let hex = |value: &str| mask_hex(&redactor.mask(value)).unwrap().to_owned();
+    let mut expected: Vec<String> = [
+        "alice@corp.io",
+        "bob@corp.io",
+        "carol@corp.io",
+        "dan@corp.io",
+    ]
+    .map(hex)
+    .to_vec();
+    expected.sort();
+    assert_eq!(redacted.subjects, expected, "a secret name is no subject");
+    assert_eq!(redacted.mask_key.as_deref(), redactor.key_id());
+    encode_capture(&redacted).unwrap();
+    // The journal holds masks: they are still subjects, but the key that
+    // made them is not known.
+    let mut journaled = redacted.clone();
+    journaled.wanted = true;
+    let again = redactor.redact(journaled);
+    assert_eq!((again.subjects, again.mask_key), (expected, None));
+    // A key per process gives no index.
+    let process = Redactor::with_key(redactor.rules.clone(), None).redact(capture);
+    assert_eq!((process.subjects, process.mask_key), (vec![], None));
+}
+
+/// Regression (step 13 acceptance): the bucket name `attachments` from the
+/// environment replaced the table name `attachments` in the column origins
+/// of a database result, so seeded replay found no such table.
+#[test]
+fn an_environment_value_leaves_table_names_in_database_results() {
+    let env = Call::Env {
+        name: "S3_BUCKET".into(),
+    };
+    let database = Call::Database {
+        system: System::Postgres,
+        sql: "SELECT object_key FROM attachments".into(),
+        params: vec![],
+    };
+    let origins = json!([{"column": "object_key", "name": "object_key", "table": "attachments"}]);
+    let rows = json!([["attachments/1"]]);
+    let effects = vec![
+        effect(0, env, json!({"ok": {"value": "attachments"}})),
+        effect(
+            1,
+            database,
+            json!({"ok": {"origins": origins, "rows": rows}}),
+        ),
+    ];
+    let capture = capture_with(http_input("GET", "/x", Value::Null), effects, Value::Null);
+    let redacted = Redactor::new(Redact::default()).redact(capture);
+    let result = &redacted.target.effects[1].result["ok"];
+    assert_eq!(result["origins"], origins);
+    assert_ne!(
+        result["rows"], rows,
+        "an environment value in a row is still masked"
+    );
+}
+
+/// Regression (trial 10): a `$.name` rule masked the column called
+/// `name` in the `fields` metadata of a `pg` result. The scrub then put
+/// that mask in place of every `"name"` key in a cached JSON value, so
+/// replay of the unchanged app diverged at the cache `SET`.
+#[test]
+fn a_field_rule_leaves_column_names_and_cached_json_keys() {
+    let database = Call::Database {
+        system: System::Postgres,
+        sql: "SELECT sku, name FROM products".into(),
+        params: vec![],
+    };
+    let fields = json!([{"dataTypeID": 25, "name": "sku"}, {"dataTypeID": 25, "name": "name"}]);
+    let rows = json!([{"sku": "MUG-01", "name": "Ann Example"}]);
+    let cached = r#"{"sku":"MUG-01","name":"Ann Example"}"#;
+    let set = Call::Cache {
+        command: "SET".into(),
+        args: vec![json!("product:MUG-01"), json!(cached)],
+    };
+    let effects = vec![
+        effect(0, database, json!({"ok": {"fields": fields, "rows": rows}})),
+        effect(1, set, json!({"ok": "OK"})),
+    ];
+    let capture = capture_with(http_input("GET", "/x", Value::Null), effects, Value::Null);
+    let rule = JsonPath::try_from("$.name".to_owned()).unwrap();
+    let redacted = Redactor::with_test_key([7; 32], vec![rule]).redact(capture);
+    let result = &redacted.target.effects[0].result["ok"];
+    assert_eq!(result["fields"], fields);
+    assert_ne!(result["rows"][0]["name"], json!("Ann Example"));
+    let Call::Cache { args, .. } = &redacted.target.effects[1].call else {
+        panic!("a cache call");
+    };
+    let arg = args[1].as_str().unwrap();
+    assert!(arg.contains(r#""name":"#), "{arg}");
+    assert!(!arg.contains("Ann Example"), "{arg}");
+}
+
+/// A failed `pg` query by `id = 'NaN'`, and a row with a name, under a
+/// `$.name` rule.
+fn postgres_error_capture() -> (Capture, Redactor) {
+    let select = |sql: &str| Call::Database {
+        system: System::Postgres,
+        sql: sql.into(),
+        params: vec![],
+    };
+    let error = json!({"name": "error", "code": "22P02",
+        "message": "invalid input syntax for type integer: \"NaN\""});
+    let rows = json!({"ok": {"rows": [{"name": "Zendaya Example"}]}});
+    let effects = vec![
+        effect(0, select("SELECT name FROM users"), rows),
+        effect(
+            1,
+            select("SELECT * FROM users WHERE id = 'NaN'"),
+            json!({"error": error}),
+        ),
+    ];
+    let input = http_input("GET", "/users/NaN", Value::Null);
+    let mut capture = capture_with(input, effects, Value::Null);
+    capture.label = reproit_record::Label::Failure;
+    capture.target.outcome = Outcome::new(500, vec![], Body::Empty, Some(thrown("error")));
+    capture.expected = capture.target.outcome.clone();
+    let rule = JsonPath::try_from("$.name".to_owned()).unwrap();
+    (capture, Redactor::with_test_key([7; 32], vec![rule]))
+}
+
+/// The error that the app throws from a failed query: the SDK gives it
+/// the recorded name.
+fn thrown(name: &str) -> reproit_record::ErrorIdentity {
+    reproit_record::ErrorIdentity {
+        error_type: name.into(),
+        frame: "server.js:45".into(),
+        route: "GET /users/:id".into(),
+        function: "loadUser".into(),
+        message: "invalid input syntax".into(),
+    }
+}
+
+/// Regression (trial 14): a `$.name` rule masked the name `error` of
+/// each Postgres error. Replay threw the error with the mask as its name,
+/// so the unchanged app gave `different_failure`.
+#[test]
+fn a_postgres_error_with_a_name_rule_still_fails_in_replay() {
+    let (capture, redactor) = postgres_error_capture();
+    let redacted = redactor.redact(capture);
+    let rows = &redacted.target.effects[0].result["ok"]["rows"];
+    assert!(is_masked(rows[0]["name"].as_str().unwrap()), "{rows}");
+    let error = &redacted.target.effects[1].result["error"];
+    let outcome = Outcome::new(
+        500,
+        vec![],
+        Body::Empty,
+        Some(thrown(error["name"].as_str().unwrap())),
+    );
+    let end = crate::compare::ReplayEnd::Outcome {
+        outcome,
+        handled: true,
+        peak_memory_bytes: None,
+    };
+    let verdict = crate::compare::compare(&redacted, &end, &[]).verdict;
+    assert_eq!(verdict, reproit_record::Verdict::StillFails, "{error}");
+}
+
+/// Regression (trial 14): the masked error name `error` was a secret,
+/// so the scrub replaced the word in other text, in the capture and in
+/// each later journal record (`total_redacted-..._replies`).
+#[test]
+fn a_name_rule_leaves_the_word_error_in_other_text() {
+    let (mut capture, redactor) = postgres_error_capture();
+    let info = Call::Cache {
+        command: "INFO".into(),
+        args: vec![json!("stats")],
+    };
+    let reply = json!({"ok": "# Stats\r\ntotal_error_replies:0\r\n"});
+    capture
+        .target
+        .effects
+        .push(effect(2, info.clone(), reply.clone()));
+    let redacted = redactor.redact(capture.clone());
+    assert_eq!(redacted.target.effects[2].result, reply);
+    for effect in &capture.target.effects {
+        let mut record = json!({"t": "effect", "id": "h1", "result": effect.result});
+        record["call"] = serde_json::to_value(&effect.call).unwrap();
+        let json = record.to_string();
+        let out = redactor.journal(json.as_bytes(), false).unwrap();
+        if effect.call == info {
+            assert_eq!(String::from_utf8_lossy(&out), json);
+        }
+    }
+}
+
+/// Regression (step 13 acceptance): the login's session UUID came from a
+/// raw random result, but its mask replaced it in the cache key, so strict
+/// replay of the unchanged app diverged at the cache `SET`.
+#[test]
+fn a_session_id_from_a_random_result_stays_raw() {
+    let random = Call::Random {
+        bytes: 16,
+        api: Some("crypto.randomUUID".into()),
+    };
+    let uuid = "239c442a-fbb5-42c2-85d1-a273747a705f";
+    let key = format!("session:{uuid}");
+    let set = Call::Cache {
+        command: "SET".into(),
+        args: vec![json!(key), json!("474")],
+    };
+    let verify = Call::Crypto {
+        op: "jwt_verify".into(),
+        input_digest: "sha256:x".into(),
+        key_digest: "sha256:y".into(),
+    };
+    let claims = json!({"ok": {"claims": {"sid": uuid, "sub": "474"}}});
+    let effects = vec![
+        effect(0, random, json!({"ok": "239c442afbb502c245d1a273747a705f"})),
+        effect(1, set.clone(), json!({"ok": "OK"})),
+        effect(2, verify.clone(), claims.clone()),
+    ];
+    let capture = capture_with(
+        http_input("POST", "/login", Value::Null),
+        effects,
+        Value::Null,
+    );
+    let redacted = Redactor::new(Redact::default()).redact(capture);
+    assert_eq!(redacted.target.effects[1].call, set);
+    assert_eq!(redacted.target.effects[2].result, claims);
+    // With no random result in the capture, the session ID is masked.
+    let effects = vec![
+        effect(0, set, json!({"ok": "OK"})),
+        effect(1, verify, claims),
+    ];
+    let capture = capture_with(
+        http_input("GET", "/todos", Value::Null),
+        effects,
+        Value::Null,
+    );
+    let text = String::from_utf8(
+        encode_capture(&Redactor::new(Redact::default()).redact(capture)).unwrap(),
+    )
+    .unwrap();
+    assert!(!text.contains(uuid), "{text}");
+}
+
+#[test]
+fn a_new_outcome_gets_the_masks_of_record() {
+    const STAMP: u64 = 1_796_315_793_713;
+    let redactor = Redactor::with_key(Redact::default(), checked_key(&[7; 32]).unwrap());
+    let mask = redactor.mask(&STAMP.to_string());
+    let random = BTreeSet::from(["0123456789abcdef".to_owned()]);
+    let value = json!({
+        "at": STAMP,
+        "text": format!("at {STAMP}"),
+        "email": "ann@corp.io",
+        "random": "0123456789abcdef",
+        "n": 7,
+    });
+    let outcome = Outcome::new(200, vec![], Body::Json { value }, None);
+    let (masked, subjects) = redactor.redact_outcome(outcome, random);
+    let Body::Json { value } = &masked.body else {
+        panic!("{:?}", masked.body);
+    };
+    assert_eq!(value["at"], json!(mask));
+    assert_eq!(value["text"], json!(format!("at {mask}")));
+    assert_eq!(value["email"], json!(redactor.mask("ann@corp.io")));
+    assert_eq!(value["random"], json!("0123456789abcdef"));
+    assert_eq!(value["n"], json!(7));
+    assert_eq!(masked.body_digest, masked.body.digest());
+    assert_eq!(subjects.len(), 2, "{subjects:?}");
+    // A mask stays as it is, so a second pass changes nothing.
+    let (again, _) = redactor.redact_outcome(masked.clone(), BTreeSet::new());
+    assert_eq!(again, masked);
+}

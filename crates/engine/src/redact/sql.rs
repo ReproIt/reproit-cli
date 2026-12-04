@@ -3,7 +3,7 @@
 //! simple forms are read: `INSERT INTO t (a, b) VALUES ($1, $2), ...` and
 //! `a = $1` (in `SET` and `WHERE`). Other SQL gives no names.
 
-/// Longer SQL is not read. One pass over the bytes, with no backtracking.
+/// Longer SQL is not read.
 const MAX_SQL_BYTES: usize = 16 * 1024;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -131,9 +131,8 @@ const CONDITION_END: &[&str] = &[
 /// meets.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Filter<'a> {
-    /// The parts of the table name, without the alias.
+    /// Without the alias.
     pub table: Vec<&'a str>,
-    /// (parameter index from 0, column).
     pub terms: Vec<(usize, &'a str)>,
     /// The `WHERE` holds only these terms, and the select list calls no
     /// function that can give no row for a row (`unnest`). So a result with
@@ -142,17 +141,14 @@ pub(crate) struct Filter<'a> {
     pub only_terms: bool,
 }
 
-/// The parameters that a one-table `SELECT` binds with `column = $n` as a
-/// condition every returned row meets: a term of the `WHERE` that only
-/// `AND` and grouping parentheses join (decision 183). Each returned row
-/// then holds the parameter value in that column, also when the query does
-/// not select it. Any other SQL gives nothing.
+/// The parameters that a one-table `SELECT` binds with `column = $n` in a
+/// term of the `WHERE` that only `AND` and grouping parentheses join, so
+/// every returned row holds the value (decision 183).
 pub(crate) fn equal_bindings(sql: &str) -> Vec<(usize, &str)> {
     filter(sql).map(|filter| filter.terms).unwrap_or_default()
 }
 
-/// The table and the binding terms of a one-table `SELECT`, as
-/// `equal_bindings` reads them. `None` for any other SQL.
+/// `None` for SQL other than a one-table `SELECT`.
 pub(crate) fn filter(sql: &str) -> Option<Filter<'_>> {
     let tokens = tokens(sql)?;
     let (from, start) = one_table_where(&tokens)?;
@@ -176,7 +172,7 @@ pub(crate) fn filter(sql: &str) -> Option<Filter<'_>> {
         table: table_name(&tokens[from + 1..start]),
         terms: terms
             .into_iter()
-            .map(|(index, column, _)| (index, column))
+            .map(|(index, col, _)| (index, col))
             .collect(),
         only_terms,
     })
@@ -203,8 +199,8 @@ fn one_table_where(tokens: &[Token]) -> Option<(usize, usize)> {
     (one_table && start > from + 1).then_some((from, start))
 }
 
-/// The name parts of `schema.table [AS] [alias]`. Other forms, such as
-/// `ONLY t`, give a name that no table has, so nothing depends on it.
+/// The name parts of `schema.table [AS] [alias]`. Other forms (`ONLY t`)
+/// give a name that no table has.
 fn table_name<'a>(tokens: &[Token<'a>]) -> Vec<&'a str> {
     let mut parts = Vec::new();
     let mut at = 0;

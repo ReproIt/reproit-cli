@@ -1,18 +1,10 @@
-//! Pattern masking of personal data in text that no field rule names:
-//! emails, phone numbers, US social security numbers, and payment card
-//! numbers. Trial 9 found them in clear in free text (`"gift_message"`) and
-//! in URL-encoded queries, and trial 10 found a card number in clear.
-//!
-//! The detector is one pass over bytes with no backtracking beyond a few
-//! bytes. Each match other than a card must stand alone: the byte before
-//! it is not ASCII alphanumeric and not `-`, `_`, `.`, or `/`, and the byte
-//! after it is not alphanumeric, `-`, or `_`, and not `.` before a digit.
-//! So IDs, versions, dates, and IP addresses do not match. An email is the
-//! exception at the start: its local part takes all the bytes it can, so it
-//! also matches after `/` (`/users/carol@corp.io`). A card number has its
-//! own rule (`card`): any run of 13 to 19 digits that passes the Luhn check.
-//! Each text is also read URL-decoded, as an app reads a form body or a
-//! query (`4111+1111+1111+1111`, `card%3D4111111111111111`, trial 14).
+//! Personal data in text that no field rule names (trials 9, 10, 14):
+//! emails, phone numbers, US SSNs, and card numbers (`card`), in one pass
+//! over bytes. A match other than a card stands alone: the byte before it is
+//! not ASCII alphanumeric, `-`, `_`, `.`, or `/`, and the byte after it is
+//! not alphanumeric, `-`, `_`, or a `.` before a digit. So IDs, versions,
+//! dates, and IP addresses do not match. An email's local part takes all it
+//! can, so `/users/a@corp.io` matches. Each text is also read URL-decoded.
 
 use std::ops::Range;
 
@@ -24,13 +16,12 @@ mod redactor;
 pub use card::card_number;
 
 /// Longer texts are not scanned, so a hostile body cannot cost unbounded
-/// work. No captured string is longer: a larger body keeps only its digest.
+/// work. A larger captured body keeps only its digest.
 const TEXT_BYTES: usize = BODY_BYTES;
-/// `has_any` reads a whole journal record, which can hold a body and more.
-/// A longer record is always parsed, and the parse scans each string.
+/// A longer journal record is always parsed, and the parse scans each string.
 const RECORD_BYTES: usize = 4 * BODY_BYTES;
-/// A text with more matches keeps the rest. Masks replace values
-/// everywhere, so a value found once is masked in all its places.
+/// A text with more matches keeps the rest. A value found once is masked in
+/// all its places.
 const MATCHES_PER_TEXT: usize = 256;
 const LOCAL_BYTES: usize = 64;
 const DOMAIN_BYTES: usize = 253;
@@ -54,13 +45,11 @@ pub enum Kind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
-    /// Byte range in the text.
     pub span: Range<usize>,
     pub kind: Kind,
 }
 
-/// The personal data in `text`, in order, at most `MATCHES_PER_TEXT`. The
-/// matches are ASCII, so each span of valid UTF-8 is on char boundaries. A
+/// The personal data in `text`, in order, at most `MATCHES_PER_TEXT`. A
 /// match in the decoded text has the span of its raw form, and an email
 /// with an escape in it is an `EncodedEmail`, whose value is `url_text`.
 pub fn find(text: &str) -> Vec<Found> {
@@ -83,7 +72,6 @@ pub fn find(text: &str) -> Vec<Found> {
     disjoint(found)
 }
 
-/// The matches in `bytes` as they are.
 fn find_plain(bytes: &[u8]) -> Vec<Found> {
     let (mut found, mut cards) = (Vec::new(), 0);
     scan(bytes, Mode::Strict, &mut |hit| {
@@ -117,10 +105,9 @@ pub fn url_text(raw: &str) -> String {
     String::from_utf8_lossy(&url_decoded(raw.as_bytes(), 0)).into_owned()
 }
 
-/// True when a journal record (JSON bytes) can hold personal data. It finds
-/// all that `find` finds in the strings of the record, also after a JSON
-/// escape such as `\n` before a match, and in URL-encoded form (`%2B1+212`).
-/// A false hit only costs a parse.
+/// True when a journal record (JSON bytes) can hold what `find` finds in its
+/// strings, also after a JSON escape such as `\n` and URL-encoded. A false
+/// hit only costs a parse.
 pub fn has_any(bytes: &[u8]) -> bool {
     if bytes.len() > RECORD_BYTES {
         return true;
@@ -138,9 +125,8 @@ pub fn has_any(bytes: &[u8]) -> bool {
     any(bytes) || (url_coded(bytes) && any(&url_decoded(bytes, 0)))
 }
 
-/// The text of a phone number or SSN in one form, so that each way to write
-/// it gets the same mask: `+` and the digits of a phone (a North American
-/// number gets its country code `1`), and the 9 digits of an SSN.
+/// The one form of a phone number (`+` and digits, a North American number
+/// with its `1`), SSN, or card, so each way to write it gets the same mask.
 pub fn normal_form(value: &str) -> Option<String> {
     let text = value.trim();
     let found = find(text);
@@ -150,7 +136,6 @@ pub fn normal_form(value: &str) -> Option<String> {
     if *span != (0..text.len()) {
         return None;
     }
-    // An encoded form (`%2B1+212+555+0199`) has the digits of its value.
     let value = url_text(text);
     let digits: String = value.chars().filter(char::is_ascii_digit).collect();
     let plus = text.starts_with('+') || value.starts_with('+');
@@ -197,11 +182,9 @@ fn scan(bytes: &[u8], mode: Mode, each: &mut dyn FnMut(Found) -> bool) {
     }
 }
 
-/// A condition that each match meets, found with vector search: most texts
-/// fail it, and then the byte loop does not run. An email has `@` or `%40`,
-/// a phone number from `+` has `+` and a digit 1 to 9, and each other match
-/// has a separator after a word of 3 digits and before 2 digits (`078-05`,
-/// `555-0199`). A date (`2026-12-02`) and a UUID have none.
+/// A condition that each match meets, found with vector search, so most
+/// texts skip the byte loop: `@` or `%40`, `+` before a digit 1 to 9, or a
+/// separator after a word of 3 digits and before 2 digits (`555-0199`).
 fn may_match(bytes: &[u8]) -> bool {
     let digit = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_digit);
     let plus = |at: usize| {
@@ -245,7 +228,7 @@ fn class(byte: u8) -> u8 {
 }
 
 /// The next position from `from` where a match can start, or where the `@`
-/// of an email can be. Most bytes are none, and this loop skips them fast.
+/// of an email can be.
 fn candidate(bytes: &[u8], from: usize, mode: Mode) -> Option<usize> {
     let mut joined = from > 0 && class(bytes[from - 1]) & JOINED != 0;
     // Where a JSON escape such as `\n` ends: a loose scan sees a word start.
@@ -263,8 +246,7 @@ fn candidate(bytes: &[u8], from: usize, mode: Mode) -> Option<usize> {
     None
 }
 
-/// The length of the JSON escape (`\n` or `\u001f`) at the start of
-/// `bytes`, or 0.
+/// The length of the JSON escape (`\n` or `\u001f`) at the start, or 0.
 fn escape_bytes(bytes: &[u8]) -> usize {
     let hex = |hex: &[u8]| hex.iter().all(u8::is_ascii_hexdigit);
     match bytes.get(1) {
@@ -283,8 +265,7 @@ fn ends_word(bytes: &[u8], end: usize) -> bool {
 }
 
 /// The email whose `@` (or `%40`) is at `at`. The start needs no word
-/// check: the local part takes every byte that can be in it, so the byte
-/// before is another one. That also finds `/users/carol@corp.io`.
+/// check: the local part takes every byte that can be in it.
 fn email(bytes: &[u8], at: usize, kind: Kind, mode: Mode) -> Option<Found> {
     let encoded = kind == Kind::EncodedEmail;
     // In a query, `+` is a space and `%` starts an escape.
@@ -329,9 +310,8 @@ fn email(bytes: &[u8], at: usize, kind: Kind, mode: Mode) -> Option<Found> {
     })
 }
 
-/// Domains reserved for tests and examples (RFC 2606 and RFC 6761), with
-/// their subdomains. An address there cannot belong to a person, and an app
-/// can use one as its own sender, so it stays in clear.
+/// Domains reserved for tests and examples (RFC 2606 and RFC 6761). An
+/// address there cannot belong to a person, so it stays in clear.
 pub const RESERVED_DOMAINS: &[&str] = &[
     ".test",
     ".example",
@@ -342,8 +322,7 @@ pub const RESERVED_DOMAINS: &[&str] = &[
     ".example.org",
 ];
 
-/// True when `domain` is a reserved domain or under one.
-pub fn is_reserved_domain(domain: &str) -> bool {
+fn is_reserved_domain(domain: &str) -> bool {
     let domain = format!(".{}", domain.to_ascii_lowercase());
     RESERVED_DOMAINS.iter().any(|end| domain.ends_with(end))
 }
@@ -378,7 +357,6 @@ fn in_authority(bytes: &[u8], start: usize) -> bool {
     false
 }
 
-/// A phone number or SSN that starts at `at`, where a word starts.
 fn number(bytes: &[u8], at: usize) -> Option<Found> {
     let (end, kind) = if bytes[at] == b'+' {
         (e164(bytes, at + 1)?, Kind::Phone)
@@ -411,7 +389,7 @@ fn ssn(bytes: &[u8], at: usize) -> Option<usize> {
     (shape && valid && group != b"00" && serial != b"0000").then_some(at + 11)
 }
 
-/// `NXX` where N is 2 to 9: an area code or an exchange.
+/// An area code or exchange: `NXX` where N is 2 to 9.
 fn nxx(bytes: &[u8], at: usize) -> bool {
     bytes.get(at).is_some_and(|b| (b'2'..=b'9').contains(b)) && digits(bytes, at) >= 3
 }
@@ -494,9 +472,8 @@ fn url_coded(bytes: &[u8]) -> bool {
     })
 }
 
-/// `raw` with percent escapes decoded and, from `plus_from` on, `+` as a
-/// space, as a query has it. The second vector gives, for each decoded byte
-/// and for the end, the offset in `raw` where its raw form starts.
+/// `raw` decoded, and for each decoded byte and the end, the offset in `raw`
+/// where its raw form starts.
 fn url_decode(raw: &[u8], plus_from: usize) -> (Vec<u8>, Vec<usize>) {
     let mut starts = Vec::with_capacity(raw.len() + 1);
     let out = decode_each(raw, plus_from, |at| starts.push(at));
@@ -504,15 +481,14 @@ fn url_decode(raw: &[u8], plus_from: usize) -> (Vec<u8>, Vec<usize>) {
     (out, starts)
 }
 
-/// `raw` decoded as `url_decode` decodes it, without the offsets. The
-/// journal prefilter needs only the bytes, and a time with an offset
-/// (`+00:00`) makes it decode most records with a database time.
+/// `raw` decoded without the offsets: the journal prefilter decodes most
+/// records with a database time (`+00:00`).
 fn url_decoded(raw: &[u8], plus_from: usize) -> Vec<u8> {
     decode_each(raw, plus_from, |_| {})
 }
 
-/// Decodes `raw` and calls `start` with the offset in `raw` of each decoded
-/// byte.
+/// `raw` with percent escapes decoded and, from `plus_from` on, `+` as a
+/// space. Calls `start` with the offset in `raw` of each decoded byte.
 fn decode_each(raw: &[u8], plus_from: usize, mut start: impl FnMut(usize)) -> Vec<u8> {
     let hex = |b: u8| char::from(b).to_digit(16);
     let mut out = Vec::with_capacity(raw.len());

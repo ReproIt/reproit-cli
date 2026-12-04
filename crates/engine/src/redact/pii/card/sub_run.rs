@@ -1,33 +1,17 @@
 //! Cards inside a run of digits that is not a card as a whole (decision
-//! 187): `4111 1111 1111 1111 12/25` and `/cards/4111111111111111/2`.
-//!
-//! A sub-run is whole groups of the run, next to each other, with one kind
-//! of separator between them, or one group alone. It is a card when it
-//! meets the card rules (13 to 19 digits, the Luhn check, and the shape of a
-//! card after `.`, `/`, or a run of spaces) and no letter or `_` touches
-//! it. The other bytes of the run stay.
-//!
-//! Two passes pick the cards, each from left to right with no overlap, and
-//! each takes the longest card that a group starts. The first pass takes
-//! sub-runs with the groups of a card (4-4-4-4 and its kin), and the second
-//! takes the others in the gaps. So a short group next to a card
-//! (`1.2.3.4 5555 5555 5555 4444`) does not join it and leave its last
-//! group in clear.
-//!
-//! Bound: the run is read once into groups. A window has at most 19
-//! digits, so at most 19 groups, and each group starts at most 19 windows
-//! in a pass. Each window costs a constant: its Luhn sum comes from sums of
-//! whole groups. So a run of `n` groups costs one read of its bytes and at
-//! most `2 * 19 * n` window steps in `find` (`19 * n` in `any`). The groups
-//! of a run longer than 32 groups go on the heap, 32 bytes for each group.
-//! A run with fewer than 13 digits or with one group has no sub-run to
-//! test, and costs nothing here.
+//! 187): `4111 1111 1111 1111 12/25`. A sub-run is whole groups of the run
+//! with one kind of separator, or one group. Two passes pick cards left to
+//! right with no overlap, the longest each group starts: first the shaped
+//! sub-runs (4-4-4-4 and its kin), then the others in the gaps, so a short
+//! group next to a card does not join it and leave its last group in clear.
+//! Bound: one read of the run into groups, and at most `2 * 19 * n` window
+//! steps for `n` groups, each a constant from the group Luhn sums.
 
 use std::ops::Range;
 
 use super::{CARD_DIGITS, DOUBLED, GROUPS, Run, SHAPED, dotted, is_word, separator};
 
-/// Groups that a run of most texts holds with no heap memory.
+/// Groups that most runs hold with no heap memory.
 const STACK_GROUPS: usize = 32;
 
 #[derive(Clone, Copy, Default)]
@@ -38,8 +22,7 @@ struct Group {
     kind: u8,
     /// The digits, at most 255.
     len: u8,
-    /// The Luhn sum of the group's digits when its last digit stays, and
-    /// when it is doubled.
+    /// The Luhn sum when the last digit stays, and when it is doubled.
     sums: [u32; 2],
 }
 
@@ -49,13 +32,12 @@ enum Pass {
     Shaped,
     /// Any sub-run, outside the cards of the shaped pass.
     Free,
-    /// Any sub-run, with no check of the byte before it: raw JSON can end
-    /// a JSON escape there.
+    /// Any sub-run, with no check of the byte before it (a JSON escape).
     Raw,
 }
 
-/// Calls `each` with each card inside the run from `start`, in order, until
-/// it returns false. Returns false when `each` did.
+/// Calls `each` with each card inside the run, in order, until it returns
+/// false. Returns false when `each` did.
 pub(super) fn find(
     bytes: &[u8],
     start: usize,
@@ -83,7 +65,7 @@ pub(super) fn find(
     })
 }
 
-/// True when a sub-run of the run from `start` is a card, in raw JSON.
+/// True when a sub-run is a card, in raw JSON.
 pub(super) fn any(bytes: &[u8], start: usize, run: &Run) -> bool {
     has_room(run)
         && !with_groups(bytes, start, run, &mut |groups| {
@@ -95,7 +77,6 @@ fn has_room(run: &Run) -> bool {
     run.len >= *CARD_DIGITS.start() && run.count >= 2
 }
 
-/// Reads the groups of the run and calls `body` with them.
 fn with_groups(
     bytes: &[u8],
     start: usize,
@@ -184,15 +165,12 @@ fn window(bytes: &[u8], groups: &[Group], pass: Pass) -> Option<usize> {
         if digits > *CARD_DIGITS.end() {
             break;
         }
-        // The digits of this group come after the earlier ones, so their
-        // places from the right move by its length.
+        // The earlier digits' places from the right move by this length.
         let flip = usize::from(group.len % 2);
         sums = [sums[flip] + group.sums[0], sums[1 - flip] + group.sums[1]];
         if let Some(len) = lens.get_mut(index) {
             *len = group.len;
         }
-        // Most windows fail the length or the Luhn check: the shape and the
-        // bytes around are read only after both pass.
         if digits < *CARD_DIGITS.start() || !sums[0].is_multiple_of(10) {
             continue;
         }

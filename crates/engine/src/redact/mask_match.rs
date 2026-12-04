@@ -1,11 +1,7 @@
 //! How replay reads a recorded mask against a live value: the one rule for
-//! compare, the call matcher, and seeded replay.
-//!
-//! Redaction turns a card number that is a JSON number into a string mask
-//! (decision 179). A millisecond time has 13 digits and passes the Luhn
-//! check 1 time in 10, so an app that returns `Date.now()` gets a string
-//! mask in the recording and a number in replay. The type change is part of
-//! the redaction, not of the app, so it is not a difference.
+//! compare, the call matcher, and seeded replay. A card number that is a
+//! JSON number becomes a string mask (decision 179), and a millisecond time
+//! can pass the Luhn check, so a type change from a mask is no difference.
 
 use std::borrow::Cow;
 
@@ -14,17 +10,13 @@ use serde_json::Value;
 use super::json_text::masked_text_matches;
 use super::{Redactor, is_masked, pii};
 
-/// Deeper values are not read for masks, so the work stays bounded. It is
-/// the nesting limit of `serde_json`, so a value that came in as JSON is
-/// read in full.
+/// Deeper values are not read for masks. It is the nesting limit of
+/// `serde_json`, so a value that came in as JSON is read in full.
 const MASK_DEPTH: usize = 128;
 
-/// True when `recorded` is a mask and `live` is a value that redaction
-/// masks to it. A live string is read as it is. A live number is read as
-/// the digits that redaction masks: only a card number by the owner's rule
-/// is masked as a number. With `masker` (the key that made the masks), the
-/// mask of the live value must be the recorded mask. Without it, a mask
-/// hides its value, so any such live value matches (decision 158).
+/// True when `recorded` is a mask and `live` is a string, or a card number
+/// as a JSON number, that redaction masks to it. Without `masker` (the key
+/// that made the masks) any such live value matches (decision 158).
 pub fn matches_mask(recorded: &Value, live: &Value, masker: Option<&Redactor>) -> bool {
     let Some(mask) = recorded.as_str().filter(|mask| is_masked(mask)) else {
         return false;
@@ -42,13 +34,9 @@ pub fn matches_mask(recorded: &Value, live: &Value, masker: Option<&Redactor>) -
 
 /// `live` with the recorded value at each place where `recorded` holds a
 /// mask that `matches_mask` accepts, or JSON text whose masks match
-/// (decision 180). The matcher takes a recorded call when the live call
-/// with these values gives the recorded call key, so all other values must
-/// still be equal. `None` when no place matched, so the caller makes no new
-/// call key.
+/// (decision 180). `None` when no place matched.
 pub fn with_recorded_masks(recorded: &Value, live: &Value) -> Option<Value> {
-    // The matcher asks this for each recorded call of the same kind, so a
-    // recording with no mask costs one scan and no copy.
+    // A recording with no mask costs one scan and no copy.
     if !holds_mask(recorded, 0) {
         return None;
     }
@@ -57,8 +45,7 @@ pub fn with_recorded_masks(recorded: &Value, live: &Value) -> Option<Value> {
     taken.then_some(adopted)
 }
 
-/// True when a string within `MASK_DEPTH` levels holds the word that every
-/// mask holds.
+/// True when a string within `MASK_DEPTH` levels holds `redacted`.
 fn holds_mask(value: &Value, depth: usize) -> bool {
     match value {
         Value::String(text) => text.contains("redacted"),

@@ -1,35 +1,14 @@
 //! The parts of a journal record that the recorder writes, not the app: the
 //! record's own `name` key, and the column metadata (`fields`, `origins`) of
 //! a database result. Capture redaction never masks them (`without_schema`),
-//! so a rule name found there must not make the journal parse the record.
-//! With a `$.name` rule, these parts made every request record and every
-//! database record parse (trial 12).
-//!
-//! The scan works on the record's bytes. It reads only the structure of
-//! the JSON, with no allocation for values, in one pass over each part.
+//! so a rule name there must not make the journal parse the record (trial
+//! 12). The scan reads only the JSON structure, with no allocation.
 
 use std::ops::Range;
 
-/// The byte ranges of the recorder's own parts of a record.
-#[derive(Default)]
-pub(super) struct RecorderParts(Vec<Range<usize>>);
-
-impl RecorderParts {
-    /// The parts of `json`. A record that is not a well-formed object has
-    /// none, so every hit in it counts, as before.
-    pub(super) fn of(json: &[u8], database: bool) -> RecorderParts {
-        RecorderParts(recorder_parts(json, database))
-    }
-
-    /// True when the `len` bytes at `at` are inside one part.
-    pub(super) fn hold(&self, at: usize, len: usize) -> bool {
-        self.0
-            .iter()
-            .any(|part| part.contains(&at) && at + len <= part.end)
-    }
-}
-
-fn recorder_parts(json: &[u8], database: bool) -> Vec<Range<usize>> {
+/// The byte ranges of the recorder's parts. A record that is not a
+/// well-formed object has none, so every hit in it counts.
+pub(super) fn recorder_parts(json: &[u8], database: bool) -> Vec<Range<usize>> {
     let Some(record) = members(json, 0) else {
         return Vec::new();
     };
@@ -53,16 +32,13 @@ fn recorder_parts(json: &[u8], database: bool) -> Vec<Range<usize>> {
     parts
 }
 
-/// One member of a JSON object: the key with its quotes, the key text, and
-/// the value.
 struct Member<'a> {
     key_span: Range<usize>,
     key: &'a [u8],
     value: Range<usize>,
 }
 
-/// The members of the JSON object that starts at `at`. None when the bytes
-/// there are not an object.
+/// The members of the JSON object that starts at `at`.
 fn members(json: &[u8], at: usize) -> Option<Vec<Member<'_>>> {
     let mut members = Vec::new();
     let mut index = skip_space(json, at);
@@ -133,7 +109,7 @@ fn value_end(json: &[u8], at: usize) -> Option<usize> {
 }
 
 /// The end (exclusive) of the JSON string whose quote is at `at`.
-fn string_end(json: &[u8], at: usize) -> Option<usize> {
+pub(super) fn string_end(json: &[u8], at: usize) -> Option<usize> {
     let mut index = at + 1;
     loop {
         let next = memchr::memchr2(b'"', b'\\', json.get(index..)?)?;

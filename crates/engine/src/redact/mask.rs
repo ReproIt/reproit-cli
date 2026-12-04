@@ -1,21 +1,128 @@
-//! Masks with the shape of a password hash string. An app parses a stored
-//! hash (Rust `PasswordHash::new`), so the mask of a hash must parse too.
-//! The salt of a mask starts with `redacted`, which tells it from a real hash.
+//! The mask of a secret: a stable keyed digest of its value that keeps the
+//! shape of the value (an email stays an email, a URL a URL, a password hash
+//! a parseable hash), so input validation in the replayed app still passes.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
+use hmac::{Hmac, KeyInit, Mac};
+use reproit_record::digest;
+use reproit_record::limits::REDACT_KEY_MIN_BYTES;
+use sha2::Sha256;
 
-const MARK: &str = "redacted";
+use super::{Redactor, pii};
+
+pub(super) const MASK_PREFIX: &str = "redacted-";
+const MASK_DOMAIN: &str = "@redacted.invalid";
+pub(super) const MASK_HEX_CHARS: usize = 32;
+/// The start of the salt of a hash mask, which tells it from a real hash.
+const HASH_MARK: &str = "redacted";
+
+/// True when `text` is a mask that this module made.
+pub fn is_masked(text: &str) -> bool {
+    is_hash_mask(text) || mask_hex(text).is_some()
+}
+
+/// The hex digest inside a mask. A password hash mask has none.
+pub fn mask_hex(text: &str) -> Option<&str> {
+    let body = match text.split_once("://") {
+        Some((scheme, rest)) if !scheme.is_empty() => rest.strip_suffix(".invalid").unwrap_or(""),
+        _ => text.strip_suffix(MASK_DOMAIN).unwrap_or(text),
+    };
+    body.strip_prefix(MASK_PREFIX)
+        .filter(|hex| hex.len() == MASK_HEX_CHARS && hex.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// `REPROIT_REDACT_KEY`, the secret of the deployment that makes masks
+/// stable across processes, as the HMAC key (its SHA-256). It never comes
+/// from configuration, so a mask cannot be made again from the repository.
+pub fn deployment_key() -> Result<Option<[u8; 32]>, String> {
+    let Some(key) = std::env::var_os("REPROIT_REDACT_KEY") else {
+        return Ok(None);
+    };
+    checked_key(&key.into_encoded_bytes())
+}
+
+pub fn checked_key(key: &[u8]) -> Result<Option<[u8; 32]>, String> {
+    if key.len() < REDACT_KEY_MIN_BYTES {
+        let has = key.len();
+        return Err(format!(
+            "REPROIT_REDACT_KEY has {has} bytes, below {REDACT_KEY_MIN_BYTES}"
+        ));
+    }
+    Ok(Some(<Sha256 as sha2::Digest>::digest(key).into()))
+}
+
+/// The warning for record mode when there is no valid deployment key.
+pub fn key_warning() -> Option<String> {
+    let problem = match deployment_key() {
+        Ok(Some(_)) => return None,
+        Ok(None) => "REPROIT_REDACT_KEY is not set".to_owned(),
+        Err(error) => error,
+    };
+    Some(format!(
+        "reproit: {problem}. Masks use a random key per process, so captures get no \
+         subject index for `reproit remove --subject`. Set it to a random secret of \
+         {REDACT_KEY_MIN_BYTES} or more bytes, for example from `openssl rand -hex 32`"
+    ))
+}
+
+/// The digest of a secret crypto input or key. A mask stays as it is, so
+/// replay (which only sees masks) computes the digest that record redacted.
+pub fn crypto_digest(input: &[u8]) -> String {
+    match std::str::from_utf8(input) {
+        Ok(text) if is_masked(text) => text.to_owned(),
+        _ => digest(input),
+    }
+}
+
+impl Redactor {
+    /// The mask of `secret`. An email is trimmed and lowercased first, and a
+    /// phone number or SSN gets one form (`pii::normal_form`), so `remove
+    /// --subject` finds it in any case or format.
+    pub fn mask(&self, secret: &str) -> String {
+        if is_masked(secret) {
+            return secret.to_owned();
+        }
+        let scheme_char = |c: char| c.is_ascii_alphanumeric() || c == '+';
+        let scheme = secret.split_once("://").map(|(scheme, _)| scheme);
+        let scheme = scheme.filter(|s| !s.is_empty() && s.chars().all(scheme_char));
+        let email = scheme.is_none()
+            && (secret.trim().split_once('@')).is_some_and(|(local, domain)| {
+                !local.is_empty() && domain.contains('.') && !domain.contains(char::is_whitespace)
+            });
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&self.key)
+            .expect("HMAC accepts any key length");
+        let text = if email {
+            secret.trim().to_lowercase()
+        } else {
+            pii::normal_form(secret).unwrap_or_else(|| secret.to_owned())
+        };
+        mac.update(text.as_bytes());
+        let mac = mac.finalize().into_bytes();
+        if let Some(masked) = hash_mask(secret, &mac) {
+            return masked;
+        }
+        let hex = hex::encode(mac);
+        let name = format!("{MASK_PREFIX}{}", &hex[..MASK_HEX_CHARS]);
+        match scheme {
+            Some(scheme) => format!("{scheme}://{name}.invalid"),
+            None if email => format!("{name}{MASK_DOMAIN}"),
+            None => name,
+        }
+    }
+}
 
 /// The hash-shaped mask of a bcrypt or argon2 string, from its HMAC `mac`.
-pub(super) fn mask(secret: &str, mac: &[u8]) -> Option<String> {
+/// An app parses a stored hash (Rust `PasswordHash::new`), so its mask must
+/// parse too.
+fn hash_mask(secret: &str, mac: &[u8]) -> Option<String> {
     if let Some(head) = bcrypt_head(secret) {
         let body = &secret[head.len()..];
         let bcrypt_char = |b: u8| b.is_ascii_alphanumeric() || b == b'.' || b == b'/';
         (body.len() == 53 && body.bytes().all(bcrypt_char)).then_some(())?;
         let hex = hex::encode(mac);
         // A `.` ends the salt and the hash, so their unused bits are zero.
-        return Some(format!("{head}{MARK}{}.{}.", &hex[..13], &hex[13..43]));
+        return Some(format!("{head}{HASH_MARK}{}.{}.", &hex[..13], &hex[13..43]));
     }
     let head = argon2_head(secret)?;
     let (salt, hash) = secret[head.len()..].split_once('$')?;
@@ -25,31 +132,29 @@ pub(super) fn mask(secret: &str, mac: &[u8]) -> Option<String> {
         STANDARD_NO_PAD.encode(&mac[..10]),
         STANDARD_NO_PAD.encode(mac),
     );
-    Some(format!("{head}{MARK}{salt}${hash}"))
+    Some(format!("{head}{HASH_MARK}{salt}${hash}"))
 }
 
-/// True when `text` is a mask that `mask` made.
-pub(super) fn is_mask(text: &str) -> bool {
+fn is_hash_mask(text: &str) -> bool {
     let hex = |part: &str| part.bytes().all(|b| b.is_ascii_hexdigit());
     if let Some(head) = bcrypt_head(text) {
         let body = &text.as_bytes()[head.len()..];
         let part = |range: std::ops::Range<usize>| std::str::from_utf8(&body[range]).unwrap_or("");
         return body.len() == 53
-            && body.starts_with(MARK.as_bytes())
+            && body.starts_with(HASH_MARK.as_bytes())
             && hex(part(8..21))
             && body[21] == b'.'
             && hex(part(22..52))
             && body[52] == b'.';
     }
-    argon2_head(text)
-        .and_then(|head| text[head.len()..].split_once('$'))
-        .is_some_and(|(salt, hash)| {
-            salt.len() == 22
-                && salt.starts_with(MARK)
-                && is_b64(salt)
-                && hash.len() == 43
-                && is_b64(hash)
-        })
+    let parts = argon2_head(text).and_then(|head| text[head.len()..].split_once('$'));
+    parts.is_some_and(|(salt, hash)| {
+        salt.len() == 22
+            && salt.starts_with(HASH_MARK)
+            && is_b64(salt)
+            && hash.len() == 43
+            && is_b64(hash)
+    })
 }
 
 /// `$2b$10$`: the version and cost of a bcrypt string.
@@ -93,7 +198,7 @@ mod tests {
     use reproit_record::{Call, System, digest, encode_capture};
     use serde_json::{Value, json};
 
-    use super::super::{Redactor, crypto_digest, is_masked};
+    use super::*;
     use crate::test_support::{capture_with, http_input};
 
     const BCRYPT: &str = "$2b$04$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234";
@@ -104,6 +209,50 @@ mod tests {
             .hash_password(b"hunter22", &salt)
             .unwrap()
             .to_string()
+    }
+
+    fn keyed(fields: &[&str]) -> Redactor {
+        let fields = fields
+            .iter()
+            .map(|f| JsonPath::try_from((*f).to_owned()).unwrap());
+        let rules = Redact {
+            fields: fields.collect(),
+            ..Redact::default()
+        };
+        Redactor::with_key(rules, checked_key(&[9; 32]).unwrap())
+    }
+
+    #[test]
+    fn masks_keep_shape_and_are_recognized() {
+        let fields = ["$.email", "$.password", "$.token"]
+            .map(|path| JsonPath::try_from(path.to_owned()).unwrap())
+            .to_vec();
+        let redactor = Redactor::with_test_key([7; 32], fields);
+        let email = redactor.mask("alice@example.com");
+        assert!(email.ends_with("@redacted.invalid") && is_masked(&email));
+        let url = redactor.mask("postgres://u:p@db/todo");
+        assert!(url.starts_with("postgres://redacted-") && is_masked(&url));
+        let token = redactor.mask("eyJhbGciOi.payload.sig");
+        assert!(token.starts_with("redacted-") && is_masked(&token));
+        assert_eq!(redactor.mask(&token), token);
+        assert!(!is_masked("redacted-xyz"));
+        assert_eq!(crypto_digest(token.as_bytes()), token);
+        assert_eq!(crypto_digest(b"plain"), digest(b"plain"));
+    }
+
+    #[test]
+    fn a_deployment_key_makes_masks_stable_and_is_checked() {
+        let (one, two) = (keyed(&[]), keyed(&[]));
+        assert_eq!(one.mask("Bob@Corp.io "), two.mask("bob@corp.io"));
+        assert_eq!(one.key_id(), two.key_id());
+        assert_eq!(one.key_id().unwrap().len(), 16);
+        let process = Redactor::with_key(Redact::default(), None);
+        assert_eq!(process.key_id(), None);
+        assert_ne!(process.mask("bob@corp.io"), one.mask("bob@corp.io"));
+        assert!(checked_key(&[1; REDACT_KEY_MIN_BYTES - 1]).is_err());
+        assert!(checked_key(&[1; REDACT_KEY_MIN_BYTES]).unwrap().is_some());
+        // Only emails are normalized: other values keep their case.
+        assert_ne!(one.mask("ABC-123"), one.mask("abc-123"));
     }
 
     #[test]
