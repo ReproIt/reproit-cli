@@ -3516,3 +3516,13 @@ for each.
     capture that replay cannot run (a stream, seeded replay on Windows)
     says nothing about the fix. `design.md` now states decision 178.
     `[check] block` can still list it.
+202. **`init` tests the sink with the key it makes.** The Stranger check ran
+    `init` in a Node.js project after a Rust project in the same shell.
+    `REPROIT_PRIVATE_KEY` still held the key of the Rust project, so the
+    sink test of the new `init` could not open its sealed test object, and
+    `init` exited 1 after it wrote a correct project. When `init` makes the
+    key pair, the test now opens with the new private key. `init --check`
+    still opens with `REPROIT_PRIVATE_KEY`, because there a key that does
+    not match `[sink] public_key` is a real finding. Test:
+    `a_new_init_tests_its_new_key_and_not_the_key_of_another_project`,
+    which fails on the code before the fix.

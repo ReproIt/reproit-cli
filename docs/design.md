@@ -845,7 +845,10 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
   new pair.
 - **Sink test:** `init` takes the sink from `--sink`, or asks on a terminal.
   It writes, reads, lists, and deletes one sealed test object, opens it, and
-  prints the result of each step. It sets or prints the lifecycle rule.
+  prints the result of each step. When `init` makes the key pair, it opens
+  the object with the new private key, because `REPROIT_PRIVATE_KEY` can
+  still hold the key of another project. `--check` opens it with
+  `REPROIT_PRIVATE_KEY`. It sets or prints the lifecycle rule.
 - **Coverage check:** `init` ends with a check of the lockfile. It lists
   each direct runtime dependency as hooked, hooked outside the tested
   versions (a warning), or not hooked. It lists up to 50 file reads in the
