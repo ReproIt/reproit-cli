@@ -46,9 +46,12 @@ function watchBody(request: IncomingMessage): Buffer[] {
 }
 
 /** Watches the response: every chunk the app writes. */
-function watchResponse(response: ServerResponse): Buffer[] {
+/** Keeps the bytes the app sends. An event stream keeps none: it can run for
+ * hours, and its capture is `unsupported`, so its body is never compared. */
+export function watchResponse(response: ServerResponse): Buffer[] {
   const chunks: Buffer[] = [];
   const keep = (chunk: unknown, encoding?: unknown): void => {
+    if (/^\s*text\/event-stream\b/i.test(String(response.getHeader("content-type") ?? ""))) return;
     if (typeof chunk === "string") chunks.push(Buffer.from(chunk, (encoding as BufferEncoding) ?? "utf8"));
     else if (chunk instanceof Uint8Array) chunks.push(Buffer.from(chunk));
   };
