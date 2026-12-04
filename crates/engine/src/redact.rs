@@ -1314,6 +1314,7 @@ mod tests {
     /// `$.name` rule.
     fn postgres_error_capture() -> (Capture, Redactor) {
         let select = |sql: &str| Call::Database {
+            system: System::Postgres,
             sql: sql.into(),
             params: vec![],
         };
