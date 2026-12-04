@@ -32,14 +32,12 @@ pub(super) fn open(sink: &Sink, bucket: String, env: Env) -> Opened {
     let (endpoint, origin) = http::endpoint(sink, &env, &[], default)?;
     let token = emulator.is_none().then(|| Cached::new("GCP", env));
     let target = (format!("{endpoint}/{bucket}"), origin);
-    Ok((
-        Box::new(GcsStore {
-            endpoint,
-            bucket,
-            token,
-        }),
-        target,
-    ))
+    let store = GcsStore {
+        endpoint,
+        bucket,
+        token,
+    };
+    Ok((Box::new(store), target))
 }
 
 impl GcsStore {

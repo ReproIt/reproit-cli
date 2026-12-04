@@ -47,16 +47,13 @@ pub(super) fn open(sink: &Sink, account: String, container: String, env: Env) ->
     let default = format!("https://{account}.blob.core.windows.net");
     let (endpoint, origin) = http::endpoint(sink, &env, &[], &default)?;
     let target = (format!("{endpoint}/{container}"), origin);
-    let auth = Cached::new("Azure", env);
-    Ok((
-        Box::new(AzureStore {
-            endpoint,
-            account,
-            container,
-            auth,
-        }),
-        target,
-    ))
+    let store = AzureStore {
+        endpoint,
+        account,
+        container,
+        auth: Cached::new("Azure", env),
+    };
+    Ok((Box::new(store), target))
 }
 
 impl AzureStore {

@@ -111,30 +111,21 @@ impl Remote for S3Store {
 /// The S3 XML of the rules in the JSON form that the AWS CLI takes.
 fn lifecycle_xml(rules: &Value) -> String {
     let text = |value: &Value| {
-        let text = value
-            .as_str()
-            .map_or_else(|| value.to_string(), str::to_owned);
-        text.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
+        let text: String = value.as_str().map_or_else(|| value.to_string(), Into::into);
+        let text = text.replace('&', "&amp;").replace('<', "&lt;");
+        text.replace('>', "&gt;")
     };
     let rule = |rule: &Value| {
         let (id, status) = (text(&rule["ID"]), text(&rule["Status"]));
-        let (prefix, days) = (
-            text(&rule["Filter"]["Prefix"]),
-            text(&rule["Expiration"]["Days"]),
-        );
+        let prefix = text(&rule["Filter"]["Prefix"]);
+        let days = text(&rule["Expiration"]["Days"]);
         format!(
             "<Rule><ID>{id}</ID><Filter><Prefix>{prefix}</Prefix></Filter><Status>{status}\
              </Status><Expiration><Days>{days}</Days></Expiration></Rule>"
         )
     };
-    let rules: String = rules["Rules"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(rule)
-        .collect();
+    let rules = rules["Rules"].as_array().into_iter().flatten();
+    let rules: String = rules.map(rule).collect();
     format!(
         "<LifecycleConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">{rules}</LifecycleConfiguration>"
     )

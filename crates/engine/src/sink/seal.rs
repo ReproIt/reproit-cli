@@ -12,11 +12,9 @@ use super::SinkError;
 pub const PUBLIC_KEY: &str = "[sink] public_key";
 pub const PRIVATE_KEY: &str = "REPROIT_PRIVATE_KEY";
 
-/// The public key that seals captures.
 #[derive(Clone)]
 pub struct Seal(Recipient);
 
-/// The private key that opens sealed captures.
 pub struct Opener(Identity);
 
 impl Seal {
@@ -31,7 +29,6 @@ impl Seal {
 }
 
 impl Opener {
-    /// The private key from `REPROIT_PRIVATE_KEY`.
     pub fn from_env() -> Result<Opener, SinkError> {
         Opener::parse(std::env::var(PRIVATE_KEY).ok().as_deref())
     }
@@ -56,7 +53,7 @@ impl Opener {
     }
 }
 
-/// A new key pair: the public key and the private key.
+/// A new key pair: (public, private).
 pub fn generate() -> (String, String) {
     let identity = Identity::generate();
     let private = identity.to_string().expose_secret().to_owned();
