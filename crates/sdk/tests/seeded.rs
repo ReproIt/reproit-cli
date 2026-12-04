@@ -25,7 +25,7 @@ use reproit_engine::serve::{
     ENV_MODE, ENV_SEEDED_DATABASE, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS, ENV_SOCKET, ENV_TOKEN,
     ReplayServer,
 };
-use reproit_record::{Call, Capture, Input, Operation, OperationId, decode_capture};
+use reproit_record::{Call, Capture, Input, Operation, OperationId, Replayability, decode_capture};
 use serde_json::{Value, json};
 use sqlx::Column;
 
@@ -52,9 +52,14 @@ const MIGRATION: &str = "
     CREATE TABLE IF NOT EXISTS audit.events (id int8 PRIMARY KEY, note text);
     INSERT INTO owners VALUES (1, 'ada') ON CONFLICT DO NOTHING;
     INSERT INTO todos VALUES (1, 'write', 1), (2, 'test', 1) ON CONFLICT DO NOTHING;
-    INSERT INTO audit.events VALUES (1, 'created') ON CONFLICT DO NOTHING;";
+    INSERT INTO audit.events VALUES (1, 'created') ON CONFLICT DO NOTHING;
+    DO $$ BEGIN CREATE TYPE mood AS ENUM ('happy');
+        EXCEPTION WHEN duplicate_object THEN NULL; END $$;";
 
 const LIST_SQL: &str = "SELECT id, title FROM todos ORDER BY id";
+/// `query_as_with` and `PgArguments`: the argument is recorded as a param.
+const WITH_SQL: &str = "SELECT id, title FROM todos WHERE id = $1";
+const MOOD_SQL: &str = "SELECT 'happy'::mood AS m";
 const JOIN_SQL: &str =
     "SELECT t.id, t.title, o.id, o.name FROM todos t JOIN owners o ON o.id = t.owner ORDER BY t.id";
 
@@ -120,6 +125,12 @@ async fn decode(axum::extract::State(state): axum::extract::State<State>) -> axu
         .fetch_one(pool)
         .await
         .unwrap();
+    let mut arguments = reproit::sqlx::postgres::PgArguments::default();
+    arguments.add(1_i64).unwrap();
+    let with: Vec<(i64, String)> = reproit::sqlx::query_as_with::<_, _, _>(WITH_SQL, arguments)
+        .fetch_all(pool)
+        .await
+        .unwrap();
     let row = reproit::sqlx::query(TYPES_SQL)
         .fetch_one(pool)
         .await
@@ -135,7 +146,18 @@ async fn decode(axum::extract::State(state): axum::extract::State<State>) -> axu
         row.try_get::<i16, _>(6).unwrap(),
         row.get::<Option<String>, _>("n"),
     ]);
-    axum::Json(json!({ "tuples": tuples, "structs": structs, "count": count, "types": types }))
+    axum::Json(
+        json!({ "tuples": tuples, "structs": structs, "count": count, "types": types,
+        "with": with }),
+    )
+}
+
+/// A column of a type of this database: the app gets the live row, and the
+/// capture is incomplete, because replay cannot resolve the type.
+async fn mood(axum::extract::State(state): axum::extract::State<State>) -> String {
+    let rows = reproit::sqlx::query(MOOD_SQL).fetch_all(&state.pool).await;
+    let row = &rows.unwrap()[0];
+    String::from_utf8(row.try_get_raw(0).unwrap().as_bytes().unwrap().to_vec()).unwrap()
 }
 
 async fn list(axum::extract::State(state): axum::extract::State<State>) -> axum::Json<Value> {
@@ -199,6 +221,7 @@ fn app() {
             .route("/cache", get(cache))
             .route("/wait", get(wait))
             .route("/decode", get(decode))
+            .route("/mood", get(mood))
             .with_state(State { pool, redis })
             .layer(reproit::Layer::new());
         let port: u16 = std::env::var("SEEDED_PORT").map_or(0, |port| port.parse().unwrap());
@@ -399,6 +422,22 @@ fn check_origins(captures: &[Capture]) {
     );
 }
 
+fn check_mood(captures: &[Capture]) {
+    let capture = captures
+        .iter()
+        .find(|c| c.target.name == "GET /mood")
+        .unwrap();
+    let reason = "a database value is not recorded: column m: type mood is not supported";
+    let incomplete = Replayability::Incomplete {
+        reason: reason.into(),
+    };
+    assert_eq!(capture.replayability, incomplete);
+    assert_eq!(
+        recorded(captures, "GET /mood", MOOD_SQL)["rows"],
+        json!([{"m": null}])
+    );
+}
+
 fn operation(base: &Operation, id: &str, path: &str) -> Operation {
     let mut operation = base.clone();
     operation.id = OperationId::try_from(id.to_owned()).unwrap();
@@ -464,6 +503,7 @@ fn origins_then_seeded_replay() {
     write_config(dir.path(), "[app]\nstart = \"x\"\n");
     let captures = record(dir.path(), pg_port, redis_port);
     check_origins(&captures);
+    check_mood(&captures);
     let decoded = captures
         .iter()
         .find(|c| c.target.name == "GET /decode")
@@ -506,10 +546,10 @@ fn record(dir: &Path, pg_port: u16, redis_port: u16) -> Vec<Capture> {
             ("REDIS_URL", format!("redis://127.0.0.1:{redis_port}")),
         ],
     );
-    for path in ["/list", "/count", "/join", "/cache", "/decode"] {
+    for path in ["/list", "/count", "/join", "/cache", "/decode", "/mood"] {
         assert_eq!(get_status(port, path), 200, "{path}");
     }
-    let captures = wait_for_captures(dir, 5);
+    let captures = wait_for_captures(dir, 6);
     let _ = app.kill();
     let _ = app.wait();
     captures
@@ -587,7 +627,21 @@ fn plain_replay(dir: &Path, capture: &Capture) {
         "count": 2,
         "types": [true, 1.5, "2026-01-02T03:04:05.123456+00:00",
             "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", {"a": [1]}, "x", 3, null],
+        "with": [[1, "write"]],
     });
+    let with = capture
+        .target
+        .effects
+        .iter()
+        .find_map(|effect| match &effect.call {
+            Call::Database { sql, params, .. } if sql == WITH_SQL => Some(params),
+            _ => None,
+        });
+    assert_eq!(
+        with,
+        Some(&vec![json!(1)]),
+        "query_as_with records its argument"
+    );
     let recorded = serde_json::to_value(&capture.expected.body).unwrap();
     assert_eq!(recorded["value"], expected, "record mode");
     let socket = dir.join("plain.sock");

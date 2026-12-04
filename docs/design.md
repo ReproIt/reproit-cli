@@ -119,7 +119,7 @@ writes bans only for crates in `Cargo.toml` and `std`.
 |---|---|---|
 | Inbound HTTP | `axum::serve`, `tokio::net::TcpListener::bind` | `reproit::serve`, `reproit::net::TcpListener::bind`, and `reproit::Layer` |
 | Outbound HTTP | `reqwest::Client::execute`, `RequestBuilder::send`, `reqwest::get`, and the `reqwest` client types | `reproit::http::Client` |
-| Database | `sqlx` pool connect and query functions | `reproit::sqlx::PgPool`, `query`, `query_as`, `query_scalar`, `raw_sql` |
+| Database | `sqlx` pool connect and query functions, `PgArguments` | `reproit::sqlx::PgPool`, `query`, `query_as`, `query_scalar`, their `_with` forms, `raw_sql`, `postgres::PgArguments` |
 | Redis | `redis::Client::open`, `redis::cmd` | `reproit::redis::Client`, `reproit::redis::cmd` |
 | Clock | `SystemTime::now`, `Instant::now`, `chrono::Utc::now`, `chrono::Local::now` | `reproit::time` |
 | Randomness | `rand::random`, `rand::rng`, `rand::thread_rng`, `getrandom::fill`, `OsRng`, `ThreadRng`, `Uuid::new_v4` | `reproit::rand`, `reproit::uuid` |
@@ -137,6 +137,27 @@ of each column as `fields`, in the form of the TypeScript SDK. In replay,
 query over the wire protocol. Its socket is in the replay directory, and on
 Windows it is a loopback socket inside the same AppContainer. A capture with
 no `fields`, or with two columns of one name, fails replay with the reason.
+
+Each value is recorded from its binary cell by one codec (`codec.rs`), and
+replay makes the same bytes again. Text is a JSON string and numbers are
+JSON numbers, so redaction reads them. NUMERIC is an exact decimal string.
+DATE, TIMESTAMP, and TIMESTAMPTZ are ISO strings. NaN and the infinities
+of a float are strings. BYTEA, "CHAR", OID, TIME, TIMETZ, INTERVAL, and the
+range, network, bit, and geometric types hold no text, so they keep their
+exact bytes as `\x` hex. A one-dimensional array is a JSON array, and its
+field records the element type OID as `element`. A type of one database
+(an enum, a composite, `citext`, `hstore`), an array of such a type, a
+multi-dimensional array, or a type outside this list is not recorded. The
+app still gets its live rows, the value is null in the capture, and the
+capture is `incomplete` with the column and the reason.
+
+`query_with`, `query_as_with`, and `query_scalar_with` take
+`reproit::sqlx::postgres::PgArguments`. The `sqlx` type is opaque binary,
+so the wrapper keeps the values, which go into the call key and redaction
+as parameters. It has `default()` and `add()`, so `init` changes only paths.
+`add` never fails, but returns the `sqlx` `Result`. An app that maps that
+error with `sqlx::Error::Encode` needs a manual edit, which the build after
+`init` reports.
 
 Also in the SDK:
 
@@ -959,6 +980,10 @@ All limits are explicit and tested at the boundary.
 - A Node.js card number held as a JSON number with 17 to 19 digits loses
   its last digits in JavaScript, and those can stay in clear. Keep cards as
   strings.
+- A Rust `sqlx` column of a type of one database (an enum, a composite,
+  `citext`, `hstore`, `ltree`, `cube`), or a multi-dimensional array, gives
+  an `incomplete` capture. Replay would need the catalog queries that `sqlx`
+  sends for such a type.
 
 ### Privacy
 

@@ -24,15 +24,16 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use reproit_record::{Call, System};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
+use sqlx::Column;
 pub use sqlx::Postgres;
 pub use sqlx::postgres::PgRow;
-use sqlx::postgres::{PgArguments, PgColumn, PgConnectOptions};
-use sqlx::{Column, TypeInfo};
+use sqlx::postgres::{PgColumn, PgConnectOptions};
 pub use sqlx::{FromRow, Row};
 
 use crate::mode::{self, HookError, Seeded};
 
+mod codec;
 mod wire;
 
 /// A Postgres pool. In replay it has no connection.
@@ -92,7 +93,7 @@ fn error_json(error: &sqlx::Error) -> Value {
 
 /// The `sqlx::postgres` names.
 pub mod postgres {
-    pub use super::{PgPool, PgPoolOptions, PgQueryResult};
+    pub use super::{PgArguments, PgPool, PgPoolOptions, PgQueryResult};
     pub use sqlx::postgres::PgRow;
 }
 
@@ -188,8 +189,8 @@ impl Param {
 
     fn bind(
         self,
-        query: sqlx::query::Query<'_, sqlx::Postgres, PgArguments>,
-    ) -> sqlx::query::Query<'_, sqlx::Postgres, PgArguments> {
+        query: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
+    ) -> sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments> {
         match self {
             Param::Null => query.bind(None::<String>),
             Param::Bool(value) => query.bind(value),
@@ -268,6 +269,44 @@ pub fn query_scalar<DB, O>(sql: &str) -> QueryScalar<DB, O> {
 }
 
 pub struct QueryScalar<DB, O>(QueryAs<DB, (O,)>);
+
+/// Arguments for `query_with`, like `sqlx::postgres::PgArguments`. That type
+/// is opaque binary, so this one keeps the values to record them as params.
+#[derive(Clone, Debug, Default)]
+pub struct PgArguments(Vec<Param>);
+
+impl PgArguments {
+    /// As `sqlx::Arguments::add`. It never fails, but keeps the `Result`, so
+    /// app code that unwraps it compiles unchanged.
+    pub fn add(&mut self, value: impl Into<Param>) -> Result<(), sqlx::error::BoxDynError> {
+        self.0.push(value.into());
+        Ok(())
+    }
+}
+
+/// As `sqlx::query_with`. `PgArguments` is the one argument type, so `DB` is
+/// not a parameter here: nothing would infer it.
+pub fn query_with<A: Into<PgArguments>>(sql: &str, arguments: A) -> Query {
+    let params = arguments.into().0;
+    Query {
+        params,
+        ..query(sql)
+    }
+}
+
+pub fn query_as_with<DB, O, A: Into<PgArguments>>(sql: &str, arguments: A) -> QueryAs<DB, O> {
+    QueryAs {
+        query: query_with(sql, arguments),
+        row: PhantomData,
+    }
+}
+
+pub fn query_scalar_with<DB, O, A>(sql: &str, arguments: A) -> QueryScalar<DB, O>
+where
+    A: Into<PgArguments>,
+{
+    QueryScalar(query_as_with(sql, arguments))
+}
 
 /// The result of `execute`.
 #[derive(Clone, Copy, Debug)]
@@ -359,11 +398,10 @@ impl Query {
                     (Vec::new(), done.rows_affected())
                 }
             };
-            let json: Vec<Value> = rows.iter().map(row_json).collect::<Result<_, _>>()?;
-            let mut result = json!({ "rows": json, "rows_affected": rows_affected });
             // sqlx gives the row description only with a row, so a result
             // with no rows has no fields or origins to name.
             let columns = rows.first().map_or(&[][..], Row::columns);
+            let mut result = json!({ "rows": rows_json(&rows), "rows_affected": rows_affected });
             if !columns.is_empty() {
                 result["fields"] = columns.iter().map(field_json).collect();
             }
@@ -386,7 +424,43 @@ impl Query {
 /// type OID to give each value to `sqlx` with its recorded type.
 fn field_json(column: &PgColumn) -> Value {
     let oid = column.type_info().oid().map(|oid| oid.0);
-    json!({ "name": column.name(), "dataTypeID": oid })
+    let mut field = json!({ "name": column.name(), "dataTypeID": oid });
+    if let Some(element) = codec::Ty::of(column.type_info())
+        .ok()
+        .and_then(|ty| ty.element)
+    {
+        field["element"] = json!(element);
+    }
+    field
+}
+
+/// The rows as JSON objects. A value that the codec cannot record is null,
+/// and the capture is marked incomplete with the reason: an SDK fault never
+/// changes what the app gets, which is the live rows.
+fn rows_json(rows: &[PgRow]) -> Vec<Value> {
+    let mut failed = None;
+    let json = rows.iter().map(|row| {
+        let object = row.columns().iter().map(|column| {
+            let raw = row.try_get_raw(column.ordinal()).map_err(|e| e.to_string());
+            // Rows of a prepared statement are in the binary format. A NULL
+            // has no bytes.
+            let value = raw.and_then(|raw| match raw.as_bytes() {
+                Err(_) => Ok(Value::Null),
+                Ok(bytes) => codec::to_json(codec::Ty::of(column.type_info())?, bytes),
+            });
+            let value = value.unwrap_or_else(|reason| {
+                failed.get_or_insert_with(|| format!("column {}: {reason}", column.name()));
+                Value::Null
+            });
+            (column.name().to_owned(), value)
+        });
+        Value::Object(object.collect())
+    });
+    let json = json.collect();
+    if let Some(reason) = failed {
+        mode::mark_incomplete(&format!("a database value is not recorded: {reason}"));
+    }
+    json
 }
 
 impl<DB, O> QueryAs<DB, O> {
@@ -586,53 +660,6 @@ fn origins_of(sources: &[ColumnSource<'_>], tables: &HashMap<u32, Table>) -> Opt
             Some(json!({ "name": name, "table": table.name, "column": column }))
         })
         .collect()
-}
-
-/// One row as a JSON object, by column type.
-fn row_json(row: &sqlx::postgres::PgRow) -> Result<Value, Value> {
-    let mut object = Map::new();
-    for (index, column) in row.columns().iter().enumerate() {
-        let type_name = column.type_info().name().to_ascii_uppercase();
-        let value = column_json(row, index, &type_name).map_err(|message| {
-            json!({ "code": null, "message": format!("column {}: {message}", column.name()) })
-        })?;
-        object.insert(column.name().to_owned(), value);
-    }
-    Ok(Value::Object(object))
-}
-
-fn column_json(
-    row: &sqlx::postgres::PgRow,
-    index: usize,
-    type_name: &str,
-) -> Result<Value, String> {
-    let text = |e: sqlx::Error| e.to_string();
-    Ok(match type_name {
-        "INT2" => json!(row.try_get::<Option<i16>, _>(index).map_err(text)?),
-        "INT4" => json!(row.try_get::<Option<i32>, _>(index).map_err(text)?),
-        "INT8" => json!(row.try_get::<Option<i64>, _>(index).map_err(text)?),
-        "FLOAT4" => json!(row.try_get::<Option<f32>, _>(index).map_err(text)?),
-        "FLOAT8" => json!(row.try_get::<Option<f64>, _>(index).map_err(text)?),
-        "BOOL" => json!(row.try_get::<Option<bool>, _>(index).map_err(text)?),
-        "TIMESTAMPTZ" => json!(
-            row.try_get::<Option<DateTime<Utc>>, _>(index)
-                .map_err(text)?
-                .map(|time| time.to_rfc3339())
-        ),
-        "UUID" => json!(
-            row.try_get::<Option<uuid::Uuid>, _>(index)
-                .map_err(text)?
-                .map(|id| id.to_string())
-        ),
-        "JSON" | "JSONB" => row
-            .try_get::<Option<sqlx::types::Json<Value>>, _>(index)
-            .map_err(text)?
-            .map_or(Value::Null, |json| json.0),
-        "TEXT" | "VARCHAR" | "NAME" | "BPCHAR" => {
-            json!(row.try_get::<Option<String>, _>(index).map_err(text)?)
-        }
-        other => return Err(format!("type {other} is not supported")),
-    })
 }
 
 #[cfg(test)]
