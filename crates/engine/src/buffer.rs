@@ -62,8 +62,6 @@ pub struct Recorder {
     pub(crate) journal: OnceLock<Journal>,
     /// Where and how `open_journal` creates the journal, and its key.
     pub(crate) journal_spec: Option<(PathBuf, Meta, usize, JournalKey)>,
-    /// The sink that `wanted/` entries are read from and answered in.
-    pub(crate) wanted_store: Option<Store>,
     captures: AtomicU64,
     dropped: AtomicU64,
     next_capture: AtomicU64,
@@ -182,7 +180,6 @@ impl Recorder {
         let root = parent.unwrap_or(Path::new("."));
         let sink = config.as_ref().and_then(|c| c.sink.as_ref());
         let store = Store::open(sink, root).map_err(|error| error.to_string())?;
-        let wanted_store = Store::open(sink, root).ok();
         let public_key = sink.and_then(|sink| sink.public_key.as_deref());
         let seal = public_key.map(Seal::parse).transpose();
         let seal = seal.map_err(|error| error.to_string())?;
@@ -204,7 +201,6 @@ impl Recorder {
             Process::Supervisor => Uploader::start_without_spool_retry(store, spool, seal),
         };
         let mut recorder = Recorder::new(settings, redactor, uploader);
-        recorder.wanted_store = wanted_store;
         recorder.sampling = Sampling::new(sample);
         Ok(recorder)
     }
@@ -219,7 +215,6 @@ impl Recorder {
             uploader,
             journal: OnceLock::new(),
             journal_spec: None,
-            wanted_store: None,
             captures: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
             next_capture: AtomicU64::new(0),
@@ -299,7 +294,7 @@ impl Recorder {
     }
 
     /// Queues captures made elsewhere, such as crash captures from a journal.
-    /// Returns how many were queued. The supervisor has no wanted thread, so
+    /// Returns how many were queued. The supervisor has no disk thread, so
     /// its spool is retried here.
     pub fn submit_all(&self, captures: Vec<Capture>) -> usize {
         self.retry_disk();

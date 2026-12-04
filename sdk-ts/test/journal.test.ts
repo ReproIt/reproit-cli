@@ -101,7 +101,7 @@ void test("a journal that cannot be created at start is used once its directory 
     REPROIT_MODE: "record",
     REPROIT_CONFIG: join(dir, "reproit.toml"),
     REPROIT_JOURNAL_DIR: join(blocked, "journal"),
-    REPROIT_WANTED_INTERVAL_MS: "200",
+    REPROIT_DISK_RETRY_MS: "200",
   };
   // The SDK patches libraries through the require of the working directory.
   const child = spawn(process.execPath, [join(here, "fixtures", "app.ts")], { cwd: join(here, ".."), env, stdio: ["ignore", "ignore", "pipe"] });

@@ -1,15 +1,31 @@
 //! Disk full ("Adoption" in `docs/design.md`): when the journal or the spool
 //! cannot be written, record mode stops writing them and says so once. The
-//! background thread of `watch_wanted` tries again every `DISK_RETRY`, so a
+//! background thread of `watch_disk` tries again every `DISK_RETRY`, so a
 //! request never waits on the disk.
 
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
+use reproit_record::limits::DISK_RETRY;
 use reproit_record::{Call, Operation};
 
 use crate::buffer::Recorder;
 use crate::journal::{self, Journal, Record};
+
+/// A shorter retry interval, for tests. Values outside 100 ms to
+/// `DISK_RETRY` are ignored.
+pub const ENV_RETRY: &str = "REPROIT_DISK_RETRY_MS";
+const SHORTEST_RETRY: Duration = Duration::from_millis(100);
+
+/// The retry interval: `DISK_RETRY`, or a valid `ENV_RETRY` value.
+pub fn retry_interval(setting: Option<&str>) -> Duration {
+    let valid = |every: &Duration| (SHORTEST_RETRY..=DISK_RETRY).contains(every);
+    let ms = setting.and_then(|text| text.parse().ok());
+    let given = ms.map(Duration::from_millis).filter(valid);
+    given.unwrap_or(DISK_RETRY)
+}
 
 /// The directory that could not be written, while writing is stopped.
 #[derive(Default)]
@@ -53,6 +69,21 @@ impl Disk {
 }
 
 impl Recorder {
+    /// Starts the thread that runs `retry_disk` at the retry interval. Both
+    /// SDKs call it once in record mode.
+    pub fn watch_disk(&'static self) {
+        let every = retry_interval(std::env::var(ENV_RETRY).ok().as_deref());
+        let watch = move || loop {
+            std::thread::sleep(every);
+            // A fault here must never end the app.
+            let _ = std::panic::catch_unwind(AssertUnwindSafe(|| self.retry_disk()));
+        };
+        let thread = std::thread::Builder::new().name("reproit-disk".into());
+        if thread.spawn(watch).is_err() {
+            eprintln!("reproit: the disk retry is off: no thread");
+        }
+    }
+
     /// Creates this process's journal. A journal made after startup gets the
     /// startup operation first, because a crash capture needs it. When the
     /// journal cannot be created, writing stops until `retry_disk`.
@@ -181,6 +212,17 @@ mod tests {
         let blocked = dir.path().join("blocked");
         std::fs::write(&blocked, b"").unwrap();
         (dir, blocked)
+    }
+
+    #[test]
+    fn the_retry_interval_holds_its_bounds() {
+        assert_eq!(retry_interval(None), DISK_RETRY);
+        assert_eq!(retry_interval(Some("100")), SHORTEST_RETRY);
+        assert_eq!(retry_interval(Some("99")), DISK_RETRY);
+        assert_eq!(retry_interval(Some("30000")), DISK_RETRY);
+        assert_eq!(retry_interval(Some("30001")), DISK_RETRY);
+        assert_eq!(retry_interval(Some("2500")), Duration::from_millis(2_500));
+        assert_eq!(retry_interval(Some("soon")), DISK_RETRY);
     }
 
     #[test]

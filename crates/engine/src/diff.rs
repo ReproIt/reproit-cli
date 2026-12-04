@@ -56,10 +56,7 @@ pub enum DiffError {
     NotFailure(String),
     #[error("no stored failure has error identity {0}")]
     NoFailure(String),
-    #[error(
-        "no stored success of route {0} to compare with. Get one: find the request ID of a \
-         good request to this route in your logs, then run `reproit want <request-id>`"
-    )]
+    #[error("no stored success of route {0} to compare with")]
     NoSuccess(String),
 }
 
@@ -453,8 +450,6 @@ mod tests {
         let none = Err(DiffError::NoSuccess("GET /x".into()));
         assert_eq!(diff_failure(&captures[0], &captures), none);
         assert_eq!(diff_identity(&identity(&captures), &captures), none);
-        let message = DiffError::NoSuccess("GET /x".into()).to_string();
-        assert!(message.contains("reproit want <request-id>"), "{message}");
     }
 
     #[test]

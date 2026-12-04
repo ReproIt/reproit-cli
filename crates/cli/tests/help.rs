@@ -57,9 +57,7 @@ fn readme_flags(commands: &BTreeSet<String>) -> BTreeSet<(String, String)> {
 #[test]
 fn every_readme_flag_is_in_the_help() {
     let commands = commands();
-    for command in [
-        "init", "list", "check", "keep", "remove", "triage", "run", "want",
-    ] {
+    for command in ["init", "list", "check", "keep", "remove", "triage", "run"] {
         assert!(
             commands.contains(command),
             "{command} is not in {commands:?}"

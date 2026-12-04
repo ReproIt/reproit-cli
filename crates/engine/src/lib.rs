@@ -1,6 +1,5 @@
 //! What happens to a capture, in flow order. Record mode, in the app:
-//! `buffer`, `disk`, `journal`, `memory`, `redact`, `sample`, `sink`, and `wanted`
-//! (requests that `reproit want` asks for). Replay, between the CLI and the
+//! `buffer`, `disk`, `journal`, `memory`, `redact`, `sample`, and `sink`. Replay, between the CLI and the
 //! app: `serve`, `matcher`, `timers`, `compare`, `minimize`, and for seeded
 //! replay `seed` and `turns`. Root cause, from stored captures only: `diff`.
 //! Each module says what it does.
@@ -13,7 +12,6 @@ pub mod memory;
 pub mod redact;
 pub mod sample;
 pub mod sink;
-pub mod wanted;
 
 pub mod serve;
 

@@ -272,7 +272,7 @@ where
     }
 }
 
-/// The request ID header that `reproit want` looks for.
+/// The request ID header that links a capture to a frontend session.
 const REQUEST_ID: &str = "x-request-id";
 
 fn route_name(method: &str, extensions: &axum::http::Extensions, path: &str) -> String {

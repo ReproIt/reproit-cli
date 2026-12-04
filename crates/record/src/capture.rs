@@ -141,8 +141,9 @@ pub struct Capture {
     /// Set when the target did not finish because its process ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crash: Option<Crash>,
-    /// Set for a request that `reproit want` asked for. Its expected
-    /// outcome comes from the journal and holds the status only.
+    /// Set on a stored capture of a request that the removed `reproit want`
+    /// asked for. Its expected outcome came from the journal and holds the
+    /// status only. No new capture sets it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wanted: bool,
     /// The ID of the deployment key that made the masks
