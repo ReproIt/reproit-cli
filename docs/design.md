@@ -4380,9 +4380,11 @@ for each.
       test setup now quotes the path. After that, 7 of 8 `answer` tests and
       237 of 239 engine unit tests pass. The 3 failures also fail at the
       end of step 13 or come from a rule older than step 14, so they go to
-      the backlog. The VM disk was full, so the run had no debug info, and
-      the SDK function name test needs line tables. The full workspace run
-      on Windows is not complete.
+      the backlog. The full workspace run on Windows with line tables: 393
+      passed, 4 failed, 5 ignored. The 4th failure is
+      `a_moved_line_keeps_the_function_and_the_group`: the function name is
+      empty on Windows. It fails the same way at the end of step 13 with
+      full debug info, and step 14 did not change `function.rs`.
     - **Backlog.**
       - `buffer::tests::the_wait_ends_at_its_limit_and_at_shutdown` failed
         once under load on the DGX (a 3 s wait), then passed 9 times.
@@ -4406,3 +4408,6 @@ for each.
         blocks (os error 33). `tls_errors_and_sas_tokens_stay_out_of_the_text`
         gets a connection abort (os error 10053) and not a TLS error. All
         three fail the same way at the end of step 13.
+      - Windows: the SDK finds no function name for a panic frame
+        (`a_moved_line_keeps_the_function_and_the_group`), so Rust error
+        groups on Windows have no function. Also at step 13.
