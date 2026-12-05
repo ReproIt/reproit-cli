@@ -183,7 +183,7 @@ function requestArguments(args: unknown[]): { options: http.RequestOptions; call
   return callback ? { options, callback } : { options };
 }
 
-function chunkBytes(chunk: unknown, encoding?: unknown): Buffer {
+export function chunkBytes(chunk: unknown, encoding?: unknown): Buffer {
   if (typeof chunk === "string") return Buffer.from(chunk, (encoding as BufferEncoding) ?? "utf8");
   if (chunk instanceof Uint8Array) return Buffer.from(chunk);
   return Buffer.alloc(0);
