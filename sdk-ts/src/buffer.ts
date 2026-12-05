@@ -149,9 +149,15 @@ function settle(capture: Pending, now = false): void {
   sendCapture(capture.startup, capture.earlier.map((kept) => kept.finished), capture.target, now);
 }
 
-/** Shutdown: encodes every waiting capture now and sends it. */
+/** Captures being encoded over several turns: each entry ends its encoding
+ * now. Shutdown must reach them, or a capture of the last request is lost. */
+const encoding = new Set<() => void>();
+
+/** Shutdown: encodes every waiting capture, and the rest of each capture
+ * being encoded, now, and sends them (decision 217). */
 export function settleAll(): void {
   for (const capture of pending.slice()) settle(capture, true);
+  for (const finishNow of [...encoding]) finishNow();
 }
 
 // The same SQL text comes back on most requests, so its shape is kept.
@@ -232,24 +238,33 @@ export function pathShapes(effects: unknown[]): string {
 function sendCapture(first: Finished, earlier: Finished[], target: Finished, now = false): void {
   const parts: string[] = [];
   const queue = [first, ...earlier, target];
-  const step = (): void => {
+  const step = (all: boolean): void => {
+    if (!encoding.has(finishNow)) return;
+    let more = false;
     try {
-      for (let next = queue.shift(); next; next = queue.shift()) {
+      do {
+        const next = queue.shift();
+        if (!next) break;
         parts.push(JSON.stringify(encode(next)));
-        if (!now) {
-          setImmediate(step);
-          return;
-        }
+      } while (all);
+      more = queue.length > 0;
+      if (more) {
+        setImmediate(() => step(false));
+        return;
       }
       const [startupJson, ...rest] = parts;
       const targetJson = rest.pop();
       native.recordCapture(`{"startup":${startupJson},"earlier":[${rest.join(",")}],"target":${targetJson}}`);
     } catch {
       // The capture is lost; the app is not affected.
+    } finally {
+      if (!more) encoding.delete(finishNow);
     }
   };
-  if (now) step();
-  else setImmediate(step);
+  const finishNow = (): void => step(true);
+  encoding.add(finishNow);
+  if (now) finishNow();
+  else setImmediate(() => step(false));
 }
 
 function inline(body: RawBody, bytes: Buffer): RawBody {

@@ -514,4 +514,28 @@ mod tests {
             left.reason
         );
     }
+
+    /// A MongoDB command holds its values as one JSON parameter. A value
+    /// that a field rule masked inside it matches any live string there,
+    /// and every other value still must match (step 15).
+    #[test]
+    fn a_mask_inside_a_mongodb_command_matches_any_live_value() {
+        let find = |email: Value, limit: i64| Call::Database {
+            system: System::Mongodb,
+            sql: r#"{"collection":"users","db":"shop","op":"find"}"#.into(),
+            params: vec![
+                json!({"find": "users", "filter": {"email": {"$in": [email]}},
+                "limit": limit}),
+            ],
+        };
+        let mask = json!("redacted-0123456789abcdef0123456789abcdef");
+        let effects = vec![Effect::new(0, find(mask, 1), json!({"ok": {"reply": {}}}))];
+        let capture = capture_with(http_input("GET", "/", Value::Null), effects, Value::Null);
+        let target = capture.target.id.clone();
+        let mut matcher = Matcher::new(&capture);
+        let live = json!("zoe@corpmail.io");
+        assert!(matcher.answer(&target, &find(live.clone(), 2)).is_err());
+        let answer = matcher.answer(&target, &find(live, 1)).unwrap();
+        assert_eq!(answer, (0, json!({"ok": {"reply": {}}})));
+    }
 }

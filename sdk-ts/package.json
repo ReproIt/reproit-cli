@@ -23,7 +23,7 @@
     "bin"
   ],
   "scripts": {
-    "build:native": "cargo build -p reproit-node -p reproit-cli && node scripts/copy-native.mjs",
+    "build:native": "cargo build -p reproit-node -p reproit-cli && cargo build -p reproit-node --example replay_server && node scripts/copy-native.mjs",
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src test",
@@ -46,6 +46,8 @@
     "fastify": "^5.12.8",
     "ioredis": "^5.11.1",
     "jsonwebtoken": "^9.0.3",
+    "mongodb": "^7.10.0",
+    "mysql2": "^3.26.1",
     "pg": "^8.23.1",
     "pino": "^10.4.0",
     "redis": "^5.12.4",

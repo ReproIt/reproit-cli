@@ -157,13 +157,15 @@ impl<R: Borrow<Recorder>> CrashReporter<R> {
 
 impl Recorder {
     /// Reports memory pressure on Linux with a cgroup v2 memory limit.
-    pub fn watch_memory(&'static self) {
-        if let Some(group) = Cgroup::of_self() {
+    /// `before_report` runs before each report: an SDK that queues journal
+    /// records writes them there, so the captures hold them (decision 216).
+    pub fn watch_memory(&'static self, before_report: impl FnMut() + Send + 'static) {
+        if let Some(group) = Cgroup::from_env().or_else(Cgroup::of_self) {
             let sleep = |poll| -> Option<()> {
                 std::thread::sleep(poll);
                 None
             };
-            self.watch_memory_of(group, sleep);
+            self.watch_memory_of(group, sleep, before_report);
         }
     }
 
@@ -173,6 +175,7 @@ impl Recorder {
         &'static self,
         group: Cgroup,
         wait: impl FnMut(Duration) -> Option<T> + Send + 'static,
+        mut before_report: impl FnMut() + Send + 'static,
     ) -> Option<std::thread::JoinHandle<Option<T>>> {
         let (dir, _, _, key) = self.journal_spec.clone()?;
         let mut pressure = Pressure::new(group.limit_bytes()?);
@@ -180,6 +183,7 @@ impl Recorder {
         let watch = move || {
             catch_unwind(AssertUnwindSafe(|| {
                 memory::watch(&group, &mut pressure, wait, |memory| {
+                    before_report();
                     reporter.report_pressure(memory);
                 })
             }))

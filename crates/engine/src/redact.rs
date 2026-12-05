@@ -12,7 +12,7 @@ use std::sync::RwLock;
 use reproit_record::config::{JsonPath, Redact};
 use reproit_record::effect::{CardField, card_field, is_secret_header, is_secret_name};
 use reproit_record::encode::to_canonical;
-use reproit_record::{Body, Call, Capture, EffectKind, Input, Outcome, digest};
+use reproit_record::{Body, Call, Capture, EffectKind, Input, Outcome, System, digest};
 use serde_json::Value;
 
 use self::journal::Journaled;
@@ -199,8 +199,20 @@ impl Redactor {
                 // A signed token is a credential, and a password hash can be cracked.
                 let secret = |op: &str| op.ends_with("_sign") || op.ends_with("_hash");
                 let signed = matches!(call, Call::Crypto { op, .. } if secret(op));
-                if let Call::Database { sql, params, .. } = call {
-                    self.mask_params(sql, params, secrets);
+                match call {
+                    Call::Database {
+                        system: System::Mongodb,
+                        params,
+                        ..
+                    } => params
+                        .iter_mut()
+                        .for_each(|p| self.mask_document(p, secrets)),
+                    Call::Database {
+                        system,
+                        sql,
+                        params,
+                    } => self.mask_params(*system, sql, params, secrets),
+                    _ => {}
                 }
                 for param in call.params_mut().into_iter().flatten() {
                     self.mask_json_texts(param, secrets);
@@ -223,10 +235,16 @@ impl Redactor {
     /// Masks each positional parameter whose column in the SQL text has a
     /// field rule's name, or a secret name that hides its value (decisions
     /// 153 and 195). The parameters of one statement are one object for a
-    /// card expiry (decision 197).
-    fn mask_params(&self, sql: &str, params: &mut [Value], secrets: &mut Secrets) {
+    /// card expiry (decision 197). MySQL binds an object to one `?` as
+    /// `key = value` pairs (`SET ?`), so its keys name columns too.
+    fn mask_params(&self, system: System, sql: &str, params: &mut [Value], secrets: &mut Secrets) {
+        if system == System::Mysql {
+            for object in params.iter_mut().filter(|param| param.is_object()) {
+                self.mask_json(object, &self.any_depth, secrets);
+            }
+        }
         let field = |name: &str| (self.names.iter()).any(|rule| rule.eq_ignore_ascii_case(name));
-        let named = sql::param_names(sql);
+        let named = sql::param_names(system, sql);
         let columns = (named.iter()).filter_map(|(at, c)| Some((*c, params.get(*at)?)));
         let card = holds_card(columns, false) || params.iter().any(is_card_value);
         for (index, column) in named {
@@ -238,6 +256,19 @@ impl Redactor {
             } else if is_secret(column, card) && hides(column, param) {
                 self.mask_secret(param, secrets);
             }
+        }
+    }
+
+    /// A MongoDB statement holds its values as one JSON command parameter.
+    /// Secret names and field rules apply inside it at any depth, to each
+    /// string and number, so `{"email": {"$in": [...]}}` keeps its shape and
+    /// a live value still matches the mask at its place.
+    fn mask_document(&self, param: &mut Value, secrets: &mut Secrets) {
+        secret_strings(param, None, &mut |found| self.mask_secret(found, secrets));
+        let mut leaves =
+            |found: &mut Value| each_leaf(found, &mut |l| self.mask_subject(l, secrets));
+        for path in &self.any_depth {
+            path.visit_mut(param, &mut leaves);
         }
     }
 

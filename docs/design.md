@@ -227,7 +227,7 @@ One import, `import "@reproit/sdk/register"`, patches:
 - Randomness: `Math.random`, `crypto.randomUUID`, `crypto.getRandomValues`,
   `crypto.randomBytes`.
 - Outbound HTTP: `undici` (which `fetch` uses), `http`, `https`.
-- Drivers: `pg`, `redis`, `ioredis`.
+- Drivers: `pg`, `mysql2`, `redis`, `ioredis`, `mongodb` (6.19 and later).
 - Secret crypto: `jsonwebtoken`, `bcrypt`, `argon2`.
 - Environment: `process.env`.
 - Error logs: `console.error`, pino, winston.
@@ -254,12 +254,33 @@ A new database or queue is a small adapter, not a change across the engine.
 - Seeded replay is an optional second part: how to start the temporary
   server and how to write recorded rows to it. A system with no seed part
   still replays from recorded results. A capture that needs seeding then
-  gives `unsupported (seeded)`.
+  gives `unsupported (seeded)` with the reason, also under `check
+  --seeded`.
 - Each adapter has one `compat.json` entry, tested at its oldest and newest
   supported version.
 - An adapter with no seed part needs no edit outside its own file, its
   `system` value, and its `compat.json` entry. A seed part also needs
   `Call::runs_seeded` and the server table in the CLI `seeded.rs`.
+- `mysql2` (`hooks/mysql2.ts`) has no seed part. It hooks `query` and
+  `execute` of the connection class, which the callback API, pools, and
+  `mysql2/promise` all call. A result stores the rows, the public fields
+  of each column, and for a write the `ResultSetHeader` fields. An error
+  stores `code`, `errno`, `sqlState`, `sqlMessage`, and `fatal`. Replay
+  gives the library's own shapes. mysql2 connects in the connection
+  constructor, so in replay each connection gets a socket that goes
+  nowhere, and each protocol command (handshake, ping, reset, quit) ends at
+  once.
+- `mongodb` (decision 214) replaces the driver's `executeOperation`, which
+  runs every operation. The statement is `{"collection", "db", "op"}`, and
+  the one parameter is the command document. The result is the server
+  reply, and replay gives it to the operation's own `handleOk` or
+  `handleError`, so the app gets the driver's cursors, result types, and
+  `MongoServerError`. Values are canonical Extended JSON, except an Int32
+  (a JSON integer), a double with a fraction (a JSON number), and a date
+  from 1970 to 9999 (`{"$date": "<ISO>"}`). An object whose keys are not
+  sorted keeps its order in `$keys`. Replay writes the same BSON bytes
+  again. `ObjectId` draws its 8 random bytes as a random effect. It has no
+  seed part.
 
 ## Operations
 
@@ -380,7 +401,14 @@ code.
   at any depth. It does not apply to column metadata or to an effect result
   with an `error` key.
 - **SQL parameters:** a positional parameter takes its name from the
-  `INSERT` column list or from `column = $n`, and name rules apply to it.
+  `INSERT` column list or from `column = $n` (`column = ?` in MySQL), and
+  name rules apply to it. MySQL binds an object to one `?` as `key = value`
+  pairs (`SET ?`), so the keys of an object parameter get the name rules
+  and the field rules.
+- **MongoDB commands:** secret names and field rules apply by name at any
+  depth inside the command parameter (filters, updates, documents), to each
+  leaf, so an operator such as `$in` keeps its shape. Shapes and cards
+  apply as in other values.
 - **Environment:** an environment value is masked only when it is a
   secret: its name is a secret name or has the word `KEY`, `PASS`, `PWD`,
   `SALT`, `PEPPER`, `DSN`, or `AUTH`, or its value has a secret shape.
@@ -498,7 +526,8 @@ systemd or Docker.
   process dies, also after `SIGKILL`, a segfault, or an out-of-memory kill.
 - Each effect is written to the journal before its hook returns. The Node.js
   SDK sends the records of one event loop turn in one addon call, at the end
-  of the turn, and at once before a fatal error and at exit (decision 209).
+  of the turn, and at once before a fatal error, at exit, and before a memory
+  pressure report (decisions 209 and 216).
   A finished operation is marked done. An operation with no done mark after the process
   ended is a crash.
 - The engine redacts each record before it writes it. A record is scanned
@@ -536,6 +565,11 @@ systemd or Docker.
   and the peak, once for each episode. It writes each capture to the spool
   first, then marks the operation in the journal. A kill between the two
   steps can give the operation twice, but never loses it.
+- Before it reads the journal for a pressure report, the watch asks the
+  Node.js SDK to write the records it queued in the current event loop turn,
+  and waits until they are written, at most 250 ms. A thread that is busy for
+  longer gives a report without them (decision 216).
+  `REPROIT_MEMORY_CGROUP` names another cgroup directory to watch, for tests.
 
 ### Spool and shutdown
 
@@ -549,7 +583,8 @@ systemd or Docker.
 - On `SIGTERM`, the SDK stops new uploads and drains the queue for at most 5
   seconds, then writes what is left to the spool. In Rust, `reproit::serve`
   and `serve_with_shutdown` do this. In Node.js, the SDK does it only when its
-  `SIGTERM` listener is the only one.
+  `SIGTERM` listener is the only one. Before the drain, it ends the encoding
+  of each capture that waits or is being encoded, and queues it.
 
 ### Disk full
 
@@ -912,6 +947,9 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
   the object with the new private key, because `REPROIT_PRIVATE_KEY` can
   still hold the key of another project. `--check` opens it with
   `REPROIT_PRIVATE_KEY`. It sets or prints the lifecycle rule.
+- **Questions:** `init` decides once, at start, whether stdin is a
+  terminal. Each question (more redact rules, the sink, the Rust edits) takes
+  that answer as a parameter, so a test never reads the real stdin.
 - **Coverage check:** `init` ends with a check of the lockfile. It lists
   each direct runtime dependency as hooked, hooked outside the tested
   versions (a warning), or not hooked. It lists up to 50 file reads in the
@@ -1000,6 +1038,7 @@ All limits are explicit and tested at the boundary.
 | Spool and disk retry | 30 s |
 | Upload drain on `SIGTERM` | 5 s |
 | Memory pressure | 90% of the cgroup limit, polled every 50 ms |
+| Wait for the queued journal records before a pressure report | 250 ms |
 | JSON text that redaction reads | 256 KiB, 64 levels |
 | SQL text read for parameter names | 16 KiB |
 | Subjects per capture | 4,096 |
@@ -1040,7 +1079,8 @@ All limits are explicit and tested at the boundary.
 - A memory pressure capture needs growth that the 50 ms poll sees. A slow
   leak over many operations does not reproduce from the prefix, and replay
   gives `incomplete`.
-- A capture that is still being encoded when the process exits is lost.
+- A Node.js capture that is still being encoded when the process exits is
+  lost, unless the SDK drains on `SIGTERM`.
 - A file read is not recorded. Replay reads the file on the replay machine.
 - A raw call that bypasses the hooks is not recorded. The result is
   `diverged` or a wrong compare.
@@ -1055,6 +1095,9 @@ All limits are explicit and tested at the boundary.
 - A Node.js card number held as a JSON number with 17 to 19 digits loses
   its last digits in JavaScript, and those can stay in clear. Keep cards as
   strings.
+- A `mysql2` query or execute with no callback (row events or `.stream()`)
+  and a `mysql2` prepared statement are not recorded, and the capture is
+  `incomplete`. mysql2 2.x is not hooked.
 - A Rust `sqlx` column of a type that `sqlx` does not decode, such as
   `tsvector` or a type of an extension outside the list in the SDK
   section, gives an `incomplete` capture. Types that nest more than 32
@@ -1074,6 +1117,9 @@ All limits are explicit and tested at the boundary.
   replaced by `keep`. When the verdict depends on it, `keep` refuses.
 - Kept checks in git history are not erased by `remove --subject`.
 - If every private key for a capture is lost, only bucket tools delete it.
+- A MongoDB value that a field rule or the card rule masks comes back as
+  the mask string, as in Postgres. A masked cursor ID comes back as a Long
+  made from the mask, so `getMore` still runs.
 
 ### Replay
 
@@ -1082,6 +1128,12 @@ All limits are explicit and tested at the boundary.
 - A fix that adds a migration and reads a new column diverges.
 - SigV4-signed calls recorded on one OS do not match on another, because the
   signed user agent names the OS.
+- `mongodb`: versions before 6.19 are not hooked (`init` says out of
+  range). The client `bulkWrite` (MongoDB 8) is not recorded and marks the
+  capture `incomplete`. Replay gives the client a stand-in topology with
+  the write limits of every supported server. Mongoose uses the hooked
+  driver but is not tested. A document key `$keys` is read as the key
+  order.
 
 ### Seeded replay
 
@@ -1211,8 +1263,9 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
    expiry only next to a card, and a quickstart test that starts from the
    committed example.
 3. **Step 15, driver adapters:** `mysql2` and `mongodb` in TypeScript, and
-   `sqlx` MySQL in Rust. Open points: MongoDB statements need JSON
-   redaction, and the SQL parameter rules do not match `?` placeholders.
+   `sqlx` MySQL in Rust. `mysql2` (decision 213) and `mongodb` (decision
+   214) are done. MongoDB commands get JSON redaction, and the SQL
+   parameter rules read the `?` placeholders of MySQL.
 4. A new adoption trial, once, after 1 to 3.
 
 ## Backlog

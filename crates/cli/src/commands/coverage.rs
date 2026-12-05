@@ -501,12 +501,17 @@ mod tests {
             ("mongoose", "8.0.0"),
             ("ms", "2.1.3"),
             ("@reproit/sdk", "0.1.0"),
+            ("mongodb", "7.10.0"),
+            ("mongodb", "6.18.0"),
         ];
         let statuses: Vec<_> = classify(&compat.node, found(&node))
             .iter()
             .map(|d| d.status)
             .collect();
-        assert_eq!(statuses, [Hooked, OutOfRange, Unhooked, Other]);
+        assert_eq!(
+            statuses,
+            [Hooked, OutOfRange, Unhooked, Other, Hooked, OutOfRange]
+        );
         // The pg adapter makes Prisma's client hooked.
         let prisma = [("@prisma/client", "7.0.0")];
         assert_eq!(classify(&compat.node, found(&prisma))[0].status, Unhooked);
@@ -688,6 +693,20 @@ mod tests {
         assert_eq!(run(dir.path(), true).unwrap(), ExitCode::from(1));
         let (_, steps) = test_sink(dir.path(), None);
         assert!(steps[0].1.is_err(), "{steps:?}");
+    }
+
+    /// `init` reports `mysql2` as hooked from 3.0.0, the oldest version
+    /// that CI tests. 2.x has no `ConnectionConfig` export, which the hook
+    /// needs.
+    #[test]
+    fn mysql2_is_hooked_from_its_oldest_tested_version() {
+        let compat = compat();
+        let status = |version: &str| {
+            let found = vec![("mysql2".to_owned(), version.to_owned())];
+            classify(&compat.node, found)[0].status
+        };
+        assert_eq!(status("3.26.1"), Status::Hooked);
+        assert_eq!(status("2.3.3"), Status::OutOfRange);
     }
 }
 

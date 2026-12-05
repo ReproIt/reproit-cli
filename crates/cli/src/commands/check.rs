@@ -156,6 +156,8 @@ pub fn decide(replay: &Replay, capture: &Capture, force_seeded: bool) -> Result<
         }
     }
     let (end, comparison) = seeded::check(replay, capture)?;
+    // A forced seeded run also stops at a call that no seed part can run.
+    let comparison = end.as_ref().and_then(unseedable).unwrap_or(comparison);
     Ok((end, comparison, true))
 }
 

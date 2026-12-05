@@ -3914,3 +3914,220 @@ for each.
     - Not done: the build is not published and the trial setup file is not
       changed, because this branch is not merged and the size targets need
       the owner's decision first.
+213. **Step 15: the `mysql2` adapter and MySQL placeholders.**
+    - **MySQL placeholders in the engine.** `redact/sql.rs` reads the SQL
+      by system. For `mysql`, each `?` binds the next parameter, and `??`
+      (an identifier) takes one too. A backtick quotes a name, `"` quotes a
+      string, and `#` starts a comment. A string that holds a backslash or
+      a `?` gives no names: a backslash can escape the quote, and some
+      drivers bind a `?` inside a string. MySQL binds an object to one `?`
+      as `key = value` pairs (`INSERT INTO users SET ?`), so the keys of an
+      object parameter get the name rules and the field rules. Postgres is
+      read as before, and a Postgres object parameter does not change. The
+      seed part reads Postgres only. The rules are by system, not by SDK,
+      so a Rust `sqlx` MySQL adapter gets them too. Tests:
+      `mysql_names_its_question_mark_parameters` and
+      `mysql_parameters_get_the_name_rules`.
+    - **The adapter.** `sdk-ts/src/hooks/mysql2.ts` (301 lines by `wc -l`)
+      replaces `query` and `execute` of the connection class (a base class
+      in 3.x). The callback API, pools, pool connections, and
+      `mysql2/promise` all call them. Each call is `Call::Database` with
+      system `mysql`, the SQL text with its `?`, and the values. A single
+      value binds as a list of one, and named placeholders as one object.
+    - **Results.** A result stores the rows (dates as milliseconds, as in
+      `pg`), the public fields of each column, and for a write the
+      `ResultSetHeader` fields. A column definition holds the raw packet,
+      so only its public fields are stored. Several statements, or a
+      procedure call, store one entry for each statement. An error stores
+      `code`, `errno`, `sqlState`, `sqlMessage`, and `fatal`. Its `sql`
+      holds the values written into the text, so only whether it was there
+      is stored, and replay formats it again from the call.
+    - **Replay shapes.** Rows in column order, objects of the class names
+      `ResultSetHeader` and `ColumnDefinition`, `[rows, fields]` through
+      the promise API, `(err, rows, fields)` through a callback, and a plain
+      `Error` with the same properties in the same order.
+    - **Connections.** mysql2 opens its socket in the connection
+      constructor. In replay each `ConnectionConfig` gets a stream that
+      goes nowhere, and each protocol command (handshake, ping, reset,
+      quit) ends at once. So no connection reaches a server, also with
+      `--no-sandbox`. A pool that opens a connection is driver work, as in
+      `pg`. A pool releases a connection at the `end` of the command, and
+      the release reads the clock. So the SDK sends that `end` after the
+      app's callback, with recording suppressed, in both modes.
+    - **Not recorded.** A query or execute with no callback (row events or
+      `.stream()`) and `prepare` run live and make the operation
+      `incomplete`. A value that `execute` cannot bind goes to mysql2, so
+      the app gets the same throw.
+    - **Versions and init.** `compat.json` tests 3.0.0 and 3.26.1, and
+      `mysql2` left the unhooked list, so `init` reports it as hooked.
+      mysql2 2.x has no `ConnectionConfig` export: the SDK warns that it is
+      not hooked and marks the captures `incomplete`, and `init` reports
+      it outside the tested versions. The test fixtures import
+      `mysql2/promise.js`, the path that 2.x and 3.x both have.
+    - **Tests** (`sdk-ts/test/mysql2.test.ts`, `mysql:8` in Docker, through
+      the real CLI). Each API shape records, and `check` gives `same` for
+      all 11 captures. A password hash bound to a `?` and to a `SET ?`
+      object is not stored. A Fastify order reads a DECIMAL, which mysql2
+      gives as a string, so `price.toFixed` fails with a 500. `fix` gives
+      `still_fails`, the fix gives `fixed`, and `keep` and `check` pass.
+    - **No seed part.** A fix that changes a MySQL query needs
+      seeded replay, and MySQL has no seed part. Before this change,
+      `check` and `fix` gave `unsupported (seeded)` with "a mysql call
+      changed, and seeded replay cannot seed mysql". `bugs` runs no replay,
+      so it prints no verdict. `check --seeded` gave `diverged (seeded)`,
+      which blocked `check`, and its hint named a seeded read rule that does
+      not apply. A forced seeded run now gives the same `unsupported
+      (seeded)` and reason. Postgres and Redis calls have a seed part, so
+      their output does not change. The mysql2 test runs `check`, `check
+      --seeded`, and `fix` on such a fix.
+    - **Size.** Engine +31 and CLI +2 counted lines, so record, engine,
+      and the CLI are about 20,885 (ceiling 21,000). `sdk-ts/src` is 3,839
+      (ceiling 4,000), with 301 in `mysql2.ts`.
+    - **Checks on the final source (the Mac).** fmt, clippy with warnings
+      as errors on the workspace, record and engine tests (308 passed), CLI
+      tests (106 passed, 2 ignored), TS lint, typecheck, and 78 of 78
+      tests, and `scripts/compat.mjs run node mysql2` at 3.0.0 and 3.26.1.
+      Not run: the Node.js CPU gate (it runs on the DGX). The `pg` and
+      `redis` hooks did not change, and the mysql2 hook costs only when an
+      app loads mysql2.
+214. **The `mongodb` adapter (step 15).** The TypeScript SDK records and
+    replays the official `mongodb` driver, 6.19.0 to 7.10.0, through the
+    adapter API of decision 190: `Call::Database` with `system: "mongodb"`.
+    The hook is `sdk-ts/src/hooks/mongodb.ts` (434 lines).
+    - **The hook point is `executeOperation`.** Every Collection method,
+      each cursor batch (`find`, `getMore`, `killCursors`), bulk writes,
+      and admin commands go through it. From 6.19 an operation builds its
+      command (`buildCommand`) and reads the reply (`handleOk`,
+      `handleError`). Record keeps the reply that `handleOk` or
+      `handleError` got. Replay gives the recorded reply to the same
+      functions, so the driver itself makes its cursors, `InsertOneResult`
+      and the other result types, and `MongoServerError` with `code`,
+      `codeName`, and error labels. Rejected: the connection level (replay
+      would need the driver's server discovery) and the Collection methods
+      with the cursor internals (many functions that change between
+      versions). Versions before 6.19 run `operation.execute`, so the hook
+      does not attach there and `init` calls them out of range.
+    - **The statement and the value form.** The statement is canonical
+      JSON `{"collection", "db", "op"}`, and the one parameter is the
+      command document. So the existing matching, masks, scrub, and journal
+      scan apply to the values, and the shape in `fix` names no value.
+      Values are canonical Extended JSON, with three forms that cannot be
+      confused: an Int32 is a JSON integer, a double with a fraction is a
+      JSON number, and a date from 1970 to 9999 is `{"$date": "<ISO>"}`.
+      The ISO form keeps a 13-digit millisecond count away from the card
+      rule. An object whose keys are not sorted keeps its order in
+      `$keys`, because a capture is canonical JSON. Replay writes the same
+      BSON bytes again, so ObjectId, Date, Decimal128, Long, Binary, UUID,
+      Timestamp, regular expressions, MaxKey, and -0 and NaN
+      doubles come back with their classes. The insert documents that the
+      driver sends as a message section (`DocumentSequence`) are written
+      as the document list, not as their bytes, so redaction reads them.
+    - **Determinism.** `ObjectId` draws its 8 random bytes (process part
+      and counter) as one random effect, by `generate` in bson 6 and
+      `getInc` in bson 7, so `keep` can give them new values. Connect,
+      close, server selection, and `endSession` are driver work: live in
+      record mode, and in replay the client gets a stand-in topology with
+      the write limits that every supported server has. bson reads the
+      clock to decode a recorded reply, which runs quietly. The client
+      `bulkWrite` (MongoDB 8) is not recorded: it marks the capture
+      `incomplete` in record mode and diverges in replay.
+    - **Redaction.** For a `mongodb` call the engine applies secret names
+      and the field rules by name at any depth inside the command
+      parameter, to each leaf, so `{"email": {"$in": [...]}}` keeps its
+      shape and a live value still matches the mask at its place. The SQL
+      column rule does not run on it. Other systems do not change. Results
+      use the existing rules. A masked Long (a cursor ID can pass the card
+      rule) comes back as a Long made from the mask, not 0, so `getMore`
+      runs and the matcher takes the live ID at the masked place. Tests:
+      `a_mongodb_command_is_masked_inside_and_postgres_is_not` (capture and
+      journal) and `a_mask_inside_a_mongodb_command_matches_any_live_value`.
+    - **Seeding.** MongoDB has no seed part. A fix that changes a query
+      gives `unsupported (seeded)` with "a mongodb call changed, and seeded
+      replay cannot seed mongodb" in `check` and `fix`. `check --seeded`
+      gave `diverged` at the same call with a hint about rows. It now gives
+      the same `unsupported` verdict (two lines in `check::decide`). This
+      changes only captures with a changed call of a system with no seed
+      part. `bugs` does not replay, so it does not change.
+    - **Init and compat.** `compat.json` lists `mongodb` as hooked (6.19.0
+      to 7.10.0, `test/mongodb.test.ts`), so `init` reports it as hooked.
+      `scripts/compat.mjs run node mongodb` passed at 6.19.0 and 7.10.0.
+    - **Test.** `test/mongodb.test.ts` starts `mongo:7` in Docker and an
+      Express app with a planted bug (an order with a `null` coupon). It
+      records eight requests (cursor batches, every listed Collection
+      method, BSON types, a duplicate key and a bad stage as
+      `MongoServerError`, and a user with a password and an email). No
+      password or email is in a capture or the kept check. `check` gives
+      `still_fails` and `same`, a changed query gives `unsupported`, the
+      fix gives `fixed`, `keep` keeps it with new ObjectId bytes, and
+      `check` passes. Two tests without Docker check the value form.
+    - **Size.** `sdk-ts/src` is 3,972 lines (+436), over the 3,600 target
+      of decision 211. Engine +21 and CLI +2 production lines.
+216. **Three fixes after trial 17.**
+    - **A pressure report writes the queued turn first.** Since decision 209
+      the Node.js SDK queues the journal records of an event loop turn and
+      writes them at the end of the turn. The memory watch runs on its own
+      thread and read the journal at once. So a pressure report missed the
+      records of the current turn, and a request that began in that turn had
+      no capture. Now the watch first calls the SDK flush on the JavaScript
+      thread, through a weak thread-safe function with a queue of one, and
+      waits until it returns, at most `PRESSURE_FLUSH_WAIT` (250 ms). Then
+      it writes the captures and the marks, as before. A thread that is busy
+      for longer gives a report without those records: memory grows while
+      the report waits. The Rust SDK writes each record at once, so it has
+      nothing to write first. No request pays for this: the flush function
+      is set once, when the journal opens.
+    - `REPROIT_MEMORY_CGROUP` names a cgroup directory to watch in place of
+      the process's own. The SDK test uses it on any OS. Tests: the engine
+      test `records_written_before_a_pressure_report_are_in_its_capture`,
+      and the SDK test "a memory pressure report first writes the queued
+      records of the turn", where the turn that begins the request also
+      makes the pressure and holds the thread for 150 ms. Without the flush
+      call the SDK test fails in 3 of 3 runs: the request has no capture.
+    - **`build:native` builds the test replay server.** `seeded.test.ts`
+      runs `target/debug/examples/replay_server`, which `npm run
+      build:native` did not build, and the test then waited for ever. The
+      script now also runs `cargo build -p reproit-node --example
+      replay_server`. `build:native:release` does not: the test always runs
+      the debug server.
+    - **No wait in `seeded.test.ts` is unbounded.** Each request to the app
+      has a limit of 30 s, the replay server must print `ready` within 10 s
+      and finish within 120 s, each CLI run 300 s, each `docker` command
+      600 s, and each test and the setup 900 s. A replay first checks that
+      the server exists. A failure names what did not answer. Checks: with
+      no server binary, the file fails in 46 s with "build the test server
+      first". A server that never prints `ready` fails the test in 12 s, and
+      one that prints it and never ends fails it in 123 s with "timed out
+      after 120000 ms". The kill also closes the test side of the server
+      stdout pipe, so the pipe cannot keep the test process alive.
+    - **`init` tests never read the real stdin.** On Windows a test process
+      with a console has a terminal as stdin, so
+      `init_writes_no_start_when_the_project_names_none` waited in `ask` for
+      the sink. `init::run` now takes a `Prompt` (`Terminal` or `Never`),
+      which `main` sets once from `stdin().is_terminal()`. The redact
+      question, the sink question, and the Rust edit confirmation each ask
+      through it. A real user sees the same questions in the same cases.
+      Unit tests pass `Prompt::Never`. The integration tests run the binary
+      with `output()`, which gives it a null stdin, so they never had a
+      terminal. Proof on the Mac with a pseudo-terminal as stdin
+      (`script`): the old test waited until the 80 s limit, and the new
+      tests pass. New test: `without_a_terminal_the_edits_are_not_applied`.
+      The Windows build cannot be compiled on the Mac (aws-lc-sys needs
+      MSVC). The change has no platform code: `Prompt::of_stdin` uses the
+      same `IsTerminal` call as before, and the tests no longer call it.
+217. **A Node.js `SIGTERM` drain sends the captures being encoded.** The
+    SDK encodes a capture one operation per event-loop turn (decision 46).
+    The `SIGTERM` drain ended the waiting captures of decision 115 at once,
+    but not a capture whose encoding had started. That capture was not in
+    the upload queue yet. When the drain ended before the encoding, the
+    process ended and the capture was lost. With the release addon the
+    drain ends sooner, so `test/mongodb.test.ts` lost the capture of its
+    last request on each run (3 of 3), and the debug addon hid it. Now
+    `src/buffer.ts` keeps each capture being encoded in a set, and
+    `settleAll` encodes the rest of each one in the same turn before the
+    drain. Record mode adds one set insert and one delete per captured
+    request, and nothing per request that is not captured. The exit path
+    without a drain does not change (decision 66). Test: `SIGTERM right
+    after a failure still stores its capture` in `test/shutdown.test.ts`
+    sends 40 requests, a failure, and `SIGTERM` at once. Without the fix it
+    lost the failure capture 5 of 5 times with the release addon and 3 of 3
+    with the debug addon.

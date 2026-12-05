@@ -208,7 +208,8 @@ pub fn init_with_revision(revision: &str) {
         let recorder: &'static Recorder = recorder;
         guarded(|| recorder.watch_disk());
         guarded(|| recorder.watch_captures());
-        guarded(|| recorder.watch_memory());
+        // Each record is written at once, so there is nothing to write first.
+        guarded(|| recorder.watch_memory(|| {}));
         guarded(|| {
             recorder.begin(
                 startup.id.clone(),
