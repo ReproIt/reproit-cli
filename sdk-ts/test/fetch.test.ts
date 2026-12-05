@@ -19,6 +19,11 @@ void test("a plain fetch call is normalized as a Request normalizes it", async (
     ["http://pay.test/text", { method: "POST", body: "no type", headers: [["X-Two", "1"], ["x-two", "2"]] }],
     [new URL("http://pay.test/p"), { method: "POST", headers: { "content-type": "application/json" }, body: new TextEncoder().encode("{}") }],
     ["http://pay.test/", undefined],
+    // The plain-object path: case, HTTP whitespace, a name twice, no type.
+    ["http://pay.test/w", { method: "POST", headers: { Zeta: " \t z \r", "X-A": "a b ", Alpha: "1" }, body: "t" }],
+    ["http://pay.test/dup", { method: "POST", headers: { "X-Dup": "1", "x-dup": "2" }, body: "d" }],
+    ["http://pay.test/none", { method: "POST", headers: {}, body: "n" }],
+    ["http://pay.test/headers", { headers: new Headers({ B: "2", a: "1" }) }],
   ];
   for (const [input, init] of cases) {
     const request = new Request(input, init);

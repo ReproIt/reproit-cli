@@ -8,8 +8,10 @@
 
 APP_PID=""
 CPU_GATE_US="${CPU_GATE_US:-150}"
-# The gate is the steady-state cost of each request (bench.sh WARMUP).
-WARMUP="${WARMUP:-1000}"
+# The gate is the steady-state cost of each request (bench.sh WARMUP). On
+# the DGX both modes still got cheaper up to 5,000 warm-up requests, and the
+# difference stayed flat from there to 20,000 (decision 209).
+WARMUP="${WARMUP:-5000}"
 LOAD="$DIR/load.mjs"
 # As in a deployment that follows the README: the key also turns on the
 # subject index, so its cost counts.

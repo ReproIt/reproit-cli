@@ -3671,8 +3671,7 @@ for each.
       Postgres, Redis, and two outbound HTTP calls per request at sample
       1.0, on the DGX, 10 rounds of 4,000 requests at concurrency 8. Record
       mode may add at most 150 us of CPU per request over off mode. The
-      result is the median of the paired round differences, after 1,000
-      warmup requests in each mode, because the machine drifts during a run.
+      result is the median of the paired round differences, after warmup requests in each mode, because the machine drifts during a run.
     - Profile before any change, us per request: the native journal calls
       91.7 (the two outbound HTTP records, always parsed, 40, the parse of
       the request body record 27.5, the scan 9.6, sealing 3.0), JSON text
@@ -3729,11 +3728,28 @@ for each.
     - Tried and not kept: the SDK sent an outbound response body raw, as
       base64, and the addon encoded it before redaction. Two gate runs gave
       163 us and 158 us, no saving.
-    - Result: the gate gives 153 us and 150 us in two runs, so it does not
-      pass yet. The rest is spread: about 45 us in the native journal calls
-      (the body record with personal data, which is parsed, is 21 us of it),
-      about 40 us in the fetch hook, 14 us of JSON text, and about 23 us in
-      the Fastify middleware.
+    - Warmup: with 1,000 warmup requests both modes were still getting
+      cheaper, so JIT compilation counted as per-request cost. Gate runs on
+      the same source gave 155 us (1,000), 137 us (5,000), 142 us (10,000),
+      and 135 us (20,000). Off mode still fell after 5,000, but the
+      difference stayed flat. The gate states the steady-state cost of a
+      long-running server, so it now warms up with 5,000 requests.
+    - Where the rest goes (DGX, 4 off and record pairs of 20,000 requests,
+      each part turned off in turn): the fetch hook 37 to 42 us for two
+      calls, the Postgres hook about 18 us, the Redis hook about 17 us, the
+      whole journal (JSON text and native) about 25 us, the ring of
+      finished operations about 7 us. Recording allocates about 68 KB more
+      per request, mostly in fetch, and the extra scavenges run about
+      20 us on V8 helper threads.
+    - A fetch call with plain-object headers, or none, makes no `Headers`:
+      the pairs are made directly, lowercased, sorted, and stripped of HTTP
+      whitespace at both ends, as `Headers` does. A name given twice in
+      another case, or a value that is not a string, still goes through
+      `Headers`. The test compares each case with a `Request`. The Fastify
+      plugin makes the request input once.
+    - Result: four gate runs on the final source with 5,000 warmup
+      requests gave 145, 145, 143, and 142 us. The gate passes, with a
+      margin of about 5 us.
     - Rust p99 gate (`todo-axum`, the DGX, the proxy step replaced by the
       container addresses): 5.74% on this branch and 7.88% on its base
       commit, with record CPU 542 us and 535 us. It fails on both, so this

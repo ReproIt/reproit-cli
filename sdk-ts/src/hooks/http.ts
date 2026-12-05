@@ -82,6 +82,23 @@ function plainBody(body: RequestInit["body"]): Uint8Array | null {
   return null;
 }
 
+/** The pairs that `Headers` gives for no headers or a plain object of
+ * strings, made without one: a `Headers` and its iteration allocate about
+ * 4 KB per call (decision 209). Null for another kind, or for a name given
+ * twice in other case, which `Headers` joins. */
+function plainHeaders(init: HeadersInit | undefined): [string, string][] | null {
+  if (init === undefined) return [];
+  if (init === null || typeof init !== "object" || Array.isArray(init) || init instanceof Headers) return null;
+  const pairs: [string, string][] = [];
+  for (const [name, value] of Object.entries(init)) {
+    if (typeof value !== "string") return null;
+    // `Headers` strips HTTP whitespace (tab, LF, CR, space) at both ends.
+    pairs.push([name.toLowerCase(), value.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "")]);
+  }
+  pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return pairs.some((pair, at) => at > 0 && pair[0] === pairs[at - 1]?.[0]) ? null : pairs;
+}
+
 /** The call and the send of a fetch. A string or byte body is read from
  * `init`, the URL and headers are normalized as `Request` does, and the
  * app's own arguments go to fetch, which checks them. A `Request` costs
@@ -91,10 +108,14 @@ function plainBody(body: RequestInit["body"]): Uint8Array | null {
 export async function fetchCall(input: string | URL | Request, init?: RequestInit): Promise<{ call: Call; send: () => Promise<Response> }> {
   const plain = input instanceof Request ? null : plainBody(init?.body);
   if (plain && !(input instanceof Request)) {
-    const headers = new Headers(init?.headers);
+    let pairs = plainHeaders(init?.headers);
+    if (!pairs) pairs = sortedHeaders(new Headers(init?.headers));
     // As `Request` adds it for a string body.
-    if (typeof init?.body === "string" && !headers.has("content-type")) headers.set("content-type", "text/plain;charset=UTF-8");
-    const call = httpCall(init?.method ?? "GET", new URL(input).href, sortedHeaders(headers), plain);
+    if (typeof init?.body === "string" && !pairs.some(([name]) => name === "content-type")) {
+      pairs.push(["content-type", "text/plain;charset=UTF-8"]);
+      pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    }
+    const call = httpCall(init?.method ?? "GET", new URL(input).href, pairs, plain);
     return { call, send: () => realFetch(input, init) };
   }
   const request = new Request(input, init);

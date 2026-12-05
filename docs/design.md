@@ -952,8 +952,8 @@ tools. Every command also has `--json`.
 - **Node.js CPU gate:** `examples/bench.sh bench-fastify`, a Fastify checkout
   with Postgres, Redis, and two outbound HTTP calls per request at sample
   1.0. `record` may add at most 150 us of CPU per request over `off`: the
-  median of the paired round differences, after 1,000 warmup requests
-  (decision 209).
+  median of the paired round differences, after 5,000 warmup requests,
+  where both modes reach their steady state (decision 209).
 - **CPU per request:** each change reports the CPU per request that `record`
   adds over `off`, in both SDKs. A change may add at most 25 us unless a
   decision gives the reason and the owner accepts it.
@@ -1205,9 +1205,10 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 
 ## Backlog
 
-- Node.js record cost: the CPU gate gives about 150 us against 150 us
-  (decision 209). The next steps are the parse of a request body with
-  personal data and the fetch hook.
+- Node.js record cost: the CPU gate passes at 142 to 145 us against 150 us
+  (decision 209), a small margin. The next steps are the fetch hook (about
+  37 us for two calls, most of it `Headers` iteration and the rebuilt
+  Response) and the Postgres and Redis hooks (about 18 us each).
 - The forced parse of each crypto journal record (about 9.6 us per request).
 - Replay across platforms for SigV4-signed calls.
 - Express 4.

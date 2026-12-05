@@ -44,6 +44,8 @@ interface FastifyInstance {
 
 interface State {
   context: OpContext;
+  /** Made once in onRequest: the journal and the capture share it. */
+  input: HttpInput | null;
   received: Buffer[];
   sent: Buffer;
 }
@@ -90,6 +92,7 @@ function onRequest(request: FastifyRequest, _reply: FastifyReply, done: Done): v
   const sampled = sampleRequest(name);
   const context = newContext(id, name, null, sampled);
   const received: Buffer[] = [];
+  let made: HttpInput | null = null;
   if (!sampled) beginUnsampled(context, request.method);
   if (mode === "record" && sampled) {
     const push = request.raw.push.bind(request.raw);
@@ -97,9 +100,10 @@ function onRequest(request: FastifyRequest, _reply: FastifyReply, done: Done): v
       if (chunk !== null && chunk !== undefined) received.push(Buffer.from(chunk as Uint8Array));
       return push(chunk, encoding);
     }) as typeof request.raw.push;
-    journalBegin(context, input(request), request.raw, received);
+    made = input(request);
+    journalBegin(context, made, request.raw, received);
   }
-  states.set(request, { context, received, sent: Buffer.alloc(0) });
+  states.set(request, { context, input: made, received, sent: Buffer.alloc(0) });
   // The rest of this request's lifecycle runs in the operation.
   operations.enterWith(context);
   done();
@@ -134,7 +138,7 @@ function onResponse(request: FastifyRequest, reply: FastifyReply, done: Done): v
   if (currentMode() === "replay") {
     reportOutcome(context.id, outcome, context.handled);
   } else {
-    const finished = { kind: "http", input: input(request) };
+    const finished = { kind: "http", input: state.input ?? input(request) };
     finishOperation(context, finished, outcome, Buffer.concat(state.received), state.sent);
   }
   done();
