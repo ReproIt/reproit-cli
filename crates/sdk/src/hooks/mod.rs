@@ -8,6 +8,6 @@ pub mod http;
 pub mod log;
 pub mod rand;
 pub mod redis;
-pub mod sqlx;
+pub mod sqlx_postgres;
 pub mod task;
 pub mod time;

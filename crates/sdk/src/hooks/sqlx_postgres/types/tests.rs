@@ -1,7 +1,7 @@
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use reproit_engine::pg_value::{self, FLOAT8, INT4};
+use reproit_wire_postgres::value::{self as pg_value, BYTEA, Codec, FLOAT8, INT4, TEXT, Types};
 use serde_json::{Value, json};
 use sqlx::postgres::PgRow;
 use sqlx::postgres::types::{
@@ -11,7 +11,7 @@ use sqlx::types::BigDecimal;
 use sqlx::types::ipnetwork::IpNetwork;
 use sqlx::{Column, Row};
 
-use super::super::{PgPool, field_json, query, raw_sql, rows_json, wire};
+use super::super::{PgPool, field_json, query, raw_sql, replay, rows_json};
 use super::*;
 
 fn ty(oid: u32, name: &str, kind: PgKind) -> PgType {
@@ -241,7 +241,7 @@ async fn record_and_replay(
     let types = catalog.to_json().unwrap_or_default();
     let result = json!({ "rows": rows, "fields": fields, "types": types });
     let dir = tempfile::tempdir().unwrap();
-    let replayed = wire::rows(&result, dir.path()).await.unwrap();
+    let replayed = replay::rows(&result, dir.path()).await.unwrap();
     assert_eq!(replayed.len(), live.len());
     (live, result, replayed)
 }

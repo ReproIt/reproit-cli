@@ -10,6 +10,7 @@ version.workspace = true
 [dependencies]
 reproit-engine.workspace = true
 reproit-record.workspace = true
+reproit-wire-postgres.workspace = true
 argon2 = { version = "0.5.3", features = ["std"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "matched-path"] }
 base64.workspace = true

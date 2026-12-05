@@ -8,7 +8,7 @@
 //! Each query records its SQL, its parameters, its rows as JSON, the name
 //! and type OID of each column (`fields`, as the TypeScript SDK records
 //! them), and the types of one database that they reach (`types`). In record
-//! mode the app gets the live rows. In replay no database is opened: `wire`
+//! mode the app gets the live rows. In replay no database is opened: `replay`
 //! gives the recorded rows to `sqlx` over a socket in the app, so they are
 //! `PgRow`s that decode the same way. In a seeded replay the pool goes to
 //! the seeded Postgres, and each query runs live.
@@ -24,9 +24,9 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use pg_types::PgTypes;
-use reproit_engine::pg_value;
 use reproit_record::{Call, System};
+use reproit_wire_postgres::types::PgTypes;
+use reproit_wire_postgres::value as pg_value;
 use serde_json::{Value, json};
 use sqlx::Column;
 pub use sqlx::Postgres;
@@ -36,8 +36,10 @@ pub use sqlx::{FromRow, Row};
 
 use crate::mode::{self, HookError, Seeded};
 
-mod pg_types;
-mod wire;
+mod replay;
+mod types;
+
+use types::Describe as _;
 
 /// A Postgres pool. In replay it has no connection.
 #[derive(Clone, Debug)]
@@ -356,7 +358,9 @@ impl Query {
                     .as_deref()
                     .and_then(Path::parent)
                     .ok_or_else(|| Error::without_code("replay rows: no replay socket".into()))?;
-                wire::rows(&result, dir).await.map_err(Error::without_code)
+                replay::rows(&result, dir)
+                    .await
+                    .map_err(Error::without_code)
             }
         }
     }
