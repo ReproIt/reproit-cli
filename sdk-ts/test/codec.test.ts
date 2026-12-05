@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { cryptoDigest, native } from "../src/engine.ts";
 import { decodeValue, encodeValue } from "../src/hooks/pg.ts";
-import { appFrame, appPlace, calledByRuntime } from "../src/mode.ts";
+import { appPlace, calledByRuntime } from "../src/mode.ts";
 
 void test("values with dates, bytes, and big integers round-trip", () => {
   const value = { at: new Date("2026-01-02T03:04:05.000Z"), data: Buffer.from("hi"), big: 12n, list: [1, null] };
@@ -37,7 +37,7 @@ void test("the app frame skips dependencies and runtime frames", () => {
     `    at lib (${library}:1:1)`,
     `    at handler (${pathToFileURL(handler).href}:42:7)`,
   ].join("\n");
-  assert.equal(appFrame(stack), `${handler.replaceAll("\\", "/")}:42`);
+  assert.equal(appPlace(stack).frame, `${handler.replaceAll("\\", "/")}:42`);
 });
 
 // Trial 10: one bug split into `server.js:93` and `:94` after an unrelated

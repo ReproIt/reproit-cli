@@ -631,11 +631,6 @@ export function appPlace(stack: string | undefined): { frame: string; function?:
   return { frame: "" };
 }
 
-/** `file:line` of the first stack frame in application code. */
-export function appFrame(stack: string | undefined): string {
-  return appPlace(stack).frame;
-}
-
 /** True when the first stack frame outside the SDK's code is in Node.js
  * itself. Node.js reads the environment depending on the terminal
  * (`FORCE_COLOR` when it prints to one), which is not the app's doing. */
