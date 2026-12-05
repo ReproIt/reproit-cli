@@ -481,10 +481,6 @@ export function summary(call: Call): string {
   return native.callSummary(JSON.stringify(call));
 }
 
-function record(context: OpContext, call: Call, wire: { ok: unknown } | { error: unknown }): void {
-  recordEffect(context, call, wire);
-}
-
 /** Runs `live` with recording suppressed, so a driver's own calls to the
  * clock, randomness, or timers are not recorded as the app's. */
 export function suppressed<T>(context: OpContext | undefined, live: () => T): T {
@@ -515,10 +511,10 @@ export async function effect<T>(
   const built = call();
   try {
     const result = await suppressed(path.context, live);
-    record(path.context, built, { ok: result.recorded });
+    recordEffect(path.context, built, { ok: result.recorded });
     return result.value;
   } catch (thrown) {
-    record(path.context, built, { error: errorOf(thrown) });
+    recordEffect(path.context, built, { error: errorOf(thrown) });
     throw thrown;
   }
 }
@@ -584,10 +580,10 @@ export function effectSync<T>(
     // Synchronous: nothing continues later, so a depth counter suppresses
     // nested hooks without a new async context.
     const result = quietly(live);
-    record(path.context, built, { ok: result.recorded });
+    recordEffect(path.context, built, { ok: result.recorded });
     return result.value;
   } catch (thrown) {
-    record(path.context, built, { error: errorOf(thrown) });
+    recordEffect(path.context, built, { error: errorOf(thrown) });
     throw thrown;
   }
 }
