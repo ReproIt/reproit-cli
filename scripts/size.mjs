@@ -1,0 +1,87 @@
+#!/usr/bin/env node
+// The size check of the design "Code layout" section (decisions 192 and 212).
+//
+//   node scripts/size.mjs     print each budget and exit 1 when one is over
+//
+// A Rust file counts each line before a `#[cfg(test)]` module, and a
+// `tests.rs` file or a file under `tests/` does not count. A TypeScript file
+// counts all its lines. A wire module and a driver adapter count against their
+// own limit, not against the core or SDK budget that holds them.
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+const CORE_LINES = 21_000;
+const SDK_LINES = 4_000;
+const WIRE_LINES = 1_200;
+const ADAPTER_LINES = 1_000;
+
+/** Wire modules: one protocol server for each database protocol. */
+const WIRES = ["crates/wire-postgres/src", "crates/wire-mysql/src"];
+/** Driver adapters: one for each driver. A Rust adapter is its file and its
+ * folder of submodules. */
+const ADAPTERS = [
+  ["crates/sdk/src/hooks/sqlx_postgres.rs", "crates/sdk/src/hooks/sqlx_postgres"],
+  ["crates/sdk/src/hooks/sqlx_mysql.rs", "crates/sdk/src/hooks/sqlx_mysql"],
+  ["crates/sdk/src/hooks/redis.rs"],
+  ["sdk-ts/src/hooks/pg.ts"],
+  ["sdk-ts/src/hooks/mysql2.ts"],
+  ["sdk-ts/src/hooks/mongodb.ts"],
+  ["sdk-ts/src/hooks/redis.ts"],
+];
+
+function files(path) {
+  const full = join(root, path);
+  let stat;
+  try {
+    stat = statSync(full);
+  } catch {
+    return [];
+  }
+  if (stat.isFile()) return [path];
+  return readdirSync(full).flatMap((name) => files(join(path, name)));
+}
+
+function rustLines(text) {
+  const lines = text.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim() !== "#[cfg(test)]") continue;
+    let next = i + 1;
+    while (next < lines.length && lines[next].trim().startsWith("#[")) next++;
+    if (/^\s*(pub(\(.*\))?\s+)?mod\s/.test(lines[next] ?? "")) return i;
+  }
+  return lines.length;
+}
+
+function lines(path) {
+  const name = path.split("/").at(-1);
+  const text = readFileSync(join(root, path), "utf8");
+  if (path.endsWith(".ts")) return text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+  if (!path.endsWith(".rs") || name === "tests.rs" || path.split("/").includes("tests")) return 0;
+  return rustLines(text);
+}
+
+const owned = new Set(ADAPTERS.flat().flatMap(files));
+const total = (paths) => paths.flatMap(files).filter((path) => !owned.has(path)).reduce((sum, path) => sum + lines(path), 0);
+
+const budgets = [
+  ["core (record, engine, CLI)", total(["crates/record/src", "crates/engine/src", "crates/cli/src"]), CORE_LINES],
+  ["Rust SDK", total(["crates/sdk/src"]), SDK_LINES],
+  ["TypeScript SDK", total(["sdk-ts/src"]), SDK_LINES],
+  ...WIRES.map((path) => [`wire ${relative("crates", dirname(path))}`, total([path]), WIRE_LINES]),
+  ...ADAPTERS.map((paths) => {
+    const sum = paths.flatMap(files).reduce((count, path) => count + lines(path), 0);
+    return [`adapter ${relative(root, join(root, paths[0]))}`, sum, ADAPTER_LINES];
+  }),
+];
+
+let over = false;
+for (const [name, count, limit] of budgets) {
+  const mark = count > limit ? "OVER" : "ok";
+  over ||= count > limit;
+  console.log(`${mark.padEnd(4)} ${String(count).padStart(6)} / ${String(limit).padStart(6)}  ${name}`);
+}
+process.exit(over ? 1 : 0);

@@ -3914,6 +3914,42 @@ for each.
     - Not done: the build is not published and the trial setup file is not
       changed, because this branch is not merged and the size targets need
       the owner's decision first.
+212. **Driver adapters and wire modules have their own size budget.**
+    Step 15 adds drivers, and each one would push an SDK over its ceiling.
+    So code that serves one driver or one database protocol is counted on
+    its own.
+    - A driver adapter is code that turns the wire values or the calls of
+      one driver into `Call::Database` or `Call::Cache` records, and their
+      seed parts. Each adapter is its own module or crate, at most 1,000
+      lines. The adapters now: `sqlx_postgres` and `sqlx_mysql` and
+      `redis.rs` in the Rust SDK, and `pg.ts`, `mysql2.ts`, `mongodb.ts`,
+      and `redis.ts` in the TypeScript SDK.
+    - A wire module holds the protocol server that replay uses for one
+      database protocol, with no driver-specific code, so another driver of
+      that protocol can use it. Each wire module is a crate, at most 1,200
+      lines: `reproit-wire-postgres` and `reproit-wire-mysql`.
+    - Neither counts toward the core or the SDK budgets. Core (record,
+      engine, CLI) stays at or under 21,000 lines. Each SDK stays at or
+      under 4,000 lines without its adapters.
+    - The sqlx Postgres code is split by this rule. `pg_value.rs` moves
+      from the engine to `reproit-wire-postgres` as `value`, with the
+      recorded type model (`types`) and the row server (`server`). The
+      catalog queries that `sqlx` sends, the type builders from
+      `PgTypeInfo`, and the replay client stay in the SDK as
+      `hooks/sqlx_postgres`. The server takes the catalog queries of a
+      driver through the `Catalog` trait. No behavior change: the same
+      tests pass with the same names, and old captures replay the same.
+    - `reproit-wire-postgres` is 1,100 lines (value codec 549, server 396,
+      types 147). The codec stays in one piece, because record and replay
+      must use the same rules and any other Postgres driver needs both
+      directions.
+    - `node scripts/size.mjs` prints each budget and exits 1 when one is
+      over. A Rust file counts each line before a `#[cfg(test)]` module,
+      and test files do not count (decision 192). A TypeScript file counts
+      all its lines.
+    - At the split: core 20,405, Rust SDK 2,345, TypeScript SDK 3,044,
+      `wire-postgres` 1,100, `wire-mysql` 1,000, `sqlx_postgres` 939.
+
 213. **Step 15: the `mysql2` adapter and MySQL placeholders.**
     - **MySQL placeholders in the engine.** `redact/sql.rs` reads the SQL
       by system. For `mysql`, each `?` binds the next parameter, and `??`

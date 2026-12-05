@@ -134,12 +134,13 @@ Rows from `reproit::sqlx` are `sqlx::postgres::PgRow`, and `query_as` and
 compiler error, which `init` reports. A query records the name and type OID
 of each column as `fields`, in the form of the TypeScript SDK. In replay,
 `sqlx` gets the recorded rows from a server in the app that answers one
-query over the wire protocol. Its socket is in the replay directory, and on
-Windows it is a loopback socket inside the same AppContainer. A capture with
+query over the wire protocol (`reproit_wire_postgres::server`). Its socket
+is in the replay directory, and on Windows it is a loopback socket inside
+the same AppContainer. A capture with
 no `fields`, or with two columns of one name, fails replay with the reason.
 
 Each value is recorded from its binary cell by one codec
-(`reproit_engine::pg_value`), and replay makes the same bytes again. Text
+(`reproit_wire_postgres::value`), and replay makes the same bytes again. Text
 is a JSON string and numbers are JSON numbers, so redaction reads them.
 NUMERIC is an exact decimal string. DATE, TIMESTAMP, and TIMESTAMPTZ are
 ISO strings. NaN and the infinities of a float are strings. BYTEA, "CHAR",
@@ -569,7 +570,8 @@ systemd or Docker.
   Node.js SDK to write the records it queued in the current event loop turn,
   and waits until they are written, at most 250 ms. A thread that is busy for
   longer gives a report without them (decision 216).
-  `REPROIT_MEMORY_CGROUP` names another cgroup directory to watch, for tests.
+  `REPROIT_MEMORY_CGROUP` names another cgroup directory to watch. It is for
+  tests only. Production finds its own cgroup.
 
 ### Spool and shutdown
 
@@ -687,6 +689,7 @@ Environment variables:
 | `REPROIT_CONFIG` | Any | Path of `reproit.toml` |
 | `REPROIT_DEBUGGER` | Developer | Debugger command for `fix --debugger` |
 | `REPROIT_SEEDED_POSTGRES_BIN`, `REPROIT_SEEDED_REDIS_SERVER` | Developer, CI | Seeded servers without Docker |
+| `REPROIT_MEMORY_CGROUP` | Tests only | A cgroup directory to watch. Production finds its own cgroup |
 
 ## Replay
 
@@ -1191,7 +1194,12 @@ crates/
   cli/           main, app (build and start), sandbox/, seeded, answer,
                  error, commands/ (init, bugs, fix, keep, check, remove,
                  mcp, and their helpers)
-  sdk/           the Rust SDK: mode, layer, function, hooks/
+  wire-postgres/ the Postgres wire protocol for replay: value (the codec),
+                 types, server
+  wire-mysql/    the MySQL wire protocol for replay: column, value,
+                 protocol, server, listener
+  sdk/           the Rust SDK: mode, layer, function, hooks/ (the
+                 sqlx_postgres and sqlx_mysql adapters are in hooks/)
 sdk-ts/
   src/           register, engine (N-API), mode, buffer, journal, serve,
                  drift, platform, launch, middleware/, hooks/
@@ -1213,7 +1221,15 @@ Rules:
 - Size: `reproit-record`, `reproit-engine`, and the CLI together stay at or
   under 21,000 lines, counting every line of `src` before a `#[cfg(test)]`
   module and no separate test files. A new feature fits under the ceiling
-  or removes code. Each SDK stays at or under 4,000 lines.
+  or removes code. Each SDK stays at or under 4,000 lines without its
+  driver adapters.
+- A driver adapter turns the wire values or the calls of one driver into
+  `Call::Database` or `Call::Cache` records, and their seed parts. It is
+  its own module or crate, at most 1,000 lines. A wire module holds the
+  replay protocol server of one database protocol, with no driver-specific
+  code. It is a crate, at most 1,200 lines. Neither counts toward the core
+  or SDK budgets (decision 212).
+- `node scripts/size.mjs` checks each budget and exits 1 when one is over.
 
 ## Release criteria
 
