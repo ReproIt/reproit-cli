@@ -3935,3 +3935,19 @@ for each.
       records of the turn", where the turn that begins the request also
       makes the pressure and holds the thread for 150 ms. Without the flush
       call the SDK test fails in 3 of 3 runs: the request has no capture.
+    - **`build:native` builds the test replay server.** `seeded.test.ts`
+      runs `target/debug/examples/replay_server`, which `npm run
+      build:native` did not build, and the test then waited for ever. The
+      script now also runs `cargo build -p reproit-node --example
+      replay_server`. `build:native:release` does not: the test always runs
+      the debug server.
+    - **No wait in `seeded.test.ts` is unbounded.** Each request to the app
+      has a limit of 30 s, the replay server must print `ready` within 10 s
+      and finish within 120 s, each CLI run 300 s, each `docker` command
+      600 s, and each test and the setup 900 s. A replay first checks that
+      the server exists. A failure names what did not answer. Checks: with
+      no server binary, the file fails in 46 s with "build the test server
+      first". A server that never prints `ready` fails the test in 12 s, and
+      one that prints it and never ends fails it in 123 s with "timed out
+      after 120000 ms". The kill also closes the test side of the server
+      stdout pipe, so the pipe cannot keep the test process alive.

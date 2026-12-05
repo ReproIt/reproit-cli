@@ -5,7 +5,7 @@
 // the engine's `ReplayServer` in a test-only binary
 // (`sdk-ts/native/examples/replay_server.rs`). Needs `npm run build:native`.
 import assert from "node:assert/strict";
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Server } from "node:net";
 import { dirname, join } from "node:path";
@@ -21,6 +21,14 @@ const target = process.env.CARGO_TARGET_DIR ?? join(root, "target");
 const exe = process.platform === "win32" ? ".exe" : "";
 const server = join(target, "debug", "examples", `replay_server${exe}`);
 const TOKEN = "seeded-test-token";
+// Every wait has a limit, so a missing or silent replay server, app, CLI, or
+// container fails the test with a clear error instead of hanging it.
+const REQUEST_MS = 30_000;
+const SERVER_READY_MS = 10_000;
+const REPLAY_MS = 120_000;
+const CLI_MS = 300_000;
+const DOCKER_MS = 600_000;
+const TEST_MS = 900_000;
 
 /** A call in the record format: `{kind, call}`. */
 interface Call {
@@ -51,6 +59,31 @@ async function freePort(): Promise<number> {
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** A request to the app that fails after REQUEST_MS. */
+function request(port: number, path: string, init: RequestInit = {}): Promise<Response> {
+  return fetch(`http://127.0.0.1:${port}${path}`, { ...init, signal: AbortSignal.timeout(REQUEST_MS) });
+}
+
+/** `promise`, or an error that names `what` after `ms`. */
+async function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms: ${what}`)), ms);
+  });
+  try {
+    return await Promise.race([promise, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Runs the CLI in `dir`, and fails after CLI_MS. */
+function runCli(cli: string, dir: string, args: string[]): SpawnSyncReturns<string> {
+  const result = spawnSync(cli, args, { cwd: dir, encoding: "utf8", timeout: CLI_MS });
+  if (result.error) throw new Error(`reproit ${args.join(" ")} (limit ${CLI_MS} ms): ${result.error.message}`);
+  return result;
+}
+
 /** A directory for an app run, with the SDK's dependencies, that keeps
  * captures in the local store. */
 function appDir(name: string): string {
@@ -67,7 +100,7 @@ async function recordApp(dir: string, fixture: string, env: Record<string, strin
   const child = spawn(process.execPath, [join(here, "fixtures", fixture)], { cwd: dir, env: fullEnv, stdio: "inherit" });
   for (let attempt = 0; attempt < 100; attempt += 1) {
     try {
-      await fetch(`http://127.0.0.1:${port}${probe}`);
+      await request(port, probe);
       return { child, port };
     } catch {
       await pause(100);
@@ -124,27 +157,46 @@ interface Replayed {
 /** Replays a capture with the test replay server and the fixture in replay
  * mode, and returns what the server printed. */
 async function replay(dir: string, fixture: string, capture: string, how: "serial" | "together", env: Record<string, string> = {}): Promise<Replayed> {
+  assert.ok(existsSync(server), `build the test server first: cargo build -p reproit-node --example replay_server`);
   const socket = join(dir, "replay.sock");
   const host = spawn(server, [socket, TOKEN, capture, how], { stdio: ["ignore", "pipe", "inherit"] });
+  const exited = new Promise<number | null>((resolve) => host.on("exit", resolve));
+  // A child of the server can hold its stdout open after the kill, and the
+  // open pipe would keep this test process alive.
+  const stop = (): void => {
+    host.kill("SIGKILL");
+    host.stdout.destroy();
+  };
   let printed = "";
+  let failed: Error | undefined;
+  host.on("error", (error) => (failed = error));
   host.stdout.on("data", (chunk: Buffer) => (printed += chunk.toString()));
-  for (let attempt = 0; attempt < 100 && !printed.startsWith("ready"); attempt += 1) await pause(50);
+  for (let waited = 0; waited < SERVER_READY_MS && !failed && !printed.startsWith("ready"); waited += 50) await pause(50);
+  if (!printed.startsWith("ready")) {
+    stop();
+    throw new Error(`the replay server ${server} did not print ready within ${SERVER_READY_MS} ms: ${failed?.message ?? printed}`);
+  }
   const appEnv = { ...process.env, ...env, REPROIT_MODE: "replay", REPROIT_REPLAY_SOCKET: socket, REPROIT_REPLAY_TOKEN: TOKEN };
   const app = spawn(process.execPath, [join(here, "fixtures", fixture)], { cwd: dir, env: appEnv, stdio: "inherit" });
-  const code = await new Promise<number | null>((resolve) => host.on("exit", resolve));
-  app.kill("SIGKILL");
+  let code: number | null;
+  try {
+    code = await within(exited, REPLAY_MS, `the replay server did not finish: ${printed}`);
+  } finally {
+    app.kill("SIGKILL");
+    stop();
+  }
   assert.equal(code, 0, `the replay server failed: ${printed}`);
   const lines = printed.trim().split("\n").slice(1).map((line) => JSON.parse(line) as Record<string, unknown>);
   const last = lines.pop() as Omit<Replayed, "outcomes">;
   return { outcomes: lines as unknown as Replayed["outcomes"], ...last };
 }
 
-void test("operations started together run at the same time, with spans", async () => {
+void test("operations started together run at the same time, with spans", { timeout: TEST_MS }, async () => {
   assert.ok(existsSync(server), `build the test server first: cargo build -p reproit-node --example replay_server`);
   const dir = appDir("overlap");
   const { child, port } = await recordApp(dir, "overlap.ts", {}, "/nothing");
   try {
-    const statuses = await Promise.all(["/left", "/right"].map(async (path) => (await fetch(`http://127.0.0.1:${port}${path}`)).status));
+    const statuses = await Promise.all(["/left", "/right"].map(async (path) => (await request(port, path)).status));
     assert.deepEqual(statuses, [200, 200]);
     const all = await captures(dir, 3);
     const later = all.find((capture) => capture.prefix.some((op) => op.name.startsWith("GET /left") || op.name.startsWith("GET /right")));
@@ -174,7 +226,7 @@ void test("operations started together run at the same time, with spans", async 
 // Seeded replay against Postgres and Redis in Docker.
 
 const NAME = `reproit-sdk-test-${process.pid}`;
-const hasDocker = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
+const hasDocker = spawnSync("docker", ["info"], { stdio: "ignore", timeout: 30_000 }).status === 0;
 const SKIP = hasDocker ? false : "Docker is absent, so the Postgres and Redis tests cannot run";
 let pgPort = 0;
 let redisPort = 0;
@@ -182,8 +234,8 @@ let storeDir = "";
 let stored: Capture[] = [];
 
 function docker(...args: string[]): string {
-  const result = spawnSync("docker", args, { encoding: "utf8" });
-  if (result.status !== 0) throw new Error(`docker ${args.join(" ")}: ${result.stderr}`);
+  const result = spawnSync("docker", args, { encoding: "utf8", timeout: DOCKER_MS });
+  if (result.status !== 0) throw new Error(`docker ${args.join(" ")}: ${result.error?.message ?? result.stderr}`);
   return result.stdout.trim();
 }
 
@@ -200,7 +252,7 @@ async function startServices(): Promise<void> {
   // The image restarts the server after its init scripts. A TCP check
   // passes only after the final start.
   for (let attempt = 0; attempt < 120; attempt += 1) {
-    if (spawnSync("docker", ["exec", `${NAME}-pg`, "pg_isready", "-h", "127.0.0.1", "-U", "reproit"]).status === 0) return;
+    if (spawnSync("docker", ["exec", `${NAME}-pg`, "pg_isready", "-h", "127.0.0.1", "-U", "reproit"], { timeout: 10_000 }).status === 0) return;
     await pause(250);
   }
   throw new Error("Postgres did not start");
@@ -226,19 +278,19 @@ before(async () => {
   const env = { DATABASE_URL: `postgres://reproit@127.0.0.1:${pgPort}/reproit`, REDIS_URL: `redis://127.0.0.1:${redisPort}` };
   const { child, port } = await recordApp(storeDir, "store.ts", env, "/count");
   try {
-    for (const path of ["/todo/1", "/join", "/array"]) assert.equal((await fetch(`http://127.0.0.1:${port}${path}`)).status, 200);
+    for (const path of ["/todo/1", "/join", "/array"]) assert.equal((await request(port, path)).status, 200);
     stored = await captures(storeDir, 4);
   } finally {
     child.kill();
   }
-});
+}, { timeout: TEST_MS });
 
 after(() => {
   if (!hasDocker) return;
-  spawnSync("docker", ["rm", "-f", `${NAME}-pg`, `${NAME}-redis`], { stdio: "ignore" });
+  spawnSync("docker", ["rm", "-f", `${NAME}-pg`, `${NAME}-redis`], { stdio: "ignore", timeout: DOCKER_MS });
 });
 
-void test("pg results record the table and column of each field", { skip: SKIP }, () => {
+void test("pg results record the table and column of each field", { skip: SKIP, timeout: TEST_MS }, () => {
   const count = databaseResult(captureOf(stored, "GET /count").target, "SELECT count(*)");
   assert.deepEqual(count.origins, [
     { name: "n", table: null, column: null },
@@ -261,7 +313,7 @@ void test("pg results record the table and column of each field", { skip: SKIP }
   assert.ok(!all.includes("pg_catalog"), "the catalog query was recorded");
 });
 
-void test("seeded replay runs database and cache calls live", { skip: SKIP }, async () => {
+void test("seeded replay runs database and cache calls live", { skip: SKIP, timeout: TEST_MS }, async () => {
   const capture = captureOf(stored, "GET /todo/:id");
   const dir = tempDir("reproit-seeded-");
   const postgres = relay(join(dir, ".s.PGSQL.5432"), pgPort);
@@ -293,7 +345,7 @@ void test("seeded replay runs database and cache calls live", { skip: SKIP }, as
 // stores rows as canonical JSON with sorted keys, so replay must give the row
 // its recorded column order again, or the cache write differs from the
 // recording and plain replay fails.
-void test("replayed pg rows keep their column order", { skip: SKIP }, async () => {
+void test("replayed pg rows keep their column order", { skip: SKIP, timeout: TEST_MS }, async () => {
   const cli = join(target, "debug", `reproit${exe}`);
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
   const dir = projectWithApp(["pg", "redis"]);
@@ -310,7 +362,7 @@ void test("replayed pg rows keep their column order", { skip: SKIP }, async () =
     let statuses: number[] = [];
     for (let attempt = 0; attempt < 100 && statuses.length === 0; attempt += 1) {
       try {
-        for (const path of ["/products/1", "/products/2"]) statuses.push((await fetch(`http://127.0.0.1:${port}${path}`)).status);
+        for (const path of ["/products/1", "/products/2"]) statuses.push((await request(port, path)).status);
       } catch {
         statuses = [];
         await pause(100);
@@ -322,7 +374,7 @@ void test("replayed pg rows keep their column order", { skip: SKIP }, async () =
   } finally {
     child.kill();
   }
-  const result = spawnSync(cli, ["check", "--json", ...ids], { cwd: dir, encoding: "utf8" });
+  const result = runCli(cli, dir, ["check", "--json", ...ids]);
   const verdicts = JSON.parse(result.stdout) as { verdict: string; seeded: boolean }[];
   // Plain replay, not the seeded fallback, must give these verdicts.
   const plain = verdicts.map((v) => `${v.verdict} ${v.seeded ? "seeded" : "plain"}`).sort();
@@ -335,13 +387,13 @@ void test("replayed pg rows keep their column order", { skip: SKIP }, async () =
 // not ask for its turn, and each wait stalled. Here the six operations run
 // at the same time, and the recorded order is the reverse of the start
 // order, so the first five wait for one that starts later.
-void test("seeded turns do not use up the libuv pool", { skip: SKIP }, async () => {
+void test("seeded turns do not use up the libuv pool", { skip: SKIP, timeout: TEST_MS }, async () => {
   const dir = appDir("turns");
   const env = { REDIS_URL: `redis://127.0.0.1:${redisPort}` };
   const { child, port } = await recordApp(dir, "turns.ts", env, "/nothing");
   const names = ["a", "b", "c", "d", "e", "f"];
   try {
-    for (const name of names) assert.equal((await fetch(`http://127.0.0.1:${port}/${name}`)).status, 200);
+    for (const name of names) assert.equal((await request(port, `/${name}`)).status, 200);
     await captures(dir, names.length);
   } finally {
     child.kill();
@@ -376,7 +428,7 @@ void test("seeded turns do not use up the libuv pool", { skip: SKIP }, async () 
 // loaded host the replies came out of the database order, and the race did
 // not occur in any of the 20 runs until the runs learned the order
 // (decision 178).
-void test("seeded replay of a recorded race still fails", { skip: SKIP }, async () => {
+void test("seeded replay of a recorded race still fails", { skip: SKIP, timeout: TEST_MS }, async () => {
   const cli = join(target, "debug", `reproit${exe}`);
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
   const dir = projectWithApp(["pg", "redis"]);
@@ -392,7 +444,7 @@ void test("seeded replay of a recorded race still fails", { skip: SKIP }, async 
   try {
     for (let attempt = 0; attempt < 100; attempt += 1) {
       try {
-        await fetch(`http://127.0.0.1:${port}/ready`);
+        await request(port, "/ready");
         break;
       } catch {
         await pause(100);
@@ -401,7 +453,7 @@ void test("seeded replay of a recorded race still fails", { skip: SKIP }, async 
     const order = async (): Promise<number> => {
       const body = JSON.stringify({ id: 1, qty: 1 });
       const headers = { "content-type": "application/json" };
-      return (await fetch(`http://127.0.0.1:${port}/orders`, { method: "POST", headers, body })).status;
+      return (await request(port, "/orders", { method: "POST", headers, body })).status;
     };
     const statuses = await Promise.all(Array.from({ length: 8 }, order));
     // On a loaded host, an order can read the stock after three others took
@@ -417,7 +469,7 @@ void test("seeded replay of a recorded race still fails", { skip: SKIP }, async 
   } finally {
     child.kill();
   }
-  const result = spawnSync(cli, ["check", "--seeded", "--json", failure], { cwd: dir, encoding: "utf8" });
+  const result = runCli(cli, dir, ["check", "--seeded", "--json", failure]);
   const [verdict] = JSON.parse(result.stdout) as { verdict: string; seeded: boolean; detail: string }[];
   assert.equal(verdict?.verdict, "still_fails", result.stdout + result.stderr);
   assert.equal(verdict.seeded, true);
@@ -429,7 +481,7 @@ void test("seeded replay of a recorded race still fails", { skip: SKIP }, async 
 // recording, and `check` gave `incomplete (seeded)` on the code that
 // recorded the failure. The rule now masks the value inside JSON text too,
 // with the bytes that `JSON.stringify` of the masked row gives.
-void test("a field rule masks a value inside cached JSON text, and replay stays exact", { skip: SKIP }, async () => {
+void test("a field rule masks a value inside cached JSON text, and replay stays exact", { skip: SKIP, timeout: TEST_MS }, async () => {
   const cli = join(target, "debug", `reproit${exe}`);
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
   const dir = projectWithApp(["pg", "redis"]);
@@ -448,7 +500,7 @@ void test("a field rule masks a value inside cached JSON text, and replay stays 
     let statuses: number[] = [];
     for (let attempt = 0; attempt < 100 && statuses.length === 0; attempt += 1) {
       try {
-        for (const path of ["/mugs/1", "/mugs/1/label"]) statuses.push((await fetch(`http://127.0.0.1:${port}${path}`)).status);
+        for (const path of ["/mugs/1", "/mugs/1/label"]) statuses.push((await request(port, path)).status);
       } catch {
         statuses = [];
         await pause(100);
@@ -477,7 +529,7 @@ void test("a field rule masks a value inside cached JSON text, and replay stays 
   assert.equal(read?.result.ok, written, "the cached read holds the same mask as the write");
 
   const check = (...args: string[]): string => {
-    const result = spawnSync(cli, ["check", "--json", ...args, failure], { cwd: dir, encoding: "utf8" });
+    const result = runCli(cli, dir, ["check", "--json", ...args, failure]);
     const [verdict] = JSON.parse(result.stdout || "[]") as { verdict: string; seeded: boolean }[];
     assert.ok(verdict, result.stdout + result.stderr);
     return `${verdict.verdict} ${verdict.seeded ? "seeded" : "plain"}`;
@@ -496,7 +548,7 @@ void test("a field rule masks a value inside cached JSON text, and replay stays 
 // the fix. The key now comes from the parameter that `sku = $1` binds. The
 // fix adds an outbound call, which takes an answer, and changes the INSERT,
 // which moves replay to seeded mode.
-void test("a read by a key that it does not select is seeded, and the fix is proven", { skip: SKIP }, async () => {
+void test("a read by a key that it does not select is seeded, and the fix is proven", { skip: SKIP, timeout: TEST_MS }, async () => {
   const cli = join(target, "debug", `reproit${exe}`);
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
   const dir = projectWithApp(["pg"]);
@@ -513,7 +565,7 @@ void test("a read by a key that it does not select is seeded, and the fix is pro
   try {
     for (let attempt = 0; attempt < 100; attempt += 1) {
       try {
-        await fetch(`http://127.0.0.1:${port}/ready`);
+        await request(port, "/ready");
         break;
       } catch {
         await pause(100);
@@ -524,7 +576,7 @@ void test("a read by a key that it does not select is seeded, and the fix is pro
       "INSERT INTO catalog VALUES ('MUG-1', 'Mug', 1200) ON CONFLICT DO NOTHING");
     const body = JSON.stringify({ sku: "MUG-1", qty: 2 });
     const headers = { "content-type": "application/json" };
-    const status = (await fetch(`http://127.0.0.1:${port}/orders`, { method: "POST", headers, body })).status;
+    const status = (await request(port, "/orders", { method: "POST", headers, body })).status;
     assert.equal(status, 500);
     for (let attempt = 0; attempt < 200 && !failure; attempt += 1) {
       const files = existsSync(folder) ? readdirSync(folder) : [];
@@ -536,7 +588,7 @@ void test("a read by a key that it does not select is seeded, and the fix is pro
     child.kill();
   }
   const run = (...args: string[]): { status: number | null; out: string } => {
-    const result = spawnSync(cli, args, { cwd: dir, encoding: "utf8" });
+    const result = runCli(cli, dir, args);
     return { status: result.status, out: result.stdout + result.stderr };
   };
   // Before the fix, the seeded check fails again with the recorded error.
@@ -544,7 +596,7 @@ void test("a read by a key that it does not select is seeded, and the fix is pro
   assert.match(before.out, /still_fails \(seeded\)/, before.out);
   writeFileSync(join(dir, "fixed"), "");
   // The fix makes an outbound call that the capture does not hold.
-  const stopped = spawnSync(cli, ["check", "--json", failure], { cwd: dir, encoding: "utf8" });
+  const stopped = runCli(cli, dir, ["check", "--json", failure]);
   const shown = stopped.stdout + stopped.stderr;
   type Stopped = { verdict: string; stopped_at?: { kind: string; call_key: string } };
   const [verdict] = JSON.parse(stopped.stdout || "[]") as Stopped[];
@@ -567,7 +619,7 @@ void test("a read by a key that it does not select is seeded, and the fix is pro
 // app read `WHERE id = $1` with null. Seeded replay said `incomplete`,
 // because no seeded row had that key, although `id = NULL` matches no row.
 // So the fix could not be proven from the real capture (decision 186).
-void test("a prefix read by a null key does not make seeded replay incomplete", { skip: SKIP }, async () => {
+void test("a prefix read by a null key does not make seeded replay incomplete", { skip: SKIP, timeout: TEST_MS }, async () => {
   const cli = join(target, "debug", `reproit${exe}`);
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
   const dir = projectWithApp(["pg"]);
@@ -584,7 +636,7 @@ void test("a prefix read by a null key does not make seeded replay incomplete", 
   try {
     for (let attempt = 0; attempt < 100; attempt += 1) {
       try {
-        await fetch(`http://127.0.0.1:${port}/ready`);
+        await request(port, "/ready");
         break;
       } catch {
         await pause(100);
@@ -593,10 +645,10 @@ void test("a prefix read by a null key does not make seeded replay incomplete", 
     // The member comes from outside the app, as in production.
     docker("exec", `${NAME}-pg`, "psql", "-U", "reproit", "-d", "reproit", "-c",
       "INSERT INTO members VALUES (1, 'Ann') ON CONFLICT DO NOTHING");
-    assert.equal((await fetch(`http://127.0.0.1:${port}/members/does-not-matter`)).status, 404);
+    assert.equal((await request(port, "/members/does-not-matter")).status, 404);
     const body = JSON.stringify({ member_id: 1, cents: 1200, currency: "SEK" });
     const headers = { "content-type": "application/json" };
-    assert.equal((await fetch(`http://127.0.0.1:${port}/orders`, { method: "POST", headers, body })).status, 500);
+    assert.equal((await request(port, "/orders", { method: "POST", headers, body })).status, 500);
     for (let attempt = 0; attempt < 200 && !failure; attempt += 1) {
       const files = existsSync(folder) ? readdirSync(folder) : [];
       failure = files.find((f) => f.startsWith("f-") && f.endsWith(".json"))?.slice(0, -5) ?? "";
@@ -613,7 +665,7 @@ void test("a prefix read by a null key does not make seeded replay incomplete", 
   const byNull = reads.find((e) => e.call.sql?.startsWith("SELECT id, name FROM members") && e.call.params?.[0] === null);
   assert.ok(byNull, "the prefix holds the read by a null key");
   const run = (...args: string[]): { status: number | null; out: string } => {
-    const result = spawnSync(cli, args, { cwd: dir, encoding: "utf8" });
+    const result = runCli(cli, dir, args);
     return { status: result.status, out: result.stdout + result.stderr };
   };
   const before = run("check", "--seeded", failure);
