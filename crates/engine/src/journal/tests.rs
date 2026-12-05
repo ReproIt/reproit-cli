@@ -9,6 +9,7 @@ use super::*;
 use crate::buffer::{RecordSettings, Recorder, estimated_size};
 use crate::redact::Redactor;
 use crate::sink::{SPOOL_RETRY, Store, Uploader};
+use crate::test_support::crash_captures;
 use crate::test_support::http_input;
 use crate::test_support::keys;
 
@@ -311,8 +312,7 @@ fn the_journal_limit_holds_at_and_beyond_its_boundary() {
     let journal = Journal::create(dir.path(), &meta(), 32 << 20, &key(), None).unwrap();
     let length = std::fs::metadata(only_file(dir.path())).unwrap().len();
     assert_eq!(length, 32 << 20);
-    let half = journal.half_bytes();
-    assert_eq!(half, half_bytes(32 << 20));
+    let half = half_bytes(32 << 20);
     // The startup area takes a record that fills it exactly.
     journal.write_json(&vec![b' '; STARTUP_BYTES - 4 - FRAMED]);
     let bytes = contents(&only_file(dir.path()));
@@ -348,7 +348,7 @@ fn the_ring_keeps_the_older_half_and_drops_older_records() {
         input
     };
     // Fill well past two halves: the first operations are overwritten.
-    let count = 2 + 3 * journal.half_bytes() / 40_000;
+    let count = 2 + 3 * half_bytes(journal.view().unwrap().len()) / 40_000;
     for index in 2..count {
         let operation = id(&format!("h{index}"));
         begin(&journal, &operation, &request(index));
@@ -393,12 +393,15 @@ fn scan_reads_only_ended_journals_and_deletes_them() {
     let dir = tempfile::tempdir().unwrap();
     let journal = sample(dir.path());
     assert!(
-        scan(dir.path(), true, Some(&key())).is_empty(),
+        scan(dir.path(), true, Some(&key()), &mut |_| false).is_empty(),
         "a live journal is locked"
     );
-    assert_eq!(scan(dir.path(), false, Some(&key())).len(), 1);
+    assert_eq!(
+        scan(dir.path(), false, Some(&key()), &mut |_| false).len(),
+        1
+    );
     drop(journal);
-    let ended = scan(dir.path(), true, Some(&key()));
+    let ended = scan(dir.path(), true, Some(&key()), &mut |_| false);
     assert_eq!(ended.len(), 1);
     assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
 }
@@ -427,7 +430,10 @@ fn a_crash_loop_gives_one_capture_per_group_per_interval() {
         let recorder = recorder(&dir.path().join("r"));
         let reporter = CrashReporter::new(journals.clone(), recorder, Some(key()));
         assert_eq!(reporter.report_ended(), expected);
-        reporter.finish(std::time::Duration::from_secs(5));
+        reporter
+            .recorder
+            .uploader()
+            .drain(std::time::Duration::from_secs(5));
         let left = std::fs::read_dir(&journals).unwrap().flatten();
         let names: Vec<_> = left.map(|entry| entry.file_name()).collect();
         assert_eq!(names, ["crash-limit.json"], "the journal is deleted");
@@ -498,7 +504,7 @@ fn the_app_reports_memory_pressure_once_and_not_again_as_a_crash() {
     write("memory.current", "100\n");
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
     let wait = move |poll| stopped.recv_timeout(poll).ok();
-    let watch = recorder.watch_memory_of(Cgroup::at(group.path()), wait);
+    let watch = recorder.watch_memory_of(Cgroup(group.path().to_path_buf()), wait);
     let captures = dir.path().join("r/sink/captures");
     let count = || std::fs::read_dir(&captures).map_or(0, Iterator::count);
     for reading in ["950", "990", "899", "100"] {

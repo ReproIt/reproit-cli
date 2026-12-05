@@ -277,7 +277,8 @@ mod tests {
         );
         let journal = recorder.journal().unwrap();
         let view = journal.view().unwrap();
-        let recovered = journal::read(&view, Some(journal.key())).unwrap();
+        let recovered =
+            journal::read(&view, Some(&recorder.journal_spec.as_ref().unwrap().3)).unwrap();
         assert_eq!(recovered.startup.unwrap().effects.len(), 1);
         let unfinished: Vec<_> = recovered
             .unfinished

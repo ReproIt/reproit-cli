@@ -29,7 +29,7 @@ impl Seal {
     }
 
     pub fn seal(&self, plain: &[u8]) -> Result<Vec<u8>, SinkError> {
-        age::encrypt(&self.0, plain).map_err(|error| SinkError::Seal(error.to_string()))
+        age::encrypt(&self.0, plain).map_err(|error| SinkError::Failed(error.to_string()))
     }
 }
 
@@ -40,7 +40,7 @@ impl Opener {
 
     pub fn parse(text: Option<&str>) -> Result<Opener, SinkError> {
         let text = text.filter(|text| !text.trim().is_empty()).ok_or_else(|| {
-            SinkError::Seal(format!(
+            SinkError::Failed(format!(
                 "{PRIVATE_KEY} is not set. Captures in the sink are sealed: set it to the \
                  private key that `reproit init` printed"
             ))
@@ -48,12 +48,12 @@ impl Opener {
         let keys: Vec<&str> = text.split_whitespace().collect();
         if keys.len() > MAX_KEYS {
             let why = format!("{PRIVATE_KEY} holds more than {MAX_KEYS} keys");
-            return Err(SinkError::Seal(why));
+            return Err(SinkError::Failed(why));
         }
         let parse = |(at, key): (usize, &&str)| {
             Identity::from_str(key).map_err(|_| {
                 let (at, all) = (at + 1, keys.len());
-                SinkError::Seal(format!(
+                SinkError::Failed(format!(
                     "{PRIVATE_KEY}: key {at} of {all} is not an age private key"
                 ))
             })
@@ -72,7 +72,7 @@ impl Opener {
             }
         }
         opened.map_err(|error| {
-            SinkError::Seal(format!(
+            SinkError::Failed(format!(
                 "cannot open it with {PRIVATE_KEY} ({error}). The key must match {PUBLIC_KEY}"
             ))
         })

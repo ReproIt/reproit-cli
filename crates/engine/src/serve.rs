@@ -267,12 +267,6 @@ impl Divergence {
     }
 }
 
-impl From<&str> for Divergence {
-    fn from(reason: &str) -> Divergence {
-        Divergence::text(reason)
-    }
-}
-
 /// The calls that had no recording, in order. Only the first few are kept,
 /// because an app that catches the error can make many more calls.
 #[derive(Default)]

@@ -26,13 +26,6 @@ impl<T> VirtualTimers<T> {
 }
 
 #[cfg(test)]
-impl<T> VirtualTimers<T> {
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -45,6 +38,6 @@ mod tests {
         timers.push(op, 4, "middle");
         let order: Vec<_> = std::iter::from_fn(|| timers.pop_next()).collect();
         assert_eq!(order, ["early", "middle", "late"]);
-        assert!(timers.is_empty());
+        assert!(timers.pop_next().is_none());
     }
 }

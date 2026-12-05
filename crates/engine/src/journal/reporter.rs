@@ -11,7 +11,7 @@ use std::time::Duration;
 use reproit_record::{Capture, CrashSource, ErrorIdentity, OperationId};
 
 use super::seal::JournalKey;
-use super::{HowEnded, Memory, Record, Recovered, crash_captures_with, scan, scan_with};
+use super::{HowEnded, Memory, Record, Recovered, crash_captures_with, scan};
 use crate::buffer::{Recorder, now_ms};
 use crate::crash_limit::{CrashLimit, SEALED_GROUP};
 use crate::memory::{self, Cgroup, Pressure};
@@ -92,7 +92,7 @@ impl<R: Borrow<Recorder>> CrashReporter<R> {
                 .count();
             true
         };
-        let found = scan_with(&self.dir, true, self.key.as_ref(), &mut sealed_away);
+        let found = scan(&self.dir, true, self.key.as_ref(), &mut sealed_away);
         // A clean journal gives no capture: it was not read past its header.
         // A pressure report of the ended process left a mark in its journal.
         for (_, recovered) in found {
@@ -111,7 +111,7 @@ impl<R: Borrow<Recorder>> CrashReporter<R> {
     /// before the capture is on disk loses the capture and the crash.
     pub fn report_pressure(&mut self, memory: Memory) -> usize {
         let (mut queued, recorder) = (0, self.recorder.borrow());
-        for (path, mut recovered) in scan(&self.dir, false, self.key.as_ref()) {
+        for (path, mut recovered) in scan(&self.dir, false, self.key.as_ref(), &mut |_| false) {
             recovered.meta.memory_limit_bytes = memory.limit_bytes;
             let reported = self.reported.entry(path).or_default();
             (recovered.unfinished).retain(|item| reported.insert(item.operation.id.clone()));
@@ -128,12 +128,6 @@ impl<R: Borrow<Recorder>> CrashReporter<R> {
             }
         }
         queued
-    }
-
-    /// Waits at most `limit` for the queued uploads, then spools the rest.
-    #[cfg(test)]
-    pub(crate) fn finish(self, limit: Duration) {
-        self.recorder.borrow().uploader().drain(limit);
     }
 
     /// The captures that the crash limit admits. `limited` counts the others.
