@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { format } from "node:util";
 
 import { fits, probe } from "../drift.ts";
-import { appPlace, current } from "../mode.ts";
+import { appPlace, current, guarded } from "../mode.ts";
 
 const MESSAGE_CHARS = 1_000;
 /** pino's numeric level of `error`. `fatal` is 60. */
@@ -39,15 +39,6 @@ export function noteLog(message: () => string): void {
     // The log is not noted. The app is not affected.
   } finally {
     noting = false;
-  }
-}
-
-/** Runs a hook's check. A fault in it must never reach the app. */
-function safely(work: () => void): void {
-  try {
-    work();
-  } catch {
-    // The log is not noted. The app is not affected.
   }
 }
 
@@ -83,7 +74,7 @@ function installPino(require: NodeJS.Require): void {
   const realWrite = writeSym && prototype?.[writeSym];
   if (!fits(require, "pino", { "prototype[symbols.writeSym]": realWrite }, false) || !writeSym || !prototype) return;
   prototype[writeSym] = function write(this: unknown, ...args: unknown[]): unknown {
-    safely(() => {
+    guarded(() => {
       const [object, message, level] = args;
       if (typeof level === "number" && level >= PINO_ERROR) noteLog(() => pinoMessage(object, message));
     });
@@ -121,7 +112,7 @@ function installWinston(require: NodeJS.Require): void {
   const realWrite = prototype?.write;
   if (!fits(require, "winston", { "Logger.prototype.write": realWrite }, false) || !prototype) return;
   prototype.write = function write(this: { levels?: Record<string, unknown> }, ...args: unknown[]): unknown {
-    safely(() => {
+    guarded(() => {
       const info = args[0] as WinstonInfo | null;
       if (info && typeof info === "object" && winstonError(this.levels, info)) {
         noteLog(() => (typeof info.message === "string" ? info.message : format(info.message ?? "")));
@@ -132,7 +123,7 @@ function installWinston(require: NodeJS.Require): void {
 }
 
 export function install(require: NodeJS.Require): void {
-  safely(installConsole);
-  safely(() => installPino(require));
-  safely(() => installWinston(require));
+  guarded(installConsole);
+  guarded(() => installPino(require));
+  guarded(() => installWinston(require));
 }

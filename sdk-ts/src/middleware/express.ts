@@ -9,7 +9,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { fits, probe } from "../drift.ts";
-import { deferredBody, rawBody, type RawOutcome } from "../engine.ts";
 import {
   beginUnsampled,
   currentMode,
@@ -19,12 +18,11 @@ import {
   newContext,
   nextHttpId,
   noteError,
-  type OpContext,
   operations,
   sampleRequest,
 } from "../mode.ts";
 import { OPERATION_HEADER, NAME_HEADER, reportOutcome } from "../serve.ts";
-import { type HttpInput, journalBegin } from "./begin.ts";
+import { httpInput, httpOutcome, journalBegin, watchBody } from "./begin.ts";
 
 interface ExpressRequest extends IncomingMessage {
   route?: { path?: string };
@@ -33,17 +31,6 @@ interface ExpressRequest extends IncomingMessage {
 }
 
 type Next = (error?: unknown) => void;
-
-/** Watches the request stream: every chunk the HTTP parser pushes. */
-function watchBody(request: IncomingMessage): Buffer[] {
-  const chunks: Buffer[] = [];
-  const push = request.push.bind(request);
-  request.push = ((chunk: unknown, encoding?: BufferEncoding) => {
-    if (chunk !== null && chunk !== undefined) chunks.push(Buffer.from(chunk as Uint8Array));
-    return push(chunk, encoding);
-  }) as typeof request.push;
-  return chunks;
-}
 
 /** Watches the response: every chunk the app writes. */
 /** Keeps the bytes the app sends. An event stream keeps none: it can run for
@@ -73,22 +60,6 @@ function routeName(request: ExpressRequest): string {
   return `${request.method ?? "GET"} ${path}`;
 }
 
-function headerPairs(headers: Record<string, unknown>): [string, string][] {
-  return Object.entries(headers)
-    .filter(([, value]) => value !== undefined)
-    .map(([name, value]) => [name.toLowerCase(), Array.isArray(value) ? value.join(", ") : String(value)]);
-}
-
-/** The outcome. In record mode the body bytes go to the engine as a buffer;
- * in replay they go back to the dispatcher inline. */
-function outcomeOf(context: OpContext, response: ServerResponse, sent: Buffer, inline: boolean): RawOutcome {
-  const headers = headerPairs(response.getHeaders());
-  const contentType = headers.find(([name]) => name === "content-type")?.[1];
-  const status = response.statusCode;
-  const body = inline ? rawBody(sent, contentType) : deferredBody(contentType);
-  return { status, headers, body, error: failureFor(context, status) };
-}
-
 export function express(): (request: ExpressRequest, response: ServerResponse, next: Next) => void {
   return function reproit(request, response, next): void {
     const mode = currentMode();
@@ -100,16 +71,19 @@ export function express(): (request: ExpressRequest, response: ServerResponse, n
     const context = newContext(id, name);
     const received = mode === "record" ? watchBody(request) : [];
     // Headers are read once, for the journal and for the finished operation.
-    const begun = mode === "record" ? httpInput(request) : null;
+    const path = request.originalUrl ?? request.url ?? "/";
+    const begun = mode === "record" ? httpInput(request.method ?? "GET", path, request.headers) : null;
     if (begun) journalBegin(context, begun, request, received);
     const sent = watchResponse(response);
     response.once("finish", () => {
       context.handled = request.route !== undefined;
       if (mode === "record") context.name = routeName(request);
       const sentBytes = Buffer.concat(sent);
-      const outcome = outcomeOf(context, response, sentBytes, mode === "replay");
+      const outcome = httpOutcome(context, response, sentBytes, mode === "replay");
       if (mode === "replay") return reportOutcome(id, outcome, context.handled);
-      const input = { kind: "http", input: begun ?? httpInput(request) };
+      // Record mode made the input when the request arrived.
+      if (!begun) return;
+      const input = { kind: "http", input: begun };
       finishOperation(context, input, outcome, Buffer.concat(received), sentBytes);
     });
     operations.run(context, () => next());
@@ -140,17 +114,6 @@ function notSampled(request: ExpressRequest, response: ServerResponse, next: Nex
     });
   });
   operations.run(context, () => next());
-}
-
-function httpInput(request: ExpressRequest): HttpInput {
-  const headers = headerPairs(request.headers);
-  const contentType = headers.find(([name]) => name === "content-type")?.[1];
-  return {
-    method: request.method ?? "GET",
-    path: request.originalUrl ?? request.url ?? "/",
-    headers,
-    body: deferredBody(contentType),
-  };
 }
 
 type Patchable = { prototype?: Record<string, unknown> };

@@ -10,7 +10,7 @@ import { duplexPair } from "node:stream";
 import { bodyBytes, type Body, EMPTY_BODY, native, type RawOutcome, SDK_VERSION } from "./engine.ts";
 import { runJob } from "./hooks/task.ts";
 import { realHttp } from "./hooks/http.ts";
-import { currentMode, finishStartup, newContext } from "./mode.ts";
+import { currentMode, finishStartup, newContext, real } from "./mode.ts";
 
 export const OPERATION_HEADER = "x-reproit-operation";
 export const NAME_HEADER = "x-reproit-name";
@@ -73,18 +73,15 @@ async function runHttp(server: http.Server, operation: RunOperation): Promise<Re
   });
   const fallback = new Promise<Replayed>((resolve) =>
     setImmediate(() => {
-      const timer = setTimeoutReal(() => {
+      const timer = real.setTimeout(() => {
         const outcome: RawOutcome = { status: response.status, headers: response.headers, body: EMPTY_BODY, error: null };
         resolve({ outcome, handled: response.status !== 404 });
       }, OUTCOME_WAIT_MS);
-      void reported.then(() => clearTimeoutReal(timer));
+      void reported.then(() => real.clearTimeout(timer));
     }),
   );
   return Promise.race([reported, fallback]);
 }
-
-const setTimeoutReal = globalThis.setTimeout;
-const clearTimeoutReal = globalThis.clearTimeout;
 
 async function runOperation(server: http.Server, operation: RunOperation): Promise<Replayed> {
   const { kind, input } = operation.input;
@@ -92,6 +89,12 @@ async function runOperation(server: http.Server, operation: RunOperation): Promi
   if (kind === "job") return runJob(newContext(operation.id, operation.name), operation.name, input.message ?? null);
   const error = { error_type: "unsupported_operation", frame: "", route: operation.name, message: "" };
   return { outcome: { status: 500, headers: [], body: EMPTY_BODY, error }, handled: false };
+}
+
+/** Replay fails closed: a fault in it ends the process. */
+function replayFailed(error: unknown): void {
+  console.error("reproit: replay failed:", error);
+  process.exit(70);
 }
 
 /** Runs each operation the CLI starts without waiting for the earlier ones,
@@ -102,17 +105,13 @@ async function replayLoop(server: http.Server): Promise<void> {
   // An uncaught error ends the app while a worker thread still waits for the
   // next operation, and Node.js waits for that thread at exit.
   process.once("exit", () => native.closeControl());
-  const fail = (error: unknown): void => {
-    console.error("reproit: replay failed:", error);
-    process.exit(70);
-  };
   for (;;) {
     const json = await native.nextOperation();
     if (json === null) break;
     const operation = JSON.parse(json) as RunOperation;
     runOperation(server, operation).then(({ outcome, handled }) => {
       native.sendOutcome(operation.id, JSON.stringify(outcome), handled);
-    }, fail).catch(fail);
+    }, replayFailed).catch(replayFailed);
   }
   process.exit(0);
 }
@@ -136,10 +135,7 @@ export function install(): void {
     process.nextTick(() => {
       if (callback) callback();
       this.emit("listening");
-      replayLoop(this).catch((error: unknown) => {
-        console.error("reproit: replay failed:", error);
-        process.exit(70);
-      });
+      replayLoop(this).catch(replayFailed);
     });
     return this;
   };
