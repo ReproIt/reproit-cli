@@ -3,7 +3,13 @@
 # same load against the app in off mode and in record mode, in 10
 # interleaved rounds by default, and gates on the median p99 of each mode.
 #
-#   examples/bench.sh todo-axum|todo-express [ROUNDS] [REQUESTS] [CONCURRENCY] [RATE]
+#   examples/bench.sh todo-axum|todo-express|bench-fastify [ROUNDS] [REQUESTS] [CONCURRENCY] [RATE]
+#
+# bench-fastify is the Node.js CPU gate: a Fastify checkout with Postgres,
+# Redis, and two outbound HTTP calls per request, at sample 1.0. Record mode
+# may add at most CPU_GATE_US (150) of median CPU per request over off mode.
+# Its load script (load.mjs) takes no RATE, and its p99 is reported, not
+# gated. It needs only Postgres and Redis on loopback ports.
 #
 # With RATE (requests per second) the load is open-loop; see bench.mjs.
 # BENCH_ROUTE=/health (an env variable) loads one GET route only.
@@ -23,7 +29,7 @@
 # is not quiet exits 3 and gives no result.
 set -euo pipefail
 
-APP="${1:?usage: bench.sh todo-axum|todo-express [ROUNDS] [REQUESTS] [CONCURRENCY]}"
+APP="${1:?usage: bench.sh todo-axum|todo-express|bench-fastify [ROUNDS] [REQUESTS] [CONCURRENCY]}"
 ROUNDS="${2:-10}"
 REQUESTS="${3:-4000}"
 CONCURRENCY="${4:-8}"
@@ -67,10 +73,15 @@ source "$DIR/acceptance-app.sh"
 source "$EXAMPLES/test-key.sh"
 trap 'stop_app; restore_configs; rm -rf "${WORK:?}"' EXIT
 
-"$EXAMPLES/services/dev" >/dev/null
-eval "$("$EXAMPLES/services/dev" env)"
-curl -s -o /dev/null --aws-sigv4 "aws:amz:$AWS_REGION:s3" \
-  --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" -X PUT "$S3_ENDPOINT/captures"
+LOAD="${LOAD:-$EXAMPLES/bench.mjs}"
+if declare -F start_services >/dev/null; then
+  start_services
+else
+  "$EXAMPLES/services/dev" >/dev/null
+  eval "$("$EXAMPLES/services/dev" env)"
+  curl -s -o /dev/null --aws-sigv4 "aws:amz:$AWS_REGION:s3" \
+    --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" -X PUT "$S3_ENDPOINT/captures"
+fi
 (cd "$ROOT" && cargo build -q -p reproit-cli)
 seal_config "$DIR/reproit.toml"
 cd "$DIR"
@@ -111,7 +122,7 @@ for round in $(seq 1 "$ROUNDS"); do
     [ "$mode" = off ] && app_mode="off"
     RELEASE=1 start_app "$app_mode" "$PORT"
     before="$(cpu_ms "$APP_PID")"
-    node "$EXAMPLES/bench.mjs" "http://127.0.0.1:$PORT" "$REQUESTS" "$CONCURRENCY" "$RATE" > "$WORK/$mode-$round.load"
+    node "$LOAD" "http://127.0.0.1:$PORT" "$REQUESTS" "$CONCURRENCY" "$RATE" > "$WORK/$mode-$round.load"
     used="$(( $(cpu_ms "$APP_PID") - before ))"
     stop_app
     jq -c --argjson cpu "$(( used * 1000 / REQUESTS ))" '. + {cpu_us: $cpu}' "$WORK/$mode-$round.load" \
@@ -134,6 +145,12 @@ echo "median CPU per request: off $(median off cpu_us) us, record $(median recor
 for mode in "${MODES[@]}"; do
   echo "median $mode: $(median "$mode" rps) requests/s, CPU $(median "$mode" cpu_us) us, p99 $(median "$mode" p99) ms"
 done
-jq -n -e --argjson added "$ADDED" --argjson target "$TARGET_PERCENT" '$added <= $target' >/dev/null \
-  || fail "record mode adds ${ADDED}% to p99 latency"
+if [ -n "${CPU_GATE_US:-}" ]; then
+  CPU_ADDED="$(( $(median record cpu_us) - $(median off cpu_us) ))"
+  echo "median CPU added by record mode: ${CPU_ADDED} us per request (gate <= ${CPU_GATE_US} us)"
+  (( CPU_ADDED <= CPU_GATE_US )) || fail "record mode adds ${CPU_ADDED} us of CPU per request"
+else
+  jq -n -e --argjson added "$ADDED" --argjson target "$TARGET_PERCENT" '$added <= $target' \
+    >/dev/null || fail "record mode adds ${ADDED}% to p99 latency"
+fi
 echo "bench: record-mode overhead is within the target for $APP"

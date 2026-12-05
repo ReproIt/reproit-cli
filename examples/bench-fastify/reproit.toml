@@ -1,0 +1,13 @@
+[app]
+start = "node src/server.ts"
+port = 8080
+
+# examples/bench.sh adds the public key. Captures stay in this folder.
+[sink]
+url = ".reproit/captures"
+
+[redact]
+fields = ["$.email"]
+
+[record]
+sample = 1.0
