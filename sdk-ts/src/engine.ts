@@ -104,6 +104,8 @@ export interface Call {
 }
 
 export function captureBody(bytes: Uint8Array, contentType: string | undefined): Body {
+  // As `Body::capture` gives it, without a call into the addon.
+  if (bytes.length === 0) return { encoding: "empty" };
   return JSON.parse(native.captureBody(Buffer.from(bytes), contentType ?? null)) as Body;
 }
 
