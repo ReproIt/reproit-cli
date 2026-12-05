@@ -3951,3 +3951,18 @@ for each.
       one that prints it and never ends fails it in 123 s with "timed out
       after 120000 ms". The kill also closes the test side of the server
       stdout pipe, so the pipe cannot keep the test process alive.
+    - **`init` tests never read the real stdin.** On Windows a test process
+      with a console has a terminal as stdin, so
+      `init_writes_no_start_when_the_project_names_none` waited in `ask` for
+      the sink. `init::run` now takes a `Prompt` (`Terminal` or `Never`),
+      which `main` sets once from `stdin().is_terminal()`. The redact
+      question, the sink question, and the Rust edit confirmation each ask
+      through it. A real user sees the same questions in the same cases.
+      Unit tests pass `Prompt::Never`. The integration tests run the binary
+      with `output()`, which gives it a null stdin, so they never had a
+      terminal. Proof on the Mac with a pseudo-terminal as stdin
+      (`script`): the old test waited until the 80 s limit, and the new
+      tests pass. New test: `without_a_terminal_the_edits_are_not_applied`.
+      The Windows build cannot be compiled on the Mac (aws-lc-sys needs
+      MSVC). The change has no platform code: `Prompt::of_stdin` uses the
+      same `IsTerminal` call as before, and the tests no longer call it.

@@ -154,7 +154,7 @@ fn main() {
 }
 "#;
 
-pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
+pub fn run(args: &Args, json: bool, prompt: Prompt) -> Result<ExitCode, CliError> {
     if args.check {
         return coverage::run(&args.dir, json);
     }
@@ -164,11 +164,11 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let dir = &args.dir;
     let manifest = dir.join("Cargo.toml");
     if manifest.is_file()
-        && let Some(code) = rust_edits::run(args, &read(&manifest)?, json)?
+        && let Some(code) = rust_edits::run(args, &read(&manifest)?, json, prompt)?
     {
         return Ok(code);
     }
-    let fields = redact_fields(&args.redact, !args.yes)?;
+    let fields = redact_fields(&args.redact, !args.yes, prompt)?;
     let (start, mut written, mut notes) = if manifest.is_file() {
         init_rust(dir, &read(&manifest)?, &fields)?
     } else if dir.join("package.json").is_file() {
@@ -179,7 +179,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     };
     written.extend(ignore_local_store(dir)?);
     let path = dir.join(FILE_NAME);
-    let private_key = add_key(&path, ask_sink(args, &path).as_deref())?;
+    let private_key = add_key(&path, ask_sink(args, &path, prompt).as_deref())?;
     // The mask key goes with a new key pair, so a second run keeps the masks.
     let mask_key = private_key.as_ref().map(|_| new_mask_key()).transpose()?;
     // An existing reproit.toml is the user's, with its own start command.
@@ -279,23 +279,52 @@ fn finish(
     ExitCode::from(u8::from(failed))
 }
 
-/// Prints `question` and reads one line from the terminal.
-pub(crate) fn ask(question: &str) -> Result<String, CliError> {
-    print!("{question}");
-    let _ = std::io::stdout().flush();
-    let mut line = String::new();
-    let read = std::io::stdin().lock().read_line(&mut line);
-    read.map_err(|e| CliError::io("stdin", &e))?;
-    Ok(line)
+/// Whether init can ask a person. `main` decides it once from stdin. Tests
+/// pass `Never`: on Windows a test process with a console has a terminal as
+/// stdin, and init waited there for an answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prompt {
+    Terminal,
+    Never,
+}
+
+impl Prompt {
+    pub fn of_stdin() -> Prompt {
+        if std::io::stdin().is_terminal() {
+            Prompt::Terminal
+        } else {
+            Prompt::Never
+        }
+    }
+
+    /// Prints `question` and reads one line from the terminal. `None` when
+    /// there is no one to ask.
+    pub(crate) fn ask(self, question: &str) -> Option<Result<String, CliError>> {
+        (self == Prompt::Terminal).then(|| {
+            print!("{question}");
+            let _ = std::io::stdout().flush();
+            let mut line = String::new();
+            let read = std::io::stdin().lock().read_line(&mut line);
+            read.map_err(|e| CliError::io("stdin", &e))?;
+            Ok(line)
+        })
+    }
 }
 
 /// The defaults and the given rules. A rule list that replaced the defaults
 /// dropped `$.token`, and live tokens were stored (step 13 trial).
-fn redact_fields(given: &[String], ask_more: bool) -> Result<Vec<String>, CliError> {
+fn redact_fields(
+    given: &[String],
+    ask_more: bool,
+    prompt: Prompt,
+) -> Result<Vec<String>, CliError> {
     let mut more = given.to_vec();
-    if more.is_empty() && ask_more && std::io::stdin().is_terminal() {
-        let defaults = DEFAULT_FIELDS.join(", ");
-        let line = ask(&format!("More body fields to redact, besides {defaults}: "));
+    let defaults = DEFAULT_FIELDS.join(", ");
+    let question = format!("More body fields to redact, besides {defaults}: ");
+    if more.is_empty()
+        && ask_more
+        && let Some(line) = prompt.ask(&question)
+    {
         let line = line.unwrap_or_default();
         let parts = line.split([',', ' ']);
         more = parts.filter(|f| !f.is_empty()).map(str::to_owned).collect();
@@ -622,16 +651,16 @@ fn sink_table(path: &Path) -> Result<Option<toml::Value>, String> {
 
 /// The `--sink` URL, or the answer on a terminal when reproit.toml sets no
 /// sink URL yet. `None` keeps captures in `.reproit/`.
-fn ask_sink(args: &Args, path: &Path) -> Option<String> {
+fn ask_sink(args: &Args, path: &Path, prompt: Prompt) -> Option<String> {
     let sink = sink_table(path).ok().flatten();
     let has_url = sink.is_some_and(|sink| sink.get("url").is_some());
-    if args.sink.is_some() || args.yes || has_url || !std::io::stdin().is_terminal() {
+    if args.sink.is_some() || args.yes || has_url {
         return args.sink.clone();
     }
-    let line = ask(
+    let line = prompt.ask(
         "Where do captures go? s3://bucket/prefix, gs://bucket/prefix, \
          azure://account/container/prefix, or a directory. Empty keeps them in .reproit/: ",
-    );
+    )?;
     Some(line.unwrap_or_default().trim().to_owned()).filter(|url| !url.is_empty())
 }
 
@@ -731,6 +760,9 @@ mod tests {
         assert_eq!(node_entry(dir.path(), &neither, None), None);
     }
 
+    /// Regression (decision 211): on Windows this test read the real stdin,
+    /// which a console makes a terminal, and waited in `ask`. With
+    /// `Prompt::Never` and `yes: false`, init asks nothing.
     #[test]
     fn init_writes_no_start_when_the_project_names_none() {
         let dir = tempfile::tempdir().unwrap();
@@ -745,7 +777,7 @@ mod tests {
             sink: None,
             rotate_key: false,
         };
-        assert_eq!(run(&args, true).unwrap(), ExitCode::SUCCESS);
+        assert_eq!(run(&args, true, Prompt::Never).unwrap(), ExitCode::SUCCESS);
         let config = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
         assert!(
             config.starts_with("[app]\n\n# Where captures go."),
@@ -802,10 +834,13 @@ mod tests {
     fn redact_rules_add_to_the_defaults() {
         let given = ["$.phone".to_owned(), "$.email".to_owned()];
         assert_eq!(
-            redact_fields(&given, false).unwrap(),
+            redact_fields(&given, false, Prompt::Never).unwrap(),
             ["$.email", "$.password", "$.token", "$.phone"]
         );
-        assert!(redact_fields(&["email".to_owned()], false).is_err());
+        assert!(redact_fields(&["email".to_owned()], false, Prompt::Never).is_err());
+        // With no one to ask, the defaults stay, and stdin is never read.
+        let defaults = redact_fields(&[], true, Prompt::Never).unwrap();
+        assert_eq!(defaults, DEFAULT_FIELDS);
     }
 
     /// Runs init on a project with `dependencies` and `server.js`, and

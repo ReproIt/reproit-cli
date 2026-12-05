@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::File;
-use std::io::{IsTerminal, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::app::wait_up_to;
 use crate::commands::coverage;
 use crate::commands::init::{
-    Args, BUILD_RS, RUST_BANNED_TYPES, RUST_BANS, ask, bans, clippy_toml, has_dependency, write,
+    Args, BUILD_RS, Prompt, RUST_BANNED_TYPES, RUST_BANS, bans, clippy_toml, has_dependency, write,
 };
 use crate::error::CliError;
 
@@ -67,7 +67,12 @@ struct Report {
 
 /// Makes the edits and asks before it applies them. `Some` stops init with
 /// that exit code: a dry run, or edits that were not applied.
-pub fn run(args: &Args, manifest: &str, json: bool) -> Result<Option<ExitCode>, CliError> {
+pub fn run(
+    args: &Args,
+    manifest: &str,
+    json: bool,
+    prompt: Prompt,
+) -> Result<Option<ExitCode>, CliError> {
     let (dir, dry_run) = (args.dir.as_path(), args.dry_run);
     let work = tempfile::tempdir().map_err(|e| CliError::io("temporary directory", &e))?;
     // A workspace member inherits from the root manifest and can name other
@@ -98,7 +103,7 @@ pub fn run(args: &Args, manifest: &str, json: bool) -> Result<Option<ExitCode>, 
         out(&diff);
     }
     notes.iter().chain(&unfixed).for_each(|line| out(line));
-    let apply = !changed.is_empty() && !dry_run && (args.yes || confirm(&out)?);
+    let apply = !changed.is_empty() && !dry_run && (args.yes || confirm(&out, prompt)?);
     if apply {
         for rel in &changed {
             let target = dir.join(rel);
@@ -120,13 +125,12 @@ pub fn run(args: &Args, manifest: &str, json: bool) -> Result<Option<ExitCode>, 
 }
 
 /// Asks on a terminal. Without one, it changes nothing and says how to apply.
-fn confirm(out: &impl Fn(&str)) -> Result<bool, CliError> {
-    if !std::io::stdin().is_terminal() {
+fn confirm(out: &impl Fn(&str), prompt: Prompt) -> Result<bool, CliError> {
+    let Some(answer) = prompt.ask("Apply these changes? [y/N] ") else {
         out("Nothing changed: no terminal to confirm. Run reproit init --yes to apply.");
         return Ok(false);
-    }
-    let answer = ask("Apply these changes? [y/N] ")?;
-    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
+    };
+    Ok(matches!(answer?.trim(), "y" | "Y" | "yes"))
 }
 
 /// The workspace root of the project at `dir`, and the path of `dir` in it.
@@ -689,6 +693,18 @@ mod tests {
 
     fn edited(text: &str, found: &[(&str, &str)]) -> String {
         apply(text, file_edits(text, &spans(text, found)))
+    }
+
+    /// With no one to ask, nothing is applied and init says how to apply.
+    #[test]
+    fn without_a_terminal_the_edits_are_not_applied() {
+        let said = std::cell::RefCell::new(Vec::new());
+        let out = |line: &str| said.borrow_mut().push(line.to_owned());
+        assert!(!confirm(&out, Prompt::Never).unwrap());
+        assert_eq!(
+            said.into_inner(),
+            ["Nothing changed: no terminal to confirm. Run reproit init --yes to apply."]
+        );
     }
 
     #[test]

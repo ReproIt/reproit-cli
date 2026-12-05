@@ -918,6 +918,9 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
   the object with the new private key, because `REPROIT_PRIVATE_KEY` can
   still hold the key of another project. `--check` opens it with
   `REPROIT_PRIVATE_KEY`. It sets or prints the lifecycle rule.
+- **Questions:** `init` decides once, at start, whether stdin is a
+  terminal. Each question (more redact rules, the sink, the Rust edits) takes
+  that answer as a parameter, so a test never reads the real stdin.
 - **Coverage check:** `init` ends with a check of the lockfile. It lists
   each direct runtime dependency as hooked, hooked outside the tested
   versions (a warning), or not hooked. It lists up to 50 file reads in the
