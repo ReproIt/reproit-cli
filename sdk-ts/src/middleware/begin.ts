@@ -15,7 +15,9 @@ export interface HttpInput {
 
 /** Journals the request when it arrives, and again with its body once the
  * body is read, so a crash in the handler keeps the input. `received` fills
- * with the body chunks as the server reads them. */
+ * with the body chunks as the server reads them. The second record has no
+ * headers: the journal reader keeps those of the first, and redacting them
+ * twice cost about 10 us per request (decision 209). */
 export function journalBegin(
   context: OpContext,
   input: HttpInput,
@@ -26,6 +28,6 @@ export function journalBegin(
   request.once("end", () => {
     if (received.length === 0) return;
     const body = { ...input.body, raw: Buffer.concat(received).toString("base64") };
-    journalInput(context, { kind: "http", input: { ...input, body } });
+    journalInput(context, { kind: "http", input: { ...input, headers: [], body } });
   });
 }

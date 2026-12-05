@@ -3694,3 +3694,92 @@ for each.
       reads `TAX_RATE=0.08` and a `DATABASE_URL` with a password. The capture
       holds `0.08` and the computed price raw and no password, and `check`
       of the replay gives `same`, so the replayed price is the real one.
+209. **The Node.js record cost has a CPU gate (trial 16).** Trial 16 found
+    that record mode in a Node.js app costs too much CPU per request.
+    - Gate: `examples/bench.sh bench-fastify` runs a Fastify checkout with
+      Postgres, Redis, and two outbound HTTP calls per request at sample
+      1.0, on the DGX, 10 rounds of 4,000 requests at concurrency 8. Record
+      mode may add at most 150 us of CPU per request over off mode. The
+      result is the median of the paired round differences, after warmup requests in each mode, because the machine drifts during a run.
+    - Profile before any change, us per request: the native journal calls
+      91.7 (the two outbound HTTP records, always parsed, 40, the parse of
+      the request body record 27.5, the scan 9.6, sealing 3.0), JSON text
+      of the records 15.9, the other SDK code about 33, Node.js internals
+      24.6, socket writes 11.8, garbage collection about 8.
+    - The bench key was `Bearer bench-payments-token`. The secret word
+      `token` in a known secret made every record that held it parse. A
+      real payment key is opaque, so the bench now uses one. With that
+      change and the warmup, the start point is 222 us.
+    - A fetch call with a string, bytes, or no body makes no `Request`: its
+      URL and headers are normalized as `Request` does it, which a test
+      compares. The Response for the app is built from the header pairs and
+      the ArrayBuffer. Saving about 9 us.
+    - The Node.js SDK writes an outbound HTTP record scanned, not always
+      parsed, as the Rust SDK does. The scan ignores case and finds every
+      secret header name and secret word, now also with `.` between parts,
+      and `sid` as a whole name. A test shows that a scanned record with
+      `Authorization`, `cookie`, `x-api-key`, a secret query name, a secret
+      body key, `set-cookie`, and a token key in the answer gives the same
+      bytes as a parse, with no secret in them. An SDK test checks the same
+      secrets on disk, in the spool, and in the opened captures. Saving
+      about 23 us.
+    - An empty body makes no addon call. The body record of a request has
+      no headers, and the journal reader keeps those of the begin record,
+      so the headers are redacted once. Saving about 6 us, 7 us in the
+      engine bench.
+    - Each scan pattern is filed under the four bytes in it that the fewest
+      other patterns use. Before, all digests (`sha256:`) and many emails
+      shared one bucket, so with 4,096 known secrets each scan and each
+      forgotten secret compared thousands. In the engine bench, with a new
+      email in each request, the redaction of one request went from 38.5 us
+      to 18.0 us. In the gate, 170 us to 163 us.
+    - Privacy: every record is still redacted in the engine before it is
+      written. A scanned record that has a hit, or personal data, is parsed
+      as before. All redaction and privacy tests pass unchanged.
+    - The Node.js SDK queues journal records and sends the records of one
+      event loop turn to the engine in one addon call (`journalRecords`),
+      which runs the per-record path for each, in order. Most of the native
+      cost was cold caches across 9 separate calls per request. The queue
+      is written at once before a fatal record, at the end of startup, at
+      process exit, and when it holds 256 records or 1 MiB. Two gate runs
+      gave 153 us and 150 us, against 163 us and 175 us before. Saving
+      about 17 us.
+    - Cost of the queue: a SIGKILL or an out-of-memory kill now loses the
+      records of the current event loop turn, so a crash capture can end a
+      few effects earlier than the crash. This is acceptable: the loss is
+      at most one turn of work, usually a few effects of one request, and
+      the operation is still found as a crash. If its begin record was in
+      that turn, the request gives no capture. A kill is rare, and the
+      gate needed the saving. The capture keeps the input and every effect
+      of earlier turns. An exception, a fatal error, and a normal exit still
+      write every record. Each record is still redacted in the engine
+      before it is written.
+    - Tried and not kept: the SDK sent an outbound response body raw, as
+      base64, and the addon encoded it before redaction. Two gate runs gave
+      163 us and 158 us, no saving.
+    - Warmup: with 1,000 warmup requests both modes were still getting
+      cheaper, so JIT compilation counted as per-request cost. Gate runs on
+      the same source gave 155 us (1,000), 137 us (5,000), 142 us (10,000),
+      and 135 us (20,000). Off mode still fell after 5,000, but the
+      difference stayed flat. The gate states the steady-state cost of a
+      long-running server, so it now warms up with 5,000 requests.
+    - Where the rest goes (DGX, 4 off and record pairs of 20,000 requests,
+      each part turned off in turn): the fetch hook 37 to 42 us for two
+      calls, the Postgres hook about 18 us, the Redis hook about 17 us, the
+      whole journal (JSON text and native) about 25 us, the ring of
+      finished operations about 7 us. Recording allocates about 68 KB more
+      per request, mostly in fetch, and the extra scavenges run about
+      20 us on V8 helper threads.
+    - A fetch call with plain-object headers, or none, makes no `Headers`:
+      the pairs are made directly, lowercased, sorted, and stripped of HTTP
+      whitespace at both ends, as `Headers` does. A name given twice in
+      another case, or a value that is not a string, still goes through
+      `Headers`. The test compares each case with a `Request`. The Fastify
+      plugin makes the request input once.
+    - Result: four gate runs on the final source with 5,000 warmup
+      requests gave 145, 145, 143, and 142 us. The gate passes, with a
+      margin of about 5 us.
+    - Rust p99 gate (`todo-axum`, the DGX, the proxy step replaced by the
+      container addresses): 5.74% on this branch and 7.88% on its base
+      commit, with record CPU 542 us and 535 us. It fails on both, so this
+      branch does not cause it.

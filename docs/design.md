@@ -496,9 +496,17 @@ systemd or Docker.
 - The SDK keeps in-flight operations and the ring of finished operations in a
   memory-mapped journal file. The operating system keeps the file when the
   process dies, also after `SIGKILL`, a segfault, or an out-of-memory kill.
-- Each effect is written to the journal before its hook returns. A finished
-  operation is marked done. An operation with no done mark after the process
+- Each effect is written to the journal before its hook returns. The Node.js
+  SDK sends the records of one event loop turn in one addon call, at the end
+  of the turn, and at once before a fatal error and at exit (decision 209).
+  A finished operation is marked done. An operation with no done mark after the process
   ended is a crash.
+- The engine redacts each record before it writes it. A record is scanned
+  once for known secrets, their digests, rule keys, secret header names, and
+  secret words, in any case, and is parsed only on a hit or with personal
+  data. Only environment and crypto records are always parsed (decision
+  209). The Node.js SDK journals the request headers once, in the begin
+  record. The body record has none, and the reader keeps those of the begin.
 - A fatal error that the process still sees (a Node.js uncaught exception, a
   Rust panic) writes its error identity to the journal before exit.
 - Location: `REPROIT_JOURNAL_DIR`, default `.reproit/journal/`. Files are
@@ -949,8 +957,13 @@ tools. Every command also has `--json`.
   a quiet run counts: load under a fifth of the CPUs and no compiler
   running. The bench waits up to 600 s for quiet and exits 3 when it does
   not get it.
-- **Node.js:** the same bench is reported, not gated. Express adds about 10%
-  p99 on Node.js 26, and more on 22 and 24.
+- **Node.js:** the p99 of the same bench is reported, not gated. Express adds
+  about 10% p99 on Node.js 26, and more on 22 and 24.
+- **Node.js CPU gate:** `examples/bench.sh bench-fastify`, a Fastify checkout
+  with Postgres, Redis, and two outbound HTTP calls per request at sample
+  1.0. `record` may add at most 150 us of CPU per request over `off`: the
+  median of the paired round differences, after 5,000 warmup requests,
+  where both modes reach their steady state (decision 209).
 - **CPU per request:** each change reports the CPU per request that `record`
   adds over `off`, in both SDKs. A change may add at most 25 us unless a
   decision gives the reason and the owner accepts it.
@@ -1202,8 +1215,10 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 
 ## Backlog
 
-- Node.js record cost: a compact journal record form, or native per-call
-  bookkeeping, measured as CPU per request.
+- Node.js record cost: the CPU gate passes at 142 to 145 us against 150 us
+  (decision 209), a small margin. The next steps are the fetch hook (about
+  37 us for two calls, most of it `Headers` iteration and the rebuilt
+  Response) and the Postgres and Redis hooks (about 18 us each).
 - The forced parse of each crypto journal record (about 9.6 us per request).
 - Replay across platforms for SigV4-signed calls.
 - Express 4.

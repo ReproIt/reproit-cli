@@ -82,18 +82,43 @@ function plainBody(body: RequestInit["body"]): Uint8Array | null {
   return null;
 }
 
-/** The call and the send of a fetch. `Request` checks and normalizes the
- * method, URL, and headers, as fetch does. A string or byte body is read
- * from `init`, and the app's own arguments go to fetch. A clone of the
- * request and a read of its stream cost about 70 us of CPU per call (trial
- * 12), so only a stream, a form, or a Request input takes that path. */
-async function fetchCall(input: string | URL | Request, init?: RequestInit): Promise<{ call: Call; send: () => Promise<Response> }> {
-  const request = new Request(input, init);
+/** The pairs that `Headers` gives for no headers or a plain object of
+ * strings, made without one: a `Headers` and its iteration allocate about
+ * 4 KB per call (decision 209). Null for another kind, or for a name given
+ * twice in other case, which `Headers` joins. */
+function plainHeaders(init: HeadersInit | undefined): [string, string][] | null {
+  if (init === undefined) return [];
+  if (init === null || typeof init !== "object" || Array.isArray(init) || init instanceof Headers) return null;
+  const pairs: [string, string][] = [];
+  for (const [name, value] of Object.entries(init)) {
+    if (typeof value !== "string") return null;
+    // `Headers` strips HTTP whitespace (tab, LF, CR, space) at both ends.
+    pairs.push([name.toLowerCase(), value.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "")]);
+  }
+  pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return pairs.some((pair, at) => at > 0 && pair[0] === pairs[at - 1]?.[0]) ? null : pairs;
+}
+
+/** The call and the send of a fetch. A string or byte body is read from
+ * `init`, the URL and headers are normalized as `Request` does, and the
+ * app's own arguments go to fetch, which checks them. A `Request` costs
+ * about 4 us, and a clone of it and a read of its stream about 70 us of CPU
+ * per call (trial 12), so only a stream, a form, or a Request input takes
+ * that path. */
+export async function fetchCall(input: string | URL | Request, init?: RequestInit): Promise<{ call: Call; send: () => Promise<Response> }> {
   const plain = input instanceof Request ? null : plainBody(init?.body);
-  if (plain) {
-    const call = httpCall(request.method, request.url, sortedHeaders(request.headers), plain);
+  if (plain && !(input instanceof Request)) {
+    let pairs = plainHeaders(init?.headers);
+    if (!pairs) pairs = sortedHeaders(new Headers(init?.headers));
+    // As `Request` adds it for a string body.
+    if (typeof init?.body === "string" && !pairs.some(([name]) => name === "content-type")) {
+      pairs.push(["content-type", "text/plain;charset=UTF-8"]);
+      pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    }
+    const call = httpCall(init?.method ?? "GET", new URL(input).href, pairs, plain);
     return { call, send: () => realFetch(input, init) };
   }
+  const request = new Request(input, init);
   const body = new Uint8Array(await request.clone().arrayBuffer());
   return { call: httpCall(request.method, request.url, sortedHeaders(request.headers), body), send: () => realFetch(request) };
 }
@@ -114,14 +139,15 @@ async function hookedFetch(input: string | URL | Request, init?: RequestInit): P
   if (!context || context.suppressed) return send();
   try {
     const response = await suppressed(context, send);
-    const bytes = new Uint8Array(await response.arrayBuffer());
+    const buffer = await response.arrayBuffer();
     const headers = sortedHeaders(response.headers);
-    const recorded = recordResponse(response.status, headers, bytes);
+    const recorded = recordResponse(response.status, headers, new Uint8Array(buffer));
     recordEffect(context, call, { ok: recorded });
-    return new Response(NULL_BODY_STATUS.has(response.status) ? null : bytes, {
+    // Pairs and an ArrayBuffer copy faster than a `Headers` and a view.
+    return new Response(NULL_BODY_STATUS.has(response.status) ? null : buffer, {
       status: response.status,
       statusText: response.statusText,
-      headers: response.headers,
+      headers,
     });
   } catch (error) {
     recordEffect(context, call, { error: errorJson(error) });

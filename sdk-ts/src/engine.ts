@@ -41,6 +41,8 @@ interface Native {
   /** Redacts, seals, and appends one journal record. `how`: 0 as it is, 1
    * redacted on a scan hit, 2 always redacted. */
   journalRecord(json: string, how: number): void;
+  /** `journalRecord` for each record of a batch, in order. */
+  journalRecords(jsons: string[], hows: number[]): void;
   finishClean(keep: boolean): void;
 }
 
@@ -104,6 +106,8 @@ export interface Call {
 }
 
 export function captureBody(bytes: Uint8Array, contentType: string | undefined): Body {
+  // As `Body::capture` gives it, without a call into the addon.
+  if (bytes.length === 0) return { encoding: "empty" };
   return JSON.parse(native.captureBody(Buffer.from(bytes), contentType ?? null)) as Body;
 }
 

@@ -223,7 +223,12 @@ fn a_fatal_error_selects_its_operation() {
 fn a_node_raw_body_is_encoded_and_a_torn_record_is_ignored() {
     let dir = tempfile::tempdir().unwrap();
     let journal = sample(dir.path());
-    let raw = json!({"t": "begin", "id": "h9", "name": "POST /n", "parent": null,
+    let begin = json!({"t": "begin", "id": "h9", "name": "POST /n", "parent": null,
+        "input": {"kind": "http", "input": {"method": "POST", "path": "/n",
+        "headers": [["host", "app.test"]], "body": {"raw": "", "content_type": null}}}});
+    journal.write_json(begin.to_string().as_bytes());
+    // Decision 209: the body record has no headers, and the begin's stay.
+    let raw = json!({"t": "input", "id": "h9", "name": "POST /n",
         "input": {"kind": "http", "input": {"method": "POST", "path": "/n",
         "headers": [], "body": {"raw": "eyJhIjoxfQ==", "content_type": "application/json"}}}});
     journal.write_json(raw.to_string().as_bytes());
@@ -231,9 +236,10 @@ fn a_node_raw_body_is_encoded_and_a_torn_record_is_ignored() {
     let mut bytes = contents(&path);
     let recovered = read(&bytes, Some(&key())).unwrap();
     let node = &recovered.unfinished[1].operation;
-    let Input::Http { body, .. } = &node.input else {
+    let Input::Http { body, headers, .. } = &node.input else {
         panic!("not http");
     };
+    assert_eq!(headers, &[("host".to_owned(), "app.test".to_owned())]);
     assert_eq!(
         *body,
         Body::Json {

@@ -20,6 +20,10 @@ const EMAIL = "alice@corp.example";
 const PASSWORD = "hunter22-pw";
 const ENV_SECRET = "env-api-5ecret-42";
 const RULES = '[redact]\nfields = ["$.email", "$.password"]\n';
+// An outbound call's secrets, new to the journal: the app sends the first
+// four (fixtures/privacy.ts), and the upstream answers with the last two.
+const OUTBOUND_SECRETS = ["out-bearer-5a6b7c8d", "out-cookie-1e2f3a4b", "out-auth-9c8d7e6f", "out-body-key-3c4d5e6f"];
+const UPSTREAM_SECRETS = ["up-cookie-7a8b9c0d", "up-token-2b3c4d5e"];
 
 async function freePort(): Promise<number> {
   return new Promise((resolve) => {
@@ -32,9 +36,11 @@ async function freePort(): Promise<number> {
 
 /** An upstream whose JSON answer holds a field the rules redact. */
 async function upstream(): Promise<{ url: string; close: () => void }> {
-  const server = createHttpServer((_req, res) => {
+  const server = createHttpServer((req, res) => {
+    req.resume();
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ email: EMAIL }));
+    res.setHeader("set-cookie", `session=${UPSTREAM_SECRETS[0]}; HttpOnly`);
+    res.end(JSON.stringify({ email: EMAIL, accessToken: UPSTREAM_SECRETS[1] }));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -117,7 +123,8 @@ void test("the journal and the spool hold no secret", async () => {
     if (name.endsWith(".journal")) assert.ok(!bytes.toString("latin1").includes("POST /login"), "the journal is sealed");
     const text = bytes.toString("latin1") + opened + journaled;
     const keyDigest = createHash("sha256").update(ENV_SECRET).digest("hex");
-    for (const secret of [TOKEN, EMAIL, PASSWORD, ENV_SECRET, keyDigest]) assert.ok(!text.includes(secret), `${secret} in ${name}`);
+    const secrets = [TOKEN, EMAIL, PASSWORD, ENV_SECRET, keyDigest, ...OUTBOUND_SECRETS, ...UPSTREAM_SECRETS];
+    for (const secret of secrets) assert.ok(!text.includes(secret), `${secret} in ${name}`);
     if (name.endsWith(".journal")) assert.ok(text.includes("POST /login") && text.includes("redacted-"), "the requests are journaled");
   }
 });

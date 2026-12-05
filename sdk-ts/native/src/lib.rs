@@ -580,6 +580,15 @@ pub fn journal_record(json: String, how: u32) {
     });
 }
 
+/// `journal_record` for each record of a batch, in order: the SDK sends the
+/// records of one event loop turn in one call (decision 209).
+#[napi]
+pub fn journal_records(jsons: Vec<String>, hows: Vec<u32>) {
+    for (json, how) in jsons.into_iter().zip(hows) {
+        journal_record(json, how);
+    }
+}
+
 /// The startup operation ended: later records go to the ring.
 #[napi]
 pub fn journal_end_startup() {

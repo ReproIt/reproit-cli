@@ -128,6 +128,7 @@ export function init(revision: string): Mode {
     // A process that exits with code 0 ended cleanly: its journal holds no
     // crash, and it is deleted when nothing in it is unfinished.
     process.once("exit", (code) => {
+      guarded(() => journalWriter?.flush());
       if (code === 0 && journalWriter) guarded(() => native.finishClean(unfinished.size > 0 || fatalJournaled));
     });
   }
@@ -148,8 +149,8 @@ export function seeded(): Seeded | null {
   return seededTargets;
 }
 
-/** Record mode: appends one record to the crash journal, before the hook
- * returns, so a crash keeps it. The engine redacts and seals it. */
+/** Record mode: appends one record to the crash journal, at the end of this
+ * event loop turn at the latest. The engine redacts and seals it. */
 function journal(record: { t: string; [field: string]: unknown }): void {
   if (!journalWriter) return;
   if (record.t === "begin") unfinished.add(record.id);
