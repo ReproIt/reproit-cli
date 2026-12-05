@@ -227,7 +227,7 @@ One import, `import "@reproit/sdk/register"`, patches:
 - Randomness: `Math.random`, `crypto.randomUUID`, `crypto.getRandomValues`,
   `crypto.randomBytes`.
 - Outbound HTTP: `undici` (which `fetch` uses), `http`, `https`.
-- Drivers: `pg`, `redis`, `ioredis`.
+- Drivers: `pg`, `redis`, `ioredis`, `mongodb` (6.19 and later).
 - Secret crypto: `jsonwebtoken`, `bcrypt`, `argon2`.
 - Environment: `process.env`.
 - Error logs: `console.error`, pino, winston.
@@ -260,6 +260,17 @@ A new database or queue is a small adapter, not a change across the engine.
 - An adapter with no seed part needs no edit outside its own file, its
   `system` value, and its `compat.json` entry. A seed part also needs
   `Call::runs_seeded` and the server table in the CLI `seeded.rs`.
+- `mongodb` (decision 214) replaces the driver's `executeOperation`, which
+  runs every operation. The statement is `{"collection", "db", "op"}`, and
+  the one parameter is the command document. The result is the server
+  reply, and replay gives it to the operation's own `handleOk` or
+  `handleError`, so the app gets the driver's cursors, result types, and
+  `MongoServerError`. Values are canonical Extended JSON, except an Int32
+  (a JSON integer), a double with a fraction (a JSON number), and a date
+  from 1970 to 9999 (`{"$date": "<ISO>"}`). An object whose keys are not
+  sorted keeps its order in `$keys`. Replay writes the same BSON bytes
+  again. `ObjectId` draws its 8 random bytes as a random effect. It has no
+  seed part.
 
 ## Operations
 
@@ -1078,6 +1089,9 @@ All limits are explicit and tested at the boundary.
   replaced by `keep`. When the verdict depends on it, `keep` refuses.
 - Kept checks in git history are not erased by `remove --subject`.
 - If every private key for a capture is lost, only bucket tools delete it.
+- A MongoDB value that a field rule or the card rule masks comes back as
+  the mask string, as in Postgres. A masked cursor ID comes back as a Long
+  made from the mask, so `getMore` still runs.
 
 ### Replay
 
@@ -1086,6 +1100,12 @@ All limits are explicit and tested at the boundary.
 - A fix that adds a migration and reads a new column diverges.
 - SigV4-signed calls recorded on one OS do not match on another, because the
   signed user agent names the OS.
+- `mongodb`: versions before 6.19 are not hooked (`init` says out of
+  range). The client `bulkWrite` (MongoDB 8) is not recorded and marks the
+  capture `incomplete`. Replay gives the client a stand-in topology with
+  the write limits of every supported server. Mongoose uses the hooked
+  driver but is not tested. A document key `$keys` is read as the key
+  order.
 
 ### Seeded replay
 
@@ -1215,8 +1235,8 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
    expiry only next to a card, and a quickstart test that starts from the
    committed example.
 3. **Step 15, driver adapters:** `mysql2` and `mongodb` in TypeScript, and
-   `sqlx` MySQL in Rust. Open points: MongoDB statements need JSON
-   redaction, and the SQL parameter rules do not match `?` placeholders.
+   `sqlx` MySQL in Rust. `mongodb` is done (decision 214). Open point: the
+   SQL parameter rules do not match `?` placeholders.
 4. A new adoption trial, once, after 1 to 3.
 
 ## Backlog

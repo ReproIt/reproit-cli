@@ -30,6 +30,7 @@
       "fastify": { "oldest": "4.0.0", "newest": "5.12.8", "test": "test/roundtrip.test.ts", "io": true },
       "ioredis": { "oldest": "5.2.5", "newest": "6.1.0", "test": "test/seeded.test.ts", "io": true },
       "jsonwebtoken": { "oldest": "8.0.0", "newest": "9.0.3", "test": "test/roundtrip.test.ts", "io": false },
+      "mongodb": { "oldest": "6.19.0", "newest": "7.10.0", "test": "test/mongodb.test.ts", "io": true },
       "pg": { "oldest": "8.0.3", "newest": "8.23.1", "test": "test/seeded.test.ts", "io": true },
       "pino": { "oldest": "9.0.0", "newest": "10.4.0", "test": "test/log.test.ts", "io": false },
       "redis": { "oldest": "5.0.0", "newest": "6.4.0", "test": "test/seeded.test.ts", "io": true },
@@ -37,7 +38,7 @@
     },
     "unhooked_io": [
       "@grpc/grpc-js", "@prisma/client", "amqplib", "axios", "better-sqlite3", "got", "kafkajs",
-      "mongodb", "mongoose", "mysql2", "node-fetch", "nodemailer", "sqlite3"
+      "mongoose", "mysql2", "node-fetch", "nodemailer", "sqlite3"
     ]
   }
 }

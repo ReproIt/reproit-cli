@@ -10,9 +10,9 @@ import { effectSync, outsideOperationInReplay } from "../mode.ts";
 const realRandomFill = nodeCrypto.randomFillSync.bind(nodeCrypto);
 
 /** `count` random bytes, recorded or replayed. `api` names the caller, so
- * `keep` can say which random value a check needs. */
-export function bytes(count: number, api: string): Buffer {
-  const live = (): Buffer => realRandomFill(Buffer.alloc(count));
+ * `keep` can say which random value a check needs. `live` makes them in
+ * record mode: a library such as bson draws part of its value itself. */
+export function bytes(count: number, api: string, live = (): Buffer => realRandomFill(Buffer.alloc(count))): Buffer {
   if (outsideOperationInReplay()) return live();
   return effectSync(
     () => ({ kind: "random", call: { bytes: count, api } }),

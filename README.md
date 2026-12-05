@@ -125,6 +125,7 @@ CI tests each library at these versions. `reproit init` warns outside them.
 | Node.js | `fastify` | 4.0.0 | 5.12.8 |
 | Node.js | `ioredis` | 5.2.5 | 6.1.0 |
 | Node.js | `jsonwebtoken` | 8.0.0 | 9.0.3 |
+| Node.js | `mongodb` | 6.19.0 | 7.10.0 |
 | Node.js | `pg` | 8.0.3 | 8.23.1 |
 | Node.js | `pino` | 9.0.0 | 10.4.0 |
 | Node.js | `redis` | 5.0.0 | 6.4.0 |
