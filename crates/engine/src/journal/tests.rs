@@ -428,7 +428,10 @@ fn a_crash_loop_gives_one_capture_per_group_per_interval() {
         let recorder = recorder(&dir.path().join("r"));
         let reporter = CrashReporter::new(journals.clone(), recorder, Some(key()));
         assert_eq!(reporter.report_ended(), expected);
-        reporter.finish(std::time::Duration::from_secs(5));
+        reporter
+            .recorder
+            .uploader()
+            .drain(std::time::Duration::from_secs(5));
         let left = std::fs::read_dir(&journals).unwrap().flatten();
         let names: Vec<_> = left.map(|entry| entry.file_name()).collect();
         assert_eq!(names, ["crash-limit.json"], "the journal is deleted");

@@ -386,13 +386,13 @@ mod tests {
         assert_eq!(queued, 1);
         let left = || std::fs::read_dir(&journals).unwrap().count();
         assert_eq!(left(), 1, "only the crash limit file is left");
-        reporter.finish(Duration::from_secs(5));
+        reporter.recorder.uploader().drain(Duration::from_secs(5));
         // The next process of a crash loop, in the same interval.
         crashed_journal(&journals);
         let next = CrashReporter::new(journals.clone(), recorder(dir.path()), key);
         assert_eq!(next.report_ended().queued, 0);
         assert_eq!(left(), 1, "a refused journal is deleted too");
-        next.finish(Duration::from_secs(5));
+        next.recorder.uploader().drain(Duration::from_secs(5));
         let objects = sink_objects(dir.path());
         assert_eq!(objects.len(), 1);
         let private = &keys().1;

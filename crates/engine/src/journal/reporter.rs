@@ -130,12 +130,6 @@ impl<R: Borrow<Recorder>> CrashReporter<R> {
         queued
     }
 
-    /// Waits at most `limit` for the queued uploads, then spools the rest.
-    #[cfg(test)]
-    pub(crate) fn finish(self, limit: Duration) {
-        self.recorder.borrow().uploader().drain(limit);
-    }
-
     /// The captures that the crash limit admits. `limited` counts the others.
     fn captures(
         &self,
