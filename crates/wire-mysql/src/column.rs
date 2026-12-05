@@ -36,6 +36,17 @@ macro_rules! column_types {
                 }
             }
         }
+
+        impl ColumnType {
+            /// The type by the name of its variant, which is the name that
+            /// `sqlx` gives it too.
+            pub fn from_name(name: &str) -> Option<ColumnType> {
+                match name {
+                    $(stringify!($name) => Some(ColumnType::$name),)*
+                    _ => None,
+                }
+            }
+        }
     };
 }
 

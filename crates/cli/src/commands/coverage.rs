@@ -436,16 +436,23 @@ mod tests {
                 let entry: Tested = serde_json::from_value(entry.clone()).unwrap();
                 assert!(in_range(&entry.oldest, &entry), "{sdk} {name}: oldest");
                 assert!(in_range(&entry.newest, &entry), "{sdk} {name}: newest");
-                let test = value[sdk]["hooked"][name]["test"].as_str().unwrap();
-                let file = if sdk == "rust" {
-                    format!("{test}.rs")
-                } else {
-                    test.to_owned()
-                };
-                assert!(
-                    repo.join(tests).join(&file).is_file(),
-                    "{sdk} {name}: no test {file}"
-                );
+                // One test, or a list for a library that several tests cover.
+                let test = &value[sdk]["hooked"][name]["test"];
+                let names = test
+                    .as_array()
+                    .map_or_else(|| vec![test], |all| all.iter().collect());
+                for test in names {
+                    let test = test.as_str().unwrap();
+                    let file = if sdk == "rust" {
+                        format!("{test}.rs")
+                    } else {
+                        test.to_owned()
+                    };
+                    assert!(
+                        repo.join(tests).join(&file).is_file(),
+                        "{sdk} {name}: no test {file}"
+                    );
+                }
                 assert!(
                     value[sdk]["hooked"][name]["io"].is_boolean(),
                     "{sdk} {name}: io"

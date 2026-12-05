@@ -8,8 +8,9 @@
 // entries install the version into a copy of sdk-ts and run the test file that
 // exercises the library. They need `npm ci` and `npm run build:native` in
 // sdk-ts first, and `cargo build -p reproit-node --example replay_server` for
-// the seeded test. Rust entries pin the crate with `cargo update --precise` and
-// run the SDK test. The tests start Postgres and Redis in Docker, and they skip
+// the seeded test. Rust entries pin the crate with `cargo update --precise`,
+// build the CLI, and run each SDK test that `test` names (one name or a list).
+// The tests start Postgres, Redis, and MySQL in Docker, and they skip
 // those tests without Docker, so `run` fails when Docker is absent or a test
 // was skipped: a skipped test proves nothing about the version.
 import { spawnSync } from "node:child_process";
@@ -80,7 +81,7 @@ function locked(lock, krate) {
   return [...lock.matchAll(pattern)].map((match) => match[1]);
 }
 
-function runRust(krate, version, test) {
+function runRust(krate, version, tests) {
   const work = mkdtempSync(join(tmpdir(), "reproit-compat-"));
   try {
     const files = sh("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: repo });
@@ -91,7 +92,11 @@ function runRust(krate, version, test) {
     const versions = locked(readFileSync(join(work, "Cargo.lock"), "utf8"), krate);
     if (!versions.includes(version)) fail(`Cargo.lock has ${krate} ${versions.join(", ")}, not ${version}`);
     const env = { ...process.env, CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR ?? join(work, "target") };
-    sh("cargo", ["test", "--locked", "-p", "reproit", "--test", test], { cwd: work, env, stdio: ["ignore", "inherit", "inherit"] });
+    // The MySQL test runs the real CLI next to the test binary.
+    sh("cargo", ["build", "--locked", "-p", "reproit-cli"], { cwd: work, env, stdio: ["ignore", "inherit", "inherit"] });
+    for (const test of [tests].flat()) {
+      sh("cargo", ["test", "--locked", "-p", "reproit", "--test", test], { cwd: work, env, stdio: ["ignore", "inherit", "inherit"] });
+    }
   } finally {
     rmSync(work, { recursive: true, force: true, maxRetries: 5 });
   }

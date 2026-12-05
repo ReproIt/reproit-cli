@@ -4062,6 +4062,84 @@ for each.
       `check` passes. Two tests without Docker check the value form.
     - **Size.** `sdk-ts/src` is 3,972 lines (+436), over the 3,600 target
       of decision 211. Engine +21 and CLI +2 production lines.
+215. **The `sqlx` MySQL adapter (step 15).** The Rust SDK records and
+    replays `sqlx` MySQL: `reproit::sqlx::MySqlPool`, `MySqlPoolOptions`,
+    `MySqlQueryResult`, `mysql::MySqlArguments`, and rows that are the real
+    `sqlx::mysql::MySqlRow`. Each call is `Call::Database` with system
+    `mysql`, the SQL with its `?`, and the parameters. A connect records
+    `CONNECT`.
+    - **One facade for both drivers.** `hooks/sqlx.rs` holds the statement
+      builders (`query`, `query_as`, `query_scalar`, `raw_sql`, and the
+      `_with` forms), `Error`, `Param`, and `PoolOptions<DB>`. A sealed
+      trait `QueryPool` runs a statement on a `PgPool` or a `MySqlPool`.
+      Its database type gives `query_as::<_, O>` its row type, as in
+      `sqlx`, so app code changes only paths. `PgArguments` and
+      `MySqlArguments` are one type, and `PgPoolOptions` and
+      `MySqlPoolOptions` are `PoolOptions` of each database. The shared
+      fetch flow (live rows, or recorded rows from the row server) is in
+      the facade, and each adapter gives `run`, the recorded `execute`
+      result, and the replay rows. The Postgres API, its record form, and
+      its tests did not change. `Param::UInt` binds a `BIGINT UNSIGNED`.
+      In Postgres a `UInt` above `i64::MAX` binds as text, so the server
+      rejects it.
+    - **The record form.** A result holds `rows` as JSON objects (so the
+      redaction rules read each value by its column name), `fields` (the
+      `reproit_wire_mysql::Column` form), `rows_affected`, and
+      `last_insert_id`. `sqlx` keeps the column fields private. Its
+      `offline` feature serializes the type and the flags by name, so the
+      adapter reads that form (`ColumnType::from_name` is new in
+      wire-mysql). `sqlx` keeps no collation, so `BINARY` tells bytes from
+      text. Each value is read as its raw bytes with
+      `try_get_unchecked::<Option<&[u8]>>` and goes through
+      `reproit_wire_mysql::value`. A value or a column that the codec
+      cannot record, or two columns of one name, gives null and marks the
+      capture `incomplete`. The app still gets the live rows. An error
+      stores the SQLSTATE `code`, the MySQL `number`, and the message, so
+      `Error::code`, `Error::number`, and `is_unique_violation` (23505, or
+      1062, 1169, and 1586) are the same in replay.
+    - **Replay.** No database is opened. The SDK starts the row server of
+      `reproit_wire_mysql` on a Unix socket in the replay directory (on
+      loopback on Windows) and reads the recorded rows with one
+      `MySqlConnection`, so they are real `MySqlRow`s. The exchange has a
+      10 second limit. A result with rows and no `fields`, or with two
+      columns of one name, fails with the reason.
+    - **No seed part.** As for `mysql2` (decision 213), a seeded replay
+      answers each MySQL call from the recording. A fix that changes a
+      MySQL query gives `unsupported (seeded)` with "a mysql call changed,
+      and seeded replay cannot seed mysql" in `check`, `check --seeded`,
+      and `fix`, through the existing path.
+    - **`float_roundtrip`.** The workspace `serde_json` now has
+      `float_roundtrip`. Without it, a DOUBLE changed on a capture write
+      and read: about 30% of random doubles and 12% of `i / 7 + 0.1` came
+      back one ULP off, and 17 / 70 failed the test
+      `a_double_keeps_its_value_through_a_capture_write_and_read`.
+    - **Init.** `init` bans the MySQL names when the app has `sqlx` with
+      the `mysql` feature, or when its source names `MySqlPool`. A ban
+      key `crate/feature` reads the features of the dependency.
+      `rust_edits` keeps the pool type that the app wrote when it rewrites
+      a pool method. Tests:
+      `mysql_types_are_banned_only_with_the_mysql_feature_of_sqlx`,
+      `mysql_names_change_only_paths_and_a_pool_keeps_its_type`, and
+      `a_source_that_names_mysql_pool_uses_sqlx_mysql`.
+    - **Compat.** `compat.json` names two tests for `sqlx` (`seeded` and
+      `sqlx_mysql`), and `scripts/compat.mjs` runs each.
+    - **Tests.** Unit tests in `hooks/sqlx_mysql/tests.rs` record every
+      type through the wire-mysql server, write and read the JSON, and
+      replay it to the same rows and typed values. `tests/sqlx_mysql.rs`
+      starts `mysql:8` in Docker (host port chosen by Docker, container
+      removed at the end) and runs an axum app through the real CLI.
+      `check` gives `same`, then `fix` gives `still_fails` and `fixed`,
+      `keep` keeps it, and `check` passes. A changed query gives
+      `unsupported (seeded)`. It skips only when Docker is absent.
+    - **Found, not fixed.** The text scrub masks a long digit run that
+      passes the card rule also in SQL text and text bodies. A migration
+      with `-9223372036854775808` or `0.24285714285714285` in its SQL
+      replayed as "a mysql call changed", and a body with
+      `0.24285714285714285` became `0.redacted-...`. This applies to
+      Postgres too. The test avoids such literals.
+    - **Size.** `crates/sdk/src` is 4,000 counted lines (ceiling 4,000,
+      +476): the facade 391, `sqlx_mysql` 375, `sqlx_postgres` 647 (was
+      682). wire-mysql is 1,011, and the CLI +64.
 216. **Three fixes after trial 17.**
     - **A pressure report writes the queued turn first.** Since decision 209
       the Node.js SDK queues the journal records of an event loop turn and

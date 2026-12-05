@@ -197,7 +197,7 @@ fn setup(
     };
     edit("Cargo.toml", with_dependency(manifest, sdk_path))?;
     let absent = |rel: &str| !copy.join(rel).exists();
-    let clippy = absent("clippy.toml").then(|| clippy_toml(manifest));
+    let clippy = absent("clippy.toml").then(|| clippy_toml(manifest, uses_mysql_pool(copy)));
     edit("clippy.toml", clippy)?;
     let custom = |l: &str| {
         l.trim()
@@ -283,6 +283,14 @@ fn log_layer(
         return Ok(true);
     }
     Ok(false)
+}
+
+/// True when a Rust file in `src` names `MySqlPool`: a workspace member can
+/// take the `mysql` feature of `sqlx` from its workspace.
+pub(crate) fn uses_mysql_pool(dir: &Path) -> bool {
+    let files = rust_files(&dir.join("src"), "src").unwrap_or_default();
+    let text = |rel: &PathBuf| read_source(&dir.join(rel)).unwrap_or_default();
+    files.iter().any(|rel| text(rel).contains("MySqlPool"))
 }
 
 /// The `.rs` files under `dir`, as paths that start with `rel`, at most
@@ -390,7 +398,8 @@ fn file_edits(text: &str, spans: &[Leaf<'_>]) -> Vec<Edit> {
             let leaves = in_items.entry(item).or_default();
             leaves.push((start, end, replacement));
         } else if !replacement.is_empty() && !method_name(text, start, found) {
-            paths.push(Edit::new(start, end, replaced_path(found, replacement)));
+            let replacement = same_pool(found, replacement);
+            paths.push(Edit::new(start, end, replaced_path(found, &replacement)));
         }
     }
     // A name that a rewritten `use` imports resolves to the replacement once
@@ -437,6 +446,35 @@ fn use_items(text: &str) -> Vec<(usize, usize)> {
     };
     let found = regex.captures_iter(text).filter_map(|c| c.get(1));
     found.map(|m| (m.start(), m.end())).collect()
+}
+
+/// The pool types of `reproit::sqlx`, by name.
+const POOLS: [(&str, &str); 4] = [
+    ("PgPool", "reproit::sqlx::PgPool"),
+    ("MySqlPool", "reproit::sqlx::MySqlPool"),
+    ("PgPoolOptions", "reproit::sqlx::postgres::PgPoolOptions"),
+    ("MySqlPoolOptions", "reproit::sqlx::mysql::MySqlPoolOptions"),
+];
+
+/// `PgPool::connect` and `MySqlPool::connect` are one banned method,
+/// `sqlx::Pool::connect`, with the Postgres replacement. A pool method
+/// keeps the pool type that the app wrote.
+fn same_pool(found: &str, replacement: &str) -> String {
+    let path = found
+        .split('<')
+        .next()
+        .unwrap_or(found)
+        .trim_end_matches(':');
+    let mut segments = path.rsplit("::").map(str::trim);
+    let (Some(method), Some(written)) = (segments.next(), segments.next()) else {
+        return replacement.to_owned();
+    };
+    let is_pool_method = |(_, pool): &&(&str, &str)| replacement == format!("{pool}::{method}");
+    let written = POOLS.iter().find(|(name, _)| *name == written);
+    match written {
+        Some((_, pool)) if POOLS.iter().any(|p| is_pool_method(&p)) => format!("{pool}::{method}"),
+        _ => replacement.to_owned(),
+    }
 }
 
 /// The path at a reported span with its generic arguments kept:
@@ -793,6 +831,54 @@ mod tests {
             "use sqlx::postgres::{PgPool};\nuse reproit::sqlx::postgres::PgArguments;\n\
              fn f(a: A) { reproit::sqlx::query_as_with::<_, R, _>(\"\", a); }\n"
         );
+    }
+
+    #[test]
+    fn mysql_names_change_only_paths_and_a_pool_keeps_its_type() {
+        let table = ban_table();
+        for name in ["MySqlPoolOptions", "MySqlArguments", "MySqlQueryResult"] {
+            let mysql = format!("reproit::sqlx::mysql::{name}");
+            assert_eq!(table[&format!("sqlx::mysql::{name}")], mysql);
+        }
+        assert_eq!(table["sqlx::MySqlPool"], "reproit::sqlx::MySqlPool");
+        let connect = table["sqlx::Pool::connect"].as_str();
+        let text = "use sqlx::MySqlPool;\nasync fn f() { MySqlPool::connect(u).await; }\n";
+        let found = [
+            ("use sqlx::MySqlPool;", "reproit::sqlx::MySqlPool"),
+            ("MySqlPool::connect", connect),
+        ];
+        assert_eq!(
+            edited(text, &found),
+            "use reproit::sqlx::MySqlPool;\n\
+             async fn f() { reproit::sqlx::MySqlPool::connect(u).await; }\n"
+        );
+        // Postgres keeps its replacement, and other calls do not change.
+        let pg = "reproit::sqlx::PgPool::connect";
+        assert_eq!(same_pool("sqlx::PgPool::connect", connect), pg);
+        assert_eq!(same_pool("PgPool::connect", connect), pg);
+        let options = table["sqlx::pool::PoolOptions::connect"].as_str();
+        let mysql_options = "reproit::sqlx::mysql::MySqlPoolOptions::connect";
+        assert_eq!(
+            same_pool("MySqlPoolOptions::connect", options),
+            mysql_options
+        );
+        assert_eq!(same_pool("Pool::connect", connect), connect);
+        assert_eq!(
+            same_pool("MySqlPool::connect", "reproit::redis::cmd"),
+            "reproit::redis::cmd"
+        );
+    }
+
+    #[test]
+    fn a_source_that_names_mysql_pool_uses_sqlx_mysql() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!uses_mysql_pool(dir.path()));
+        std::fs::create_dir_all(dir.path().join("src/db")).unwrap();
+        std::fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+        assert!(!uses_mysql_pool(dir.path()));
+        let db = "pub type Db = sqlx::MySqlPool;\n";
+        std::fs::write(dir.path().join("src/db/mod.rs"), db).unwrap();
+        assert!(uses_mysql_pool(dir.path()));
     }
 
     #[test]

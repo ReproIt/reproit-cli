@@ -62,7 +62,8 @@ pub struct Args {
 const DEFAULT_FIELDS: [&str; 3] = ["$.email", "$.password", "$.token"];
 
 /// One ban per line: the raw call, the crate that must be a dependency for
-/// the path to resolve, and the replacement. `init` rewrites the path to the
+/// the path to resolve (`crate/feature` when it needs a feature too), and
+/// the replacement. `init` rewrites the path to the
 /// replacement, except after `~`: that replacement has another signature, so
 /// the call needs a manual edit.
 pub(crate) const RUST_BANS: &str = "\
@@ -109,8 +110,9 @@ axum::serve axum reproit::serve";
 /// types have wrappers with the same methods, so a path rewrite also moves the
 /// method calls that the ban list reports. The wrapper `PgArguments` keeps its
 /// values for the call key, which the binary `sqlx` type hides.
-/// `sqlx::postgres::PgRow` is not banned: the wrapper returns that type, so
-/// app code decodes rows unchanged.
+/// `sqlx::postgres::PgRow` and `sqlx::mysql::MySqlRow` are not banned: the
+/// wrapper returns those types, so app code decodes rows unchanged. The
+/// MySQL types exist only with the `mysql` feature of `sqlx`.
 pub(crate) const RUST_BANNED_TYPES: &str = "\
 rand::rngs::OsRng rand ~reproit::rand::fill
 rand::rngs::ThreadRng rand ~reproit::rand::fill
@@ -118,6 +120,10 @@ sqlx::Pool sqlx ~reproit::sqlx::PgPool
 sqlx::PgPool sqlx reproit::sqlx::PgPool
 sqlx::postgres::PgPoolOptions sqlx reproit::sqlx::postgres::PgPoolOptions
 sqlx::postgres::PgArguments sqlx reproit::sqlx::postgres::PgArguments
+sqlx::MySqlPool sqlx/mysql reproit::sqlx::MySqlPool
+sqlx::mysql::MySqlPoolOptions sqlx/mysql reproit::sqlx::mysql::MySqlPoolOptions
+sqlx::mysql::MySqlArguments sqlx/mysql reproit::sqlx::mysql::MySqlArguments
+sqlx::mysql::MySqlQueryResult sqlx/mysql reproit::sqlx::mysql::MySqlQueryResult
 sqlx::Error sqlx reproit::sqlx::Error
 redis::Client redis reproit::redis::Client
 redis::aio::MultiplexedConnection redis reproit::redis::aio::MultiplexedConnection
@@ -410,7 +416,8 @@ fn init_rust(dir: &Path, manifest: &str, fields: &[String]) -> Result<Init, CliE
     let start = rust_start(dir, manifest)?;
     let config = config_text(Some("cargo build"), start.as_deref(), fields);
     let mut written = Vec::from_iter(write_new(&dir.join(FILE_NAME), &config)?);
-    written.extend(write_new(&dir.join("clippy.toml"), &clippy_toml(manifest))?);
+    let clippy = clippy_toml(manifest, rust_edits::uses_mysql_pool(dir));
+    written.extend(write_new(&dir.join("clippy.toml"), &clippy)?);
     written.extend(write_new(&dir.join("build.rs"), BUILD_RS)?);
     if has_dependency(manifest, "sqlx") {
         let cargo_config = "[env]\n# Build sqlx query macros without a database.\n\
@@ -427,15 +434,22 @@ pub(crate) fn bans(table: &str) -> impl Iterator<Item = [&str; 3]> {
 }
 
 /// The ban list, limited to crates the app depends on: clippy rejects a path
-/// it cannot resolve.
-pub fn clippy_toml(manifest: &str) -> String {
+/// it cannot resolve. A `sqlx/mysql` ban needs the `mysql` feature in the
+/// manifest, or `mysql_pool` when the app names `MySqlPool`, for a member
+/// that takes the features of `sqlx` from its workspace.
+pub fn clippy_toml(manifest: &str, mysql_pool: bool) -> String {
     let entry = |[path, _, replacement]: [&str; 3]| {
         let replacement = replacement.trim_start_matches('~');
         format!(
             "  {{ path = \"{path}\", reason = \"use {replacement}, so Repro It records it\" }},\n"
         )
     };
-    let present = |ban: &[&str; 3]| ban[1] == "std" || has_dependency(manifest, ban[1]);
+    let present = |ban: &[&str; 3]| match ban[1].split_once('/') {
+        Some((krate, feature)) => {
+            has_dependency(manifest, krate) && (mysql_pool || has_feature(manifest, krate, feature))
+        }
+        None => ban[1] == "std" || has_dependency(manifest, ban[1]),
+    };
     let entries = |table| bans(table).filter(present).map(entry).collect::<String>();
     let (methods, types) = (entries(RUST_BANS), entries(RUST_BANNED_TYPES));
     format!(
@@ -694,6 +708,18 @@ pub(crate) fn write(path: &Path, text: &str) -> Result<(), CliError> {
 
 /// A crate in the manifest's dependency tables, by line prefix. The manifest
 /// is user input, so this only reads names and never fails.
+/// True when the manifest turns on `feature` of `krate`, in its dependencies
+/// or in the dependencies of its workspace.
+pub(crate) fn has_feature(manifest: &str, krate: &str, feature: &str) -> bool {
+    let Ok(table) = toml::from_str::<toml::Table>(manifest) else {
+        return false;
+    };
+    let workspace = table.get("workspace").and_then(|w| w.get("dependencies"));
+    let entries = [table.get("dependencies"), workspace].into_iter().flatten();
+    let features = entries.filter_map(|d| d.get(krate)?.get("features")?.as_array());
+    features.flatten().any(|f| f.as_str() == Some(feature))
+}
+
 pub(crate) fn has_dependency(manifest: &str, krate: &str) -> bool {
     let declares =
         |rest: &str| rest.trim_start().starts_with('=') || rest.starts_with(".workspace");
@@ -712,17 +738,38 @@ mod tests {
             assert_eq!(bans(table).count(), table.lines().count());
         }
         assert_eq!(bans(RUST_BANS).count(), 38);
-        assert_eq!(bans(RUST_BANNED_TYPES).count(), 17);
+        assert_eq!(bans(RUST_BANNED_TYPES).count(), 21);
     }
 
     #[test]
     fn clippy_bans_only_present_crates() {
         let manifest = "[dependencies]\ntokio = \"1\"\nuuid = { version = \"1\" }\n";
-        let toml = clippy_toml(manifest);
+        let toml = clippy_toml(manifest, false);
         assert!(toml.contains("tokio::spawn"));
         assert!(toml.contains("uuid::Uuid::new_v4"));
         assert!(toml.contains("std::env::var"));
         assert!(!toml.contains("sqlx::query"));
+    }
+
+    #[test]
+    fn mysql_types_are_banned_only_with_the_mysql_feature_of_sqlx() {
+        let postgres = "[dependencies]\nsqlx = { version = \"0.8\", features = [\"postgres\"] }\n";
+        let mysql = postgres.replace("\"postgres\"", "\"postgres\", \"mysql\"");
+        assert!(clippy_toml(postgres, false).contains("\"sqlx::PgPool\""));
+        assert!(!clippy_toml(postgres, false).contains("MySql"));
+        let toml = clippy_toml(&mysql, false);
+        assert!(toml.contains("\"sqlx::MySqlPool\""));
+        assert!(toml.contains("\"sqlx::mysql::MySqlArguments\""));
+        let workspace = "[workspace.dependencies.sqlx]\nversion = \"0.8\"\nfeatures = [\"mysql\"]\n\
+            [dependencies]\nsqlx.workspace = true\n";
+        assert!(has_feature(workspace, "sqlx", "mysql"));
+        assert!(clippy_toml(workspace, false).contains("sqlx::MySqlPool"));
+        // A member that takes its features from the workspace and names
+        // `MySqlPool`.
+        let member = "[dependencies]\nsqlx = { workspace = true }\n";
+        assert!(!clippy_toml(member, false).contains("MySqlPool"));
+        assert!(clippy_toml(member, true).contains("sqlx::MySqlPool"));
+        assert!(!clippy_toml("[dependencies]\ntokio = \"1\"\n", true).contains("MySqlPool"));
     }
 
     #[test]

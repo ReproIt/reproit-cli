@@ -45,3 +45,17 @@ fn bad_recorded_columns_fail_with_the_reason() {
     let many = Column::parse_all(&json!(many)).unwrap_err();
     assert!(many.contains("more than 4096 columns"), "{many}");
 }
+
+#[test]
+fn a_type_is_found_by_its_variant_name() {
+    assert_eq!(
+        ColumnType::from_name("LongLong"),
+        Some(ColumnType::LongLong)
+    );
+    assert_eq!(
+        ColumnType::from_name("NewDecimal"),
+        Some(ColumnType::NewDecimal)
+    );
+    assert_eq!(ColumnType::from_name("longlong"), None);
+    assert_eq!(ColumnType::from_name("NewDate"), None);
+}
