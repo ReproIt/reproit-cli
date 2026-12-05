@@ -447,7 +447,6 @@ struct Patterns {
     /// The patterns by the hash at their anchor, with the anchor's offset.
     buckets: HashMap<u32, Vec<(String, usize)>>,
     meaning: HashMap<String, (Found, u32)>,
-    changes: Option<Vec<String>>,
 }
 
 /// The hash ignores ASCII case, because a name is secret in any case. `| 0x20`
@@ -470,9 +469,6 @@ impl Patterns {
         self.starts[(hash >> 3) as usize] |= 1 << (hash & 7);
         let bucket = self.buckets.entry(hash).or_default();
         bucket.push((pattern.clone(), offset));
-        if let Some(changes) = &mut self.changes {
-            changes.push(format!("+{pattern}"));
-        }
         self.meaning.insert(pattern, (found, hash));
     }
 
@@ -488,9 +484,6 @@ impl Patterns {
             if bucket.is_empty() {
                 self.starts[(hash >> 3) as usize] &= !(1 << (hash & 7));
             }
-        }
-        if let Some(changes) = &mut self.changes {
-            changes.push(format!("-{pattern}"));
         }
     }
 
@@ -534,22 +527,15 @@ mod tests {
 
     use super::Redactor;
 
-    trait Changes {
-        fn journal_changes(&self) -> Vec<String>;
+    trait Snapshot {
+        fn journal_patterns(&self) -> Vec<String>;
     }
 
-    impl Changes for Redactor {
-        /// The scan patterns that changed since the last call, as `+pattern`
-        /// and `-pattern`. The first call returns every pattern.
-        fn journal_changes(&self) -> Vec<String> {
-            let Ok(mut journaled) = self.journaled.write() else {
-                return Vec::new();
-            };
-            let patterns = &mut journaled.patterns;
-            match patterns.changes.replace(Vec::new()) {
-                Some(changes) => changes,
-                None => patterns.meaning.keys().map(|p| format!("+{p}")).collect(),
-            }
+    impl Snapshot for Redactor {
+        /// Each scan pattern that the journal now has.
+        fn journal_patterns(&self) -> Vec<String> {
+            let journaled = self.journaled.read().unwrap();
+            journaled.patterns.meaning.keys().cloned().collect()
         }
     }
 
@@ -892,7 +878,7 @@ mod tests {
             };
             redactor.journal(begin(&token).as_bytes(), true);
         }
-        assert!(!redactor.journal_changes().contains(&"-password".to_owned()));
+        assert!(redactor.journal_patterns().contains(&"password".to_owned()));
         let row = effect(
             "database",
             json!({"sql": "SELECT 1", "params": []}),
@@ -989,10 +975,10 @@ mod tests {
             json!({"ok": {"value": "env-key-01"}}),
         );
         redactor.journal(env.as_bytes(), true);
-        // The first call gives every pattern: the rules' patterns, and the
-        // environment value with its digest.
-        let first = redactor.journal_changes();
-        let rules = self::redactor().journal_changes();
+        // The patterns are the rules' patterns, and the environment value
+        // with its digest.
+        let first = redactor.journal_patterns();
+        let rules = self::redactor().journal_patterns();
         assert!(SECRET_HEADERS.len() + 3 < rules.len());
         assert_eq!(first.len(), rules.len() + 2, "{first:?}");
         // No secret has a secret word, which would make every record parse.
@@ -1010,9 +996,9 @@ mod tests {
         );
         assert!(changed(cache("tk-00001")) && changed(cache("tk-extra")));
         assert!(changed(cache("env-key-01")), "an environment secret stays");
-        let log = redactor.journal_changes();
-        assert!(log.contains(&"-tk-00000".to_owned()), "{log:?}");
-        assert!(log.contains(&"+tk-extra".to_owned()));
+        let patterns = redactor.journal_patterns();
+        assert!(!patterns.contains(&"tk-00000".to_owned()), "{patterns:?}");
+        assert!(patterns.contains(&"tk-extra".to_owned()));
     }
 
     /// The frame of a record names its subject masks, so the index finds a
