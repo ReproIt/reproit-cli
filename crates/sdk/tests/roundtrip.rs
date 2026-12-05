@@ -52,6 +52,10 @@ async fn work() -> axum::Json<Value> {
     let valid = reproit::crypto::argon2_verify("hunter22", &hash).unwrap_or(false);
     // Replay returns the masked hash, which must still parse.
     let parses = argon2::password_hash::PasswordHash::new(&hash).is_ok();
+    // The `argon2::Argon2` form with the app's salt: replay gives the masked
+    // hash, which must still be a `PasswordHashString`.
+    let salt = argon2::password_hash::SaltString::encode_b64(b"roundtrip-salt").unwrap();
+    let app_salt = reproit::crypto::Argon2::default().hash_password(b"hunter22", &salt);
     let (first, second) = tokio::join!(
         async {
             reproit::time::sleep(Duration::from_millis(30)).await;
@@ -78,6 +82,7 @@ async fn work() -> axum::Json<Value> {
         "claims": decoded,
         "valid": valid,
         "parses": parses,
+        "app_salt_hashed": app_salt.is_ok(),
         "sleeps": [first, second],
         "child": child.to_string(),
         "timed": timed,
@@ -321,6 +326,14 @@ fn record_then_replay() {
         _ => None,
     });
     let hashed = hashed.expect("an argon2_hash effect");
+    let hash_calls = work.target.effects.iter().filter(
+        |e| matches!(&e.call, reproit_record::Call::Crypto { op, .. } if op == "argon2_hash"),
+    );
+    assert_eq!(
+        hash_calls.count(),
+        2,
+        "argon2_hash and Argon2::hash_password"
+    );
     assert!(reproit_engine::redact::is_masked(hashed), "{hashed}");
     assert!(
         argon2::password_hash::PasswordHash::new(hashed).is_ok(),
@@ -330,8 +343,8 @@ fn record_then_replay() {
         panic!("json body expected");
     };
     assert_eq!(
-        (&value["valid"], &value["parses"]),
-        (&json!(true), &json!(true))
+        (&value["valid"], &value["parses"], &value["app_salt_hashed"]),
+        (&json!(true), &json!(true), &json!(true))
     );
     let logged = captures
         .iter()
