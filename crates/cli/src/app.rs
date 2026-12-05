@@ -193,7 +193,7 @@ fn drive_strict(
         Err(error) => {
             let reason = format!("target {}: {error}", capture.target.id);
             let status = wait_up_to(child, EXIT_GRACE);
-            let kind = status.and_then(|status| crash::kind_of(status.into()));
+            let kind = status.and_then(crash::kind_of);
             let detail = with_log(&reason, log);
             match kind.filter(|_| server.divergence_since(before).is_none()) {
                 Some(kind) => ReplayEnd::Exited { kind, detail },
