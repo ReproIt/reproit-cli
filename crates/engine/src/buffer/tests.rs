@@ -422,7 +422,7 @@ fn assert_crash_replays(recorder: &Recorder, journal: &std::path::Path, sql: &st
     let token = "tok-auth-9f8e7d";
     let key = recorder.journal().unwrap().key();
     let recovered = journal::read(&journal_bytes(journal), Some(key)).unwrap();
-    let crash = journal::crash_captures(
+    let crash = crate::test_support::crash_captures(
         recovered,
         reproit_record::CrashSource::Crashed,
         None,

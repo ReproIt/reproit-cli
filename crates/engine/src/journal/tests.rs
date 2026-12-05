@@ -9,6 +9,7 @@ use super::*;
 use crate::buffer::{RecordSettings, Recorder, estimated_size};
 use crate::redact::Redactor;
 use crate::sink::{SPOOL_RETRY, Store, Uploader};
+use crate::test_support::crash_captures;
 use crate::test_support::http_input;
 use crate::test_support::keys;
 

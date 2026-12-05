@@ -775,21 +775,5 @@ pub struct Memory {
     pub peak_bytes: Option<u64>,
 }
 
-/// `crash_captures_with` with the recorder's own assembly and no crash limit.
-#[cfg(test)]
-pub(crate) fn crash_captures(
-    recovered: Recovered,
-    source: CrashSource,
-    peak_bytes: Option<u64>,
-    reported: Option<&HashSet<OperationId>>,
-    recorder: &crate::buffer::Recorder,
-) -> Vec<Capture> {
-    let how = (source, peak_bytes, reported);
-    let assemble = |startup, earlier, target, incomplete| {
-        recorder.assemble(startup, earlier, target, incomplete)
-    };
-    crash_captures_with(recovered, how, &assemble, &mut |_| true)
-}
-
 #[cfg(test)]
 mod tests;
