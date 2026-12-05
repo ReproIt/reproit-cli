@@ -3665,3 +3665,46 @@ for each.
       holds only `0.1.0-dev` versions.
     - Stranger check: passed on this build.
     - Not run: as in decision 203.
+209. **The Node.js record cost has a CPU gate (trial 16).** Trial 16 found
+    that record mode in a Node.js app costs too much CPU per request.
+    - Gate: `examples/bench.sh bench-fastify` runs a Fastify checkout with
+      Postgres, Redis, and two outbound HTTP calls per request at sample
+      1.0, on the DGX, 10 rounds of 4,000 requests at concurrency 8. Record
+      mode may add at most 150 us of CPU per request over off mode. The
+      result is the median of the paired round differences, after 1,000
+      warmup requests in each mode, because the machine drifts during a run.
+    - Profile before any change, us per request: the native journal calls
+      91.7 (the two outbound HTTP records, always parsed, 40, the parse of
+      the request body record 27.5, the scan 9.6, sealing 3.0), JSON text
+      of the records 15.9, the other SDK code about 33, Node.js internals
+      24.6, socket writes 11.8, garbage collection about 8.
+    - The bench key was `Bearer bench-payments-token`. The secret word
+      `token` in a known secret made every record that held it parse. A
+      real payment key is opaque, so the bench now uses one. With that
+      change and the warmup, the start point is 222 us.
+    - A fetch call with a string, bytes, or no body makes no `Request`: its
+      URL and headers are normalized as `Request` does it, which a test
+      compares. The Response for the app is built from the header pairs and
+      the ArrayBuffer. Saving about 9 us.
+    - The Node.js SDK writes an outbound HTTP record scanned, not always
+      parsed, as the Rust SDK does. The scan ignores case and finds every
+      secret header name and secret word, now also with `.` between parts,
+      and `sid` as a whole name. A test shows that a scanned record with
+      `Authorization`, `cookie`, `x-api-key`, a secret query name, a secret
+      body key, `set-cookie`, and a token key in the answer gives the same
+      bytes as a parse, with no secret in them. An SDK test checks the same
+      secrets on disk, in the spool, and in the opened captures. Saving
+      about 23 us.
+    - An empty body makes no addon call. The body record of a request has
+      no headers, and the journal reader keeps those of the begin record,
+      so the headers are redacted once. Saving about 6 us, 7 us in the
+      engine bench.
+    - Each scan pattern is filed under the four bytes in it that the fewest
+      other patterns use. Before, all digests (`sha256:`) and many emails
+      shared one bucket, so with 4,096 known secrets each scan and each
+      forgotten secret compared thousands. In the engine bench, with a new
+      email in each request, the redaction of one request went from 38.5 us
+      to 18.0 us. In the gate, 170 us to 163 us.
+    - Privacy: every record is still redacted in the engine before it is
+      written. A scanned record that has a hit, or personal data, is parsed
+      as before. All redaction and privacy tests pass unchanged.

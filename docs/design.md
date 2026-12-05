@@ -490,6 +490,12 @@ systemd or Docker.
 - Each effect is written to the journal before its hook returns. A finished
   operation is marked done. An operation with no done mark after the process
   ended is a crash.
+- The engine redacts each record before it writes it. A record is scanned
+  once for known secrets, their digests, rule keys, secret header names, and
+  secret words, in any case, and is parsed only on a hit or with personal
+  data. Only environment and crypto records are always parsed (decision
+  209). The Node.js SDK journals the request headers once, in the begin
+  record. The body record has none, and the reader keeps those of the begin.
 - A fatal error that the process still sees (a Node.js uncaught exception, a
   Rust panic) writes its error identity to the journal before exit.
 - Location: `REPROIT_JOURNAL_DIR`, default `.reproit/journal/`. Files are
@@ -1197,8 +1203,6 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 
 ## Backlog
 
-- Node.js record cost: a compact journal record form, or native per-call
-  bookkeeping, measured as CPU per request.
 - The forced parse of each crypto journal record (about 9.6 us per request).
 - Replay across platforms for SigV4-signed calls.
 - Express 4.

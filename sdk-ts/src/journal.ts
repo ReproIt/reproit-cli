@@ -14,13 +14,15 @@ type How = (typeof How)[keyof typeof How];
 /** Calls that hold no text: the engine never changes them. */
 const PLAIN = new Set(["clock", "random", "timer", "spawn"]);
 
-/** How the engine must redact `record`. An environment, HTTP, or crypto
- * record is parsed in full: the value is new, a Node.js header name can have
- * capitals, and a signed token is a secret. */
+/** How the engine must redact `record`. An environment or crypto record is
+ * parsed in full: the value is new, and a signed token is a secret. An HTTP
+ * record is scanned like an inbound request, as in the Rust SDK: the scan
+ * ignores case and finds every secret header and secret name, and a parse
+ * follows a hit (decision 209). */
 export function howToWrite(record: { t: string; call?: unknown; error?: unknown }): How {
   const kind = (record.call as { kind?: string } | undefined)?.kind;
   if ((kind !== undefined && PLAIN.has(kind)) || (record.t === "end" && record.error === null)) return How.Plain;
-  return kind === "env" || kind === "http" || kind === "crypto" ? How.Forced : How.Scanned;
+  return kind === "env" || kind === "crypto" ? How.Forced : How.Scanned;
 }
 
 export class JournalWriter {

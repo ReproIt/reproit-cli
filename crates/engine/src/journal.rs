@@ -516,7 +516,17 @@ impl Recovered {
             }
             Record::Input { id, name, input } => {
                 if let Some(open) = self.open.get_mut(&id) {
-                    (open.name, open.input) = (name, input_of(input));
+                    let mut input = input_of(input);
+                    // The Node.js SDK journals the headers once, in the begin record.
+                    if let (
+                        Some(Input::Http { headers, .. }),
+                        Some(Input::Http { headers: had, .. }),
+                    ) = (&mut input, &mut open.input)
+                        && headers.is_empty()
+                    {
+                        std::mem::swap(headers, had);
+                    }
+                    (open.name, open.input) = (name, input);
                 }
             }
             Record::Effect { id, call, result } => {

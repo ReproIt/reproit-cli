@@ -16,10 +16,11 @@ void test("a record that can hold a secret is redacted, and one with no text is 
   const effect = (kind: string): { t: string; call: unknown } => ({ t: "effect", call: { kind, call: {} } });
   for (const kind of ["clock", "random", "timer", "spawn"]) assert.equal(howToWrite(effect(kind)), 0, kind);
   assert.equal(howToWrite({ t: "end", error: null }), 0);
-  for (const kind of ["database", "cache"]) assert.equal(howToWrite(effect(kind)), 1, kind);
+  // An HTTP record is scanned (decision 209); privacy.test.ts checks its secrets.
+  for (const kind of ["database", "cache", "http"]) assert.equal(howToWrite(effect(kind)), 1, kind);
   for (const t of ["begin", "input", "incomplete", "fatal"]) assert.equal(howToWrite({ t }), 1, t);
   assert.equal(howToWrite({ t: "end", error: { message: "x" } }), 1);
-  for (const kind of ["env", "http", "crypto"]) assert.equal(howToWrite(effect(kind)), 2, kind);
+  for (const kind of ["env", "crypto"]) assert.equal(howToWrite(effect(kind)), 2, kind);
 });
 
 async function freePort(): Promise<number> {
@@ -56,7 +57,7 @@ void test("a Fastify request is journaled from its start, then with its body", a
   };
   const app = join(here, "fixtures", "app.ts");
   const child = spawn(process.execPath, [app, "fastify"], { cwd: join(here, ".."), env, stdio: "ignore" });
-  const records = (): { t: string; id: string; name?: string; input?: { input: { body: { raw: string } } } }[] => {
+  const records = (): { t: string; id: string; name?: string; input?: { input: { body: { raw: string }; headers: unknown[] } } }[] => {
     const name = existsSync(journals) ? readdirSync(journals).find((file) => file.endsWith(".journal")) : undefined;
     return name ? readJournal(readFileSync(join(journals, name))).map((json) => JSON.parse(json) as never) : [];
   };
@@ -68,12 +69,15 @@ void test("a Fastify request is journaled from its start, then with its body", a
       body: JSON.stringify({ item: "pen" }),
     });
     assert.equal(echo.status, 200);
-    const begin = (): { id: string } | undefined => records().find((r) => r.t === "begin" && r.name === "POST /echo");
+    const begin = () => records().find((r) => r.t === "begin" && r.name === "POST /echo");
     await until("the request is journaled", () => records().some((r) => r.t === "end" && r.id === begin()?.id));
     const id = begin()?.id;
     const order = records().filter((r) => r.id === id).map((r) => r.t);
     assert.deepEqual([order[0], order[1], order.at(-1)], ["begin", "input", "end"], order.join(" "));
     const input = records().find((r) => r.t === "input" && r.id === id);
+    // The begin record holds the headers, and the body record none (decision 209).
+    assert.ok((begin()?.input?.input.headers.length ?? 0) > 0);
+    assert.deepEqual(input?.input?.input.headers, []);
     // The engine stores a parsed body in the record format: raw base64, or JSON.
     const body = input?.input?.input.body as { raw?: string; value?: unknown } | undefined;
     const text = body?.raw ? Buffer.from(body.raw, "base64").toString() : JSON.stringify(body?.value);

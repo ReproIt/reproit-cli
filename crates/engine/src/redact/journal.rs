@@ -24,8 +24,7 @@ impl Redactor {
     /// Redacts one journal record (JSON): `Borrowed` when it needs no
     /// change, `None` when it cannot be redacted and must not be written.
     /// `force` parses it whatever the scan finds: the SDKs force a record
-    /// that can hold a secret no scan knows yet (an environment read, and in
-    /// Node.js an HTTP call, whose header names can have capitals).
+    /// that can hold a secret no scan knows yet (an environment read).
     pub fn journal<'a>(&self, json: &'a [u8], force: bool) -> Option<Cow<'a, [u8]>> {
         let journaled = self.journaled.read().ok()?;
         // Personal data has no fixed pattern to substitute: only a parse finds
@@ -124,20 +123,6 @@ impl Redactor {
         }
         serde_json::to_vec(&record).ok()
     }
-
-    /// The scan patterns that changed since the last call, as `+pattern` and
-    /// `-pattern`. The first call returns every pattern.
-    #[cfg(test)]
-    pub fn journal_changes(&self) -> Vec<String> {
-        let Ok(mut journaled) = self.journaled.write() else {
-            return Vec::new();
-        };
-        let patterns = &mut journaled.patterns;
-        match patterns.changes.replace(Vec::new()) {
-            Some(changes) => changes,
-            None => patterns.meaning.keys().map(|p| format!("+{p}")).collect(),
-        }
-    }
 }
 
 struct Known {
@@ -187,13 +172,14 @@ impl Journaled {
         for name in SECRET_HEADERS.iter().copied().chain(headers) {
             patterns.insert(json_text(name), Found::Header);
         }
-        // Each word with `_`, `-`, or nothing between its parts. `session`
-        // alone is secret only as a whole name, so `session:<id>` cache keys
-        // do not make every request parse.
+        // Each word with `_`, `-`, `.`, or nothing between its parts, as
+        // `is_secret_name` reads it. `session` and `sid` alone are secret only
+        // as a whole name, so `session:<id>` cache keys do not make every
+        // request parse.
         let forms = SECRET_WORDS
             .iter()
-            .flat_map(|w| ["_", "-", ""].map(|by| w.replace('_', by)));
-        for word in forms.chain(["\"session\"".into(), "session=".into()]) {
+            .flat_map(|w| ["_", "-", ".", ""].map(|by| w.replace('_', by)));
+        for word in forms.chain(["\"session\"", "session=", "\"sid\"", "sid="].map(String::from)) {
             if word.len() >= 4 {
                 patterns.insert(word, Found::Name);
                 continue;
@@ -202,15 +188,8 @@ impl Journaled {
             // name, or in brackets (`card[cvc]`, `card%5Bcvc%5D`). A card
             // expiry is secret only next to a CVC, a card number name, or a
             // card, which `pii::has_any` finds, so it needs no pattern.
-            let at = |start: &str, end: &str| format!("{start}{word}{end}");
-            for pattern in [
-                at("\"", ""),
-                at("", "\""),
-                at("", "="),
-                at("[", ""),
-                at("5B", ""),
-            ] {
-                patterns.insert(pattern, Found::Name);
+            for (start, end) in [("\"", ""), ("", "\""), ("", "="), ("[", ""), ("5B", "")] {
+                patterns.insert(format!("{start}{word}{end}"), Found::Name);
             }
         }
         Journaled {
@@ -457,13 +436,17 @@ type Hit<'p> = (usize, &'p str, &'p Found);
 const HASH_BITS: u32 = 18;
 
 /// Finds many patterns in one pass: a rolling hash of the last four bytes
-/// selects the few patterns to compare.
+/// selects the few patterns to compare. A pattern is found by the four bytes
+/// at its anchor, where the fewest other patterns are: all digests start
+/// `sha256:`, and many emails start alike. One bucket of thousands of secrets
+/// made each scan and each forgotten secret slow (decision 209).
 #[derive(Default)]
 struct Patterns {
-    /// One bit for each hash a pattern starts with: a bitmap stays in cache.
+    /// One bit for each hash an anchor has: a bitmap stays in cache.
     starts: Vec<u8>,
-    buckets: HashMap<u32, Vec<String>>,
-    meaning: HashMap<String, Found>,
+    /// The patterns by the hash at their anchor, with the anchor's offset.
+    buckets: HashMap<u32, Vec<(String, usize)>>,
+    meaning: HashMap<String, (Found, u32)>,
     changes: Option<Vec<String>>,
 }
 
@@ -478,25 +461,30 @@ impl Patterns {
         if pattern.len() < 4 || self.meaning.contains_key(&pattern) {
             return;
         }
-        let hash = pattern.bytes().take(4).fold(0, roll);
+        let four = pattern.as_bytes().windows(4);
+        let hashes: Vec<u32> = four.map(|w| w.iter().copied().fold(0, roll)).collect();
+        // The first unused hash (`None`), or else the one with the fewest patterns.
+        let size = |at: &usize| (self.used(hashes[*at])).then(|| self.buckets[&hashes[*at]].len());
+        let offset = (0..hashes.len()).min_by_key(size).unwrap_or(0);
+        let hash = hashes[offset];
         self.starts[(hash >> 3) as usize] |= 1 << (hash & 7);
-        self.buckets.entry(hash).or_default().push(pattern.clone());
+        let bucket = self.buckets.entry(hash).or_default();
+        bucket.push((pattern.clone(), offset));
         if let Some(changes) = &mut self.changes {
             changes.push(format!("+{pattern}"));
         }
-        self.meaning.insert(pattern, found);
+        self.meaning.insert(pattern, (found, hash));
     }
 
     /// Removes a known secret's pattern. A rule's pattern stays, also when a
     /// secret has the same text (a password `password`).
     fn remove(&mut self, pattern: &str) {
-        if !matches!(self.meaning.get(pattern), Some(Found::Secret(_))) {
+        let Some(&(Found::Secret(_), hash)) = self.meaning.get(pattern) else {
             return;
-        }
+        };
         self.meaning.remove(pattern);
-        let hash = pattern.bytes().take(4).fold(0, roll);
         if let Some(bucket) = self.buckets.get_mut(&hash) {
-            bucket.retain(|other| other != pattern);
+            bucket.retain(|(other, _)| other != pattern);
             if bucket.is_empty() {
                 self.starts[(hash >> 3) as usize] &= !(1 << (hash & 7));
             }
@@ -506,19 +494,27 @@ impl Patterns {
         }
     }
 
+    /// A pattern's anchor has this hash. Set bits mark non-empty buckets.
+    fn used(&self, hash: u32) -> bool {
+        self.starts[(hash >> 3) as usize] & (1 << (hash & 7)) != 0
+    }
+
     fn search<'p>(&'p self, bytes: &[u8], mut each: impl FnMut(Hit<'p>)) {
         let mut hash = 0;
         for (index, byte) in bytes.iter().enumerate() {
             hash = roll(hash, *byte);
-            if index < 3 || self.starts[(hash >> 3) as usize] & (1 << (hash & 7)) == 0 {
+            if index < 3 || !self.used(hash) {
                 continue;
             }
-            for pattern in self.buckets.get(&hash).into_iter().flatten() {
-                let at = bytes[index - 3..].get(..pattern.len()).unwrap_or_default();
+            for (pattern, offset) in self.buckets.get(&hash).into_iter().flatten() {
+                let Some(start) = (index - 3).checked_sub(*offset) else {
+                    continue;
+                };
+                let at = bytes[start..].get(..pattern.len()).unwrap_or_default();
                 if at.eq_ignore_ascii_case(pattern.as_bytes()) {
-                    let found = &self.meaning[pattern];
+                    let found = &self.meaning[pattern].0;
                     if !matches!(found, Found::Secret(_)) || at == pattern.as_bytes() {
-                        each((index - 3, pattern, found));
+                        each((start, pattern, found));
                     }
                 }
             }
@@ -537,6 +533,25 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::Redactor;
+
+    trait Changes {
+        fn journal_changes(&self) -> Vec<String>;
+    }
+
+    impl Changes for Redactor {
+        /// The scan patterns that changed since the last call, as `+pattern`
+        /// and `-pattern`. The first call returns every pattern.
+        fn journal_changes(&self) -> Vec<String> {
+            let Ok(mut journaled) = self.journaled.write() else {
+                return Vec::new();
+            };
+            let patterns = &mut journaled.patterns;
+            match patterns.changes.replace(Vec::new()) {
+                Some(changes) => changes,
+                None => patterns.meaning.keys().map(|p| format!("+{p}")).collect(),
+            }
+        }
+    }
 
     fn redactor() -> Redactor {
         let fields = ["$.email", "$.password", "$.token"]
@@ -581,6 +596,41 @@ mod tests {
         }
     }
 
+    /// Regression (decision 209): every digest starts `sha256:`, so all
+    /// known secrets were in one bucket, and each scan and forgotten secret
+    /// compared thousands. They spread over buckets, and each is still found
+    /// at the start of the bytes, after it, and no more once forgotten.
+    #[test]
+    fn secrets_with_one_start_spread_over_buckets_and_are_found() {
+        use super::{Found, HASH_BITS, Patterns};
+        let mut patterns = Patterns {
+            starts: vec![0; 1 << (HASH_BITS - 3)],
+            ..Patterns::default()
+        };
+        let texts: Vec<String> = (0..JOURNAL_SECRETS)
+            .map(|n| digest(format!("buyer{n}@example.test").as_bytes()))
+            .collect();
+        for text in &texts {
+            patterns.insert(text.clone(), Found::Secret(text.clone()));
+        }
+        assert!(patterns.buckets.values().all(|bucket| bucket.len() <= 2));
+        let hits = |bytes: &str, patterns: &Patterns| {
+            let mut found = Vec::new();
+            patterns.search(bytes.as_bytes(), |(at, pattern, _)| {
+                found.push((at, pattern.to_owned()));
+            });
+            found
+        };
+        assert_eq!(hits(&texts[7], &patterns), [(0, texts[7].clone())]);
+        let line = format!("\"{}\"", texts[JOURNAL_SECRETS - 1]);
+        assert_eq!(
+            hits(&line, &patterns),
+            [(1, texts[JOURNAL_SECRETS - 1].clone())]
+        );
+        patterns.remove(&texts[7]);
+        assert_eq!(hits(&texts[7], &patterns), []);
+    }
+
     /// Regression (decision 189): the app reads its port from the
     /// environment, and each request has the port in its Host header. A
     /// secret of digits made each request record parse, also where the port
@@ -612,6 +662,60 @@ mod tests {
         let text = std::str::from_utf8(&out).unwrap();
         assert!(!text.contains("18292"), "{text}");
         assert!(text.contains(&redactor.mask("18292")), "{text}");
+    }
+
+    /// Decision 209: the Node.js SDK writes an outbound HTTP record scanned,
+    /// not always parsed. Secrets the journal has not seen, in secret headers
+    /// (in any case), a secret body key, a set-cookie, a secret query name,
+    /// and a token key in the answer, are still masked, as a parse masks them.
+    #[test]
+    fn a_scanned_http_record_masks_new_secrets_as_a_parse_does() {
+        let redactor = redactor();
+        let call = json!({"method": "POST", "url": "http://pay.test/c?api_key=q-key-1a2b3c4d",
+            "headers": [["Authorization", "Bearer h-bearer-5a6b7c8d"],
+                ["cookie", "sid=h-cookie-1e2f3a4b"], ["x-api-key", "h-api-key-9c8d7e6f"]],
+            "body": {"encoding": "json", "value": {"amount": 5, "apiKey": "b-key-3c4d5e6f"}}});
+        let result = json!({"ok": {"status": 200, "headers": [["content-type", "application/json"],
+            ["set-cookie", "session=r-cookie-7a8b9c0d; HttpOnly"]],
+            "body": {"encoding": "json", "value": {"accessToken": "r-token-2b3c4d5e"}}}});
+        let json = effect("http", call, result);
+        let out = redactor.journal(json.as_bytes(), false).unwrap();
+        let parsed = redactor.journal(json.as_bytes(), true).unwrap();
+        assert_eq!(out.as_ref(), parsed.as_ref());
+        let text = std::str::from_utf8(&out).unwrap();
+        for secret in [
+            "q-key",
+            "h-bearer",
+            "h-cookie",
+            "h-api-key",
+            "b-key",
+            "r-cookie",
+            "r-token",
+        ] {
+            assert!(!text.contains(secret), "{secret} leaked: {text}");
+        }
+        // A plain call with no secret is written as it is, with no parse.
+        let plain = effect(
+            "http",
+            json!({"method": "GET", "url": "http://pay.test/status/7", "headers": [],
+                "body": {"encoding": "empty"}}),
+            json!({"ok": {"status": 200, "headers": [], "body": {"encoding": "json",
+                "value": {"paid": false}}}}),
+        );
+        let out = redactor.journal(plain.as_bytes(), false).unwrap();
+        assert!(matches!(out, Cow::Borrowed(_)));
+        // Names that `is_secret_name` finds with no other hit: a dot
+        // between the parts of a word, and `sid` as a whole name.
+        for (name, secret) in [("private.key", "p-key-4d5e6f7a"), ("sid", "s-id-8b9c0d1e")] {
+            let value = json!({"ok": {"status": 200, "headers": [],
+                "body": {"encoding": "json", "value": {name: secret}}}});
+            let call = json!({"method": "GET", "url": "http://pay.test/", "headers": [],
+                "body": {"encoding": "empty"}});
+            let json = effect("http", call, value);
+            let out = redactor.journal(json.as_bytes(), false).unwrap();
+            let text = std::str::from_utf8(&out).unwrap();
+            assert!(!text.contains(secret), "{name} leaked: {text}");
+        }
     }
 
     /// Records in the order an SDK journals them, with the request body as
