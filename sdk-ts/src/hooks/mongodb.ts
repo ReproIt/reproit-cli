@@ -1,0 +1,434 @@
+// MongoDB through the official `mongodb` driver (6.19 and later). Replaces
+// `executeOperation`, the one function that runs every operation of the
+// driver: each Collection method, each cursor batch (find, aggregate,
+// getMore, killCursors), bulk writes, and index and admin commands. From
+// 6.19 an operation builds its command (`buildCommand`) and turns the
+// server's reply into its result (`handleOk`, `handleError`), so the hook
+// records the reply, and replay gives the recorded reply to the same
+// `handleOk`. The driver then makes its own result types: cursors,
+// InsertOneResult, BulkWriteResult, and MongoServerError.
+//
+// A call is `system: "mongodb"`. Its statement names the database, the
+// collection, and the command. The one parameter is the command document,
+// so redaction reads the values in filters, updates, and documents. Server
+// selection, sessions, and connections are driver work: live in record
+// mode and not run in replay, where the client gets a stand-in topology.
+//
+// Values are Extended JSON in canonical mode, except three forms that
+// cannot be confused: an Int32 is a JSON integer, a double with a fraction
+// is a JSON number, and a date from 1970 to 9999 is an ISO string. An object
+// whose keys are not in sorted order keeps its order in `$keys`, because a
+// capture is canonical JSON. Replay writes the same BSON bytes again.
+
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+
+import { Lazy } from "../buffer.ts";
+import { fits } from "../drift.ts";
+import type { Call } from "../engine.ts";
+import {
+  current, currentMode, DivergedError, driverWork, effect, errorFromJson, errorJson, HookError,
+  markIncomplete, passThrough, quietly,
+} from "../mode.ts";
+import { bytes } from "./rand.ts";
+
+type Method = (...args: unknown[]) => unknown;
+type Doc = Record<string, unknown>;
+
+interface Bson {
+  EJSON: { serialize(value: unknown, options: object): unknown; deserialize(value: unknown, options: object): unknown };
+  serialize: (doc: unknown) => Uint8Array;
+  deserialize: (bytes: Uint8Array, options?: object) => Doc;
+  Int32: new (value: number) => unknown;
+  Double: new (value: number) => unknown;
+  Binary: new (bytes: Uint8Array) => unknown;
+  Long: { fromBigInt: (value: bigint) => unknown };
+  ObjectId: ObjectIdClass;
+}
+
+interface ObjectIdClass {
+  generate?: (time?: number) => Uint8Array;
+  getInc: () => number;
+  PROCESS_UNIQUE?: Uint8Array | null;
+}
+
+interface Operation {
+  ns: { db: string };
+  session?: unknown;
+  server?: unknown;
+  commandName?: string;
+  bsonOptions?: object;
+  SERVER_COMMAND_RESPONSE_TYPE?: { make(bytes: Uint8Array): unknown };
+  buildCommand(connection: unknown, session: unknown): Doc;
+  handleOk(response: unknown): unknown;
+  handleError(error: unknown): unknown;
+}
+
+/** What one operation did in its last attempt: the reply that `handleOk`
+ * got, or the error that `handleError` got. */
+interface Seen {
+  reply?: unknown;
+  error?: unknown;
+  fromOk?: unknown;
+}
+
+type Execute = (client: unknown, operation: Operation, timeout?: unknown) => Promise<unknown>;
+
+// Read without promotion, so each BSON type keeps its class.
+const LOSSLESS = { promoteValues: false, promoteLongs: false, promoteBuffers: false, bsonRegExp: true };
+// Gossip about the cluster, not part of the result.
+const CLUSTER_FIELDS = ["$clusterTime", "operationTime"];
+const WRAPPERS = new Set([
+  "$oid", "$date", "$numberLong", "$numberDouble", "$numberDecimal", "$numberInt", "$binary",
+  "$regularExpression", "$timestamp", "$minKey", "$maxKey", "$code", "$symbol", "$dbPointer", "$uuid",
+]);
+// A key at or above U+D800 sorts in another order in UTF-16 than in UTF-8.
+const EXOTIC = /[\ud800-￿]/;
+const MAX_ISO_MS = 253_402_300_799_999;
+const INT32 = 2 ** 31;
+/** Deeper values are not read: the server stops nesting at 100 levels. */
+const DEPTH = 256;
+// `buildCommand` reads the connection only for options that need a wire
+// version, which the statement leaves out.
+const STATEMENT_CONNECTION = { description: {} };
+// A cursor keeps the server of its first batch for getMore. In replay there
+// is none, so it gets this stand-in.
+const REPLAY_SERVER = { description: {} };
+// Bulk writes split their batches by these limits of the server. Every
+// server that the driver supports (MongoDB 4.2 and later) has these values.
+const HELLO = { maxBsonObjectSize: 16_777_216, maxMessageSizeBytes: 48_000_000, maxWriteBatchSize: 100_000 };
+const REPLAY_TOPOLOGY = {
+  lastHello: () => HELLO,
+  s: { options: {} },
+  description: { type: "Unknown" },
+  loadBalanced: false,
+  isConnected: () => true,
+};
+
+let bson: Bson;
+let mongo: Doc = {};
+// The driver sends the documents of an insert as a section of the message,
+// in this class that holds them already serialized.
+let Sequence: new (...args: never[]) => { documents: unknown[] };
+
+function number(value: number): unknown {
+  const int = Number.isInteger(value) && value >= -INT32 && value < INT32 && !Object.is(value, -0);
+  return int ? value : double(value);
+}
+
+function double(value: number): unknown {
+  if (Number.isFinite(value) && !Number.isInteger(value)) return value;
+  return bson.EJSON.serialize(new bson.Double(value), { relaxed: false });
+}
+
+/** The JSON form of a value, as the file comment describes it. */
+export function toJson(value: unknown, depth = 0): unknown {
+  if (depth > DEPTH) throw new Error(`a value nests more than ${DEPTH} levels`);
+  switch (typeof value) {
+    case "number":
+      return number(value);
+    case "bigint":
+      return { $numberLong: value.toString() };
+    case "string":
+    case "boolean":
+      return value;
+    case "object":
+      break;
+    default:
+      return null;
+  }
+  if (value === null) return null;
+  if (Array.isArray(value)) return value.map((item) => toJson(item, depth + 1));
+  if (value instanceof Sequence) return toJson(value.documents, depth);
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return ms >= 0 && ms <= MAX_ISO_MS ? { $date: value.toISOString() } : { $date: { $numberLong: String(ms) } };
+  }
+  if (value instanceof RegExp) return { $regularExpression: { pattern: value.source, options: value.flags } };
+  // The driver passes a sort as a Map, which BSON writes as a document.
+  if (value instanceof Map) value = Object.fromEntries(value);
+  if (ArrayBuffer.isView(value)) value = new bson.Binary(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+  const typed = value as { _bsontype?: unknown; value?: unknown };
+  if (typed._bsontype === "Int32") return typed.value;
+  if (typed._bsontype === "Double") return double(Number(typed.value));
+  if (typeof typed._bsontype === "string") return bson.EJSON.serialize(value, { relaxed: false });
+  const out: Doc = {};
+  const keys = Object.keys(value as Doc);
+  for (const key of keys) out[key] = toJson((value as Doc)[key], depth + 1);
+  const sorted = keys.every((key, at) => !EXOTIC.test(key) && (at === 0 || (keys[at - 1] as string) < key));
+  if (!sorted) out.$keys = keys;
+  return out;
+}
+
+/** The value with BSON types that `toJson` wrote. A wrapper that redaction
+ * masked inside, such as a 16-digit Long that passes the card check, gives
+ * the mask, as a masked Postgres value does. */
+export function fromJson(value: unknown, depth = 0): unknown {
+  if (depth > DEPTH) throw new DivergedError(`a recorded mongodb value nests more than ${DEPTH} levels`);
+  if (typeof value === "number") {
+    return Number.isInteger(value) && value >= -INT32 && value < INT32 ? new bson.Int32(value) : new bson.Double(value);
+  }
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map((item) => fromJson(item, depth + 1));
+  const record = value as Doc;
+  const first = Object.keys(record).find((key) => key !== "$keys") ?? "";
+  if (WRAPPERS.has(first) || ("$ref" in record && "$id" in record)) {
+    // Redaction can mask a value inside a wrapper, and bson reads some masks
+    // without an error (an Invalid Date), so a mask is found first.
+    const mask = /redacted-([0-9a-f]{15})?[^"]*/.exec(JSON.stringify(record));
+    // A cursor id can pass the card rule. The driver needs a Long that is
+    // not 0 (0 ends the cursor), and the matcher takes any value there.
+    if (mask?.[1] && first === "$numberLong") return bson.Long.fromBigInt(BigInt(`0x${mask[1]}`) | 1n);
+    if (mask) return mask[0];
+    try {
+      return bson.EJSON.deserialize(record, { relaxed: false });
+    } catch {
+      throw new DivergedError(`a recorded mongodb value is not Extended JSON: ${JSON.stringify(record).slice(0, 200)}`);
+    }
+  }
+  const order = Array.isArray(record.$keys) ? record.$keys.filter((key) => typeof key === "string") : [];
+  const out: Doc = {};
+  for (const key of [...order, ...Object.keys(record)]) {
+    if (key !== "$keys" && Object.hasOwn(record, key) && !Object.hasOwn(out, key)) out[key] = fromJson(record[key], depth + 1);
+  }
+  return out;
+}
+
+/** The BSON bytes of a recorded document. bson reads the clock to make
+ * some values (`new Date()` before `setTime`), which is not the app's
+ * doing, so it runs quietly. */
+function bsonBytes(json: unknown): Uint8Array {
+  return quietly(() => bson.serialize(fromJson(json)));
+}
+
+/** The call of an operation: the database, the collection, and the command
+ * name as the statement, and the command document as the one parameter. */
+function statement(operation: Operation): Call {
+  const command = operation.buildCommand(STATEMENT_CONNECTION, operation.session);
+  const name = Object.keys(command)[0] ?? "";
+  const target = typeof command[name] === "string" ? command[name] : command.collection;
+  const collection = typeof target === "string" ? target : null;
+  const sql = JSON.stringify({ collection, db: operation.ns.db, op: name });
+  return { kind: "database", call: { system: "mongodb", sql, params: [toJson(command)] } };
+}
+
+/** The recorded form of a reply: the BSON document as JSON. */
+function replyJson(response: unknown): unknown {
+  const raw = response as { toBytes?: () => Uint8Array };
+  const bytes = typeof raw.toBytes === "function" ? raw.toBytes() : bson.serialize(response);
+  const doc = bson.deserialize(bytes, LOSSLESS);
+  for (const field of CLUSTER_FIELDS) delete doc[field];
+  return toJson(doc);
+}
+
+function mongoErrorJson(thrown: unknown): unknown {
+  const base = errorJson(thrown);
+  if (!(thrown instanceof Error)) return base;
+  const error = thrown as Error & { codeName?: unknown; errorLabels?: unknown; errorResponse?: unknown };
+  const labels = Array.isArray(error.errorLabels) ? error.errorLabels : [];
+  const response = error.errorResponse ? toJson(error.errorResponse) : null;
+  return { ...(base as Doc), codeName: error.codeName ?? null, labels, response };
+}
+
+/** The driver's own error class for a recorded error, with its reply and
+ * labels: MongoServerError keeps `code`, `codeName`, and every field. */
+function rebuilt(recorded: unknown): unknown {
+  const json = (recorded ?? {}) as { name?: unknown; message?: unknown; response?: unknown; labels?: unknown };
+  const name = typeof json.name === "string" && json.name.startsWith("Mongo") ? json.name : "";
+  const Class = Object.hasOwn(mongo, name) ? mongo[name] : undefined;
+  if (typeof Class !== "function" || !(Class.prototype instanceof Error)) return errorFromJson(recorded);
+  const make = Class as new (input: unknown) => Error & { addErrorLabel?: (label: string) => void };
+  const response = json.response ? bson.deserialize(bsonBytes(json.response)) : null;
+  const error = new make(response ?? (typeof json.message === "string" ? json.message : ""));
+  for (const label of Array.isArray(json.labels) ? json.labels : []) error.addErrorLabel?.(String(label));
+  return error;
+}
+
+/** Watches the handlers of one live operation, so record mode knows what
+ * the last attempt got. An error that `handleOk` threw also reaches
+ * `handleError`, and replay repeats both steps. */
+function watch(operation: Operation): Seen {
+  const seen: Seen = {};
+  const handleOk = operation.handleOk.bind(operation);
+  const handleError = operation.handleError.bind(operation);
+  operation.handleOk = (response) => {
+    Object.assign(seen, { reply: response, error: undefined, fromOk: undefined });
+    try {
+      return handleOk(response);
+    } catch (error) {
+      seen.fromOk = error;
+      throw error;
+    }
+  };
+  operation.handleError = (error) => {
+    if (error !== seen.fromOk) Object.assign(seen, { reply: undefined, error });
+    return handleError(error);
+  };
+  return seen;
+}
+
+/** Replay: the recorded reply through the operation's own handlers. */
+function answered(operation: Operation, recorded: unknown): () => unknown {
+  const ok = (recorded ?? {}) as { reply?: unknown; error?: unknown };
+  if (!ok.reply) return () => operation.handleError(rebuilt(ok.error));
+  const bytes = bsonBytes(ok.reply);
+  const type = operation.SERVER_COMMAND_RESPONSE_TYPE;
+  const response = type ? type.make(bytes) : bson.deserialize(bytes, operation.bsonOptions);
+  operation.server ??= REPLAY_SERVER;
+  return () => {
+    try {
+      return operation.handleOk(response);
+    } catch (error) {
+      return operation.handleError(error);
+    }
+  };
+}
+
+async function recorded(real: Execute, args: [unknown, Operation, unknown?]): Promise<{ recorded: Lazy; value: () => unknown }> {
+  const seen = watch(args[1]);
+  const lazy = new Lazy(() => (seen.reply ? { reply: replyJson(seen.reply) } : { error: mongoErrorJson(seen.error) }));
+  try {
+    const value = await real(...args);
+    return { recorded: lazy, value: () => value };
+  } catch (error) {
+    // A reply that the driver turned into an error replays the same way.
+    if (seen.reply) return { recorded: lazy, value: () => {
+      throw error;
+    } };
+    throw error;
+  }
+}
+
+/** A command that the hook cannot describe (a client-level bulkWrite, which
+ * batches by connection limits): live and incomplete, or diverged in replay. */
+function unrecorded(real: Execute, args: [unknown, Operation, unknown?], why: string): Promise<unknown> {
+  const reason = `mongodb ${args[1].commandName ?? "command"} is not recorded: ${why}`;
+  if (currentMode() === "replay") return Promise.reject(new DivergedError(reason));
+  const context = current();
+  if (context && !context.suppressed) markIncomplete(context, reason);
+  return real(...args);
+}
+
+function hookedExecute(real: Execute): Execute {
+  return function executeOperation(client, operation, timeout) {
+    const args: [unknown, Operation, unknown?] = [client, operation, timeout];
+    if (passThrough()) return real(...args);
+    if (operation.commandName === "bulkWrite") return unrecorded(real, args, "client bulkWrite");
+    let call: Call;
+    try {
+      call = statement(operation);
+    } catch (error) {
+      return unrecorded(real, args, (error as Error).message);
+    }
+    return effect(
+      () => call,
+      () => recorded(real, args),
+      (ok) => answered(operation, ok),
+      mongoErrorJson,
+    ).then(
+      (run) => run(),
+      (error: unknown) => {
+        if (error instanceof HookError) return operation.handleError(rebuilt(error.recorded));
+        throw error;
+      },
+    );
+  };
+}
+
+/** A new ObjectId is random to the app: its counter and process bytes
+ * depend on the history of the process. bson 6 makes it in the static
+ * `generate`. bson 7 makes it in the constructor from the clock, `getInc`,
+ * and `PROCESS_UNIQUE`, and the clock hook records the time. */
+function hookObjectId(ObjectId: ObjectIdClass): void {
+  const realGenerate = ObjectId.generate;
+  if (!("PROCESS_UNIQUE" in ObjectId) && realGenerate) {
+    ObjectId.generate = function generate(time) {
+      if (typeof time === "number") return realGenerate.call(this, time);
+      return bytes(12, "ObjectId", () => Buffer.from(realGenerate.call(this)));
+    };
+    return;
+  }
+  const realInc = ObjectId.getInc;
+  ObjectId.getInc = function getInc() {
+    const drawn = bytes(8, "ObjectId", () => {
+      const inc = realInc.call(this);
+      const unique = (ObjectId.PROCESS_UNIQUE ??= bytes(5, "ObjectId"));
+      const counter = Buffer.alloc(3);
+      counter.writeUIntBE(inc, 0, 3);
+      return Buffer.concat([unique, counter]);
+    });
+    ObjectId.PROCESS_UNIQUE = drawn.subarray(0, 5);
+    return drawn.readUIntBE(5, 3);
+  };
+}
+
+/** Connecting is driver work: live and unrecorded in record mode. In replay
+ * the client connects nowhere and gets the stand-in topology, which bulk
+ * writes read for their batch limits. */
+function hookConnections(client: Doc, execute: Doc, session: Doc): void {
+  const replay = currentMode() === "replay";
+  const { connect, close } = client as Record<string, Method>;
+  const realAuto = execute.autoConnect as Method;
+  const realEnd = session.endSession as Method;
+  const stand = (target: { topology?: unknown }): unknown => (target.topology ??= REPLAY_TOPOLOGY);
+  client.connect = function (this: object, ...args: unknown[]) {
+    if (replay) {
+      stand(this);
+      return Promise.resolve(this);
+    }
+    return driverWork(() => connect?.apply(this, args));
+  };
+  client.close = function (this: object, ...args: unknown[]) {
+    return replay ? Promise.resolve() : driverWork(() => close?.apply(this, args));
+  };
+  execute.autoConnect = (target: { topology?: unknown }) => (replay ? Promise.resolve(stand(target)) : driverWork(() => realAuto(target)));
+  // Ending a session reads the clock and can draw a new session ID. When it
+  // happens is the driver's doing.
+  session.endSession = function (this: object, ...args: unknown[]) {
+    return driverWork(() => realEnd.apply(this, args));
+  };
+}
+
+export function install(require: NodeJS.Require): void {
+  let lib: string;
+  try {
+    mongo = require("mongodb") as Doc;
+    lib = dirname(require.resolve("mongodb"));
+  } catch {
+    return;
+  }
+  const inLib = createRequire(join(lib, "index.js"));
+  const part = (path: string): Doc => {
+    try {
+      return inLib(path) as Doc;
+    } catch {
+      return {};
+    }
+  };
+  const execute = part("./operations/execute_operation.js");
+  const operation = (part("./operations/operation.js").AbstractOperation as { prototype?: Doc } | undefined)?.prototype ?? {};
+  const command = (part("./operations/command.js").CommandOperation as { prototype?: Doc } | undefined)?.prototype ?? {};
+  const client = (mongo.MongoClient as { prototype?: Doc } | undefined)?.prototype ?? {};
+  const session = (mongo.ClientSession as { prototype?: Doc } | undefined)?.prototype ?? {};
+  bson = mongo.BSON as Bson;
+  const objectId = bson?.ObjectId ?? ({} as ObjectIdClass);
+  const sequence = part("./cmap/commands.js").DocumentSequence;
+  const shape = {
+    DocumentSequence: sequence,
+    executeOperation: execute.executeOperation,
+    autoConnect: execute.autoConnect,
+    "AbstractOperation.prototype.handleOk": operation.handleOk,
+    "AbstractOperation.prototype.handleError": operation.handleError,
+    "CommandOperation.prototype.buildCommand": command.buildCommand,
+    "MongoClient.prototype.connect": client.connect,
+    "MongoClient.prototype.close": client.close,
+    "ClientSession.prototype.endSession": session.endSession,
+    "BSON.serialize": bson?.serialize,
+    "BSON.ObjectId.getInc": objectId.getInc,
+  };
+  if (!fits(require, "mongodb", shape)) return;
+  Sequence = sequence as typeof Sequence;
+  execute.executeOperation = hookedExecute(execute.executeOperation as Execute);
+  hookConnections(client, execute, session);
+  hookObjectId(objectId);
+}

@@ -3990,6 +3990,78 @@ for each.
       Not run: the Node.js CPU gate (it runs on the DGX). The `pg` and
       `redis` hooks did not change, and the mysql2 hook costs only when an
       app loads mysql2.
+214. **The `mongodb` adapter (step 15).** The TypeScript SDK records and
+    replays the official `mongodb` driver, 6.19.0 to 7.10.0, through the
+    adapter API of decision 190: `Call::Database` with `system: "mongodb"`.
+    The hook is `sdk-ts/src/hooks/mongodb.ts` (434 lines).
+    - **The hook point is `executeOperation`.** Every Collection method,
+      each cursor batch (`find`, `getMore`, `killCursors`), bulk writes,
+      and admin commands go through it. From 6.19 an operation builds its
+      command (`buildCommand`) and reads the reply (`handleOk`,
+      `handleError`). Record keeps the reply that `handleOk` or
+      `handleError` got. Replay gives the recorded reply to the same
+      functions, so the driver itself makes its cursors, `InsertOneResult`
+      and the other result types, and `MongoServerError` with `code`,
+      `codeName`, and error labels. Rejected: the connection level (replay
+      would need the driver's server discovery) and the Collection methods
+      with the cursor internals (many functions that change between
+      versions). Versions before 6.19 run `operation.execute`, so the hook
+      does not attach there and `init` calls them out of range.
+    - **The statement and the value form.** The statement is canonical
+      JSON `{"collection", "db", "op"}`, and the one parameter is the
+      command document. So the existing matching, masks, scrub, and journal
+      scan apply to the values, and the shape in `fix` names no value.
+      Values are canonical Extended JSON, with three forms that cannot be
+      confused: an Int32 is a JSON integer, a double with a fraction is a
+      JSON number, and a date from 1970 to 9999 is `{"$date": "<ISO>"}`.
+      The ISO form keeps a 13-digit millisecond count away from the card
+      rule. An object whose keys are not sorted keeps its order in
+      `$keys`, because a capture is canonical JSON. Replay writes the same
+      BSON bytes again, so ObjectId, Date, Decimal128, Long, Binary, UUID,
+      Timestamp, regular expressions, MaxKey, and -0 and NaN
+      doubles come back with their classes. The insert documents that the
+      driver sends as a message section (`DocumentSequence`) are written
+      as the document list, not as their bytes, so redaction reads them.
+    - **Determinism.** `ObjectId` draws its 8 random bytes (process part
+      and counter) as one random effect, by `generate` in bson 6 and
+      `getInc` in bson 7, so `keep` can give them new values. Connect,
+      close, server selection, and `endSession` are driver work: live in
+      record mode, and in replay the client gets a stand-in topology with
+      the write limits that every supported server has. bson reads the
+      clock to decode a recorded reply, which runs quietly. The client
+      `bulkWrite` (MongoDB 8) is not recorded: it marks the capture
+      `incomplete` in record mode and diverges in replay.
+    - **Redaction.** For a `mongodb` call the engine applies secret names
+      and the field rules by name at any depth inside the command
+      parameter, to each leaf, so `{"email": {"$in": [...]}}` keeps its
+      shape and a live value still matches the mask at its place. The SQL
+      column rule does not run on it. Other systems do not change. Results
+      use the existing rules. A masked Long (a cursor ID can pass the card
+      rule) comes back as a Long made from the mask, not 0, so `getMore`
+      runs and the matcher takes the live ID at the masked place. Tests:
+      `a_mongodb_command_is_masked_inside_and_postgres_is_not` (capture and
+      journal) and `a_mask_inside_a_mongodb_command_matches_any_live_value`.
+    - **Seeding.** MongoDB has no seed part. A fix that changes a query
+      gives `unsupported (seeded)` with "a mongodb call changed, and seeded
+      replay cannot seed mongodb" in `check` and `fix`. `check --seeded`
+      gave `diverged` at the same call with a hint about rows. It now gives
+      the same `unsupported` verdict (two lines in `check::decide`). This
+      changes only captures with a changed call of a system with no seed
+      part. `bugs` does not replay, so it does not change.
+    - **Init and compat.** `compat.json` lists `mongodb` as hooked (6.19.0
+      to 7.10.0, `test/mongodb.test.ts`), so `init` reports it as hooked.
+      `scripts/compat.mjs run node mongodb` passed at 6.19.0 and 7.10.0.
+    - **Test.** `test/mongodb.test.ts` starts `mongo:7` in Docker and an
+      Express app with a planted bug (an order with a `null` coupon). It
+      records eight requests (cursor batches, every listed Collection
+      method, BSON types, a duplicate key and a bad stage as
+      `MongoServerError`, and a user with a password and an email). No
+      password or email is in a capture or the kept check. `check` gives
+      `still_fails` and `same`, a changed query gives `unsupported`, the
+      fix gives `fixed`, `keep` keeps it with new ObjectId bytes, and
+      `check` passes. Two tests without Docker check the value form.
+    - **Size.** `sdk-ts/src` is 3,972 lines (+436), over the 3,600 target
+      of decision 211. Engine +21 and CLI +2 production lines.
 216. **Three fixes after trial 17.**
     - **A pressure report writes the queued turn first.** Since decision 209
       the Node.js SDK queues the journal records of an event loop turn and

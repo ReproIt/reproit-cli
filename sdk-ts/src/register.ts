@@ -11,6 +11,7 @@ import * as crypto from "./hooks/crypto.ts";
 import * as env from "./hooks/env.ts";
 import * as http from "./hooks/http.ts";
 import * as log from "./hooks/log.ts";
+import * as mongodb from "./hooks/mongodb.ts";
 import * as mysql2 from "./hooks/mysql2.ts";
 import * as pg from "./hooks/pg.ts";
 import * as rand from "./hooks/rand.ts";
@@ -58,6 +59,7 @@ function start(): void {
   http.install();
   pg.install(require);
   redis.install(require);
+  mongodb.install(require);
   mysql2.install(require);
   crypto.install(require);
   express.install(require);

@@ -501,12 +501,17 @@ mod tests {
             ("mongoose", "8.0.0"),
             ("ms", "2.1.3"),
             ("@reproit/sdk", "0.1.0"),
+            ("mongodb", "7.10.0"),
+            ("mongodb", "6.18.0"),
         ];
         let statuses: Vec<_> = classify(&compat.node, found(&node))
             .iter()
             .map(|d| d.status)
             .collect();
-        assert_eq!(statuses, [Hooked, OutOfRange, Unhooked, Other]);
+        assert_eq!(
+            statuses,
+            [Hooked, OutOfRange, Unhooked, Other, Hooked, OutOfRange]
+        );
         // The pg adapter makes Prisma's client hooked.
         let prisma = [("@prisma/client", "7.0.0")];
         assert_eq!(classify(&compat.node, found(&prisma))[0].status, Unhooked);
