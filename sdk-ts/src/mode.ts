@@ -370,13 +370,13 @@ export function nextHttpId(): string {
   return id;
 }
 
-/** Runs engine code in record mode. An error is swallowed: the app must not
- * see an SDK fault. */
+/** Runs SDK work: engine code in record mode, or a log hook's check. An
+ * error is swallowed: the app must not see an SDK fault. */
 export function guarded(work: () => void): void {
   try {
     work();
   } catch {
-    // The capture is lost; the app is not affected.
+    // The capture or the log note is lost; the app is not affected.
   }
 }
 
