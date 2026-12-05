@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/record", "crates/engine", "crates/sdk", "crates/cli", "sdk-ts/native", "examples/todo-axum", "examples/quickstart"]
+members = ["crates/record", "crates/engine", "crates/wire-postgres", "crates/sdk", "crates/cli", "sdk-ts/native", "examples/todo-axum", "examples/quickstart"]
 resolver = "3"
 
 [workspace.package]
@@ -13,6 +13,7 @@ version = "0.1.0"
 reproit-record = { path = "crates/record" }
 reproit-engine = { path = "crates/engine" }
 reproit = { path = "crates/sdk" }
+reproit-wire-postgres = { path = "crates/wire-postgres" }
 
 base64 = "0.23.1"
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }

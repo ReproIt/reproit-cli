@@ -25,8 +25,9 @@ mod layer;
 
 mod hooks;
 
+pub use hooks::sqlx_postgres as sqlx;
 pub use hooks::task::spawn;
-pub use hooks::{crypto, env, http, log, rand, redis, sqlx, time};
+pub use hooks::{crypto, env, http, log, rand, redis, time};
 pub use layer::{Layer, Listen, Serve, Service, serve};
 pub use mode::{Mode, fail, init_with_revision, mode, shutdown};
 

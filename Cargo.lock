@@ -2838,6 +2838,7 @@ dependencies = [
  "redis",
  "reproit-engine",
  "reproit-record",
+ "reproit-wire-postgres",
  "reqwest",
  "serde",
  "serde_json",
@@ -2886,7 +2887,6 @@ dependencies = [
  "aws-lc-rs",
  "aws-sigv4",
  "base64 0.23.1",
- "chrono",
  "getrandom 0.4.3",
  "hex",
  "hmac 0.13.0",
@@ -2906,7 +2906,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "uds_windows",
- "uuid",
  "webpki-root-certs",
  "windows-sys 0.61.2",
 ]
@@ -2936,6 +2935,18 @@ dependencies = [
  "sha2 0.11.3",
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
+name = "reproit-wire-postgres"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hex",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
