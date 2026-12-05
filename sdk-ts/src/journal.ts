@@ -81,7 +81,12 @@ export class JournalWriter {
   }
 }
 
-/** The writer of this process's journal, or null when there is none yet. */
+/** The writer of this process's journal, or null when there is none yet. A
+ * memory pressure report first writes the queued records of the current
+ * turn, so its captures hold them (decision 216). */
 export function openJournal(): JournalWriter | null {
-  return native.journalReady() ? new JournalWriter() : null;
+  if (!native.journalReady()) return null;
+  const writer = new JournalWriter();
+  native.journalOnPressure(() => writer.flush());
+  return writer;
 }

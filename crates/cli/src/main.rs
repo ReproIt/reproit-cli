@@ -66,7 +66,7 @@ fn main() -> ExitCode {
     }
     let cli = Cli::parse();
     let result = match &cli.command {
-        Command::Init(args) => init::run(args, cli.json),
+        Command::Init(args) => init::run(args, cli.json, init::Prompt::of_stdin()),
         Command::Bugs(args) => bugs::run(args, cli.json),
         Command::Fix(args) => fix::run(args, cli.json),
         Command::Keep(args) => keep::run(args, cli.json),

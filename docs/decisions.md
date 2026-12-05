@@ -3914,3 +3914,55 @@ for each.
     - Not done: the build is not published and the trial setup file is not
       changed, because this branch is not merged and the size targets need
       the owner's decision first.
+216. **Three fixes after trial 17.**
+    - **A pressure report writes the queued turn first.** Since decision 209
+      the Node.js SDK queues the journal records of an event loop turn and
+      writes them at the end of the turn. The memory watch runs on its own
+      thread and read the journal at once. So a pressure report missed the
+      records of the current turn, and a request that began in that turn had
+      no capture. Now the watch first calls the SDK flush on the JavaScript
+      thread, through a weak thread-safe function with a queue of one, and
+      waits until it returns, at most `PRESSURE_FLUSH_WAIT` (250 ms). Then
+      it writes the captures and the marks, as before. A thread that is busy
+      for longer gives a report without those records: memory grows while
+      the report waits. The Rust SDK writes each record at once, so it has
+      nothing to write first. No request pays for this: the flush function
+      is set once, when the journal opens.
+    - `REPROIT_MEMORY_CGROUP` names a cgroup directory to watch in place of
+      the process's own. The SDK test uses it on any OS. Tests: the engine
+      test `records_written_before_a_pressure_report_are_in_its_capture`,
+      and the SDK test "a memory pressure report first writes the queued
+      records of the turn", where the turn that begins the request also
+      makes the pressure and holds the thread for 150 ms. Without the flush
+      call the SDK test fails in 3 of 3 runs: the request has no capture.
+    - **`build:native` builds the test replay server.** `seeded.test.ts`
+      runs `target/debug/examples/replay_server`, which `npm run
+      build:native` did not build, and the test then waited for ever. The
+      script now also runs `cargo build -p reproit-node --example
+      replay_server`. `build:native:release` does not: the test always runs
+      the debug server.
+    - **No wait in `seeded.test.ts` is unbounded.** Each request to the app
+      has a limit of 30 s, the replay server must print `ready` within 10 s
+      and finish within 120 s, each CLI run 300 s, each `docker` command
+      600 s, and each test and the setup 900 s. A replay first checks that
+      the server exists. A failure names what did not answer. Checks: with
+      no server binary, the file fails in 46 s with "build the test server
+      first". A server that never prints `ready` fails the test in 12 s, and
+      one that prints it and never ends fails it in 123 s with "timed out
+      after 120000 ms". The kill also closes the test side of the server
+      stdout pipe, so the pipe cannot keep the test process alive.
+    - **`init` tests never read the real stdin.** On Windows a test process
+      with a console has a terminal as stdin, so
+      `init_writes_no_start_when_the_project_names_none` waited in `ask` for
+      the sink. `init::run` now takes a `Prompt` (`Terminal` or `Never`),
+      which `main` sets once from `stdin().is_terminal()`. The redact
+      question, the sink question, and the Rust edit confirmation each ask
+      through it. A real user sees the same questions in the same cases.
+      Unit tests pass `Prompt::Never`. The integration tests run the binary
+      with `output()`, which gives it a null stdin, so they never had a
+      terminal. Proof on the Mac with a pseudo-terminal as stdin
+      (`script`): the old test waited until the 80 s limit, and the new
+      tests pass. New test: `without_a_terminal_the_edits_are_not_applied`.
+      The Windows build cannot be compiled on the Mac (aws-lc-sys needs
+      MSVC). The change has no platform code: `Prompt::of_stdin` uses the
+      same `IsTerminal` call as before, and the tests no longer call it.

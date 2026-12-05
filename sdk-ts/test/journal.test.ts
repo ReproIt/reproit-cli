@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { howToWrite } from "../src/journal.ts";
-import { readJournal } from "./keys.ts";
+import { localConfig, readCapture, readJournal } from "./keys.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -134,6 +134,54 @@ void test("a journal that cannot be created at start is used once its directory 
     assert.equal(lines("reproit: cannot write"), 1, stderr);
     assert.equal(lines("the journal and the spool resume"), 1, stderr);
   } finally {
+    child.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Decision 216: the SDK queues the journal records of an event loop turn
+// (decision 209). A memory pressure report must write them first, or the
+// capture misses the effects of the turn, and a request that began in it.
+// Here the turn that begins GET /grow also makes the pressure, and holds the
+// thread while the watch sees it. Needs `npm run build:native`.
+void test("a memory pressure report first writes the queued records of the turn", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "reproit-pressure-"));
+  symlinkSync(join(here, "..", "node_modules"), join(dir, "node_modules"), "junction");
+  writeFileSync(join(dir, "reproit.toml"), localConfig);
+  const group = join(dir, "cgroup");
+  mkdirSync(group);
+  writeFileSync(join(group, "memory.max"), "1000\n");
+  writeFileSync(join(group, "memory.current"), "100\n");
+  const port = await freePort();
+  const env = { ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record", REPROIT_MEMORY_CGROUP: group };
+  const child = spawn(process.execPath, [join(here, "fixtures", "pressure.ts")], { cwd: dir, env, stdio: "ignore" });
+  const grow = new AbortController();
+  const captures = join(dir, ".reproit", "captures");
+  try {
+    await until("the app serves", async () => (await fetch(`http://127.0.0.1:${port}/ready`).catch(() => null))?.ok ?? false);
+    // The request never answers: the abort in `finally` ends it.
+    fetch(`http://127.0.0.1:${port}/grow`, { signal: grow.signal }).catch(() => undefined);
+    type Effect = { kind: string };
+    type Target = { id: string; name: string; effects: Effect[]; outcome: { error: { error_type: string } | null } };
+    const opened = async (): Promise<Target[]> => {
+      const files = existsSync(captures) ? readdirSync(captures).filter((f) => f.endsWith(".json")) : [];
+      return Promise.all(files.map(async (f) => (JSON.parse(await readCapture(join(captures, f))) as { target: Target }).target));
+    };
+    const grown = async (): Promise<Target | undefined> => (await opened()).find((t) => t.name === "GET /grow");
+    await until("the capture of GET /grow is stored", async () => (await grown()) !== undefined);
+    const target = await grown();
+    assert.ok(target);
+    assert.equal(target.outcome.error?.error_type, "memory_pressure");
+    assert.ok(target.effects.some((e) => e.kind === "random"), JSON.stringify(target.effects));
+    // The mark follows the records of the turn.
+    const journals = join(dir, ".reproit", "journal");
+    const name = readdirSync(journals).find((file) => file.endsWith(".journal"));
+    assert.ok(name, "no journal");
+    const records = readJournal(readFileSync(join(journals, name))).map((json) => JSON.parse(json) as { t: string; id: string; call?: Effect });
+    const ofGrow = records.filter((r) => r.id === target.id).map((r) => (r.t === "effect" ? `effect ${r.call?.kind}` : r.t));
+    assert.deepEqual(ofGrow, ["begin", "effect random", "pressure"]);
+  } finally {
+    grow.abort();
     child.kill();
     rmSync(dir, { recursive: true, force: true });
   }

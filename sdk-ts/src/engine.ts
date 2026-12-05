@@ -40,6 +40,9 @@ interface Native {
   /** Redacts, seals, and appends each journal record of a batch, in order.
    * `hows[i]`: 0 as it is, 1 redacted on a scan hit, 2 always redacted. */
   journalRecords(jsons: string[], hows: number[]): void;
+  /** Sets the function that a memory pressure report calls first, on this
+   * thread, so the captures hold the queued records (decision 216). */
+  journalOnPressure(flush: () => void): void;
   finishClean(keep: boolean): void;
 }
 

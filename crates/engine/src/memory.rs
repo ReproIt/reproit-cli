@@ -151,11 +151,21 @@ pub fn peak_bytes() -> Option<u64> {
     None
 }
 
+/// A cgroup v2 directory to watch in place of the process's own, so that a
+/// test can make memory pressure on any OS.
+pub const ENV_CGROUP: &str = "REPROIT_MEMORY_CGROUP";
+
 /// A cgroup v2 directory.
 #[derive(Clone, Debug)]
 pub struct Cgroup(pub(crate) PathBuf);
 
 impl Cgroup {
+    /// The directory in `REPROIT_MEMORY_CGROUP`, when it has `memory.current`.
+    pub fn from_env() -> Option<Cgroup> {
+        let dir = PathBuf::from(std::env::var_os(ENV_CGROUP)?);
+        dir.join("memory.current").is_file().then_some(Cgroup(dir))
+    }
+
     /// None off Linux or without cgroup v2.
     pub fn of_self() -> Option<Cgroup> {
         let membership = std::fs::read_to_string("/proc/self/cgroup").ok()?;

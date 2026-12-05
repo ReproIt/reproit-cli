@@ -23,7 +23,7 @@
     "bin"
   ],
   "scripts": {
-    "build:native": "cargo build -p reproit-node -p reproit-cli && node scripts/copy-native.mjs",
+    "build:native": "cargo build -p reproit-node -p reproit-cli && cargo build -p reproit-node --example replay_server && node scripts/copy-native.mjs",
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src test",
