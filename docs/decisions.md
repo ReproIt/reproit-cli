@@ -4114,3 +4114,20 @@ for each.
       The Windows build cannot be compiled on the Mac (aws-lc-sys needs
       MSVC). The change has no platform code: `Prompt::of_stdin` uses the
       same `IsTerminal` call as before, and the tests no longer call it.
+217. **A Node.js `SIGTERM` drain sends the captures being encoded.** The
+    SDK encodes a capture one operation per event-loop turn (decision 46).
+    The `SIGTERM` drain ended the waiting captures of decision 115 at once,
+    but not a capture whose encoding had started. That capture was not in
+    the upload queue yet. When the drain ended before the encoding, the
+    process ended and the capture was lost. With the release addon the
+    drain ends sooner, so `test/mongodb.test.ts` lost the capture of its
+    last request on each run (3 of 3), and the debug addon hid it. Now
+    `src/buffer.ts` keeps each capture being encoded in a set, and
+    `settleAll` encodes the rest of each one in the same turn before the
+    drain. Record mode adds one set insert and one delete per captured
+    request, and nothing per request that is not captured. The exit path
+    without a drain does not change (decision 66). Test: `SIGTERM right
+    after a failure still stores its capture` in `test/shutdown.test.ts`
+    sends 40 requests, a failure, and `SIGTERM` at once. Without the fix it
+    lost the failure capture 5 of 5 times with the release addon and 3 of 3
+    with the debug addon.

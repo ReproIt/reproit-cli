@@ -149,3 +149,25 @@ void test("SIGTERM (Windows: a clean exit) with a stopped sink spools the queue,
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// A capture is encoded one operation per event-loop turn, so a failure after
+// 40 requests takes more than 40 turns. A SIGTERM in those turns must still
+// store it: the drain must not end first (decision 217).
+void test("SIGTERM right after a failure still stores its capture", { skip: cleanExit && "Windows has no SIGTERM listener" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "reproit-shutdown-"));
+  try {
+    writeFileSync(join(dir, "reproit.toml"), localConfig);
+    const port = await freePort();
+    const { child, output } = start("app.ts", ["express"], dir, { REPROIT_MODE: "record", PORT: String(port) });
+    await listening(port);
+    for (let index = 0; index < 40; index += 1) await (await fetch(`http://127.0.0.1:${port}/pid`)).text();
+    assert.equal((await fetch(`http://127.0.0.1:${port}/boom`)).status, 500);
+    const ended = await terminate(child, output);
+    assert.deepEqual([ended.code, ended.signal], [null, "SIGTERM"]);
+    const captures = join(dir, ".reproit", "captures");
+    const names = existsSync(captures) ? readdirSync(captures) : [];
+    assert.ok(names.some((name) => name.startsWith("f-")), `no failure capture: ${names.join(" ")}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
