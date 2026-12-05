@@ -1205,6 +1205,9 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 
 ## Backlog
 
+- Node.js record cost: the CPU gate gives about 150 us against 150 us
+  (decision 209). The next steps are the parse of a request body with
+  personal data and the fetch hook.
 - The forced parse of each crypto journal record (about 9.6 us per request).
 - Replay across platforms for SigV4-signed calls.
 - Express 4.

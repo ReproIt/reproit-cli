@@ -3726,3 +3726,15 @@ for each.
       of earlier turns. An exception, a fatal error, and a normal exit still
       write every record. Each record is still redacted in the engine
       before it is written.
+    - Tried and not kept: the SDK sent an outbound response body raw, as
+      base64, and the addon encoded it before redaction. Two gate runs gave
+      163 us and 158 us, no saving.
+    - Result: the gate gives 153 us and 150 us in two runs, so it does not
+      pass yet. The rest is spread: about 45 us in the native journal calls
+      (the body record with personal data, which is parsed, is 21 us of it),
+      about 40 us in the fetch hook, 14 us of JSON text, and about 23 us in
+      the Fastify middleware.
+    - Rust p99 gate (`todo-axum`, the DGX, the proxy step replaced by the
+      container addresses): 5.74% on this branch and 7.88% on its base
+      commit, with record CPU 542 us and 535 us. It fails on both, so this
+      branch does not cause it.
