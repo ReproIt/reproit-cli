@@ -244,9 +244,8 @@ pub fn query(sql: &str) -> Query {
 /// Several statements without parameters, for migrations.
 pub fn raw_sql(sql: &str) -> Query {
     Query {
-        sql: sql.to_owned(),
-        params: Vec::new(),
         raw: true,
+        ..query(sql)
     }
 }
 
