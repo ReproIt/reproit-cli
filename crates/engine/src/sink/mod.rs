@@ -31,9 +31,7 @@ pub enum SinkError {
     #[error("{0} {1} {2}: {3}.{4}")]
     Request(&'static str, String, String, String, String),
     #[error("{0}")]
-    Check(String),
-    #[error("{0}")]
-    Seal(String),
+    Failed(String),
 }
 
 /// The result of each step of `Store::check`.
@@ -127,7 +125,7 @@ impl Store {
         let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos();
         let key = format!("check/{now}-{}.json", std::process::id());
         let body = format!("{{\"check\":{now}}}");
-        let failed = |what: &str| Err(SinkError::Check(format!("{}: {what}", self.describe())));
+        let failed = |what: &str| Err(SinkError::Failed(format!("{}: {what}", self.describe())));
         let steps = ["write", "read", "list", "delete"].into_iter();
         let write = self.put(&key, body.as_bytes());
         if write.is_err() {

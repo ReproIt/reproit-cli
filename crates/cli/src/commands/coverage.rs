@@ -236,12 +236,12 @@ fn test_sink(dir: &Path, new_key: Option<&str>) -> (String, Steps) {
     let mut steps: Steps = store.check().into_iter().map(text).collect();
     let public_key = sink.and_then(|sink| sink.public_key.as_deref());
     let sealed = public_key
-        .ok_or_else(|| SinkError::Seal(format!("{PUBLIC_KEY} is not set: run `reproit init`")));
+        .ok_or_else(|| SinkError::Failed(format!("{PUBLIC_KEY} is not set: run `reproit init`")));
     let sealed = sealed.and_then(|key| sealed_round_trip(&store, &Seal::parse(key)?));
     let has_key = new_key.is_some() || std::env::var_os(PRIVATE_KEY).is_some();
     let opened = sealed.as_ref().ok().filter(|_| has_key);
     let key_reader = || new_key.map_or_else(Opener::from_env, |key| Opener::parse(Some(key)));
-    let differs = || SinkError::Check("the opened object is different".into());
+    let differs = || SinkError::Failed("the opened object is different".into());
     let opened = opened.map(|sealed| {
         let plain = key_reader()?.open(sealed)?;
         (plain == SEALED_BODY).then_some(()).ok_or_else(differs)
@@ -258,7 +258,7 @@ fn sealed_round_trip(store: &Store, seal: &Seal) -> Result<Vec<u8>, SinkError> {
     store.put(&key, &seal.seal(SEALED_BODY)?)?;
     let read = store.get(&key)?;
     store.delete(&key)?;
-    read.ok_or_else(|| SinkError::Check("the sealed object written is not found".into()))
+    read.ok_or_else(|| SinkError::Failed("the sealed object written is not found".into()))
 }
 
 fn lockfile(dir: &Path) -> Option<PathBuf> {
