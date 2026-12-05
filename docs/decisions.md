@@ -3928,3 +3928,46 @@ for each.
       so a Rust `sqlx` MySQL adapter gets them too. Tests:
       `mysql_names_its_question_mark_parameters` and
       `mysql_parameters_get_the_name_rules`.
+    - **The adapter.** `sdk-ts/src/hooks/mysql2.ts` (301 lines by `wc -l`)
+      replaces `query` and `execute` of the connection class (a base class
+      in 3.x). The callback API, pools, pool connections, and
+      `mysql2/promise` all call them. Each call is `Call::Database` with
+      system `mysql`, the SQL text with its `?`, and the values. A single
+      value binds as a list of one, and named placeholders as one object.
+    - **Results.** A result stores the rows (dates as milliseconds, as in
+      `pg`), the public fields of each column, and for a write the
+      `ResultSetHeader` fields. A column definition holds the raw packet,
+      so only its public fields are stored. Several statements, or a
+      procedure call, store one entry for each statement. An error stores
+      `code`, `errno`, `sqlState`, `sqlMessage`, and `fatal`. Its `sql`
+      holds the values written into the text, so only whether it was there
+      is stored, and replay formats it again from the call.
+    - **Replay shapes.** Rows in column order, objects of the class names
+      `ResultSetHeader` and `ColumnDefinition`, `[rows, fields]` through
+      the promise API, `(err, rows, fields)` through a callback, and a plain
+      `Error` with the same properties in the same order.
+    - **Connections.** mysql2 opens its socket in the connection
+      constructor. In replay each `ConnectionConfig` gets a stream that
+      goes nowhere, and each protocol command (handshake, ping, reset,
+      quit) ends at once. So no connection reaches a server, also with
+      `--no-sandbox`. A pool that opens a connection is driver work, as in
+      `pg`. A pool releases a connection at the `end` of the command, and
+      the release reads the clock. So the SDK sends that `end` after the
+      app's callback, with recording suppressed, in both modes.
+    - **Not recorded.** A query or execute with no callback (row events or
+      `.stream()`) and `prepare` run live and make the operation
+      `incomplete`. A value that `execute` cannot bind goes to mysql2, so
+      the app gets the same throw.
+    - **Versions and init.** `compat.json` tests 3.0.0 and 3.26.1, and
+      `mysql2` left the unhooked list, so `init` reports it as hooked.
+      mysql2 2.x has no `ConnectionConfig` export: the SDK warns that it is
+      not hooked and marks the captures `incomplete`, and `init` reports
+      it outside the tested versions. The test fixtures import
+      `mysql2/promise.js`, the path that 2.x and 3.x both have.
+    - **Tests** (`sdk-ts/test/mysql2.test.ts`, `mysql:8` in Docker, through
+      the real CLI). Each API shape records, and `check` gives `same` for
+      all 11 captures. A password hash bound to a `?` and to a `SET ?`
+      object is not stored. A Fastify order reads a DECIMAL, which mysql2
+      gives as a string, so `price.toFixed` fails with a 500. `fix` gives
+      `still_fails`, the fix gives `fixed`, and `keep` and `check` pass.
+

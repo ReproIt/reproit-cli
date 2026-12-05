@@ -689,6 +689,20 @@ mod tests {
         let (_, steps) = test_sink(dir.path(), None);
         assert!(steps[0].1.is_err(), "{steps:?}");
     }
+
+    /// `init` reports `mysql2` as hooked from 3.0.0, the oldest version
+    /// that CI tests. 2.x has no `ConnectionConfig` export, which the hook
+    /// needs.
+    #[test]
+    fn mysql2_is_hooked_from_its_oldest_tested_version() {
+        let compat = compat();
+        let status = |version: &str| {
+            let found = vec![("mysql2".to_owned(), version.to_owned())];
+            classify(&compat.node, found)[0].status
+        };
+        assert_eq!(status("3.26.1"), Status::Hooked);
+        assert_eq!(status("2.3.3"), Status::OutOfRange);
+    }
 }
 
 /// The README table of supported libraries is generated from `compat.json`.
