@@ -41,6 +41,8 @@ interface Native {
   /** Redacts, seals, and appends one journal record. `how`: 0 as it is, 1
    * redacted on a scan hit, 2 always redacted. */
   journalRecord(json: string, how: number): void;
+  /** `journalRecord` for each record of a batch, in order. */
+  journalRecords(jsons: string[], hows: number[]): void;
   finishClean(keep: boolean): void;
 }
 

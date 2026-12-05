@@ -487,8 +487,10 @@ systemd or Docker.
 - The SDK keeps in-flight operations and the ring of finished operations in a
   memory-mapped journal file. The operating system keeps the file when the
   process dies, also after `SIGKILL`, a segfault, or an out-of-memory kill.
-- Each effect is written to the journal before its hook returns. A finished
-  operation is marked done. An operation with no done mark after the process
+- Each effect is written to the journal before its hook returns. The Node.js
+  SDK sends the records of one event loop turn in one addon call, at the end
+  of the turn, and at once before a fatal error and at exit (decision 209).
+  A finished operation is marked done. An operation with no done mark after the process
   ended is a crash.
 - The engine redacts each record before it writes it. A record is scanned
   once for known secrets, their digests, rule keys, secret header names, and

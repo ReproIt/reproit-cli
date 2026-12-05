@@ -3708,3 +3708,21 @@ for each.
     - Privacy: every record is still redacted in the engine before it is
       written. A scanned record that has a hit, or personal data, is parsed
       as before. All redaction and privacy tests pass unchanged.
+    - The Node.js SDK queues journal records and sends the records of one
+      event loop turn to the engine in one addon call (`journalRecords`),
+      which runs the per-record path for each, in order. Most of the native
+      cost was cold caches across 9 separate calls per request. The queue
+      is written at once before a fatal record, at the end of startup, at
+      process exit, and when it holds 256 records or 1 MiB. Two gate runs
+      gave 153 us and 150 us, against 163 us and 175 us before. Saving
+      about 17 us.
+    - Cost of the queue: a SIGKILL or an out-of-memory kill now loses the
+      records of the current event loop turn, so a crash capture can end a
+      few effects earlier than the crash. This is acceptable: the loss is
+      at most one turn of work, usually a few effects of one request, and
+      the operation is still found as a crash. If its begin record was in
+      that turn, the request gives no capture. A kill is rare, and the
+      gate needed the saving. The capture keeps the input and every effect
+      of earlier turns. An exception, a fatal error, and a normal exit still
+      write every record. Each record is still redacted in the engine
+      before it is written.
