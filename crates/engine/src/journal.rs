@@ -431,10 +431,8 @@ fn meta_of(bytes: &[u8]) -> Result<Meta, Unreadable> {
         .map_err(|e| Unreadable::NotAJournal(format!("bad journal metadata: {e}")))
 }
 
+/// Only for bytes that `meta_of` accepted: it checked the size and the magic.
 fn wrapped_of(bytes: &[u8]) -> Option<&[u8]> {
-    if !bytes.starts_with(MAGIC) {
-        return None;
-    }
     let len = get_u32(bytes, WRAPPED_AT).min(HEADER_BYTES - WRAPPED_AT - 4);
     Some(&bytes[WRAPPED_AT + 4..WRAPPED_AT + 4 + len]).filter(|wrapped| !wrapped.is_empty())
 }

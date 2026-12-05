@@ -137,8 +137,8 @@ impl<'a> Walk<'a> {
 /// their store keys. `None` when the journal holds no sealed record key
 /// (`[sink] public_key` was not set): then nothing can open it.
 pub(crate) fn objects(bytes: &[u8], recorder: &Recorder) -> Option<Vec<(String, Vec<u8>)>> {
-    let wrapped = wrapped_of(bytes)?;
     let meta = meta_of(bytes).ok()?;
+    let wrapped = wrapped_of(bytes)?;
     if get_u32(bytes, STATE_AT) == CLEAN {
         return Some(Vec::new());
     }
