@@ -108,9 +108,9 @@ fn insert_names<'a>(tokens: &[Token<'a>]) -> Option<Vec<(usize, &'a str)>> {
     }
 }
 
-/// Words that make the reader of `equal_bindings` give up: a row could pass
-/// the filter without the equality, or come from another table. `BETWEEN`
-/// and `CASE` hold an `AND` or a `WHEN` that joins no terms.
+/// Words that make `filter` give up: a row could pass the filter without the
+/// equality, or come from another table. `BETWEEN` and `CASE` hold an `AND` or
+/// a `WHEN` that joins no terms.
 const NOT_CONJUNCTIVE: &[&str] = &[
     "or",
     "join",
@@ -141,14 +141,10 @@ pub(crate) struct Filter<'a> {
     pub only_terms: bool,
 }
 
-/// The parameters that a one-table `SELECT` binds with `column = $n` in a
-/// term of the `WHERE` that only `AND` and grouping parentheses join, so
-/// every returned row holds the value (decision 183).
-pub(crate) fn equal_bindings(sql: &str) -> Vec<(usize, &str)> {
-    filter(sql).map(|filter| filter.terms).unwrap_or_default()
-}
-
-/// `None` for SQL other than a one-table `SELECT`.
+/// `None` for SQL other than a one-table `SELECT`. The terms are the
+/// parameters that it binds with `column = $n` in a term of the `WHERE` that
+/// only `AND` and grouping parentheses join, so every returned row holds the
+/// value (decision 183).
 pub(crate) fn filter(sql: &str) -> Option<Filter<'_>> {
     let tokens = tokens(sql)?;
     let (from, start) = one_table_where(&tokens)?;
@@ -287,7 +283,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::super::{Redactor, is_masked};
-    use super::{MAX_SQL_BYTES, equal_bindings, filter, param_names};
+    use super::{MAX_SQL_BYTES, filter, param_names};
 
     /// Decision 183: only a term that every returned row meets binds a
     /// column, so seeded replay can take the key from the parameter.
@@ -337,7 +333,8 @@ mod tests {
             ("SELECT a FROM t WHERE (b > 1) AND id = $1", &[(0, "id")]),
         ];
         for (sql, expected) in cases {
-            assert_eq!(equal_bindings(sql), *expected, "{sql}");
+            let terms = filter(sql).map(|filter| filter.terms).unwrap_or_default();
+            assert_eq!(terms, *expected, "{sql}");
         }
     }
 
