@@ -155,7 +155,7 @@ void test("a MySQL bug replays, is fixed, kept, and checked", { skip: SKIP }, as
   // part: each command names the reason, and `unsupported` does not block.
   writeFileSync(join(dir, "fixed-sql"), "");
   const reason = /unsupported \(seeded\)[\s\S]*a mysql call changed, and seeded replay cannot seed mysql/;
-  for (const args of [["check"], ["fix", failure]]) {
+  for (const args of [["check"], ["check", "--seeded"], ["fix", failure]]) {
     const changed = run(dir, ...args);
     assert.equal(changed.status, 0, `reproit ${args.join(" ")}: ${changed.out}`);
     assert.match(changed.out, reason, `reproit ${args.join(" ")}`);

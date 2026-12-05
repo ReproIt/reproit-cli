@@ -254,7 +254,8 @@ A new database or queue is a small adapter, not a change across the engine.
 - Seeded replay is an optional second part: how to start the temporary
   server and how to write recorded rows to it. A system with no seed part
   still replays from recorded results. A capture that needs seeding then
-  gives `unsupported (seeded)`.
+  gives `unsupported (seeded)` with the reason, also under `check
+  --seeded`.
 - Each adapter has one `compat.json` entry, tested at its oldest and newest
   supported version.
 - An adapter with no seed part needs no edit outside its own file, its

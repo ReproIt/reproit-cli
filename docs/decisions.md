@@ -3970,4 +3970,23 @@ for each.
       object is not stored. A Fastify order reads a DECIMAL, which mysql2
       gives as a string, so `price.toFixed` fails with a 500. `fix` gives
       `still_fails`, the fix gives `fixed`, and `keep` and `check` pass.
-
+    - **No seed part.** A fix that changes a MySQL query needs
+      seeded replay, and MySQL has no seed part. Before this change,
+      `check` and `fix` gave `unsupported (seeded)` with "a mysql call
+      changed, and seeded replay cannot seed mysql". `bugs` runs no replay,
+      so it prints no verdict. `check --seeded` gave `diverged (seeded)`,
+      which blocked `check`, and its hint named a seeded read rule that does
+      not apply. A forced seeded run now gives the same `unsupported
+      (seeded)` and reason. Postgres and Redis calls have a seed part, so
+      their output does not change. The mysql2 test runs `check`, `check
+      --seeded`, and `fix` on such a fix.
+    - **Size.** Engine +31 and CLI +2 counted lines, so record, engine,
+      and the CLI are about 20,885 (ceiling 21,000). `sdk-ts/src` is 3,839
+      (ceiling 4,000), with 301 in `mysql2.ts`.
+    - **Checks on the final source (the Mac).** fmt, clippy with warnings
+      as errors on the workspace, record and engine tests (308 passed), CLI
+      tests (106 passed, 2 ignored), TS lint, typecheck, and 78 of 78
+      tests, and `scripts/compat.mjs run node mysql2` at 3.0.0 and 3.26.1.
+      Not run: the Node.js CPU gate (it runs on the DGX). The `pg` and
+      `redis` hooks did not change, and the mysql2 hook costs only when an
+      app loads mysql2.
