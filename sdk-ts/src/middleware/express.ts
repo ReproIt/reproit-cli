@@ -71,7 +71,8 @@ export function express(): (request: ExpressRequest, response: ServerResponse, n
     const context = newContext(id, name);
     const received = mode === "record" ? watchBody(request) : [];
     // Headers are read once, for the journal and for the finished operation.
-    const begun = mode === "record" ? httpInput(request.method ?? "GET", request.originalUrl ?? request.url ?? "/", request.headers) : null;
+    const path = request.originalUrl ?? request.url ?? "/";
+    const begun = mode === "record" ? httpInput(request.method ?? "GET", path, request.headers) : null;
     if (begun) journalBegin(context, begun, request, received);
     const sent = watchResponse(response);
     response.once("finish", () => {
@@ -81,7 +82,9 @@ export function express(): (request: ExpressRequest, response: ServerResponse, n
       const outcome = httpOutcome(context, response, sentBytes, mode === "replay");
       if (mode === "replay") return reportOutcome(id, outcome, context.handled);
       // Record mode made the input when the request arrived.
-      if (begun) finishOperation(context, { kind: "http", input: begun }, outcome, Buffer.concat(received), sentBytes);
+      if (!begun) return;
+      const input = { kind: "http", input: begun };
+      finishOperation(context, input, outcome, Buffer.concat(received), sentBytes);
     });
     operations.run(context, () => next());
   };

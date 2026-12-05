@@ -103,7 +103,8 @@ function onResponse(request: FastifyRequest, reply: FastifyReply, done: Done): v
     reportOutcome(context.id, outcome, context.handled);
   } else if (state.input) {
     // Record mode made the input when the request arrived.
-    finishOperation(context, { kind: "http", input: state.input }, outcome, Buffer.concat(state.received), state.sent);
+    const finished = { kind: "http", input: state.input };
+    finishOperation(context, finished, outcome, Buffer.concat(state.received), state.sent);
   }
   done();
 }
