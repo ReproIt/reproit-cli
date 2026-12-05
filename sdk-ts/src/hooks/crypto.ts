@@ -10,7 +10,7 @@
 
 import { fits } from "../drift.ts";
 import { cryptoDigest, native } from "../engine.ts";
-import { currentMode, effect, effectSync, errorFromJson, HookError } from "../mode.ts";
+import { currentMode, effect, effectSync, rethrow } from "../mode.ts";
 
 type Method = (...args: unknown[]) => unknown;
 
@@ -32,10 +32,6 @@ function canonical(value: unknown): string {
     return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`).join(",")}}`;
   }
   return JSON.stringify(value) ?? "null";
-}
-
-function rebuild(error: unknown): never {
-  throw error instanceof HookError ? errorFromJson(error.recorded) : error;
 }
 
 /** Calls `run` and reports to a Node.js callback when one is given. */
@@ -77,7 +73,7 @@ function installJsonwebtoken(require: NodeJS.Require): void {
       try {
         return run();
       } catch (error) {
-        return rebuild(error);
+        return rethrow(error);
       }
     });
   };
@@ -96,7 +92,7 @@ function installJsonwebtoken(require: NodeJS.Require): void {
       try {
         return run();
       } catch (error) {
-        return rebuild(error);
+        return rethrow(error);
       }
     });
   };
@@ -124,7 +120,7 @@ function installAsyncHash(require: NodeJS.Require, name: string, hashName: strin
         return { recorded: { output: text }, value: output };
       },
       (recorded) => (recorded as { output: unknown }).output,
-    ).catch(rebuild);
+    ).catch(rethrow);
   };
   library[verifyName] = async function verify(first: unknown, second: unknown, settings?: unknown): Promise<unknown> {
     const [password, hash] = verifyArgs(first, second);
@@ -135,7 +131,7 @@ function installAsyncHash(require: NodeJS.Require, name: string, hashName: strin
         return { recorded: { valid }, value: valid };
       },
       (recorded) => (recorded as { valid: unknown }).valid === true,
-    ).catch(rebuild);
+    ).catch(rethrow);
   };
 }
 

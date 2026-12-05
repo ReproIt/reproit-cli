@@ -16,11 +16,10 @@ import {
   type Call,
 } from "../engine.ts";
 import {
+  appError,
   current,
   currentMode,
-  errorFromJson,
   errorJson,
-  HookError,
   markIncomplete,
   passThrough,
   recordEffect,
@@ -132,8 +131,7 @@ async function hookedFetch(input: string | URL | Request, init?: RequestInit): P
     try {
       return responseOf(replayLookup(context, call).value as Recorded);
     } catch (error) {
-      if (error instanceof HookError) throw errorFromJson(error.recorded);
-      throw error;
+      throw appError(error);
     }
   }
   if (!context || context.suppressed) return send();
@@ -285,7 +283,7 @@ class ReplayRequest extends Writable {
     try {
       recorded = replayLookup(current(), call).value as Recorded;
     } catch (error) {
-      const thrown = error instanceof HookError ? errorFromJson(error.recorded) : (error as Error);
+      const thrown = appError(error);
       process.nextTick(() => this.emit("error", thrown));
       return;
     }

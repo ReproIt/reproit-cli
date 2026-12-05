@@ -609,10 +609,14 @@ export function errorFromJson(recorded: unknown): Error {
   return error;
 }
 
+/** The error a hook gives the app: a recorded failure is rebuilt. */
+export function appError(error: unknown): unknown {
+  return error instanceof HookError ? errorFromJson(error.recorded) : error;
+}
+
 /** Throws the error a hook must throw in replay. */
 export function rethrow(error: unknown): never {
-  if (error instanceof HookError) throw errorFromJson(error.recorded);
-  throw error;
+  throw appError(error);
 }
 
 /** The first stack frame in application code: `frame` is `file:line`,
