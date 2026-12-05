@@ -12,7 +12,7 @@ use std::sync::RwLock;
 use reproit_record::config::{JsonPath, Redact};
 use reproit_record::effect::{CardField, card_field, is_secret_header, is_secret_name};
 use reproit_record::encode::to_canonical;
-use reproit_record::{Body, Call, Capture, EffectKind, Input, Outcome, digest};
+use reproit_record::{Body, Call, Capture, EffectKind, Input, Outcome, System, digest};
 use serde_json::Value;
 
 use self::journal::Journaled;
@@ -199,8 +199,13 @@ impl Redactor {
                 // A signed token is a credential, and a password hash can be cracked.
                 let secret = |op: &str| op.ends_with("_sign") || op.ends_with("_hash");
                 let signed = matches!(call, Call::Crypto { op, .. } if secret(op));
-                if let Call::Database { sql, params, .. } = call {
-                    self.mask_params(sql, params, secrets);
+                if let Call::Database {
+                    system,
+                    sql,
+                    params,
+                } = call
+                {
+                    self.mask_params(*system, sql, params, secrets);
                 }
                 for param in call.params_mut().into_iter().flatten() {
                     self.mask_json_texts(param, secrets);
@@ -223,10 +228,16 @@ impl Redactor {
     /// Masks each positional parameter whose column in the SQL text has a
     /// field rule's name, or a secret name that hides its value (decisions
     /// 153 and 195). The parameters of one statement are one object for a
-    /// card expiry (decision 197).
-    fn mask_params(&self, sql: &str, params: &mut [Value], secrets: &mut Secrets) {
+    /// card expiry (decision 197). MySQL binds an object to one `?` as
+    /// `key = value` pairs (`SET ?`), so its keys name columns too.
+    fn mask_params(&self, system: System, sql: &str, params: &mut [Value], secrets: &mut Secrets) {
+        if system == System::Mysql {
+            for object in params.iter_mut().filter(|param| param.is_object()) {
+                self.mask_json(object, &self.any_depth, secrets);
+            }
+        }
         let field = |name: &str| (self.names.iter()).any(|rule| rule.eq_ignore_ascii_case(name));
-        let named = sql::param_names(sql);
+        let named = sql::param_names(system, sql);
         let columns = (named.iter()).filter_map(|(at, c)| Some((*c, params.get(*at)?)));
         let card = holds_card(columns, false) || params.iter().any(is_card_value);
         for (index, column) in named {

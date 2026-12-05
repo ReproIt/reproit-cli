@@ -380,7 +380,10 @@ code.
   at any depth. It does not apply to column metadata or to an effect result
   with an `error` key.
 - **SQL parameters:** a positional parameter takes its name from the
-  `INSERT` column list or from `column = $n`, and name rules apply to it.
+  `INSERT` column list or from `column = $n` (`column = ?` in MySQL), and
+  name rules apply to it. MySQL binds an object to one `?` as `key = value`
+  pairs (`SET ?`), so the keys of an object parameter get the name rules
+  and the field rules.
 - **Environment:** an environment value is masked only when it is a
   secret: its name is a secret name or has the word `KEY`, `PASS`, `PWD`,
   `SALT`, `PEPPER`, `DSN`, or `AUTH`, or its value has a secret shape.
@@ -1211,8 +1214,9 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
    expiry only next to a card, and a quickstart test that starts from the
    committed example.
 3. **Step 15, driver adapters:** `mysql2` and `mongodb` in TypeScript, and
-   `sqlx` MySQL in Rust. Open points: MongoDB statements need JSON
-   redaction, and the SQL parameter rules do not match `?` placeholders.
+   `sqlx` MySQL in Rust. Open point: MongoDB statements need JSON
+   redaction. The SQL parameter rules read the `?` placeholders of MySQL
+   (decision 213).
 4. A new adoption trial, once, after 1 to 3.
 
 ## Backlog

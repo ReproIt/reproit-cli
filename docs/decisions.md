@@ -3914,3 +3914,17 @@ for each.
     - Not done: the build is not published and the trial setup file is not
       changed, because this branch is not merged and the size targets need
       the owner's decision first.
+213. **Step 15: the `mysql2` adapter and MySQL placeholders.**
+    - **MySQL placeholders in the engine.** `redact/sql.rs` reads the SQL
+      by system. For `mysql`, each `?` binds the next parameter, and `??`
+      (an identifier) takes one too. A backtick quotes a name, `"` quotes a
+      string, and `#` starts a comment. A string that holds a backslash or
+      a `?` gives no names: a backslash can escape the quote, and some
+      drivers bind a `?` inside a string. MySQL binds an object to one `?`
+      as `key = value` pairs (`INSERT INTO users SET ?`), so the keys of an
+      object parameter get the name rules and the field rules. Postgres is
+      read as before, and a Postgres object parameter does not change. The
+      seed part reads Postgres only. The rules are by system, not by SDK,
+      so a Rust `sqlx` MySQL adapter gets them too. Tests:
+      `mysql_names_its_question_mark_parameters` and
+      `mysql_parameters_get_the_name_rules`.
