@@ -308,7 +308,7 @@ mod tests {
 
     use reproit_record::{Input, OperationId};
 
-    use crate::journal::{Journal, Meta, Record, Unreadable, read, scan, scan_with, sealed_crash};
+    use crate::journal::{Journal, Meta, Record, Unreadable, read, scan, sealed_crash};
     use crate::test_support::http_input;
 
     fn journal(dir: &Path, key: &JournalKey) -> Journal {
@@ -413,10 +413,13 @@ mod tests {
         drop(journal(dir.path(), &JournalKey::random().unwrap()));
         let other = JournalKey::random().unwrap();
         let path = only_file(dir.path());
-        assert_eq!(scan(dir.path(), false, Some(&other)).len(), 0);
+        assert_eq!(
+            scan(dir.path(), false, Some(&other), &mut |_| false).len(),
+            0
+        );
         assert!(path.exists(), "a live scan never deletes");
         let mut asked = 0;
-        let found = scan_with(dir.path(), true, Some(&other), &mut |bytes| {
+        let found = scan(dir.path(), true, Some(&other), &mut |bytes| {
             asked += 1;
             sealed_crash::objects(bytes, &recorder(&dir.path().join("r"))).is_some()
         });
@@ -438,10 +441,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("old.journal");
         std::fs::write(&path, &bytes).unwrap();
-        assert_eq!(scan(dir.path(), false, Some(&key)).len(), 0);
+        assert_eq!(scan(dir.path(), false, Some(&key), &mut |_| false).len(), 0);
         assert!(path.exists(), "a live scan never deletes");
         let mut asked = 0;
-        let found = scan_with(dir.path(), true, Some(&key), &mut |_| {
+        let found = scan(dir.path(), true, Some(&key), &mut |_| {
             asked += 1;
             true
         });

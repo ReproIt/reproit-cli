@@ -712,14 +712,9 @@ fn crash_identity(error_type: &str, fatal: Option<ErrorIdentity>, route: &str) -
 
 /// The journals in `dir` that `key` opens. With `ended`, only those of ended
 /// processes (it can lock them), and each one read is deleted. Otherwise
-/// only live ones.
-pub fn scan(dir: &Path, ended: bool, key: Option<&JournalKey>) -> Vec<(PathBuf, Recovered)> {
-    scan_with(dir, ended, key, &mut |_| false)
-}
-
-/// `scan`, where `sealed_away` gets each ended journal that `key` does not
+/// only live ones. `sealed_away` gets each ended journal that `key` does not
 /// open, and returns true when it reported its crashes.
-pub(crate) fn scan_with(
+pub(crate) fn scan(
     dir: &Path,
     ended: bool,
     key: Option<&JournalKey>,

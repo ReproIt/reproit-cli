@@ -394,12 +394,15 @@ fn scan_reads_only_ended_journals_and_deletes_them() {
     let dir = tempfile::tempdir().unwrap();
     let journal = sample(dir.path());
     assert!(
-        scan(dir.path(), true, Some(&key())).is_empty(),
+        scan(dir.path(), true, Some(&key()), &mut |_| false).is_empty(),
         "a live journal is locked"
     );
-    assert_eq!(scan(dir.path(), false, Some(&key())).len(), 1);
+    assert_eq!(
+        scan(dir.path(), false, Some(&key()), &mut |_| false).len(),
+        1
+    );
     drop(journal);
-    let ended = scan(dir.path(), true, Some(&key()));
+    let ended = scan(dir.path(), true, Some(&key()), &mut |_| false);
     assert_eq!(ended.len(), 1);
     assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
 }
