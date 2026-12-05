@@ -19,6 +19,8 @@ app.get("/grow", () => {
   writeFileSync(join(group, "memory.current"), "950\n");
   // The watch sees the pressure while the records of this turn are queued.
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
-  console.log(`drew ${drawn}`);
+  // Not console.log: on Linux its first call reads FORCE_COLOR, an env
+  // effect of the turn that the test does not expect.
+  writeFileSync(join(group, "drawn"), String(drawn));
 });
 app.listen(Number(process.env.PORT ?? "0"), "127.0.0.1");
