@@ -3,6 +3,7 @@
 //! on unhooked I/O and on a failed sink step, and warns on file reads.
 
 use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -267,6 +268,12 @@ fn lockfile(dir: &Path) -> Option<PathBuf> {
     all.into_iter().flatten().find(|path| path.is_file())
 }
 
+/// A manifest or lockfile read up to `MAX_FILE_BYTES` and parsed by `parse`.
+fn parsed<T, E: Display>(path: &Path, parse: fn(&str) -> Result<T, E>) -> Result<T, CliError> {
+    let text = read(path, MAX_FILE_BYTES)?;
+    parse(&text).map_err(|e| CliError::Usage(format!("{}: {e}", path.display())))
+}
+
 fn field<'a>(value: &'a toml::Value, key: &str) -> &'a str {
     let text = value.get(key).and_then(toml::Value::as_str);
     text.unwrap_or_default()
@@ -275,11 +282,7 @@ fn field<'a>(value: &'a toml::Value, key: &str) -> &'a str {
 /// The direct `[dependencies]` of the package in `dir`, with their versions
 /// in `Cargo.lock`. Path dependencies are the app's own code.
 fn cargo_dependencies(dir: &Path) -> Found {
-    let parse = |path: &Path| -> Result<toml::Value, CliError> {
-        let text = read(path, MAX_FILE_BYTES)?;
-        toml::from_str(&text).map_err(|e| CliError::Usage(format!("{}: {e}", path.display())))
-    };
-    let manifest = parse(&dir.join("Cargo.toml"))?;
+    let manifest: toml::Value = parsed(&dir.join("Cargo.toml"), |text| toml::from_str(text))?;
     let package = manifest.get("package").map(|p| field(p, "name"));
     let no_package = || CliError::Usage("Cargo.toml has no [package]: run in its member".into());
     let package = package.ok_or_else(no_package)?;
@@ -293,7 +296,7 @@ fn cargo_dependencies(dir: &Path) -> Found {
     let lock_path = lockfile(dir).filter(|path| path.ends_with("Cargo.lock"));
     let no_lock = || CliError::Usage("no Cargo.lock: run cargo generate-lockfile".into());
     let lock_path = lock_path.ok_or_else(no_lock)?;
-    let lock = parse(&lock_path)?;
+    let lock: toml::Value = parsed(&lock_path, |text| toml::from_str(text))?;
     let packages = lock.get("package").and_then(toml::Value::as_array);
     let packages = packages.map(Vec::as_slice).unwrap_or_default();
     // A local package has no source.
@@ -325,12 +328,7 @@ fn cargo_dependencies(dir: &Path) -> Found {
 /// The `dependencies` and `optionalDependencies` of `package.json`, with
 /// their versions in `package-lock.json`. Linked packages are the app's own.
 fn npm_dependencies(dir: &Path) -> Found {
-    let parse = |path: &Path| -> Result<Value, CliError> {
-        let text = read(path, MAX_FILE_BYTES)?;
-        let invalid = |e| CliError::Usage(format!("{}: {e}", path.display()));
-        serde_json::from_str(&text).map_err(invalid)
-    };
-    let package = parse(&dir.join("package.json"))?;
+    let package: Value = parsed(&dir.join("package.json"), |text| serde_json::from_str(text))?;
     let lock_path = lockfile(dir).filter(|path| !path.ends_with("Cargo.lock"));
     let no_lock = || CliError::Usage("no package-lock.json: run npm install".into());
     let lock_path = lock_path.ok_or_else(no_lock)?;
@@ -338,7 +336,7 @@ fn npm_dependencies(dir: &Path) -> Found {
         let reason = format!("{} {NPM_ONLY}", lock_path.display());
         return Err(CliError::Usage(reason));
     }
-    let lock = parse(&lock_path)?;
+    let lock: Value = parsed(&lock_path, |text| serde_json::from_str(text))?;
     let version = &lock["lockfileVersion"];
     if !matches!(version.as_u64(), Some(2 | 3)) {
         let reason = format!("package-lock.json version {version} {NPM_ONLY}, version 2 or 3");
