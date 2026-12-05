@@ -130,7 +130,7 @@ fn an_unproven_run_names_the_first_call_that_left_the_recording() {
     let reason = "the read".to_owned();
     let unrecorded = Some(stop);
     let end = ReplayEnd::Diverged(Divergence { reason, unrecorded });
-    let incomplete = verdict(Verdict::Incomplete, "the read".into());
+    let incomplete = Comparison::new(Verdict::Incomplete, "the read");
     let (named, comparison) = name_first_left(&capture, &calls, end.clone(), incomplete);
     assert_eq!(named.unrecorded().map(|u| &u.call), Some(&write));
     let first = "the read\nreplay first left the recording at cache SET [\"session:1\",\"8\"]";
@@ -140,7 +140,7 @@ fn an_unproven_run_names_the_first_call_that_left_the_recording() {
         comparison.detail
     );
     // A proven verdict stays as it is.
-    let fixed = verdict(Verdict::Fixed, "fixed".into());
+    let fixed = Comparison::new(Verdict::Fixed, "fixed");
     let (_, same) = name_first_left(&capture, &calls, end, fixed.clone());
     assert_eq!(same, fixed);
 }

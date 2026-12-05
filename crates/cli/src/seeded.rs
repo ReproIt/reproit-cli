@@ -46,7 +46,7 @@ pub fn check(
 ) -> Result<(Option<ReplayEnd>, Comparison), CliError> {
     if cfg!(windows) {
         let detail = "seeded replay does not run on Windows (decision 97)";
-        return Ok((None, verdict(Verdict::Unsupported, detail.into())));
+        return Ok((None, Comparison::new(Verdict::Unsupported, detail)));
     }
     let recorded = Recorded::of(capture);
     let major = recorded.major.unwrap_or(DEFAULT_MAJOR);
@@ -117,10 +117,6 @@ fn with_machine_paths(
     })
 }
 
-fn verdict(verdict: Verdict, detail: String) -> Comparison {
-    Comparison { verdict, detail }
-}
-
 /// True when two operations that replay runs overlapped in the recording.
 fn overlaps(capture: &Capture) -> bool {
     let all = app::driven(capture).chain([&capture.target]);
@@ -174,13 +170,16 @@ fn one_run(
         // The end names the read where seeded replay stopped, so the output
         // can print the `--answer` command for it.
         (Some(found), _) => {
-            let comparison = verdict(Verdict::Incomplete, found.reason.clone());
+            let comparison = Comparison::new(Verdict::Incomplete, found.reason.clone());
             match found.unrecorded {
                 Some(_) => (ReplayEnd::Diverged(found), comparison),
                 None => (end, comparison),
             }
         }
-        (None, Some(id)) => (end, verdict(Verdict::Diverged, format!("{STALLED} ({id})"))),
+        (None, Some(id)) => (
+            end,
+            Comparison::new(Verdict::Diverged, format!("{STALLED} ({id})")),
+        ),
         (None, None) => (end, comparison),
     };
     Ok(name_first_left(capture, &calls.calls, end, comparison))

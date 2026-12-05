@@ -165,10 +165,7 @@ fn unseedable(end: &ReplayEnd) -> Option<Comparison> {
     let call = &end.unrecorded()?.call;
     let (system, ..) = call.statement().filter(|_| !call.runs_seeded())?;
     let detail = format!("a {system} call changed, and seeded replay cannot seed {system}");
-    Some(Comparison {
-        verdict: Verdict::Unsupported,
-        detail,
-    })
+    Some(Comparison::new(Verdict::Unsupported, detail))
 }
 
 /// `diverged` and `incomplete` always block: an unproven result must never
