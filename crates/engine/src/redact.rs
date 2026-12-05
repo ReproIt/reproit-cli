@@ -504,19 +504,25 @@ pub fn random_forms(capture: &Capture) -> BTreeSet<String> {
         let Some(text) = effect.result.get("ok").and_then(Value::as_str) else {
             continue;
         };
-        if let Ok(mut bytes) = hex::decode(text)
+        if let Ok(bytes) = hex::decode(text)
             && bytes.len() == 16
         {
-            (bytes[6], bytes[8]) = (bytes[6] & 0x0f | 0x40, bytes[8] & 0x3f | 0x80);
-            let mut uuid = hex::encode(bytes);
-            for at in [20, 16, 12, 8] {
-                uuid.insert(at, '-');
-            }
-            forms.insert(uuid);
+            forms.insert(uuid_form(&bytes));
         }
         forms.insert(text.to_owned());
     }
     forms
+}
+
+/// The version 4 UUID that both SDKs make from 16 random bytes.
+pub fn uuid_form(bytes: &[u8]) -> String {
+    let mut bytes = bytes.to_vec();
+    (bytes[6], bytes[8]) = (bytes[6] & 0x0f | 0x40, bytes[8] & 0x3f | 0x80);
+    let mut text = hex::encode(bytes);
+    for at in [20, 16, 12, 8] {
+        text.insert(at, '-');
+    }
+    text
 }
 
 /// An environment value is masked only when it is a secret (trial 16): a
