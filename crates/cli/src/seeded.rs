@@ -17,7 +17,8 @@ use reproit_engine::compare::{Comparison, ReplayEnd};
 use reproit_engine::matcher::first_left;
 use reproit_engine::seed::{Plan, Recorded, SCHEMA_QUERY, Schema, server_failure};
 use reproit_engine::serve::{
-    ENV_SEEDED_DATABASE, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS, SeededCall, SeededCalls, Unrecorded,
+    Divergence, ENV_SEEDED_DATABASE, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS, SeededCall,
+    SeededCalls, Unrecorded,
 };
 use reproit_engine::turns::Turns;
 use reproit_record::limits::{SEEDED_RUNS, SEEDED_TIME};
@@ -160,7 +161,9 @@ fn one_run(
     turns.learn(&calls.calls);
     let incomplete = match run.seeded {
         Some(Err(reason)) => return Err(CliError::Replay(format!("seeded replay: {reason}"))),
-        _ if calls.overflow => Some("the replay made more live calls than the seeded limit".into()),
+        _ if calls.overflow => Some(Divergence::text(
+            "the replay made more live calls than the seeded limit",
+        )),
         Some(Ok((schema, plan))) => plan.incomplete(&schema, &calls.calls),
         None => None,
     };
