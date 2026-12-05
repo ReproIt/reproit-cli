@@ -1,0 +1,23 @@
+[package]
+name = "reproit-wire-mysql"
+description = "The MySQL protocol server that replays recorded rows to a MySQL driver, and the codec of MySQL values and capture JSON."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1.53.1", features = ["io-util", "net", "time"] }
+
+[dev-dependencies]
+# A real `sqlx` client for the end-to-end tests, with the types that they decode.
+sqlx = { version = "0.8.6", default-features = false, features = ["mysql", "runtime-tokio", "derive", "chrono", "json", "bigdecimal"] }
+tempfile = "3.27.0"
+tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "net", "time", "test-util"] }
+
+[lints]
+workspace = true

@@ -2938,6 +2938,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "reproit-wire-mysql"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "reproit-wire-postgres"
 version = "0.1.0"
 dependencies = [

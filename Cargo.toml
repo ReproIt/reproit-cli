@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/record", "crates/engine", "crates/wire-postgres", "crates/sdk", "crates/cli", "sdk-ts/native", "examples/todo-axum", "examples/quickstart"]
+members = ["crates/record", "crates/engine", "crates/wire-postgres", "crates/wire-mysql", "crates/sdk", "crates/cli", "sdk-ts/native", "examples/todo-axum", "examples/quickstart"]
 resolver = "3"
 
 [workspace.package]
