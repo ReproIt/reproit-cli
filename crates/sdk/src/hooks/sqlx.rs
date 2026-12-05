@@ -71,10 +71,9 @@ impl Error {
                     .unwrap_or("query failed")
                     .to_owned(),
             },
-            HookError::Diverged(reason) => Error {
-                code: None,
-                message: format!("reproit replay diverged: {reason}"),
-            },
+            HookError::Diverged(reason) => {
+                Error::without_code(format!("reproit replay diverged: {reason}"))
+            }
         }
     }
 
