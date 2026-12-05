@@ -312,8 +312,7 @@ fn the_journal_limit_holds_at_and_beyond_its_boundary() {
     let journal = Journal::create(dir.path(), &meta(), 32 << 20, &key(), None).unwrap();
     let length = std::fs::metadata(only_file(dir.path())).unwrap().len();
     assert_eq!(length, 32 << 20);
-    let half = journal.half_bytes();
-    assert_eq!(half, half_bytes(32 << 20));
+    let half = half_bytes(32 << 20);
     // The startup area takes a record that fills it exactly.
     journal.write_json(&vec![b' '; STARTUP_BYTES - 4 - FRAMED]);
     let bytes = contents(&only_file(dir.path()));
@@ -349,7 +348,7 @@ fn the_ring_keeps_the_older_half_and_drops_older_records() {
         input
     };
     // Fill well past two halves: the first operations are overwritten.
-    let count = 2 + 3 * journal.half_bytes() / 40_000;
+    let count = 2 + 3 * half_bytes(journal.view().unwrap().len()) / 40_000;
     for index in 2..count {
         let operation = id(&format!("h{index}"));
         begin(&journal, &operation, &request(index));

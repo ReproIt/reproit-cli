@@ -231,10 +231,6 @@ impl Journal {
         memory::map_read(&self.file)
     }
 
-    pub fn half_bytes(&self) -> usize {
-        self.writer.lock().map_or(0, |w| half_bytes(w.map.len()))
-    }
-
     /// A record that does not fit is dropped, and the journal is marked lossy.
     pub fn write_json(&self, json: &[u8]) {
         self.write_record(json, &[]);
