@@ -564,7 +564,8 @@ systemd or Docker.
 - On `SIGTERM`, the SDK stops new uploads and drains the queue for at most 5
   seconds, then writes what is left to the spool. In Rust, `reproit::serve`
   and `serve_with_shutdown` do this. In Node.js, the SDK does it only when its
-  `SIGTERM` listener is the only one.
+  `SIGTERM` listener is the only one. Before the drain, it ends the encoding
+  of each capture that waits or is being encoded, and queues it.
 
 ### Disk full
 
@@ -1055,7 +1056,8 @@ All limits are explicit and tested at the boundary.
 - A memory pressure capture needs growth that the 50 ms poll sees. A slow
   leak over many operations does not reproduce from the prefix, and replay
   gives `incomplete`.
-- A capture that is still being encoded when the process exits is lost.
+- A Node.js capture that is still being encoded when the process exits is
+  lost, unless the SDK drains on `SIGTERM`.
 - A file read is not recorded. Replay reads the file on the replay machine.
 - A raw call that bypasses the hooks is not recorded. The result is
   `diverged` or a wrong compare.
