@@ -235,7 +235,7 @@ async function liveQuery(client: unknown, realQuery: Query, shape: unknown[]): P
 /** The row with its keys in column order. A capture is canonical JSON, which
  * sorts object keys, but the app can see the order, for example in
  * `JSON.stringify(row)`. `fields` keeps it. */
-function inColumnOrder(row: unknown, rank: Map<string, number>): unknown {
+export function inColumnOrder(row: unknown, rank: Map<string, number>): unknown {
   if (!row || typeof row !== "object" || Array.isArray(row)) return row;
   const at = (key: string): number => rank.get(key) ?? rank.size;
   return Object.fromEntries(Object.entries(row).sort(([left], [right]) => at(left) - at(right)));

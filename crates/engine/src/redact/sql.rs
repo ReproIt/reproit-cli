@@ -1,7 +1,11 @@
 //! Column names for positional SQL parameters, read from the SQL text. A
 //! value bound as `$1` has no name, so the name rules miss it. Only two
 //! simple forms are read: `INSERT INTO t (a, b) VALUES ($1, $2), ...` and
-//! `a = $1` (in `SET` and `WHERE`). Other SQL gives no names.
+//! `a = $1` (in `SET` and `WHERE`). Other SQL gives no names. Postgres
+//! numbers its parameters (`$1`). MySQL binds `?` in order, and its `??` (an
+//! identifier) takes a value too.
+
+use reproit_record::System;
 
 /// Longer SQL is not read.
 const MAX_SQL_BYTES: usize = 16 * 1024;
@@ -9,7 +13,7 @@ const MAX_SQL_BYTES: usize = 16 * 1024;
 #[derive(Clone, Copy, PartialEq)]
 enum Token<'a> {
     Word(&'a str),
-    /// `$n`, as an index from 0.
+    /// `$n` or a MySQL `?`, as an index from 0.
     Param(usize),
     Punct(u8),
     /// A literal or an operator.
@@ -17,8 +21,8 @@ enum Token<'a> {
 }
 
 /// The column of each parameter that has one, as (index from 0, name).
-pub(crate) fn param_names(sql: &str) -> Vec<(usize, &str)> {
-    let Some(tokens) = tokens(sql) else {
+pub(crate) fn param_names(system: System, sql: &str) -> Vec<(usize, &str)> {
+    let Some(tokens) = tokens(sql, system) else {
         return Vec::new();
     };
     let mut names: Vec<(usize, &str)> = tokens
@@ -33,14 +37,17 @@ pub(crate) fn param_names(sql: &str) -> Vec<(usize, &str)> {
 }
 
 /// `None` for SQL that is too long or has text this reader does not know:
-/// a comment or a dollar-quoted string can hold any text.
-fn tokens(sql: &str) -> Option<Vec<Token<'_>>> {
+/// a comment or a dollar-quoted string can hold any text. In MySQL a
+/// backslash in a string can escape its quote, and a `?` in a string is a
+/// placeholder only for some drivers, so either gives `None`.
+fn tokens(sql: &str, system: System) -> Option<Vec<Token<'_>>> {
     let bytes = sql.as_bytes();
     if bytes.len() > MAX_SQL_BYTES {
         return None;
     }
+    let mysql = system == System::Mysql;
     let mut tokens = Vec::new();
-    let mut at = 0;
+    let (mut at, mut next_param) = (0, 0);
     while let Some(&byte) = bytes.get(at) {
         let start = at;
         at += 1;
@@ -51,15 +58,28 @@ fn tokens(sql: &str) -> Option<Vec<Token<'_>>> {
             b if b.is_ascii_whitespace() => continue,
             b'-' if bytes.get(at) == Some(&b'-') => return None,
             b'/' if bytes.get(at) == Some(&b'*') => return None,
-            b'\'' | b'"' => {
+            b'#' if mysql => return None,
+            b'\'' | b'"' | b'`' if mysql || byte != b'`' => {
                 // A doubled quote inside is an escape: two tokens, no harm.
                 at += memchr::memchr(byte, &bytes[at..])? + 1;
+                let inside = &sql[start + 1..at - 1];
                 match byte {
-                    b'"' => Token::Word(&sql[start + 1..at - 1]),
+                    b'`' if mysql => Token::Word(inside),
+                    b'"' if !mysql => Token::Word(inside),
+                    _ if mysql && inside.contains(['\\', '?']) => return None,
                     _ => Token::Other,
                 }
             }
-            b'$' => {
+            b'?' if mysql => {
+                next_param += 1;
+                if bytes.get(at) == Some(&b'?') {
+                    at += 1;
+                    Token::Other
+                } else {
+                    Token::Param(next_param - 1)
+                }
+            }
+            b'$' if !mysql => {
                 at = run(at, &|b| b.is_ascii_digit());
                 let index: usize = sql[start + 1..at].parse().ok()?;
                 Token::Param(index.checked_sub(1)?)
@@ -146,7 +166,7 @@ pub(crate) struct Filter<'a> {
 /// only `AND` and grouping parentheses join, so every returned row holds the
 /// value (decision 183).
 pub(crate) fn filter(sql: &str) -> Option<Filter<'_>> {
-    let tokens = tokens(sql)?;
+    let tokens = tokens(sql, System::Postgres)?;
     let (from, start) = one_table_where(&tokens)?;
     let mut end = start + 1;
     let mut depth = 0_usize;
@@ -381,7 +401,7 @@ mod tests {
         let insert = "INSERT INTO public.users (email, \"Reset_Code\", n) \
             VALUES ($1, $2, 5), ($3, $4, DEFAULT) RETURNING id";
         assert_eq!(
-            param_names(insert),
+            param_names(System::Postgres, insert),
             [
                 (0, "email"),
                 (1, "Reset_Code"),
@@ -390,9 +410,12 @@ mod tests {
             ]
         );
         let update = "UPDATE users SET reset_code=$1, n = n + 1 WHERE u.id = $2 AND a <= $3";
-        assert_eq!(param_names(update), [(0, "reset_code"), (1, "id")]);
         assert_eq!(
-            param_names("SELECT * FROM t WHERE token = $1"),
+            param_names(System::Postgres, update),
+            [(0, "reset_code"), (1, "id")]
+        );
+        assert_eq!(
+            param_names(System::Postgres, "SELECT * FROM t WHERE token = $1"),
             [(0, "token")]
         );
     }
@@ -409,11 +432,14 @@ mod tests {
             "SELECT 'unclosed a = $1",
             "SELECT a FROM t WHERE $0 = a",
         ] {
-            assert_eq!(param_names(sql).len(), 0, "{sql}");
+            assert_eq!(param_names(System::Postgres, sql).len(), 0, "{sql}");
         }
         // The `=` form still names `a`, but no row of the INSERT is read.
         assert_eq!(
-            param_names("INSERT INTO t (a) VALUES (lower($1)) ON CONFLICT DO UPDATE SET a = $1"),
+            param_names(
+                System::Postgres,
+                "INSERT INTO t (a) VALUES (lower($1)) ON CONFLICT DO UPDATE SET a = $1"
+            ),
             [(0, "a")]
         );
         let at_limit = format!(
@@ -421,8 +447,116 @@ mod tests {
             " ".repeat(MAX_SQL_BYTES - 28)
         );
         assert_eq!(at_limit.len(), MAX_SQL_BYTES);
-        assert_eq!(param_names(&at_limit), [(0, "a")]);
-        assert_eq!(param_names(&format!("{at_limit} ")).len(), 0);
+        assert_eq!(param_names(System::Postgres, &at_limit), [(0, "a")]);
+        assert_eq!(
+            param_names(System::Postgres, &format!("{at_limit} ")).len(),
+            0
+        );
+    }
+
+    /// MySQL binds `?` in order. `??` binds an identifier, so it takes a
+    /// value too. Postgres reads no `?`, and MySQL no `$1`.
+    #[test]
+    fn mysql_names_its_question_mark_parameters() {
+        let mysql = |sql| param_names(System::Mysql, sql);
+        assert_eq!(
+            mysql("INSERT INTO `app`.`users` (email, `password_hash`) VALUES (?, ?), (?, ?)"),
+            [
+                (0, "email"),
+                (1, "password_hash"),
+                (2, "email"),
+                (3, "password_hash")
+            ]
+        );
+        let update = "UPDATE users SET reset_code=?, n = n + 1 WHERE `u`.`id` = ? AND a <= ?";
+        assert_eq!(mysql(update), [(0, "reset_code"), (1, "id")]);
+        let identifier = "SELECT ?? FROM t WHERE ?? = ? AND token = ?";
+        assert_eq!(mysql(identifier), [(3, "token")]);
+        assert_eq!(mysql("SELECT 'a''b', \"x\" FROM t WHERE a = ?"), [(0, "a")]);
+        for sql in [
+            "SELECT a FROM t WHERE b = 'why?' AND token = ?",
+            "SELECT a FROM t WHERE b = 'it\\'s' AND token = ?",
+            "SELECT a FROM t WHERE token = ? # note",
+            "SELECT a FROM t WHERE token = ? -- note",
+            "SELECT a FROM t WHERE \"token\" = ?",
+            "SELECT a FROM t WHERE token = $1",
+        ] {
+            assert_eq!(mysql(sql).len(), 0, "{sql}");
+        }
+        assert_eq!(
+            param_names(System::Postgres, "UPDATE t SET token = ?").len(),
+            0
+        );
+    }
+
+    /// MySQL `SET ?` binds an object as `key = value` pairs: a positional
+    /// parameter and an object key get the name rules, in the capture and
+    /// in the journal. A Postgres object parameter does not change.
+    #[test]
+    fn mysql_parameters_get_the_name_rules() {
+        let rules = Redact {
+            fields: vec![JsonPath::try_from("$.reset_code".to_owned()).unwrap()],
+            ..Redact::default()
+        };
+        let redactor = Redactor::new(rules);
+        let query = |system, sql: &str, params| Call::Database {
+            system,
+            sql: sql.into(),
+            params,
+        };
+        let insert =
+            "INSERT INTO users (email, password_hash, reset_code, age) VALUES (?, ?, ?, ?)";
+        let positional = json!(["a@b.io", "hash-SECRET-1", "fydn42sv", 30]);
+        let object = json!([{"password_hash": "hash-SECRET-2", "reset_code": "k3y9code", "n": 4}]);
+        let effects = vec![
+            query(
+                System::Mysql,
+                insert,
+                serde_json::from_value(positional).unwrap(),
+            ),
+            query(
+                System::Mysql,
+                "INSERT INTO users SET ?",
+                serde_json::from_value(object).unwrap(),
+            ),
+            query(
+                System::Postgres,
+                "SELECT $1",
+                vec![json!({"reset_code": "pg7only"})],
+            ),
+        ];
+        let effects = (0..)
+            .zip(effects)
+            .map(|(seq, call)| Effect::new(seq, call, json!({"ok": {"rows": []}})))
+            .collect();
+        let input = http_input("POST", "/signup", Value::Null);
+        let redacted = redactor.redact(capture_with(input, effects, Value::Null));
+        let params = |seq: usize| match &redacted.target.effects[seq].call {
+            Call::Database { params, .. } => params.clone(),
+            _ => panic!("database call expected"),
+        };
+        let masked = |value: &Value| value.as_str().is_some_and(is_masked);
+        assert_eq!(
+            params(0).iter().map(masked).collect::<Vec<_>>(),
+            [true, true, true, false]
+        );
+        let object = &params(1)[0];
+        assert!(
+            masked(&object["password_hash"]) && masked(&object["reset_code"]),
+            "{object}"
+        );
+        assert_eq!(object["n"], 4);
+        assert_eq!(params(2)[0]["reset_code"], "pg7only");
+        for effect in &redacted.target.effects {
+            assert_eq!(effect.call_key, effect.call.key());
+        }
+        let record = json!({"t": "effect", "id": "h1", "call": {"kind": "database", "call":
+            {"system": "mysql", "sql": "UPDATE users SET reset_code = ? WHERE id = ?",
+             "params": ["k3y9code", 7]}}, "result": {"ok": {"rows": []}}});
+        let record = record.to_string();
+        let out = redactor.journal(record.as_bytes(), false).unwrap();
+        let out = std::str::from_utf8(&out).unwrap();
+        assert!(!out.contains("k3y9code") && out.contains(",7]"), "{out}");
     }
 
     /// Regression (step 13 adoption trial): a generated `reset_code` in a

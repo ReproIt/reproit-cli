@@ -120,7 +120,7 @@ impl Recorded {
             // A one-row insert also gives the columns of its parameters, so a
             // later read by one of them (an email) finds the row.
             if let [(_, columns)] = made.as_mut_slice() {
-                for (index, column) in crate::redact::sql::param_names(sql) {
+                for (index, column) in crate::redact::sql::param_names(System::Postgres, sql) {
                     if let Some(value) = params.get(index) {
                         columns
                             .entry(column.to_owned())

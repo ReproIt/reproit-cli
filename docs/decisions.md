@@ -3914,6 +3914,82 @@ for each.
     - Not done: the build is not published and the trial setup file is not
       changed, because this branch is not merged and the size targets need
       the owner's decision first.
+213. **Step 15: the `mysql2` adapter and MySQL placeholders.**
+    - **MySQL placeholders in the engine.** `redact/sql.rs` reads the SQL
+      by system. For `mysql`, each `?` binds the next parameter, and `??`
+      (an identifier) takes one too. A backtick quotes a name, `"` quotes a
+      string, and `#` starts a comment. A string that holds a backslash or
+      a `?` gives no names: a backslash can escape the quote, and some
+      drivers bind a `?` inside a string. MySQL binds an object to one `?`
+      as `key = value` pairs (`INSERT INTO users SET ?`), so the keys of an
+      object parameter get the name rules and the field rules. Postgres is
+      read as before, and a Postgres object parameter does not change. The
+      seed part reads Postgres only. The rules are by system, not by SDK,
+      so a Rust `sqlx` MySQL adapter gets them too. Tests:
+      `mysql_names_its_question_mark_parameters` and
+      `mysql_parameters_get_the_name_rules`.
+    - **The adapter.** `sdk-ts/src/hooks/mysql2.ts` (301 lines by `wc -l`)
+      replaces `query` and `execute` of the connection class (a base class
+      in 3.x). The callback API, pools, pool connections, and
+      `mysql2/promise` all call them. Each call is `Call::Database` with
+      system `mysql`, the SQL text with its `?`, and the values. A single
+      value binds as a list of one, and named placeholders as one object.
+    - **Results.** A result stores the rows (dates as milliseconds, as in
+      `pg`), the public fields of each column, and for a write the
+      `ResultSetHeader` fields. A column definition holds the raw packet,
+      so only its public fields are stored. Several statements, or a
+      procedure call, store one entry for each statement. An error stores
+      `code`, `errno`, `sqlState`, `sqlMessage`, and `fatal`. Its `sql`
+      holds the values written into the text, so only whether it was there
+      is stored, and replay formats it again from the call.
+    - **Replay shapes.** Rows in column order, objects of the class names
+      `ResultSetHeader` and `ColumnDefinition`, `[rows, fields]` through
+      the promise API, `(err, rows, fields)` through a callback, and a plain
+      `Error` with the same properties in the same order.
+    - **Connections.** mysql2 opens its socket in the connection
+      constructor. In replay each `ConnectionConfig` gets a stream that
+      goes nowhere, and each protocol command (handshake, ping, reset,
+      quit) ends at once. So no connection reaches a server, also with
+      `--no-sandbox`. A pool that opens a connection is driver work, as in
+      `pg`. A pool releases a connection at the `end` of the command, and
+      the release reads the clock. So the SDK sends that `end` after the
+      app's callback, with recording suppressed, in both modes.
+    - **Not recorded.** A query or execute with no callback (row events or
+      `.stream()`) and `prepare` run live and make the operation
+      `incomplete`. A value that `execute` cannot bind goes to mysql2, so
+      the app gets the same throw.
+    - **Versions and init.** `compat.json` tests 3.0.0 and 3.26.1, and
+      `mysql2` left the unhooked list, so `init` reports it as hooked.
+      mysql2 2.x has no `ConnectionConfig` export: the SDK warns that it is
+      not hooked and marks the captures `incomplete`, and `init` reports
+      it outside the tested versions. The test fixtures import
+      `mysql2/promise.js`, the path that 2.x and 3.x both have.
+    - **Tests** (`sdk-ts/test/mysql2.test.ts`, `mysql:8` in Docker, through
+      the real CLI). Each API shape records, and `check` gives `same` for
+      all 11 captures. A password hash bound to a `?` and to a `SET ?`
+      object is not stored. A Fastify order reads a DECIMAL, which mysql2
+      gives as a string, so `price.toFixed` fails with a 500. `fix` gives
+      `still_fails`, the fix gives `fixed`, and `keep` and `check` pass.
+    - **No seed part.** A fix that changes a MySQL query needs
+      seeded replay, and MySQL has no seed part. Before this change,
+      `check` and `fix` gave `unsupported (seeded)` with "a mysql call
+      changed, and seeded replay cannot seed mysql". `bugs` runs no replay,
+      so it prints no verdict. `check --seeded` gave `diverged (seeded)`,
+      which blocked `check`, and its hint named a seeded read rule that does
+      not apply. A forced seeded run now gives the same `unsupported
+      (seeded)` and reason. Postgres and Redis calls have a seed part, so
+      their output does not change. The mysql2 test runs `check`, `check
+      --seeded`, and `fix` on such a fix.
+    - **Size.** Engine +31 and CLI +2 counted lines, so record, engine,
+      and the CLI are about 20,885 (ceiling 21,000). `sdk-ts/src` is 3,839
+      (ceiling 4,000), with 301 in `mysql2.ts`.
+    - **Checks on the final source (the Mac).** fmt, clippy with warnings
+      as errors on the workspace, record and engine tests (308 passed), CLI
+      tests (106 passed, 2 ignored), TS lint, typecheck, and 78 of 78
+      tests, and `scripts/compat.mjs run node mysql2` at 3.0.0 and 3.26.1.
+      Not run: the Node.js CPU gate (it runs on the DGX). The `pg` and
+      `redis` hooks did not change, and the mysql2 hook costs only when an
+      app loads mysql2.
 216. **Three fixes after trial 17.**
     - **A pressure report writes the queued turn first.** Since decision 209
       the Node.js SDK queues the journal records of an event loop turn and

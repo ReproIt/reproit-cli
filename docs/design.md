@@ -227,7 +227,7 @@ One import, `import "@reproit/sdk/register"`, patches:
 - Randomness: `Math.random`, `crypto.randomUUID`, `crypto.getRandomValues`,
   `crypto.randomBytes`.
 - Outbound HTTP: `undici` (which `fetch` uses), `http`, `https`.
-- Drivers: `pg`, `redis`, `ioredis`.
+- Drivers: `pg`, `mysql2`, `redis`, `ioredis`.
 - Secret crypto: `jsonwebtoken`, `bcrypt`, `argon2`.
 - Environment: `process.env`.
 - Error logs: `console.error`, pino, winston.
@@ -254,12 +254,22 @@ A new database or queue is a small adapter, not a change across the engine.
 - Seeded replay is an optional second part: how to start the temporary
   server and how to write recorded rows to it. A system with no seed part
   still replays from recorded results. A capture that needs seeding then
-  gives `unsupported (seeded)`.
+  gives `unsupported (seeded)` with the reason, also under `check
+  --seeded`.
 - Each adapter has one `compat.json` entry, tested at its oldest and newest
   supported version.
 - An adapter with no seed part needs no edit outside its own file, its
   `system` value, and its `compat.json` entry. A seed part also needs
   `Call::runs_seeded` and the server table in the CLI `seeded.rs`.
+- `mysql2` (`hooks/mysql2.ts`) has no seed part. It hooks `query` and
+  `execute` of the connection class, which the callback API, pools, and
+  `mysql2/promise` all call. A result stores the rows, the public fields
+  of each column, and for a write the `ResultSetHeader` fields. An error
+  stores `code`, `errno`, `sqlState`, `sqlMessage`, and `fatal`. Replay
+  gives the library's own shapes. mysql2 connects in the connection
+  constructor, so in replay each connection gets a socket that goes
+  nowhere, and each protocol command (handshake, ping, reset, quit) ends at
+  once.
 
 ## Operations
 
@@ -380,7 +390,10 @@ code.
   at any depth. It does not apply to column metadata or to an effect result
   with an `error` key.
 - **SQL parameters:** a positional parameter takes its name from the
-  `INSERT` column list or from `column = $n`, and name rules apply to it.
+  `INSERT` column list or from `column = $n` (`column = ?` in MySQL), and
+  name rules apply to it. MySQL binds an object to one `?` as `key = value`
+  pairs (`SET ?`), so the keys of an object parameter get the name rules
+  and the field rules.
 - **Environment:** an environment value is masked only when it is a
   secret: its name is a secret name or has the word `KEY`, `PASS`, `PWD`,
   `SALT`, `PEPPER`, `DSN`, or `AUTH`, or its value has a secret shape.
@@ -1065,6 +1078,9 @@ All limits are explicit and tested at the boundary.
 - A Node.js card number held as a JSON number with 17 to 19 digits loses
   its last digits in JavaScript, and those can stay in clear. Keep cards as
   strings.
+- A `mysql2` query or execute with no callback (row events or `.stream()`)
+  and a `mysql2` prepared statement are not recorded, and the capture is
+  `incomplete`. mysql2 2.x is not hooked.
 - A Rust `sqlx` column of a type that `sqlx` does not decode, such as
   `tsvector` or a type of an extension outside the list in the SDK
   section, gives an `incomplete` capture. Types that nest more than 32
@@ -1221,8 +1237,9 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
    expiry only next to a card, and a quickstart test that starts from the
    committed example.
 3. **Step 15, driver adapters:** `mysql2` and `mongodb` in TypeScript, and
-   `sqlx` MySQL in Rust. Open points: MongoDB statements need JSON
-   redaction, and the SQL parameter rules do not match `?` placeholders.
+   `sqlx` MySQL in Rust. `mysql2` is done (decision 213). Open point:
+   MongoDB statements need JSON redaction. The SQL parameter rules read the
+   `?` placeholders of MySQL (decision 213).
 4. A new adoption trial, once, after 1 to 3.
 
 ## Backlog

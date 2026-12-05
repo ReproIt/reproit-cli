@@ -21,7 +21,7 @@ function commandCall(name: unknown, args: unknown[]): { kind: "cache"; call: { c
 }
 
 /** The prototype that owns `name` in the chain of `instance`. */
-function owner(instance: object, name: string): Record<string, unknown> | undefined {
+export function owner(instance: object, name: string): Record<string, unknown> | undefined {
   for (let proto: object | null = Object.getPrototypeOf(instance) as object | null; proto; proto = Object.getPrototypeOf(proto) as object | null) {
     if (Object.hasOwn(proto, name)) return proto as Record<string, unknown>;
   }
