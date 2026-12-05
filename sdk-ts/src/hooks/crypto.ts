@@ -10,7 +10,7 @@
 
 import { fits } from "../drift.ts";
 import { cryptoDigest, native } from "../engine.ts";
-import { currentMode, effect, effectSync, errorFromJson, HookError } from "../mode.ts";
+import { appError, currentMode, effect, effectSync, rethrow } from "../mode.ts";
 
 type Method = (...args: unknown[]) => unknown;
 
@@ -34,20 +34,18 @@ function canonical(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
-function rebuild(error: unknown): never {
-  throw error instanceof HookError ? errorFromJson(error.recorded) : error;
-}
-
-/** Calls `run` and reports to a Node.js callback when one is given. */
+/** Calls `run` and reports to a Node.js callback when one is given. A
+ * recorded failure is rebuilt as the app's error. */
 function withCallback<T>(callback: unknown, run: () => T): T | undefined {
-  if (typeof callback !== "function") return run();
   let value: T;
   try {
     value = run();
   } catch (error) {
-    process.nextTick(() => (callback as Method)(error));
+    if (typeof callback !== "function") return rethrow(error);
+    process.nextTick(() => (callback as Method)(appError(error)));
     return undefined;
   }
+  if (typeof callback !== "function") return value;
   process.nextTick(() => (callback as Method)(null, value));
   return undefined;
 }
@@ -73,13 +71,7 @@ function installJsonwebtoken(require: NodeJS.Require): void {
         },
         (recorded) => String((recorded as { output: unknown }).output),
       );
-    return withCallback(done, () => {
-      try {
-        return run();
-      } catch (error) {
-        return rebuild(error);
-      }
-    });
+    return withCallback(done, run);
   };
   jwt.verify = function verify(token: unknown, key: unknown, options?: unknown, callback?: unknown): unknown {
     const [settings, done] = typeof options === "function" ? [undefined, options] : [options, callback];
@@ -92,13 +84,7 @@ function installJsonwebtoken(require: NodeJS.Require): void {
         },
         (recorded) => (recorded as { claims: unknown }).claims,
       );
-    return withCallback(done, () => {
-      try {
-        return run();
-      } catch (error) {
-        return rebuild(error);
-      }
-    });
+    return withCallback(done, run);
   };
 }
 
@@ -124,7 +110,7 @@ function installAsyncHash(require: NodeJS.Require, name: string, hashName: strin
         return { recorded: { output: text }, value: output };
       },
       (recorded) => (recorded as { output: unknown }).output,
-    ).catch(rebuild);
+    ).catch(rethrow);
   };
   library[verifyName] = async function verify(first: unknown, second: unknown, settings?: unknown): Promise<unknown> {
     const [password, hash] = verifyArgs(first, second);
@@ -135,7 +121,7 @@ function installAsyncHash(require: NodeJS.Require, name: string, hashName: strin
         return { recorded: { valid }, value: valid };
       },
       (recorded) => (recorded as { valid: unknown }).valid === true,
-    ).catch(rebuild);
+    ).catch(rethrow);
   };
 }
 

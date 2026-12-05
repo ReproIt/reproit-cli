@@ -98,4 +98,19 @@ pub(crate) mod test_support {
             subjects: vec![],
         }
     }
+
+    /// `crash_captures_with` with the recorder's own assembly and no crash limit.
+    pub(crate) fn crash_captures(
+        recovered: crate::journal::Recovered,
+        source: reproit_record::CrashSource,
+        peak_bytes: Option<u64>,
+        reported: Option<&std::collections::HashSet<OperationId>>,
+        recorder: &crate::buffer::Recorder,
+    ) -> Vec<Capture> {
+        let how = (source, peak_bytes, reported);
+        let assemble = |startup, earlier, target, incomplete| {
+            recorder.assemble(startup, earlier, target, incomplete)
+        };
+        crate::journal::crash_captures_with(recovered, how, &assemble, &mut |_| true)
+    }
 }

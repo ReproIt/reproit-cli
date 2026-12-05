@@ -370,13 +370,13 @@ export function nextHttpId(): string {
   return id;
 }
 
-/** Runs engine code in record mode. An error is swallowed: the app must not
- * see an SDK fault. */
+/** Runs SDK work: engine code in record mode, or a log hook's check. An
+ * error is swallowed: the app must not see an SDK fault. */
 export function guarded(work: () => void): void {
   try {
     work();
   } catch {
-    // The capture is lost; the app is not affected.
+    // The capture or the log note is lost; the app is not affected.
   }
 }
 
@@ -481,10 +481,6 @@ export function summary(call: Call): string {
   return native.callSummary(JSON.stringify(call));
 }
 
-function record(context: OpContext, call: Call, wire: { ok: unknown } | { error: unknown }): void {
-  recordEffect(context, call, wire);
-}
-
 /** Runs `live` with recording suppressed, so a driver's own calls to the
  * clock, randomness, or timers are not recorded as the app's. */
 export function suppressed<T>(context: OpContext | undefined, live: () => T): T {
@@ -515,10 +511,10 @@ export async function effect<T>(
   const built = call();
   try {
     const result = await suppressed(path.context, live);
-    record(path.context, built, { ok: result.recorded });
+    recordEffect(path.context, built, { ok: result.recorded });
     return result.value;
   } catch (thrown) {
-    record(path.context, built, { error: errorOf(thrown) });
+    recordEffect(path.context, built, { error: errorOf(thrown) });
     throw thrown;
   }
 }
@@ -584,10 +580,10 @@ export function effectSync<T>(
     // Synchronous: nothing continues later, so a depth counter suppresses
     // nested hooks without a new async context.
     const result = quietly(live);
-    record(path.context, built, { ok: result.recorded });
+    recordEffect(path.context, built, { ok: result.recorded });
     return result.value;
   } catch (thrown) {
-    record(path.context, built, { error: errorOf(thrown) });
+    recordEffect(path.context, built, { error: errorOf(thrown) });
     throw thrown;
   }
 }
@@ -609,10 +605,14 @@ export function errorFromJson(recorded: unknown): Error {
   return error;
 }
 
+/** The error a hook gives the app: a recorded failure is rebuilt. */
+export function appError(error: unknown): unknown {
+  return error instanceof HookError ? errorFromJson(error.recorded) : error;
+}
+
 /** Throws the error a hook must throw in replay. */
 export function rethrow(error: unknown): never {
-  if (error instanceof HookError) throw errorFromJson(error.recorded);
-  throw error;
+  throw appError(error);
 }
 
 /** The first stack frame in application code: `frame` is `file:line`,
@@ -629,11 +629,6 @@ export function appPlace(stack: string | undefined): { frame: string; function?:
     return name === "" ? { frame } : { frame, function: name };
   }
   return { frame: "" };
-}
-
-/** `file:line` of the first stack frame in application code. */
-export function appFrame(stack: string | undefined): string {
-  return appPlace(stack).frame;
 }
 
 /** True when the first stack frame outside the SDK's code is in Node.js

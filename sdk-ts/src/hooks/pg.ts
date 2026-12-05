@@ -11,7 +11,7 @@
 
 import { Lazy } from "../buffer.ts";
 import { fits } from "../drift.ts";
-import { bindCaller, currentMode, driverWork, effect, errorFromJson, HookError, passThrough, type Seeded, seeded } from "../mode.ts";
+import { bindCaller, currentMode, driverWork, effect, passThrough, rethrow, type Seeded, seeded } from "../mode.ts";
 
 type Query = (...args: unknown[]) => unknown;
 
@@ -264,9 +264,7 @@ function hookedQuery(realQuery: Query): Query {
       // The app's own argument shape: a config object makes pg copy it.
       () => liveQuery(this, realQuery, typeof args[0] === "string" ? [config.text, config.values] : [config]),
       resultOf,
-    ).catch((error: unknown) => {
-      throw error instanceof HookError ? errorFromJson(error.recorded) : error;
-    });
+    ).catch(rethrow);
     if (!callback) return run;
     run.then(
       (result) => callback(null, result),

@@ -3,6 +3,7 @@
 //! on unhooked I/O and on a failed sink step, and warns on file reads.
 
 use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -236,12 +237,12 @@ fn test_sink(dir: &Path, new_key: Option<&str>) -> (String, Steps) {
     let mut steps: Steps = store.check().into_iter().map(text).collect();
     let public_key = sink.and_then(|sink| sink.public_key.as_deref());
     let sealed = public_key
-        .ok_or_else(|| SinkError::Seal(format!("{PUBLIC_KEY} is not set: run `reproit init`")));
+        .ok_or_else(|| SinkError::Failed(format!("{PUBLIC_KEY} is not set: run `reproit init`")));
     let sealed = sealed.and_then(|key| sealed_round_trip(&store, &Seal::parse(key)?));
     let has_key = new_key.is_some() || std::env::var_os(PRIVATE_KEY).is_some();
     let opened = sealed.as_ref().ok().filter(|_| has_key);
     let key_reader = || new_key.map_or_else(Opener::from_env, |key| Opener::parse(Some(key)));
-    let differs = || SinkError::Check("the opened object is different".into());
+    let differs = || SinkError::Failed("the opened object is different".into());
     let opened = opened.map(|sealed| {
         let plain = key_reader()?.open(sealed)?;
         (plain == SEALED_BODY).then_some(()).ok_or_else(differs)
@@ -258,13 +259,19 @@ fn sealed_round_trip(store: &Store, seal: &Seal) -> Result<Vec<u8>, SinkError> {
     store.put(&key, &seal.seal(SEALED_BODY)?)?;
     let read = store.get(&key)?;
     store.delete(&key)?;
-    read.ok_or_else(|| SinkError::Check("the sealed object written is not found".into()))
+    read.ok_or_else(|| SinkError::Failed("the sealed object written is not found".into()))
 }
 
 fn lockfile(dir: &Path) -> Option<PathBuf> {
     let lockfiles = |up: &Path| LOCKFILES.split(' ').map(|name| up.join(name)).collect();
     let all: Vec<Vec<PathBuf>> = dir.ancestors().map(lockfiles).collect();
     all.into_iter().flatten().find(|path| path.is_file())
+}
+
+/// A manifest or lockfile read up to `MAX_FILE_BYTES` and parsed by `parse`.
+fn parsed<T, E: Display>(path: &Path, parse: fn(&str) -> Result<T, E>) -> Result<T, CliError> {
+    let text = read(path, MAX_FILE_BYTES)?;
+    parse(&text).map_err(|e| CliError::Usage(format!("{}: {e}", path.display())))
 }
 
 fn field<'a>(value: &'a toml::Value, key: &str) -> &'a str {
@@ -275,11 +282,7 @@ fn field<'a>(value: &'a toml::Value, key: &str) -> &'a str {
 /// The direct `[dependencies]` of the package in `dir`, with their versions
 /// in `Cargo.lock`. Path dependencies are the app's own code.
 fn cargo_dependencies(dir: &Path) -> Found {
-    let parse = |path: &Path| -> Result<toml::Value, CliError> {
-        let text = read(path, MAX_FILE_BYTES)?;
-        toml::from_str(&text).map_err(|e| CliError::Usage(format!("{}: {e}", path.display())))
-    };
-    let manifest = parse(&dir.join("Cargo.toml"))?;
+    let manifest: toml::Value = parsed(&dir.join("Cargo.toml"), |text| toml::from_str(text))?;
     let package = manifest.get("package").map(|p| field(p, "name"));
     let no_package = || CliError::Usage("Cargo.toml has no [package]: run in its member".into());
     let package = package.ok_or_else(no_package)?;
@@ -293,7 +296,7 @@ fn cargo_dependencies(dir: &Path) -> Found {
     let lock_path = lockfile(dir).filter(|path| path.ends_with("Cargo.lock"));
     let no_lock = || CliError::Usage("no Cargo.lock: run cargo generate-lockfile".into());
     let lock_path = lock_path.ok_or_else(no_lock)?;
-    let lock = parse(&lock_path)?;
+    let lock: toml::Value = parsed(&lock_path, |text| toml::from_str(text))?;
     let packages = lock.get("package").and_then(toml::Value::as_array);
     let packages = packages.map(Vec::as_slice).unwrap_or_default();
     // A local package has no source.
@@ -325,12 +328,7 @@ fn cargo_dependencies(dir: &Path) -> Found {
 /// The `dependencies` and `optionalDependencies` of `package.json`, with
 /// their versions in `package-lock.json`. Linked packages are the app's own.
 fn npm_dependencies(dir: &Path) -> Found {
-    let parse = |path: &Path| -> Result<Value, CliError> {
-        let text = read(path, MAX_FILE_BYTES)?;
-        let invalid = |e| CliError::Usage(format!("{}: {e}", path.display()));
-        serde_json::from_str(&text).map_err(invalid)
-    };
-    let package = parse(&dir.join("package.json"))?;
+    let package: Value = parsed(&dir.join("package.json"), |text| serde_json::from_str(text))?;
     let lock_path = lockfile(dir).filter(|path| !path.ends_with("Cargo.lock"));
     let no_lock = || CliError::Usage("no package-lock.json: run npm install".into());
     let lock_path = lock_path.ok_or_else(no_lock)?;
@@ -338,7 +336,7 @@ fn npm_dependencies(dir: &Path) -> Found {
         let reason = format!("{} {NPM_ONLY}", lock_path.display());
         return Err(CliError::Usage(reason));
     }
-    let lock = parse(&lock_path)?;
+    let lock: Value = parsed(&lock_path, |text| serde_json::from_str(text))?;
     let version = &lock["lockfileVersion"];
     if !matches!(version.as_u64(), Some(2 | 3)) {
         let reason = format!("package-lock.json version {version} {NPM_ONLY}, version 2 or 3");

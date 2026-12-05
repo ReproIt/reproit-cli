@@ -32,7 +32,9 @@ impl Read {
 
 /// The parameter values that a one-table read binds with `column = $n`.
 pub(super) fn bound(sql: &str, params: &[Value]) -> Map<String, Value> {
-    let pairs = crate::redact::sql::equal_bindings(sql).into_iter();
+    let pairs = crate::redact::sql::filter(sql)
+        .into_iter()
+        .flat_map(|filter| filter.terms);
     let value =
         |(index, column): (usize, &str)| Some((column.to_owned(), seed_value(params.get(index)?)));
     pairs.filter_map(value).collect()
@@ -74,7 +76,7 @@ fn held(table: &Table, row: &Map<String, Value>) -> Vec<(Vec<String>, Vec<String
 }
 
 /// A table, the columns of one of its unique keys, and their values.
-type UniqueKey = (String, Vec<String>, Vec<String>);
+pub(super) type UniqueKey = (String, Vec<String>, Vec<String>);
 
 /// For each unique key that a recorded row holds: the primary key of the
 /// row, when a recorded row gave it.

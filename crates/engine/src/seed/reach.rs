@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use reproit_record::{Capture, Effect, Operation, OperationId};
 use serde_json::Value;
 
+use super::keys::UniqueKey;
 use super::{Column, Schema, Table, clause_value, key_text, postgres, unique_keys, verb, words};
 use crate::redact::is_masked;
 use crate::redact::sql::{Filter, filter};
@@ -129,9 +130,6 @@ fn uuid_form(text: &str) -> bool {
     text.chars().all(allowed) && digits == 32
 }
 
-/// A table, the columns of one of its unique keys, and their values.
-type Key = (String, Vec<String>, Vec<String>);
-
 /// The recorded `SELECT`s that found no row and finished before any write of
 /// the capture could start, as (SQL, parameters). Before that write no
 /// operation can have removed a row, so an empty result shows the seeded
@@ -161,7 +159,7 @@ pub(super) fn empty_reads(capture: &Capture) -> Vec<(String, Vec<Value>)> {
 
 /// The unique keys that the empty reads bind in full: no row has them.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Absent(BTreeSet<Key>);
+pub(super) struct Absent(BTreeSet<UniqueKey>);
 
 impl Absent {
     /// Only a read whose condition is the key and nothing more, and that no
@@ -198,7 +196,7 @@ fn cuts_rows(words: &[String], params: &[Value]) -> bool {
 
 /// The first unique key of the table of a one-table `SELECT` that its terms
 /// bind in full, with the parameter values.
-fn bound_key(schema: &Schema, sql: &str, params: &[Value]) -> Option<Key> {
+fn bound_key(schema: &Schema, sql: &str, params: &[Value]) -> Option<UniqueKey> {
     let filter = filter(sql)?;
     let table = table_of(schema, &filter)?;
     let mut bound: BTreeMap<&str, String> = BTreeMap::new();

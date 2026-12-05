@@ -31,17 +31,14 @@ interface Native {
   bodyBytes(bodyJson: string): Buffer | null;
   cryptoDigest(bytes: Buffer): string;
   cryptoJsonDigest(json: string): string;
-  stats(): string;
   journalReady(): boolean;
   seededTurn(operation: string): Promise<void>;
   closeControl(): void;
   journalEndStartup(): void;
   drain(): Promise<number>;
   spoolQueued(): void;
-  /** Redacts, seals, and appends one journal record. `how`: 0 as it is, 1
-   * redacted on a scan hit, 2 always redacted. */
-  journalRecord(json: string, how: number): void;
-  /** `journalRecord` for each record of a batch, in order. */
+  /** Redacts, seals, and appends each journal record of a batch, in order.
+   * `hows[i]`: 0 as it is, 1 redacted on a scan hit, 2 always redacted. */
   journalRecords(jsons: string[], hows: number[]): void;
   finishClean(keep: boolean): void;
 }
@@ -89,14 +86,6 @@ export interface ErrorIdentity {
   function?: string;
   route: string;
   message: string;
-}
-
-export interface Outcome {
-  status: number;
-  headers: [string, string][];
-  body: Body;
-  body_digest: string;
-  error: ErrorIdentity | null;
 }
 
 /** A hooked call: `{ kind, call }`, the engine's `Call`. */

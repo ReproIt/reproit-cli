@@ -27,7 +27,6 @@ pub struct Args {
     /// example an email. Needs `REPROIT_REDACT_KEY`, the key the app records
     /// with.
     #[arg(long)]
-    #[serde(default)]
     pub subject: Option<String>,
     /// With --subject: only list what would be removed.
     #[arg(long, requires = "subject")]

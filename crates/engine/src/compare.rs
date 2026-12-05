@@ -68,7 +68,7 @@ pub struct Comparison {
 }
 
 impl Comparison {
-    fn new(verdict: Verdict, detail: impl Into<String>) -> Comparison {
+    pub fn new(verdict: Verdict, detail: impl Into<String>) -> Comparison {
         let detail = detail.into();
         Comparison { verdict, detail }
     }
@@ -461,7 +461,7 @@ mod tests {
         let mut capture = failure(500, None);
         let diverged = compare(
             &capture,
-            &ReplayEnd::Diverged("database SELECT 2".into()),
+            &ReplayEnd::Diverged(Divergence::text("database SELECT 2")),
             &[],
         );
         assert_eq!(diverged.verdict, Verdict::Diverged);
@@ -497,7 +497,7 @@ mod tests {
         let crashed = ReplayEnd::Crashed("exit".into());
         assert!(crashed.unrecorded().is_none());
         assert!(
-            ReplayEnd::Diverged("startup diverged".into())
+            ReplayEnd::Diverged(Divergence::text("startup diverged"))
                 .unrecorded()
                 .is_none()
         );
@@ -509,7 +509,7 @@ mod tests {
     #[test]
     fn a_prefix_divergence_keeps_only_verdicts_it_cannot_fake() {
         let after = |end: ReplayEnd| ReplayEnd::AfterPrefixDivergence {
-            prefix: "h3 (POST /orders): database update".into(),
+            prefix: Divergence::text("h3 (POST /orders): database update"),
             end: Box::new(end),
         };
         let failing = failure(500, Some("src/a.rs:1"));
@@ -539,7 +539,7 @@ mod tests {
             &[],
         );
         assert_eq!(changed.verdict, Verdict::Diverged);
-        let target_diverged = after(ReplayEnd::Diverged("cache GET k".into()));
+        let target_diverged = after(ReplayEnd::Diverged(Divergence::text("cache GET k")));
         assert_eq!(
             compare(&success, &target_diverged, &[]).detail,
             "cache GET k"

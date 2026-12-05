@@ -34,10 +34,11 @@ where
     if !parent.sampled {
         // A task of a request that was not sampled is not recorded either. It
         // keeps a context, so `fail` and a panic in it still have one.
-        let child = OpContext::not_sampled(parent.next_task_id(), parent.name.clone());
+        let child = OpContext::new(parent.next_task_id(), parent.name.clone(), false);
         return tokio::spawn(OPERATION.scope(child, future));
     }
-    let child = OpContext::new(parent.next_task_id(), format!("task of {}", parent.name));
+    let name = format!("task of {}", parent.name);
+    let child = OpContext::new(parent.next_task_id(), name, true);
     let call = || Call::Spawn {
         child: child.id.clone(),
     };
@@ -115,7 +116,7 @@ pub async fn dispatch(message: &str) -> Result<(), String> {
         .as_str()
         .and_then(|p| OperationId::try_from(p.to_owned()).ok());
     let payload = envelope["payload"].clone();
-    let context = OpContext::new(id, name.clone());
+    let context = OpContext::new(id, name.clone(), true);
     if let Some(recorder) = mode::recorder() {
         let input = Input::Job {
             message: payload.clone(),

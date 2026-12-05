@@ -5,35 +5,18 @@ use std::process::ExitStatus;
 
 use reproit_record::CrashKind;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ending {
-    /// The exit code. On Windows it is the full 32-bit value.
-    Code(i32),
-    /// The Unix signal number that killed the process.
-    #[cfg(unix)]
-    Signal(i32),
-}
-
-impl From<ExitStatus> for Ending {
-    fn from(status: ExitStatus) -> Ending {
-        #[cfg(unix)]
-        if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
-            return Ending::Signal(signal);
-        }
-        Ending::Code(status.code().unwrap_or(1))
-    }
-}
-
 /// `None` for exit code 0.
-pub fn kind_of(ending: Ending) -> Option<CrashKind> {
-    Some(match ending {
-        Ending::Code(0) => return None,
-        #[cfg(unix)]
-        Ending::Signal(signal) => CrashKind::Signal {
-            name: signal_name(signal),
-        },
-        Ending::Code(code) if cfg!(windows) => windows_kind(code.cast_unsigned()),
-        Ending::Code(code) => CrashKind::ExitCode { code },
+pub fn kind_of(status: ExitStatus) -> Option<CrashKind> {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        let name = signal_name(signal);
+        return Some(CrashKind::Signal { name });
+    }
+    // On Windows the code is the full 32-bit value.
+    Some(match status.code().unwrap_or(1) {
+        0 => return None,
+        code if cfg!(windows) => windows_kind(code.cast_unsigned()),
+        code => CrashKind::ExitCode { code },
     })
 }
 
@@ -84,7 +67,7 @@ mod tests {
                 .status()
                 .unwrap()
         };
-        let kind = |script: &str| kind_of(status(script).into());
+        let kind = |script: &str| kind_of(status(script));
         assert_eq!(kind("kill -SEGV $$"), Some(signal("SIGSEGV")));
         assert_eq!(kind("exit 3"), Some(CrashKind::ExitCode { code: 3 }));
         assert_eq!(kind("exit 0"), None);

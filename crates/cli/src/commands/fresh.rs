@@ -4,7 +4,7 @@
 //! and UUID forms, and stores them only when replay gives the same verdict.
 
 use reproit_engine::minimize::ddmin;
-use reproit_engine::redact::{Redactor, random_forms, scrub_value};
+use reproit_engine::redact::{Redactor, random_forms, scrub_value, uuid_form};
 use reproit_record::config::Redact;
 use reproit_record::{Capture, EffectKind, Verdict};
 use serde_json::{Value, json};
@@ -53,7 +53,7 @@ pub fn refreshed(capture: &Capture, chosen: &[Draw]) -> Result<Capture, CliError
     for draw in chosen.iter().filter(|d| d.old.len() >= MIN_REPLACED_BYTES) {
         pairs.push((hex::encode(&draw.old), hex::encode(&draw.new)));
         if draw.old.len() == 16 {
-            pairs.push((uuid(&draw.old), uuid(&draw.new)));
+            pairs.push((uuid_form(&draw.old), uuid_form(&draw.new)));
         }
     }
     let mut fresh = replaced(capture, &pairs)?;
@@ -157,17 +157,6 @@ pub fn fresh(
     Err(CliError::capture(&capture.id, reason))
 }
 
-/// The version 4 UUID that both SDKs make from 16 random bytes.
-fn uuid(bytes: &[u8]) -> String {
-    let mut bytes = bytes.to_vec();
-    (bytes[6], bytes[8]) = (bytes[6] & 0x0f | 0x40, bytes[8] & 0x3f | 0x80);
-    let mut text = hex::encode(bytes);
-    for at in [20, 16, 12, 8] {
-        text.insert(at, '-');
-    }
-    text
-}
-
 #[cfg(test)]
 mod tests {
     use reproit_record::{Call, Effect, decode_capture};
@@ -191,7 +180,7 @@ mod tests {
     /// The random bytes of the login, in hex and in their UUID form.
     fn old(capture: &Capture) -> (String, String) {
         let hex = capture.target.effects[2].result["ok"].as_str().unwrap();
-        (hex.to_owned(), uuid(&hex::decode(hex).unwrap()))
+        (hex.to_owned(), uuid_form(&hex::decode(hex).unwrap()))
     }
 
     fn filled_with(byte: u8) -> impl FnMut(&mut [u8]) -> Result<(), CliError> {
@@ -265,7 +254,7 @@ mod tests {
     fn replay_login(capture: &Capture) -> Verdict {
         let bytes = capture.target.effects[2].result["ok"].as_str().unwrap();
         let matches =
-            session_key(capture) == format!("session:{}", uuid(&hex::decode(bytes).unwrap()));
+            session_key(capture) == format!("session:{}", uuid_form(&hex::decode(bytes).unwrap()));
         if matches {
             Verdict::Same
         } else {

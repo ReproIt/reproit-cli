@@ -107,17 +107,9 @@ pub(crate) struct OpContext {
 }
 
 impl OpContext {
-    pub(crate) fn new(id: OperationId, name: String) -> Arc<OpContext> {
-        OpContext::with_sample(id, name, true)
-    }
-
-    /// The context of a request that `[record] sample` left out, or of a
-    /// task that such a request spawned.
-    pub(crate) fn not_sampled(id: OperationId, name: String) -> Arc<OpContext> {
-        OpContext::with_sample(id, name, false)
-    }
-
-    fn with_sample(id: OperationId, name: String, sampled: bool) -> Arc<OpContext> {
+    /// `sampled` is false for a request that `[record] sample` left out, and
+    /// for a task that such a request spawned.
+    pub(crate) fn new(id: OperationId, name: String, sampled: bool) -> Arc<OpContext> {
         Arc::new(OpContext {
             id,
             name,
@@ -209,7 +201,7 @@ pub fn init_with_revision(revision: &str) {
         }
     };
     let _ = RUNTIME.set(runtime);
-    let startup = OpContext::new(OperationId::startup(), "startup".into());
+    let startup = OpContext::new(OperationId::startup(), "startup".into(), true);
     let _ = STARTUP.set(Arc::clone(&startup));
     install_panic_hook();
     if let Some(Runtime::Record(recorder)) = RUNTIME.get() {

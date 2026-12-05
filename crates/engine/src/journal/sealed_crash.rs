@@ -137,8 +137,8 @@ impl<'a> Walk<'a> {
 /// their store keys. `None` when the journal holds no sealed record key
 /// (`[sink] public_key` was not set): then nothing can open it.
 pub(crate) fn objects(bytes: &[u8], recorder: &Recorder) -> Option<Vec<(String, Vec<u8>)>> {
-    let wrapped = wrapped_of(bytes)?;
     let meta = meta_of(bytes).ok()?;
+    let wrapped = wrapped_of(bytes)?;
     if get_u32(bytes, STATE_AT) == CLEAN {
         return Some(Vec::new());
     }
@@ -386,13 +386,13 @@ mod tests {
         assert_eq!(queued, 1);
         let left = || std::fs::read_dir(&journals).unwrap().count();
         assert_eq!(left(), 1, "only the crash limit file is left");
-        reporter.finish(Duration::from_secs(5));
+        reporter.recorder.uploader().drain(Duration::from_secs(5));
         // The next process of a crash loop, in the same interval.
         crashed_journal(&journals);
         let next = CrashReporter::new(journals.clone(), recorder(dir.path()), key);
         assert_eq!(next.report_ended().queued, 0);
         assert_eq!(left(), 1, "a refused journal is deleted too");
-        next.finish(Duration::from_secs(5));
+        next.recorder.uploader().drain(Duration::from_secs(5));
         let objects = sink_objects(dir.path());
         assert_eq!(objects.len(), 1);
         let private = &keys().1;

@@ -567,7 +567,7 @@ mod tests {
     }
 
     fn slow_down() -> Result<(), SinkError> {
-        Err(SinkError::Check("503 SlowDown".into()))
+        Err(SinkError::Failed("503 SlowDown".into()))
     }
 
     #[test]

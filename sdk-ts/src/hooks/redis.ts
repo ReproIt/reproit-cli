@@ -8,7 +8,7 @@
 // and each command runs live.
 
 import { fits, probe } from "../drift.ts";
-import { currentMode, driverWork, effect, errorFromJson, HookError, passThrough, quietly, seeded } from "../mode.ts";
+import { appError, currentMode, driverWork, effect, passThrough, quietly, rethrow, seeded } from "../mode.ts";
 import { decodeValue, encodeValue } from "./pg.ts";
 
 type Method = (...args: unknown[]) => unknown;
@@ -18,10 +18,6 @@ function commandCall(name: unknown, args: unknown[]): { kind: "cache"; call: { c
     kind: "cache",
     call: { command: String(name).toUpperCase(), args: args.map((arg) => (Buffer.isBuffer(arg) ? encodeValue(arg) : String(arg))) },
   };
-}
-
-function rethrow(error: unknown): never {
-  throw error instanceof HookError ? errorFromJson(error.recorded) : error;
 }
 
 /** The prototype that owns `name` in the chain of `instance`. */
@@ -137,13 +133,7 @@ function installIoredis(require: NodeJS.Require): void {
       decodeValue,
     ).then(
       (reply) => command.resolve(reply),
-      (error: unknown) => {
-        try {
-          rethrow(error);
-        } catch (thrown) {
-          command.reject(thrown);
-        }
-      },
+      (error: unknown) => command.reject(appError(error)),
     );
     return command.promise;
   };

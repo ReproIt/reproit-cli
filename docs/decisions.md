@@ -3812,3 +3812,105 @@ for each.
     - Not run: the stranger check, `init-test.sh`, `acceptance.sh`,
       `sinks-test.sh`, `retention-test.sh`, `crash.sh`, and the adoption
       trial (the owner runs it).
+211. **A size pass before step 15 (the targets are not met).** The goal was
+    record, engine, and the CLI at most 19,000 lines and each SDK at most
+    3,600, with no behavior change, so that the step 15 driver adapters fit.
+    Five read-only surveys (record and redaction, journal and sink, seed and
+    values, the CLI, the two SDKs) read every counted file. Then each area
+    went in its own branch, one candidate per commit, merged into
+    `shrink-code`.
+    - Result, by the count of decision 192: record 1,982 (0), engine 12,462
+      (-90), CLI 6,408 (-40), together 20,852 (-130, target 19,000). The
+      Rust SDK is 3,975 (-9, target 3,600). `sdk-ts/src` is 3,536 (-92,
+      target met).
+    - Engine and CLI commits: test-only code out of counted files
+      (`crash_captures` -16, `Cgroup` readers -14, `VirtualTimers::is_empty`
+      -7, the journal pattern change log -7, `Journal.key` -6,
+      `CrashReporter::finish` -6, `Journal::half_bytes` -4), `scan` folded
+      into `scan_with` (-5), the journal magic checked once (-2), one
+      `SinkError::Failed` (-2), `Divergence::text` only (engine -6, CLI
+      +3), hash masks through `mask_spans` (-9), one UUID form (engine +6,
+      CLI -11), `equal_bindings` inlined (-2), `Sampler::allow` with the
+      capture kind (-8), one seed key alias (-2), crash kinds without
+      `Ending` (-17), one manifest parse helper (-2), one `reproit.toml`
+      table helper (-3), the keep stop lines at their caller (-3), the
+      unused `kill_on_close_job` re-export (-2), a redundant serde default
+      (-1), `Comparison::new` in the CLI (-4).
+    - Rust SDK commits: one `OpContext` constructor (-7), `raw_sql` from
+      `query` (-1), `Error::without_code` for a diverged query (-1), and a
+      new record-then-replay test of `Argon2::hash_password`, which had no
+      test.
+    - TS commits: one replay error rebuild (-14), jsonwebtoken errors in
+      `withCallback` (-10), shared Express and Fastify input and outcome
+      (-34, then +4 to wrap three long lines), unused engine binding
+      declarations (-11), `guarded` for the log hooks (-9), `recordEffect`
+      called directly (-4), `appFrame` removed (-5), the saved real timers
+      in `serve.ts` (-4), the unused `realHttps` and `realFetch` export
+      (-5).
+    - Why the targets are not met: no area has repeated code of that size.
+      All five surveys found about 250 lines with no behavior change, and
+      about half of them saved nothing after rustfmt or cost speed. The
+      cuts that close the gap change behavior or design, so they are not
+      made. They need an owner decision:
+      - The decision 192 list of feature removals (about 3,600 lines, for
+        example the Windows AppContainer sandbox, 380, and the sink
+        credential sources, about 200).
+      - `pg_value.rs` (549 counted engine lines) is used only by the Rust
+        SDK. Decision 204 put it in the engine to keep the SDK under its
+        ceiling. A move takes the engine to about 20,300 and the SDK to
+        about 4,520.
+      - The Rust SDK has no repeated code of 390 lines. Its only large
+        lever is to move the `sqlx` wire and type code (about 450 lines)
+        into the engine, which moves lines between the two budgets.
+    - Skipped, with the reason:
+      - `canonical_json` through `serde_json::to_string`: an app can turn
+        on `serde_json/preserve_order` in its own build, and the call keys
+        then change. The explicit sort keeps them stable.
+      - `effect_sync` through `effect(..).now_or_never()`: the clock hook
+        went from about 18 ns to 33 ns of overhead per call.
+      - One clock helper in the SDK `time.rs`: a clock before 1970 replays
+        differently outside an operation.
+      - `masked_match` over one array: a mask exactly at `MASK_DEPTH`
+        inside a parameter stops matching.
+      - Merging the `shape.rs` scanner into `json_text`: the depth limits
+        differ.
+      - chrono for `parse_utc` and `iso_from_ms`: other inputs are accepted
+        or other text is written past year 9999.
+      - The card `NEAR` table, `with_groups` on the heap, a shared Luhn
+        step: hot path, and the engine has no bench for it.
+      - One hooked clear function factory in `time.ts`: the hooked
+        functions lose their names.
+      - One `thrownIdentity` helper in `mode.ts`: its own stack frame can
+        push the app frame out of the 10 frames that Node.js keeps.
+      - `Plan` from `&Recorded`, `unique_keys` without empty keys, the
+        argon2 hash helper, a `HookError` message helper, a redis `Error`
+        constructor, `pii_json` on `each_leaf`, an encoded email helper,
+        `Shrink` as a bool, the relay fault closure, the `SCALARS`
+        `matches!`, `Unreadable::NotAJournal` as a unit variant: each saves
+        no line after rustfmt, packs lines, or weakens a test.
+      - The merges that decision 192 rejected, the `seed::words` and
+        `redact::sql::tokens` merge, and the `diff` and `keep` walkers:
+        their rules differ.
+    - Checks on `086c9c0`: the Mac, fmt, clippy with warnings as errors,
+      and all Rust tests. The DGX (Linux arm64): fmt, clippy, 441 Rust
+      tests passed and 0 failed, TS lint, typecheck, and 76 of 76 tests,
+      and `examples/quickstart-test.sh` with two runs in one copy. Windows
+      (VM, line tables): 431 passed, 0 failed, 5 ignored. Strix could not
+      run its Docker tests: after a firewalld restart, Docker could not
+      attach a container to a bridge network.
+    - Node.js CPU gate (the DGX, 10 rounds of 4,000 requests, 5,000 warmup
+      requests): base 140 and 145 us, after 142 and 140 us, against 150.
+    - Rust p99 gate (`todo-axum`, 30 rounds, strix, services on the host
+      network because of the firewalld fault, base and after in turn, four
+      runs each): base -1.79%, -4.67%, -1.27%, +1.43%, after +2.60%,
+      +1.65%, -2.60%, +2.27%. All pass. Record CPU 375 to 402 us against
+      380 to 400 us. The ranges overlap. An earlier strix base run with the
+      bridge network gave -0.63%.
+    - Found, not fixed: `npm run build:native` does not build the
+      `replay_server` example, and without it `seeded.test.ts` waits for
+      ever. On Windows, `init_writes_no_start_when_the_project_names_none`
+      reads the real stdin and waits for an answer when the test process
+      has a console.
+    - Not done: the build is not published and the trial setup file is not
+      changed, because this branch is not merged and the size targets need
+      the owner's decision first.

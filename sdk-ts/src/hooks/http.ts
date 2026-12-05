@@ -11,16 +11,12 @@ import https from "node:https";
 import { syncBuiltinESMExports } from "node:module";
 import { Readable, Writable } from "node:stream";
 
-import { bodyBytes, type Body, captureBody } from "../engine.ts";
+import { bodyBytes, type Body, type Call, captureBody } from "../engine.ts";
 import {
-  type Call,
-} from "../engine.ts";
-import {
+  appError,
   current,
   currentMode,
-  errorFromJson,
   errorJson,
-  HookError,
   markIncomplete,
   passThrough,
   recordEffect,
@@ -132,8 +128,7 @@ async function hookedFetch(input: string | URL | Request, init?: RequestInit): P
     try {
       return responseOf(replayLookup(context, call).value as Recorded);
     } catch (error) {
-      if (error instanceof HookError) throw errorFromJson(error.recorded);
-      throw error;
+      throw appError(error);
     }
   }
   if (!context || context.suppressed) return send();
@@ -185,7 +180,7 @@ function requestArguments(args: unknown[]): { options: http.RequestOptions; call
   return callback ? { options, callback } : { options };
 }
 
-function chunkBytes(chunk: unknown, encoding?: unknown): Buffer {
+export function chunkBytes(chunk: unknown, encoding?: unknown): Buffer {
   if (typeof chunk === "string") return Buffer.from(chunk, (encoding as BufferEncoding) ?? "utf8");
   if (chunk instanceof Uint8Array) return Buffer.from(chunk);
   return Buffer.alloc(0);
@@ -285,7 +280,7 @@ class ReplayRequest extends Writable {
     try {
       recorded = replayLookup(current(), call).value as Recorded;
     } catch (error) {
-      const thrown = error instanceof HookError ? errorFromJson(error.recorded) : (error as Error);
+      const thrown = appError(error);
       process.nextTick(() => this.emit("error", thrown));
       return;
     }
@@ -332,5 +327,3 @@ export function install(): void {
   syncBuiltinESMExports();
   globalThis.fetch = hookedFetch;
 }
-
-export { realHttps, realFetch };

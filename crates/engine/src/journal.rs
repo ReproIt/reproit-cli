@@ -145,7 +145,6 @@ pub struct Journal {
     /// Holds the lock until the process ends.
     file: File,
     path: PathBuf,
-    key: JournalKey,
 }
 
 struct Writer {
@@ -217,12 +216,7 @@ impl Journal {
             writer: Mutex::new(writer),
             file,
             path,
-            key: key.clone(),
         })
-    }
-
-    pub fn key(&self) -> &JournalKey {
-        &self.key
     }
 
     /// The mapping stays valid, so a late write still has memory to go to
@@ -235,10 +229,6 @@ impl Journal {
     /// reads through other handles.
     pub fn view(&self) -> std::io::Result<memmap2::Mmap> {
         memory::map_read(&self.file)
-    }
-
-    pub fn half_bytes(&self) -> usize {
-        self.writer.lock().map_or(0, |w| half_bytes(w.map.len()))
     }
 
     /// A record that does not fit is dropped, and the journal is marked lossy.
@@ -441,10 +431,8 @@ fn meta_of(bytes: &[u8]) -> Result<Meta, Unreadable> {
         .map_err(|e| Unreadable::NotAJournal(format!("bad journal metadata: {e}")))
 }
 
+/// Only for bytes that `meta_of` accepted: it checked the size and the magic.
 fn wrapped_of(bytes: &[u8]) -> Option<&[u8]> {
-    if !bytes.starts_with(MAGIC) {
-        return None;
-    }
     let len = get_u32(bytes, WRAPPED_AT).min(HEADER_BYTES - WRAPPED_AT - 4);
     Some(&bytes[WRAPPED_AT + 4..WRAPPED_AT + 4 + len]).filter(|wrapped| !wrapped.is_empty())
 }
@@ -718,14 +706,9 @@ fn crash_identity(error_type: &str, fatal: Option<ErrorIdentity>, route: &str) -
 
 /// The journals in `dir` that `key` opens. With `ended`, only those of ended
 /// processes (it can lock them), and each one read is deleted. Otherwise
-/// only live ones.
-pub fn scan(dir: &Path, ended: bool, key: Option<&JournalKey>) -> Vec<(PathBuf, Recovered)> {
-    scan_with(dir, ended, key, &mut |_| false)
-}
-
-/// `scan`, where `sealed_away` gets each ended journal that `key` does not
+/// only live ones. `sealed_away` gets each ended journal that `key` does not
 /// open, and returns true when it reported its crashes.
-pub(crate) fn scan_with(
+pub(crate) fn scan(
     dir: &Path,
     ended: bool,
     key: Option<&JournalKey>,
@@ -773,22 +756,6 @@ pub(crate) fn scan_with(
 pub struct Memory {
     pub limit_bytes: Option<u64>,
     pub peak_bytes: Option<u64>,
-}
-
-/// `crash_captures_with` with the recorder's own assembly and no crash limit.
-#[cfg(test)]
-pub(crate) fn crash_captures(
-    recovered: Recovered,
-    source: CrashSource,
-    peak_bytes: Option<u64>,
-    reported: Option<&HashSet<OperationId>>,
-    recorder: &crate::buffer::Recorder,
-) -> Vec<Capture> {
-    let how = (source, peak_bytes, reported);
-    let assemble = |startup, earlier, target, incomplete| {
-        recorder.assemble(startup, earlier, target, incomplete)
-    };
-    crash_captures_with(recovered, how, &assemble, &mut |_| true)
 }
 
 #[cfg(test)]

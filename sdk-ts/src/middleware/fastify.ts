@@ -4,7 +4,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import { deferredBody, rawBody, type RawOutcome } from "../engine.ts";
+import { chunkBytes } from "../hooks/http.ts";
 import {
   beginUnsampled,
   currentMode,
@@ -19,7 +19,7 @@ import {
   sampleRequest,
 } from "../mode.ts";
 import { NAME_HEADER, OPERATION_HEADER, reportOutcome } from "../serve.ts";
-import { type HttpInput, journalBegin } from "./begin.ts";
+import { type HttpInput, httpInput, httpOutcome, journalBegin, watchBody } from "./begin.ts";
 
 interface FastifyRequest {
   raw: IncomingMessage;
@@ -52,35 +52,6 @@ interface State {
 
 const states = new WeakMap<object, State>();
 
-function pairs(headers: Record<string, unknown>): [string, string][] {
-  return Object.entries(headers)
-    .filter(([, value]) => value !== undefined)
-    .map(([name, value]) => [name.toLowerCase(), Array.isArray(value) ? value.join(", ") : String(value)]);
-}
-
-function payloadBytes(payload: unknown): Buffer {
-  if (typeof payload === "string") return Buffer.from(payload);
-  if (payload instanceof Uint8Array) return Buffer.from(payload);
-  return Buffer.alloc(0);
-}
-
-function input(request: FastifyRequest): HttpInput {
-  const headers = pairs(request.headers);
-  const contentType = headers.find(([name]) => name === "content-type")?.[1];
-  return { method: request.method, path: request.url, headers, body: deferredBody(contentType) };
-}
-
-function outcomeOf(state: State, reply: FastifyReply): RawOutcome {
-  const headers = pairs(reply.getHeaders());
-  const contentType = headers.find(([name]) => name === "content-type")?.[1];
-  const status = reply.statusCode;
-  const { context } = state;
-  const error = failureFor(context, status);
-  // Record mode sends the bytes as a buffer; replay sends them back inline.
-  const body = currentMode() === "replay" ? rawBody(state.sent, contentType) : deferredBody(contentType);
-  return { status, headers, body, error };
-}
-
 function onRequest(request: FastifyRequest, _reply: FastifyReply, done: Done): void {
   const mode = currentMode();
   if (mode === "off") return done();
@@ -91,18 +62,11 @@ function onRequest(request: FastifyRequest, _reply: FastifyReply, done: Done): v
   // Fastify knows the route before this hook, so the sample decides on it.
   const sampled = sampleRequest(name);
   const context = newContext(id, name, null, sampled);
-  const received: Buffer[] = [];
-  let made: HttpInput | null = null;
+  const recording = mode === "record" && sampled;
+  const received = recording ? watchBody(request.raw) : [];
   if (!sampled) beginUnsampled(context, request.method);
-  if (mode === "record" && sampled) {
-    const push = request.raw.push.bind(request.raw);
-    request.raw.push = ((chunk: unknown, encoding?: BufferEncoding) => {
-      if (chunk !== null && chunk !== undefined) received.push(Buffer.from(chunk as Uint8Array));
-      return push(chunk, encoding);
-    }) as typeof request.raw.push;
-    made = input(request);
-    journalBegin(context, made, request.raw, received);
-  }
+  const made = recording ? httpInput(request.method, request.url, request.headers) : null;
+  if (made) journalBegin(context, made, request.raw, received);
   states.set(request, { context, input: made, received, sent: Buffer.alloc(0) });
   // The rest of this request's lifecycle runs in the operation.
   operations.enterWith(context);
@@ -111,7 +75,7 @@ function onRequest(request: FastifyRequest, _reply: FastifyReply, done: Done): v
 
 function onSend(request: FastifyRequest, _reply: FastifyReply, payload: unknown, done: Done): void {
   const state = states.get(request);
-  if (state?.context.sampled) state.sent = payloadBytes(payload);
+  if (state?.context.sampled) state.sent = chunkBytes(payload);
   done(null, payload);
 }
 
@@ -134,11 +98,12 @@ function onResponse(request: FastifyRequest, reply: FastifyReply, done: Done): v
     return done();
   }
   context.handled = request.is404 !== true;
-  const outcome = outcomeOf(state, reply);
+  const outcome = httpOutcome(context, reply, state.sent, currentMode() === "replay");
   if (currentMode() === "replay") {
     reportOutcome(context.id, outcome, context.handled);
-  } else {
-    const finished = { kind: "http", input: state.input ?? input(request) };
+  } else if (state.input) {
+    // Record mode made the input when the request arrived.
+    const finished = { kind: "http", input: state.input };
     finishOperation(context, finished, outcome, Buffer.concat(state.received), state.sent);
   }
   done();
