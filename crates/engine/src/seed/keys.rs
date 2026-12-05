@@ -32,7 +32,9 @@ impl Read {
 
 /// The parameter values that a one-table read binds with `column = $n`.
 pub(super) fn bound(sql: &str, params: &[Value]) -> Map<String, Value> {
-    let pairs = crate::redact::sql::equal_bindings(sql).into_iter();
+    let pairs = crate::redact::sql::filter(sql)
+        .into_iter()
+        .flat_map(|filter| filter.terms);
     let value =
         |(index, column): (usize, &str)| Some((column.to_owned(), seed_value(params.get(index)?)));
     pairs.filter_map(value).collect()
