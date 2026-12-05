@@ -153,7 +153,7 @@ pub fn peak_bytes() -> Option<u64> {
 
 /// A cgroup v2 directory.
 #[derive(Clone, Debug)]
-pub struct Cgroup(PathBuf);
+pub struct Cgroup(pub(crate) PathBuf);
 
 impl Cgroup {
     /// None off Linux or without cgroup v2.
@@ -164,10 +164,6 @@ impl Cgroup {
         dir.join("memory.current").is_file().then_some(Cgroup(dir))
     }
 
-    pub fn at(dir: &Path) -> Cgroup {
-        Cgroup(dir.to_path_buf())
-    }
-
     /// None when it is `max` (no limit).
     pub fn limit_bytes(&self) -> Option<u64> {
         self.number("memory.max")
@@ -175,16 +171,6 @@ impl Cgroup {
 
     pub fn current_bytes(&self) -> Option<u64> {
         self.number("memory.current")
-    }
-
-    pub fn peak_bytes(&self) -> Option<u64> {
-        self.number("memory.peak")
-    }
-
-    pub fn oom_kills(&self) -> Option<u64> {
-        let text = std::fs::read_to_string(self.0.join("memory.events")).ok()?;
-        let count = text.lines().find_map(|l| l.strip_prefix("oom_kill "))?;
-        count.trim().parse().ok()
     }
 
     fn number(&self, file: &str) -> Option<u64> {
@@ -323,20 +309,14 @@ mod tests {
     #[test]
     fn cgroup_files_are_read() {
         let dir = tempfile::tempdir().unwrap();
-        let cgroup = Cgroup::at(dir.path());
+        let cgroup = Cgroup(dir.path().to_path_buf());
         assert_eq!(cgroup.limit_bytes(), None);
         std::fs::write(dir.path().join("memory.max"), "max\n").unwrap();
         assert_eq!(cgroup.limit_bytes(), None);
         std::fs::write(dir.path().join("memory.max"), "268435456\n").unwrap();
         std::fs::write(dir.path().join("memory.current"), "1000\n").unwrap();
-        std::fs::write(
-            dir.path().join("memory.events"),
-            "low 0\nhigh 0\nmax 3\noom 1\noom_kill 1\n",
-        )
-        .unwrap();
         assert_eq!(cgroup.limit_bytes(), Some(268_435_456));
         assert_eq!(cgroup.current_bytes(), Some(1000));
-        assert_eq!(cgroup.oom_kills(), Some(1));
     }
 
     #[test]

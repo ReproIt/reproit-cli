@@ -499,7 +499,7 @@ fn the_app_reports_memory_pressure_once_and_not_again_as_a_crash() {
     write("memory.current", "100\n");
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
     let wait = move |poll| stopped.recv_timeout(poll).ok();
-    let watch = recorder.watch_memory_of(Cgroup::at(group.path()), wait);
+    let watch = recorder.watch_memory_of(Cgroup(group.path().to_path_buf()), wait);
     let captures = dir.path().join("r/sink/captures");
     let count = || std::fs::read_dir(&captures).map_or(0, Iterator::count);
     for reading in ["950", "990", "899", "100"] {
