@@ -498,7 +498,8 @@ systemd or Docker.
   process dies, also after `SIGKILL`, a segfault, or an out-of-memory kill.
 - Each effect is written to the journal before its hook returns. The Node.js
   SDK sends the records of one event loop turn in one addon call, at the end
-  of the turn, and at once before a fatal error and at exit (decision 209).
+  of the turn, and at once before a fatal error, at exit, and before a memory
+  pressure report (decisions 209 and 216).
   A finished operation is marked done. An operation with no done mark after the process
   ended is a crash.
 - The engine redacts each record before it writes it. A record is scanned
@@ -536,6 +537,11 @@ systemd or Docker.
   and the peak, once for each episode. It writes each capture to the spool
   first, then marks the operation in the journal. A kill between the two
   steps can give the operation twice, but never loses it.
+- Before it reads the journal for a pressure report, the watch asks the
+  Node.js SDK to write the records it queued in the current event loop turn,
+  and waits until they are written, at most 250 ms. A thread that is busy for
+  longer gives a report without them (decision 216).
+  `REPROIT_MEMORY_CGROUP` names another cgroup directory to watch, for tests.
 
 ### Spool and shutdown
 
@@ -1000,6 +1006,7 @@ All limits are explicit and tested at the boundary.
 | Spool and disk retry | 30 s |
 | Upload drain on `SIGTERM` | 5 s |
 | Memory pressure | 90% of the cgroup limit, polled every 50 ms |
+| Wait for the queued journal records before a pressure report | 250 ms |
 | JSON text that redaction reads | 256 KiB, 64 levels |
 | SQL text read for parameter names | 16 KiB |
 | Subjects per capture | 4,096 |

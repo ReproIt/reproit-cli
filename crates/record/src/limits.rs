@@ -86,6 +86,9 @@ pub const TEXT_CHARS: usize = 1_024;
 pub const SPOOL_BYTES: u64 = 64 * 1024 * 1024;
 /// The SDK reports memory pressure at this percentage of the cgroup limit.
 pub const MEMORY_PRESSURE_PERCENT: u64 = 90;
+/// How long a memory pressure report waits for the Node.js SDK to write the
+/// journal records it queued in the current event loop turn.
+pub const PRESSURE_FLUSH_WAIT: Duration = Duration::from_millis(250);
 /// How long the upload queue drains at shutdown before the rest goes to the spool.
 pub const UPLOAD_DRAIN: Duration = Duration::from_secs(5);
 /// Differences that `reproit diff` lists (it counts the rest), JSON leaves it

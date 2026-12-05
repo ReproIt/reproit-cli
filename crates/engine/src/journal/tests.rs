@@ -504,7 +504,7 @@ fn the_app_reports_memory_pressure_once_and_not_again_as_a_crash() {
     write("memory.current", "100\n");
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
     let wait = move |poll| stopped.recv_timeout(poll).ok();
-    let watch = recorder.watch_memory_of(Cgroup(group.path().to_path_buf()), wait);
+    let watch = recorder.watch_memory_of(Cgroup(group.path().to_path_buf()), wait, || {});
     let captures = dir.path().join("r/sink/captures");
     let count = || std::fs::read_dir(&captures).map_or(0, Iterator::count);
     for reading in ["950", "990", "899", "100"] {
@@ -525,6 +525,50 @@ fn the_app_reports_memory_pressure_once_and_not_again_as_a_crash() {
     assert_eq!(read(&view(), Some(&key())).unwrap().unfinished.len(), 0);
     let objects = sealed_crash::objects(&view(), recorder).unwrap();
     assert!(objects.is_empty(), "no sealed crash object for h1");
+}
+
+/// Decision 216: the Node.js SDK queues the journal records of an event loop
+/// turn. The watch runs `before_report` first, so the records that it writes
+/// are in the pressure capture, and the mark follows them.
+#[test]
+fn records_written_before_a_pressure_report_are_in_its_capture() {
+    use crate::memory::{Cgroup, MEMORY_POLL};
+    let dir = tempfile::tempdir().unwrap();
+    let mut recorder = recorder(&dir.path().join("r"));
+    recorder.journal_spec = Some((dir.path().join("journal"), meta(), 8 << 20, key()));
+    recorder.open_journal(None);
+    let recorder: &'static Recorder = Box::leak(Box::new(recorder));
+    recorder.begin(id("startup"), "startup".into(), None, Input::Startup {});
+    recorder.end(&id("startup"), Outcome::new(200, vec![], Body::Empty, None));
+    let group = tempfile::tempdir().unwrap();
+    std::fs::write(group.path().join("memory.max"), "1000\n").unwrap();
+    std::fs::write(group.path().join("memory.current"), "950\n").unwrap();
+    // The queued turn: the begin record of a request not written yet.
+    let queued = move || {
+        let input = http_input("GET", "/queued", Value::Null);
+        recorder.begin(id("h1"), "GET /queued".into(), None, input);
+    };
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let wait = move |poll| stopped.recv_timeout(poll).ok();
+    let watch = recorder.watch_memory_of(Cgroup(group.path().to_path_buf()), wait, queued);
+    let captures = dir.path().join("r/sink/captures");
+    let count = || std::fs::read_dir(&captures).map_or(0, Iterator::count);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while count() == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(MEMORY_POLL);
+    }
+    stop.send(()).unwrap();
+    assert_eq!(watch.unwrap().join().unwrap(), Some(()));
+    let names: Vec<_> = std::fs::read_dir(&captures).unwrap().flatten().collect();
+    assert_eq!(names.len(), 1, "the queued request has a capture");
+    let capture = crate::test_support::opened(&std::fs::read(names[0].path()).unwrap());
+    assert_eq!(capture.target.id, id("h1"));
+    let view = recorder.journal().unwrap().view().unwrap();
+    assert_eq!(
+        read(&view, Some(&key())).unwrap().unfinished.len(),
+        0,
+        "h1 is marked"
+    );
 }
 
 /// Step 14: in 1 of 3 OOM kills on Kubernetes, the journal had the pressure

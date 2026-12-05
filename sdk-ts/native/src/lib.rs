@@ -21,8 +21,9 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use napi::bindgen_prelude::{AsyncTask, Buffer, Object, ToNapiValue};
-use napi::{Env, Error, Result, Task};
+use napi::bindgen_prelude::{AsyncTask, Buffer, Function, Object, ToNapiValue};
+use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
+use napi::{Env, Error, Result, Status, Task};
 use napi_derive::napi;
 use reproit_engine::buffer::Recorder;
 use reproit_engine::redact::crypto_digest as engine_crypto_digest;
@@ -30,7 +31,8 @@ use reproit_engine::serve::{
     ControlClient, ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayClient, ReplayError,
 };
 use reproit_record::limits::{
-    BODY_BYTES, CAPTURE_WAIT, EFFECTS_PER_OPERATION, PREFIX_BYTES, PREFIX_OPERATIONS, UPLOAD_DRAIN,
+    BODY_BYTES, CAPTURE_WAIT, EFFECTS_PER_OPERATION, PREFIX_BYTES, PREFIX_OPERATIONS,
+    PRESSURE_FLUSH_WAIT, UPLOAD_DRAIN,
 };
 use reproit_record::{Body, Call, Effect, ErrorIdentity, Operation, OperationId, Outcome};
 use serde_json::{Value, json};
@@ -103,7 +105,7 @@ pub fn init(revision: String, version: String) -> Result<String> {
         if let Some(recorder) = recorder() {
             guarded(|| {
                 recorder.watch_disk();
-                recorder.watch_memory();
+                recorder.watch_memory(write_queued_records);
                 Ok(())
             });
         }
@@ -586,6 +588,48 @@ pub fn journal_record(json: String, how: u32) {
 pub fn journal_records(jsons: Vec<String>, hows: Vec<u32>) {
     for (json, how) in jsons.into_iter().zip(hows) {
         journal_record(json, how);
+    }
+}
+
+/// The SDK function that writes its queued journal records. It is weak, so
+/// it does not keep the process alive, and at most one call waits in its
+/// queue.
+type Flush = ThreadsafeFunction<(), (), (), Status, false, true, 1>;
+static FLUSH: Mutex<Option<Flush>> = Mutex::new(None);
+
+/// Sets the function that a memory pressure report calls first, so the
+/// records that the SDK queued in this event loop turn are in the captures
+/// (decision 216). No request pays for it.
+#[napi]
+pub fn journal_on_pressure(flush: Function<(), ()>) -> Result<()> {
+    let flush = (flush.build_threadsafe_function::<()>())
+        .callee_handled::<false>()
+        .weak::<true>()
+        .max_queue_size::<1>()
+        .build()?;
+    *FLUSH
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(flush);
+    Ok(())
+}
+
+/// Runs the SDK flush on the JavaScript thread and waits until it returns,
+/// at most `PRESSURE_FLUSH_WAIT`: a thread that is busy for longer must not
+/// hold back the report while memory grows.
+fn write_queued_records() {
+    let (done, flushed) = sync_channel::<()>(1);
+    let called = FLUSH.lock().ok().and_then(|flush| {
+        let mode = ThreadsafeFunctionCallMode::NonBlocking;
+        let call = flush
+            .as_ref()?
+            .call_with_return_value((), mode, move |_, _| {
+                let _ = done.send(());
+                Ok(())
+            });
+        Some(call)
+    });
+    if called == Some(Status::Ok) {
+        let _ = flushed.recv_timeout(PRESSURE_FLUSH_WAIT);
     }
 }
 

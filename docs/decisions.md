@@ -3914,3 +3914,24 @@ for each.
     - Not done: the build is not published and the trial setup file is not
       changed, because this branch is not merged and the size targets need
       the owner's decision first.
+216. **Three fixes after trial 17.**
+    - **A pressure report writes the queued turn first.** Since decision 209
+      the Node.js SDK queues the journal records of an event loop turn and
+      writes them at the end of the turn. The memory watch runs on its own
+      thread and read the journal at once. So a pressure report missed the
+      records of the current turn, and a request that began in that turn had
+      no capture. Now the watch first calls the SDK flush on the JavaScript
+      thread, through a weak thread-safe function with a queue of one, and
+      waits until it returns, at most `PRESSURE_FLUSH_WAIT` (250 ms). Then
+      it writes the captures and the marks, as before. A thread that is busy
+      for longer gives a report without those records: memory grows while
+      the report waits. The Rust SDK writes each record at once, so it has
+      nothing to write first. No request pays for this: the flush function
+      is set once, when the journal opens.
+    - `REPROIT_MEMORY_CGROUP` names a cgroup directory to watch in place of
+      the process's own. The SDK test uses it on any OS. Tests: the engine
+      test `records_written_before_a_pressure_report_are_in_its_capture`,
+      and the SDK test "a memory pressure report first writes the queued
+      records of the turn", where the turn that begins the request also
+      makes the pressure and holds the thread for 150 ms. Without the flush
+      call the SDK test fails in 3 of 3 runs: the request has no capture.
