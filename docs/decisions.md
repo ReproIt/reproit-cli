@@ -3783,3 +3783,32 @@ for each.
       container addresses): 5.74% on this branch and 7.88% on its base
       commit, with record CPU 542 us and 535 us. It fails on both, so this
       branch does not cause it.
+210. **Closing checks after decisions 208 and 209.** The published build is
+    commit `5f10b2d846cf`, version `0.1.0-dev.20261205144417`. It replaces
+    the build of decision 207.
+    - Size: record 1,982, engine 12,551, CLI 6,450, together 20,983, under
+      21,000. The Rust SDK is 3,984, and `sdk-ts/src` 3,628, both under
+      4,000.
+    - strix: fmt, clippy with warnings as errors on the workspace, 441 Rust
+      tests passed and 0 failed, TS lint, typecheck, and 76 of 76 tests, and
+      `examples/quickstart-test.sh` with two runs in one copy.
+    - Windows (VM, line tables): 431 passed, 0 failed, 5 ignored.
+    - Node.js CPU gate (the DGX, 10 rounds of 4,000 requests, 5,000 warmup
+      requests): 145, 145, 143, and 142 us added per request, against 150.
+    - Rust p99 gate (`todo-axum`, 30 rounds): on strix, quiet, +2.46%
+      (146 us) and -0.34%, with record CPU 405 us against 197 to 202 us
+      off. It passes. On the DGX the same source gave +4.46%, +7.6%,
+      +6.95%, and +9.62%, with record CPU 535 to 540 us, the same as the
+      base commit of decision 207 (535 us), so this work did not change
+      it. As decision 189 found, the DGX p99 of about 3.6 ms is too low and
+      too noisy to settle a 5% gate. Strix has no MinIO image (Docker Hub,
+      quay.io, and dl.min.io refuse it), so the run used S3Mock under the
+      MinIO name. The bench routes use no S3 call, and the capture sink is
+      the same on each host.
+    - `examples/install-test.sh` passed on strix and the DGX (`node:22`
+      and `node:22-alpine`), the Windows VM, and the Mac. The published CLI
+      prints `reproit 0.1.0-dev.20261205144417 (build 5f10b2d846cf)`.
+    - The trial setup file names this build.
+    - Not run: the stranger check, `init-test.sh`, `acceptance.sh`,
+      `sinks-test.sh`, `retention-test.sh`, `crash.sh`, and the adoption
+      trial (the owner runs it).

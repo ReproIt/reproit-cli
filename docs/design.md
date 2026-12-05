@@ -956,7 +956,9 @@ tools. Every command also has `--json`.
   10 interleaved `off` and `record` rounds. `record` may add at most 5%. Only
   a quiet run counts: load under a fifth of the CPUs and no compiler
   running. The bench waits up to 600 s for quiet and exits 3 when it does
-  not get it.
+  not get it. The DGX cannot settle this gate: its p99 off is about
+  3.6 ms, and the same source gives +4% to +10% there (decisions 189 and
+  210). The gate counts on the Mac or on strix, with 30 rounds.
 - **Node.js:** the p99 of the same bench is reported, not gated. Express adds
   about 10% p99 on Node.js 26, and more on 22 and 24.
 - **Node.js CPU gate:** `examples/bench.sh bench-fastify`, a Fastify checkout
