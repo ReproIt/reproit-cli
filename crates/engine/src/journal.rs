@@ -145,7 +145,6 @@ pub struct Journal {
     /// Holds the lock until the process ends.
     file: File,
     path: PathBuf,
-    key: JournalKey,
 }
 
 struct Writer {
@@ -217,12 +216,7 @@ impl Journal {
             writer: Mutex::new(writer),
             file,
             path,
-            key: key.clone(),
         })
-    }
-
-    pub fn key(&self) -> &JournalKey {
-        &self.key
     }
 
     /// The mapping stays valid, so a late write still has memory to go to

@@ -296,6 +296,7 @@ fn journaled(dir: &std::path::Path, store: Store) -> Recorder {
     let key = JournalKey::random().unwrap();
     let journal = Journal::create(&dir.join("journal"), &meta, 32 << 20, &key, None).unwrap();
     recorder.journal = OnceLock::from(journal);
+    recorder.journal_spec = Some((dir.join("journal"), meta, 32 << 20, key));
     recorder.begin(id("startup"), "startup".into(), None, Input::Startup {});
     recorder.end(&id("startup"), Outcome::new(200, vec![], Body::Empty, None));
     recorder
@@ -394,7 +395,7 @@ fn the_journal_and_the_spool_hold_no_secret_and_crash_masks_still_match() {
         2,
         "the journal and one spool file: {written:?}"
     );
-    let key = recorder.journal().unwrap().key();
+    let key = &recorder.journal_spec.as_ref().unwrap().3;
     for path in &written {
         assert_private(path);
         let bytes = journal_bytes(path);
@@ -420,7 +421,7 @@ fn the_journal_and_the_spool_hold_no_secret_and_crash_masks_still_match() {
 /// gets the masks and makes calls with the recorded keys.
 fn assert_crash_replays(recorder: &Recorder, journal: &std::path::Path, sql: &str) {
     let token = "tok-auth-9f8e7d";
-    let key = recorder.journal().unwrap().key();
+    let key = &recorder.journal_spec.as_ref().unwrap().3;
     let recovered = journal::read(&journal_bytes(journal), Some(key)).unwrap();
     let crash = crate::test_support::crash_captures(
         recovered,
