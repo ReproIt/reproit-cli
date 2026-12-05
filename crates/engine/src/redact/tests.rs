@@ -844,3 +844,60 @@ fn only_secret_environment_values_are_masked() {
         "3f9a1c0b7e2d4f6a8b9c0d1e2f3a4b5c"
     );
 }
+
+/// A MongoDB statement is JSON (step 15): secret names and field rules apply
+/// to the values inside its command parameter, in a capture and in the
+/// journal, and an operator keeps its shape. A Postgres JSON parameter is
+/// read as before.
+#[test]
+fn a_mongodb_command_is_masked_inside_and_postgres_is_not() {
+    let command = json!({"insert": "users", "documents": [{"name": "Carol",
+        "password": "hunter2-secret", "token": "plain-token-1"}],
+        "filter": {"email": {"$in": ["zoe@corpmail.io", 7]}}});
+    let call = |system| Call::Database {
+        system,
+        sql: r#"{"collection":"users","db":"shop","op":"insert"}"#.into(),
+        params: vec![command.clone()],
+    };
+    let reply = json!({"ok": {"reply": {"n": 1, "ok": 1}}});
+    // Each in its own capture: the scrub replaces a masked value everywhere.
+    let params = |system| {
+        let effects = vec![effect(0, call(system), reply.clone())];
+        let capture = capture_with(http_input("GET", "/x", Value::Null), effects, Value::Null);
+        match redactor().redact(capture).target.effects.remove(0).call {
+            Call::Database { params, .. } => params[0].clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let (mongo, postgres) = (params(System::Mongodb), params(System::Postgres));
+    let masked = |value: &Value| value.as_str().is_some_and(is_masked);
+    let user = &mongo["documents"][0];
+    assert!(
+        masked(&user["password"]) && masked(&user["token"]),
+        "{mongo}"
+    );
+    assert_eq!(user["name"], "Carol");
+    let listed = mongo["filter"]["email"]["$in"].as_array().unwrap();
+    assert!(listed.len() == 2 && listed.iter().all(masked), "{mongo}");
+    assert_eq!(postgres["documents"][0]["token"], "plain-token-1");
+    // With no personal data, only the scan of secret names and rule keys
+    // sends the journal record to the parse.
+    let raw = json!({"password": "hunter2-secret", "token": "plain-token-1"});
+    let mut call = call(System::Mongodb);
+    if let Some(params) = call.params_mut() {
+        *params = vec![json!({"insert": "users", "documents": [raw]})];
+    }
+    let record = journal_effect(&call, &reply);
+    let journaled = redactor().journal(record.as_bytes(), false).unwrap();
+    let journaled = String::from_utf8_lossy(&journaled);
+    assert!(
+        journaled.contains(r#""password":"redacted-"#),
+        "{journaled}"
+    );
+    assert!(!journaled.contains("plain-token-1"), "{journaled}");
+}
+
+fn journal_effect(call: &Call, result: &Value) -> String {
+    let call = serde_json::to_value(call).unwrap();
+    json!({"t": "effect", "id": "h1", "seq": 0, "call": call, "result": result}).to_string()
+}

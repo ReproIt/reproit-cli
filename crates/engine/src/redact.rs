@@ -12,7 +12,7 @@ use std::sync::RwLock;
 use reproit_record::config::{JsonPath, Redact};
 use reproit_record::effect::{CardField, card_field, is_secret_header, is_secret_name};
 use reproit_record::encode::to_canonical;
-use reproit_record::{Body, Call, Capture, EffectKind, Input, Outcome, digest};
+use reproit_record::{Body, Call, Capture, EffectKind, Input, Outcome, System, digest};
 use serde_json::Value;
 
 use self::journal::Journaled;
@@ -199,8 +199,16 @@ impl Redactor {
                 // A signed token is a credential, and a password hash can be cracked.
                 let secret = |op: &str| op.ends_with("_sign") || op.ends_with("_hash");
                 let signed = matches!(call, Call::Crypto { op, .. } if secret(op));
-                if let Call::Database { sql, params, .. } = call {
-                    self.mask_params(sql, params, secrets);
+                match call {
+                    Call::Database {
+                        system: System::Mongodb,
+                        params,
+                        ..
+                    } => params
+                        .iter_mut()
+                        .for_each(|p| self.mask_document(p, secrets)),
+                    Call::Database { sql, params, .. } => self.mask_params(sql, params, secrets),
+                    _ => {}
                 }
                 for param in call.params_mut().into_iter().flatten() {
                     self.mask_json_texts(param, secrets);
@@ -238,6 +246,19 @@ impl Redactor {
             } else if is_secret(column, card) && hides(column, param) {
                 self.mask_secret(param, secrets);
             }
+        }
+    }
+
+    /// A MongoDB statement holds its values as one JSON command parameter.
+    /// Secret names and field rules apply inside it at any depth, to each
+    /// string and number, so `{"email": {"$in": [...]}}` keeps its shape and
+    /// a live value still matches the mask at its place.
+    fn mask_document(&self, param: &mut Value, secrets: &mut Secrets) {
+        secret_strings(param, None, &mut |found| self.mask_secret(found, secrets));
+        let mut leaves =
+            |found: &mut Value| each_leaf(found, &mut |l| self.mask_subject(l, secrets));
+        for path in &self.any_depth {
+            path.visit_mut(param, &mut leaves);
         }
     }
 

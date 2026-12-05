@@ -381,6 +381,10 @@ code.
   with an `error` key.
 - **SQL parameters:** a positional parameter takes its name from the
   `INSERT` column list or from `column = $n`, and name rules apply to it.
+- **MongoDB commands:** secret names and field rules apply by name at any
+  depth inside the command parameter (filters, updates, documents), to each
+  leaf, so an operator such as `$in` keeps its shape. Shapes and cards
+  apply as in other values.
 - **Environment:** an environment value is masked only when it is a
   secret: its name is a secret name or has the word `KEY`, `PASS`, `PWD`,
   `SALT`, `PEPPER`, `DSN`, or `AUTH`, or its value has a secret shape.
