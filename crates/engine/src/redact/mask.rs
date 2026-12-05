@@ -163,25 +163,16 @@ pub(super) fn mask_spans(text: &str) -> Vec<std::ops::Range<usize>> {
 }
 
 fn is_hash_mask(text: &str) -> bool {
-    let hex = |part: &str| part.bytes().all(|b| b.is_ascii_hexdigit());
-    if let Some(head) = bcrypt_head(text) {
-        let body = &text.as_bytes()[head.len()..];
-        let part = |range: std::ops::Range<usize>| std::str::from_utf8(&body[range]).unwrap_or("");
-        return body.len() == 53
-            && body.starts_with(HASH_MARK.as_bytes())
-            && hex(part(8..21))
-            && body[21] == b'.'
-            && hex(part(22..52))
-            && body[52] == b'.';
+    // The tail after the head must be exactly one mask span of the length
+    // that the hash kind gives: 53 bytes for bcrypt, 66 for argon2.
+    let whole = |head: &str, len: usize| {
+        let body = &text[head.len()..];
+        body.len() == len && mask_spans(body).first() == Some(&(0..len))
+    };
+    match bcrypt_head(text) {
+        Some(head) => whole(head, 53),
+        None => argon2_head(text).is_some_and(|head| whole(head, 66)),
     }
-    let parts = argon2_head(text).and_then(|head| text[head.len()..].split_once('$'));
-    parts.is_some_and(|(salt, hash)| {
-        salt.len() == 22
-            && salt.starts_with(HASH_MARK)
-            && is_b64(salt)
-            && hash.len() == 43
-            && is_b64(hash)
-    })
 }
 
 /// `$2b$10$`: the version and cost of a bcrypt string.
