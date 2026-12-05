@@ -939,8 +939,13 @@ tools. Every command also has `--json`.
   a quiet run counts: load under a fifth of the CPUs and no compiler
   running. The bench waits up to 600 s for quiet and exits 3 when it does
   not get it.
-- **Node.js:** the same bench is reported, not gated. Express adds about 10%
-  p99 on Node.js 26, and more on 22 and 24.
+- **Node.js:** the p99 of the same bench is reported, not gated. Express adds
+  about 10% p99 on Node.js 26, and more on 22 and 24.
+- **Node.js CPU gate:** `examples/bench.sh bench-fastify`, a Fastify checkout
+  with Postgres, Redis, and two outbound HTTP calls per request at sample
+  1.0. `record` may add at most 150 us of CPU per request over `off`: the
+  median of the paired round differences, after 1,000 warmup requests
+  (decision 209).
 - **CPU per request:** each change reports the CPU per request that `record`
   adds over `off`, in both SDKs. A change may add at most 25 us unless a
   decision gives the reason and the owner accepts it.

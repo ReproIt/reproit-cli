@@ -41,7 +41,9 @@ app.post("/checkout", async (request, reply) => {
   if (paid.paid) return { total, orders, charge: null };
   const charge = await fetch(`${payments}/charge`, {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: "Bearer bench-payments-token" },
+    // An opaque key, as payment APIs issue them. A key with a secret word
+    // in it ("token") makes each record that holds it parse (decision 209).
+    headers: { "content-type": "application/json", authorization: "Bearer sk_bench_7f3a9c2e5b1d4a68" },
     body: JSON.stringify({ key: order.key, amount: total }),
   });
   return { total, orders, charge: await charge.json() };

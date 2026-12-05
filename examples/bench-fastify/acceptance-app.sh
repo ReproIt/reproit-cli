@@ -8,6 +8,8 @@
 
 APP_PID=""
 CPU_GATE_US="${CPU_GATE_US:-150}"
+# The gate is the steady-state cost of each request (bench.sh WARMUP).
+WARMUP="${WARMUP:-1000}"
 LOAD="$DIR/load.mjs"
 # As in a deployment that follows the README: the key also turns on the
 # subject index, so its cost counts.

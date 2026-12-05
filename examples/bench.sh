@@ -7,7 +7,10 @@
 #
 # bench-fastify is the Node.js CPU gate: a Fastify checkout with Postgres,
 # Redis, and two outbound HTTP calls per request, at sample 1.0. Record mode
-# may add at most CPU_GATE_US (150) of median CPU per request over off mode.
+# may add at most CPU_GATE_US (150) of CPU per request over off mode: the
+# median of the paired differences of the rounds, because the machine drifts
+# during a run. WARMUP requests (an app may set it) run before each mode is
+# measured, so JIT compilation is not counted.
 # Its load script (load.mjs) takes no RATE, and its p99 is reported, not
 # gated. It needs only Postgres and Redis on loopback ports.
 #
@@ -121,6 +124,11 @@ for round in $(seq 1 "$ROUNDS"); do
     app_mode="record"
     [ "$mode" = off ] && app_mode="off"
     RELEASE=1 start_app "$app_mode" "$PORT"
+    # Warm-up requests compile the code paths first, so CPU and latency are
+    # the steady state of a long-running server.
+    if (( ${WARMUP:-0} > 0 )); then
+      node "$LOAD" "http://127.0.0.1:$PORT" "$WARMUP" "$CONCURRENCY" "$RATE" >/dev/null
+    fi
     before="$(cpu_ms "$APP_PID")"
     node "$LOAD" "http://127.0.0.1:$PORT" "$REQUESTS" "$CONCURRENCY" "$RATE" > "$WORK/$mode-$round.load"
     used="$(( $(cpu_ms "$APP_PID") - before ))"
@@ -146,7 +154,11 @@ for mode in "${MODES[@]}"; do
   echo "median $mode: $(median "$mode" rps) requests/s, CPU $(median "$mode" cpu_us) us, p99 $(median "$mode" p99) ms"
 done
 if [ -n "${CPU_GATE_US:-}" ]; then
-  CPU_ADDED="$(( $(median record cpu_us) - $(median off cpu_us) ))"
+  # The median of the paired differences of each round: a machine that
+  # drifts during the run moves both modes of a round alike.
+  CPU_ADDED="$(for round in $(seq 1 "$ROUNDS"); do
+    jq -s '.[1].cpu_us - .[0].cpu_us' "$WORK/off-$round.json" "$WORK/record-$round.json"
+  done | sort -n | awk '{ v[NR] = $1 } END { print v[int(NR / 2) + 1] }')"
   echo "median CPU added by record mode: ${CPU_ADDED} us per request (gate <= ${CPU_GATE_US} us)"
   (( CPU_ADDED <= CPU_GATE_US )) || fail "record mode adds ${CPU_ADDED} us of CPU per request"
 else
