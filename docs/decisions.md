@@ -3665,3 +3665,32 @@ for each.
       holds only `0.1.0-dev` versions.
     - Stranger check: passed on this build.
     - Not run: as in decision 203.
+208. **Environment values are masked only when they are secrets (trial 16,
+    blocker 2).** Every environment value except `NODE_ENV`, `TZ`,
+    `RUST_LOG`, and `[redact] keep_env` was masked. A Fastify money service
+    read `TAX_RATE` and a fallback price. Replay gave the mask, the app
+    computed `NaN`, and `keep` then `check` accepted that wrong amount.
+    - An environment value is masked when its name is a secret name
+      (`is_secret_name`), or a name word is `KEY`, `PASS`, `PWD`, `SALT`,
+      `PEPPER`, `DSN`, or `AUTH`, or its value has a secret shape.
+    - A secret shape is: a URL password, a `key=value` part with a secret
+      key (libpq and ADO connection strings, URL queries), `PRIVATE KEY`
+      text, a known key or token prefix, or a part of 20 or more base64,
+      hex, or token characters with at least two of lower case, upper case,
+      and digits and at least 3 bits of entropy per character.
+    - A number, a boolean, a word list such as `eu-west-1`, a path, and a
+      URL without credentials stay raw. A number cannot reach 3 bits per
+      character with one character class, so no number is masked.
+    - The fixed list `NODE_ENV`, `TZ`, `RUST_LOG` is gone: their values are
+      plain. `[redact] keep_env` still keeps any value, also a secret shape.
+    - Privacy: a secret value is masked and scrubbed as before. A plain
+      value is no longer scrubbed from other effects. Personal data in an
+      environment value (an email) is still masked by the PII pass.
+      A secret with no secret name and no secret shape (a short random
+      password under `ADMIN`) is not masked: name it with a secret word or
+      give it a longer value. This is the accepted cost of raw plain values.
+    - Tests: `only_secret_environment_values_are_masked` (plain and secret
+      names and values, and `keep_env`), and the TS round trip: the fixture
+      reads `TAX_RATE=0.08` and a `DATABASE_URL` with a password. The capture
+      holds `0.08` and the computed price raw and no password, and `check`
+      of the replay gives `same`, so the replayed price is the real one.

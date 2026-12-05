@@ -24,8 +24,12 @@ replaces each of these values with a keyed mask:
   `session_id`, `cvv`, `card_number`, and similar), in bodies, queries, SQL
   parameters, and result rows.
 - The `[redact] fields` rules. `init` adds `$.email`, `$.password`, `$.token`.
-- Environment values, except `NODE_ENV`, `TZ`, `RUST_LOG`, and
-  `[redact] keep_env`. Also connection URL passwords.
+- Environment values with a secret name (`*_KEY`, `*_SECRET`, `*_TOKEN`,
+  `*_PASSWORD`, and similar) or a secret shape: a URL or connection string
+  with credentials, a private key, a known token format, or a high-entropy
+  string of 20 or more characters. Plain values (numbers, booleans, names,
+  URLs without credentials) stay raw. `[redact] keep_env` keeps a value.
+  Also connection URL passwords.
 - Signed tokens and password hashes that crypto calls make.
 - Emails, phone numbers, US Social Security numbers, and card numbers in any
   text, also URL-encoded.

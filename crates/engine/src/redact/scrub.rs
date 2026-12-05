@@ -333,8 +333,9 @@ mod tests {
         let effects = vec![
             Effect::new(
                 0,
+                // Only a secret env value is scrubbed (decision 208).
                 Call::Env {
-                    name: "S3_BUCKET".into(),
+                    name: "S3_SECRET".into(),
                 },
                 json!({"ok": {"value": "attachments"}}),
             ),

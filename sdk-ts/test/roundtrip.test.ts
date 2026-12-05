@@ -42,7 +42,7 @@ async function recordThenReplay(framework: string): Promise<void> {
   const app = join(dir, "test", "fixtures", "app.ts");
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")} ${framework}"\n${localSink}`);
   const port = await freePort();
-  const env = { ...process.env, PORT: String(port), FIXTURE_SECRET: "fixture-secret-value", REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
+  const env = { ...process.env, PORT: String(port), FIXTURE_SECRET: "fixture-secret-value", TAX_RATE: "0.08", DATABASE_URL: "postgres://shop:fixture-db-password@db/shop", REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
   const child = spawn(process.execPath, [app, framework], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
   try {
     let statuses: number[] = [];
@@ -65,6 +65,8 @@ async function recordThenReplay(framework: string): Promise<void> {
     const opened = await Promise.all(ids.map((id) => readCapture(join(dir, ".reproit", "captures", `${id}.json`))));
     const stored = opened.join("");
     assert.ok(!stored.includes("fixture-secret-value"), "an environment value leaked");
+    assert.ok(!stored.includes("fixture-db-password"), "a database password leaked");
+    assert.ok(stored.includes('"0.08"') && stored.includes('"priceCents":1080'), "TAX_RATE is not raw");
     const checking = performance.now();
     const result = spawnSync(cli, ["check", "--json", ...ids], { cwd: dir, encoding: "utf8" });
     console.log(`${framework}: check took ${(performance.now() - checking).toFixed(0)} ms`);

@@ -381,10 +381,19 @@ code.
   with an `error` key.
 - **SQL parameters:** a positional parameter takes its name from the
   `INSERT` column list or from `column = $n`, and name rules apply to it.
-- **Environment:** environment values are masked where they appear inside a
-  dependency call. A value under 4 characters is masked only where it is
-  the whole value. `[redact] keep_env` lists values to keep. `NODE_ENV`, `TZ`,
-  and `RUST_LOG` are always kept. Connection strings are masked.
+- **Environment:** an environment value is masked only when it is a
+  secret: its name is a secret name or has the word `KEY`, `PASS`, `PWD`,
+  `SALT`, `PEPPER`, `DSN`, or `AUTH`, or its value has a secret shape.
+  A secret shape is credentials in a URL or connection string (a URL
+  password, or a `key=value` part with a secret key), a private key, a
+  known key or token prefix (AWS, GitHub, GitLab, Slack, Stripe, OpenAI,
+  SendGrid, Google, JWT), or 20 or more token characters with at least two
+  of lower case, upper case, and digits and at least 3 bits of entropy per
+  character. Numbers, booleans, and other plain values stay raw, so code
+  that computes with them replays the real result. A masked value is also
+  masked where it appears inside a dependency call. A value under 4
+  characters is masked only where it is the whole value. `[redact]
+  keep_env` lists values to keep even with a secret shape.
 - **Shapes:** emails, phone numbers, and US SSNs, in free text and in
   URL-decoded text.
 - **Cards:** a run of 13 to 19 digits that passes the Luhn check, in text, URL-decoded text, or a JSON number. Spaces,
@@ -707,7 +716,8 @@ A masked value enters the key as its mask.
 The engine serves all hooked I/O, so isolation only has to stop an unhooked
 call from reaching a real system.
 
-1. **No real secrets.** Every environment value is its recorded mask.
+1. **No real secrets.** Every secret environment value is its recorded
+   mask. A plain value is its recorded value.
 2. **No network.** The CLI starts the app in a sandbox that allows only the
    replay socket:
 

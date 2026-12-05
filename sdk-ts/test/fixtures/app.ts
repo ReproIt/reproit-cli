@@ -19,6 +19,9 @@ async function work(): Promise<Record<string, unknown>> {
     random: Math.random(),
     id: crypto.randomUUID(),
     hasSecret: Boolean(process.env.FIXTURE_SECRET),
+    hasDatabase: Boolean(process.env.DATABASE_URL),
+    // Trial 16: a masked rate gave `NaN`, and `null` in JSON.
+    priceCents: Math.round(1000 * (1 + Number(process.env.TAX_RATE))),
     claims,
     order: await Promise.all([slow, fast]),
     elapsed: performance.now() - started,
@@ -40,7 +43,7 @@ if (process.send) {
 }
 
 const port = Number(process.env.PORT ?? "0") || 0;
-// The framework comes from argv: replay returns a mask for every env value.
+// The framework comes from argv: replay returns a mask for a secret env value.
 if (process.argv[2] === "fastify") {
   const app = Fastify();
   await app.register(reproit.fastify);

@@ -31,9 +31,11 @@ mod scrub;
 mod shape;
 pub(crate) mod sql;
 
-/// Environment variables that hold no secret and that frameworks branch on
-/// (Express checks `NODE_ENV`). Replay returns their recorded value.
-const PLAIN_ENV: &[&str] = &["NODE_ENV", "RUST_LOG", "TZ"];
+/// Name words of a secret environment variable besides `is_secret_name`
+/// (`STRIPE_KEY`), and prefixes of known key and token formats.
+const SECRET_ENV_WORDS: &[&str] = &["KEY", "PASS", "PWD", "SALT", "PEPPER", "DSN", "AUTH"];
+const TOKEN_PREFIXES: &str = "AKIA ASIA ghp_ gho_ ghu_ ghs_ ghr_ github_pat_ glpat- xox sk_live_ \
+    sk_test_ rk_live_ sk- SG. AIza eyJ";
 
 pub struct Redactor {
     key: [u8; 32],
@@ -189,10 +191,8 @@ impl Redactor {
                 self.mask_parts(headers, body, secrets);
                 self.mask_http_result(result, secrets);
             }
-            Call::Env { name }
-                if !PLAIN_ENV.contains(&name.as_str()) && !self.rules.keep_env.contains(name) =>
-            {
-                self.mask_env_result(result, secrets);
+            Call::Env { name } if !self.rules.keep_env.contains(name) => {
+                self.mask_env_result(name, result, secrets);
             }
             Call::Clock { .. } | Call::Random { .. } | Call::Env { .. } => {}
             call => {
@@ -241,8 +241,9 @@ impl Redactor {
         }
     }
 
-    fn mask_env_result(&self, result: &mut Value, secrets: &mut Secrets) {
-        if let Some(Value::String(text)) = result.get_mut("ok").and_then(|ok| ok.get_mut("value")) {
+    fn mask_env_result(&self, name: &str, result: &mut Value, secrets: &mut Secrets) {
+        let value = result.get_mut("ok").and_then(|ok| ok.get_mut("value"));
+        if let Some(Value::String(text)) = value.filter(|v| is_secret_env(name, v)) {
             secrets.add(text, true);
             if let Some(password) = url_password(text) {
                 secrets.add(password, false);
@@ -516,6 +517,53 @@ pub fn random_forms(capture: &Capture) -> BTreeSet<String> {
         forms.insert(text.to_owned());
     }
     forms
+}
+
+/// An environment value is masked only when it is a secret (trial 16): a
+/// secret name, or a value with the shape of a secret: credentials in a URL
+/// or connection string, a private key, a known token format, or 20 or more
+/// token characters with high entropy. So a tax rate replays as it was.
+fn is_secret_env(name: &str, value: &Value) -> bool {
+    let word = |w: &str| SECRET_ENV_WORDS.iter().any(|s| s.eq_ignore_ascii_case(w));
+    let pair = |p: &str| {
+        p.split_once('=')
+            .is_some_and(|(k, v)| !v.is_empty() && is_secret_name(k))
+    };
+    let token =
+        |p: &str| p.len() >= 16 && TOKEN_PREFIXES.split_whitespace().any(|t| p.starts_with(t));
+    let shape = |text: &str| {
+        let mut parts = text.split(|c: char| c.is_whitespace() || ";&?,".contains(c));
+        url_password(text).is_some()
+            || text.contains("PRIVATE KEY")
+            || parts.any(|p| pair(p) || token(p) || high_entropy(p))
+    };
+    is_secret_name(name)
+        || name.split(['_', '-', '.']).any(word)
+        || value.as_str().is_some_and(shape)
+}
+
+/// Base64, hex, or token characters, at least two of lower case, upper case,
+/// and digits, and at least 3 bits of entropy per character. A number, a word
+/// list such as `eu-west-1`, or a path stays plain.
+fn high_entropy(part: &str) -> bool {
+    let mut counts = [0_u32; 128];
+    for b in part.bytes() {
+        counts[usize::from(b & 127)] += 1;
+    }
+    let token = |b: u8| b.is_ascii_alphanumeric() || b"+/=_-".contains(&b);
+    let kinds = [b'a'..=b'z', b'A'..=b'Z', b'0'..=b'9']
+        .map(|r| r.into_iter().any(|b| counts[usize::from(b)] > 0));
+    let len: f64 = counts.iter().map(|&n| f64::from(n)).sum();
+    let bits: f64 = counts
+        .iter()
+        .filter(|&&n| n > 0)
+        .map(|&n| f64::from(n) / len)
+        .map(|p| -p * p.log2())
+        .sum();
+    part.len() >= 20
+        && part.bytes().all(token)
+        && kinds.iter().filter(|&&k| k).count() >= 2
+        && bits >= 3.0
 }
 
 fn url_password(text: &str) -> Option<&str> {

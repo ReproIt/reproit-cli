@@ -559,7 +559,7 @@ mod tests {
         let redactor = redactor();
         let env = effect(
             "env",
-            json!({"name": "S3_BUCKET"}),
+            json!({"name": "S3_SECRET"}),
             json!({"ok": {"value": "attachments"}}),
         );
         redactor.journal(env.as_bytes(), true).unwrap();
@@ -584,13 +584,14 @@ mod tests {
     /// Regression (decision 189): the app reads its port from the
     /// environment, and each request has the port in its Host header. A
     /// secret of digits made each request record parse, also where the port
-    /// stays. Inside an effect the port is still masked.
+    /// stays. Inside an effect the port is still masked. Since decision 208
+    /// only a secret is masked, so the digits are under a secret name.
     #[test]
     fn an_environment_number_outside_an_effect_needs_no_parse() {
         let redactor = redactor();
         let port = effect(
             "env",
-            json!({"name": "PORT"}),
+            json!({"name": "PORT_SECRET"}),
             json!({"ok": {"value": "18292"}}),
         );
         redactor.journal(port.as_bytes(), true).unwrap();

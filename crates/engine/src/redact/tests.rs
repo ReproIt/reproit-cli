@@ -359,13 +359,14 @@ fn subjects_are_the_field_rule_masks_of_the_whole_capture() {
     assert_eq!((process.subjects, process.mask_key), (vec![], None));
 }
 
-/// Regression (step 13 acceptance): the bucket name `attachments` from the
+/// Regression (step 13 acceptance): the value `attachments` from the
 /// environment replaced the table name `attachments` in the column origins
 /// of a database result, so seeded replay found no such table.
 #[test]
 fn an_environment_value_leaves_table_names_in_database_results() {
+    // A secret name, so the value is masked and scrubbed (trial 16).
     let env = Call::Env {
-        name: "S3_BUCKET".into(),
+        name: "S3_SECRET".into(),
     };
     let database = Call::Database {
         system: System::Postgres,
@@ -766,4 +767,80 @@ fn a_card_expiry_in_a_form_or_sql_is_masked_next_to_a_card() {
         panic!("database call expected");
     };
     assert_eq!(params[1], json!(1_735_689_600));
+}
+
+/// Regression (trial 16): every environment value was masked, so a price
+/// computed from `TAX_RATE` replayed as `NaN`. Only secret names and values
+/// with a secret shape are masked now.
+#[test]
+fn only_secret_environment_values_are_masked() {
+    // Fake tokens, built so that no scanner takes them for real ones.
+    let github = format!("{}_{}", "ghp", "0123456789abcdefghij".repeat(2));
+    let aws = format!("{}{}", "AKIA", "ABCDEFGHIJKLMNOP");
+    let plain = [
+        ("TAX_RATE", "0.08"),
+        ("FEATURE_ON", "true"),
+        ("PORT", "3000"),
+        ("NODE_ENV", "production"),
+        ("AWS_REGION", "eu-west-1"),
+        ("PAYMENTS_URL", "http://payment-mock:4000/v1"),
+        ("UPLOAD_DIR", "/var/lib/shop/uploads"),
+        ("BUCKET", "shop-production-attachments"),
+        ("ORDER_LIMIT", "123456789012345678901234"),
+    ];
+    let secret = [
+        ("DATABASE_URL", "postgres://shop:hunter22@db:5432/shop"),
+        ("REDIS_URL", "redis://:hunter22@cache:6379"),
+        ("MSSQL", "Server=db;User Id=sa;Password=hunter22;"),
+        ("PG_CONN", "host=db user=shop password=hunter22"),
+        ("STRIPE_KEY", "short"),
+        ("SESSION_SECRET", "abc"),
+        ("DB_PASS", "x1"),
+        ("GITHUB", github.as_str()),
+        ("AWS_ID", aws.as_str()),
+        ("SIGNER", "3f9a1c0b7e2d4f6a8b9c0d1e2f3a4b5c"),
+        ("BLOB", "q8Zt2LmX9vR4wK7pN1sY6uE3"),
+        // Personal data, masked by the PII pass, not the env rule. A reserved
+        // test domain such as `example.com` stays.
+        ("SUPPORT_EMAIL", "ops@shop-mail.io"),
+    ];
+    for (name, value) in plain.iter().chain(&secret) {
+        let effect = effect(
+            0,
+            Call::Env {
+                name: (*name).into(),
+            },
+            json!({"ok": {"value": value}}),
+        );
+        let capture = capture_with(
+            http_input("GET", "/x", Value::Null),
+            vec![effect],
+            Value::Null,
+        );
+        let redacted = redactor().redact(capture);
+        let got = &redacted.target.effects[0].result["ok"]["value"];
+        let masked = plain.iter().all(|(plain, _)| plain != name);
+        assert_eq!(got != value, masked, "{name}={value} gave {got}");
+    }
+    let keep = Redact {
+        keep_env: vec!["SIGNER".into()],
+        ..Redact::default()
+    };
+    let signer = effect(
+        0,
+        Call::Env {
+            name: "SIGNER".into(),
+        },
+        json!({"ok": {"value": "3f9a1c0b7e2d4f6a8b9c0d1e2f3a4b5c"}}),
+    );
+    let capture = capture_with(
+        http_input("GET", "/x", Value::Null),
+        vec![signer],
+        Value::Null,
+    );
+    let kept = Redactor::new(keep).redact(capture);
+    assert_eq!(
+        kept.target.effects[0].result["ok"]["value"],
+        "3f9a1c0b7e2d4f6a8b9c0d1e2f3a4b5c"
+    );
 }

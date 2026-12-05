@@ -258,8 +258,9 @@ until its captures expire.
 **Redaction** runs before anything is written or sent. It replaces with a
 keyed mask: credential headers and `[redact] headers`, each value under a
 secret name (`password`, `token`, `secret`, `api_key`, `cvv`, and similar),
-the `[redact] fields`, environment values (except `NODE_ENV`, `TZ`,
-`RUST_LOG`, and `[redact] keep_env`), connection URL passwords, signed
+the `[redact] fields`, environment values with a secret name or a secret
+shape (credentials in a URL, a token format, a high-entropy string), connection
+URL passwords, signed
 tokens, password hashes, and in any text, also URL-encoded: emails, phone
 numbers, US Social Security numbers, and card numbers (13 to 19 digits that
 pass the Luhn check, so about 1 in 10 long IDs is masked too). The same value
