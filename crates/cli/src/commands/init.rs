@@ -210,12 +210,8 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
 /// newest key, and the CLI opens a capture with any key it has.
 fn rotate_key(path: &Path, json: bool) -> Result<ExitCode, CliError> {
     let has_key = |text: &str| -> Result<bool, CliError> {
-        let table: toml::Table =
-            toml::from_str(text).map_err(|e| CliError::Config(e.to_string()))?;
-        Ok(table
-            .get("sink")
-            .and_then(|sink| sink.get("public_key"))
-            .is_some())
+        let sink = toml_table(text)?.remove("sink");
+        Ok(sink.is_some_and(|sink| sink.get("public_key").is_some()))
     };
     let text = read(path)?;
     if !has_key(&text)? {
@@ -555,10 +551,7 @@ fn ignore_local_store(dir: &Path) -> Result<Vec<String>, CliError> {
 /// still lack a start command, so it is read as plain TOML.
 fn add_key(path: &Path, url: Option<&str>) -> Result<Option<String>, CliError> {
     let text = read(path)?;
-    let table = |text: &str| -> Result<toml::Table, CliError> {
-        toml::from_str(text).map_err(|e| CliError::Config(e.to_string()))
-    };
-    let sink = table(&text)?.remove("sink");
+    let sink = toml_table(&text)?.remove("sink");
     let set = |key: &str| sink.as_ref().and_then(|sink| sink.get(key)).cloned();
     let mut new = Vec::new();
     match (url, set("url")) {
@@ -587,9 +580,13 @@ fn add_key(path: &Path, url: Option<&str>) -> Result<Option<String>, CliError> {
     });
     lines.insert(at + 1, new.concat());
     let text = lines.concat();
-    table(&text)?;
+    toml_table(&text)?;
     write(path, &text)?;
     Ok(private)
+}
+
+fn toml_table(text: &str) -> Result<toml::Table, CliError> {
+    toml::from_str(text).map_err(|e| CliError::Config(e.to_string()))
 }
 
 /// The `url` line of a sink URL, checked as `[sink]` checks it.

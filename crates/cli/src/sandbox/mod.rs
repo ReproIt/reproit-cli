@@ -15,8 +15,6 @@ mod platform;
 mod windows;
 
 #[cfg(windows)]
-pub(crate) use windows::kill_on_close_job;
-#[cfg(windows)]
 use windows::run_helper as platform_helper;
 
 /// The hidden subcommand that applies the sandbox in a helper process and

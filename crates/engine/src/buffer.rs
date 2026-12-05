@@ -27,7 +27,7 @@ use crate::journal::seal::JournalKey;
 use crate::journal::{self, CrashReporter, Journal, Meta, Open, Record as JournalRecord};
 use crate::memory::Cgroup;
 use crate::redact::Redactor;
-use crate::sample::{Sampler, Sampling, path_digest};
+use crate::sample::{Captured, Sampler, Sampling, path_digest};
 use crate::sink::seal::{PUBLIC_KEY, Seal};
 use crate::sink::{SPOOL_RETRY, Store, Uploader};
 
@@ -485,7 +485,7 @@ impl Recorder {
             let Ok(mut sampler) = self.sampler.lock() else {
                 return false;
             };
-            let allowed = sampler.allow_failure(&key, now);
+            let allowed = sampler.allow(&key, now, Captured::Full);
             if allowed {
                 self.end_boost(&mut sampler, name);
             }

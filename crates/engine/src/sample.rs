@@ -28,7 +28,7 @@ pub const NOT_SAMPLED: &str =
     "the request was not sampled ([record] sample), so its calls were not recorded";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Captured {
+pub(crate) enum Captured {
     Full,
     NotSampled,
 }
@@ -53,15 +53,7 @@ pub fn path_digest(route: &str, status: u16, shapes: &str) -> u64 {
 impl Sampler {
     /// A recent incomplete capture of an unsampled request does not stop a
     /// full one.
-    pub fn allow_failure(&mut self, identity_key: &str, now: Instant) -> bool {
-        self.allow(identity_key, now, Captured::Full)
-    }
-
-    pub fn allow_unsampled_failure(&mut self, identity_key: &str, now: Instant) -> bool {
-        self.allow(identity_key, now, Captured::NotSampled)
-    }
-
-    fn allow(&mut self, identity_key: &str, now: Instant, captured: Captured) -> bool {
+    pub(crate) fn allow(&mut self, identity_key: &str, now: Instant, captured: Captured) -> bool {
         let recent = |last: &Instant| now.duration_since(*last) < FAILURE_INTERVAL;
         let blocks = |(last, earlier): &(Instant, Captured)| {
             recent(last) && (*earlier == Captured::Full || captured == Captured::NotSampled)
@@ -303,7 +295,7 @@ impl Recorder {
         let Ok(mut sampler) = self.sampler.lock() else {
             return false;
         };
-        if !sampler.allow_unsampled_failure(&key, now) {
+        if !sampler.allow(&key, now, Captured::NotSampled) {
             return false;
         }
         let count = sampler.boost(name, now);
@@ -329,17 +321,13 @@ mod tests {
     fn one_failure_per_identity_per_interval() {
         let mut sampler = Sampler::default();
         let start = Instant::now();
-        assert!(sampler.allow_failure("a", start));
-        assert!(
-            !sampler.allow_failure(
-                "a",
-                (start + FAILURE_INTERVAL)
-                    .checked_sub(Duration::from_millis(1))
-                    .unwrap()
-            )
-        );
-        assert!(sampler.allow_failure("b", start));
-        assert!(sampler.allow_failure("a", start + FAILURE_INTERVAL));
+        let just_before = (start + FAILURE_INTERVAL)
+            .checked_sub(Duration::from_millis(1))
+            .unwrap();
+        assert!(sampler.allow("a", start, Captured::Full));
+        assert!(!sampler.allow("a", just_before, Captured::Full));
+        assert!(sampler.allow("b", start, Captured::Full));
+        assert!(sampler.allow("a", start + FAILURE_INTERVAL, Captured::Full));
     }
 
     #[test]
@@ -347,13 +335,13 @@ mod tests {
         let mut sampler = Sampler::default();
         let start = Instant::now();
         let later = start + FAILURE_INTERVAL / 2;
-        assert!(sampler.allow_unsampled_failure("a", start));
-        assert!(!sampler.allow_unsampled_failure("a", later));
-        assert!(sampler.allow_failure("a", later));
-        assert!(!sampler.allow_failure("a", later));
-        assert!(!sampler.allow_unsampled_failure("a", later));
+        assert!(sampler.allow("a", start, Captured::NotSampled));
+        assert!(!sampler.allow("a", later, Captured::NotSampled));
+        assert!(sampler.allow("a", later, Captured::Full));
+        assert!(!sampler.allow("a", later, Captured::Full));
+        assert!(!sampler.allow("a", later, Captured::NotSampled));
         let next = later + FAILURE_INTERVAL;
-        assert!(sampler.allow_unsampled_failure("a", next));
+        assert!(sampler.allow("a", next, Captured::NotSampled));
     }
 
     #[test]
@@ -401,7 +389,7 @@ mod tests {
         let start = Instant::now();
         for index in 0..TRACKED_KEYS * 2 {
             let later = start + FAILURE_INTERVAL * u32::try_from(index).unwrap();
-            sampler.allow_failure(&index.to_string(), later);
+            sampler.allow(&index.to_string(), later, Captured::Full);
         }
         assert!(sampler.failures.len() <= TRACKED_KEYS);
     }

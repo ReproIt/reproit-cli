@@ -76,7 +76,7 @@ fn held(table: &Table, row: &Map<String, Value>) -> Vec<(Vec<String>, Vec<String
 }
 
 /// A table, the columns of one of its unique keys, and their values.
-type UniqueKey = (String, Vec<String>, Vec<String>);
+pub(super) type UniqueKey = (String, Vec<String>, Vec<String>);
 
 /// For each unique key that a recorded row holds: the primary key of the
 /// row, when a recorded row gave it.
