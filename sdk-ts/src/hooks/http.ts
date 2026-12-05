@@ -11,10 +11,7 @@ import https from "node:https";
 import { syncBuiltinESMExports } from "node:module";
 import { Readable, Writable } from "node:stream";
 
-import { bodyBytes, type Body, captureBody } from "../engine.ts";
-import {
-  type Call,
-} from "../engine.ts";
+import { bodyBytes, type Body, type Call, captureBody } from "../engine.ts";
 import {
   appError,
   current,
@@ -330,5 +327,3 @@ export function install(): void {
   syncBuiltinESMExports();
   globalThis.fetch = hookedFetch;
 }
-
-export { realHttps, realFetch };
