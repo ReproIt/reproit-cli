@@ -104,7 +104,7 @@ where
         return not_sampled(inner, Request::from_parts(parts, body), name, recorder).await;
     }
     let (stored, body) = buffer_request(body, content_type(&parts.headers)).await;
-    let context = OpContext::new(mode::next_http_id(), name.clone());
+    let context = OpContext::new(mode::next_http_id(), name.clone(), true);
     let input = Input::Http {
         method: parts.method.to_string(),
         path: path_and_query(&parts.uri),
@@ -220,7 +220,7 @@ where
     S: tower::Service<Request<AxumBody>, Response = Response<AxumBody>> + Send,
     S::Future: Send,
 {
-    let context = OpContext::not_sampled(mode::next_http_id(), name);
+    let context = OpContext::new(mode::next_http_id(), name, false);
     let (method, uri) = (request.method().clone(), request.uri().clone());
     let request_id = request.headers().get(REQUEST_ID).cloned();
     mode::guarded(|| recorder.begin_unsampled(&context.id, method.as_str()));
@@ -463,7 +463,7 @@ async fn run_operation(
     operation: RunOperation,
 ) -> (OperationId, Outcome, bool) {
     let id = operation.id.clone();
-    let context = OpContext::new(operation.id, operation.name.clone());
+    let context = OpContext::new(operation.id, operation.name.clone(), true);
     let outcome = match operation.input {
         Input::Http {
             method,
