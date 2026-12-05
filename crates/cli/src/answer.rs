@@ -75,11 +75,6 @@ impl Stop {
         })
     }
 
-    pub fn after(stop: Option<&Stop>) -> String {
-        stop.map(|stop| format!("\n{}", stop.lines().join("\n")))
-            .unwrap_or_default()
-    }
-
     pub fn lines(&self) -> Vec<String> {
         let (kind, target, operation) = (self.kind, &self.target, &self.operation);
         let mut lines = vec![
