@@ -119,7 +119,7 @@ writes bans only for crates in `Cargo.toml` and `std`.
 |---|---|---|
 | Inbound HTTP | `axum::serve`, `tokio::net::TcpListener::bind` | `reproit::serve`, `reproit::net::TcpListener::bind`, and `reproit::Layer` |
 | Outbound HTTP | `reqwest::Client::execute`, `RequestBuilder::send`, `reqwest::get`, and the `reqwest` client types | `reproit::http::Client` |
-| Database | `sqlx` pool connect and query functions, `PgArguments` | `reproit::sqlx::PgPool`, `query`, `query_as`, `query_scalar`, their `_with` forms, `raw_sql`, `postgres::PgArguments` |
+| Database | `sqlx` pool connect and query functions, `PgArguments`, the MySQL pool types | `reproit::sqlx::PgPool`, `MySqlPool`, `query`, `query_as`, `query_scalar`, their `_with` forms, `raw_sql`, `postgres::PgArguments`, `mysql::MySqlArguments` |
 | Redis | `redis::Client::open`, `redis::cmd` | `reproit::redis::Client`, `reproit::redis::cmd` |
 | Clock | `SystemTime::now`, `Instant::now`, `chrono::Utc::now`, `chrono::Local::now` | `reproit::time` |
 | Randomness | `rand::random`, `rand::rng`, `rand::thread_rng`, `getrandom::fill`, `OsRng`, `ThreadRng`, `Uuid::new_v4` | `reproit::rand`, `reproit::uuid` |
@@ -197,8 +197,28 @@ its text would be hidden in hex. The app still gets its live rows, the
 value is null in the capture, and the capture is `incomplete` with the
 column and the reason.
 
+`reproit::sqlx` has one set of statement builders for both databases
+(`hooks/sqlx.rs`). The pool runs a statement: `query_as::<_, O>` gets its
+database from the pool, as in `sqlx`, so app code changes only paths.
+`reproit::sqlx::MySqlPool` (`hooks/sqlx_mysql.rs`) gives rows that are
+`sqlx::mysql::MySqlRow`, and `execute` gives a `MySqlQueryResult` with
+`rows_affected` and `last_insert_id`. A MySQL result records `rows` as
+JSON objects, so the redaction rules read each value by its column name,
+`fields` in the form of `reproit_wire_mysql::Column`, `rows_affected`, and
+`last_insert_id`. One codec (`reproit_wire_mysql::value`) reads each value
+from its binary cell and writes it again in replay: integers and floats
+are JSON numbers, DECIMAL is exact text, text, dates, and times are the
+text that MySQL writes, and bytes, BIT, and geometry are `\x` hex. In
+replay the row server of `reproit_wire_mysql` answers one `sqlx`
+connection over a socket in the replay directory, or over loopback on
+Windows. A column that `sqlx` cannot describe, a value that the codec
+cannot read, or two columns of one name make the capture `incomplete`.
+An error keeps its SQLSTATE (`code()`) and its MySQL error number
+(`number()`), and `is_unique_violation` reads both.
+
 `query_with`, `query_as_with`, and `query_scalar_with` take
-`reproit::sqlx::postgres::PgArguments`. The `sqlx` type is opaque binary,
+`reproit::sqlx::postgres::PgArguments` or
+`reproit::sqlx::mysql::MySqlArguments`, which are one type. The `sqlx` type is opaque binary,
 so the wrapper keeps the values, which go into the call key and redaction
 as parameters. It has `default()` and `add()`, so `init` changes only paths.
 `add` never fails, but returns the `sqlx` `Result`. An app that maps that
@@ -271,6 +291,13 @@ A new database or queue is a small adapter, not a change across the engine.
   constructor, so in replay each connection gets a socket that goes
   nowhere, and each protocol command (handshake, ping, reset, quit) ends at
   once.
+- `sqlx` MySQL (decision 215, `hooks/sqlx_mysql.rs` in the Rust SDK) has
+  no seed part. Each call is `Call::Database` with system `mysql` and the
+  SQL with its `?` placeholders, and `CONNECT` for a pool. In a seeded
+  replay each MySQL call still comes from the recording, so a fix that
+  changes a MySQL query gives `unsupported (seeded)`, also under `check
+  --seeded`. `init` bans the MySQL pool types when the manifest turns on
+  the `mysql` feature of `sqlx`, or when the source names `MySqlPool`.
 - `mongodb` (decision 214) replaces the driver's `executeOperation`, which
   runs every operation. The statement is `{"collection", "db", "op"}`, and
   the one parameter is the command document. The result is the server

@@ -14,12 +14,15 @@ reproit-record = { path = "crates/record" }
 reproit-engine = { path = "crates/engine" }
 reproit = { path = "crates/sdk" }
 reproit-wire-postgres = { path = "crates/wire-postgres" }
+reproit-wire-mysql = { path = "crates/wire-mysql" }
 
 base64 = "0.23.1"
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 hex = "0.4.3"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+# Exact f64 reads: without it serde_json reads many doubles in a capture one
+# unit in the last place off (decision 215).
+serde_json = { version = "1.0.151", features = ["float_roundtrip"] }
 sha2 = "0.11.0"
 thiserror = "2.0.19"
 toml = "1.1.4"

@@ -1,0 +1,475 @@
+//! `reproit::sqlx` MySQL against a real MySQL 8 in Docker, through the real
+//! CLI (decision 215). The app records a column of each type, a write with
+//! its `last_insert_id`, a duplicate key, and a bug: an order reads a
+//! DECIMAL as `f64`, which `sqlx` refuses. `check` gives `same` for the
+//! successes, `fix` gives `still_fails`, the fix gives `fixed`, `keep` keeps
+//! it, and `check` passes. A fix that changes the SQL needs seeded replay,
+//! and MySQL has no seed part, so it gives `unsupported (seeded)`.
+//!
+//! The test binary is also the app: `app` is an ignored test that runs only
+//! when `REPROIT_MODE` is set, because replay passes no other variable. The
+//! CLI binary must be built (`cargo build -p reproit-cli`). Without Docker
+//! the test is skipped.
+
+use std::fs::File;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use axum::Router;
+use axum::extract::Path as Segment;
+use axum::http::StatusCode;
+use axum::routing::get;
+use reproit::sqlx::mysql::MySqlArguments;
+use reproit::sqlx::{MySqlPool, Row, query, query_as, query_scalar_with, raw_sql};
+use reproit_record::{Call, Capture, Label, Replayability, System, decode_capture};
+use serde_json::{Value, json};
+use sqlx::mysql::types::MySqlTime;
+use sqlx::types::chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use sqlx::types::{BigDecimal, Json};
+
+/// A key pair made at run time, so no private key is committed.
+static SEAL: std::sync::LazyLock<(String, String)> =
+    std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
+
+/// Each request, capture wait, and app start.
+const DEADLINE: Duration = Duration::from_secs(30);
+/// Each CLI and Docker command.
+const COMMAND_TIME: Duration = Duration::from_secs(600);
+/// MySQL runs its init scripts, then starts again.
+const MYSQL_START: Duration = Duration::from_secs(180);
+
+const MIGRATION: &str = "
+    CREATE TABLE IF NOT EXISTS products (sku VARCHAR(20) PRIMARY KEY,
+        price DECIMAL(10, 2) NOT NULL, stock INT NOT NULL);
+    INSERT IGNORE INTO products VALUES ('MUG-1', 12.50, 3);
+    CREATE TABLE IF NOT EXISTS users (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+        email VARCHAR(80) NOT NULL UNIQUE, created DATETIME(6) NOT NULL);
+    CREATE TABLE IF NOT EXISTS kinds (id BIGINT UNSIGNED PRIMARY KEY, tiny TINYINT,
+        flag BOOLEAN, small SMALLINT, medium MEDIUMINT, num INT, big BIGINT, ratio FLOAT,
+        share DOUBLE, price DECIMAL(10, 2), name VARCHAR(20), note TEXT,
+        size ENUM('s', 'm', 'l'), tags SET('a', 'b', 'c'), doc JSON, raw VARBINARY(8),
+        data BLOB, bits BIT(12), day DATE, at DATETIME(6), stamp TIMESTAMP NULL,
+        span TIME(6), yr YEAR, nothing INT NULL);
+    INSERT IGNORE INTO kinds VALUES (1, -128, true, -32768, -8388608, -2147483648,
+        CAST(1 << 63 AS SIGNED), 1.5, 17e0 / 70, 12.30, 'héllo', 'long text',
+        'm', 'a,c', '{\"a\": [1]}', 0x00ff, 0xdeadbeef, b'000100000101', '2024-02-29',
+        '2024-01-02 03:04:05.000006', '2024-01-02 03:04:05', '-838:59:58.000001', 2024,
+        NULL);";
+
+const KINDS_SQL: &str = "SELECT * FROM kinds WHERE id = ?";
+
+/// One row of each MySQL type, decoded the ways app code decodes it.
+async fn kinds(pool: &MySqlPool) -> Result<Value, reproit::sqlx::Error> {
+    let row = query(KINDS_SQL).bind(1_u64).fetch_one(pool).await?;
+    let hex = |bytes: Vec<u8>| hex::encode(bytes);
+    let span: MySqlTime = row.get("span");
+    Ok(json!({
+        "id": row.get::<u64, _>("id"),
+        "ints": [row.get::<i8, _>("tiny"), row.get::<i16, _>("small"),
+            row.get::<i32, _>("medium"), row.get::<i32, _>("num"), row.get::<i64, _>("big")],
+        "flag": row.get::<bool, _>("flag"),
+        "ratio": row.get::<f32, _>("ratio"),
+        // As bits: the text scrub takes the 17 digits of this fraction for
+        // a card number in a text body.
+        "share": format!("{:x}", row.get::<f64, _>("share").to_bits()),
+        "price": row.get::<BigDecimal, _>("price").to_string(),
+        "texts": [row.get::<String, _>("name"), row.get::<String, _>("note"),
+            row.get::<String, _>("size"), row.get::<String, _>("tags")],
+        "doc": row.get::<Json<Value>, _>("doc").0,
+        "bytes": [hex(row.get("raw")), hex(row.get("data"))],
+        "bits": row.get::<u64, _>("bits"),
+        "day": row.get::<NaiveDate, _>("day").to_string(),
+        "at": row.get::<NaiveDateTime, _>("at").to_string(),
+        "stamp": row.get::<DateTime<Utc>, _>("stamp").to_rfc3339(),
+        "span": [span.hours(), span.minutes(), span.seconds(), span.microseconds()],
+        "yr": row.get::<u16, _>("yr"),
+        "nothing": row.get::<Option<i32>, _>("nothing"),
+    }))
+}
+
+/// A write gives its `last_insert_id`, and the same email again a
+/// duplicate key, which the app tells by the MySQL error number.
+async fn signup(pool: &MySqlPool) -> Result<Value, reproit::sqlx::Error> {
+    let sql = "INSERT INTO users (email, created) VALUES (?, ?)";
+    let insert = || {
+        query(sql)
+            .bind("ann@example.com")
+            .bind(reproit::time::utc())
+    };
+    let done = insert().execute(pool).await?;
+    let again = insert().execute(pool).await.unwrap_err();
+    let id = done.last_insert_id();
+    let (email,): (String,) = query_as("SELECT email FROM users WHERE id = ?")
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
+    Ok(json!({
+        "rows": done.rows_affected(), "new": id > 0, "email": email,
+        "duplicate": again.is_unique_violation(), "number": again.number(),
+        "code": again.code(),
+    }))
+}
+
+/// The bug: `price` is a DECIMAL, and `sqlx` gives no `f64` for it. The fix
+/// is a file, so replay of the same binary runs the new code. `fixed-sql`
+/// changes the query, which only seeded replay could run.
+async fn order(pool: &MySqlPool, sku: &str) -> Result<String, reproit::sqlx::Error> {
+    let mut arguments = MySqlArguments::default();
+    arguments.add(sku).unwrap();
+    let sql = "SELECT COUNT(*) FROM products WHERE sku = ?";
+    let count: i64 = query_scalar_with(sql, arguments).fetch_one(pool).await?;
+    let sql = if Path::new("fixed-sql").exists() {
+        "SELECT price, stock FROM products WHERE sku = ? LIMIT 1"
+    } else {
+        "SELECT price, stock FROM products WHERE sku = ?"
+    };
+    let price = if Path::new("fixed").exists() || Path::new("fixed-sql").exists() {
+        let (price, _): (BigDecimal, i32) = query_as(sql).bind(sku).fetch_one(pool).await?;
+        price.to_string()
+    } else {
+        let (price, _): (f64, i32) = query_as(sql).bind(sku).fetch_one(pool).await?;
+        price.to_string()
+    };
+    Ok(format!("{count} x {price}"))
+}
+
+type Answer = (StatusCode, String);
+
+fn answer(result: Result<impl ToString, reproit::sqlx::Error>) -> Answer {
+    match result {
+        Ok(body) => (StatusCode::OK, body.to_string()),
+        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    }
+}
+
+#[test]
+#[ignore = "the app process of the MySQL round trip"]
+fn app() {
+    if std::env::var("REPROIT_MODE").is_err() {
+        return;
+    }
+    reproit::init_with_revision("abcdef0");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let url = reproit::env::var("MYSQL_URL").unwrap();
+        let pool = MySqlPool::connect(&url).await.unwrap();
+        raw_sql(MIGRATION).execute(&pool).await.unwrap();
+        let router = Router::new()
+            .route("/kinds", get(get_kinds))
+            .route("/signup", get(get_signup))
+            .route("/orders/{sku}", get(get_order))
+            .with_state(pool)
+            .layer(reproit::Layer::new());
+        let port: u16 = std::env::var("MYSQL_APP_PORT").map_or(0, |port| port.parse().unwrap());
+        reproit::serve(("127.0.0.1", port), router).await.unwrap();
+    });
+}
+
+type State = axum::extract::State<MySqlPool>;
+
+async fn get_kinds(state: State) -> Answer {
+    answer(kinds(&state.0).await)
+}
+
+async fn get_signup(state: State) -> Answer {
+    answer(signup(&state.0).await)
+}
+
+async fn get_order(state: State, Segment(sku): Segment<String>) -> Answer {
+    answer(order(&state.0, &sku).await)
+}
+
+/// Runs `command` with its output in files, so a large output cannot block
+/// it, and stops it after `COMMAND_TIME`.
+fn run(command: &mut Command) -> (bool, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let (out, err) = (dir.path().join("out"), dir.path().join("err"));
+    command.stdin(Stdio::null());
+    command.stdout(File::create(&out).unwrap());
+    command.stderr(File::create(&err).unwrap());
+    let mut child = command.spawn().unwrap();
+    let deadline = Instant::now() + COMMAND_TIME;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{command:?} did not end in {COMMAND_TIME:?}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let text = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
+    (status.success(), format!("{}{}", text(&out), text(&err)))
+}
+
+/// A MySQL 8 container, removed when the test ends.
+struct Mysql {
+    name: String,
+    port: u16,
+}
+
+impl Mysql {
+    fn start() -> Mysql {
+        let name = format!("reproit-sqlx-mysql-{}", std::process::id());
+        let (started, out) = run(Command::new("docker").args([
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            &name,
+            "-e",
+            "MYSQL_ALLOW_EMPTY_PASSWORD=yes",
+            "-e",
+            "MYSQL_DATABASE=app",
+            "-p",
+            "127.0.0.1::3306",
+            "mysql:8",
+        ]));
+        let mut mysql = Mysql { name, port: 0 };
+        assert!(started, "docker run: {out}");
+        let (_, out) = run(Command::new("docker").args(["port", &mysql.name, "3306/tcp"]));
+        let first = out.lines().next().unwrap_or_default();
+        mysql.port = first.rsplit(':').next().unwrap().trim().parse().unwrap();
+        // The image runs its init scripts on a server with no TCP, then
+        // starts it again. A query over TCP passes only after that.
+        let deadline = Instant::now() + MYSQL_START;
+        let probe = [
+            "exec",
+            &mysql.name,
+            "mysql",
+            "-h127.0.0.1",
+            "-uroot",
+            "-e",
+            "SELECT 1",
+        ];
+        while !run(Command::new("docker").args(probe)).0 {
+            assert!(Instant::now() < deadline, "MySQL did not start");
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        mysql
+    }
+}
+
+impl Drop for Mysql {
+    fn drop(&mut self) {
+        let _ = Command::new("docker")
+            .args(["rm", "-f", &self.name])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+fn docker_available() -> bool {
+    Command::new("docker")
+        .arg("info")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// The CLI of the same build: `target/<profile>/reproit`, in a directory
+/// above this test binary.
+fn cli() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let name = format!("reproit{}", std::env::consts::EXE_SUFFIX);
+    let found = exe
+        .ancestors()
+        .map(|dir| dir.join(&name))
+        .find(|cli| cli.is_file());
+    found.expect("build the CLI first: cargo build -p reproit-cli")
+}
+
+fn reproit(dir: &Path, args: &[&str]) -> (bool, String) {
+    let mut command = Command::new(cli());
+    command.args(args).current_dir(dir);
+    run(command.env("REPROIT_PRIVATE_KEY", &SEAL.1))
+}
+
+fn free_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+/// The status of a GET, once the app listens.
+fn get_status(port: u16, path: &str) -> u16 {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
+            stream.set_read_timeout(Some(DEADLINE)).unwrap();
+            let request = format!("GET {path} HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n");
+            stream.write_all(request.as_bytes()).unwrap();
+            let mut response = String::new();
+            let _ = stream.read_to_string(&mut response);
+            return response
+                .get(9..12)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+        }
+        assert!(Instant::now() < deadline, "the app did not listen");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn captures(dir: &Path) -> Vec<Capture> {
+    let opener = reproit_engine::sink::seal::Opener::parse(Some(&SEAL.1)).unwrap();
+    let entries = std::fs::read_dir(dir.join(".reproit/captures")).into_iter();
+    let paths = entries.flatten().map(|entry| entry.unwrap().path());
+    let json = paths.filter(|path| path.extension().is_some_and(|ext| ext == "json"));
+    let open = |path| decode_capture(&opener.open(&std::fs::read(path).unwrap()).unwrap());
+    json.map(|path| open(path).unwrap()).collect()
+}
+
+/// A project whose app is this test binary, with one capture for each GET.
+fn record(port: u16, gets: &[(&str, u16)]) -> (tempfile::TempDir, Vec<Capture>) {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    let exe = std::env::current_exe().unwrap();
+    // The shell quotes keep the backslashes of a Windows path, and the TOML
+    // string needs each backslash doubled.
+    let start = format!("'{}' --ignored --exact app --nocapture", exe.display());
+    let start = start.replace('\\', "\\\\");
+    let config = format!(
+        "[app]\nstart = \"{start}\"\n\n[sink]\npublic_key = \"{}\"\n",
+        SEAL.0
+    );
+    std::fs::write(dir.join("reproit.toml"), config).unwrap();
+    let app_port = free_port();
+    let mut app = Command::new(&exe)
+        .args(["--ignored", "--exact", "app", "--nocapture"])
+        .current_dir(dir)
+        .env("REPROIT_MODE", "record")
+        .env("REPROIT_CONFIG", dir.join("reproit.toml"))
+        .env("MYSQL_APP_PORT", app_port.to_string())
+        .env("MYSQL_URL", format!("mysql://root@127.0.0.1:{port}/app"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    for (path, status) in gets {
+        assert_eq!(get_status(app_port, path), *status, "GET {path}");
+    }
+    let deadline = Instant::now() + DEADLINE;
+    let found = loop {
+        let found = captures(dir);
+        if found.len() >= gets.len() {
+            break found;
+        }
+        assert!(Instant::now() < deadline, "{} captures", found.len());
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let _ = app.kill();
+    let _ = app.wait();
+    (project, found)
+}
+
+fn capture<'a>(captures: &'a [Capture], route: &str) -> &'a Capture {
+    let found = captures.iter().find(|c| c.target.name == route);
+    found.unwrap_or_else(|| panic!("no capture of {route}"))
+}
+
+fn body(capture: &Capture) -> Value {
+    serde_json::to_value(&capture.expected.body).unwrap()
+}
+
+/// What record mode gave: each value as the live server sent it.
+fn check_recorded(captures: &[Capture]) {
+    let kinds = capture(captures, "GET /kinds");
+    assert_eq!(kinds.replayability, Replayability::Complete);
+    let expected = json!({
+        "id": 1, "ints": [-128, -32_768, -8_388_608, -2_147_483_648_i64, i64::MIN],
+        "flag": true, "ratio": 1.5, "share": format!("{:x}", (17.0_f64 / 70.0).to_bits()),
+        "price": "12.30",
+        "texts": ["héllo", "long text", "m", "a,c"], "doc": {"a": [1]},
+        "bytes": ["00ff", "deadbeef"], "bits": 0x105, "day": "2024-02-29",
+        "at": "2024-01-02 03:04:05.000006", "stamp": "2024-01-02T03:04:05+00:00",
+        "span": [838, 59, 58, 1], "yr": 2024, "nothing": null,
+    });
+    let text = body(kinds)["text"].as_str().unwrap().to_owned();
+    let text: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
+    assert_eq!(text, expected);
+    let read = kinds
+        .target
+        .effects
+        .iter()
+        .find_map(|effect| match &effect.call {
+            Call::Database { system, sql, .. } if sql == KINDS_SQL => {
+                assert_eq!(*system, System::Mysql);
+                Some(&effect.result["ok"])
+            }
+            _ => None,
+        });
+    let read = read.expect("the kinds query");
+    assert_eq!(read["fields"].as_array().map(Vec::len), Some(24), "{read}");
+    assert_eq!(read["rows"][0]["price"], json!("12.30"));
+    assert_eq!(read["rows"][0]["raw"], json!("\\x00ff"));
+    let signup = capture(captures, "GET /signup");
+    let text: Value = serde_json::from_str(body(signup)["text"].as_str().unwrap()).unwrap();
+    let expected = json!({"rows": 1, "new": true, "email": "ann@example.com",
+        "duplicate": true, "number": 1062, "code": "23000"});
+    assert_eq!(text, expected);
+}
+
+#[test]
+fn a_mysql_bug_replays_is_fixed_kept_and_checked() {
+    if !docker_available() {
+        eprintln!("SKIPPED a_mysql_bug_replays_is_fixed_kept_and_checked: Docker is absent");
+        return;
+    }
+    cli();
+    let mysql = Mysql::start();
+    let gets = [("/kinds", 200), ("/signup", 200), ("/orders/MUG-1", 500)];
+    let (project, captures) = record(mysql.port, &gets);
+    let dir = project.path();
+    check_recorded(&captures);
+    let ids = [
+        capture(&captures, "GET /kinds"),
+        capture(&captures, "GET /signup"),
+    ];
+    for id in ids.map(|c| c.id.to_string()) {
+        let (ok, out) = reproit(dir, &["check", &id]);
+        assert!(ok && out.contains("same"), "check {id}: {out}");
+    }
+    let failure = capture(&captures, "GET /orders/{sku}");
+    assert_eq!(failure.label, Label::Failure);
+    let failure = failure.id.to_string();
+    let (_, out) = reproit(dir, &["fix", &failure]);
+    println!("fix before the fix: {}", out.trim());
+    assert!(out.contains("still_fails"), "{out}");
+    std::fs::write(dir.join("fixed"), "").unwrap();
+    let (_, out) = reproit(dir, &["fix", &failure]);
+    println!("fix after the fix: {}", out.trim());
+    assert!(
+        out.contains("fixed") && !out.contains("still_fails"),
+        "{out}"
+    );
+    let (kept, out) = reproit(dir, &["keep", &failure]);
+    println!("keep: {}", out.trim());
+    assert!(kept, "{out}");
+    let (checked, out) = reproit(dir, &["check"]);
+    println!("check: {}", out.trim());
+    assert!(checked && out.contains("ok   fixed"), "{out}");
+    // A fix that changes the query needs seeded replay, and MySQL has no
+    // seed part: each command names the reason, and it does not block.
+    std::fs::remove_file(dir.join("fixed")).unwrap();
+    std::fs::write(dir.join("fixed-sql"), "").unwrap();
+    let reason = "a mysql call changed, and seeded replay cannot seed mysql";
+    for args in [&["check"][..], &["check", "--seeded"], &["fix", &failure]] {
+        let (ok, out) = reproit(dir, args);
+        println!("{}: {}", args.join(" "), out.trim());
+        assert!(ok, "reproit {args:?}: {out}");
+        assert!(
+            out.contains("unsupported (seeded)") && out.contains(reason),
+            "{out}"
+        );
+    }
+}

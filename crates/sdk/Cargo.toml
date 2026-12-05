@@ -11,6 +11,7 @@ version.workspace = true
 reproit-engine.workspace = true
 reproit-record.workspace = true
 reproit-wire-postgres.workspace = true
+reproit-wire-mysql.workspace = true
 argon2 = { version = "0.5.3", features = ["std"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "matched-path"] }
 base64.workspace = true
@@ -24,7 +25,10 @@ redis = { version = "1.8.3", default-features = false, features = ["tokio-comp"]
 reqwest = { version = "0.13.4", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
-sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "runtime-tokio", "chrono", "uuid", "json"] }
+sqlx = { version = "0.8.6", default-features = false, features = ["postgres", "mysql", "runtime-tokio", "chrono", "uuid", "json"] }
+# Record reads the type and flags of a MySQL column from the serde form
+# that this feature adds, because `sqlx` keeps those fields private.
+sqlx-mysql = { version = "0.8.6", default-features = false, features = ["offline"] }
 thiserror.workspace = true
 tokio = { version = "1.53.1", features = ["rt", "macros", "net", "time", "sync", "signal"] }
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
@@ -35,7 +39,7 @@ uuid.workspace = true
 [dev-dependencies]
 # `#[derive(FromRow)]` in the tests, as apps write it, and the types that the
 # column test decodes.
-sqlx = { version = "0.8.6", default-features = false, features = ["derive", "postgres", "bigdecimal", "ipnetwork"] }
+sqlx = { version = "0.8.6", default-features = false, features = ["derive", "postgres", "mysql", "bigdecimal", "ipnetwork"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
 reqwest = { version = "0.13.4", default-features = false }
 tempfile = "3.27.0"
