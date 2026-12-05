@@ -161,6 +161,8 @@ void test("mongodb: record, check, fix, keep, and check again", { skip: SKIP }, 
   assert.equal(changed[0]?.verdict, "unsupported", changed[0]?.detail);
   assert.equal(changed[0]?.seeded, true);
   assert.match(changed[0]?.detail ?? "", /a mongodb call changed, and seeded replay cannot seed mongodb/);
+  const forced = JSON.parse(reproit(dir, "check", "--seeded", "--json", failure.id).stdout) as Verdict[];
+  assert.equal(forced[0]?.verdict, "unsupported", forced[0]?.detail);
   const fixChanged = reproit(dir, "fix", failure.id);
   assert.match(fixChanged.stdout, /unsupported \(seeded\).*cannot seed mongodb/);
 

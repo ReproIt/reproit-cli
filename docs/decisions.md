@@ -3967,8 +3967,11 @@ for each.
       journal) and `a_mask_inside_a_mongodb_command_matches_any_live_value`.
     - **Seeding.** MongoDB has no seed part. A fix that changes a query
       gives `unsupported (seeded)` with "a mongodb call changed, and seeded
-      replay cannot seed mongodb" in `check` and `fix`. `bugs` does not
-      replay, so it does not change.
+      replay cannot seed mongodb" in `check` and `fix`. `check --seeded`
+      gave `diverged` at the same call with a hint about rows. It now gives
+      the same `unsupported` verdict (two lines in `check::decide`). This
+      changes only captures with a changed call of a system with no seed
+      part. `bugs` does not replay, so it does not change.
     - **Init and compat.** `compat.json` lists `mongodb` as hooked (6.19.0
       to 7.10.0, `test/mongodb.test.ts`), so `init` reports it as hooked.
       `scripts/compat.mjs run node mongodb` passed at 6.19.0 and 7.10.0.

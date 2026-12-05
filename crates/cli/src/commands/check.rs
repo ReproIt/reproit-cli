@@ -156,7 +156,9 @@ pub fn decide(replay: &Replay, capture: &Capture, force_seeded: bool) -> Result<
         }
     }
     let (end, comparison) = seeded::check(replay, capture)?;
-    Ok((end, comparison, true))
+    // Forced seeded replay can stop at the same call: the same reason.
+    let unseeded = end.as_ref().and_then(unseedable);
+    Ok((end, unseeded.unwrap_or(comparison), true))
 }
 
 /// `unsupported` when strict replay stopped at a call of a system that has
