@@ -333,6 +333,7 @@ An operation is one unit of work with its own capture.
 
 ```text
 Capture
+  format: u32                   // capture format version, starts at 1
   id, label: Failure | Success
   revision, runtime, sdk_version, request_id, captured_at_ms
   startup: Operation
@@ -1207,6 +1208,24 @@ team triage (grouping, priority, assignment), a pull request bot that posts
 `check` results, and hosted agent fix attempts billed by use. `login` and a
 Cloud sink come with it. Today `[sink] url` with a Cloud scheme fails with a
 clear error.
+
+Long-term direction: Repro It is a verification company. It uses production
+behavior as evidence that a change is safe. The scope of a change grows in
+this order: bug fixes, feature changes, rewrites, dependency replacements,
+infrastructure migrations, and cloud exits. Each later product is a new
+product on the same captures and kept checks. Examples are full-stack replay
+against real replacement dependencies, load replay, and migration
+verification. None of them is in scope before the debugging product has
+users. Two rules keep that path open now:
+
+- The capture format has a version (see "Record format"). A later replay
+  mode must be able to read old captures and kept checks.
+- Captures keep the time of each call (`at_us`) and the span of each
+  operation, so that a later product can replay load with its real timing.
+
+Migration proof needs many success captures. The current success budget is
+small on purpose, for privacy and cost. A migration product needs its own
+collection mode that the customer turns on.
 
 ## Code layout
 
