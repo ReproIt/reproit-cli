@@ -237,7 +237,8 @@ async fn record_and_replay(
 ) {
     let live = sqlx::query(sql).fetch_all(pool).await.unwrap();
     let fields: Vec<Value> = live[0].columns().iter().map(field_json).collect();
-    let (rows, catalog) = rows_json(pool, &live).await;
+    let mut connection = pool.acquire().await.unwrap();
+    let (rows, catalog) = rows_json(&mut connection, &live).await;
     let types = catalog.to_json().unwrap_or_default();
     let result = json!({ "rows": rows, "fields": fields, "types": types });
     let dir = tempfile::tempdir().unwrap();
@@ -356,7 +357,8 @@ async fn a_type_that_sqlx_does_not_decode_gives_the_live_rows_and_a_null() {
     let rows = query(sql).fetch_all(&pool).await.unwrap();
     let raw = rows[0].try_get_raw("v").unwrap();
     assert_ne!(raw.as_bytes().unwrap(), b"");
-    let (recorded, catalog) = rows_json(pool.inner.as_ref().unwrap(), &rows).await;
+    let mut connection = pool.inner.as_ref().unwrap().acquire().await.unwrap();
+    let (recorded, catalog) = rows_json(&mut connection, &rows).await;
     assert_eq!(recorded, [json!({ "m": "happy", "v": null, "k": 1 })]);
     let oid = rows[0].columns()[1].type_info().oid().unwrap().0;
     let reason = pg_value::to_json(oid, &catalog, raw.as_bytes().unwrap()).unwrap_err();

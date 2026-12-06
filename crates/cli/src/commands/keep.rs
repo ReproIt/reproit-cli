@@ -390,11 +390,6 @@ fn app_data(mut capture: Value) -> Value {
     capture
 }
 
-#[cfg(test)]
-fn scan(value: &Value) -> Vec<String> {
-    scan_with(value, &BTreeSet::new())
-}
-
 /// Every string in `value` that looks secret. A value in `random` passes
 /// under a secret name: it is a fresh random value that `keep` made.
 fn scan_with(value: &Value, random: &BTreeSet<String>) -> Vec<String> {
@@ -494,6 +489,10 @@ mod tests {
     use reproit_record::{Body, PortChange, Ported};
 
     use super::*;
+
+    fn scan(value: &Value) -> Vec<String> {
+        scan_with(value, &BTreeSet::new())
+    }
 
     #[test]
     fn the_success_corpus_keeps_one_capture_per_signature() {

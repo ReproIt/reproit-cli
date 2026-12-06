@@ -119,7 +119,7 @@ writes bans only for crates in `Cargo.toml` and `std`.
 |---|---|---|
 | Inbound HTTP | `axum::serve`, `tokio::net::TcpListener::bind` | `reproit::serve`, `reproit::net::TcpListener::bind`, and `reproit::Layer` |
 | Outbound HTTP | `reqwest::Client::execute`, `RequestBuilder::send`, `reqwest::get`, and the `reqwest` client types | `reproit::http::Client` |
-| Database | `sqlx` pool connect and query functions, `PgArguments`, the MySQL pool types | `reproit::sqlx::PgPool`, `MySqlPool`, `query`, `query_as`, `query_scalar`, their `_with` forms, `raw_sql`, `postgres::PgArguments`, `mysql::MySqlArguments` |
+| Database | `sqlx` pool connect and query functions, `PgArguments`, the MySQL pool types, `Transaction`, `PoolConnection`, `PgConnection`, `MySqlConnection`, `Executor` | `reproit::sqlx::PgPool`, `MySqlPool`, `query`, `query_as`, `query_scalar`, their `_with` forms, `raw_sql`, `postgres::PgArguments`, `mysql::MySqlArguments`, `Transaction`, `PoolConnection`, `PgConnection`, `MySqlConnection`, `Executor` |
 | Redis | `redis::Client::open`, `redis::cmd` | `reproit::redis::Client`, `reproit::redis::cmd` |
 | Clock | `SystemTime::now`, `Instant::now`, `chrono::Utc::now`, `chrono::Local::now` | `reproit::time` |
 | Randomness | `rand::random`, `rand::rng`, `rand::thread_rng`, `getrandom::fill`, `OsRng`, `ThreadRng`, `Uuid::new_v4` | `reproit::rand`, `reproit::uuid` |
@@ -225,6 +225,30 @@ as parameters. It has `default()` and `add()`, so `init` changes only paths.
 error with `sqlx::Error::Encode` needs a manual edit, which the build after
 `init` reports.
 
+Transactions and pooled connections have the names and shapes of `sqlx`
+0.8 (`hooks/sqlx/transaction.rs`, decision 226). `pool.begin()` gives a
+`Transaction` with `commit` and `rollback`, `pool.acquire()` gives a
+`PoolConnection`, and `begin()` on a connection or a transaction opens a
+transaction or a savepoint. Each one derefs to a `PgConnection` or a
+`MySqlConnection`, so a statement runs on `&mut *tx` and `&mut *conn`, and
+app code can name `E: Executor<'e, Database = Postgres>` as in `sqlx`.
+
+- BEGIN, COMMIT, ROLLBACK, and the savepoint statements are each one
+  `Call::Database`, with the SQL that `sqlx` sends. Record, replay, and
+  seeded replay treat them as other statements.
+- A transaction that is dropped open rolls back, as in `sqlx`. The drop
+  records a ROLLBACK call at once, and `sqlx` sends the statement at the
+  next use of the connection. In replay a divergence of that call has no
+  caller, and the CLI reports it.
+- An acquire is driver work, as a connect is: it runs live and is not
+  recorded. In replay a connection has no live part.
+- In a seeded replay the Postgres statements of a transaction run live on
+  one connection of the seeded server. The rollback of a drop waits for its
+  turn on the thread of the drop, for at most `TURN_WAIT`.
+- The catalog queries of a Postgres result (`types` and `origins`) run on
+  the connection of the statement, also in a transaction, as the type
+  queries of `sqlx` do.
+
 Also in the SDK:
 
 - `reproit::init!()` embeds the revision. `init` adds it and a `build.rs`.
@@ -291,6 +315,11 @@ A new database or queue is a small adapter, not a change across the engine.
   constructor, so in replay each connection gets a socket that goes
   nowhere, and each protocol command (handshake, ping, reset, quit) ends at
   once.
+- The `sqlx` adapters run a statement on a pool or on one connection. The
+  facade (`hooks/sqlx.rs`) gives each adapter a `Target`: a pool, a
+  connection, or none in replay. A transaction is its statements (decision
+  226), so an adapter needs no transaction code, and its seed part needs
+  none either.
 - `sqlx` MySQL (decision 215, `hooks/sqlx_mysql.rs` in the Rust SDK) has
   no seed part. Each call is `Call::Database` with system `mysql` and the
   SQL with its `?` placeholders, and `CONNECT` for a pool. In a seeded

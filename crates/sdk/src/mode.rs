@@ -428,13 +428,28 @@ pub(crate) fn mark_incomplete(reason: &str) {
 }
 
 /// `effect` for calls that do not wait: the clock, randomness, the
-/// environment, and crypto.
+/// environment, crypto, and the rollback of a dropped transaction. In a
+/// seeded replay that rollback runs live, and its turn blocks this thread
+/// for at most `TURN_WAIT`.
 pub(crate) fn effect_sync(
     call: impl FnOnce() -> Call,
     live: impl FnOnce() -> Result<Value, Value>,
 ) -> Result<Value, HookError> {
     match (RUNTIME.get(), current()) {
-        (Some(Runtime::Replay(client)), context) => replay(client, context, &call()),
+        (Some(Runtime::Replay(client)), context) => {
+            let call = call();
+            if !runs_live(seeded().is_some(), &call) {
+                return replay(client, context, &call);
+            }
+            let context = context.as_deref();
+            if let Some(context) = context.filter(|_| is_ordered_state_call(&call)) {
+                let turn = client.turn(&context.id);
+                turn.map_err(|error| HookError::Diverged(error.to_string()))?;
+            }
+            let result = live();
+            report_seeded(client, context, &call, result.as_ref())?;
+            result.map_err(HookError::Failed)
+        }
         (Some(Runtime::Record(recorder)), Some(context)) if context.sampled => {
             let call = call();
             let result = live();

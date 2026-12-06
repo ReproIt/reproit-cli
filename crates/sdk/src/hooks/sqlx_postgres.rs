@@ -19,9 +19,11 @@ use reproit_wire_postgres::value as pg_value;
 use serde_json::{Value, json};
 use sqlx::Column;
 use sqlx::postgres::{PgColumn, PgConnectOptions, PgRow};
-use sqlx::{Postgres, Row};
+use sqlx::{Executor as _, Postgres, Row};
 
-use super::sqlx::{Error, Param, PoolOptions, Query, QueryArguments, QueryPool, error_json};
+use super::sqlx::{
+    Connection, Driver, Error, Param, PoolOptions, Query, QueryArguments, Run, Target, error_json,
+};
 use crate::mode::{self, Seeded};
 
 #[cfg(test)]
@@ -41,9 +43,12 @@ pub struct PgPool {
 /// Arguments for `query_with`, as `sqlx::postgres::PgArguments`.
 pub type PgArguments = QueryArguments;
 
+/// One connection of a pool, as `sqlx::postgres::PgConnection`.
+pub type PgConnection = Connection<Postgres>;
+
 /// The `sqlx::postgres` names.
 pub mod postgres {
-    pub use super::{PgArguments, PgPool, PgPoolOptions, PgQueryResult};
+    pub use super::{PgArguments, PgConnection, PgPool, PgPoolOptions, PgQueryResult};
     pub use sqlx::postgres::PgRow;
 }
 
@@ -126,12 +131,30 @@ impl PgQueryResult {
 
 type Fetched = super::sqlx::Fetched<PgRow, PgQueryResult>;
 
-impl QueryPool for PgPool {
-    type Database = Postgres;
-    type Done = PgQueryResult;
+impl PgPool {
+    pub(super) fn target(&self) -> Target<'_, Postgres> {
+        self.inner.as_ref().map_or(Target::None, Target::Pool)
+    }
+}
 
-    async fn run(&self, query: Query, want_rows: bool) -> Result<Fetched, Error> {
-        run(query, self, want_rows).await
+impl Run for &PgPool {
+    type Database = Postgres;
+
+    async fn run(self, query: Query, want_rows: bool) -> Result<Fetched, Error> {
+        run(query, self.target(), want_rows).await
+    }
+}
+
+impl Driver for Postgres {
+    type Done = PgQueryResult;
+    const SYSTEM: System = System::Postgres;
+
+    async fn run(
+        query: Query,
+        target: Target<'_, Postgres>,
+        want_rows: bool,
+    ) -> Result<Fetched, Error> {
+        run(query, target, want_rows).await
     }
 
     fn recorded_done(result: &Value) -> PgQueryResult {
@@ -142,20 +165,28 @@ impl QueryPool for PgPool {
     async fn replay_rows(result: &Value, dir: &Path) -> Result<Vec<PgRow>, String> {
         replay::rows(result, dir).await
     }
+
+    fn error_json(error: &sqlx::Error) -> Value {
+        error_json(error)
+    }
 }
 
-async fn run(query: Query, pool: &PgPool, want_rows: bool) -> Result<Fetched, Error> {
+async fn run(
+    query: Query,
+    target: Target<'_, Postgres>,
+    want_rows: bool,
+) -> Result<Fetched, Error> {
     let call = || Call::Database {
         system: System::Postgres,
         sql: query.sql.clone(),
         params: query.params.iter().map(Param::to_json).collect(),
     };
-    let live = || async {
-        let Some(inner) = &pool.inner else {
-            return Err(json!({ "code": null, "message": "pool has no connection" }));
-        };
+    let query = &query;
+    let live = move || async move {
+        let mut connection = target.connection().await?;
+        let inner = &mut *connection;
         let (rows, rows_affected) = if query.raw {
-            let done = sqlx::raw_sql(&query.sql).execute(inner).await;
+            let done = inner.execute(sqlx::raw_sql(&query.sql)).await;
             (
                 Vec::new(),
                 done.map_err(|e| error_json(&e))?.rows_affected(),
@@ -166,21 +197,21 @@ async fn run(query: Query, pool: &PgPool, want_rows: bool) -> Result<Fetched, Er
                 statement = bind(param, statement);
             }
             if want_rows {
-                let rows = statement
-                    .fetch_all(inner)
+                let rows = inner
+                    .fetch_all(statement)
                     .await
                     .map_err(|e| error_json(&e))?;
                 let count = rows.len() as u64;
                 (rows, count)
             } else {
-                let done = statement.execute(inner).await.map_err(|e| error_json(&e))?;
+                let done = inner.execute(statement).await.map_err(|e| error_json(&e))?;
                 (Vec::new(), done.rows_affected())
             }
         };
         // sqlx gives the row description only with a row, so a result
         // with no rows has no fields or origins to name.
         let columns = rows.first().map_or(&[][..], Row::columns);
-        let (json_rows, catalog) = rows_json(inner, &rows).await;
+        let (json_rows, catalog) = rows_json(&mut *inner, &rows).await;
         let mut result = json!({ "rows": json_rows, "rows_affected": rows_affected });
         if !columns.is_empty() {
             result["fields"] = columns.iter().map(field_json).collect();
@@ -207,7 +238,7 @@ fn field_json(column: &PgColumn) -> Value {
 /// A value that the codec cannot record is null, and the capture is marked
 /// incomplete with the reason: an SDK fault never changes what the app
 /// gets, which is the live rows.
-async fn rows_json(pool: &sqlx::PgPool, rows: &[PgRow]) -> (Vec<Value>, PgTypes) {
+async fn rows_json(connection: &mut sqlx::PgConnection, rows: &[PgRow]) -> (Vec<Value>, PgTypes) {
     let mut catalog = PgTypes::default();
     let columns = rows.first().map_or(&[][..], Row::columns);
     let mut failed = None;
@@ -218,8 +249,8 @@ async fn rows_json(pool: &sqlx::PgPool, rows: &[PgRow]) -> (Vec<Value>, PgTypes)
     }
     // Postgres 14 added multiranges.
     if !columns.is_empty()
-        && CATALOG.version(pool).await >= Some(140_000)
-        && let Err(reason) = catalog.add_ranges(pool).await
+        && CATALOG.version(connection).await >= Some(140_000)
+        && let Err(reason) = catalog.add_ranges(connection).await
     {
         failed.get_or_insert(reason);
     }
@@ -251,12 +282,16 @@ async fn rows_json(pool: &sqlx::PgPool, rows: &[PgRow]) -> (Vec<Value>, PgTypes)
 /// Adds `server_version_num` and `origins` to a live result. Off mode skips
 /// it. When the catalog cannot be read, the key is left out, so the result
 /// reads like one from before origins, and the app never sees the error.
-async fn add_origins(pool: &sqlx::PgPool, columns: &[PgColumn], result: &mut Value) {
+async fn add_origins(
+    connection: &mut sqlx::PgConnection,
+    columns: &[PgColumn],
+    result: &mut Value,
+) {
     if mode::mode() == mode::Mode::Off {
         return;
     }
-    let version = CATALOG.version(pool).await;
-    let origins = CATALOG.origins(pool, columns).await;
+    let version = CATALOG.version(connection).await;
+    let origins = CATALOG.origins(connection, columns).await;
     if let Value::Object(object) = result {
         if let Some(version) = version {
             object.insert("server_version_num".into(), json!(version));
@@ -277,8 +312,9 @@ const CATALOG_SQL: &str = "SELECT c.oid::int8, n.nspname::text, c.relname::text,
     WHERE c.oid = ANY($1::int8[]::oid[]) AND a.attnum > 0 AND NOT a.attisdropped";
 
 /// Table and column names by OID and column number, read live with one
-/// catalog query for each new table. This is driver work: it uses the pool
-/// directly, so it is never recorded or replayed.
+/// catalog query for each new table. This is driver work: it runs on the
+/// connection of the statement, also in a transaction, as the type queries
+/// of `sqlx` do. It is never recorded or replayed.
 #[derive(Default)]
 struct Catalog {
     tables: Mutex<HashMap<u32, Table>>,
@@ -299,16 +335,20 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(Catalog::default);
 type ColumnSource<'a> = (&'a str, Option<u32>, Option<i16>);
 
 impl Catalog {
-    async fn version(&self, pool: &sqlx::PgPool) -> Option<i64> {
+    async fn version(&self, connection: &mut sqlx::PgConnection) -> Option<i64> {
         if let Some(version) = self.version.get() {
             return Some(*version);
         }
         let sql = "SELECT current_setting('server_version_num')::int8";
-        let version: i64 = sqlx::query_scalar(sql).fetch_one(pool).await.ok()?;
+        let version: i64 = sqlx::query_scalar(sql).fetch_one(connection).await.ok()?;
         Some(*self.version.get_or_init(|| version))
     }
 
-    async fn origins(&self, pool: &sqlx::PgPool, columns: &[PgColumn]) -> Option<Vec<Value>> {
+    async fn origins(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        columns: &[PgColumn],
+    ) -> Option<Vec<Value>> {
         let sources: Vec<ColumnSource<'_>> = columns
             .iter()
             .map(|c| {
@@ -333,7 +373,7 @@ impl Catalog {
         if !missing.is_empty() {
             let rows: Vec<(i64, String, String, i16, String)> = sqlx::query_as(CATALOG_SQL)
                 .bind(missing)
-                .fetch_all(pool)
+                .fetch_all(connection)
                 .await
                 .ok()?;
             self.insert(rows);

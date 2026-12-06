@@ -834,6 +834,34 @@ mod tests {
     }
 
     #[test]
+    fn transaction_names_change_only_paths() {
+        let table = ban_table();
+        let names = [
+            ("sqlx::Transaction", "Transaction"),
+            ("sqlx::pool::PoolConnection", "PoolConnection"),
+            ("sqlx::PgConnection", "PgConnection"),
+            ("sqlx::MySqlConnection", "MySqlConnection"),
+            ("sqlx::Executor", "Executor"),
+        ];
+        for (banned, name) in names {
+            assert_eq!(table[banned], format!("reproit::sqlx::{name}"));
+        }
+        let text = "use sqlx::{Executor, Postgres, Transaction};\n\
+            async fn f(tx: &mut Transaction<'_, Postgres>) { sqlx::query(\"\").execute(&mut **tx); }\n";
+        let found = [
+            ("Executor", "reproit::sqlx::Executor"),
+            ("Transaction", "reproit::sqlx::Transaction"),
+            ("sqlx::query", "reproit::sqlx::query"),
+        ];
+        assert_eq!(
+            edited(text, &found),
+            "use sqlx::{Postgres};\nuse reproit::sqlx::Executor;\nuse reproit::sqlx::Transaction;\n\
+             async fn f(tx: &mut Transaction<'_, Postgres>) \
+             { reproit::sqlx::query(\"\").execute(&mut **tx); }\n"
+        );
+    }
+
+    #[test]
     fn mysql_names_change_only_paths_and_a_pool_keeps_its_type() {
         let table = ban_table();
         for name in ["MySqlPoolOptions", "MySqlArguments", "MySqlQueryResult"] {
