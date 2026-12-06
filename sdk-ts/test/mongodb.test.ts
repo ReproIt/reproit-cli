@@ -1,10 +1,12 @@
-// The mongodb adapter against a real server (`mongo:7` in Docker): record an
-// Express app with a planted bug, then drive the real CLI as the README
-// does. `check` gives still_fails and same, the fix gives fixed, keep keeps
-// it, and check of the kept check passes. A fix that changes a query by
-// another field than `_id` gives `incomplete (seeded)`. A fix that changes an
-// update by `_id` gives `fixed (seeded)` (decision 228). Needs
-// `cargo build -p reproit-cli` and `npm run build:native`.
+// The mongodb adapter against a real server (REPROIT_TEST_MONGODB_URL or
+// `mongo:7` in Docker, servers.ts): record an Express app with a planted
+// bug, then drive the real CLI as the README does. `check` gives
+// still_fails and same, the fix gives fixed, keep keeps it, and check of the
+// kept check passes. A fix that changes a query by another field than `_id`
+// gives `incomplete (seeded)`. A fix that changes an update by `_id` gives
+// `fixed (seeded)` (decision 228). The seeded parts are Unix only. The
+// fixtures take this run's database name prefix as their second argument.
+// Needs `cargo build -p reproit-cli` and `npm run build:native`.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -14,20 +16,21 @@ import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { BSON, Binary, Decimal128, Double, Int32, Long, MaxKey, ObjectId, Timestamp, UUID } from "mongodb";
+import { BSON, Binary, Decimal128, Double, Int32, Long, MaxKey, MongoClient, ObjectId, Timestamp, UUID } from "mongodb";
 
 import { fromJson, install, toJson } from "../src/hooks/mongodb.ts";
 import { localSink, readCapture } from "./keys.ts";
 import { projectWithApp } from "./project.ts";
+import { CLI_SEEDED_SKIP, serversMissing, startServer, type TestServer } from "./servers.ts";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
 const target = process.env.CARGO_TARGET_DIR ?? join(sdk, "..", "target");
 const cli = join(target, "debug", process.platform === "win32" ? "reproit.exe" : "reproit");
-const NAME = `reproit-mongo-test-${process.pid}`;
-const hasDocker = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
-const SKIP = hasDocker ? false : "Docker is absent, so the MongoDB test cannot run";
+const SKIP = serversMissing("mongodb");
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+let server: TestServer | undefined;
 let mongoUrl = "";
+let prefix = "";
 
 interface Effect {
   kind: string;
@@ -49,12 +52,6 @@ interface Verdict {
   seeded: boolean;
 }
 
-function docker(...args: string[]): string {
-  const result = spawnSync("docker", args, { encoding: "utf8", timeout: 300_000 });
-  if (result.status !== 0) throw new Error(`docker ${args.join(" ")}: ${result.stderr}`);
-  return result.stdout.trim();
-}
-
 async function freePort(): Promise<number> {
   return new Promise((resolve) => {
     const server = createServer().listen(0, "127.0.0.1", () => {
@@ -65,27 +62,20 @@ async function freePort(): Promise<number> {
 }
 
 before(async () => {
-  if (!hasDocker) return;
-  docker("run", "-d", "--rm", "--name", NAME, "-p", "127.0.0.1::27017", "mongo:7");
-  const port = docker("port", NAME, "27017/tcp").split("\n")[0]?.split(":").pop();
-  mongoUrl = `mongodb://127.0.0.1:${port}`;
-  for (let attempt = 0; attempt < 120; attempt += 1) {
-    const ping = spawnSync("docker", ["exec", NAME, "mongosh", "--quiet", "--eval", "db.runCommand({ping: 1}).ok"], { encoding: "utf8" });
-    if (ping.stdout.trim() === "1") return;
-    await pause(500);
-  }
-  throw new Error("mongo:7 did not start");
-});
+  if (SKIP) return;
+  server = await startServer("mongodb");
+  mongoUrl = server.url;
+  prefix = server.scope;
+}, { timeout: 900_000 });
 
-after(() => {
-  if (hasDocker) spawnSync("docker", ["rm", "-f", NAME], { stdio: "ignore" });
-});
+after(() => server?.close());
 
-/** Starts the fixture in record mode and sends each request in turn. */
+/** Starts the fixture in record mode, sends each request in turn, and waits
+ * for the captures. */
 async function record(dir: string, app: string, requests: [string, string, unknown?][]): Promise<number[]> {
   const port = await freePort();
   const env = { ...process.env, PORT: String(port), MONGO_URL: mongoUrl, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
-  const child: ChildProcess = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
+  const child: ChildProcess = spawn(process.execPath, [app, "buggy", prefix], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
   try {
     const send = async ([method, path, body]: [string, string, unknown?]): Promise<number> => {
       const init = body === undefined ? { method } : { method, body: JSON.stringify(body), headers: { "content-type": "application/json" } };
@@ -101,6 +91,9 @@ async function record(dir: string, app: string, requests: [string, string, unkno
     }
     const statuses: number[] = [];
     for (const request of requests) statuses.push(await send(request));
+    // On Windows the kill ends the app at once, so the app must store the
+    // captures first: one per request and one of the probe that found it up.
+    await stored(dir, requests.length + 1);
     return statuses;
   } finally {
     const exited = new Promise((resolve) => child.once("exit", resolve));
@@ -110,12 +103,13 @@ async function record(dir: string, app: string, requests: [string, string, unkno
 
 async function stored(dir: string, count: number): Promise<Capture[]> {
   const folder = join(dir, ".reproit", "captures");
-  for (let attempt = 0; attempt < 200; attempt += 1) {
+  for (let attempt = 0; attempt < 600; attempt += 1) {
     const files = existsSync(folder) ? readdirSync(folder).filter((f) => f.endsWith(".json")) : [];
     if (files.length >= count) return Promise.all(files.map(async (f) => JSON.parse(await readCapture(join(folder, f))) as Capture));
     await pause(50);
   }
-  throw new Error(`fewer than ${count} captures in ${folder}`);
+  const files = existsSync(folder) ? readdirSync(folder) : [];
+  throw new Error(`fewer than ${count} captures in ${folder}: ${files.join(", ")}`);
 }
 
 function reproit(dir: string, ...args: string[]): { status: number | null; stdout: string; stderr: string } {
@@ -123,10 +117,10 @@ function reproit(dir: string, ...args: string[]): { status: number | null; stdou
 }
 
 function startWith(dir: string, app: string, mode: string): void {
-  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")} ${mode}"\n${localSink}`);
+  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")} ${mode} ${prefix}"\n${localSink}`);
 }
 
-void test("mongodb: record, check, fix, keep, and check again", { skip: SKIP }, async () => {
+void test("mongodb: record, check, fix, keep, and check again", { skip: SKIP }, async (t) => {
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
   const dir = projectWithApp(["mongodb"]);
   const app = join(dir, "test", "fixtures", "shop-mongo.ts");
@@ -158,13 +152,15 @@ void test("mongodb: record, check, fix, keep, and check again", { skip: SKIP }, 
 
   // A fix that changes the query by another field than _id: the seeded
   // MongoDB can hold orders that the capture never read.
-  startWith(dir, app, "refiltered");
-  const changed = JSON.parse(reproit(dir, "check", "--json", failure.id).stdout) as Verdict[];
-  assert.equal(changed[0]?.verdict, "incomplete", changed[0]?.detail);
-  assert.equal(changed[0]?.seeded, true);
-  assert.match(changed[0]?.detail ?? "", /can read documents of shop\.orders that the capture never read/);
-  const fixChanged = reproit(dir, "fix", failure.id);
-  assert.match(fixChanged.stdout, /incomplete \(seeded\)/, fixChanged.stdout + fixChanged.stderr);
+  await t.test("a changed query by another field than _id is incomplete (seeded)", { skip: CLI_SEEDED_SKIP }, () => {
+    startWith(dir, app, "refiltered");
+    const changed = JSON.parse(reproit(dir, "check", "--json", failure.id).stdout) as Verdict[];
+    assert.equal(changed[0]?.verdict, "incomplete", changed[0]?.detail);
+    assert.equal(changed[0]?.seeded, true);
+    assert.match(changed[0]?.detail ?? "", new RegExp(`can read documents of ${prefix}shop\\.orders that the capture never read`));
+    const fixChanged = reproit(dir, "fix", failure.id);
+    assert.match(fixChanged.stdout, /incomplete \(seeded\)/, fixChanged.stdout + fixChanged.stderr);
+  });
 
   startWith(dir, app, "fixed");
   const fixed = reproit(dir, "fix", failure.id);
@@ -184,38 +180,46 @@ void test("mongodb: record, check, fix, keep, and check again", { skip: SKIP }, 
 // update, so strict replay cannot prove it. Before the fix the seeded check
 // fails again. After it, the fix is `fixed (seeded)`, keep keeps it, and
 // check of the kept check passes.
-void test("mongodb: seeded replay proves a fix that changes an update", { skip: SKIP }, async () => {
+void test("mongodb: seeded replay proves a fix that changes an update", { skip: SKIP }, async (t) => {
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
   const dir = projectWithApp(["mongodb"]);
   const app = join(dir, "test", "fixtures", "inventory-mongo.ts");
   startWith(dir, app, "buggy");
   const id = "65a1b2c3d4e5f6a7b8c9d0e2";
-  docker("exec", NAME, "mongosh", "--quiet", "--eval", `db.getSiblingDB("inventory").items.insertMany([
-    { _id: ObjectId("${id}"), sku: "MUG-1", stock: 5 },
-    { _id: ObjectId("65a1b2c3d4e5f6a7b8c9d0e3"), sku: "CUP-2", stock: 3 },
-    { _id: ObjectId("65a1b2c3d4e5f6a7b8c9d0e4"), sku: "PEN-3", stock: 9 }])`);
+  const client = new MongoClient(mongoUrl, { serverSelectionTimeoutMS: 30_000 });
+  try {
+    await client.db(`${prefix}inventory`).collection("items").insertMany([
+      { _id: new ObjectId(id), sku: "MUG-1", stock: 5 },
+      { _id: new ObjectId("65a1b2c3d4e5f6a7b8c9d0e3"), sku: "CUP-2", stock: 3 },
+      { _id: new ObjectId("65a1b2c3d4e5f6a7b8c9d0e4"), sku: "PEN-3", stock: 9 },
+    ]);
+  } finally {
+    await client.close();
+  }
   const statuses = await record(dir, app, [["GET", "/items"], ["POST", `/reserve/${id}`, { quantity: 2 }]]);
   assert.deepEqual(statuses, [200, 500]);
   const captures = await stored(dir, 3);
   const failure = captures.find((c) => c.label === "failure");
   assert.ok(failure, "no failure capture");
-  const run = (...args: string[]): { status: number | null; out: string } => {
-    const result = reproit(dir, ...args);
-    return { status: result.status, out: result.stdout + result.stderr };
-  };
-  const before = run("check", "--seeded", failure.id);
-  assert.match(before.out, /still_fails \(seeded\)/, before.out);
+  await t.test("the seeded check fails before the fix and proves the fix", { skip: CLI_SEEDED_SKIP }, () => {
+    const run = (...args: string[]): { status: number | null; out: string } => {
+      const result = reproit(dir, ...args);
+      return { status: result.status, out: result.stdout + result.stderr };
+    };
+    const before = run("check", "--seeded", failure.id);
+    assert.match(before.out, /still_fails \(seeded\)/, before.out);
 
-  startWith(dir, app, "fixed");
-  const [fixed] = JSON.parse(reproit(dir, "check", "--json", failure.id).stdout || "[]") as Verdict[];
-  assert.equal(fixed?.verdict, "fixed", fixed?.detail);
-  assert.equal(fixed.seeded, true);
-  const kept = run("keep", failure.id);
-  assert.equal(kept.status, 0, kept.out);
-  assert.match(kept.out, /fixed \(seeded\)/);
-  const checked = run("check");
-  assert.equal(checked.status, 0, checked.out);
-  assert.match(checked.out, /fixed \(seeded\)/);
+    startWith(dir, app, "fixed");
+    const [fixed] = JSON.parse(reproit(dir, "check", "--json", failure.id).stdout || "[]") as Verdict[];
+    assert.equal(fixed?.verdict, "fixed", fixed?.detail);
+    assert.equal(fixed.seeded, true);
+    const kept = run("keep", failure.id);
+    assert.equal(kept.status, 0, kept.out);
+    assert.match(kept.out, /fixed \(seeded\)/);
+    const checked = run("check");
+    assert.equal(checked.status, 0, checked.out);
+    assert.match(checked.out, /fixed \(seeded\)/);
+  });
 });
 
 // The value form needs the driver's BSON classes, which install finds. The

@@ -44,7 +44,7 @@ function filesUnder(dir: string): string[] {
   });
 }
 
-void test("a segfault in the turn of a request's begin record gives a crash capture, and no file holds its secrets", { skip: process.platform === "win32" }, async () => {
+void test("a segfault in the turn of a request's begin record gives a crash capture, and no file holds its secrets", { skip: process.platform === "win32" && "Unix only: Windows has no SIGSEGV handler, so the addon drains the staging buffer once per turn (decision 232)" }, async () => {
   const dir = tempDir("reproit-segfault-");
   symlinkSync(join(here, "..", "node_modules"), join(dir, "node_modules"), "junction");
   writeFileSync(join(dir, "reproit.toml"), localConfig);

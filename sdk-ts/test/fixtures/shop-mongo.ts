@@ -2,7 +2,9 @@
 // other driver calls, and the answer shows the JS types that the driver
 // gave, so `same` in replay proves that the types came back. The planted
 // bug: an order with no coupon fails the total. `fixed` in argv fixes it,
-// and `refiltered` changes the query of the total instead.
+// and `refiltered` changes the query of the total instead. The second
+// argument is a prefix of the database name, so runs on one server do not
+// share data.
 import "../../src/register.ts";
 import * as reproit from "../../src/index.ts";
 import express from "express";
@@ -11,7 +13,7 @@ import { Binary, Decimal128, Double, Int32, Long, MongoClient, MongoServerError,
 const mode = process.argv[2] ?? "";
 const client = new MongoClient(process.env.MONGO_URL ?? "mongodb://127.0.0.1:27017");
 await client.connect();
-const db = client.db("shop");
+const db = client.db(`${process.argv[3] ?? ""}shop`);
 const orders = db.collection("orders");
 const users = db.collection("users");
 const kinds = db.collection("kinds");

@@ -1,7 +1,9 @@
 // Seeded replay on the SDK side (decisions 93 and 94): column origins and
 // spans in record mode, live database and cache calls in seeded replay, and
-// operations that run at the same time. Postgres and Redis run in Docker,
-// and the test skips them only when Docker is absent. The replay server is
+// operations that run at the same time. Postgres and Redis come from
+// REPROIT_TEST_POSTGRES_URL and REPROIT_TEST_REDIS_URL or from Docker
+// (servers.ts), and the tests skip only when neither is there. Each part
+// that needs seeded replay is Unix only (decision 97). The replay server is
 // the engine's `ReplayServer` in a test-only binary
 // (`sdk-ts/native/examples/replay_server.rs`). Needs `npm run build:native`.
 import assert from "node:assert/strict";
@@ -9,11 +11,12 @@ import { type ChildProcess, spawn, spawnSync, type SpawnSyncReturns } from "node
 import { existsSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Server } from "node:net";
 import { dirname, join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { localConfig, localSink, readCapture, readJournal } from "./keys.ts";
 import { projectWithApp, tempDir } from "./project.ts";
+import { CLI_SEEDED_SKIP, pgQuery, serversMissing, SOCKET_SKIP, startServer, type TestServer } from "./servers.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..");
@@ -27,8 +30,10 @@ const REQUEST_MS = 30_000;
 const SERVER_READY_MS = 10_000;
 const REPLAY_MS = 120_000;
 const CLI_MS = 300_000;
-const DOCKER_MS = 600_000;
 const TEST_MS = 900_000;
+// A copied app on Windows can take 30 s to answer. The tests try 600
+// times, 100 ms apart, and TEST_MS limits each test.
+const START_ATTEMPTS = 600;
 
 /** A call in the record format: `{kind, call}`. */
 interface Call {
@@ -98,7 +103,7 @@ async function recordApp(dir: string, fixture: string, env: Record<string, strin
   const port = await freePort();
   const fullEnv = { ...process.env, ...env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
   const child = spawn(process.execPath, [join(here, "fixtures", fixture)], { cwd: dir, env: fullEnv, stdio: "inherit" });
-  for (let attempt = 0; attempt < 100; attempt += 1) {
+  for (let attempt = 0; attempt < START_ATTEMPTS; attempt += 1) {
     try {
       await request(port, probe);
       return { child, port };
@@ -223,47 +228,23 @@ void test("operations started together run at the same time, with spans", { time
   assert.equal(replayed.divergence, null);
 });
 
-// Seeded replay against Postgres and Redis in Docker.
+// Seeded replay against Postgres and Redis: REPROIT_TEST_POSTGRES_URL and
+// REPROIT_TEST_REDIS_URL, or Docker containers (servers.ts).
 
-const NAME = `reproit-sdk-test-${process.pid}`;
-const hasDocker = spawnSync("docker", ["info"], { stdio: "ignore", timeout: 30_000 }).status === 0;
-const SKIP = hasDocker ? false : "Docker is absent, so the Postgres and Redis tests cannot run";
-let pgPort = 0;
-let redisPort = 0;
+const SKIP = serversMissing("postgres", "redis");
+let pg: TestServer | undefined;
+let redis: TestServer | undefined;
+let databaseUrl = "";
+let redisUrl = "";
 let storeDir = "";
 let stored: Capture[] = [];
 
-function docker(...args: string[]): string {
-  const result = spawnSync("docker", args, { encoding: "utf8", timeout: DOCKER_MS });
-  if (result.status !== 0) throw new Error(`docker ${args.join(" ")}: ${result.error?.message ?? result.stderr}`);
-  return result.stdout.trim();
-}
-
-function published(container: string, port: number): number {
-  return Number(docker("port", container, `${port}/tcp`).split("\n")[0]?.split(":").pop());
-}
-
-async function startServices(): Promise<void> {
-  docker("run", "-d", "--rm", "--name", `${NAME}-pg`, "-e", "POSTGRES_USER=reproit", "-e", "POSTGRES_DB=reproit",
-    "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-p", "127.0.0.1::5432", "postgres:17-alpine");
-  docker("run", "-d", "--rm", "--name", `${NAME}-redis`, "-p", "127.0.0.1::6379", "redis:7-alpine");
-  pgPort = published(`${NAME}-pg`, 5432);
-  redisPort = published(`${NAME}-redis`, 6379);
-  // The image restarts the server after its init scripts. A TCP check
-  // passes only after the final start.
-  for (let attempt = 0; attempt < 120; attempt += 1) {
-    if (spawnSync("docker", ["exec", `${NAME}-pg`, "pg_isready", "-h", "127.0.0.1", "-U", "reproit"], { timeout: 10_000 }).status === 0) return;
-    await pause(250);
-  }
-  throw new Error("Postgres did not start");
-}
-
-/** Relays a Unix socket to a TCP port, as the CLI does for the sandbox. */
-function relay(path: string, port: number): { server: Server; connections: () => number } {
+/** Relays a Unix socket to a TCP server, as the CLI does for the sandbox. */
+function relay(path: string, to: TestServer): { server: Server; connections: () => number } {
   let count = 0;
   const listener = createServer((socket) => {
     count += 1;
-    const upstream = connect(port, "127.0.0.1");
+    const upstream = connect(to.port, to.host);
     socket.pipe(upstream).pipe(socket);
     upstream.on("error", () => socket.destroy());
     socket.on("error", () => upstream.destroy());
@@ -271,11 +252,26 @@ function relay(path: string, port: number): { server: Server; connections: () =>
   return { server: listener, connections: () => count };
 }
 
+/** Skips `t` and returns true when the app cannot use these servers as its
+ * seeded servers. The SDK connects to a seeded Postgres as `reproit` with no
+ * password, and to logical database 0 of a seeded Redis with no password. */
+function notSeedable(t: TestContext): boolean {
+  if (!pg || !redis) return false;
+  const postgres = new URL(pg.url);
+  const cache = new URL(redis.url);
+  if (postgres.username === "reproit" && !postgres.password && !cache.password && redis.scope === "0") return false;
+  t.skip("the SDK reaches a seeded server as Postgres user reproit and Redis database 0 with no password, which these servers do not give");
+  return true;
+}
+
 before(async () => {
-  if (!hasDocker) return;
-  await startServices();
+  if (SKIP) return;
+  pg = await startServer("postgres");
+  redis = await startServer("redis");
+  databaseUrl = pg.url;
+  redisUrl = redis.url;
   storeDir = appDir("store");
-  const env = { DATABASE_URL: `postgres://reproit@127.0.0.1:${pgPort}/reproit`, REDIS_URL: `redis://127.0.0.1:${redisPort}` };
+  const env = { DATABASE_URL: databaseUrl, REDIS_URL: redisUrl };
   const { child, port } = await recordApp(storeDir, "store.ts", env, "/count");
   try {
     for (const path of ["/todo/1", "/join", "/array"]) assert.equal((await request(port, path)).status, 200);
@@ -285,9 +281,9 @@ before(async () => {
   }
 }, { timeout: TEST_MS });
 
-after(() => {
-  if (!hasDocker) return;
-  spawnSync("docker", ["rm", "-f", `${NAME}-pg`, `${NAME}-redis`], { stdio: "ignore", timeout: DOCKER_MS });
+after(async () => {
+  await pg?.close();
+  await redis?.close();
 });
 
 void test("pg results record the table and column of each field", { skip: SKIP, timeout: TEST_MS }, () => {
@@ -313,17 +309,19 @@ void test("pg results record the table and column of each field", { skip: SKIP, 
   assert.ok(!all.includes("pg_catalog"), "the catalog query was recorded");
 });
 
-void test("seeded replay runs database and cache calls live", { skip: SKIP, timeout: TEST_MS }, async () => {
+void test("seeded replay runs database and cache calls live", { skip: SKIP || SOCKET_SKIP, timeout: TEST_MS }, async (t) => {
+  assert.ok(pg && redis, "the servers did not start");
+  if (notSeedable(t)) return;
   const capture = captureOf(stored, "GET /todo/:id");
   const dir = tempDir("reproit-seeded-");
-  const postgres = relay(join(dir, ".s.PGSQL.5432"), pgPort);
-  const redis = relay(join(dir, "redis.sock"), redisPort);
+  const postgres = relay(join(dir, ".s.PGSQL.5432"), pg);
+  const redisRelay = relay(join(dir, "redis.sock"), redis);
   try {
-    const env = { REPROIT_SEEDED_POSTGRES: dir, REPROIT_SEEDED_DATABASE: "reproit", REPROIT_SEEDED_REDIS: join(dir, "redis.sock") };
+    const env = { REPROIT_SEEDED_POSTGRES: dir, REPROIT_SEEDED_DATABASE: pg.scope, REPROIT_SEEDED_REDIS: join(dir, "redis.sock") };
     const replayed = await replay(storeDir, "store.ts", await opened(storeDir, dir, (found) => found.target.id === capture.target.id), "serial", env);
     assert.equal(replayed.divergence, null);
     assert.equal(replayed.outcomes.at(-1)?.status, 200);
-    assert.ok(postgres.connections() > 0 && redis.connections() > 0, "the app used the seeded sockets");
+    assert.ok(postgres.connections() > 0 && redisRelay.connections() > 0, "the app used the seeded sockets");
     const target = replayed.seeded.filter((call) => call.operation_id === capture.target.id);
     const query = target.find((call) => call.call.kind === "database");
     assert.ok(query?.result.ok, "the query arrived as a seeded call");
@@ -337,7 +335,7 @@ void test("seeded replay runs database and cache calls live", { skip: SKIP, time
     assert.ok(replayed.seeded.some((call) => call.operation_id === "startup" && call.call.call.sql?.startsWith("CREATE TABLE")));
   } finally {
     postgres.server.close();
-    redis.server.close();
+    redisRelay.server.close();
   }
 });
 
@@ -354,13 +352,13 @@ void test("replayed pg rows keep their column order", { skip: SKIP, timeout: TES
   const port = await freePort();
   const env = {
     ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record",
-    DATABASE_URL: `postgres://reproit@127.0.0.1:${pgPort}/reproit`, REDIS_URL: `redis://127.0.0.1:${redisPort}`,
+    DATABASE_URL: databaseUrl, REDIS_URL: redisUrl,
   };
   const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
   let ids: string[] = [];
   try {
     let statuses: number[] = [];
-    for (let attempt = 0; attempt < 100 && statuses.length === 0; attempt += 1) {
+    for (let attempt = 0; attempt < START_ATTEMPTS && statuses.length === 0; attempt += 1) {
       try {
         for (const path of ["/products/1", "/products/2"]) statuses.push((await request(port, path)).status);
       } catch {
@@ -387,9 +385,9 @@ void test("replayed pg rows keep their column order", { skip: SKIP, timeout: TES
 // not ask for its turn, and each wait stalled. Here the six operations run
 // at the same time, and the recorded order is the reverse of the start
 // order, so the first five wait for one that starts later.
-void test("seeded turns do not use up the libuv pool", { skip: SKIP, timeout: TEST_MS }, async () => {
+void test("seeded turns do not use up the libuv pool", { skip: SKIP, timeout: TEST_MS }, async (t) => {
   const dir = appDir("turns");
-  const env = { REDIS_URL: `redis://127.0.0.1:${redisPort}` };
+  const env = { REDIS_URL: redisUrl };
   const { child, port } = await recordApp(dir, "turns.ts", env, "/nothing");
   const names = ["a", "b", "c", "d", "e", "f"];
   try {
@@ -407,20 +405,24 @@ void test("seeded turns do not use up the libuv pool", { skip: SKIP, timeout: TE
     for (const effect of op.effects) if (effect.kind === "cache") effect.at_us = 50_000 - index;
   });
   writeFileSync(path, JSON.stringify(capture));
-  const postgres = relay(join(dir, ".s.PGSQL.5432"), pgPort);
-  const redis = relay(join(dir, "redis.sock"), redisPort);
-  try {
-    const seededEnv = { REPROIT_SEEDED_POSTGRES: dir, REPROIT_SEEDED_DATABASE: "reproit", REPROIT_SEEDED_REDIS: join(dir, "redis.sock") };
-    const replayed = await replay(dir, "turns.ts", path, "together", seededEnv);
-    assert.equal(replayed.divergence, null);
-    assert.equal(replayed.stalled, null, "a turn waited for the full limit");
-    const order = replayed.seeded.filter((call) => call.call.kind === "cache" && call.operation_id !== "startup");
-    const expected = [...routes].reverse().map((op) => op.id);
-    assert.deepEqual(order.map((call) => call.operation_id), expected);
-  } finally {
-    postgres.server.close();
-    redis.server.close();
-  }
+  await t.test("the seeded replay runs the turns in the recorded order", { skip: SOCKET_SKIP }, async (sub) => {
+    assert.ok(pg && redis, "the servers did not start");
+    if (notSeedable(sub)) return;
+    const postgres = relay(join(dir, ".s.PGSQL.5432"), pg);
+    const redisRelay = relay(join(dir, "redis.sock"), redis);
+    try {
+      const seededEnv = { REPROIT_SEEDED_POSTGRES: dir, REPROIT_SEEDED_DATABASE: pg.scope, REPROIT_SEEDED_REDIS: join(dir, "redis.sock") };
+      const replayed = await replay(dir, "turns.ts", path, "together", seededEnv);
+      assert.equal(replayed.divergence, null);
+      assert.equal(replayed.stalled, null, "a turn waited for the full limit");
+      const order = replayed.seeded.filter((call) => call.call.kind === "cache" && call.operation_id !== "startup");
+      const expected = [...routes].reverse().map((op) => op.id);
+      assert.deepEqual(order.map((call) => call.operation_id), expected);
+    } finally {
+      postgres.server.close();
+      redisRelay.server.close();
+    }
+  });
 });
 
 // Trial 9: on the code that recorded a race, `check --seeded` must give
@@ -428,7 +430,7 @@ void test("seeded turns do not use up the libuv pool", { skip: SKIP, timeout: TE
 // loaded host the replies came out of the database order, and the race did
 // not occur in any of the 20 runs until the runs learned the order
 // (decision 178).
-void test("seeded replay of a recorded race still fails", { skip: SKIP, timeout: TEST_MS }, async () => {
+void test("seeded replay of a recorded race still fails", { skip: SKIP, timeout: TEST_MS }, async (t) => {
   const cli = join(target, "debug", `reproit${exe}`);
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
   const dir = projectWithApp(["pg", "redis"]);
@@ -437,12 +439,12 @@ void test("seeded replay of a recorded race still fails", { skip: SKIP, timeout:
   const port = await freePort();
   const env = {
     ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record",
-    DATABASE_URL: `postgres://reproit@127.0.0.1:${pgPort}/reproit`, REDIS_URL: `redis://127.0.0.1:${redisPort}`,
+    DATABASE_URL: databaseUrl, REDIS_URL: redisUrl,
   };
   const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
   let failure = "";
   try {
-    for (let attempt = 0; attempt < 100; attempt += 1) {
+    for (let attempt = 0; attempt < START_ATTEMPTS; attempt += 1) {
       try {
         await request(port, "/ready");
         break;
@@ -469,10 +471,12 @@ void test("seeded replay of a recorded race still fails", { skip: SKIP, timeout:
   } finally {
     child.kill();
   }
-  const result = runCli(cli, dir, ["check", "--seeded", "--json", failure]);
-  const [verdict] = JSON.parse(result.stdout) as { verdict: string; seeded: boolean; detail: string }[];
-  assert.equal(verdict?.verdict, "still_fails", result.stdout + result.stderr);
-  assert.equal(verdict.seeded, true);
+  await t.test("the seeded check gives still_fails", { skip: CLI_SEEDED_SKIP }, () => {
+    const result = runCli(cli, dir, ["check", "--seeded", "--json", failure]);
+    const [verdict] = JSON.parse(result.stdout) as { verdict: string; seeded: boolean; detail: string }[];
+    assert.equal(verdict?.verdict, "still_fails", result.stdout + result.stderr);
+    assert.equal(verdict.seeded, true);
+  });
 });
 
 // Adoption trial 11: with a `$.name` rule, the name of a pg row was masked,
@@ -481,7 +485,7 @@ void test("seeded replay of a recorded race still fails", { skip: SKIP, timeout:
 // recording, and `check` gave `incomplete (seeded)` on the code that
 // recorded the failure. The rule now masks the value inside JSON text too,
 // with the bytes that `JSON.stringify` of the masked row gives.
-void test("a field rule masks a value inside cached JSON text, and replay stays exact", { skip: SKIP, timeout: TEST_MS }, async () => {
+void test("a field rule masks a value inside cached JSON text, and replay stays exact", { skip: SKIP, timeout: TEST_MS }, async (t) => {
   const cli = join(target, "debug", `reproit${exe}`);
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
   const dir = projectWithApp(["pg", "redis"]);
@@ -491,14 +495,14 @@ void test("a field rule masks a value inside cached JSON text, and replay stays 
   const port = await freePort();
   const env = {
     ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record",
-    DATABASE_URL: `postgres://reproit@127.0.0.1:${pgPort}/reproit`, REDIS_URL: `redis://127.0.0.1:${redisPort}`,
+    DATABASE_URL: databaseUrl, REDIS_URL: redisUrl,
   };
   const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
   const folder = join(dir, ".reproit", "captures");
   let failure = "";
   try {
     let statuses: number[] = [];
-    for (let attempt = 0; attempt < 100 && statuses.length === 0; attempt += 1) {
+    for (let attempt = 0; attempt < START_ATTEMPTS && statuses.length === 0; attempt += 1) {
       try {
         for (const path of ["/mugs/1", "/mugs/1/label"]) statuses.push((await request(port, path)).status);
       } catch {
@@ -535,10 +539,14 @@ void test("a field rule masks a value inside cached JSON text, and replay stays 
     return `${verdict.verdict} ${verdict.seeded ? "seeded" : "plain"}`;
   };
   assert.equal(check(), "still_fails plain");
-  assert.equal(check("--seeded"), "still_fails seeded");
+  await t.test("the seeded check gives still_fails before the fix", { skip: CLI_SEEDED_SKIP }, () => {
+    assert.equal(check("--seeded"), "still_fails seeded");
+  });
   writeFileSync(join(dir, "fixed"), "");
   assert.equal(check(), "fixed plain");
-  assert.equal(check("--seeded"), "fixed seeded");
+  await t.test("the seeded check gives fixed after the fix", { skip: CLI_SEEDED_SKIP }, () => {
+    assert.equal(check("--seeded"), "fixed seeded");
+  });
 });
 
 // Adoption trial 12 (Fastify and pg): the app reads the price by the primary
@@ -548,7 +556,7 @@ void test("a field rule masks a value inside cached JSON text, and replay stays 
 // the fix. The key now comes from the parameter that `sku = $1` binds. The
 // fix adds an outbound call, which takes an answer, and changes the INSERT,
 // which moves replay to seeded mode.
-void test("a read by a key that it does not select is seeded, and the fix is proven", { skip: SKIP, timeout: TEST_MS }, async () => {
+void test("a read by a key that it does not select is seeded, and the fix is proven", { skip: SKIP, timeout: TEST_MS }, async (t) => {
   const cli = join(target, "debug", `reproit${exe}`);
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
   const dir = projectWithApp(["pg"]);
@@ -557,13 +565,13 @@ void test("a read by a key that it does not select is seeded, and the fix is pro
   const port = await freePort();
   const env = {
     ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record",
-    DATABASE_URL: `postgres://reproit@127.0.0.1:${pgPort}/reproit`,
+    DATABASE_URL: databaseUrl,
   };
   const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
   const folder = join(dir, ".reproit", "captures");
   let failure = "";
   try {
-    for (let attempt = 0; attempt < 100; attempt += 1) {
+    for (let attempt = 0; attempt < START_ATTEMPTS; attempt += 1) {
       try {
         await request(port, "/ready");
         break;
@@ -572,8 +580,7 @@ void test("a read by a key that it does not select is seeded, and the fix is pro
       }
     }
     // The row comes from outside the app, as in production.
-    docker("exec", `${NAME}-pg`, "psql", "-U", "reproit", "-d", "reproit", "-c",
-      "INSERT INTO catalog VALUES ('MUG-1', 'Mug', 1200) ON CONFLICT DO NOTHING");
+    await pgQuery(databaseUrl, "INSERT INTO catalog VALUES ('MUG-1', 'Mug', 1200) ON CONFLICT DO NOTHING");
     const body = JSON.stringify({ sku: "MUG-1", qty: 2 });
     const headers = { "content-type": "application/json" };
     const status = (await request(port, "/orders", { method: "POST", headers, body })).status;
@@ -591,27 +598,29 @@ void test("a read by a key that it does not select is seeded, and the fix is pro
     const result = runCli(cli, dir, args);
     return { status: result.status, out: result.stdout + result.stderr };
   };
-  // Before the fix, the seeded check fails again with the recorded error.
-  const before = run("check", "--seeded", failure);
-  assert.match(before.out, /still_fails \(seeded\)/, before.out);
-  writeFileSync(join(dir, "fixed"), "");
-  // The fix makes an outbound call that the capture does not hold.
-  const stopped = runCli(cli, dir, ["check", "--json", failure]);
-  const shown = stopped.stdout + stopped.stderr;
-  type Stopped = { verdict: string; stopped_at?: { kind: string; call_key: string } };
-  const [verdict] = JSON.parse(stopped.stdout || "[]") as Stopped[];
-  assert.equal(verdict?.verdict, "diverged", shown);
-  assert.ok(verdict.stopped_at?.kind === "http", shown);
-  const answer = join(dir, "rate.json");
-  const rate = { ok: { status: 200, headers: [], body: { encoding: "json", value: { basis_points: 800 } } } };
-  writeFileSync(answer, JSON.stringify(rate));
-  const ported = run("keep", failure, "--answer", verdict.stopped_at.call_key, answer);
-  assert.equal(ported.status, 0, ported.out);
-  const fixed = /fixed \(seeded, 1 answered call: GET (http:\/\/)?tax\.test\/rate/;
-  assert.match(ported.out, fixed);
-  const kept = run("check");
-  assert.equal(kept.status, 0, kept.out);
-  assert.match(kept.out, fixed);
+  await t.test("the seeded check fails before the fix and proves the fix with an answer", { skip: CLI_SEEDED_SKIP }, () => {
+    // Before the fix, the seeded check fails again with the recorded error.
+    const before = run("check", "--seeded", failure);
+    assert.match(before.out, /still_fails \(seeded\)/, before.out);
+    writeFileSync(join(dir, "fixed"), "");
+    // The fix makes an outbound call that the capture does not hold.
+    const stopped = runCli(cli, dir, ["check", "--json", failure]);
+    const shown = stopped.stdout + stopped.stderr;
+    type Stopped = { verdict: string; stopped_at?: { kind: string; call_key: string } };
+    const [verdict] = JSON.parse(stopped.stdout || "[]") as Stopped[];
+    assert.equal(verdict?.verdict, "diverged", shown);
+    assert.ok(verdict.stopped_at?.kind === "http", shown);
+    const answer = join(dir, "rate.json");
+    const rate = { ok: { status: 200, headers: [], body: { encoding: "json", value: { basis_points: 800 } } } };
+    writeFileSync(answer, JSON.stringify(rate));
+    const ported = run("keep", failure, "--answer", verdict.stopped_at.call_key, answer);
+    assert.equal(ported.status, 0, ported.out);
+    const fixed = /fixed \(seeded, 1 answered call: GET (http:\/\/)?tax\.test\/rate/;
+    assert.match(ported.out, fixed);
+    const kept = run("check");
+    assert.equal(kept.status, 0, kept.out);
+    assert.match(kept.out, fixed);
+  });
 });
 
 // Adoption trial 13 (Fastify and pg): a long-running process served an
@@ -619,7 +628,7 @@ void test("a read by a key that it does not select is seeded, and the fix is pro
 // app read `WHERE id = $1` with null. Seeded replay said `incomplete`,
 // because no seeded row had that key, although `id = NULL` matches no row.
 // So the fix could not be proven from the real capture (decision 186).
-void test("a prefix read by a null key does not make seeded replay incomplete", { skip: SKIP, timeout: TEST_MS }, async () => {
+void test("a prefix read by a null key does not make seeded replay incomplete", { skip: SKIP, timeout: TEST_MS }, async (t) => {
   const cli = join(target, "debug", `reproit${exe}`);
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
   const dir = projectWithApp(["pg"]);
@@ -628,13 +637,13 @@ void test("a prefix read by a null key does not make seeded replay incomplete", 
   const port = await freePort();
   const env = {
     ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record",
-    DATABASE_URL: `postgres://reproit@127.0.0.1:${pgPort}/reproit`,
+    DATABASE_URL: databaseUrl,
   };
   const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
   const folder = join(dir, ".reproit", "captures");
   let failure = "";
   try {
-    for (let attempt = 0; attempt < 100; attempt += 1) {
+    for (let attempt = 0; attempt < START_ATTEMPTS; attempt += 1) {
       try {
         await request(port, "/ready");
         break;
@@ -643,8 +652,7 @@ void test("a prefix read by a null key does not make seeded replay incomplete", 
       }
     }
     // The member comes from outside the app, as in production.
-    docker("exec", `${NAME}-pg`, "psql", "-U", "reproit", "-d", "reproit", "-c",
-      "INSERT INTO members VALUES (1, 'Ann') ON CONFLICT DO NOTHING");
+    await pgQuery(databaseUrl, "INSERT INTO members VALUES (1, 'Ann') ON CONFLICT DO NOTHING");
     assert.equal((await request(port, "/members/does-not-matter")).status, 404);
     const body = JSON.stringify({ member_id: 1, cents: 1200, currency: "SEK" });
     const headers = { "content-type": "application/json" };
@@ -668,10 +676,12 @@ void test("a prefix read by a null key does not make seeded replay incomplete", 
     const result = runCli(cli, dir, args);
     return { status: result.status, out: result.stdout + result.stderr };
   };
-  const before = run("check", "--seeded", failure);
-  assert.match(before.out, /still_fails \(seeded\)/, before.out);
-  writeFileSync(join(dir, "fixed"), "");
-  const after = run("check", failure);
-  assert.equal(after.status, 0, after.out);
-  assert.match(after.out, /ok {3}fixed \(seeded\)/, after.out);
+  await t.test("the seeded check fails before the fix and proves the fix", { skip: CLI_SEEDED_SKIP }, () => {
+    const before = run("check", "--seeded", failure);
+    assert.match(before.out, /still_fails \(seeded\)/, before.out);
+    writeFileSync(join(dir, "fixed"), "");
+    const after = run("check", failure);
+    assert.equal(after.status, 0, after.out);
+    assert.match(after.out, /ok {3}fixed \(seeded\)/, after.out);
+  });
 });

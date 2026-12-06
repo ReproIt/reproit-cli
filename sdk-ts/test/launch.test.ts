@@ -7,7 +7,7 @@ import { test } from "node:test";
 // A URL, not a path: Node.js does not import a bare Windows path such as `C:\...`.
 const launchModule = new URL("../src/launch.ts", import.meta.url).href;
 const MISSING = "the package @reproit/sdk-test is not installed.";
-const unix = { skip: process.platform === "win32" };
+const unix = { skip: process.platform === "win32" && "Unix only: Windows has no POSIX signals to end or reach a child" };
 
 /** Node arguments that run the launcher with ARGS. With CLI set, the CLI is
  * that program, else it is missing. */

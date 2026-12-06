@@ -3,8 +3,9 @@
 // email. The unchanged app replays each capture as `same`, and the captures,
 // the journal, and the spool hold no raw email, token, password hash, reset
 // token, custom auth header, or query token. Only `$.email` is configured:
-// the secret names are redacted by default. Postgres runs in Docker, and the
-// test skips only when Docker is absent. Needs `npm run build:native`. A
+// the secret names are redacted by default. Postgres is
+// REPROIT_TEST_POSTGRES_URL or a Docker container (servers.ts), and the test
+// skips only when neither is there. Needs `npm run build:native`. A
 // second test signs up with a bcrypt hash and a generated reset code bound
 // as positional INSERT parameters, then logs in.
 import assert from "node:assert/strict";
@@ -18,6 +19,7 @@ import { fileURLToPath } from "node:url";
 
 import { localSink, readCapture, readJournal, readSpooled, sinkKey } from "./keys.ts";
 import { projectWithApp } from "./project.ts";
+import { pgQuery, serversMissing, startServer, type TestServer } from "./servers.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const exe = process.platform === "win32" ? "reproit.exe" : "reproit";
@@ -29,18 +31,11 @@ const RESET_TOKEN = "rst_live_SECRET42";
 const SESSION = "sess_SECRET_777";
 const JWT_SECRET = "jwt-key-SECRET-5150";
 const RULES = '[redact]\nfields = ["$.email"]\n';
-const NAME = `reproit-redaction-test-${process.pid}`;
-const hasDocker = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
-const SKIP = hasDocker ? false : "Docker is absent, so the Postgres test cannot run";
+const SKIP = serversMissing("postgres");
+let server: TestServer | undefined;
 let databaseUrl = "";
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-function docker(...args: string[]): string {
-  const result = spawnSync("docker", args, { encoding: "utf8" });
-  if (result.status !== 0) throw new Error(`docker ${args.join(" ")}: ${result.stderr}`);
-  return result.stdout.trim();
-}
 
 async function freePort(): Promise<number> {
   return new Promise((resolve) => {
@@ -60,26 +55,16 @@ function files(dir: string): string[] {
 }
 
 before(async () => {
-  if (!hasDocker) return;
-  docker("run", "-d", "--rm", "--name", NAME, "-e", "POSTGRES_USER=reproit", "-e", "POSTGRES_DB=reproit",
-    "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-p", "127.0.0.1::5432", "postgres:17-alpine");
-  const port = Number(docker("port", NAME, "5432/tcp").split("\n")[0]?.split(":").pop());
-  databaseUrl = `postgres://reproit@127.0.0.1:${port}/reproit`;
-  // The image restarts the server after its init scripts. A TCP check
-  // passes only after the final start.
-  for (let attempt = 0; attempt < 120; attempt += 1) {
-    if (spawnSync("docker", ["exec", NAME, "pg_isready", "-h", "127.0.0.1", "-U", "reproit"]).status === 0) break;
-    await pause(250);
-  }
+  if (SKIP) return;
+  server = await startServer("postgres");
+  databaseUrl = server.url;
   const sql = `CREATE TABLE users (id int PRIMARY KEY, email text, password_hash text, reset_token text);
     INSERT INTO users VALUES (1, '${EMAIL}', '${PASSWORD_HASH}', '${RESET_TOKEN}');
     CREATE TABLE accounts (id serial PRIMARY KEY, email text, password_hash text, reset_code text);`;
-  docker("exec", NAME, "psql", "-h", "127.0.0.1", "-U", "reproit", "-v", "ON_ERROR_STOP=1", "-c", sql);
-});
+  await pgQuery(databaseUrl, sql);
+}, { timeout: 900_000 });
 
-after(() => {
-  if (hasDocker) spawnSync("docker", ["rm", "-f", NAME], { stdio: "ignore" });
-});
+after(() => server?.close());
 
 const SPOOL_SINK = `[sink]\nurl = "reproit.toml"\n${sinkKey}`;
 
@@ -207,11 +192,10 @@ async function recordSignup(dir: string, sink: string): Promise<void> {
 }
 
 /** The stored password hashes and reset codes. */
-function storedSecrets(): string[] {
-  const out = docker("exec", NAME, "psql", "-h", "127.0.0.1", "-U", "reproit", "-At", "-c",
-    "SELECT password_hash, reset_code FROM accounts");
-  const secrets = out.split("\n").flatMap((line) => line.split("|"));
-  assert.ok(secrets.length >= 2 && secrets.every((s) => s.length >= 8), out);
+async function storedSecrets(): Promise<string[]> {
+  const rows = await pgQuery(databaseUrl, "SELECT password_hash, reset_code FROM accounts");
+  const secrets = rows.flatMap((row) => [String(row.password_hash), String(row.reset_code)]);
+  assert.ok(secrets.length >= 2 && secrets.every((s) => s.length >= 8), JSON.stringify(rows));
   return secrets;
 }
 
@@ -220,7 +204,7 @@ function storedSecrets(): string[] {
 void test("a bcrypt hash and a positional reset code are masked, and replay gives same", { skip: SKIP }, async () => {
   const dir = projectWithApp(["pg", "bcrypt"]);
   await recordSignup(dir, localSink);
-  const secrets = storedSecrets();
+  const secrets = await storedSecrets();
   const paths = files(join(dir, ".reproit", "captures"));
   const stored = await Promise.all(paths.map(readCapture));
   for (const [index, text] of stored.entries()) for (const secret of secrets) assert.ok(!text.includes(secret), `${secret} in ${paths[index]}`);
@@ -236,7 +220,7 @@ void test("a bcrypt hash and a positional reset code are masked, and replay give
   await recordSignup(spooled, SPOOL_SINK);
   const left = files(join(spooled, ".reproit", "journal"));
   assert.ok(left.some((name) => name.endsWith(".capture")), `the captures are spooled: ${left.join(" ")}`);
-  const all = storedSecrets();
+  const all = await storedSecrets();
   for (const name of left) {
     const bytes = readFileSync(name);
     const opened = name.endsWith(".capture") ? await readSpooled(bytes) : "";
