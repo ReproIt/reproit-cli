@@ -1,6 +1,9 @@
 // A temporary project for the tests that replay with the real CLI. The
 // Windows AppContainer reads only the project (decision 43), so the fixture
-// app, the SDK, and the packages it imports are copied into it.
+// app, the SDK, and the packages it imports are copied into it. Also the
+// bounded stop of a fixture app.
+import type { ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
@@ -79,3 +82,37 @@ export function projectWithApp(packages: string[] = []): string {
   return dir;
 }
 
+
+/** How long a test waits for a fixture app to exit. */
+const EXIT_LIMIT_MS = 20_000;
+
+/** Does `stop`, then waits at most `EXIT_LIMIT_MS` for the app to exit. */
+async function stopApp(child: ChildProcess, stop: () => void): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = once(child, "exit");
+  stop();
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`the app did not exit in ${EXIT_LIMIT_MS} ms`)), EXIT_LIMIT_MS);
+  });
+  try {
+    await Promise.race([exited, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Ends a fixture app that has an IPC channel with exit code 1, and waits
+ * for the exit. The engine locks a live journal, and on Windows the lock
+ * also stops reads by other processes. So a test reads a journal after the
+ * app ends. The exit writes the queued records, and after an exit with a
+ * code other than 0 the SDK keeps the journal. */
+export async function endApp(child: ChildProcess): Promise<void> {
+  await stopApp(child, () => child.send("fail"));
+}
+
+/** Kills a fixture app and waits for the exit. Windows keeps the files of a
+ * process open until it ends, so a cleanup must wait. */
+export async function killApp(child: ChildProcess, signal: NodeJS.Signals = "SIGTERM"): Promise<void> {
+  await stopApp(child, () => child.kill(signal));
+}
