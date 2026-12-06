@@ -309,7 +309,8 @@ impl TcpListener {
 
 type SendFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// What `serve` listens on: a `TcpListener`, or an address to bind.
+/// What `serve` listens on: a `reproit::net::TcpListener`, a
+/// `tokio::net::TcpListener`, or an address to bind.
 pub trait Listen: Send {
     fn listen<'a>(self) -> SendFuture<'a, io::Result<TcpListener>>
     where
@@ -322,14 +323,52 @@ impl Listen for TcpListener {
     }
 }
 
-impl<A: tokio::net::ToSocketAddrs + Send> Listen for A {
+/// In replay mode the CLI sends the requests over the replay socket, so a
+/// socket that the app bound itself gets no request and is closed. Outside
+/// `--no-sandbox` the bind fails first: the sandbox denies the network.
+impl Listen for tokio::net::TcpListener {
+    fn listen<'a>(self) -> SendFuture<'a, io::Result<TcpListener>> {
+        let bound = (mode::mode() != Mode::Replay).then_some(self);
+        Box::pin(std::future::ready(Ok(TcpListener(bound))))
+    }
+}
+
+/// An address by reference: `&str`, `&String`, `&SocketAddr`, and others.
+impl<A: tokio::net::ToSocketAddrs + Sync + ?Sized> Listen for &A {
     fn listen<'a>(self) -> SendFuture<'a, io::Result<TcpListener>>
     where
-        A: 'a,
+        Self: 'a,
     {
         Box::pin(TcpListener::bind(self))
     }
 }
+
+/// Each owned address type of `tokio::net::ToSocketAddrs`. A blanket impl
+/// over that trait would conflict with the impl for the tokio listener.
+macro_rules! listen_on_address {
+    ($($address:ty),+) => {$(
+        impl Listen for $address {
+            fn listen<'a>(self) -> SendFuture<'a, io::Result<TcpListener>>
+            where
+                Self: 'a,
+            {
+                Box::pin(TcpListener::bind(self))
+            }
+        }
+    )+};
+}
+
+listen_on_address!(
+    String,
+    (&str, u16),
+    (String, u16),
+    std::net::SocketAddr,
+    std::net::SocketAddrV4,
+    std::net::SocketAddrV6,
+    (std::net::IpAddr, u16),
+    (std::net::Ipv4Addr, u16),
+    (std::net::Ipv6Addr, u16)
+);
 
 /// Serves the app with `Layer` on the router, like `axum::serve`. Await it. In
 /// record and off mode it serves on TCP until `SIGTERM` or Ctrl-C, or the

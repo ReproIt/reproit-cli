@@ -65,7 +65,7 @@ Fix the bug in one line, and replay until it prints `fixed (recorded)`. `keep`
 masks the capture again, shrinks it, scans it for secrets, and writes
 `reproit/kept/<id>.json` to commit with the fix. `check` replays the kept
 checks with no sink and no key, also in CI. It exits with 1 when a verdict
-fails, and with 2 when a check cannot run.
+fails, and with 2 when a check cannot run or there is no kept check.
 
 ```sh
 perl -pi -e 's/discount\.unwrap\(\)/discount.unwrap_or(0)/' src/main.rs
@@ -81,7 +81,8 @@ docker compose down
 
 In your own app, `reproit init` shows these edits and makes them when you
 confirm. Set the `REPROIT_REDACT_KEY` that it prints on the server, and keep
-`REPROIT_PRIVATE_KEY` in CI. Recording stays off without a valid
+`REPROIT_PRIVATE_KEY` in CI, never on the server: the SDK warns when the app
+has it. Recording stays off without a valid
 `REPROIT_REDACT_KEY` of 32 or more bytes. `reproit init --check` fails on
 unhooked I/O and when that key is not valid.
 
@@ -113,7 +114,20 @@ the clippy ban list reports. Then `cargo clippy` reports each new bypass.
 | `tokio::time::sleep`, `interval`, `timeout` | `reproit::time::sleep`, `interval`, `timeout` |
 | `rand`, `Uuid::new_v4`, `tokio::spawn` | `reproit::rand::fill`, `reproit::uuid::new_v4`, `reproit::spawn` |
 | `jsonwebtoken`, `argon2` | `reproit::crypto::encode`, `decode`, `EncodingKey`, `DecodingKey`, `Argon2` |
-| `axum::serve` | `reproit::serve` (it adds `reproit::Layer`) |
+| `axum::serve`, `tokio::net::TcpListener::bind` | `reproit::serve` (it adds `reproit::Layer`), `reproit::net::TcpListener::bind` (it binds no socket in replay) |
+
+After `init`, the start of a server looks like this:
+
+```rust,no_run
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    reproit::init!();
+    let app = axum::Router::new().route("/", axum::routing::get(|| async { "ok" }));
+    let listener = reproit::net::TcpListener::bind("0.0.0.0:8080").await?;
+    // It also takes a tokio::net::TcpListener or an address, such as "0.0.0.0:8080".
+    reproit::serve(listener, app).await
+}
+```
 
 ## Supported libraries
 
@@ -319,7 +333,7 @@ It needs the server's `REPROIT_REDACT_KEY`.
 | Captures per error group | 1 per minute |
 | Upload buffer per process | 16 captures, 32 MiB, 3 retries |
 | Spool on disk | 64 MiB |
-| Journal per process | 256 MiB, 64 MiB to 16 GiB |
+| Journal per process | 256 MiB, 16 MiB to 16 GiB, at most 1/8 of the memory limit |
 | Drain of uploads at `SIGTERM` | 5 seconds |
 | Capture retention | 30 days, at most 365 |
 | Expired captures a `dir` sink deletes at one start | 10,000 |

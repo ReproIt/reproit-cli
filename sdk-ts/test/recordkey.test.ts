@@ -9,7 +9,7 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { localConfig, redactKey } from "./keys.ts";
+import { identity as privateKey, localConfig, redactKey } from "./keys.ts";
 import { killApp, projectWithApp } from "./project.ts";
 
 const HOW = "Set it to a random secret of 32 or more bytes, for example from `openssl rand -hex 32`";
@@ -46,13 +46,19 @@ const names = (folder: string): string[] => (existsSync(folder) ? readdirSync(fo
 
 /** Runs the fixture app in record mode with `key` (undefined: not set) and
  * sends a success and a failure. Returns the project and the app's stderr. */
-async function run(key: string | undefined, recorded: (dir: string) => boolean): Promise<{ dir: string; stderr: string }> {
+async function run(
+  key: string | undefined,
+  recorded: (dir: string) => boolean,
+  privateKey?: string,
+): Promise<{ dir: string; stderr: string }> {
   const dir = projectWithApp();
   writeFileSync(join(dir, "reproit.toml"), localConfig);
   const port = await freePort();
   const env: NodeJS.ProcessEnv = { ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0",
     REPROIT_MODE: "record", REPROIT_JOURNAL_DIR: join(dir, "journal"), REPROIT_REDACT_KEY: key };
   if (key === undefined) delete env.REPROIT_REDACT_KEY;
+  delete env.REPROIT_PRIVATE_KEY;
+  if (privateKey !== undefined) env.REPROIT_PRIVATE_KEY = privateKey;
   const app = join(dir, "test", "fixtures", "app.ts");
   const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "pipe"] });
   let stderr = "";
@@ -73,6 +79,20 @@ void test("with REPROIT_REDACT_KEY the fixture app records and journals", async 
   assert.ok(captured(dir), `no capture: ${stderr}`);
   assert.ok(names(join(dir, "journal")).length > 0, "no journal file");
   assert.ok(!stderr.includes("REPROIT_REDACT_KEY"), stderr);
+  assert.ok(!stderr.includes("REPROIT_PRIVATE_KEY"), stderr);
+});
+
+// Decision 231: the private key opens every capture, so an app that holds it
+// gets one warning from the engine. It still records.
+void test("with REPROIT_PRIVATE_KEY in the app, one warning, and the app still records", async () => {
+  const captured = (dir: string): boolean => names(join(dir, ".reproit", "captures")).length > 0;
+  const { dir, stderr } = await run(redactKey, captured, privateKey);
+  const warning =
+    "reproit: REPROIT_PRIVATE_KEY is set, but the app must not hold it: it opens every capture. " +
+    "Remove it from the app environment, and keep it only where you run `reproit fix`. Recording continues.";
+  assert.deepEqual(stderr.split("\n").filter((line) => line.includes("PRIVATE_KEY")), [warning]);
+  assert.ok(!stderr.includes(privateKey), "the warning never shows the key");
+  assert.ok(captured(dir), `no capture: ${stderr}`);
 });
 
 const bad: [string, string | undefined, string][] = [

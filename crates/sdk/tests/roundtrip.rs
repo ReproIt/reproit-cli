@@ -197,7 +197,10 @@ fn app() {
             .layer(tower_http::catch_panic::CatchPanicLayer::new())
             .layer(reproit::Layer::new());
         let port: u16 = std::env::var("ROUNDTRIP_PORT").map_or(0, |port| port.parse().unwrap());
-        reproit::serve(("127.0.0.1", port), router).await.unwrap();
+        // A listener that the app binds itself, as with `axum::serve`. In replay
+        // it gets no request: the requests come over the replay socket.
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await;
+        reproit::serve(listener.unwrap(), router).await.unwrap();
     });
 }
 

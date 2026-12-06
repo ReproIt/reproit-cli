@@ -1,7 +1,8 @@
 //! Decision 222 (trial 17): record mode needs `REPROIT_REDACT_KEY`. Without a
 //! valid key the app serves as usual, writes no capture and no journal, and
 //! stderr has one line that says what to fix. The test binary is also the
-//! app: `app` is an ignored test that runs only when `KEY_APP` is set.
+//! app: `app` is an ignored test that runs only when `KEY_APP` is set. Decision
+//! 231 adds the warning for `REPROIT_PRIVATE_KEY` in the app.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -88,7 +89,7 @@ fn files(dir: &Path) -> Vec<PathBuf> {
 
 /// Runs the app with `key`, sends a success and a failure, and ends it.
 /// Returns its stderr and the files it left in its project, the config aside.
-fn run(key: Option<&str>) -> (String, Vec<PathBuf>) {
+fn run(key: Option<&str>, private_key: Option<&str>) -> (String, Vec<PathBuf>) {
     let project = tempfile::tempdir().unwrap();
     let dir = project.path();
     let public_key = reproit_engine::sink::seal::generate().0;
@@ -109,10 +110,14 @@ fn run(key: Option<&str>) -> (String, Vec<PathBuf>) {
         .env("REPROIT_CONFIG", dir.join("reproit.toml"))
         .env("REPROIT_JOURNAL_DIR", dir.join("journal"))
         .env_remove("REPROIT_REDACT_KEY")
+        .env_remove("REPROIT_PRIVATE_KEY")
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     if let Some(key) = key {
         command.env("REPROIT_REDACT_KEY", key);
+    }
+    if let Some(private_key) = private_key {
+        command.env("REPROIT_PRIVATE_KEY", private_key);
     }
     let app = command.spawn().unwrap();
     assert_eq!(get_path(port, "/ok"), (200, "ok".into()));
@@ -153,7 +158,7 @@ fn record_mode_stays_off_without_a_valid_redact_key() {
         ),
     ];
     for (key, problem) in cases {
-        let (stderr, left) = run(key);
+        let (stderr, left) = run(key, None);
         let line = format!("reproit: record mode is off: {problem}. {fix}");
         assert_eq!(
             stderr.lines().collect::<Vec<_>>(),
@@ -165,6 +170,28 @@ fn record_mode_stays_off_without_a_valid_redact_key() {
             "{key:?}: no capture and no journal: {left:?}"
         );
     }
-    let (_, left) = run(Some(REDACT_KEY));
+    let (stderr, left) = run(Some(REDACT_KEY), None);
+    assert!(left.iter().any(|path| is_capture(path)), "{left:?}");
+    assert!(!stderr.contains("REPROIT_PRIVATE_KEY"), "{stderr}");
+}
+
+/// Decision 231: the private key opens every capture, so an app that holds it
+/// gets one warning. It still records.
+#[test]
+fn a_private_key_in_the_app_gives_one_warning_and_still_records() {
+    let private_key = reproit_engine::sink::seal::generate().1;
+    let (stderr, left) = run(Some(REDACT_KEY), Some(&private_key));
+    let warning = "reproit: REPROIT_PRIVATE_KEY is set, but the app must not hold it: it opens \
+                   every capture. Remove it from the app environment, and keep it only where \
+                   you run `reproit fix`. Recording continues.";
+    let lines: Vec<&str> = stderr
+        .lines()
+        .filter(|l| l.contains("PRIVATE_KEY"))
+        .collect();
+    assert_eq!(lines, [warning], "{stderr}");
+    assert!(
+        !stderr.contains(&private_key),
+        "the warning never shows the key"
+    );
     assert!(left.iter().any(|path| is_capture(path)), "{left:?}");
 }

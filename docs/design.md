@@ -113,7 +113,9 @@ types: a wrapper returns the same types as the library it wraps.
 Rust cannot patch functions. The SDK supplies replacements, and the
 `clippy.toml` that `init` writes bans the raw calls with `disallowed-methods`
 and `disallowed-types`. Clippy then proves that capture is complete. `init`
-writes bans only for crates in `Cargo.toml` and `std`.
+writes bans only for crates in `Cargo.toml` and `std`. `reproit::serve`
+takes what `axum::serve` takes, a `tokio::net::TcpListener`, and also a
+`reproit::net::TcpListener` or an address (decision 230).
 
 | Source | Banned | Replacement |
 |---|---|---|
@@ -525,6 +527,11 @@ code.
 - `REPROIT_PRIVATE_KEY` holds up to 16 private keys, separated by
   whitespace. A reader of sealed data tries each one. The private key is
   never written to a file.
+- The app never needs `REPROIT_PRIVATE_KEY`: it only seals. The key opens
+  every capture, so only the people who run `reproit fix` and CI hold it.
+  When it is set and not empty in `record` mode, the engine logs one
+  warning at start, in both SDKs, and the app keeps recording (decision
+  231).
 - `init --rotate-key` writes a new `public_key`, so new captures seal to it,
   and prints the new private key once. Keep the old key in
   `REPROIT_PRIVATE_KEY` until its captures expire. Rotation does not change
@@ -603,10 +610,11 @@ systemd or Docker.
   Rust panic) writes its error identity to the journal before exit.
 - Location: `REPROIT_JOURNAL_DIR`, default `.reproit/journal/`. Files are
   readable only by the app user (`0600`, or an owner-only ACL on Windows).
-- Size: `[capture] journal_mib`, 64 MiB to 16 GiB, default 256 MiB, but at
-  most an eighth of the cgroup memory limit and at least 8 MiB. The file is
-  allocated at start. At about 10 KB per operation and 100 operations per
-  second, 256 MiB holds about 4 minutes of history.
+- Size: `[capture] journal_mib`, 16 MiB to 16 GiB, default 256 MiB, but at
+  most an eighth of the cgroup memory limit and at least 16 MiB (decision
+  231). The file is allocated at start. A 512 MiB container gets 64 MiB, or
+  16 MiB with `journal_mib = 16`. At about 10 KB per operation and 100
+  operations per second, 256 MiB holds about 4 minutes of history.
 - When the journal overflows, every capture from it is `incomplete`.
 - After a clean exit with no crash and an empty spool, the journal is
   deleted.
@@ -762,8 +770,10 @@ Environment variables:
 2. The SDK opens two connections to the socket: an effects channel and a
    control channel. The app opens no other socket, except the `sqlx` row
    server of "Rust SDK", which only the app itself reaches. `serve` and
-   `TcpListener::bind` bind nothing in replay. The CLI sends each recorded
-   request over the control channel, and the app handles it in-process.
+   `TcpListener::bind` bind nothing in replay. A `tokio::net::TcpListener`
+   that the app bound itself gets no request in replay. The CLI sends each
+   recorded request over the control channel, and the app handles it
+   in-process.
 3. The engine serves the startup operation, then the prefix, then the
    target.
 4. Each hooked call is matched by kind and `call_key`. Ties go by recorded
@@ -985,6 +995,10 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
 - Runs every kept check in `reproit/kept/`. It needs no sink, credentials,
   or key. Seeded checks need Docker, Podman, or the seeded binaries.
 - Exit 0 when all pass, 1 when a check fails, 2 when a check could not run.
+- With no IDs and no kept checks, `check` exits 2 and prints `no kept
+  checks in <dir>`, the directory it read. An empty run proves nothing, so
+  it must not look green in CI. `check --seeded` and the MCP `check` tool
+  give the same error (decision 229).
 
 ## Setup
 
@@ -1052,6 +1066,9 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
   `examples/quickstart-test.sh` runs it as written, twice in one copy. The
   first request waits up to 30 s for the app to listen, with no error for
   each try.
+- Each Rust block of the READMEs compiles as a doctest of the `reproit`
+  crate. A test fails when a Rust block is marked `ignore` or the README
+  has none (decision 230).
 
 ## Agent tools
 
@@ -1099,7 +1116,7 @@ All limits are explicit and tested at the boundary.
 | Crash captures per crash group, per journal directory | 1 per minute |
 | Crash groups in the crash limit file | 1,024 |
 | Route boost after a failure that was not sampled | 10 minutes, 64 routes |
-| Journal per process | 256 MiB default, 64 MiB to 16 GiB, at most 1/8 of the cgroup limit, at least 8 MiB |
+| Journal per process | 256 MiB default, 16 MiB to 16 GiB, at most 1/8 of the cgroup limit, at least 16 MiB |
 | Journals read at start | 64 |
 | Captures uploaded from one journal | 16 |
 | Known secrets per journal (`JOURNAL_SECRETS`) | 4,096 |

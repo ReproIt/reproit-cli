@@ -240,7 +240,7 @@ mod tests {
             ..Meta::default()
         };
         let key = crate::journal::seal::JournalKey::random().unwrap();
-        recorder.journal_spec = Some((blocked.join("journal"), meta, 8 << 20, key));
+        recorder.journal_spec = Some((blocked.join("journal"), meta, 16 << 20, key));
         recorder.open_journal(None);
         assert!(recorder.journal().is_none() && recorder.uploader().disk().stopped());
         let ok = Outcome::new(200, vec![], Body::Empty, None);

@@ -56,3 +56,10 @@ macro_rules! init {
         $crate::init_with_revision(option_env!("REPROIT_REVISION").unwrap_or(""))
     };
 }
+
+/// Each Rust block of the READMEs compiles as a doctest (decision 230).
+/// `tests/readme.rs` checks that no block skips it.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+#[doc = include_str!("../../../examples/README.md")]
+struct Readmes;

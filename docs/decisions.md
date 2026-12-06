@@ -4604,3 +4604,110 @@ for each.
       is the cost that decision 209 accepted, but it breaks the release
       criterion for a segfault in Node.js. It is in the backlog.
     - Not run: the adoption trial, which is for the owner.
+229. **`reproit check` with no kept checks fails (trial 18).** Trial 18
+    ran `reproit check` in a project with no kept checks. It printed `0
+    checked, 0 failed` and exited 0, so an empty CI step looked green.
+    - **The rule.** With no IDs and no kept checks, `check` exits 2 and
+      prints `error: no kept checks in <dir>`. `<dir>` is the kept checks
+      directory that it read (`reproit/kept/` under the project root), so
+      a user sees where it looked. A directory that does not exist and a
+      directory with no `.json` file give the same error.
+    - **Why exit 2.** Exit 1 means that a verdict failed. No verdict
+      exists here, so this is the code of a check that could not run. An
+      empty run proves nothing, as `diverged` proves nothing (decision
+      178).
+    - **Where.** `check::selected` in `crates/cli/src/commands/check.rs`
+      gives the error, so `check`, `check --seeded`, `check --json`, and
+      the MCP `check` tool all give it. `check <id>` reads the given IDs
+      and fails on a missing one as before. The `--help` text says it. No
+      example script or test ran `check` with no kept check.
+    - **Tests.** `crates/cli/tests/check.rs`:
+      `check_with_no_kept_checks_exits_2_and_names_the_directory` (`check`,
+      `check --seeded`, and `--json check`, with no directory and with a
+      directory that holds no check: exit 2, the exact stderr, no stdout)
+      and `the_mcp_check_tool_gives_the_same_error`.
+230. **`reproit::serve` takes a tokio listener, and the README Rust code
+    compiles (trial 18).** Trial 18 wrote `reproit::serve(listener, app)`
+    with the `tokio::net::TcpListener` of its `axum::serve` call, as the
+    README table suggests. It did not compile: `serve` took only a
+    `reproit::net::TcpListener` or an address.
+    - **The rule.** `serve` takes a `tokio::net::TcpListener`, a
+      `reproit::net::TcpListener`, or an address. In record and off mode a
+      tokio listener serves as it does under `axum::serve`. In replay mode
+      the CLI sends the requests over the replay socket, so `serve` closes
+      a tokio listener and runs the replay loop. Under the sandbox a tokio
+      bind fails before that, because the sandbox denies the network. So
+      `init` still bans `tokio::net::TcpListener::bind` and rewrites it to
+      `reproit::net::TcpListener::bind`, which binds nothing in replay.
+    - **Addresses.** A blanket impl of `Listen` over
+      `tokio::net::ToSocketAddrs` conflicts with an impl for the tokio
+      listener, because tokio can add the trait to its listener. So
+      `Listen` lists each owned address type of that trait (`String`,
+      `(&str, u16)`, `(String, u16)`, the socket address types, and the IP
+      and port pairs), and any reference to an address (`&str`, `&String`,
+      `&SocketAddr`). A slice `&[SocketAddr]` is not taken any more: the
+      impl for references excludes it by the same rule. No example or test
+      used it.
+    - **init.** `init` rewrites `axum::serve(listener, app)` to
+      `reproit::serve(listener, app)`. Checked on a plain Axum app: with
+      `TcpListener::bind` from `use tokio::net::TcpListener`, init also
+      rewrites the bind and clippy passes. With a function that takes a
+      `tokio::net::TcpListener` made by `from_std`, which init cannot
+      rewrite, the code now compiles and clippy passes. Before this change
+      it did not compile.
+    - **README code.** The README now has one Rust block: the start of a
+      server after `init`. It and every other Rust block of `README.md` and
+      `examples/README.md` compile as doctests of the `reproit` crate
+      (`#[cfg(doctest)]` `Readmes` in `crates/sdk/src/lib.rs`, through
+      `include_str!`), so the README stays plain Markdown. A block is
+      `rust` or `rust,no_run`. Rustdoc skips `ignore` and other languages
+      with no error, so `crates/sdk/tests/readme.rs` fails on a Rust block
+      with another info string, on a block with no language, and on a
+      README with no Rust block.
+    - **Tests.** `crates/sdk/tests/serve.rs`:
+      `serve_takes_a_tokio_listener_and_answers_on_it` and
+      `serve_takes_each_address_form`. `crates/sdk/tests/roundtrip.rs`: the
+      app binds a tokio listener, and `record_then_replay` records on it
+      and replays through the replay socket. `crates/sdk/tests/readme.rs`:
+      `every_readme_rust_block_is_compiled`. The doctest `Readmes` compiles
+      the README block.
+231. **A 16 MiB journal floor, and a warning for a private key in the app
+    (trial 18).** Trial 18 ran the app in a 512 MiB container. The journal
+    took 64 MiB at once, and the trial called it a large disk baseline. The
+    smallest `journal_mib` was 64, so a user could not make it smaller. The
+    trial also put `REPROIT_PRIVATE_KEY` in the app environment.
+    - **Journal size.** `[capture] journal_mib` takes 16 to 16,384
+      (`JOURNAL_MIB_MIN` and `JOURNAL_MIB_MAX` in
+      `crates/record/src/limits.rs`). The size is still at most an eighth
+      of the cgroup memory limit, and now at least 16 MiB
+      (`JOURNAL_MIN_BYTES`, before 8 MiB). So a 512 MiB container gets 64
+      MiB by default and 16 MiB with `journal_mib = 16`, and a 64 MiB
+      container gets 16 MiB. 16 MiB holds the 1 MiB startup area and two
+      halves of the ring that each hold a whole 256 KiB body many times.
+      The reader refuses a journal file under 16 MiB as not a journal. No
+      journal from before the release exists. The TypeScript SDK reads the
+      size through the engine, so it has no check of its own.
+    - **Private key.** The app only seals: a crash of an ended process
+      gives a sealed crash object, so no SDK path reads the private key.
+      The key opens every capture, so it belongs only to the people who run
+      `reproit fix` and to CI (design "Sealing"). When
+      `REPROIT_PRIVATE_KEY` is set and not empty, `Recorder::from_environment`
+      in `crates/engine/src/buffer.rs` logs one line after the record
+      config is valid: `reproit: REPROIT_PRIVATE_KEY is set, but the app
+      must not hold it: it opens every capture. Remove it from the app
+      environment, and keep it only where you run `reproit fix`. Recording
+      continues.` Both SDKs start record mode through this function, so
+      both warn. The app keeps recording, because the SDK never changes app
+      behavior in `record` mode. A record mode that stays off prints only
+      its reason, as before. The README says to keep the key in CI and
+      never on the server.
+    - **Tests.** `crates/record/src/config.rs`
+      `journal_mib_holds_at_and_beyond_its_bounds` (15 refused, 16 and
+      16,384 taken, 16,385 refused). `crates/engine/src/journal/tests.rs`
+      `the_journal_size_holds_at_and_beyond_its_bounds` (the 512 MiB and
+      64 MiB containers, the floor, and the reader at 16 MiB and one byte
+      less). The engine tests that make a journal of their own now make
+      one of 16 MiB. `crates/sdk/tests/record_key.rs`
+      `a_private_key_in_the_app_gives_one_warning_and_still_records`, and
+      no warning without the key. `sdk-ts/test/recordkey.test.ts`: the same
+      for the Node.js SDK.
