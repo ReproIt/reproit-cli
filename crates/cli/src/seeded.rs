@@ -293,6 +293,8 @@ impl Run<'_> {
             self.relays.extend([sql?, redis_relay]);
         }
         let text = |path: &Path| path.to_string_lossy().into_owned();
+        // Only the Unix MongoDB relay adds to the list.
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut env = vec![
             (variable, text(&given)),
             (ENV_SEEDED_DATABASE, self.database.clone()),
