@@ -4626,3 +4626,48 @@ for each.
       `check --seeded`, and `--json check`, with no directory and with a
       directory that holds no check: exit 2, the exact stderr, no stdout)
       and `the_mcp_check_tool_gives_the_same_error`.
+230. **`reproit::serve` takes a tokio listener, and the README Rust code
+    compiles (trial 18).** Trial 18 wrote `reproit::serve(listener, app)`
+    with the `tokio::net::TcpListener` of its `axum::serve` call, as the
+    README table suggests. It did not compile: `serve` took only a
+    `reproit::net::TcpListener` or an address.
+    - **The rule.** `serve` takes a `tokio::net::TcpListener`, a
+      `reproit::net::TcpListener`, or an address. In record and off mode a
+      tokio listener serves as it does under `axum::serve`. In replay mode
+      the CLI sends the requests over the replay socket, so `serve` closes
+      a tokio listener and runs the replay loop. Under the sandbox a tokio
+      bind fails before that, because the sandbox denies the network. So
+      `init` still bans `tokio::net::TcpListener::bind` and rewrites it to
+      `reproit::net::TcpListener::bind`, which binds nothing in replay.
+    - **Addresses.** A blanket impl of `Listen` over
+      `tokio::net::ToSocketAddrs` conflicts with an impl for the tokio
+      listener, because tokio can add the trait to its listener. So
+      `Listen` lists each owned address type of that trait (`String`,
+      `(&str, u16)`, `(String, u16)`, the socket address types, and the IP
+      and port pairs), and any reference to an address (`&str`, `&String`,
+      `&SocketAddr`). A slice `&[SocketAddr]` is not taken any more: the
+      impl for references excludes it by the same rule. No example or test
+      used it.
+    - **init.** `init` rewrites `axum::serve(listener, app)` to
+      `reproit::serve(listener, app)`. Checked on a plain Axum app: with
+      `TcpListener::bind` from `use tokio::net::TcpListener`, init also
+      rewrites the bind and clippy passes. With a function that takes a
+      `tokio::net::TcpListener` made by `from_std`, which init cannot
+      rewrite, the code now compiles and clippy passes. Before this change
+      it did not compile.
+    - **README code.** The README now has one Rust block: the start of a
+      server after `init`. It and every other Rust block of `README.md` and
+      `examples/README.md` compile as doctests of the `reproit` crate
+      (`#[cfg(doctest)]` `Readmes` in `crates/sdk/src/lib.rs`, through
+      `include_str!`), so the README stays plain Markdown. A block is
+      `rust` or `rust,no_run`. Rustdoc skips `ignore` and other languages
+      with no error, so `crates/sdk/tests/readme.rs` fails on a Rust block
+      with another info string, on a block with no language, and on a
+      README with no Rust block.
+    - **Tests.** `crates/sdk/tests/serve.rs`:
+      `serve_takes_a_tokio_listener_and_answers_on_it` and
+      `serve_takes_each_address_form`. `crates/sdk/tests/roundtrip.rs`: the
+      app binds a tokio listener, and `record_then_replay` records on it
+      and replays through the replay socket. `crates/sdk/tests/readme.rs`:
+      `every_readme_rust_block_is_compiled`. The doctest `Readmes` compiles
+      the README block.

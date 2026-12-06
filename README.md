@@ -113,7 +113,20 @@ the clippy ban list reports. Then `cargo clippy` reports each new bypass.
 | `tokio::time::sleep`, `interval`, `timeout` | `reproit::time::sleep`, `interval`, `timeout` |
 | `rand`, `Uuid::new_v4`, `tokio::spawn` | `reproit::rand::fill`, `reproit::uuid::new_v4`, `reproit::spawn` |
 | `jsonwebtoken`, `argon2` | `reproit::crypto::encode`, `decode`, `EncodingKey`, `DecodingKey`, `Argon2` |
-| `axum::serve` | `reproit::serve` (it adds `reproit::Layer`) |
+| `axum::serve`, `tokio::net::TcpListener::bind` | `reproit::serve` (it adds `reproit::Layer`), `reproit::net::TcpListener::bind` (it binds no socket in replay) |
+
+After `init`, the start of a server looks like this:
+
+```rust,no_run
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    reproit::init!();
+    let app = axum::Router::new().route("/", axum::routing::get(|| async { "ok" }));
+    let listener = reproit::net::TcpListener::bind("0.0.0.0:8080").await?;
+    // It also takes a tokio::net::TcpListener or an address, such as "0.0.0.0:8080".
+    reproit::serve(listener, app).await
+}
+```
 
 ## Supported libraries
 

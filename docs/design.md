@@ -113,7 +113,9 @@ types: a wrapper returns the same types as the library it wraps.
 Rust cannot patch functions. The SDK supplies replacements, and the
 `clippy.toml` that `init` writes bans the raw calls with `disallowed-methods`
 and `disallowed-types`. Clippy then proves that capture is complete. `init`
-writes bans only for crates in `Cargo.toml` and `std`.
+writes bans only for crates in `Cargo.toml` and `std`. `reproit::serve`
+takes what `axum::serve` takes, a `tokio::net::TcpListener`, and also a
+`reproit::net::TcpListener` or an address (decision 230).
 
 | Source | Banned | Replacement |
 |---|---|---|
@@ -762,8 +764,10 @@ Environment variables:
 2. The SDK opens two connections to the socket: an effects channel and a
    control channel. The app opens no other socket, except the `sqlx` row
    server of "Rust SDK", which only the app itself reaches. `serve` and
-   `TcpListener::bind` bind nothing in replay. The CLI sends each recorded
-   request over the control channel, and the app handles it in-process.
+   `TcpListener::bind` bind nothing in replay. A `tokio::net::TcpListener`
+   that the app bound itself gets no request in replay. The CLI sends each
+   recorded request over the control channel, and the app handles it
+   in-process.
 3. The engine serves the startup operation, then the prefix, then the
    target.
 4. Each hooked call is matched by kind and `call_key`. Ties go by recorded
@@ -1056,6 +1060,9 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
   `examples/quickstart-test.sh` runs it as written, twice in one copy. The
   first request waits up to 30 s for the app to listen, with no error for
   each try.
+- Each Rust block of the READMEs compiles as a doctest of the `reproit`
+  crate. A test fails when a Rust block is marked `ignore` or the README
+  has none (decision 230).
 
 ## Agent tools
 
