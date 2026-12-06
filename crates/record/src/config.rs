@@ -670,9 +670,9 @@ fields = ["$.email", "$.password"]
         };
         let default = Config::parse("[app]\nstart = \"x\"\n", "t").unwrap();
         assert_eq!(default.capture.journal_mib, 256);
-        assert_eq!(parse(64).unwrap(), JOURNAL_MIB_MIN);
+        assert_eq!(parse(16).unwrap(), JOURNAL_MIB_MIN);
         assert_eq!(parse(16_384).unwrap(), JOURNAL_MIB_MAX);
-        assert!(parse(63).is_err());
+        assert!(parse(15).is_err());
         assert!(parse(16_385).is_err());
     }
 

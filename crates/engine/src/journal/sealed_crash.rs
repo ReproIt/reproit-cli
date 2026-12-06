@@ -342,7 +342,7 @@ mod tests {
             ..Meta::default()
         };
         let key = JournalKey::random().unwrap();
-        let journal = Journal::create(dir, &meta, 8 << 20, &key, Some(&keys().0)).unwrap();
+        let journal = Journal::create(dir, &meta, 16 << 20, &key, Some(&keys().0)).unwrap();
         begin(&journal, "startup", &[]);
         end(&journal, "startup");
         journal.end_startup();

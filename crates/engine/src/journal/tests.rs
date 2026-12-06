@@ -267,7 +267,7 @@ fn the_journal_size_holds_at_and_beyond_its_bounds() {
     assert_eq!(size_for(None, JOURNAL_MIB), 256 << 20);
     // `[capture] journal_mib` at its bounds. Config rejects values beyond
     // them, and the size rule still holds the maximum.
-    assert_eq!(size_for(None, JOURNAL_MIB_MIN), bytes(64));
+    assert_eq!(size_for(None, JOURNAL_MIB_MIN), bytes(16));
     assert_eq!(size_for(None, JOURNAL_MIB_MAX), bytes(16_384));
     assert_eq!(size_for(None, JOURNAL_MIB_MAX + 1), bytes(16_384));
     // At most an eighth of the cgroup memory limit.
@@ -282,9 +282,13 @@ fn the_journal_size_holds_at_and_beyond_its_bounds() {
     );
     assert_eq!(size_for(Some(8 * 256 * MIB + 8), JOURNAL_MIB), 256 << 20);
     assert_eq!(size_for(Some(256 << 20), 1024), 32 << 20);
-    // And at least the minimum.
-    assert_eq!(size_for(Some(8 * JOURNAL_MIN_BYTES), 64), 8 << 20);
-    assert_eq!(size_for(Some(8 * JOURNAL_MIN_BYTES - 8), 64), 8 << 20);
+    // And at least the minimum, 16 MiB (decision 231). A 512 MiB container
+    // (trial 18) gets 64 MiB by default, and 16 MiB with `journal_mib = 16`.
+    assert_eq!(size_for(Some(512 * MIB), JOURNAL_MIB), bytes(64));
+    assert_eq!(size_for(Some(512 * MIB), JOURNAL_MIB_MIN), bytes(16));
+    assert_eq!(size_for(Some(8 * JOURNAL_MIN_BYTES), 64), 16 << 20);
+    assert_eq!(size_for(Some(8 * JOURNAL_MIN_BYTES - 8), 64), 16 << 20);
+    assert_eq!(size_for(Some(64 * MIB), JOURNAL_MIB), 16 << 20);
     assert!(sized(JOURNAL_MIN_BYTES) && !sized(JOURNAL_MIN_BYTES - 1));
     assert!(sized(configured) && !sized(configured + 1));
     let journal = |len: usize| {
@@ -489,7 +493,7 @@ fn the_app_reports_memory_pressure_once_and_not_again_as_a_crash() {
     use crate::memory::{Cgroup, MEMORY_POLL};
     let dir = tempfile::tempdir().unwrap();
     let mut recorder = recorder(&dir.path().join("r"));
-    recorder.journal_spec = Some((dir.path().join("journal"), meta(), 8 << 20, key()));
+    recorder.journal_spec = Some((dir.path().join("journal"), meta(), 16 << 20, key()));
     recorder.open_journal(None);
     let recorder: &'static Recorder = Box::leak(Box::new(recorder));
     recorder.begin(id("startup"), "startup".into(), None, Input::Startup {});
@@ -535,7 +539,7 @@ fn records_written_before_a_pressure_report_are_in_its_capture() {
     use crate::memory::{Cgroup, MEMORY_POLL};
     let dir = tempfile::tempdir().unwrap();
     let mut recorder = recorder(&dir.path().join("r"));
-    recorder.journal_spec = Some((dir.path().join("journal"), meta(), 8 << 20, key()));
+    recorder.journal_spec = Some((dir.path().join("journal"), meta(), 16 << 20, key()));
     recorder.open_journal(None);
     let recorder: &'static Recorder = Box::leak(Box::new(recorder));
     recorder.begin(id("startup"), "startup".into(), None, Input::Startup {});
@@ -581,7 +585,7 @@ fn a_kill_after_the_pressure_mark_still_reports_the_operation() {
     let dir = tempfile::tempdir().unwrap();
     let (journals, store) = (dir.path().join("journal"), dir.path().join("r"));
     let mut killed = recorder_with(&store, true);
-    killed.journal_spec = Some((journals.clone(), meta(), 8 << 20, key()));
+    killed.journal_spec = Some((journals.clone(), meta(), 16 << 20, key()));
     killed.open_journal(None);
     killed.begin(id("startup"), "startup".into(), None, Input::Startup {});
     killed.end(&id("startup"), Outcome::new(200, vec![], Body::Empty, None));

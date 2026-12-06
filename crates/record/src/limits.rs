@@ -26,9 +26,9 @@ pub const UPLOAD_RETRIES: u32 = 3;
 /// `[capture] journal_mib`: the crash journal file of one process. A cgroup
 /// memory limit makes it smaller, down to `JOURNAL_MIN_BYTES`.
 pub const JOURNAL_MIB: u32 = 256;
-pub const JOURNAL_MIB_MIN: u32 = 64;
+pub const JOURNAL_MIB_MIN: u32 = 16;
 pub const JOURNAL_MIB_MAX: u32 = 16_384;
-pub const JOURNAL_MIN_BYTES: u64 = 8 * 1024 * 1024;
+pub const JOURNAL_MIN_BYTES: u64 = 16 * 1024 * 1024;
 /// Secrets the journal redactor of one process searches for. When full, the
 /// oldest secret from a request is forgotten first.
 pub const JOURNAL_SECRETS: usize = 4_096;

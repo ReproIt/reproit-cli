@@ -527,6 +527,11 @@ code.
 - `REPROIT_PRIVATE_KEY` holds up to 16 private keys, separated by
   whitespace. A reader of sealed data tries each one. The private key is
   never written to a file.
+- The app never needs `REPROIT_PRIVATE_KEY`: it only seals. The key opens
+  every capture, so only the people who run `reproit fix` and CI hold it.
+  When it is set and not empty in `record` mode, the engine logs one
+  warning at start, in both SDKs, and the app keeps recording (decision
+  231).
 - `init --rotate-key` writes a new `public_key`, so new captures seal to it,
   and prints the new private key once. Keep the old key in
   `REPROIT_PRIVATE_KEY` until its captures expire. Rotation does not change
@@ -605,10 +610,11 @@ systemd or Docker.
   Rust panic) writes its error identity to the journal before exit.
 - Location: `REPROIT_JOURNAL_DIR`, default `.reproit/journal/`. Files are
   readable only by the app user (`0600`, or an owner-only ACL on Windows).
-- Size: `[capture] journal_mib`, 64 MiB to 16 GiB, default 256 MiB, but at
-  most an eighth of the cgroup memory limit and at least 8 MiB. The file is
-  allocated at start. At about 10 KB per operation and 100 operations per
-  second, 256 MiB holds about 4 minutes of history.
+- Size: `[capture] journal_mib`, 16 MiB to 16 GiB, default 256 MiB, but at
+  most an eighth of the cgroup memory limit and at least 16 MiB (decision
+  231). The file is allocated at start. A 512 MiB container gets 64 MiB, or
+  16 MiB with `journal_mib = 16`. At about 10 KB per operation and 100
+  operations per second, 256 MiB holds about 4 minutes of history.
 - When the journal overflows, every capture from it is `incomplete`.
 - After a clean exit with no crash and an empty spool, the journal is
   deleted.
@@ -1110,7 +1116,7 @@ All limits are explicit and tested at the boundary.
 | Crash captures per crash group, per journal directory | 1 per minute |
 | Crash groups in the crash limit file | 1,024 |
 | Route boost after a failure that was not sampled | 10 minutes, 64 routes |
-| Journal per process | 256 MiB default, 64 MiB to 16 GiB, at most 1/8 of the cgroup limit, at least 8 MiB |
+| Journal per process | 256 MiB default, 16 MiB to 16 GiB, at most 1/8 of the cgroup limit, at least 16 MiB |
 | Journals read at start | 64 |
 | Captures uploaded from one journal | 16 |
 | Known secrets per journal (`JOURNAL_SECRETS`) | 4,096 |

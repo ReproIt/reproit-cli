@@ -81,7 +81,8 @@ docker compose down
 
 In your own app, `reproit init` shows these edits and makes them when you
 confirm. Set the `REPROIT_REDACT_KEY` that it prints on the server, and keep
-`REPROIT_PRIVATE_KEY` in CI. Recording stays off without a valid
+`REPROIT_PRIVATE_KEY` in CI, never on the server: the SDK warns when the app
+has it. Recording stays off without a valid
 `REPROIT_REDACT_KEY` of 32 or more bytes. `reproit init --check` fails on
 unhooked I/O and when that key is not valid.
 
@@ -332,7 +333,7 @@ It needs the server's `REPROIT_REDACT_KEY`.
 | Captures per error group | 1 per minute |
 | Upload buffer per process | 16 captures, 32 MiB, 3 retries |
 | Spool on disk | 64 MiB |
-| Journal per process | 256 MiB, 64 MiB to 16 GiB |
+| Journal per process | 256 MiB, 16 MiB to 16 GiB, at most 1/8 of the memory limit |
 | Drain of uploads at `SIGTERM` | 5 seconds |
 | Capture retention | 30 days, at most 365 |
 | Expired captures a `dir` sink deletes at one start | 10,000 |

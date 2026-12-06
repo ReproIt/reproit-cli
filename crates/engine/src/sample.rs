@@ -558,7 +558,7 @@ mod tests {
         };
         let key = crate::journal::seal::JournalKey::random().unwrap();
         let seal = Some(&crate::test_support::keys().0);
-        let journal = crate::journal::Journal::create(dir.path(), &meta, 8 << 20, &key, seal);
+        let journal = crate::journal::Journal::create(dir.path(), &meta, 16 << 20, &key, seal);
         let journal = journal.unwrap();
         recorder.journal = std::sync::OnceLock::from(journal);
         let startup = OperationId::startup();

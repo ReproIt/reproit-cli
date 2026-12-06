@@ -317,7 +317,7 @@ mod tests {
             pid: 3,
             ..Meta::default()
         };
-        Journal::create(dir, &meta, 8 << 20, key, None).unwrap()
+        Journal::create(dir, &meta, 16 << 20, key, None).unwrap()
     }
 
     fn begin(id: &str, request_id: &str) -> Vec<u8> {

@@ -28,7 +28,7 @@ use crate::journal::{self, CrashReporter, Journal, Meta, Open, Record as Journal
 use crate::memory::Cgroup;
 use crate::redact::Redactor;
 use crate::sample::{Captured, Sampler, Sampling, path_digest};
-use crate::sink::seal::{PUBLIC_KEY, Seal};
+use crate::sink::seal::{PRIVATE_KEY, PUBLIC_KEY, Seal};
 use crate::sink::{SPOOL_RETRY, Store, Uploader};
 
 /// A fault the SDK fault tests inject through `REPROIT_FAULT`.
@@ -119,6 +119,13 @@ impl Recorder {
     pub fn from_environment(revision: &str, runtime: &str, sdk: &str) -> Result<Self, String> {
         // First, so a record mode that stays off prints only its reason.
         let recorder = Recorder::configured(revision, runtime, sdk)?;
+        if std::env::var_os(PRIVATE_KEY).is_some_and(|key| !key.is_empty()) {
+            eprintln!(
+                "reproit: {PRIVATE_KEY} is set, but the app must not hold it: it opens every \
+                 capture. Remove it from the app environment, and keep it only where you run \
+                 `reproit fix`. Recording continues."
+            );
+        }
         let (key, warning) = JournalKey::from_environment();
         if let Some(warning) = warning {
             eprintln!("{warning}");

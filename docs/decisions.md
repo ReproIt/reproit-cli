@@ -4671,3 +4671,43 @@ for each.
       and replays through the replay socket. `crates/sdk/tests/readme.rs`:
       `every_readme_rust_block_is_compiled`. The doctest `Readmes` compiles
       the README block.
+231. **A 16 MiB journal floor, and a warning for a private key in the app
+    (trial 18).** Trial 18 ran the app in a 512 MiB container. The journal
+    took 64 MiB at once, and the trial called it a large disk baseline. The
+    smallest `journal_mib` was 64, so a user could not make it smaller. The
+    trial also put `REPROIT_PRIVATE_KEY` in the app environment.
+    - **Journal size.** `[capture] journal_mib` takes 16 to 16,384
+      (`JOURNAL_MIB_MIN` and `JOURNAL_MIB_MAX` in
+      `crates/record/src/limits.rs`). The size is still at most an eighth
+      of the cgroup memory limit, and now at least 16 MiB
+      (`JOURNAL_MIN_BYTES`, before 8 MiB). So a 512 MiB container gets 64
+      MiB by default and 16 MiB with `journal_mib = 16`, and a 64 MiB
+      container gets 16 MiB. 16 MiB holds the 1 MiB startup area and two
+      halves of the ring that each hold a whole 256 KiB body many times.
+      The reader refuses a journal file under 16 MiB as not a journal. No
+      journal from before the release exists. The TypeScript SDK reads the
+      size through the engine, so it has no check of its own.
+    - **Private key.** The app only seals: a crash of an ended process
+      gives a sealed crash object, so no SDK path reads the private key.
+      The key opens every capture, so it belongs only to the people who run
+      `reproit fix` and to CI (design "Sealing"). When
+      `REPROIT_PRIVATE_KEY` is set and not empty, `Recorder::from_environment`
+      in `crates/engine/src/buffer.rs` logs one line after the record
+      config is valid: `reproit: REPROIT_PRIVATE_KEY is set, but the app
+      must not hold it: it opens every capture. Remove it from the app
+      environment, and keep it only where you run `reproit fix`. Recording
+      continues.` Both SDKs start record mode through this function, so
+      both warn. The app keeps recording, because the SDK never changes app
+      behavior in `record` mode. A record mode that stays off prints only
+      its reason, as before. The README says to keep the key in CI and
+      never on the server.
+    - **Tests.** `crates/record/src/config.rs`
+      `journal_mib_holds_at_and_beyond_its_bounds` (15 refused, 16 and
+      16,384 taken, 16,385 refused). `crates/engine/src/journal/tests.rs`
+      `the_journal_size_holds_at_and_beyond_its_bounds` (the 512 MiB and
+      64 MiB containers, the floor, and the reader at 16 MiB and one byte
+      less). The engine tests that make a journal of their own now make
+      one of 16 MiB. `crates/sdk/tests/record_key.rs`
+      `a_private_key_in_the_app_gives_one_warning_and_still_records`, and
+      no warning without the key. `sdk-ts/test/recordkey.test.ts`: the same
+      for the Node.js SDK.
