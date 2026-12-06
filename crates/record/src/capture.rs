@@ -30,6 +30,50 @@ checked_string!(
     "invalid revision {:?}: expected a lowercase git SHA"
 );
 
+/// The capture format that this build writes and the newest that it reads. A
+/// build reads every format up to its own, so old captures and kept checks
+/// stay readable (design "Record format").
+pub const FORMAT: u32 = 1;
+
+/// A capture format version from 1 to [`FORMAT`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u32", into = "u32")]
+pub struct Format(u32);
+
+impl Format {
+    pub const CURRENT: Format = Format(FORMAT);
+
+    pub fn get(self) -> u32 {
+        self.0
+    }
+}
+
+impl TryFrom<u32> for Format {
+    type Error = String;
+
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        if !(1..=FORMAT).contains(&value) {
+            return Err(format!("format {value} is not between 1 and {FORMAT}"));
+        }
+        Ok(Format(value))
+    }
+}
+
+impl From<Format> for u32 {
+    fn from(format: Format) -> u32 {
+        format.0
+    }
+}
+
+/// The error for a record of a format newer than [`FORMAT`]. `subject` names
+/// the record, for example `capture f-1`.
+pub fn newer_format(subject: &str, found: u64) -> String {
+    format!(
+        "{subject} has format {found}, but this reproit reads format {FORMAT} and older. \
+         Upgrade the reproit CLI."
+    )
+}
+
 named_enum!(Label {
     Failure = "failure",
     Success = "success",
@@ -118,6 +162,7 @@ pub struct Crash {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Capture {
+    pub format: Format,
     pub id: CaptureId,
     pub label: Label,
     pub revision: Revision,
