@@ -4245,3 +4245,48 @@ for each.
     sends 40 requests, a failure, and `SIGTERM` at once. Without the fix it
     lost the failure capture 5 of 5 times with the release addon and 3 of 3
     with the debug addon.
+218. **Closing checks of step 15 (decisions 212 to 217).** The published
+    build is commit `5a7b42a71121`, version `0.1.0-dev.20261206002328`.
+    - Size (`node scripts/size.mjs`, decision 212): core 20,469 of 21,000,
+      Rust SDK 2,738 and TypeScript SDK 3,044 of 4,000, `wire-postgres`
+      1,100 and `wire-mysql` 1,011 of 1,200, adapters `sqlx_postgres` 647,
+      `sqlx_mysql` 375, `redis.rs` 240, `pg.ts` 354, `mysql2.ts` 301,
+      `mongodb.ts` 434, `redis.ts` 165, each of 1,000.
+    - The Mac: fmt, clippy with warnings as errors, 490 Rust tests passed,
+      0 failed, 7 ignored. TS lint, typecheck, and 83 of 83 tests. Two
+      `answer` tests failed once on a loaded Mac (load 11) because the app
+      did not listen in time, and passed alone and in the next full run.
+    - Linux: strix Docker still cannot attach a container to a bridge
+      network (the firewalld fault of decision 211), so the Linux suite ran
+      on the DGX (arm64): fmt, clippy, 490 Rust tests passed, 0 failed, 7
+      ignored, TS lint, typecheck, and 83 of 83 tests.
+    - Windows (VM): fmt, clippy, and every Rust test passed (the SDK unit
+      tests with line tables). The TS suite had not run cleanly on Windows
+      since step 11. 8 tests failed for test reasons only: an import by a
+      bare `C:` path, reads of a live journal that the engine locks (a
+      Windows lock is mandatory, and the CLI reads only journals of ended
+      processes), cleanup before the killed app had ended, and a fixed wait
+      in the outage test that a 2 s refused connection on Windows outlasts.
+      The tests now end the app before they read its journal and wait for
+      the spool. TS: 67 passed, 0 failed, 16 skipped (14 Docker tests, 2
+      Unix-only tests). No product code changed.
+    - The memory pressure test of decision 216 failed on Linux: the first
+      `console.log` of its app reads `FORCE_COLOR`, an env effect in the
+      turn. The order was right. The app no longer logs.
+    - Node.js CPU gate (the DGX, 10 rounds of 4,000 requests): 133 and
+      143 us, against 150. Rust p99 gate (strix, `todo-axum`, 30 rounds,
+      services on the host network): -1.53% and -1.19%, against 5%.
+    - `examples/install-test.sh` passed from an empty npm cache on strix
+      and the DGX (`node:22` and `node:22-alpine`), the Windows VM, and the
+      Mac.
+    - Stranger check: passed in a fresh `rust:1` container on the DGX with
+      empty npm and cargo caches, because it starts Postgres on a Docker
+      bridge network, which strix cannot give. It installed the published
+      CLI, ran the README quickstart (`still_fails`, `fixed`, `keep`,
+      `check`), then `init` on a plain Axum app with `sqlx` tuples and on
+      a plain Express app with `pg`, and each failure replayed as
+      `still_fails` with no manual edit.
+    - Found, not fixed: the engine masks a long run of digits as a card
+      number also in SQL text and in a text body, so a value such as
+      `0.24285714285714285` changes (decision 215).
+    - Not run: the adoption trial, which is for the owner.

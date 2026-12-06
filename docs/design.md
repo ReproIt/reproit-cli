@@ -1305,10 +1305,11 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
    documented, streams are `unsupported`, every `sqlx` column type, card
    expiry only next to a card, and a quickstart test that starts from the
    committed example.
-3. **Step 15, driver adapters:** `mysql2` and `mongodb` in TypeScript, and
-   `sqlx` MySQL in Rust. `mysql2` (decision 213) and `mongodb` (decision
-   214) are done. MongoDB commands get JSON redaction, and the SQL
-   parameter rules read the `?` placeholders of MySQL.
+3. **Done (decisions 212 to 218): step 15, driver adapters:** `mysql2`
+   (decision 213) and `mongodb` (decision 214) in TypeScript, and `sqlx`
+   MySQL in Rust (decision 215). MongoDB commands get JSON redaction, and
+   the SQL parameter rules read the `?` placeholders of MySQL. Adapters and
+   wire modules have their own size budget (decision 212).
 4. A new adoption trial, once, after 1 to 3.
 
 ## Backlog
@@ -1327,6 +1328,9 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 - A field rule value of 4 or more characters is also replaced inside other
   words (`Will` in `Willow`).
 - A card sub-run after an escaped tab in plain text is missed by `find`.
+- The text scrub masks a long digit run that passes the card rule also in
+  SQL text and text bodies, so a float such as `0.24285714285714285`
+  changes (decision 215).
 - A new environment variable read at startup makes every kept check
   `diverged` until each one is answered.
 - The `keep` review list can run to hundreds of lines (`NODE_V8_COVERAGE`
