@@ -8,7 +8,8 @@
 # 2. `reproit init --dry-run` prints the edits and changes no file.
 # 3. `reproit init --yes` makes them. Clippy with the written ban list then
 #    reports nothing.
-#    It writes a public key in reproit.toml and prints the private key once.
+#    It writes a public key in reproit.toml and prints the private key and
+#    REPROIT_REDACT_KEY once.
 # 4. The app records a planted bug against the example services, and
 #    `reproit check` gives still_fails with the private key
 #    that init printed. The coupon query decodes a tuple, and its argument
@@ -81,6 +82,11 @@ grep -q '^public_key = "age1pq1' reproit.toml || fail "init wrote no public key 
 # The line a user copies into the shell and the CI secret.
 eval "$(grep "^export REPROIT_PRIVATE_KEY='AGE-SECRET-KEY-PQ-1" "$WORK/init.out")"
 [ -n "${REPROIT_PRIVATE_KEY:-}" ] || fail "init printed no private key: $(cat "$WORK/init.out")"
+# The secret that init tells the user to set on the server. Without it the
+# app does not record.
+redact_line="$(grep -E '^REPROIT_REDACT_KEY=[0-9a-f]{64}$' "$WORK/init.out" || true)"
+[ -n "$redact_line" ] || fail "init printed no REPROIT_REDACT_KEY: $(cat "$WORK/init.out")"
+export "$redact_line"
 cargo clippy -q --all-targets -- -D warnings 2> "$WORK/clippy.out" \
   || fail "clippy after init: $(cat "$WORK/clippy.out")"
 grep -q disallowed "$WORK/clippy.out" && fail "clippy reports a bypass"

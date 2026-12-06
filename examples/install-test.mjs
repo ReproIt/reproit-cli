@@ -137,14 +137,23 @@ if (loaded.status !== 0) throw new Error(`import("@reproit/sdk") failed: ${loade
 step(`import("@reproit/sdk") loaded the addon: ${loaded.stdout.trim()}`);
 const [initialized, report] = npm("npx", ["--no-install", "reproit", "init", "--json", "--redact", "$.email"]);
 if (initialized !== 0) throw new Error(`npx reproit init exited with ${initialized}`);
-const privateKey = JSON.parse(report).private_key;
+const { private_key: privateKey, server_secret: serverSecret } = JSON.parse(report);
 if (!privateKey?.startsWith("AGE-SECRET-KEY-PQ-1")) throw new Error("reproit init printed no private key");
 if (!readFileSync(join(app, "reproit.toml"), "utf8").includes("public_key = \"age1pq1")) {
   throw new Error("reproit init wrote no public key");
 }
-step("npx reproit init wrote [sink] public_key and printed the private key");
+// The secret that init tells the user to set on the server. Without it the SDK does not record.
+const redactKey = serverSecret?.name === "REPROIT_REDACT_KEY" ? serverSecret.value : undefined;
+if (!/^[0-9a-f]{64}$/.test(redactKey ?? "")) throw new Error("reproit init printed no REPROIT_REDACT_KEY");
+step("npx reproit init wrote [sink] public_key and printed the private key and REPROIT_REDACT_KEY");
 
-const env = { ...process.env, PORT: String(port), REPROIT_MODE: "record", REPROIT_REVISION: "0123456789abcdef0123456789abcdef01234567" };
+const env = {
+  ...process.env,
+  PORT: String(port),
+  REPROIT_MODE: "record",
+  REPROIT_REDACT_KEY: redactKey,
+  REPROIT_REVISION: "0123456789abcdef0123456789abcdef01234567",
+};
 // Express prints the stack of the planted error. It is shown only on a failure.
 const server = spawn(process.execPath, ["server.js"], { cwd: app, env, stdio: ["ignore", "inherit", "pipe"] });
 let serverErrors = "";

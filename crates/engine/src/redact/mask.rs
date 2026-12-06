@@ -35,35 +35,33 @@ pub fn mask_hex(text: &str) -> Option<&str> {
 /// `REPROIT_REDACT_KEY`, the secret of the deployment that makes masks
 /// stable across processes, as the HMAC key (its SHA-256). It never comes
 /// from configuration, so a mask cannot be made again from the repository.
-pub fn deployment_key() -> Result<Option<[u8; 32]>, String> {
-    let Some(key) = std::env::var_os("REPROIT_REDACT_KEY") else {
-        return Ok(None);
-    };
-    checked_key(&key.into_encoded_bytes())
-}
-
-pub fn checked_key(key: &[u8]) -> Result<Option<[u8; 32]>, String> {
-    if key.len() < REDACT_KEY_MIN_BYTES {
-        let has = key.len();
-        return Err(format!(
-            "REPROIT_REDACT_KEY has {has} bytes, below {REDACT_KEY_MIN_BYTES}"
-        ));
+/// The error says what is wrong with the key.
+pub fn deployment_key() -> Result<[u8; 32], String> {
+    match std::env::var_os("REPROIT_REDACT_KEY") {
+        Some(key) => checked_key(&key.into_encoded_bytes()),
+        None => Err("REPROIT_REDACT_KEY is not set".into()),
     }
-    Ok(Some(<Sha256 as sha2::Digest>::digest(key).into()))
 }
 
-/// The warning for record mode when there is no valid deployment key.
-pub fn key_warning() -> Option<String> {
-    let problem = match deployment_key() {
-        Ok(Some(_)) => return None,
-        Ok(None) => "REPROIT_REDACT_KEY is not set".to_owned(),
-        Err(error) => error,
-    };
-    Some(format!(
-        "reproit: {problem}. Masks use a random key per process, so captures get no \
-         subject index for `reproit remove --subject`. Set it to a random secret of \
-         {REDACT_KEY_MIN_BYTES} or more bytes, for example from `openssl rand -hex 32`"
-    ))
+/// The deployment key of record mode, which stays off without it (decision
+/// 222). The error also says how to make a new key.
+pub fn record_key() -> Result<[u8; 32], String> {
+    deployment_key().map_err(|problem| {
+        format!(
+            "{problem}. Set it to a random secret of {REDACT_KEY_MIN_BYTES} or more bytes, \
+             for example from `openssl rand -hex 32`"
+        )
+    })
+}
+
+pub fn checked_key(key: &[u8]) -> Result<[u8; 32], String> {
+    match key.len() {
+        0 => Err("REPROIT_REDACT_KEY is empty".into()),
+        has if has < REDACT_KEY_MIN_BYTES => Err(format!(
+            "REPROIT_REDACT_KEY has {has} bytes, below {REDACT_KEY_MIN_BYTES}"
+        )),
+        _ => Ok(<Sha256 as sha2::Digest>::digest(key).into()),
+    }
 }
 
 /// The digest of a secret crypto input or key. A mask stays as it is, so
@@ -234,7 +232,7 @@ mod tests {
             fields: fields.collect(),
             ..Redact::default()
         };
-        Redactor::with_key(rules, checked_key(&[9; 32]).unwrap())
+        Redactor::with_key(rules, checked_key(&[9; 32]).ok())
     }
 
     #[test]
@@ -264,8 +262,10 @@ mod tests {
         let process = Redactor::with_key(Redact::default(), None);
         assert_eq!(process.key_id(), None);
         assert_ne!(process.mask("bob@corp.io"), one.mask("bob@corp.io"));
-        assert!(checked_key(&[1; REDACT_KEY_MIN_BYTES - 1]).is_err());
-        assert!(checked_key(&[1; REDACT_KEY_MIN_BYTES]).unwrap().is_some());
+        let short = checked_key(&[1; REDACT_KEY_MIN_BYTES - 1]).unwrap_err();
+        assert_eq!(short, "REPROIT_REDACT_KEY has 31 bytes, below 32");
+        assert_eq!(checked_key(b"").unwrap_err(), "REPROIT_REDACT_KEY is empty");
+        assert!(checked_key(&[1; REDACT_KEY_MIN_BYTES]).is_ok());
         // Only emails are normalized: other values keep their case.
         assert_ne!(one.mask("ABC-123"), one.mask("abc-123"));
     }

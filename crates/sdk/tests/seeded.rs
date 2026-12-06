@@ -60,6 +60,10 @@ const LIST_SQL: &str = "SELECT id, title FROM todos ORDER BY id";
 /// `query_as_with` and `PgArguments`: the argument is recorded as a param.
 const WITH_SQL: &str = "SELECT id, title FROM todos WHERE id = $1";
 const MOOD_SQL: &str = "SELECT 'happy'::mood AS m";
+/// The `REPROIT_REDACT_KEY` of the recording app: record mode needs one
+/// (decision 222).
+const REDACT_KEY: &str = "test-redact-key-0123456789abcdef0123456789abcdef";
+
 const JOIN_SQL: &str =
     "SELECT t.id, t.title, o.id, o.name FROM todos t JOIN owners o ON o.id = t.owner ORDER BY t.id";
 
@@ -326,6 +330,7 @@ fn spawn_app(dir: &Path, env: &[(&str, String)]) -> Child {
         .args(["--ignored", "--exact", "app", "--nocapture"])
         .current_dir(dir)
         .env("SEEDED_APP", "1")
+        .env("REPROIT_REDACT_KEY", REDACT_KEY)
         .env("REPROIT_CONFIG", dir.join("reproit.toml"))
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());

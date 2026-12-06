@@ -117,18 +117,16 @@ impl Recorder {
     /// directory, and `REPROIT_FAULT`. It reports the crashes of ended
     /// processes first, then starts this process's journal.
     pub fn from_environment(revision: &str, runtime: &str, sdk: &str) -> Result<Self, String> {
+        // First, so a record mode that stays off prints only its reason.
+        let recorder = Recorder::configured(revision, runtime, sdk)?;
         let (key, warning) = JournalKey::from_environment();
         if let Some(warning) = warning {
             eprintln!("{warning}");
         }
         let key = key.map_err(|error| eprintln!("reproit: no crash journal: {error}"));
-        let recorder = Recorder::configured(revision, runtime, sdk)?;
         let reporter = CrashReporter::new(journal::dir(), recorder, key.clone().ok());
         if reporter.recorder.uploader.seal().is_none() {
             eprintln!("reproit: {PUBLIC_KEY} is not set: captures are not uploaded or written");
-        }
-        if let Some(warning) = crate::redact::key_warning() {
-            eprintln!("{warning}");
         }
         let ended = reporter.report_ended();
         if ended.journals > 0 {
@@ -153,6 +151,7 @@ impl Recorder {
 
     pub(crate) fn configured(revision: &str, runtime: &str, sdk: &str) -> Result<Self, String> {
         let (revision, config_path) = (record_revision(revision)?, config_path());
+        let mask_key = crate::redact::record_key()?;
         let loaded = config_path.exists().then(|| Config::load(&config_path));
         let config = loaded.transpose().map_err(|error| error.to_string())?;
         let parent = config_path.parent().filter(|p| !p.as_os_str().is_empty());
@@ -174,7 +173,8 @@ impl Recorder {
         let fault = std::env::var("REPROIT_FAULT").ok().map(Value::String);
         let fault: Option<Fault> = fault.and_then(|name| serde_json::from_value(name).ok());
         let sample = config.as_ref().map_or(SampleRate::ALL, |c| c.record.sample);
-        let redactor = Redactor::new(config.map(|c| c.redact).unwrap_or_default());
+        let redactor =
+            Redactor::with_key(config.map(|c| c.redact).unwrap_or_default(), Some(mask_key));
         let settings = RecordSettings {
             revision,
             runtime: runtime.to_owned(),

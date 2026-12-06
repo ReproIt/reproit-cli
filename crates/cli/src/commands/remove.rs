@@ -52,9 +52,9 @@ pub struct RemoveReport {
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
     if let Some(subject) = &args.subject {
-        let missing = "set REPROIT_REDACT_KEY to the key the app records with";
-        let key = deployment_key().map_err(CliError::Usage)?;
-        let key = key.ok_or(CliError::Usage(missing.into()))?;
+        let key = deployment_key().map_err(|problem| {
+            CliError::Usage(format!("{problem}: set it to the key the app records with"))
+        })?;
         let redactor = Redactor::with_key(project.config.redact.clone(), Some(key));
         let (dry_run, limit) = (args.dry_run, SUBJECT_CAPTURES);
         let report = remove_subject(
@@ -216,7 +216,7 @@ mod tests {
         };
         let redactor = Redactor::with_key(
             reproit_record::config::Redact::default(),
-            checked_key(&[5; 32]).unwrap(),
+            checked_key(&[5; 32]).ok(),
         );
         let ann = redactor.mask("ann@corp.io");
         let hex = mask_hex(&ann).unwrap();

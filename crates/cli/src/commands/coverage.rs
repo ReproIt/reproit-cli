@@ -71,8 +71,18 @@ fn compat() -> Compat {
     serde_json::from_str(COMPAT).expect("compat.json is valid, a test checks it")
 }
 
-pub fn run(dir: &Path, json: bool) -> Result<ExitCode, CliError> {
+/// `mask_key` is the check of `REPROIT_REDACT_KEY` in this environment:
+/// without a valid key the SDK does not record (decision 222).
+pub fn run(dir: &Path, json: bool, mask_key: Result<(), String>) -> Result<ExitCode, CliError> {
     let (mut report, failed) = check(dir, json, None)?;
+    let mask_key = mask_key
+        .err()
+        .map(|error| format!("record mode stays off: {error}"));
+    if let (false, Some(error)) = (json, &mask_key) {
+        println!("error: {error}");
+    }
+    report["mask_key"] = json!({ "name": "REPROIT_REDACT_KEY", "error": mask_key });
+    report["ok"] = json!(!failed && mask_key.is_none());
     let sink = init::sink_of(&dir.join(FILE_NAME)).ok().flatten();
     let rule = sink.and_then(|sink| retention::lifecycle(&sink));
     let lifecycle = rule
@@ -84,7 +94,7 @@ pub fn run(dir: &Path, json: bool) -> Result<ExitCode, CliError> {
             retention::print_lifecycle(rule, apply);
         }
     });
-    Ok(ExitCode::from(u8::from(failed)))
+    Ok(ExitCode::from(u8::from(failed || mask_key.is_some())))
 }
 
 /// Runs the checks: the report, and true when one failed. In text mode it
@@ -656,7 +666,7 @@ mod tests {
             "node_modules/pg": {"version": "8.23.1"}, "node_modules/mongoose": {"version": "8.0.0"}}}"#;
         write(dir.path(), "package-lock.json", lock);
         // Without a public key the SDK writes nothing, so the check fails.
-        assert_eq!(run(dir.path(), true).unwrap(), ExitCode::from(1));
+        assert_eq!(run(dir.path(), true, Ok(())).unwrap(), ExitCode::from(1));
         let (_, steps) = test_sink(dir.path(), None);
         let seal = steps.iter().find(|(step, _)| *step == "seal").unwrap();
         assert_eq!(
@@ -680,24 +690,24 @@ mod tests {
                 .next()
                 .is_none()
         );
-        assert_eq!(run(dir.path(), true).unwrap(), ExitCode::SUCCESS);
+        assert_eq!(run(dir.path(), true, Ok(())).unwrap(), ExitCode::SUCCESS);
         // A file read is a warning, so the check still passes.
         let server = "const key = readFileSync('/run/secrets/merchant_key');\n";
         write(dir.path(), "server.js", server);
         assert_eq!(file_reads::scan(dir.path()).reads.len(), 1);
-        assert_eq!(run(dir.path(), false).unwrap(), ExitCode::SUCCESS);
+        assert_eq!(run(dir.path(), false, Ok(())).unwrap(), ExitCode::SUCCESS);
         write(
             dir.path(),
             "package.json",
             r#"{"dependencies": {"pg": "8", "mongoose": "8"}}"#,
         );
-        assert_eq!(run(dir.path(), true).unwrap(), ExitCode::from(1));
+        assert_eq!(run(dir.path(), true, Ok(())).unwrap(), ExitCode::from(1));
         write(dir.path(), "package.json", package);
         // A dir sink under a file cannot be written.
         write(dir.path(), "file", "");
         let config = "[app]\nstart = \"node app.js\"\n[sink]\nurl = \"file/sink\"\n";
         write(dir.path(), FILE_NAME, config);
-        assert_eq!(run(dir.path(), true).unwrap(), ExitCode::from(1));
+        assert_eq!(run(dir.path(), true, Ok(())).unwrap(), ExitCode::from(1));
         let (_, steps) = test_sink(dir.path(), None);
         assert!(steps[0].1.is_err(), "{steps:?}");
     }

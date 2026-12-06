@@ -162,7 +162,8 @@ fn main() {
 
 pub fn run(args: &Args, json: bool, prompt: Prompt) -> Result<ExitCode, CliError> {
     if args.check {
-        return coverage::run(&args.dir, json);
+        let mask_key = reproit_engine::redact::record_key().map(drop);
+        return coverage::run(&args.dir, json, mask_key);
     }
     if args.rotate_key {
         return rotate_key(&args.dir.join(FILE_NAME), json);

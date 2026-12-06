@@ -32,3 +32,4 @@ spec:
         - {name: AWS_SECRET_ACCESS_KEY, value: todo-secret-key}
         - {name: EXAMPLE_CRASH_ROUTES, value: "1"}
         - {name: REPROIT_REVISION, value: "__REVISION__"}
+        - {name: REPROIT_REDACT_KEY, value: "__REDACT_KEY__"}

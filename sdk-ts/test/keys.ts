@@ -49,6 +49,11 @@ export async function readSpooled(bytes: Buffer): Promise<string> {
 export const journalKey = randomBytes(32).toString("hex");
 process.env.REPROIT_JOURNAL_KEY = journalKey;
 
+// Record mode stays off without REPROIT_REDACT_KEY (decision 222). Each test
+// process makes its own key, and every app it starts records with it.
+export const redactKey = randomBytes(32).toString("hex");
+process.env.REPROIT_REDACT_KEY = redactKey;
+
 // The journal layout of `crates/engine/src/journal.rs`.
 const JOURNAL = { headerBytes: 4096, startupBytes: 1024 * 1024, activeAt: 12, saltAt: 20, saltBytes: 16 };
 

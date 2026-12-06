@@ -18,7 +18,7 @@ pub(super) fn found(text: &str) -> Vec<(&str, Kind)> {
 /// A deployment key and no field rule: what the rules mask is not personal
 /// data for the detector, because it is a mask.
 pub(super) fn keyed() -> Redactor {
-    Redactor::with_key(Redact::default(), checked_key(&[9; 32]).unwrap())
+    Redactor::with_key(Redact::default(), checked_key(&[9; 32]).ok())
 }
 
 #[test]

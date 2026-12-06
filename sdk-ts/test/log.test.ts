@@ -10,6 +10,8 @@ import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+// For REPROIT_REDACT_KEY: the fixture records, and record mode needs it.
+import "./keys.ts";
 import { tempDir } from "./project.ts";
 
 import pino from "pino";

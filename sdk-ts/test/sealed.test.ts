@@ -90,7 +90,7 @@ void test("a dir sink keeps sealed captures that only the private key opens", as
   let stored: string[] = [];
   try {
     for (let attempt = 0; attempt < 200 && stored.length < 3; attempt += 1) {
-      stored = files(join(dir, "sealed-store")).filter((path) => path.endsWith(".json"));
+      stored = files(join(dir, "sealed-store", "captures")).filter((path) => path.endsWith(".json"));
       await pause(50);
     }
     assert.equal(stored.length, 3, `${stored.join(" ")}: ${run.stderr()}`);
@@ -98,6 +98,12 @@ void test("a dir sink keeps sealed captures that only the private key opens", as
     await stop(run.child);
   }
   assert.ok(!existsSync(join(dir, ".reproit", "captures")), "the dir sink, not the local store, keeps the captures");
+  // With REPROIT_REDACT_KEY the masks are stable, so the sink also gets the
+  // subject index for `reproit remove --subject`: empty objects, no data.
+  // The fixture has a subject only when a random value looks like one.
+  for (const path of files(join(dir, "sealed-store", "subjects"))) {
+    assert.equal(statSync(path).size, 0, `${path} is not empty`);
+  }
   const opened: string[] = [];
   for (const path of stored) {
     const bytes = readFileSync(path);

@@ -40,6 +40,9 @@ const DEADLINE: Duration = Duration::from_secs(30);
 const COMMAND_TIME: Duration = Duration::from_secs(600);
 /// MySQL runs its init scripts, then starts again.
 const MYSQL_START: Duration = Duration::from_secs(180);
+/// The `REPROIT_REDACT_KEY` of the recording app: record mode needs one
+/// (decision 222).
+const REDACT_KEY: &str = "test-redact-key-0123456789abcdef0123456789abcdef";
 
 const MIGRATION: &str = "
     CREATE TABLE IF NOT EXISTS products (sku VARCHAR(20) PRIMARY KEY,
@@ -350,6 +353,7 @@ fn record(port: u16, gets: &[(&str, u16)]) -> (tempfile::TempDir, Vec<Capture>) 
         .env("REPROIT_MODE", "record")
         .env("REPROIT_CONFIG", dir.join("reproit.toml"))
         .env("MYSQL_APP_PORT", app_port.to_string())
+        .env("REPROIT_REDACT_KEY", REDACT_KEY)
         .env("MYSQL_URL", format!("mysql://root@127.0.0.1:{port}/app"))
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())

@@ -100,7 +100,7 @@ mod tests {
     const LATER: u64 = 1_796_315_793_721;
 
     fn keyed() -> Redactor {
-        let key = crate::redact::checked_key(&[5; 32]).unwrap();
+        let key = crate::redact::checked_key(&[5; 32]).ok();
         Redactor::with_key(Redact::default(), key)
     }
 
