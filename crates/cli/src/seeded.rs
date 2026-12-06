@@ -396,8 +396,9 @@ impl Servers {
             (None, System::Mysql, Some(bin), Some(redis)) => mysql::local(bin, redis, dir)?,
             (None, _, Some(bin), Some(redis)) => local(bin, redis, dir)?,
             _ => {
+                let name = product(system);
                 let reason = format!(
-                    "seeded replay needs Docker or Podman, or local {system} and Redis \
+                    "seeded replay needs Docker or Podman, or local {name} and Redis \
                      binaries: set {variable} and {ENV_REDIS_SERVER} on this machine, \
                      or [seeded] {system} and redis in reproit.toml"
                 );
@@ -460,7 +461,7 @@ impl Servers {
             }
             std::thread::sleep(Duration::from_millis(200));
         }
-        let (name, limit) = (self.system, READY_TIMEOUT);
+        let (name, limit) = (product(self.system), READY_TIMEOUT);
         let reason = format!("the seeded {name} and Redis did not start within {limit:?}");
         Err(CliError::Replay(reason))
     }
@@ -822,6 +823,15 @@ mod relay {
             let _ = to.shutdown(Shutdown::Write);
             active.fetch_sub(1, Ordering::Relaxed);
         });
+    }
+}
+
+/// The product name of a seeded SQL system, as a message names it.
+fn product(system: System) -> &'static str {
+    if system == System::Mysql {
+        "MySQL"
+    } else {
+        "Postgres"
     }
 }
 
