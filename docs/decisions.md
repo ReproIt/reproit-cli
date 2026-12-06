@@ -5124,3 +5124,70 @@ for each.
       passed, 0 failed, 18 skipped (Docker and Unix-only). The first
       Windows TS run failed only because the VM disk was full.
     - Not run: the adoption trial, which is for the owner.
+238. **The TypeScript database tests run on Windows against shared
+    servers.** The Windows runs of decision 233 skipped 18 TypeScript tests,
+    because `mysql2.test.ts`, `mongodb.test.ts`, `redaction.test.ts`, and
+    `seeded.test.ts` started their servers with `docker`, and the Windows VM
+    has no Docker. So the record and plain replay paths of the four
+    database drivers were not tested on Windows.
+    - **The rule.** `REPROIT_TEST_POSTGRES_URL`, `REPROIT_TEST_MYSQL_URL`,
+      `REPROIT_TEST_MONGODB_URL`, and `REPROIT_TEST_REDIS_URL` each name a
+      shared server. When a variable is set, the tests use that server and
+      start no container. When it is not set, the tests start a Docker
+      container as before. When neither is there, the tests skip and the
+      reason names the variable. One helper, `sdk-ts/test/servers.ts`, holds
+      this logic for the four test files.
+    - **Isolation.** On both paths each test file makes its own scope and
+      removes it at the end: a new database for Postgres (`DROP DATABASE
+      ... WITH (FORCE)`) and MySQL, a database name prefix for MongoDB, and
+      a free Redis logical database. A Redis database is free when it holds
+      no key. The test claims it with a key that it sets with `NX`, and
+      empties it with `FLUSHDB` at the end. So a run needs no empty server,
+      and two runs on one server do not share data. The MongoDB fixtures
+      take the prefix as an argument, because replay gives the app no
+      environment variables of the test.
+    - **What skips on Windows.** Seeded replay in the CLI is `unsupported`
+      on Windows (decision 97). A test part that needs it is a subtest with
+      the reason `Unix only: seeded replay in the CLI is unsupported on
+      Windows, because the sandboxed app cannot reach the seeded servers
+      (decision 97)`. The two SDK tests that relay a Unix socket to the
+      server skip with the reason that Node.js on Windows connects to a
+      socket path as a named pipe. Record, plain replay, `fix`, `keep`, and
+      `check` run on Windows. On a shared server the two relay tests also
+      skip on macOS and Linux when the Postgres user is not `reproit`, a
+      server needs a password, or the Redis database is not 0, because the
+      SDK reaches a seeded server only that way.
+    - **Two Windows faults in the tests.** The MongoDB test killed the app
+      before it read the captures. On Windows the kill ends the app at once,
+      so the captures that were not uploaded were lost (design "Platforms":
+      only a clean exit drains uploads). The test now waits for the
+      captures before the kill, as the other tests do. The fixtures of
+      `seeded.test.ts` that the tests copy took up to 30 s to answer on
+      Windows, and the tests tried only 100 times. They now try 600 times,
+      and `TEST_MS` still limits each test.
+    - **Servers.** `examples/test-databases.sh` starts Postgres 17, MySQL
+      8.4, MongoDB 8, and Redis 7 with Podman or Docker on free loopback
+      ports, and prints the four variables. The password is for tests only
+      and stays in the work folder. MySQL root uses
+      `mysql_native_password`, because `mysql2` sends a
+      `caching_sha2_password` password over plain TCP only with the server
+      RSA key. The Windows VM runs under QEMU user networking on a Linux host,
+      so it reaches the loopback ports of that host at `10.0.2.2`
+      (`HOST=10.0.2.2`).
+    - **Not chosen.** A key prefix for Redis would change the keys of the
+      fixtures in the captures. A fixture reads no prefix in replay, because
+      replay clears the environment. A server for each run on the shared
+      host would need Docker on the test machine again.
+    - **Other skips.** The three other Windows skips had no reason. The two
+      launcher tests in `launch.test.ts` now say that Windows has no POSIX
+      signals, and `segfault.test.ts` says that Windows has no `SIGSEGV`
+      handler (decision 232). `shutdown.test.ts` already said that Windows
+      has no `SIGTERM` listener.
+    - **Results.** Windows (VM, a clone with `core.autocrlf=false`, the four
+      variables set to the servers on the VM host): lint, typecheck, 101 tests,
+      87 passed, 0 failed, 14 skipped. The 14 are the 8 parts that need
+      seeded replay in the CLI, the 2 relay tests, the 2 launcher tests,
+      the segfault test, and the shutdown test. Before, 74 passed and 18
+      skipped of 92. The 9 new tests are the seeded subtests. The Mac with no variables
+      (Docker Desktop): lint, typecheck, 101 of 101 tests. After each run
+      the shared servers held no test database, prefix, or Redis key.

@@ -2,7 +2,8 @@
 // items come from outside the app, as in production, and the app makes its
 // own index at startup. The planted bug: a reservation adds the quantity to
 // the stock instead of taking it away, so the check after the update fails.
-// `fixed` in argv changes the update.
+// `fixed` in argv changes the update. The second argument is a prefix of
+// the database name, so runs on one server do not share data.
 import "../../src/register.ts";
 import * as reproit from "../../src/index.ts";
 import express from "express";
@@ -17,7 +18,7 @@ interface Item {
 const fixed = process.argv[2] === "fixed";
 const client = new MongoClient(process.env.MONGO_URL ?? "mongodb://127.0.0.1:27017");
 await client.connect();
-const items = client.db("inventory").collection<Item>("items");
+const items = client.db(`${process.argv[3] ?? ""}inventory`).collection<Item>("items");
 await items.createIndex({ sku: 1 }, { unique: true });
 
 const app = express();

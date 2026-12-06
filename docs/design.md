@@ -816,6 +816,7 @@ Environment variables:
 | `REPROIT_DEBUGGER` | Developer | Debugger command for `fix --debugger` |
 | `REPROIT_SEEDED_POSTGRES_BIN`, `REPROIT_SEEDED_REDIS_SERVER`, `REPROIT_SEEDED_MONGODB_BIN` | Developer, CI | Seeded servers without Docker |
 | `REPROIT_MEMORY_CGROUP` | Tests only | A cgroup directory to watch. Production finds its own cgroup |
+| `REPROIT_TEST_POSTGRES_URL`, `REPROIT_TEST_MYSQL_URL`, `REPROIT_TEST_MONGODB_URL`, `REPROIT_TEST_REDIS_URL` | Tests only | A shared server for the TypeScript tests, in place of a Docker container |
 
 ## Replay
 
@@ -1437,6 +1438,13 @@ Rules:
   and its replay path side by side.
 - The acceptance tests in `examples/` walk the full flow, from a request to
   a kept check.
+- A TypeScript test that needs Postgres, MySQL, MongoDB, or Redis gets the
+  server from its `REPROIT_TEST_*_URL` variable, else from a Docker
+  container. `sdk-ts/test/servers.ts` holds this logic. Each test file
+  makes its own database, database name prefix, or Redis logical database
+  on the server, and removes it at the end. `examples/test-databases.sh`
+  starts the four servers on a host and prints the four variables. On
+  Windows only the parts that need seeded replay skip (decision 238).
 - Files stay at 1,000 lines or fewer, and functions aim for 70 lines or
   fewer.
 - Size: `reproit-record`, `reproit-engine`, and the CLI together stay at or
