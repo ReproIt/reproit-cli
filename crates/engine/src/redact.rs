@@ -11,7 +11,8 @@ use std::sync::RwLock;
 
 use reproit_record::config::{JsonPath, Redact};
 use reproit_record::effect::{
-    CardField, card_field, is_person_field, is_secret_header, is_secret_name,
+    CardField, beside_person, card_field, is_bare_name, is_person_field, is_person_key,
+    is_secret_header, is_secret_name,
 };
 use reproit_record::encode::to_canonical;
 use reproit_record::{Body, Call, Capture, EffectKind, Input, Outcome, System, digest};
@@ -80,10 +81,8 @@ impl Redactor {
             any_depth,
         };
         let id = deployment.map(|_| redactor.mask("reproit key id"));
-        redactor.key_id = id
-            .as_deref()
-            .and_then(mask_hex)
-            .map(|hex| hex[..16].to_owned());
+        let hex = id.as_deref().and_then(mask_hex);
+        redactor.key_id = hex.map(|hex| hex[..16].to_owned());
         redactor
     }
 
@@ -108,7 +107,7 @@ impl Redactor {
         for path in &self.any_depth {
             path.visit_mut(&mut value, &mut hide);
         }
-        secret_strings(&mut value, None, &mut |_, found| hide(found));
+        secret_strings(&mut value, None, false, &mut |_, found| hide(found));
         if let Ok(journaled) = self.journaled.read() {
             journaled.mask_known(&mut value);
         }
@@ -180,7 +179,7 @@ impl Redactor {
                 self.mask_url(path, secrets);
                 self.mask_parts(headers, body, secrets);
             }
-            Input::Job { message } => self.mask_json(message, &self.rules.fields, secrets),
+            Input::Job { message } => self.mask_json(message, &self.rules.fields, false, secrets),
             _ => {}
         }
     }
@@ -202,6 +201,8 @@ impl Redactor {
                 // A signed token is a credential, and a password hash can be cracked.
                 let secret = |op: &str| op.ends_with("_sign") || op.ends_with("_hash");
                 let signed = matches!(call, Call::Crypto { op, .. } if secret(op));
+                let people = matches!(call, Call::Database { system, sql, .. }
+                    if sql::on_person_table(*system, sql));
                 match call {
                     Call::Database {
                         system: System::Mongodb,
@@ -224,12 +225,12 @@ impl Redactor {
                     self.mask_value(output, secrets);
                 }
                 without_schema(call, result, |rows| {
-                    // A field rule names app data, not the fields of a driver
-                    // error: `$.name` masked each Postgres error name `error`
-                    // (trial 14). The scrub still masks rule values in it.
+                    // A field rule or a table of people names app data, not the
+                    // fields of a driver error: `$.name` masked each Postgres error
+                    // name `error` (trial 14). The scrub still masks rule values.
                     let app = rows.get("error").is_none();
                     let paths = if app { self.any_depth.as_slice() } else { &[] };
-                    self.mask_json(rows, paths, secrets);
+                    self.mask_json(rows, paths, people && app, secrets);
                 });
             }
         }
@@ -238,23 +239,26 @@ impl Redactor {
     /// Masks each positional parameter whose column in the SQL text has a
     /// field rule's name, or a secret or person name that hides its value
     /// (decisions 153, 195, and 221). The parameters of one statement are one object for a
-    /// card expiry (decision 197). MySQL binds an object to one `?` as
+    /// card expiry (decision 197) and for a bare name, as is a table of
+    /// people (decision 234). MySQL binds an object to one `?` as
     /// `key = value` pairs (`SET ?`), so its keys name columns too.
     fn mask_params(&self, system: System, sql: &str, params: &mut [Value], secrets: &mut Secrets) {
+        let people = sql::on_person_table(system, sql);
         if system == System::Mysql {
             for object in params.iter_mut().filter(|param| param.is_object()) {
-                self.mask_json(object, &self.any_depth, secrets);
+                self.mask_json(object, &self.any_depth, people, secrets);
             }
         }
         let field = |name: &str| (self.names.iter()).any(|rule| rule.eq_ignore_ascii_case(name));
         let named = sql::param_names(system, sql);
+        let person = people || beside_person(named.iter().map(|(_, column)| *column));
         let columns = (named.iter()).filter_map(|(at, c)| Some((*c, params.get(*at)?)));
         let card = holds_card(columns, false) || params.iter().any(is_card_value);
         for (index, column) in named {
             let Some(param) = params.get_mut(index) else {
                 continue;
             };
-            if field(column) || (is_person_field(column) && hides(column, param)) {
+            if field(column) || (is_person_key(column, person) && hides(column, param)) {
                 self.mask_subject(param, secrets);
             } else if is_secret(column, card) && hides(column, param) {
                 self.mask_secret(param, secrets);
@@ -268,7 +272,7 @@ impl Redactor {
     /// a live value still matches the mask at its place.
     fn mask_document(&self, param: &mut Value, secrets: &mut Secrets) {
         let mut named = |name: &str, found: &mut Value| self.mask_named(name, found, secrets);
-        secret_strings(param, None, &mut named);
+        secret_strings(param, None, false, &mut named);
         let mut leaves =
             |found: &mut Value| each_leaf(found, &mut |l| self.mask_subject(l, secrets));
         for path in &self.any_depth {
@@ -306,7 +310,7 @@ impl Redactor {
 
     fn mask_body(&self, body: &mut Body, secrets: &mut Secrets) {
         match body {
-            Body::Json { value } => self.mask_json(value, &self.rules.fields, secrets),
+            Body::Json { value } => self.mask_json(value, &self.rules.fields, false, secrets),
             // Text that is not JSON and has no space is a form body, which
             // has the shape of a query.
             Body::Text { text } => {
@@ -319,15 +323,15 @@ impl Redactor {
         }
     }
 
-    fn mask_json(&self, value: &mut Value, paths: &[JsonPath], secrets: &mut Secrets) {
+    fn mask_json(&self, json: &mut Value, paths: &[JsonPath], people: bool, secrets: &mut Secrets) {
         // Secret names first: a field rule can mask a card that makes an
         // expiry secret (decision 197).
         let mut named = |name: &str, found: &mut Value| self.mask_named(name, found, secrets);
-        secret_strings(value, None, &mut named);
+        secret_strings(json, None, people, &mut named);
         for path in paths {
-            path.visit_mut(value, &mut |found| self.mask_subject(found, secrets));
+            path.visit_mut(json, &mut |found| self.mask_subject(found, secrets));
         }
-        self.mask_json_texts(value, secrets);
+        self.mask_json_texts(json, secrets);
     }
 
     fn mask_url(&self, url: &mut String, secrets: &mut Secrets) {
@@ -341,7 +345,8 @@ impl Redactor {
     /// the value where the app passes it on. All pairs are one object for a
     /// card expiry (decision 197).
     fn mask_pairs(&self, pairs: &str, secrets: &mut Secrets) -> String {
-        let subject = |name: &str| is_person_field(name) || self.names.iter().any(|r| r == name);
+        let person = beside_person(pairs.split('&').map(|p| p.split('=').next().unwrap_or("")));
+        let subject = |n: &str| is_person_key(n, person) || self.names.iter().any(|r| r == n);
         let card = pairs_hold_card(pairs, false);
         let masked = pairs.split('&').map(|pair| match pair.split_once('=') {
             Some((name, value)) if !value.is_empty() && subject(name) => {
@@ -414,7 +419,7 @@ impl Redactor {
 
     /// Masks a value under the secret or person name `name`.
     fn mask_named(&self, name: &str, value: &mut Value, secrets: &mut Secrets) {
-        if is_person_field(name) {
+        if is_person_field(name) || is_bare_name(name) {
             self.mask_subject(value, secrets);
         } else {
             self.mask_secret(value, secrets);
@@ -534,11 +539,12 @@ pub(super) fn is_card_value(value: &Value) -> bool {
 }
 
 /// Calls `visit` with each value that the nearest secret or person name above
-/// it hides, and that name. Whether an object holds a card is known before
-/// any member is masked.
+/// it hides, and that name. Whether an object holds a card or a person
+/// (`people` is a table of people) is known before any member is masked.
 fn secret_strings(
     value: &mut Value,
     inside: Option<&str>,
+    people: bool,
     visit: &mut dyn FnMut(&str, &mut Value),
 ) {
     match value {
@@ -547,15 +553,16 @@ fn secret_strings(
             let expiry = map.keys().any(|k| card_field(k) == Some(CardField::Expiry));
             let members = map.iter().map(|(key, value)| (key.as_str(), value));
             let card = expiry && holds_card(members, false);
+            let person = people || beside_person(map.keys().map(String::as_str));
             map.iter_mut().for_each(|(key, child)| {
-                let hidden = |key: &&str| is_secret(key, card) || is_person_field(key);
+                let hidden = |key: &&str| is_secret(key, card) || is_person_key(key, person);
                 let name = Some(key.as_str()).filter(hidden);
-                secret_strings(child, name.or(inside), visit);
+                secret_strings(child, name.or(inside), people, visit);
             });
         }
         Value::Array(items) => items
             .iter_mut()
-            .for_each(|item| secret_strings(item, inside, visit)),
+            .for_each(|item| secret_strings(item, inside, people, visit)),
         leaf => match inside {
             Some(name) if hides(name, leaf) => visit(name, leaf),
             _ => {}

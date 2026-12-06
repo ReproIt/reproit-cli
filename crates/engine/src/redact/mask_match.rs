@@ -59,11 +59,9 @@ fn holds_mask(value: &Value, depth: usize) -> bool {
 }
 
 fn adopt(recorded: &Value, live: &Value, depth: usize, taken: &mut bool) -> Value {
-    let text_matches = |recorded: &Value, live: &Value| match (recorded, live) {
-        (Value::String(recorded), Value::String(live)) => masked_text_matches(recorded, live),
-        _ => false,
-    };
-    if matches_mask(recorded, live, None) || text_matches(recorded, live) {
+    let texts = recorded.as_str().zip(live.as_str());
+    let text_matches = || texts.is_some_and(|(recorded, live)| masked_text_matches(recorded, live));
+    if matches_mask(recorded, live, None) || text_matches() {
         *taken = true;
         return recorded.clone();
     }
@@ -73,11 +71,8 @@ fn adopt(recorded: &Value, live: &Value, depth: usize, taken: &mut bool) -> Valu
     match (recorded, live) {
         (Value::Object(masks), Value::Object(values)) => {
             let each = values.iter().map(|(key, value)| {
-                let value = match masks.get(key) {
-                    Some(mask) => adopt(mask, value, depth + 1, taken),
-                    None => value.clone(),
-                };
-                (key.clone(), value)
+                let adopted = (masks.get(key)).map(|mask| adopt(mask, value, depth + 1, taken));
+                (key.clone(), adopted.unwrap_or_else(|| value.clone()))
             });
             Value::Object(each.collect())
         }

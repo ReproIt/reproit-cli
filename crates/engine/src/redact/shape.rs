@@ -12,23 +12,17 @@ pub(super) fn recorder_parts(json: &[u8], database: bool) -> Vec<Range<usize>> {
     let Some(record) = members(json, 0) else {
         return Vec::new();
     };
-    let mut parts = Vec::new();
-    for member in &record {
-        if member.key == b"name" {
-            parts.push(member.key_span.clone());
-        }
-    }
+    let names = record.iter().filter(|m| m.key == b"name");
+    let mut parts: Vec<_> = names.map(|m| m.key_span.clone()).collect();
     let result = record.iter().find(|m| m.key == b"result");
     let ok = result
         .filter(|_| database)
         .and_then(|result| members(json, result.value.start))
         .and_then(|result| result.into_iter().find(|m| m.key == b"ok"))
         .and_then(|ok| members(json, ok.value.start));
-    for member in ok.into_iter().flatten() {
-        if [&b"fields"[..], b"origins", b"types"].contains(&member.key) {
-            parts.push(member.value);
-        }
-    }
+    let schema = |key: &[u8]| [&b"fields"[..], b"origins", b"types"].contains(&key);
+    let columns = ok.into_iter().flatten().filter(|m| schema(m.key));
+    parts.extend(columns.map(|m| m.value));
     parts
 }
 
@@ -42,22 +36,16 @@ struct Member<'a> {
 fn members(json: &[u8], at: usize) -> Option<Vec<Member<'_>>> {
     let mut members = Vec::new();
     let mut index = skip_space(json, at);
-    if json.get(index) != Some(&b'{') {
-        return None;
-    }
+    (json.get(index) == Some(&b'{')).then_some(())?;
     index = skip_space(json, index + 1);
     if json.get(index) == Some(&b'}') {
         return Some(members);
     }
     loop {
-        if json.get(index) != Some(&b'"') {
-            return None;
-        }
+        (json.get(index) == Some(&b'"')).then_some(())?;
         let key_end = string_end(json, index)?;
         let colon = skip_space(json, key_end);
-        if json.get(colon) != Some(&b':') {
-            return None;
-        }
+        (json.get(colon) == Some(&b':')).then_some(())?;
         let start = skip_space(json, colon + 1);
         let end = value_end(json, start)?;
         members.push(Member {
@@ -121,11 +109,8 @@ pub(super) fn string_end(json: &[u8], at: usize) -> Option<usize> {
 }
 
 fn skip_space(json: &[u8], at: usize) -> usize {
-    let spaces = json.get(at..).unwrap_or_default();
-    at + spaces
-        .iter()
-        .take_while(|b| b.is_ascii_whitespace())
-        .count()
+    let rest = json.get(at..).unwrap_or_default();
+    at + rest.iter().take_while(|b| b.is_ascii_whitespace()).count()
 }
 
 #[cfg(test)]

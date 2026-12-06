@@ -911,7 +911,8 @@ fn trial_17_order() -> Value {
 
 /// Decision 221: person fields are masked with no `[redact]` rule, in the
 /// subject form, and are subjects. The raw name in the response gets the
-/// mask that replay sends in the request.
+/// mask that replay sends in the request. Since decision 234 the bare
+/// `name` next to `customer_name` is a subject too.
 #[test]
 fn trial_17_person_fields_are_masked_with_the_default_rules() {
     let redactor = Redactor::with_key(Redact::default(), checked_key(&[9; 32]).ok());
@@ -931,11 +932,8 @@ fn trial_17_person_fields_are_masked_with_the_default_rules() {
         is_masked(value["shipping_address"].as_str().unwrap()),
         "{value}"
     );
-    for (key, raw) in [
-        ("product_name", "Blue Mug"),
-        ("name", "Mug"),
-        ("city", "Springfield"),
-    ] {
+    assert_eq!(value["name"], json!(redactor.mask("mug")));
+    for (key, raw) in [("product_name", "Blue Mug"), ("city", "Springfield")] {
         assert_eq!(value[key], json!(raw), "{key}");
     }
     let Body::Json { value: expected } = &redacted.expected.body else {
@@ -947,7 +945,7 @@ fn trial_17_person_fields_are_masked_with_the_default_rules() {
             .subjects
             .contains(&mask_hex(&name).unwrap().to_owned())
     );
-    assert_eq!(redacted.subjects.len(), 2, "{:?}", redacted.subjects);
+    assert_eq!(redacted.subjects.len(), 3, "{:?}", redacted.subjects);
 }
 
 /// The journal masks the same person fields with no rule and names their
@@ -972,7 +970,7 @@ fn trial_17_person_fields_are_masked_in_the_journal() {
             assert!(!text.contains(raw), "{raw} in {text}");
         }
         assert!(text.contains("Blue Mug"), "{text}");
-        assert_eq!(redactor.journal_subjects(&out).len(), 2, "{text}");
+        assert_eq!(redactor.journal_subjects(&out).len(), 3, "{text}");
     }
     // A record with no person field still takes the fast path, also with a
     // `gzip` header value, which holds `zip`.
@@ -1047,9 +1045,11 @@ fn person_fields_are_masked_in_every_form() {
     for kept in [
         "\"city\":\"Oslo\"",
         "\"name\":\"Mug\"",
-        "city=Oslo&name=Mug",
+        "city=Oslo&name=redacted-",
         "\"Oslo\"]",
     ] {
         assert!(text.contains(kept), "{kept} not in {text}");
     }
 }
+
+mod bare_names;

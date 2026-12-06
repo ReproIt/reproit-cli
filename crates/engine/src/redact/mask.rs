@@ -192,12 +192,8 @@ fn bcrypt_head(text: &str) -> Option<&str> {
         [b'$', b'2', b'a' | b'b' | b'x' | b'y', b'$', ..] => 4,
         _ => return None,
     };
-    match bytes.get(version..version + 3)? {
-        [cost_1, cost_2, b'$'] if cost_1.is_ascii_digit() && cost_2.is_ascii_digit() => {
-            Some(&text[..version + 3])
-        }
-        _ => None,
-    }
+    let cost = bytes.get(version..version + 3)?;
+    matches!(cost, [b'0'..=b'9', b'0'..=b'9', b'$']).then(|| &text[..version + 3])
 }
 
 /// `$argon2id$v=19$m=19456,t=2,p=1$`: all of a PHC string before its salt.

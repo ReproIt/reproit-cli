@@ -105,18 +105,52 @@ pub const PERSON_ENDS: &[&str] = &["address", "street"];
 /// `PERSON_ENDS` word. A bare `name` or `city` is not. The check compares
 /// bytes in place, with no allocation: redaction asks about every key.
 pub fn is_person_field(name: &str) -> bool {
-    let compact = || {
-        (name.bytes().filter(|b| !matches!(b, b'-' | b'_' | b'.'))).map(|b| b.to_ascii_lowercase())
-    };
     let ends = |word: &str| {
-        let mut back = compact().rev();
+        let mut back = folded(name).rev();
         word.bytes().rev().all(|b| back.next() == Some(b))
     };
-    let is = |word: &&str| compact().eq(word.bytes().filter(|b| *b != b'_'));
-    let person = |word: &&str| compact().eq(word.bytes().chain(*b"name"));
+    let is = |word: &&str| folded(name).eq(word.bytes().filter(|b| *b != b'_'));
+    let person = |word: &&str| folded(name).eq(word.bytes().chain(*b"name"));
     (PERSON_ENDS.iter().any(|word| ends(word)) && !ends("emailaddress"))
         || PERSON_FIELDS.iter().any(is)
         || (ends("name") && PERSON_WORDS.iter().any(person))
+}
+
+fn folded(name: &str) -> impl DoubleEndedIterator<Item = u8> + '_ {
+    (name.bytes().filter(|b| !matches!(b, b'-' | b'_' | b'.'))).map(|b| b.to_ascii_lowercase())
+}
+
+/// A bare `name`, `username`, or `display_name` in the forms that
+/// `is_person_field` reads. It is a person's name only next to a
+/// `marks_person` key (`beside_person`) or in a person table (decision 234).
+pub fn is_bare_name(name: &str) -> bool {
+    (["name", "username", "displayname"].iter()).any(|word| folded(name).eq(word.bytes()))
+}
+
+/// A person field, or a key that holds `email` or `phone` in any case.
+pub fn marks_person(name: &str) -> bool {
+    let contact = |w: &[u8]| w.eq_ignore_ascii_case(b"email") || w.eq_ignore_ascii_case(b"phone");
+    is_person_field(name) || name.as_bytes().windows(5).any(contact)
+}
+
+pub fn beside_person<'a>(mut keys: impl Iterator<Item = &'a str> + Clone) -> bool {
+    keys.clone().any(is_bare_name) && keys.any(marks_person)
+}
+
+/// A person field, or a bare name where `person` holds.
+pub fn is_person_key(name: &str, person: bool) -> bool {
+    is_person_field(name) || (person && is_bare_name(name))
+}
+
+/// Tables of people (decision 234). `is_person_table` also takes the plural.
+pub const PERSON_TABLES: &[&str] = &[
+    "user", "customer", "person", "people", "contact", "member", "account", "employee", "patient",
+    "student",
+];
+
+pub fn is_person_table(name: &str) -> bool {
+    let one = name.strip_suffix(['s', 'S']).unwrap_or(name);
+    (PERSON_TABLES.iter()).any(|t| t.eq_ignore_ascii_case(name) || t.eq_ignore_ascii_case(one))
 }
 
 /// A card field by its name (decision 197). A CVC is always secret. An
@@ -635,6 +669,58 @@ mod tests {
             "",
         ] {
             assert!(!is_person_field(name), "{name}");
+        }
+    }
+
+    /// Decision 234: the keys and tables that make a bare name a person's.
+    #[test]
+    fn bare_names_person_keys_and_person_tables_are_found_in_any_form() {
+        for name in [
+            "name",
+            "Name",
+            "user_name",
+            "userName",
+            "display_name",
+            "displayName",
+        ] {
+            assert!(is_bare_name(name), "{name}");
+        }
+        for name in [
+            "product_name",
+            "names",
+            "hostname",
+            "first_name",
+            "nickname",
+        ] {
+            assert!(!is_bare_name(name), "{name}");
+        }
+        for key in [
+            "email",
+            "userEmail",
+            "Email_Address",
+            "phone",
+            "PhoneNumber",
+            "dob",
+        ] {
+            assert!(marks_person(key), "{key}");
+        }
+        for key in ["sku", "price", "token", "name", "display_name", "city"] {
+            assert!(!marks_person(key), "{key}");
+        }
+        for table in [
+            "users", "Users", "user", "PEOPLE", "persons", "students", "Accounts",
+        ] {
+            assert!(is_person_table(table), "{table}");
+        }
+        for table in [
+            "products",
+            "orders",
+            "usersx",
+            "bench_items",
+            "user_roles",
+            "",
+        ] {
+            assert!(!is_person_table(table), "{table}");
         }
     }
 

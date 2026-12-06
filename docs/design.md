@@ -495,8 +495,17 @@ code.
   email address) or `street`, `address_line1` to `3`, `postal_code`, `zip`,
   `postcode`, `dob`, and `birth_date`. Case and `-`, `_`, or `.` do not
   matter. They apply as secret names do: to JSON keys at any depth, form
-  bodies, query parameters, SQL columns, and JSON text. A bare `name` or
-  `city` stays in clear.
+  bodies, query parameters, SQL columns, and JSON text. `city` stays in
+  clear.
+- **Bare names:** a bare `name` or `display_name` (in the same forms) is a
+  person field only in some places (decision 234). `username` is a person
+  field everywhere (decision 221). A bare name is masked as a subject in a
+  JSON object, form body, query, or SQL statement that also holds a person
+  field or a key with `email` or `phone` in it, and in the parameters and
+  rows of a statement on a table of people (`users`, `customers`, `people`,
+  `persons`, `contacts`, `members`, `accounts`, `employees`, `patients`,
+  `students`, singular or plural, in any case). A name in any other place,
+  such as a product name, stays in clear.
 - **Field rules:** `[redact] fields` lists JSON paths, such as `$.email`.
   `init --redact` adds rules to the defaults `$.email`, `$.password`, and
   `$.token`. A rule applies to every dependency result and to crypto claims.

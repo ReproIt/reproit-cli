@@ -6,6 +6,9 @@
 //! identifier) takes a value too.
 
 use reproit_record::System;
+use reproit_record::effect::{PERSON_TABLES, is_person_table};
+
+use super::journal::holds_word;
 
 /// Longer SQL is not read.
 const MAX_SQL_BYTES: usize = 16 * 1024;
@@ -34,6 +37,18 @@ pub(crate) fn param_names(system: System, sql: &str) -> Vec<(usize, &str)> {
         .collect();
     names.extend(insert_names(&tokens).unwrap_or_default());
     names
+}
+
+/// True when `FROM`, `INTO`, `UPDATE`, or `JOIN` names a table of people
+/// (decision 234), also as `schema.table`.
+pub(crate) fn on_person_table(system: System, sql: &str) -> bool {
+    // SQL that this reader cannot read counts when it holds the word.
+    let Some(tokens) = tokens(sql, system) else {
+        return holds_word(sql.as_bytes(), PERSON_TABLES);
+    };
+    let names = |at: usize| ["from", "into", "update", "join"].map(|w| keyword(tokens.get(at), w));
+    let table = |at: usize| (table_name(&tokens[at + 1..]).pop()).is_some_and(is_person_table);
+    (0..tokens.len()).any(|at| names(at).contains(&true) && table(at))
 }
 
 /// `None` for SQL that is too long or has text this reader does not know:
@@ -418,6 +433,38 @@ mod tests {
             param_names(System::Postgres, "SELECT * FROM t WHERE token = $1"),
             [(0, "token")]
         );
+    }
+
+    /// Decision 234: the tables that make a bare name a person's.
+    #[test]
+    fn a_statement_on_a_table_of_people_is_found() {
+        for (system, sql) in [
+            (System::Postgres, "SELECT name FROM users WHERE id = $1"),
+            (
+                System::Postgres,
+                "SELECT p.name FROM orders o JOIN public.\"Customers\" p ON true",
+            ),
+            (System::Postgres, "UPDATE person SET name = $1"),
+            (System::Mysql, "INSERT INTO `app`.`Members` SET ?"),
+            (System::Mysql, "DELETE FROM accounts WHERE name = ?"),
+            (System::Postgres, "SELECT name FROM t -- users"),
+        ] {
+            assert!(super::on_person_table(system, sql), "{sql}");
+        }
+        let long = format!(
+            "SELECT name FROM users WHERE a = '{}'",
+            "x".repeat(MAX_SQL_BYTES)
+        );
+        // SQL that the reader cannot read counts when it holds the word.
+        assert!(super::on_person_table(System::Postgres, &long));
+        for sql in [
+            "SELECT name FROM products",
+            "SELECT name FROM user_roles",
+            "INSERT INTO tags (name) VALUES ($1)",
+            &long.replace("users", "items"),
+        ] {
+            assert!(!super::on_person_table(System::Postgres, sql), "{sql}");
+        }
     }
 
     #[test]
