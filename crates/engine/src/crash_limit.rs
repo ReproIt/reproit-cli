@@ -75,8 +75,7 @@ impl CrashLimit {
     }
 }
 
-/// Admits `key` when it gave no capture in the interval, and drops the
-/// groups that are older.
+/// Admits `key` when it gave no capture in the interval, and drops the groups that are older.
 fn decide(seen: &mut Seen, key: &str, now_ms: u64) -> bool {
     let interval_ms = u64::try_from(FAILURE_INTERVAL.as_millis()).unwrap_or(u64::MAX);
     // A time after now comes from a clock that went back. It is dropped, so

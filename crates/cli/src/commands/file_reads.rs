@@ -54,11 +54,8 @@ pub struct Scan {
 }
 
 pub fn scan(dir: &Path) -> Scan {
-    let language = if dir.join("Cargo.toml").is_file() {
-        Language::Rust
-    } else {
-        Language::Node
-    };
+    let rust = dir.join("Cargo.toml").is_file();
+    let language = if rust { Language::Rust } else { Language::Node };
     let mut scan = Scan::default();
     let files = source_files(dir, language, &mut scan.truncated);
     for path in files {
@@ -123,9 +120,7 @@ fn is_app_source(name: &str, language: Language) -> bool {
         // A build script reads files at build time, not in the app.
         Language::Rust => extension == "rs" && name != "build.rs",
         Language::Node => {
-            let test = [".test", ".spec", ".d"]
-                .iter()
-                .any(|end| stem.ends_with(end));
+            let test = [".test", ".spec", ".d"].iter().any(|e| stem.ends_with(e));
             NODE_EXTENSIONS.split(' ').any(|e| e == extension) && !test
         }
     }
@@ -154,10 +149,7 @@ fn reads_in(text: &str, language: Language) -> Vec<(usize, String)> {
             break;
         }
         let call = match language {
-            Language::Rust => RUST_READS
-                .iter()
-                .find(|read| code.contains(**read))
-                .copied(),
+            Language::Rust => RUST_READS.iter().find(|r| code.contains(**r)).copied(),
             Language::Node => node_read(code),
         };
         if let Some(call) = call {

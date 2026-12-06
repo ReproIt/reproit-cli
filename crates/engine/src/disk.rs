@@ -13,8 +13,7 @@ use reproit_record::limits::DISK_RETRY;
 use crate::buffer::Recorder;
 use crate::journal::{self, Journal, Record};
 
-/// A shorter retry interval, for tests. Values outside 100 ms to
-/// `DISK_RETRY` are ignored.
+/// A shorter retry interval, for tests. Values outside 100 ms to `DISK_RETRY` are ignored.
 pub const ENV_RETRY: &str = "REPROIT_DISK_RETRY_MS";
 const SHORTEST_RETRY: Duration = Duration::from_millis(100);
 
@@ -107,8 +106,7 @@ impl Recorder {
         if !disk.stopped() {
             return;
         }
-        // A journal made while the startup operation runs would miss its
-        // begin record.
+        // A journal made while the startup operation runs would miss its begin record.
         let (running, startup) = self.startup();
         if running {
             return;
@@ -122,8 +120,7 @@ impl Recorder {
         }
     }
 
-    /// Writes the records of a finished operation, redacted as record mode
-    /// redacts them.
+    /// Writes the records of a finished operation, redacted as record mode redacts them.
     fn journal_operation(&self, journal: &Journal, op: &Operation) {
         let (id, span) = (&op.id, op.span.as_ref());
         let write = |record: Record| {

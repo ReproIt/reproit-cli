@@ -173,11 +173,8 @@ pub fn finish(
     if shrink == Shrink::Yes && !seeded {
         let smaller = minimize::shrink(replay, &capture, holds, &mut budget)?;
         let masked = fresh::mask_orphans(&smaller, &capture)?;
-        capture = if verdict_of(&masked)? == holds {
-            masked
-        } else {
-            smaller
-        };
+        let masked_holds = verdict_of(&masked)? == holds;
+        capture = if masked_holds { masked } else { smaller };
     }
     audit(&mut capture, &redactor);
     if is_new && !room_for_another(sink::kept(replay.project)?.len()) {
@@ -432,9 +429,7 @@ fn unmasked_name<'a>(root: &'a Value, pointer: &'a str, text: &'a str) -> Option
     let pair = pointer
         .strip_suffix("/1")
         .and_then(|p| root.pointer(&format!("{p}/0")));
-    let header = pair
-        .and_then(Value::as_str)
-        .filter(|name| is_secret_header(name));
+    let header = pair.and_then(Value::as_str).filter(|n| is_secret_header(n));
     let key = || secret_key(root, pointer);
     header.or_else(key).filter(|_| unmasked(text))
 }

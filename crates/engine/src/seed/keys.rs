@@ -23,8 +23,7 @@ pub(super) struct Read {
 }
 
 impl Read {
-    /// The row, with the bound value of each unique key column of `table`
-    /// that it did not return.
+    /// The row, with the bound value of each unique key column of `table` that it did not return.
     pub fn keyed(&self, table: Option<&Table>) -> Map<String, Value> {
         with_bound(table, self.columns.clone(), &self.bound)
     }
@@ -32,9 +31,8 @@ impl Read {
 
 /// The parameter values that a one-table read binds with `column = $n`.
 pub(super) fn bound(sql: &str, params: &[Value]) -> Map<String, Value> {
-    let pairs = crate::redact::sql::filter(sql)
-        .into_iter()
-        .flat_map(|filter| filter.terms);
+    let filter = crate::redact::sql::filter(sql);
+    let pairs = filter.into_iter().flat_map(|filter| filter.terms);
     let value =
         |(index, column): (usize, &str)| Some((column.to_owned(), seed_value(params.get(index)?)));
     pairs.filter_map(value).collect()
@@ -58,8 +56,8 @@ pub(super) fn with_bound(
         let lower = name.to_ascii_lowercase();
         let column = columns.iter().find(|c| **c == name || ***c == lower);
         if let Some(column) = column {
-            row.entry((*column).clone())
-                .or_insert_with(|| value.clone());
+            let entry = row.entry((*column).clone());
+            entry.or_insert_with(|| value.clone());
         }
     }
     row
@@ -105,8 +103,7 @@ impl KeyIndex {
         keys.any(|(columns, values)| self.0.contains_key(&(table.to_owned(), columns, values)))
     }
 
-    /// The primary key of `row`: its own, or that of a row added with one
-    /// of its unique keys.
+    /// The primary key of `row`: its own, or that of a row added with one of its unique keys.
     pub fn primary(
         &self,
         schema: &Schema,
@@ -117,8 +114,7 @@ impl KeyIndex {
             return Some(own);
         }
         let definition = schema.tables.get(table)?;
-        held(definition, row)
-            .into_iter()
-            .find_map(|(columns, values)| self.0.get(&(table.to_owned(), columns, values))?.clone())
+        let mut held = held(definition, row).into_iter();
+        held.find_map(|(columns, values)| self.0.get(&(table.to_owned(), columns, values))?.clone())
     }
 }

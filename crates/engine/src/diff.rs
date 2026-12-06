@@ -149,8 +149,7 @@ fn rank(input_first: bool, field: &str, value: &Value, seen: &[Option<&Value>]) 
     u8::from(input_first && !field.starts_with("input")) * 2 + u8::from(!changed)
 }
 
-/// A field of an effect that the other side lacks: the effect's presence
-/// field already says so.
+/// A field of an effect that the other side lacks: the effect's presence field already says so.
 fn hidden(field: &str, other: &Fields) -> bool {
     let group = field.split_once(": ").map(|(group, _)| group);
     field.starts_with("effect") && group.is_some_and(|group| !other.contains_key(group))

@@ -94,10 +94,8 @@ pub fn rekey(capture: &mut Capture) {
 /// match itself, and a kept check holds no session ID.
 pub fn mask_orphans(kept: &Capture, drawn_from: &Capture) -> Result<Capture, CliError> {
     let left = random_forms(kept);
-    let orphans = random_forms(drawn_from)
-        .into_iter()
-        .filter(|f| !left.contains(f));
-    let orphans = orphans.filter(|f| f.len() >= 2 * MIN_REPLACED_BYTES);
+    let orphan = |f: &String| !left.contains(f) && f.len() >= 2 * MIN_REPLACED_BYTES;
+    let orphans = random_forms(drawn_from).into_iter().filter(orphan);
     let masker = Redactor::new(Redact::default());
     let pairs: Vec<(String, String)> = orphans.map(|f| (f.clone(), masker.mask(&f))).collect();
     if pairs.is_empty() {

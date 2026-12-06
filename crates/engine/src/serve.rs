@@ -215,8 +215,7 @@ impl Order {
 
 /// A database or cache call that seeded replay orders. A connect is driver work.
 pub fn is_ordered_state_call(call: &Call) -> bool {
-    call.statement()
-        .is_some_and(|(_, statement, _)| statement != "CONNECT")
+    (call.statement()).is_some_and(|(_, statement, _)| statement != "CONNECT")
 }
 
 /// The live calls of a seeded replay, in arrival order. At most `SEEDED_ROWS`
@@ -275,8 +274,7 @@ impl Divergence {
 struct Divergences {
     count: usize,
     kept: Vec<Divergence>,
-    /// A database or cache call had no recording: seeded replay can still
-    /// prove the fix.
+    /// A database or cache call had no recording: seeded replay can still prove the fix.
     at_state: bool,
 }
 

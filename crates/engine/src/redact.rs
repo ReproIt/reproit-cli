@@ -65,12 +65,10 @@ impl Redactor {
         // Without OS randomness a fixed key still masks every value. Masks are
         // then guessable by brute force: weaker, but never unsafe for the app.
         let _ = getrandom::fill(&mut key);
-        let names: Vec<String> = (rules.fields.iter().filter_map(JsonPath::last_field))
-            .map(str::to_owned)
-            .collect();
-        let any_depth = (names.iter())
-            .filter_map(|name| JsonPath::try_from(format!("$..{name}")).ok())
-            .collect();
+        let last = rules.fields.iter().filter_map(JsonPath::last_field);
+        let names: Vec<String> = last.map(str::to_owned).collect();
+        let path = |name: &String| JsonPath::try_from(format!("$..{name}")).ok();
+        let any_depth = names.iter().filter_map(path).collect();
         let mut redactor = Redactor {
             key: deployment.unwrap_or(key),
             key_id: None,
@@ -80,10 +78,8 @@ impl Redactor {
             any_depth,
         };
         let id = deployment.map(|_| redactor.mask("reproit key id"));
-        redactor.key_id = id
-            .as_deref()
-            .and_then(mask_hex)
-            .map(|hex| hex[..16].to_owned());
+        let hex = id.as_deref().and_then(mask_hex);
+        redactor.key_id = hex.map(|hex| hex[..16].to_owned());
         redactor
     }
 
@@ -389,9 +385,8 @@ impl Redactor {
             _ => {
                 self.mask_value(value, secrets);
                 let hex = value.as_str().and_then(mask_hex).map(str::to_owned);
-                secrets
-                    .subjects
-                    .extend(hex.filter(|h| !h.contains(char::is_uppercase)));
+                let hex = hex.filter(|h| !h.contains(char::is_uppercase));
+                secrets.subjects.extend(hex);
             }
         }
     }
@@ -502,13 +497,12 @@ pub fn holds_card<'a>(
     members: impl IntoIterator<Item = (&'a str, &'a Value)>,
     masked: bool,
 ) -> bool {
-    members
-        .into_iter()
-        .any(|(name, value)| match card_field(name) {
-            Some(CardField::Cvc) => true,
-            Some(CardField::Number) => !value.is_null(),
-            _ => is_card_value(value) || (masked && !is_secret_name(name) && is_bare_mask(value)),
-        })
+    let mut members = members.into_iter();
+    members.any(|(name, value)| match card_field(name) {
+        Some(CardField::Cvc) => true,
+        Some(CardField::Number) => !value.is_null(),
+        _ => is_card_value(value) || (masked && !is_secret_name(name) && is_bare_mask(value)),
+    })
 }
 
 /// A mask with no email or URL form, which a card number gets.
@@ -638,12 +632,9 @@ fn high_entropy(part: &str) -> bool {
     let kinds = [b'a'..=b'z', b'A'..=b'Z', b'0'..=b'9']
         .map(|r| r.into_iter().any(|b| counts[usize::from(b)] > 0));
     let len: f64 = counts.iter().map(|&n| f64::from(n)).sum();
-    let bits: f64 = counts
-        .iter()
-        .filter(|&&n| n > 0)
-        .map(|&n| f64::from(n) / len)
-        .map(|p| -p * p.log2())
-        .sum();
+    let bits_of = |p: f64| -p * p.log2();
+    let used = counts.iter().filter(|&&n| n > 0);
+    let bits: f64 = used.map(|&n| bits_of(f64::from(n) / len)).sum();
     part.len() >= 20
         && part.bytes().all(token)
         && kinds.iter().filter(|&&k| k).count() >= 2

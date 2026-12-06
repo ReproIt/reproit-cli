@@ -39,8 +39,7 @@ pub struct Recorded {
     /// One `redis-cli` line for each cache key whose first command was a read.
     writes: Vec<String>,
     touched: BTreeSet<String>,
-    /// The rows an `INSERT ... RETURNING` made. Replay makes them again, so
-    /// they are not seeded.
+    /// The rows an `INSERT ... RETURNING` made. Replay makes them again, so they are not seeded.
     created: Vec<(String, Map<String, Value>)>,
     /// Rows a developer gave with `--answer` for a read that the capture never
     /// made (decision 178). They never hide a recorded row.
@@ -145,9 +144,8 @@ impl Recorded {
             if let [(_, columns)] = made.as_mut_slice() {
                 for (index, column) in crate::redact::sql::param_names(System::Postgres, sql) {
                     if let Some(value) = params.get(index) {
-                        columns
-                            .entry(column.to_owned())
-                            .or_insert_with(|| seed_value(value));
+                        let entry = columns.entry(column.to_owned());
+                        entry.or_insert_with(|| seed_value(value));
                     }
                 }
             }
@@ -251,13 +249,10 @@ fn result_rows(result: &Value) -> impl Iterator<Item = (String, Map<String, Valu
     rows.flat_map(|row| row_columns(origins, row))
 }
 
-/// The values of one result row by the table and column each came from, in
-/// the form Postgres reads.
+/// The values of one result row by the table and column each came from, in the form Postgres reads.
 fn row_columns(origins: &[Value], row: &Value) -> BTreeMap<String, Map<String, Value>> {
-    let names: Vec<&str> = origins
-        .iter()
-        .map(|o| o["name"].as_str().unwrap_or(""))
-        .collect();
+    let names = origins.iter().map(|o| o["name"].as_str().unwrap_or(""));
+    let names: Vec<&str> = names.collect();
     let mut by_table: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
     for (index, origin) in origins.iter().enumerate() {
         let (Some(table), Some(column)) = (origin["table"].as_str(), origin["column"].as_str())

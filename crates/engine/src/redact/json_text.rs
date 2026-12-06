@@ -298,8 +298,7 @@ impl<'a> Scanner<'a> {
             let mut inner = Scanner::new(self.bytes, self.mode, start);
             inner.value(depth, true)?;
             let end = inner.at;
-            self.hidden
-                .retain(|hidden| hidden.start < start || hidden.start >= end);
+            self.hidden.retain(|h| h.start < start || h.start >= end);
             self.hidden.append(&mut inner.hidden);
         }
         Ok(())

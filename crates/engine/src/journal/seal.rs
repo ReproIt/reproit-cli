@@ -93,10 +93,8 @@ impl JournalKey {
         getrandom::fill(&mut salt).map_err(io_error)?;
         let (key, check) =
             (self.derive(&salt)).ok_or_else(|| io_error("the journal key is not usable"))?;
-        let wrapped = seal
-            .map(|seal| seal.seal(&key.raw))
-            .transpose()
-            .map_err(io_error)?;
+        let wrapped = seal.map(|seal| seal.seal(&key.raw)).transpose();
+        let wrapped = wrapped.map_err(io_error)?;
         Ok(NewJournal {
             salt,
             check,

@@ -29,21 +29,15 @@ impl OperationId {
         OperationId(Self::STARTUP.to_owned())
     }
 
-    /// The ID of the `index`-th child of `self`. `tag` is `t` for a task and
-    /// `j` for a job.
+    /// The ID of the `index`-th child of `self`. `tag` is `t` for a task and `j` for a job.
     #[must_use]
     pub fn child(&self, tag: char, index: u32) -> OperationId {
         OperationId(format!("{}/{tag}{index}", self.0))
     }
 }
 
-named_enum!(OperationKind {
-    Startup = "startup",
-    Http = "http",
-    Job = "job",
-    Task = "task",
-    Cron = "cron",
-});
+named_enum!(OperationKind { Startup = "startup", Http = "http", Job = "job", Task = "task",
+    Cron = "cron", });
 
 /// What started the operation, stored as `{"kind": "...", "input": {...}}`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

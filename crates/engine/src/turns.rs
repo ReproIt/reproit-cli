@@ -99,10 +99,8 @@ impl Turns {
     pub fn learn(&mut self, live: &[SeededCall]) {
         let seen = self.seen(live);
         self.regroup(&seen);
-        let moved: Vec<usize> = (0..seen.len())
-            .filter(|n| self.differs(&seen, *n))
-            .map(|n| self.order[n])
-            .collect();
+        let moved = (0..seen.len()).filter(|n| self.differs(&seen, *n));
+        let moved: Vec<usize> = moved.map(|n| self.order[n]).collect();
         for call in moved.into_iter().take(MOVES_PER_RUN) {
             let Some(at) = self.order.iter().position(|&i| i == call) else {
                 continue;
@@ -241,12 +239,11 @@ pub(crate) fn state_of(result: &Value) -> Value {
 fn same(recorded: &Value, live: &Value) -> bool {
     let mut differences = Vec::new();
     json_differences("$", Some(recorded), Some(live), &mut differences);
-    differences
-        .iter()
-        .all(|(_, left, right)| match (left, right) {
-            (Some(mask), Some(now)) if matches_mask(mask, now, None) => true,
-            _ => left.unwrap_or(&Value::Null) == right.unwrap_or(&Value::Null),
-        })
+    let mut each = differences.iter();
+    each.all(|(_, left, right)| match (left, right) {
+        (Some(mask), Some(now)) if matches_mask(mask, now, None) => true,
+        _ => left.unwrap_or(&Value::Null) == right.unwrap_or(&Value::Null),
+    })
 }
 
 #[cfg(test)]

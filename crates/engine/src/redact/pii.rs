@@ -191,11 +191,8 @@ fn scan(bytes: &[u8], mode: Mode, each: &mut dyn FnMut(Found) -> bool) {
 /// separator after a word of 3 digits and before 2 digits (`555-0199`).
 fn may_match(bytes: &[u8]) -> bool {
     let digit = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_digit);
-    let plus = |at: usize| {
-        bytes
-            .get(at + 1)
-            .is_some_and(|b| matches!(b, b'1'..=b'9' | b'('))
-    };
+    let opens = |b: &u8| matches!(b, b'1'..=b'9' | b'(');
+    let plus = |at: usize| bytes.get(at + 1).is_some_and(opens);
     // A JSON escape such as `\n` can stand before the word.
     let escape = |end: usize, len: usize| {
         end >= len && bytes[end - len] == b'\\' && escape_bytes(&bytes[end - len..]) == len
@@ -290,11 +287,8 @@ fn email(bytes: &[u8], at: usize, kind: Kind, mode: Mode) -> Option<Found> {
     }
     let from = at + if encoded { 3 } else { 1 };
     let domain_byte = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-');
-    let run = bytes[from..]
-        .iter()
-        .take(DOMAIN_BYTES + 1)
-        .take_while(|b| domain_byte(b));
-    let mut end = from + run.count();
+    let run = bytes[from..].iter().take(DOMAIN_BYTES + 1);
+    let mut end = from + run.take_while(|b| domain_byte(b)).count();
     // A sentence can end after an email.
     while end > from && bytes[end - 1] == b'.' {
         end -= 1;
@@ -312,19 +306,12 @@ fn email(bytes: &[u8], at: usize, kind: Kind, mode: Mode) -> Option<Found> {
 
 /// Domains reserved for tests and examples (RFC 2606 and RFC 6761). An
 /// address there cannot belong to a person, so it stays in clear.
-pub const RESERVED_DOMAINS: &[&str] = &[
-    ".test",
-    ".example",
-    ".invalid",
-    ".localhost",
-    ".example.com",
-    ".example.net",
-    ".example.org",
-];
+pub const RESERVED_DOMAINS: &str =
+    ".test .example .invalid .localhost .example.com .example.net .example.org";
 
 pub fn is_reserved_domain(domain: &str) -> bool {
     let domain = format!(".{}", domain.to_ascii_lowercase());
-    RESERVED_DOMAINS.iter().any(|end| domain.ends_with(end))
+    RESERVED_DOMAINS.split(' ').any(|end| domain.ends_with(end))
 }
 
 fn valid_domain(domain: &str) -> bool {
@@ -463,9 +450,8 @@ fn url_coded(bytes: &[u8]) -> bool {
     memchr::memchr2_iter(b'%', b'+', bytes).any(|at| {
         let next = bytes.get(at + 1..).unwrap_or_default();
         if bytes[at] == b'+' {
-            return next
-                .first()
-                .is_some_and(|b| b.is_ascii_digit() || *b == b'(');
+            let opens = |b: &u8| b.is_ascii_digit() || *b == b'(';
+            return next.first().is_some_and(opens);
         }
         let code = |c: &[u8]| c[0] == b'2' && b"B089DE".contains(&c[1].to_ascii_uppercase());
         next.get(..2).is_some_and(code) || next.get(2).is_some_and(u8::is_ascii_digit)
@@ -497,20 +483,13 @@ fn decode_each(raw: &[u8], plus_from: usize, mut start: impl FnMut(usize)) -> Ve
         start(at);
         let escape = raw.get(at + 1..at + 3).filter(|_| raw[at] == b'%');
         let value = escape.and_then(|pair| Some(hex(pair[0])? * 16 + hex(pair[1])?));
-        match (raw[at], value) {
-            (_, Some(value)) => {
-                out.push(u8::try_from(value).unwrap_or(b'%'));
-                at += 3;
-            }
-            (b'+', None) if at >= plus_from => {
-                out.push(b' ');
-                at += 1;
-            }
-            (byte, None) => {
-                out.push(byte);
-                at += 1;
-            }
-        }
+        let (byte, len) = match (raw[at], value) {
+            (_, Some(value)) => (u8::try_from(value).unwrap_or(b'%'), 3),
+            (b'+', None) if at >= plus_from => (b' ', 1),
+            (byte, None) => (byte, 1),
+        };
+        out.push(byte);
+        at += len;
     }
     out
 }

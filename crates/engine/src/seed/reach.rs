@@ -91,10 +91,8 @@ fn table_of<'a>(schema: &'a Schema, filter: &Filter) -> Option<&'a Table> {
         [space, table] => format!("{space}.{table}"),
         _ => return None,
     };
-    let tables = &schema.tables;
-    tables
-        .get(&name)
-        .or_else(|| tables.get(&name.to_ascii_lowercase()))
+    let (tables, lower) = (&schema.tables, name.to_ascii_lowercase());
+    tables.get(&name).or_else(|| tables.get(&lower))
 }
 
 /// The column `name`, or its lowercase form.
@@ -124,8 +122,7 @@ fn refused(kind: &str, param: &Value) -> bool {
     }
 }
 
-/// True when `text` can be a UUID for Postgres: 32 hex digits, maybe with `-`
-/// and braces.
+/// True when `text` can be a UUID for Postgres: 32 hex digits, maybe with `-` and braces.
 fn uuid_form(text: &str) -> bool {
     let allowed = |c: char| c.is_ascii_hexdigit() || matches!(c, '-' | '{' | '}');
     let digits = text.chars().filter(char::is_ascii_hexdigit).count();
