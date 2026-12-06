@@ -27,7 +27,8 @@ const SOURCE_BYTES: u64 = 4 << 20;
 const CARGO_OUTPUT_BYTES: u64 = 256 << 20;
 /// A first clippy run builds every dependency.
 const CARGO_TIME: Duration = Duration::from_mins(30);
-const SDK_DEPENDENCY: &str = "reproit = { git = \"https://github.com/ReproIt/reproit-cli\" }";
+/// The SDK crate of the same build as this CLI (decision 237).
+const SDK_DEPENDENCY: &str = concat!("reproit = \"", env!("REPROIT_BUILD_VERSION"), "\"");
 
 /// One reported ban or rustc fix: a byte range in a project file.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -968,6 +969,10 @@ mod tests {
         // A patch entry is not a dependency.
         let patched = format!("{manifest}\n[patch.crates-io]\nreproit = {{ path = \"x\" }}\n");
         assert!(with_dependency(&patched, None).is_some_and(|m| m.contains(SDK_DEPENDENCY)));
+        // With no SDK path, the SDK is the crate of this build's version.
+        let added: toml::Table = toml::from_str(&with_dependency(manifest, None).unwrap()).unwrap();
+        let version = added["dependencies"]["reproit"].as_str();
+        assert_eq!(version, Some(env!("REPROIT_BUILD_VERSION")));
     }
 
     /// In a workspace member, cargo names files from the workspace root. A

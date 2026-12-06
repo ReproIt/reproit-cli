@@ -1156,7 +1156,7 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
   `--omit=optional`. The launcher prints the same error and exits 1.
 - Every publish has a new version, `0.1.0-dev.<UTC YYYYMMDDHHMMSS>`, chosen
   once per build. A version is never published twice: `registry.sh publish`
-  stops before any upload when one of the versions exists. `reproit
+  stops before any upload when one of the npm or cargo versions exists. `reproit
   --version` prints `reproit <version> (build <commit>)`. npm and cargo give
   the same build.
 - A Node.js image runs `npm ci` from the lockfile, with the host
@@ -1164,7 +1164,15 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
   which builds from empty caches on Linux x64 and arm64 (decision 224).
 - npm is the one way to get the CLI: `npx reproit` in a Node.js app, and
   `npm install -g @reproit/sdk` for a Rust app. A Rust app gets the
-  `reproit` crate from git, and `init` adds it.
+  `reproit` crate from a cargo registry. `init` adds `reproit = "<version>"`
+  with the version of the CLI that runs it, so the crate and the CLI come
+  from one build (decision 237).
+- Each publish puts the five crates (`reproit-record`,
+  `reproit-wire-postgres`, `reproit-wire-mysql`, `reproit-engine`,
+  `reproit`) in the cargo registry at the npm version, in the same
+  `registry.sh publish` run. Before a release on crates.io, the test
+  registry is Kellnr (`examples/registry/crates.sh`), and an app gets the
+  crate with a `[patch.crates-io]` entry in its cargo config.
 - The README is the complete guide for a new user, at most 300 lines. Its
   "Quickstart" runs with no cloud: `examples/quickstart`, a `dir` sink, and
   one planted bug, through `init`, `bugs`, `fix`, `keep`, and `check`.

@@ -15,7 +15,8 @@
 # Publish to the registry first:
 #   sdk-ts/scripts/prebuild.sh                   (V is in sdk-ts/native/VERSION)
 #   examples/registry/registry.sh start dgx      (prints URL)
-#   examples/registry/registry.sh publish URL
+#   examples/registry/crates.sh start dgx        (prints CARGO_URL)
+#   examples/registry/registry.sh publish URL CARGO_URL
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
