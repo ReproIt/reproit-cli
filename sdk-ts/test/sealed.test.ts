@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { generateHybridIdentity } from "age-encryption";
 
 import { AGE_HEADER, identity, openSealed, readJournal, sinkKey } from "./keys.ts";
-import { projectWithApp, tempDir } from "./project.ts";
+import { endApp, killApp, projectWithApp, tempDir } from "./project.ts";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
 const target = process.env.CARGO_TARGET_DIR ?? join(sdk, "..", "target");
@@ -50,7 +50,8 @@ async function record(dir: string, app: string): Promise<Run> {
   const port = await freePort();
   const env = { ...process.env, PORT: String(port), FIXTURE_SECRET: SECRET, REPROIT_REVISION: "abcdef0",
     REPROIT_MODE: "record", REPROIT_JOURNAL_DIR: join(dir, "journal") };
-  const child = spawn(process.execPath, [app, "express"], { cwd: dir, env, stdio: ["ignore", "ignore", "pipe"] });
+  // The IPC channel lets a test end the app with `endApp`.
+  const child = spawn(process.execPath, [app, "express"], { cwd: dir, env, stdio: ["ignore", "ignore", "pipe", "ipc"] });
   let stderr = "";
   child.stderr?.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
   let statuses: number[] = [];
@@ -138,19 +139,17 @@ void test("without a public key, record mode journals but writes and uploads not
   writeFileSync(join(dir, "reproit.toml"), '[app]\nstart = "node app.ts"\n');
   const run = await record(dir, join(sdk, "test", "fixtures", "app.ts"));
   try {
-    let journal = "";
-    for (let attempt = 0; attempt < 100 && !journal.includes("GET /check"); attempt += 1) {
-      journal = files(join(dir, "journal")).filter((path) => path.endsWith(".journal"))
-        .map((path) => readJournal(readFileSync(path)).join("\n")).join("");
-      await pause(50);
-    }
-    assert.ok(journal.includes("GET /boom") && journal.includes("GET /check"), "the requests are journaled");
     // A capture is written or spooled within milliseconds when a key is set.
     await pause(1_000);
     const left = [...files(join(dir, ".reproit")), ...files(join(dir, "journal", "spool"))];
     assert.deepEqual(left, [], "nothing is written or spooled");
+    // The journal of a live app is locked: it is read after the app ends.
+    await endApp(run.child);
+    const journal = files(join(dir, "journal")).filter((path) => path.endsWith(".journal"))
+      .map((path) => readJournal(readFileSync(path)).join("\n")).join("");
+    assert.ok(journal.includes("GET /boom") && journal.includes("GET /check"), "the requests are journaled");
   } finally {
-    await stop(run.child);
+    await killApp(run.child);
   }
   const warnings = run.stderr().split("\n").filter((line) => line.includes("public_key"));
   assert.deepEqual(warnings, [WARNING]);

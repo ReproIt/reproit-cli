@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { howToWrite } from "../src/journal.ts";
 import { localConfig, readCapture, readJournal } from "./keys.ts";
+import { endApp, killApp } from "./project.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -56,11 +57,8 @@ void test("a Fastify request is journaled from its start, then with its body", a
     REPROIT_JOURNAL_DIR: journals,
   };
   const app = join(here, "fixtures", "app.ts");
-  const child = spawn(process.execPath, [app, "fastify"], { cwd: join(here, ".."), env, stdio: "ignore" });
-  const records = (): { t: string; id: string; name?: string; input?: { input: { body: { raw: string }; headers: unknown[] } } }[] => {
-    const name = existsSync(journals) ? readdirSync(journals).find((file) => file.endsWith(".journal")) : undefined;
-    return name ? readJournal(readFileSync(join(journals, name))).map((json) => JSON.parse(json) as never) : [];
-  };
+  const child = spawn(process.execPath, [app, "fastify"], { cwd: join(here, ".."), env, stdio: ["ignore", "ignore", "ignore", "ipc"] });
+  type Journaled = { t: string; id: string; name?: string; input?: { input: { body: { raw: string }; headers: unknown[] } } };
   try {
     await until("the app serves", async () => (await fetch(`http://127.0.0.1:${port}/work`).catch(() => null))?.ok ?? false);
     const echo = await fetch(`http://127.0.0.1:${port}/echo`, {
@@ -69,22 +67,27 @@ void test("a Fastify request is journaled from its start, then with its body", a
       body: JSON.stringify({ item: "pen" }),
     });
     assert.equal(echo.status, 200);
-    const begin = () => records().find((r) => r.t === "begin" && r.name === "POST /echo");
-    await until("the request is journaled", () => records().some((r) => r.t === "end" && r.id === begin()?.id));
-    const id = begin()?.id;
-    const order = records().filter((r) => r.id === id).map((r) => r.t);
+    // The journal of a live app is locked: it is read after the app ends.
+    await endApp(child);
+    const name = readdirSync(journals).find((file) => file.endsWith(".journal"));
+    assert.ok(name, "no journal");
+    const records = readJournal(readFileSync(join(journals, name))).map((json) => JSON.parse(json) as Journaled);
+    const begin = records.find((r) => r.t === "begin" && r.name === "POST /echo");
+    assert.ok(begin, "the request has no begin record");
+    const id = begin.id;
+    const order = records.filter((r) => r.id === id).map((r) => r.t);
     assert.deepEqual([order[0], order[1], order.at(-1)], ["begin", "input", "end"], order.join(" "));
-    const input = records().find((r) => r.t === "input" && r.id === id);
+    const input = records.find((r) => r.t === "input" && r.id === id);
     // The begin record holds the headers, and the body record none (decision 209).
-    assert.ok((begin()?.input?.input.headers.length ?? 0) > 0);
+    assert.ok((begin.input?.input.headers.length ?? 0) > 0);
     assert.deepEqual(input?.input?.input.headers, []);
     // The engine stores a parsed body in the record format: raw base64, or JSON.
     const body = input?.input?.input.body as { raw?: string; value?: unknown } | undefined;
     const text = body?.raw ? Buffer.from(body.raw, "base64").toString() : JSON.stringify(body?.value);
     assert.equal(text, '{"item":"pen"}', JSON.stringify(body));
-    assert.ok(records().some((r) => r.t === "begin" && r.name === "GET /work"));
+    assert.ok(records.some((r) => r.t === "begin" && r.name === "GET /work"));
   } finally {
-    child.kill();
+    await killApp(child);
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -108,16 +111,11 @@ void test("a journal that cannot be created at start is used once its directory 
     REPROIT_DISK_RETRY_MS: "200",
   };
   // The SDK patches libraries through the require of the working directory.
-  const child = spawn(process.execPath, [join(here, "fixtures", "app.ts")], { cwd: join(here, ".."), env, stdio: ["ignore", "ignore", "pipe"] });
+  const child = spawn(process.execPath, [join(here, "fixtures", "app.ts")], { cwd: join(here, ".."), env, stdio: ["ignore", "ignore", "pipe", "ipc"] });
   let stderr = "";
-  child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+  child.stderr?.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
   const lines = (text: string): number => stderr.split("\n").filter((line) => line.includes(text)).length;
   const work = async (): Promise<boolean> => (await fetch(`http://127.0.0.1:${port}/work`).catch(() => null))?.ok ?? false;
-  const journal = (): string => {
-    const journals = join(blocked, "journal");
-    const name = existsSync(journals) ? readdirSync(journals).find((file) => file.endsWith(".journal")) : undefined;
-    return name ? readJournal(readFileSync(join(journals, name))).join("\n") : "";
-  };
   try {
     await until("the app serves", work);
     // Several retries fail: still one warning.
@@ -126,15 +124,24 @@ void test("a journal that cannot be created at start is used once its directory 
     assert.equal(lines("reproit: cannot write the journal"), 1, stderr);
     rmSync(blocked);
     await until("the engine makes the journal", () => lines("the journal and the spool resume") === 1);
-    await until("the SDK writes the startup operation", () => journal().includes('{"t":"begin","id":"startup"'));
-    const ended = (): number => journal().split('{"t":"end","id":"h').length - 1;
-    const before = ended();
+    // The journal of a live app is locked, so the test cannot see when the
+    // SDK takes it. The SDK looks for it once a second (JOURNAL_POLL_MS in
+    // src/mode.ts): after two seconds it writes the startup operation, and
+    // then the records of each request.
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
     assert.ok(await work());
-    await until("the request is journaled", () => ended() === before + 1);
+    await endApp(child);
+    const journals = join(blocked, "journal");
+    const name = readdirSync(journals).find((file) => file.endsWith(".journal"));
+    assert.ok(name, "no journal");
+    const journal = readJournal(readFileSync(join(journals, name))).join("\n");
+    assert.ok(journal.includes('{"t":"begin","id":"startup"'), "the SDK did not write the startup operation");
+    // The requests before were not journaled: the journal did not exist.
+    assert.equal(journal.split('{"t":"end","id":"h').length - 1, 1, "the request is not journaled once");
     assert.equal(lines("reproit: cannot write"), 1, stderr);
     assert.equal(lines("the journal and the spool resume"), 1, stderr);
   } finally {
-    child.kill();
+    await killApp(child);
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -174,6 +181,9 @@ void test("a memory pressure report first writes the queued records of the turn"
     assert.equal(target.outcome.error?.error_type, "memory_pressure");
     assert.ok(target.effects.some((e) => e.kind === "random"), JSON.stringify(target.effects));
     // The mark follows the records of the turn.
+    // The journal of a live app is locked: it is read after the app ends.
+    // SIGKILL, the kill that the pressure mark is for, adds no record.
+    await killApp(child, "SIGKILL");
     const journals = join(dir, ".reproit", "journal");
     const name = readdirSync(journals).find((file) => file.endsWith(".journal"));
     assert.ok(name, "no journal");
@@ -182,7 +192,10 @@ void test("a memory pressure report first writes the queued records of the turn"
     assert.deepEqual(ofGrow, ["begin", "effect random", "pressure"]);
   } finally {
     grow.abort();
-    child.kill();
+    await killApp(child);
+    // Removes the link, not the SDK's own packages.
+    const link = join(dir, "node_modules");
+    if (lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(link);
     rmSync(dir, { recursive: true, force: true });
   }
 });

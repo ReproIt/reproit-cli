@@ -3,9 +3,9 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 
-const launchModule = fileURLToPath(new URL("../src/launch.ts", import.meta.url));
+// A URL, not a path: Node.js does not import a bare Windows path such as `C:\...`.
+const launchModule = new URL("../src/launch.ts", import.meta.url).href;
 const MISSING = "the package @reproit/sdk-test is not installed.";
 const unix = { skip: process.platform === "win32" };
 

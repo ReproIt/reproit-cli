@@ -5,7 +5,7 @@
 // `npm run build:native`.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -14,6 +14,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { sinkKey } from "./keys.ts";
+import { killApp } from "./project.ts";
 
 const app = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "app.ts");
 
@@ -73,8 +74,14 @@ void test("a sink outage after startup logs one warning and one line when it end
     // Two failures with different identities, so neither is rate limited.
     assert.deepEqual([await get("/boom"), await get("/check")], [500, 200]);
     await until("the warning", () => lines().length > 0);
-    // Both captures fail and wait in the spool, with one warning.
-    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    // Both captures fail and wait in the spool, with one warning. Each
+    // capture is tried 4 times first. On Windows a refused connection takes
+    // about 2 s, so the second capture is in the spool some 20 s after the
+    // start. A `.claim` file is a capture that a spool retry tries again.
+    const spool = join(dir, "journal", "spool");
+    const spooled = (): number =>
+      existsSync(spool) ? readdirSync(spool).filter((name) => /\.(capture|claim)$/.test(name)).length : 0;
+    await until("both captures in the spool", () => spooled() === 2, 40_000);
     const failing = lines();
     assert.equal(failing.length, 1, stderr);
     assert.match(
@@ -88,8 +95,7 @@ void test("a sink outage after startup logs one warning and one line when it end
     assert.deepEqual(lines().slice(1), ["reproit: uploads to the sink work again, 2 spooled captures sent"]);
     console.log(lines().join("\n"));
   } finally {
-    const exited = new Promise((resolve) => child.once("exit", resolve));
-    if (child.exitCode === null && child.kill()) await exited;
+    await killApp(child);
     sink.close();
     rmSync(dir, { recursive: true, force: true });
   }

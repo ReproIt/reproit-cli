@@ -34,11 +34,14 @@ async function hang(): Promise<Record<string, unknown>> {
   return { ok: true };
 }
 
-// A test that starts the app with an IPC channel can ask for a clean exit.
+// A test that starts the app with an IPC channel can ask for an exit.
 // Windows has no SIGTERM that a listener sees, so this is its stop path.
+// "exit" is a clean exit. "fail" exits with code 1, so the SDK keeps the
+// journal and the test can read it after the app ends.
 if (process.send) {
   process.on("message", (message) => {
     if (message === "exit") process.exit(0);
+    if (message === "fail") process.exit(1);
   });
 }
 
