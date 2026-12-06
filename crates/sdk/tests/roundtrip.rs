@@ -98,14 +98,16 @@ async fn price(axum::Json(body): axum::Json<Value>) -> String {
     format!("rate {rate} big {big} price {}", rate * quantity)
 }
 
-/// Echoes cards with spaces, dashes, and in quotes: each one is masked.
+/// Echoes cards with spaces, dashes, in quotes, and in a CSV row: each one is
+/// masked.
 async fn cards(axum::Json(body): axum::Json<Value>) -> String {
     let field = |name: &str| body[name].as_str().unwrap_or_default().to_owned();
     format!(
-        "cards {} {} \"{}\"",
+        "cards {} {} \"{}\"\nid,pan\n7,{}",
         field("spaced"),
         field("dashed"),
-        field("quoted")
+        field("quoted"),
+        field("csv")
     )
 }
 
@@ -402,9 +404,10 @@ fn record_then_replay() {
 }
 
 /// The request bodies of decision 219: a long float and a decimal whose
-/// whole part passes the card rule, and the cards that must stay masked.
+/// whole part passes the card rule, and the cards that must stay masked. The
+/// CSV row has its own card, so no other form masks it (decision 220).
 const PRICE_BODY: &str = r#"{"rate":0.24285714285714285,"quantity":70,"big":"4111111111111111.5"}"#;
-const CARDS_BODY: &str = r#"{"spaced":"4111 1111 1111 1111","dashed":"4111-1111-1111-1111","quoted":"4111111111111111"}"#;
+const CARDS_BODY: &str = r#"{"spaced":"4111 1111 1111 1111","dashed":"4111-1111-1111-1111","quoted":"4111111111111111","csv":"5555555555554444,123"}"#;
 
 /// The rate and the decimal stay raw in the request and in the text body,
 /// so the replayed price is the same, and each card form is masked.
@@ -426,7 +429,12 @@ fn numbers_raw_and_cards_masked(captures: &[Capture]) {
     }
     assert!(price.contains(&expected), "{expected} changed: {price}");
     let cards = route("POST /cards");
-    for card in ["4111 1111", "4111-1111", "4111111111111111"] {
+    for card in [
+        "4111 1111",
+        "4111-1111",
+        "4111111111111111",
+        "5555555555554444",
+    ] {
         assert!(!cards.contains(card), "{card} leaked: {cards}");
     }
 }

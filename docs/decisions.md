@@ -4340,3 +4340,31 @@ for each.
       with text, and `POST /cards` echoes the three card forms. Both
       replay as `same`. Without the fix the Rust test fails because
       `4111111111111111.5` changed.
+220. **Only `.` is a decimal mark in card masking.** Decision 219 took
+    both `.` and `,` as decimal marks in text. So a CSV row with a card and
+    one other number, such as `4111111111111111,123`, stayed raw. The owner
+    reversed this part of decision 219.
+    - **The rule.** In text, only `.` is a decimal mark. A `,` does not
+      join two digit runs, so a card next to `,` and digits is a card
+      candidate. The exponent test (`1.5e-17`) and all other parts of
+      decision 219 stay.
+    - **Why.** A card in CSV text is frequent. Locale output of a long
+      float with `,` is rare. A leaked card costs more than a changed
+      decimal. So `0,24285714285714285` now gives the card
+      `24285714285714285`. Use a field rule for such a value if a replay
+      changes.
+    - **Where.** `crates/engine/src/redact/pii/card.rs` and
+      `card/sub_run.rs`. The `,` separator kind and the text and raw JSON
+      sources are removed, because text and raw JSON now read the same
+      runs. The decimal flag is set for both, and only the raw pass ignores
+      it. So the journal prefilter in `crates/engine/src/redact/journal.rs`
+      stays a superset of the text test.
+    - **Tests.** `csv_card_rows_are_cards` in `card/tests.rs` finds the
+      card in `4111111111111111,123`, `7,4111111111111111`, and a CSV text
+      with a header, and the prefilter flags each one.
+      `space_dash_and_quoted_cards_are_masked_in_a_capture_and_in_the_journal`
+      also masks `4111111111111111,123` in a JSON body, SQL text, a query
+      result, and a CSV text body. The tests of decision 219 no longer
+      expect the `,` forms to stay raw. In `crates/sdk/tests/roundtrip.rs`
+      and `sdk-ts/test/roundtrip.test.ts`, `POST /cards` also echoes the
+      CSV row `7,5555555555554444,123`, and the card is masked.

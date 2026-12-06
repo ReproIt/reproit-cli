@@ -682,6 +682,23 @@ fn trial_11_card_forms_are_masked_in_the_journal() {
     assert!(written.contains("94111111111111111"), "{written}");
 }
 
+/// Regression (decision 220): a `,` is no decimal mark, so a card in a CSV
+/// row with one other number is a card. Decision 219 kept these raw.
+#[test]
+fn csv_card_rows_are_cards() {
+    for (text, card) in [
+        ("4111111111111111,123", "4111111111111111"),
+        ("7,4111111111111111", "4111111111111111"),
+        ("4111111111111111,5", "4111111111111111"),
+        ("0,24285714285714285", "24285714285714285"),
+        ("id,pan\n7,4111111111111111,123\n", "4111111111111111"),
+    ] {
+        assert_eq!(found(text), [(card, Kind::Card)], "{text}");
+        let json = serde_json::to_vec(&json!({"note": text})).unwrap();
+        assert!(has_any(&json), "{text}");
+    }
+}
+
 /// Regression (decision 219): the card rule changed numbers that are no
 /// card. A group of a decimal number passed it as a sub-run, so the ratio
 /// `0.24285714285714285` became `0.` and a mask, and a migration with it
@@ -694,8 +711,6 @@ fn decimal_numbers_are_no_cards() {
         "4111111111111111.5",
         "-0.24285714285714285",
         "price 0.24285714285714285 USD",
-        "0,24285714285714285",
-        "4111111111111111,5",
         "1.5e17",
         "4.111111111111111e15",
         "1.5e-4111111111111111",
@@ -711,7 +726,7 @@ fn decimal_numbers_are_no_cards() {
         ("\"4111111111111111\"", "4111111111111111"),
         ("pan 4111111111111111.", "4111111111111111"),
         ("4111111111111111, exp 12/25", "4111111111111111"),
-        // More than one mark is no decimal number: a dotted card, a list.
+        // More than one `.` is no decimal number: a dotted card.
         ("4111.1111.1111.1111", "4111.1111.1111.1111"),
         ("1,4111111111111111,12/25", "4111111111111111"),
         ("1.2.4111111111111111", "4111111111111111"),
@@ -725,11 +740,14 @@ fn decimal_numbers_are_no_cards() {
 const DECIMAL_SQL: &str =
     "INSERT INTO prices (ratio, big) VALUES (0.24285714285714285, 4111111111111111.5)";
 const CARD_SQL: &str = "SELECT id FROM cards WHERE pan IN \
-    ('4111 1111 1111 1111', '4111-1111-1111-1111', \"4111111111111111\")";
-const CARD_FORMS: [&str; 3] = [
+    ('4111 1111 1111 1111', '4111-1111-1111-1111', \"4111111111111111\") \
+    UNION SELECT '4111111111111111,123'";
+/// The space, dash, quoted, and CSV forms (decisions 219, 220).
+const CARD_FORMS: [&str; 4] = [
     "4111 1111 1111 1111",
     "4111-1111-1111-1111",
     "\"4111111111111111\"",
+    "4111111111111111,123",
 ];
 
 /// A capture with `values` in a JSON body, SQL text, query results, and a
@@ -753,7 +771,7 @@ fn capture_of(values: &Value, sql: &str, text: String) -> reproit_record::Captur
 fn decimal_numbers_stay_raw_in_a_capture_and_in_the_journal() {
     let values = json!({"ratio": 0.242_857_142_857_142_85_f64, "big": 4_111_111_111_111_111.5_f64,
         "ratio_text": "0.24285714285714285", "big_text": "4111111111111111.5",
-        "comma": "0,24285714285714285", "exp": "1.5e17"});
+        "exp": "1.5e17"});
     let text = format!("ratio 0.24285714285714285 big 4111111111111111.5\n{values}");
     let capture = capture_of(&values, DECIMAL_SQL, text);
     let redacted = keyed().redact(capture.clone());
@@ -777,8 +795,12 @@ fn decimal_numbers_stay_raw_in_a_capture_and_in_the_journal() {
 #[test]
 fn space_dash_and_quoted_cards_are_masked_in_a_capture_and_in_the_journal() {
     let values = json!({"spaced": CARD_FORMS[0], "dashed": CARD_FORMS[1],
-        "quoted": CARD_FORMS[2], "pan": 4_111_111_111_111_111_u64});
-    let text = format!("cards {}\n{values}", CARD_FORMS.join(" "));
+        "quoted": CARD_FORMS[2], "csv": CARD_FORMS[3], "pan": 4_111_111_111_111_111_u64});
+    let text = format!(
+        "cards {}\nid,pan\n7,{}\n{values}",
+        CARD_FORMS.join(" "),
+        CARD_FORMS[3]
+    );
     let redactor = keyed();
     let redacted = redactor.redact(capture_of(&values, CARD_SQL, text));
     let mask = redactor.mask("4111111111111111");

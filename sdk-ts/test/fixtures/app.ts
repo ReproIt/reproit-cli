@@ -35,9 +35,9 @@ function price(body: { rate?: number; quantity?: number; big?: string }): string
   return `rate ${rate} big ${body.big} price ${rate * Number(body.quantity)}`;
 }
 
-/** Echoes cards with spaces, dashes, and in quotes: each one is masked. */
-function cards(body: { spaced?: string; dashed?: string; quoted?: string }): string {
-  return `cards ${body.spaced} ${body.dashed} "${body.quoted}"`;
+/** Echoes cards with spaces, dashes, in quotes, and in a CSV row: each one is masked. */
+function cards(body: { spaced?: string; dashed?: string; quoted?: string; csv?: string }): string {
+  return `cards ${body.spaced} ${body.dashed} "${body.quoted}"\nid,pan\n7,${body.csv}`;
 }
 
 /** A request that is still in flight when a crash test kills the app. */
