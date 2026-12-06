@@ -4368,3 +4368,33 @@ for each.
       expect the `,` forms to stay raw. In `crates/sdk/tests/roundtrip.rs`
       and `sdk-ts/test/roundtrip.test.ts`, `POST /cards` also echoes the
       CSV row `7,5555555555554444,123`, and the card is masked.
+224. **A Docker example for a Node.js app, and the reach of a capture in the
+    README (trial 17).** Trial 17 copied the host `node_modules` into its
+    image, because `npm ci` in the image build waited with no output. It also
+    found that `remove --subject` removed three captures for one request.
+    - **Docker.** The README "Deploy" section gives a Dockerfile that runs
+      `npm ci --omit=dev` from the lockfile, and a `.dockerignore` with
+      `node_modules`, `.reproit`, `.env`, and `init.log`. A lockfile from
+      any machine lists the SDK package of each platform, so the image gets
+      its own.
+    - **Proof.** A new Express app with the published SDK
+      (`0.1.0-dev.20261206094145`) and a lockfile made from an empty npm
+      cache. `docker build --no-cache --pull` with no host `node_modules`
+      passed on the DGX (linux/arm64, it installed `sdk-linux-arm64-gnu`)
+      and on strix (linux/amd64, `sdk-linux-x64-gnu`). Each `npm ci` took
+      less than 1 s. Each image started in record mode and answered.
+    - **Cause of the wait.** On the trial Mac, a container under Docker
+      Desktop opens no TCP connection to any LAN host (the DGX registry,
+      strix, the Mac's own LAN address). It reaches the internet and the
+      router. The packages of the trial come from the registry on the DGX,
+      so `npm ci` waited for its connect timeouts. This is a fault of that
+      host's Docker network, not of the SDK or the Dockerfile. The same
+      Dockerfile with packages from the public npm registry built on that
+      Mac in 3 s. The README says that a silent `npm ci` means that the
+      build cannot reach the registry.
+    - **Privacy text.** The README now says that a capture holds up to 64
+      recent earlier requests of the same process, so one person's data can
+      be in the captures of later requests from other people, and that
+      `remove --subject` finds every capture and kept check that holds the
+      subject, also only in an earlier request. `docs/design.md` "Deletion"
+      says the same.

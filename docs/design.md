@@ -536,6 +536,9 @@ Kept checks are plain JSON in git. `keep` protects them:
   record keeps the same masks in clear, so a sealed crash is in the index.
   A capture holds at most 4,096 subjects. The SDK drops a capture with more.
   A journal frame keeps the first 255 subjects of its record.
+- A capture holds the earlier operations of its process (`prefix`), so a
+  person's subject is also in the index of each later capture whose prefix
+  holds their request.
 - `reproit remove --subject <value>` deletes every capture in the index and
   every kept check whose text holds the mask. `--dry-run` lists them. The
   value is masked as redaction masks it: an email is trimmed and lowercased,
@@ -1011,6 +1014,9 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
   stops before any upload when one of the versions exists. `reproit
   --version` prints `reproit <version> (build <commit>)`. npm and cargo give
   the same build.
+- A Node.js image runs `npm ci` from the lockfile, with the host
+  `node_modules` out of the build context. The README gives the Dockerfile,
+  which builds from empty caches on Linux x64 and arm64 (decision 224).
 - npm is the one way to get the CLI: `npx reproit` in a Node.js app, and
   `npm install -g @reproit/sdk` for a Rust app. A Rust app gets the
   `reproit` crate from git, and `init` adds it.

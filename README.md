@@ -154,10 +154,25 @@ its journal (`REPROIT_JOURNAL_DIR`, default `.reproit/journal/`):
   Kubernetes `emptyDir`), and use a restart policy.
 - **Memory.** On Linux, at 90% of the cgroup memory limit, the SDK uploads
   the requests in flight, before an out-of-memory kill.
-- **Revision.** Each capture names its git commit. Without `.git`, pass it:
-  `docker build --build-arg REPROIT_REVISION=$(git rev-parse HEAD) .` with
-  `ARG REPROIT_REVISION` and `ENV REPROIT_REVISION=$REPROIT_REVISION` in the
-  Dockerfile. Without it the app runs and records nothing.
+- **Revision.** Each capture names its git commit. Without it the app runs
+  and records nothing. Without `.git`, pass it at build time:
+  `docker build --build-arg REPROIT_REVISION=$(git rev-parse HEAD) .`
+- **Docker, Node.js.** Run `npm ci` in the image, and put `node_modules`,
+  `.reproit`, `.env`, and `init.log` in `.dockerignore`. The lockfile lists
+  the SDK package of each platform, so the image gets its own (x64 or arm64,
+  glibc or musl). If `npm ci` waits with no output, the build cannot reach
+  the registry.
+
+  ```dockerfile
+  FROM node:22-bookworm-slim
+  WORKDIR /app
+  COPY package.json package-lock.json ./
+  RUN npm ci --omit=dev
+  COPY . .
+  ARG REPROIT_REVISION
+  ENV REPROIT_REVISION=$REPROIT_REVISION
+  CMD ["node", "server.js"]
+  ```
 
 ## What is captured
 
@@ -250,7 +265,9 @@ and the app runs on.
 **Uploaded, only to your sink:** a capture of each failure, crash, and success
 with a new path. It holds the request, the response, each dependency call
 with its result, the clock and random values, the environment values the app
-read, and the earlier requests of the same process. The SDK seals each
+read, and up to 64 recent earlier requests of the same process, so that
+replay rebuilds the app's memory state. Thus one person's data can be in the
+captures of later requests from other people. The SDK seals each
 capture to `[sink] public_key` (age, with the post-quantum ML-KEM-768 and
 X25519 recipient), so only `REPROIT_PRIVATE_KEY` opens it. Without the key, a
 reader of the bucket sees only object names, sizes, and times. To rotate, run
@@ -278,8 +295,8 @@ captures at startup. Keys and sink access: [docs/security.md](docs/security.md).
 `reproit remove <id>` deletes one capture, and
 `reproit remove <id> --reason <text>` deletes a kept check.
 `reproit remove --subject alice@corp.io --dry-run` lists every capture and
-kept check that holds a person's masked value, and without `--dry-run`
-deletes them. The value can be a `[redact] fields` value, an email, or a
+kept check that holds a person's masked value, also when it is only in an
+earlier request of another capture, and without `--dry-run` deletes them. The value can be a `[redact] fields` value, an email, or a
 phone number in any format, such as `+1 212 555 0199` or `(212) 555-0199`.
 It needs the server's `REPROIT_REDACT_KEY`.
 
