@@ -97,6 +97,8 @@ pub struct Seeded {
     pub postgres: Option<std::path::PathBuf>,
     /// The `redis-server` program.
     pub redis: Option<std::path::PathBuf>,
+    /// The directory with `mongod` and `mongosh`.
+    pub mongodb: Option<std::path::PathBuf>,
     /// A command that creates the schema, run with `DATABASE_URL` set to the
     /// seeded database before the app starts (`npx prisma migrate deploy`).
     pub migrate: Option<String>,

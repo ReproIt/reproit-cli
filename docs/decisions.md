@@ -4784,3 +4784,106 @@ for each.
       `a_private_key_in_the_app_gives_one_warning_and_still_records`, and
       no warning without the key. `sdk-ts/test/recordkey.test.ts`: the same
       for the Node.js SDK.
+228. **Seeded replay of MongoDB (trial 18).** A fix that changed a MongoDB
+    command gave `unsupported (seeded)`, because the `mongodb` adapter
+    (decision 214) had no seed part. So a fix of a logic bug in a MongoDB
+    app could not be proven.
+    - **The rule.** `Call::runs_seeded` is true for `mongodb`. A seeded
+      replay of a capture with a MongoDB call also starts a temporary
+      MongoDB: `mongo:8` through Docker or Podman, else `mongod` and
+      `mongosh` from `[seeded] mongodb` or `REPROIT_SEEDED_MONGODB_BIN`. It
+      is the one node of a replica set (`rs`), as a hosted MongoDB is, so
+      transactions run. On Linux the container has no network and listens
+      on a Unix socket in a mounted directory. On macOS it publishes a
+      loopback port. The CLI waits at most 60 s until the node is the
+      primary. The app reaches it only through a relay socket in the replay
+      directory (`REPROIT_SEEDED_MONGODB`). The SDK points the client at
+      that socket (a percent-encoded path), with no TLS, no credentials,
+      and a direct connection, whatever the app's URL says. Windows stays
+      `unsupported`.
+    - **A fresh database per run, and migrate.** MongoDB has no template
+      database, and an app names its databases in code. So before each run
+      the CLI drops every database of the app. The app's own index setup at
+      startup runs live. For MongoDB, `[seeded] migrate` runs once with
+      `MONGODB_URL` set to the seeded server (and `DATABASE_URL` as for
+      Postgres). The CLI then reads the collections, their options, and
+      their indexes, and makes them again in each run. This gives the same
+      result as the Postgres template database: every run starts from the
+      schema that migrate made.
+    - **Documents.** The seeded documents are those that a `find` or
+      `getMore` batch returned, an `aggregate` whose stages are only
+      `$match`, `$sort`, `$limit`, and `$skip`, and the value of a
+      `findAndModify` before its change. Each is upserted by `_id` with the
+      first recorded value of each field, in the app's field order (the
+      `$keys` of decision 214), with document validation off, as Postgres
+      seeds with foreign keys off. A document that a recorded insert or
+      upsert made first is not seeded, because replay makes it again. Other
+      aggregates, `count`, and `distinct` give computed values, so they seed
+      nothing. A masked value inside a type wrapper is seeded as the mask,
+      as the SDK reads it in replay.
+    - **Incomplete (decision 96 for documents).** A live MongoDB read
+      (`find`, `aggregate`, `count`, `distinct`, `findAndModify`, `update`,
+      `delete`) that gives its recorded result at its place is proven. The
+      compare leaves out the cursor ID and the cluster fields that a new
+      server changes. A changed read is proven when its filter names only
+      `_id` values of seeded or made documents (one value, `$eq`, or `$in`),
+      or when the capture read the whole collection (a `find` with no
+      filter, limit, skip, or projection, read to the last batch). Else the
+      capture is `incomplete` with what to change. A document with no `_id`
+      in a result cannot be placed, and the reason says to keep `_id` in
+      the projection. A document that only projected reads gave is
+      `incomplete` for a changed read that asks for other fields. A changed
+      aggregate with `$lookup`, `$graphLookup`, or `$unionWith` is
+      `incomplete`, because it reads another collection. A live call with a
+      network error, a server selection error, or a shutdown or lost
+      primary code is a server failure, not a verdict (decision 183).
+    - **Limits.** Seeded documents share the 10,000 limit with the rows and
+      cache keys. The ready wait (60 s), the replay per capture (120 s),
+      the relay connections (64), and the runs of a capture with overlap
+      (20) are the same as for Postgres.
+    - **Size.** The MongoDB seed part is a driver adapter part:
+      `crates/engine/src/seed/mongodb.rs` and
+      `crates/cli/src/seeded/mongodb.rs` are one adapter entry, `seed
+      mongodb`, in `scripts/size.mjs`, at most 1,000 lines. The generic
+      changes (the server table, the run steps, `Plan::rows`, the `[seeded]
+      mongodb` key, and `runs_seeded`) count against the core. The design
+      "Code layout" section has the rule.
+    - **Not chosen.** A seeded MongoDB for every seeded replay costs each
+      Postgres app a container start, so it starts only for a capture with
+      a MongoDB call. A MongoDB call in a seeded replay of a capture with no
+      MongoDB call diverges. A unique index other than `_id` does not bind
+      a key: the CLI would need the indexes of the live server for each
+      read. The adapter stays separate from the SQL seed plan, so the SQL
+      types have no document case.
+    - **Where.** `crates/engine/src/seed/mongodb.rs` (the documents, the
+      `mongosh` script, `incomplete`, and the server failures),
+      `crates/cli/src/seeded/mongodb.rs` (the server, the relay, the reset,
+      and migrate), small calls in `crates/cli/src/seeded.rs`,
+      `Plan::rows` in `crates/engine/src/seed.rs`, `runs_seeded` in
+      `crates/record/src/effect.rs`, `[seeded] mongodb` in
+      `crates/record/src/config.rs`, `seededMongodb` in `sdk-ts/src/mode.ts`,
+      and the seeded connect in `sdk-ts/src/hooks/mongodb.ts`.
+    - **Tests.** In `crates/engine/src/seed/mongodb/tests.rs`:
+      `cursor_batches_seed_each_document_by_id_with_the_first_value`,
+      `documents_that_the_capture_made_are_not_seeded`,
+      `computed_and_changed_documents_are_not_seeded`,
+      `a_masked_wrapper_is_seeded_as_its_mask`,
+      `only_reads_by_id_or_of_a_full_collection_or_as_recorded_are_complete`,
+      `a_document_without_id_cannot_be_placed`,
+      `a_projected_document_lacks_the_fields_that_were_never_read`,
+      `a_changed_join_is_incomplete`, `documents_share_the_seeded_limit`, and
+      `a_network_error_is_a_server_failure_and_a_command_error_is_not`. In
+      `crates/cli/src/seeded/mongodb/tests.rs`:
+      `a_local_mongod_seeds_and_resets` (with `REPROIT_TEST_MONGODB_BIN`),
+      `a_capture_with_no_mongodb_call_starts_no_server`, and
+      `the_machine_directory_must_be_absolute`. In
+      `sdk-ts/test/mongodb.test.ts`: `mongodb: seeded replay proves a fix
+      that changes an update` records an app whose items come from outside
+      it (`test/fixtures/inventory-mongo.ts`). `check --seeded` gives
+      `still_fails (seeded)` before the fix. The fix changes the update, and
+      `check` gives `fixed (seeded)`, `keep` keeps it, and `check` of the
+      kept check passes. The first MongoDB test now expects `incomplete
+      (seeded)` for a fix that changes a find by another field than `_id`.
+      A first run found that a replica set reply has `electionId` and
+      `opTime`, so its `$keys` differ from a standalone reply: the compare
+      now leaves out `$keys` of the reply too.

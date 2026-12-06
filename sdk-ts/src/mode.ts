@@ -72,6 +72,9 @@ export interface Seeded {
 }
 
 let seededTargets: Seeded | null = null;
+/** Seeded replay of MongoDB (decision 228): the relay socket. The CLI sets
+ * it apart from the others, only for a capture that holds a MongoDB call. */
+let seededMongodbSocket: string | null = null;
 
 /** The span clock (decision 93): microseconds on a monotonic clock from SDK
  * start. */
@@ -121,6 +124,7 @@ export function init(revision: string): Mode {
   }
   mode = native.init(revision, SDK_VERSION) as Mode;
   seededTargets = mode === "replay" ? seededFromEnv() : null;
+  seededMongodbSocket = mode === "replay" ? process.env.REPROIT_SEEDED_MONGODB || null : null;
   startup = newContext("startup", "startup");
   if (mode === "record") {
     guarded(() => (journalWriter = openJournal()));
@@ -147,6 +151,11 @@ function seededFromEnv(): Seeded | null {
 /** The seeded servers in seeded replay, else null. */
 export function seeded(): Seeded | null {
   return seededTargets;
+}
+
+/** The socket of the seeded MongoDB in seeded replay, else null. */
+export function seededMongodb(): string | null {
+  return seededMongodbSocket;
 }
 
 /** Record mode: appends one record to the crash journal, at the end of this

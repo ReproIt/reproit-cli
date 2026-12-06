@@ -354,7 +354,7 @@ impl Call {
     pub fn runs_seeded(&self) -> bool {
         matches!(
             self.statement(),
-            Some((System::Postgres | System::Redis, ..))
+            Some((System::Postgres | System::Redis | System::Mongodb, ..))
         )
     }
 
@@ -758,7 +758,7 @@ mod tests {
     }
 
     #[test]
-    fn redis_and_postgres_have_seed_parts_and_other_systems_replay_recorded() {
+    fn redis_postgres_and_mongodb_have_seed_parts_and_other_systems_replay_recorded() {
         let get = Call::Cache {
             command: "GET".into(),
             args: vec![json!("k")],
@@ -770,7 +770,8 @@ mod tests {
             params: vec![],
         };
         assert!(get.runs_seeded() && query(System::Postgres).runs_seeded());
-        for system in [System::Mysql, System::Sqlite, System::Mongodb] {
+        assert!(query(System::Mongodb).runs_seeded());
+        for system in [System::Mysql, System::Sqlite] {
             assert!(!query(system).runs_seeded(), "{system}");
         }
         assert!(!Call::Env { name: "X".into() }.runs_seeded());

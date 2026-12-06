@@ -1,8 +1,9 @@
 // The mongodb adapter against a real server (`mongo:7` in Docker): record an
 // Express app with a planted bug, then drive the real CLI as the README
 // does. `check` gives still_fails and same, the fix gives fixed, keep keeps
-// it, and check of the kept check passes. A fix that changes a query gives
-// `unsupported (seeded)`, because MongoDB has no seed part. Needs
+// it, and check of the kept check passes. A fix that changes a query by
+// another field than `_id` gives `incomplete (seeded)`. A fix that changes an
+// update by `_id` gives `fixed (seeded)` (decision 228). Needs
 // `cargo build -p reproit-cli` and `npm run build:native`.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
@@ -155,16 +156,15 @@ void test("mongodb: record, check, fix, keep, and check again", { skip: SKIP }, 
   }
   assert.equal(verdicts.length, requests.length + 1, checked.stderr);
 
-  // A fix that changes the query: MongoDB has no seed part.
+  // A fix that changes the query by another field than _id: the seeded
+  // MongoDB can hold orders that the capture never read.
   startWith(dir, app, "refiltered");
   const changed = JSON.parse(reproit(dir, "check", "--json", failure.id).stdout) as Verdict[];
-  assert.equal(changed[0]?.verdict, "unsupported", changed[0]?.detail);
+  assert.equal(changed[0]?.verdict, "incomplete", changed[0]?.detail);
   assert.equal(changed[0]?.seeded, true);
-  assert.match(changed[0]?.detail ?? "", /a mongodb call changed, and seeded replay cannot seed mongodb/);
-  const forced = JSON.parse(reproit(dir, "check", "--seeded", "--json", failure.id).stdout) as Verdict[];
-  assert.equal(forced[0]?.verdict, "unsupported", forced[0]?.detail);
+  assert.match(changed[0]?.detail ?? "", /can read documents of shop\.orders that the capture never read/);
   const fixChanged = reproit(dir, "fix", failure.id);
-  assert.match(fixChanged.stdout, /unsupported \(seeded\).*cannot seed mongodb/);
+  assert.match(fixChanged.stdout, /incomplete \(seeded\)/, fixChanged.stdout + fixChanged.stderr);
 
   startWith(dir, app, "fixed");
   const fixed = reproit(dir, "fix", failure.id);
@@ -176,6 +176,46 @@ void test("mongodb: record, check, fix, keep, and check again", { skip: SKIP }, 
   const final = reproit(dir, "check");
   assert.equal(final.status, 0, final.stdout + final.stderr);
   assert.match(final.stdout, /fixed/);
+});
+
+// Decision 228: seeded replay of MongoDB. The items come from outside the
+// app, so seeded replay must write them from the documents that the capture
+// read: a full find with a getMore, and finds by _id. The fix changes the
+// update, so strict replay cannot prove it. Before the fix the seeded check
+// fails again. After it, the fix is `fixed (seeded)`, keep keeps it, and
+// check of the kept check passes.
+void test("mongodb: seeded replay proves a fix that changes an update", { skip: SKIP }, async () => {
+  assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
+  const dir = projectWithApp(["mongodb"]);
+  const app = join(dir, "test", "fixtures", "inventory-mongo.ts");
+  startWith(dir, app, "buggy");
+  const id = "65a1b2c3d4e5f6a7b8c9d0e2";
+  docker("exec", NAME, "mongosh", "--quiet", "--eval", `db.getSiblingDB("inventory").items.insertMany([
+    { _id: ObjectId("${id}"), sku: "MUG-1", stock: 5 },
+    { _id: ObjectId("65a1b2c3d4e5f6a7b8c9d0e3"), sku: "CUP-2", stock: 3 },
+    { _id: ObjectId("65a1b2c3d4e5f6a7b8c9d0e4"), sku: "PEN-3", stock: 9 }])`);
+  const statuses = await record(dir, app, [["GET", "/items"], ["POST", `/reserve/${id}`, { quantity: 2 }]]);
+  assert.deepEqual(statuses, [200, 500]);
+  const captures = await stored(dir, 3);
+  const failure = captures.find((c) => c.label === "failure");
+  assert.ok(failure, "no failure capture");
+  const run = (...args: string[]): { status: number | null; out: string } => {
+    const result = reproit(dir, ...args);
+    return { status: result.status, out: result.stdout + result.stderr };
+  };
+  const before = run("check", "--seeded", failure.id);
+  assert.match(before.out, /still_fails \(seeded\)/, before.out);
+
+  startWith(dir, app, "fixed");
+  const [fixed] = JSON.parse(reproit(dir, "check", "--json", failure.id).stdout || "[]") as Verdict[];
+  assert.equal(fixed?.verdict, "fixed", fixed?.detail);
+  assert.equal(fixed.seeded, true);
+  const kept = run("keep", failure.id);
+  assert.equal(kept.status, 0, kept.out);
+  assert.match(kept.out, /fixed \(seeded\)/);
+  const checked = run("check");
+  assert.equal(checked.status, 0, checked.out);
+  assert.match(checked.out, /fixed \(seeded\)/);
 });
 
 // The value form needs the driver's BSON classes, which install finds. The
