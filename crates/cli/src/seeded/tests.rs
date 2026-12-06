@@ -255,6 +255,7 @@ fn a_postgres_directory_needs_pg_ctl() {
     let seeded = config::Seeded {
         postgres: Some(bin.path().into()),
         redis: Some(bin.path().join("redis-server")),
+        mongodb: None,
         migrate: None,
     };
     let Err(error) = Servers::start(&seeded, DEFAULT_MAJOR, false) else {
@@ -275,6 +276,7 @@ fn local_servers_seed_and_relay() {
     let seeded = config::Seeded {
         postgres: Some(bin.into()),
         redis: Some(redis.into()),
+        mongodb: None,
         migrate: None,
     };
     let mut servers = Servers::start(&seeded, DEFAULT_MAJOR, false).unwrap();
@@ -296,6 +298,7 @@ fn machine_paths_take_the_place_of_the_file_and_are_checked() {
     let file = config::Seeded {
         postgres: Some("/file/pg".into()),
         redis: Some("/file/redis-server".into()),
+        mongodb: None,
         migrate: Some("migrate".into()),
     };
     let os = |path: &Path| Some(path.as_os_str().to_owned());

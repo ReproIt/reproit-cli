@@ -260,11 +260,16 @@ replay under a debugger, and `--rr` records it.
 When the fix changes a database or cache call (an atomic update for a race, a
 cache invalidation), `check` and `keep` use seeded replay: a temporary
 Postgres and Redis in Docker or Podman with the rows that the capture read,
-marked `(seeded)`. Concurrent requests run again in their recorded order, 20
-times. `reproit check --seeded <id>` forces it: before a fix it must give
+marked `(seeded)`. A capture with MongoDB calls also gets a temporary
+MongoDB (`mongo:8`) with the documents that the capture read, by `_id`.
+Concurrent requests run again in their recorded order, 20 times.
+`reproit check --seeded <id>` forces it: before a fix it must give
 `still_fails`. Set `[seeded] migrate` when the app does not create its tables
-at startup. Without Docker, set `REPROIT_SEEDED_POSTGRES_BIN` and
-`REPROIT_SEEDED_REDIS_SERVER`.
+or indexes at startup: it gets `DATABASE_URL`, and `MONGODB_URL` for
+MongoDB. Without Docker, set `REPROIT_SEEDED_POSTGRES_BIN`,
+`REPROIT_SEEDED_REDIS_SERVER`, and for MongoDB `REPROIT_SEEDED_MONGODB_BIN` (a
+directory with `mongod` and `mongosh`). A changed MongoDB read is proven only
+when it filters by `_id`, or when the capture read the whole collection.
 
 `diverged`, and `incomplete` (seeded replay could read rows that the capture
 never read), prove nothing, so `check` always fails on them. After an API

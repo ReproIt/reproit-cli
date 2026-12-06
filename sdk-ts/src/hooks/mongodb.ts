@@ -19,6 +19,10 @@
 // is a JSON number, and a date from 1970 to 9999 is an ISO string. An object
 // whose keys are not in sorted order keeps its order in `$keys`, because a
 // capture is canonical JSON. Replay writes the same BSON bytes again.
+//
+// In seeded replay (decision 228) each operation runs live against the
+// seeded MongoDB: the client connects to its relay socket, whatever the
+// app's URL says.
 
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -28,7 +32,7 @@ import { fits } from "../drift.ts";
 import type { Call } from "../engine.ts";
 import {
   current, currentMode, DivergedError, driverWork, effect, errorFromJson, errorJson, HookError,
-  markIncomplete, passThrough, quietly,
+  markIncomplete, passThrough, quietly, seeded, seededMongodb,
 } from "../mode.ts";
 import { bytes } from "./rand.ts";
 
@@ -110,6 +114,9 @@ let mongo: Doc = {};
 // The driver sends the documents of an insert as a section of the message,
 // in this class that holds them already serialized.
 let Sequence: new (...args: never[]) => { documents: unknown[] };
+// A host of the driver. A host that ends in `.sock` is a Unix socket path,
+// percent-encoded.
+let HostAddress: new (host: string) => unknown;
 
 function number(value: number): unknown {
   const int = Number.isInteger(value) && value >= -INT32 && value < INT32 && !Object.is(value, -0);
@@ -314,6 +321,9 @@ function hookedExecute(real: Execute): Execute {
     const args: [unknown, Operation, unknown?] = [client, operation, timeout];
     if (passThrough()) return real(...args);
     if (operation.commandName === "bulkWrite") return unrecorded(real, args, "client bulkWrite");
+    if (seeded() && !seededMongodb()) {
+      return Promise.reject(new DivergedError("seeded replay started no MongoDB, because the capture holds no MongoDB call"));
+    }
     let call: Call;
     try {
       call = statement(operation);
@@ -362,11 +372,23 @@ function hookObjectId(ObjectId: ObjectIdClass): void {
   };
 }
 
+/** Seeded replay: points a client at the seeded MongoDB with no TLS, no
+ * credentials, and a direct connection. The driver reads these options only
+ * when it connects, so the client was built with the app's URL. */
+function useSeeded(client: { options?: Doc }, socket: string): void {
+  if (!client.options) return;
+  const hosts = [new HostAddress(encodeURIComponent(socket))];
+  const direct = { directConnection: true, loadBalanced: false, replicaSet: undefined, srvHost: undefined };
+  Object.assign(client.options, { hosts, tls: false, credentials: undefined, ...direct });
+}
+
 /** Connecting is driver work: live and unrecorded in record mode. In replay
  * the client connects nowhere and gets the stand-in topology, which bulk
- * writes read for their batch limits. */
+ * writes read for their batch limits. In seeded replay it connects to the
+ * seeded server. */
 function hookConnections(client: Doc, execute: Doc, session: Doc): void {
-  const replay = currentMode() === "replay";
+  const socket = seededMongodb();
+  const replay = currentMode() === "replay" && !socket;
   const { connect, close } = client as Record<string, Method>;
   const realAuto = execute.autoConnect as Method;
   const realEnd = session.endSession as Method;
@@ -376,6 +398,7 @@ function hookConnections(client: Doc, execute: Doc, session: Doc): void {
       stand(this);
       return Promise.resolve(this);
     }
+    if (socket) useSeeded(this, socket);
     return driverWork(() => connect?.apply(this, args));
   };
   client.close = function (this: object, ...args: unknown[]) {
@@ -413,8 +436,10 @@ export function install(require: NodeJS.Require): void {
   bson = mongo.BSON as Bson;
   const objectId = bson?.ObjectId ?? ({} as ObjectIdClass);
   const sequence = part("./cmap/commands.js").DocumentSequence;
+  const hostAddress = part("./utils.js").HostAddress;
   const shape = {
     DocumentSequence: sequence,
+    HostAddress: hostAddress,
     executeOperation: execute.executeOperation,
     autoConnect: execute.autoConnect,
     "AbstractOperation.prototype.handleOk": operation.handleOk,
@@ -428,6 +453,7 @@ export function install(require: NodeJS.Require): void {
   };
   if (!fits(require, "mongodb", shape)) return;
   Sequence = sequence as typeof Sequence;
+  HostAddress = hostAddress as typeof HostAddress;
   execute.executeOperation = hookedExecute(execute.executeOperation as Execute);
   hookConnections(client, execute, session);
   hookObjectId(objectId);

@@ -31,6 +31,11 @@ const ADAPTERS = [
   ["sdk-ts/src/hooks/mongodb.ts"],
   ["sdk-ts/src/hooks/redis.ts"],
 ];
+/** Seed parts of driver adapters, by name: the engine and CLI modules that
+ * seed one system (decision 228). They count against the adapter limit. */
+const SEED_PARTS = [
+  ["seed mongodb", "crates/engine/src/seed/mongodb.rs", "crates/engine/src/seed/mongodb", "crates/cli/src/seeded/mongodb.rs", "crates/cli/src/seeded/mongodb"],
+];
 
 function files(path) {
   const full = join(root, path);
@@ -64,7 +69,7 @@ function lines(path) {
   return rustLines(text);
 }
 
-const owned = new Set(ADAPTERS.flat().flatMap(files));
+const owned = new Set([...ADAPTERS.flat(), ...SEED_PARTS.flatMap(([, ...paths]) => paths)].flatMap(files));
 const total = (paths) => paths.flatMap(files).filter((path) => !owned.has(path)).reduce((sum, path) => sum + lines(path), 0);
 
 const budgets = [
@@ -76,6 +81,7 @@ const budgets = [
     const sum = paths.flatMap(files).reduce((count, path) => count + lines(path), 0);
     return [`adapter ${relative(root, join(root, paths[0]))}`, sum, ADAPTER_LINES];
   }),
+  ...SEED_PARTS.map(([name, ...paths]) => [`adapter ${name}`, paths.flatMap(files).reduce((count, path) => count + lines(path), 0), ADAPTER_LINES]),
 ];
 
 let over = false;

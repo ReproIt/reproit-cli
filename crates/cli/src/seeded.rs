@@ -28,6 +28,8 @@ use crate::answer;
 use crate::app::{self, Replay};
 use crate::error::CliError;
 
+mod mongodb;
+
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_MAJOR: u64 = 17;
 /// A temporary database needs no durability, and replay runs faster without.
@@ -57,14 +59,22 @@ pub fn check(
     );
     // A machine that names its binaries means them, also where Docker runs
     // but cannot serve the CLI (a CLI in a container with the host socket).
-    let containers = machine.0.is_none() && machine.1.is_none();
+    let mongodb_bin = std::env::var_os(mongodb::ENV_MONGODB_BIN);
+    let containers = machine.0.is_none() && machine.1.is_none() && mongodb_bin.is_none();
     let seeded = with_machine_paths(&replay.project.config.seeded, machine)?;
-    let servers = Servers::start(&seeded, major, containers)?;
+    let mut servers = Servers::start(&seeded, major, containers)?;
+    servers.mongodb = mongodb::Mongo::start(capture, &seeded, mongodb_bin, containers)?;
     servers.psql("postgres", &format!("CREATE DATABASE {TEMPLATE};"))?;
     if let Some(command) = &replay.project.config.seeded.migrate {
         let mut migrate = app::shell(replay.project, command);
         migrate.env("DATABASE_URL", servers.url(TEMPLATE));
+        if let Some(mongo) = &servers.mongodb {
+            migrate.env("MONGODB_URL", mongo.url());
+        }
         output(&mut migrate, "", "[seeded] migrate")?;
+        if let Some(mongo) = &mut servers.mongodb {
+            mongo.keep_schema()?;
+        }
     }
     let runs = if overlaps(capture) { SEEDED_RUNS } else { 1 };
     let operations: Vec<_> = app::driven(capture).chain([&capture.target]).collect();
@@ -114,6 +124,7 @@ fn with_machine_paths(
     Ok(config::Seeded {
         postgres: postgres.or_else(|| file.postgres.clone()),
         redis: redis.or_else(|| file.redis.clone()),
+        mongodb: file.mongodb.clone(),
         migrate: file.migrate.clone(),
     })
 }
@@ -136,6 +147,9 @@ fn one_run(
     let create = format!("CREATE DATABASE {database} TEMPLATE {TEMPLATE};");
     servers.psql("postgres", &create)?;
     servers.redis("FLUSHALL\n")?;
+    if let Some(mongo) = &servers.mongodb {
+        mongo.reset()?;
+    }
     let mut run = Run {
         servers,
         recorded,
@@ -160,7 +174,10 @@ fn one_run(
         _ if calls.overflow => Some(Divergence::text(
             "the replay made more live calls than the seeded limit",
         )),
-        Some(Ok((schema, plan))) => plan.incomplete(&schema, &calls.calls),
+        Some(Ok((schema, plan))) => plan.incomplete(&schema, &calls.calls).or_else(|| {
+            let mongo = servers.mongodb.as_ref()?;
+            mongo.incomplete(&calls.calls, plan.rows())
+        }),
         None => None,
     };
     let v = &comparison.verdict;
@@ -197,7 +214,8 @@ fn outage(
 ) -> Option<String> {
     let cause = relay_fault
         .or_else(|| alive.err().map(|error| error.to_string()))
-        .or_else(|| server_failure(calls))?;
+        .or_else(|| server_failure(calls))
+        .or_else(|| mongodb::server_failure(calls))?;
     Some(format!(
         "the seeded database or cache failed during the run, so the run proves nothing \
          about the code: {cause}. Check that the CLI can reach the containers that it \
@@ -264,11 +282,18 @@ impl Run<'_> {
             self.relays.extend([pg?, redis_relay]);
         }
         let text = |path: &Path| path.to_string_lossy().into_owned();
-        Ok(vec![
+        let mut env = vec![
             (ENV_SEEDED_POSTGRES, text(&postgres)),
             (ENV_SEEDED_DATABASE, self.database.clone()),
             (ENV_SEEDED_REDIS, text(&redis)),
-        ])
+        ];
+        #[cfg(unix)]
+        if let Some(mongo) = &self.servers.mongodb {
+            let (relay, value) = mongo.relay(&dir.join(mongodb::SOCKET))?;
+            self.relays.push(relay);
+            env.push(value);
+        }
+        Ok(env)
     }
 
     /// Writes the recorded state, after the app's startup made the schema.
@@ -287,6 +312,9 @@ impl Run<'_> {
             psql(&plan.sql)?;
             if !plan.redis.is_empty() {
                 self.servers.redis(&plan.redis)?;
+            }
+            if let Some(mongo) = &self.servers.mongodb {
+                mongo.seed()?;
             }
             Ok((schema, plan))
         });
@@ -328,6 +356,8 @@ struct Servers {
     stop_command: Command,
     /// The local server processes.
     processes: Vec<Child>,
+    /// The MongoDB, when the capture holds a MongoDB call.
+    mongodb: Option<mongodb::Mongo>,
     _dir: tempfile::TempDir,
 }
 
@@ -379,7 +409,9 @@ impl Servers {
         let failed = |server: &str, e: CliError| CliError::Replay(format!("{server}: {e}"));
         self.psql("postgres", "SELECT 1;")
             .map_err(|e| failed("Postgres", e))?;
-        self.redis("PING\n").map_err(|e| failed("Redis", e))
+        self.redis("PING\n").map_err(|e| failed("Redis", e))?;
+        let mongo = self.mongodb.as_ref().map_or(Ok(()), mongodb::Mongo::alive);
+        mongo.map_err(|e| failed("MongoDB", e))
     }
 
     /// A `DATABASE_URL` for `[seeded] migrate`.
@@ -457,6 +489,7 @@ fn run_containers(tool: &str, major: u64, dir: tempfile::TempDir) -> Result<Serv
         logs_command: Some(argv(&[tool, "logs", names[0].as_str()])),
         stop_command,
         processes: Vec::new(),
+        mongodb: None,
         postgres: Address::Unix(PathBuf::new()),
         redis: Address::Unix(PathBuf::new()),
         _dir: dir,
@@ -546,6 +579,7 @@ fn local(bin: &Path, redis_server: &Path, dir: tempfile::TempDir) -> Result<Serv
         logs_command: None,
         stop_command,
         processes,
+        mongodb: None,
         postgres: Address::Unix(path.join(".s.PGSQL.5432")),
         redis: Address::Unix(socket.clone()),
         psql_command: argv(&[psql.as_os_str(), "-h".as_ref(), path.as_os_str()]),

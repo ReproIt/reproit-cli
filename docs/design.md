@@ -307,7 +307,10 @@ A new database or queue is a small adapter, not a change across the engine.
   supported version.
 - An adapter with no seed part needs no edit outside its own file, its
   `system` value, and its `compat.json` entry. A seed part also needs
-  `Call::runs_seeded` and the server table in the CLI `seeded.rs`.
+  `Call::runs_seeded` and the server table in the CLI `seeded.rs`. A seed
+  part in its own modules (`seed/<system>.rs` in the engine and
+  `seeded/<system>.rs` in the CLI) is an adapter part for the size check
+  (decision 228).
 - `mysql2` (`hooks/mysql2.ts`) has no seed part. It hooks `query` and
   `execute` of the connection class, which the callback API, pools, and
   `mysql2/promise` all call. A result stores the rows, the public fields
@@ -338,8 +341,8 @@ A new database or queue is a small adapter, not a change across the engine.
   (a JSON integer), a double with a fraction (a JSON number), and a date
   from 1970 to 9999 (`{"$date": "<ISO>"}`). An object whose keys are not
   sorted keeps its order in `$keys`. Replay writes the same BSON bytes
-  again. `ObjectId` draws its 8 random bytes as a random effect. It has no
-  seed part.
+  again. `ObjectId` draws its 8 random bytes as a random effect. Its seed
+  part (decision 228) is in "Seeded replay".
 
 ## Operations
 
@@ -771,7 +774,7 @@ Other keys:
 | `[redact]` | `headers`, `keep_env` |
 | `[compare]` | `ignore` |
 | `[check]` | `block` |
-| `[seeded]` | `migrate`, `postgres`, `redis` |
+| `[seeded]` | `migrate`, `postgres`, `redis`, `mongodb` |
 
 For Node.js, `init` reads the start command from `package.json`
 (`scripts.start`, then `main`). It never guesses a path.
@@ -787,7 +790,7 @@ Environment variables:
 | `REPROIT_JOURNAL_DIR` | Server | Journal and spool directory |
 | `REPROIT_CONFIG` | Any | Path of `reproit.toml` |
 | `REPROIT_DEBUGGER` | Developer | Debugger command for `fix --debugger` |
-| `REPROIT_SEEDED_POSTGRES_BIN`, `REPROIT_SEEDED_REDIS_SERVER` | Developer, CI | Seeded servers without Docker |
+| `REPROIT_SEEDED_POSTGRES_BIN`, `REPROIT_SEEDED_REDIS_SERVER`, `REPROIT_SEEDED_MONGODB_BIN` | Developer, CI | Seeded servers without Docker |
 | `REPROIT_MEMORY_CGROUP` | Tests only | A cgroup directory to watch. Production finds its own cgroup |
 
 ## Replay
@@ -945,11 +948,38 @@ temporary database that holds the recorded state.
 - **Servers:** a temporary Postgres (`postgres:<major>-alpine`, default 17)
   and Redis (`redis:7-alpine`), through Docker or Podman when available,
   else the binaries in `[seeded] postgres` (needs `initdb`, `postgres`,
-  `psql`, `pg_ctl`) and `redis`. Each run gets a fresh database, Redis, and
-  app. Seeded replay on Windows gives `unsupported`.
+  `psql`, `pg_ctl`) and `redis`. A capture with a MongoDB call also gets a
+  temporary MongoDB (`mongo:8`), else the binaries in `[seeded] mongodb`
+  (needs `mongod` and `mongosh`). Each run gets a fresh database, Redis,
+  MongoDB, and app. Seeded replay on Windows gives `unsupported`.
 - **Schema:** the app's migrations run at startup, or `[seeded] migrate`
   runs once into a template database. A missing table names
   `[seeded] migrate` in the error.
+- **MongoDB:** the server is the one node of a replica set, as a hosted
+  MongoDB is, so transactions run. The app's driver connects to a relay
+  socket, with no TLS and no credentials, whatever its URL says. Before
+  each run the CLI drops every database of the app. The app's own index
+  setup at startup runs live. `[seeded] migrate` runs once with
+  `MONGODB_URL` set to the seeded MongoDB (and `DATABASE_URL` as for
+  Postgres). Each run then gets the collections, their options, and the
+  indexes that it made.
+- **Documents:** the documents that a `find` or `getMore` batch returned,
+  an `aggregate` with only `$match`, `$sort`, `$limit`, and `$skip`, and
+  the value of a `findAndModify` before its change are upserted by `_id`,
+  with the first recorded value of each field and in the app's field order,
+  with document validation off. A document that a recorded insert or
+  upsert made first is not seeded. A document with no `_id` cannot be
+  placed. Documents share the seeded rows limit.
+- **Documents read:** a changed MongoDB read (`find`, `aggregate`,
+  `count`, `distinct`, `findAndModify`, `update`, `delete`) is proven only
+  when its filter names `_id` values of seeded or made documents (one
+  value, `$eq`, or `$in`), or when the capture read the whole collection
+  (a `find` with no filter, read to the end). Otherwise the capture is
+  `incomplete`, with what to change in the query. A read of a document that
+  only projected reads seeded is `incomplete` unless it asks only for fields
+  that were read.
+  A changed aggregate with `$lookup`, `$graphLookup`, or `$unionWith`
+  is `incomplete`.
 - **Rows:** the SDK records the source table and column of each result
   column. Each recorded row is upserted by primary key, with the first
   recorded value, foreign key checks off, and sequences moved past recorded
@@ -1171,7 +1201,7 @@ All limits are explicit and tested at the boundary.
 | Kept checks per repository | 10,000 |
 | Minimizer replays per capture | 256 |
 | Stale commits before a stale check fails | 50 |
-| Seeded rows and cache keys per capture | 10,000 |
+| Seeded rows, cache keys, and documents per capture | 10,000 |
 | Seeded runs of a capture with overlap | 20 |
 | Seeded server ready, and seeded replay per capture | 60 s, 120 s |
 | Seeded relay connections | 64 |
@@ -1263,8 +1293,14 @@ All limits are explicit and tested at the boundary.
   is strong evidence, not proof.
 - Only `column = $n` in a one-table `SELECT` binds a key. Casts, functions,
   `IN`, `ANY`, and `OR` bind nothing.
+- MongoDB: only `_id` binds a key. A unique index on another field, `$or`,
+  and a lookup that a recorded read found empty bind nothing. A server
+  error that depends on the MongoDB version can differ, because the
+  seeded server is MongoDB 8.
 - A database or cache outage cannot be replayed.
-- Redis Cluster, Sentinel, and `pg-native` are not seeded.
+- Redis Cluster, Sentinel, and `pg-native` are not seeded. A MongoDB call
+  in a seeded replay of a capture with no MongoDB call diverges, because no
+  MongoDB starts.
 
 ### Platforms
 
@@ -1360,6 +1396,10 @@ Rules:
   replay protocol server of one database protocol, with no driver-specific
   code. It is a crate, at most 1,200 lines. Neither counts toward the core
   or SDK budgets (decision 212).
+- A seed part of a driver adapter (the engine and CLI modules that seed
+  one system, such as `seed/mongodb.rs` and `seeded/mongodb.rs`) is one
+  adapter entry in the size check, at most 1,000 lines. A change to the
+  shared seed engine counts against the core (decision 228).
 - `node scripts/size.mjs` checks each budget and exits 1 when one is over.
 
 ## Release criteria

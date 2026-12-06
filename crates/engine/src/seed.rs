@@ -2,8 +2,8 @@
 //! `Recorded::of` collects the rows that reads returned (decision 93), the tables
 //! read in full, and the cache keys whose first command was a read. `Recorded::plan`
 //! writes them as SQL and Redis commands (decision 95), and `Plan::incomplete`
-//! applies decision 96 to the live calls. The CLI runs the servers: nothing here
-//! does I/O.
+//! applies decision 96 to the live calls. `mongodb` is the MongoDB seed part
+//! (decision 228). The CLI runs the servers: nothing here does I/O.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 mod answer;
 mod incomplete;
 mod keys;
+pub mod mongodb;
 mod outage;
 mod reach;
 mod schema;
@@ -76,6 +77,13 @@ pub struct Plan {
     results: reach::Results,
     absent: reach::Absent,
     places: BTreeMap<String, String>,
+}
+
+impl Plan {
+    /// The rows and cache keys that the plan writes.
+    pub fn rows(&self) -> usize {
+        self.redis.lines().count() + self.seeded.values().map(BTreeMap::len).sum::<usize>()
+    }
 }
 
 /// Words that make a query read only part of a table. `where`, `limit`, and
