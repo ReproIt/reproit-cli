@@ -5093,7 +5093,11 @@ for each.
     - Linux (the DGX, `70cb003`): fmt and clippy, 538 Rust tests passed, 2
       failed, 9 ignored. One was the error text above. The other,
       `the_wait_ends_at_its_limit_and_at_shutdown`, passed 3 of 3 alone.
-      It is a timing test under load (backlog). TS 92 of 92. At
+      Its helper took the `f-<id>.partial` file of a capture that was
+      still being written, and the rename then removed that path. The
+      helper now reads only `.json` files, which also fixes
+      `a_capture_waits_for_the_operations_that_overlapped_its_target`
+      (commit `82b76b3`, test code only). TS 92 of 92. At
       `ec7f9c8`: fmt, clippy, and the `answer` tests pass.
     - Windows (VM, line tables, `70cb003`): fmt, 524 Rust tests passed, 0
       failed, 8 ignored. TS lint, typecheck, 74 passed, 18 skipped (Docker
@@ -5112,4 +5116,11 @@ for each.
     - `examples/install-test.sh` passed on strix and the DGX (`node:22` and
       `node:22-alpine`), the Windows VM, and the Mac. Stranger check:
       passed in a fresh `rust:1` container on the DGX with empty caches.
+    - Full suites at `82b76b3` (the published source with that test fix
+      and these docs): the Mac and Linux (the DGX) each pass fmt, clippy,
+      540 Rust tests with 0 failed and 9 ignored, TS lint, typecheck, and
+      92 of 92 tests. Windows (VM, line tables) passes fmt, clippy, 524
+      Rust tests with 0 failed and 8 ignored, TS lint, typecheck, and 74
+      passed, 0 failed, 18 skipped (Docker and Unix-only). The first
+      Windows TS run failed only because the VM disk was full.
     - Not run: the adoption trial, which is for the owner.

@@ -1528,9 +1528,6 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 
 ## Backlog
 
-- `buffer::tests::the_wait_ends_at_its_limit_and_at_shutdown` and
-  `a_capture_waits_for_the_operations_that_overlapped_its_target` failed
-  once each in a full run on a loaded host and pass alone (decision 233).
 - `examples/crash.sh` on a Linux host with SELinux: the bind mounts need
   `:z`, and the cleanup cannot delete the files of the root container.
 - The Postgres and MySQL seeded containers still use `--rm` and read the
