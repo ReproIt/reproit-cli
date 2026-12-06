@@ -1,20 +1,23 @@
 // MySQL through `mysql2`, with its callback API and `mysql2/promise`. Replaces
 // query and execute of the connection class, which pools, pool connections,
 // and the promise wrappers all call. Each call is a database call with
-// system `mysql` (design "Driver adapters"). MySQL has no seed part, so
-// seeded replay also answers it from the recording.
+// system `mysql` (design "Driver adapters"). In seeded replay of MySQL
+// (decision 227) each call runs live against the seeded server.
 //
 // mysql2 opens its socket in the connection constructor. In replay each
 // connection gets a socket that goes nowhere, and each protocol command
 // (handshake, ping, reset, quit) ends at once, so no connection reaches a
-// server. A pool that opens a connection does driver work, as in pg.ts.
+// server. In seeded replay every connection goes to the seeded socket. A
+// pool that opens a connection does driver work, as in pg.ts.
 
 import { EventEmitter } from "node:events";
 import { Duplex } from "node:stream";
 
 import { Lazy } from "../buffer.ts";
 import { fits } from "../drift.ts";
-import { bindCaller, current, currentMode, driverWork, effect, HookError, markIncomplete, passThrough, quietly } from "../mode.ts";
+import {
+  bindCaller, current, currentMode, driverWork, effect, HookError, markIncomplete, passThrough, quietly, type Seeded, seededSql,
+} from "../mode.ts";
 import { decodeValue, encodeValue, inColumnOrder } from "./pg.ts";
 import { owner } from "./redis.ts";
 
@@ -248,6 +251,17 @@ function socketToNowhere(config: { prototype: object }): void {
   Object.defineProperty(config.prototype, "stream", { configurable: true, get: () => nowhere, set: () => {} });
 }
 
+/** Seeded replay: every config goes to the seeded MySQL socket as `root`
+ * with no password and no TLS, whatever the app set, because in replay the
+ * app's settings are a mask. mysql2 writes these fields in the config
+ * constructor, so the prototype holds them and ignores the writes. */
+function useSeeded(config: { prototype: object }, target: Seeded): void {
+  const fixed = { socketPath: target.sqlPath, user: "root", password: "", database: target.database, ssl: undefined };
+  for (const [name, value] of Object.entries(fixed)) {
+    Object.defineProperty(config.prototype, name, { configurable: true, get: () => value, set: () => {} });
+  }
+}
+
 /** A pool opens a connection in whichever operation asks first, so that is
  * driver work. With a free connection there is none. */
 function hookedGetConnection(real: Method): Method {
@@ -294,7 +308,9 @@ export function install(require: NodeJS.Require): void {
   execute.execute = hookedCall(execute.execute as Method, true);
   prepare.prepare = hookedPrepare(prepare.prepare as Method);
   pool.getConnection = hookedGetConnection(pool.getConnection as Method);
-  if (currentMode() === "replay") {
+  const target = seededSql("mysql");
+  if (target) useSeeded(config, target);
+  else if (currentMode() === "replay") {
     addCommand.addCommand = endAtOnce;
     socketToNowhere(config);
   }

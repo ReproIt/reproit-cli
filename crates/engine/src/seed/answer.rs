@@ -6,12 +6,13 @@ use std::collections::BTreeSet;
 use reproit_record::{Call, Capture};
 use serde_json::{Map, Value, json};
 
-use super::{Recorded, Table, addresses, items, key_text, postgres, same_key, verb};
+use super::{Recorded, Table, addresses, items, key_text, same_key, sql_of, verb};
 
 /// True when a read can take rows as an answer: a `SELECT`, or a `WITH`
 /// query. Seeded replay runs a write against the seeded rows.
 pub fn answerable_read(call: &Call) -> bool {
-    postgres(call).is_some_and(|(sql, _)| matches!(verb(sql).as_str(), "select" | "with"))
+    let sql = (call.statement()).and_then(|(system, ..)| sql_of(call, system));
+    sql.is_some_and(|(sql, _)| matches!(verb(&sql).as_str(), "select" | "with"))
 }
 
 /// Checks the answer rows and gives the result to store. The rows get their
@@ -24,7 +25,7 @@ pub fn answer_rows(
     call: &Call,
     result: &Value,
 ) -> Result<Value, String> {
-    let (Some((_, params)), true) = (postgres(call), answerable_read(call)) else {
+    let (Some((_, _, params)), true) = (call.statement(), answerable_read(call)) else {
         return Err(
             "a write takes no answer: seeded replay runs it against the seeded rows".into(),
         );

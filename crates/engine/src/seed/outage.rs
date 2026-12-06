@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::serve::SeededCall;
 
-/// Node.js system error codes of a connection that failed.
+/// Node.js system error codes of a connection that failed, and the mysql2 code.
 const SOCKET_CODES: &[&str] = &[
     "ECONNRESET",
     "ECONNREFUSED",
@@ -15,6 +15,7 @@ const SOCKET_CODES: &[&str] = &[
     "ETIMEDOUT",
     "EHOSTUNREACH",
     "ENETUNREACH",
+    "PROTOCOL_CONNECTION_LOST",
 ];
 
 /// SQLSTATE classes and codes of a server that cannot serve: connection
@@ -30,6 +31,8 @@ const BROKEN_TEXTS: &[&str] = &[
     "connection reset by peer",
     "connection refused",
     "broken pipe",
+    "lost connection to mysql server",
+    "mysql server has gone away",
 ];
 
 /// The first live call whose error comes from the server or the

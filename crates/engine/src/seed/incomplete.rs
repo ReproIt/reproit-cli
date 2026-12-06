@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value};
 
 use super::{
-    Plan, Schema, Table, addresses, items, key_text, keys, origin_tables, postgres, reach,
-    result_rows, unique_keys, words,
+    Plan, Schema, Table, addresses, items, key_text, keys, ok_of, origin_tables, reach,
+    result_rows, sql_of, unique_keys, words,
 };
 use crate::serve::{Divergence, SeededCall};
 
@@ -20,7 +20,7 @@ impl Plan {
     /// result at its place depends on no unread row (decision 186).
     pub fn incomplete(&self, schema: &Schema, calls: &[SeededCall]) -> Option<Divergence> {
         let mut places = reach::Places::default();
-        let mut database = calls.iter().filter(|c| postgres(&c.call).is_some());
+        let mut database = (calls.iter()).filter(|c| sql_of(&c.call, self.system).is_some());
         let found = || {
             database.find_map(|c| {
                 let nth = places.next(c);
@@ -32,12 +32,12 @@ impl Plan {
     }
 
     fn call_incomplete(&self, schema: &Schema, seeded: &SeededCall) -> Option<Divergence> {
-        let (sql, params) = postgres(&seeded.call)?;
-        let words = words(sql);
+        let (sql, params) = sql_of(&seeded.call, self.system)?;
+        let (sql, words) = (&*sql, words(&sql));
         if !words.first().is_some_and(|w| READS.contains(&w.as_str())) {
             return None;
         }
-        if reach::matches_no_row(schema, sql, params) {
+        if reach::matches_no_row(schema, sql, params, self.system) {
             return None;
         }
         // A long prefix holds requests that have nothing to do with the
@@ -47,7 +47,7 @@ impl Plan {
         let summary = format!("{}, in {place}", seeded.call.summary());
         let texts: BTreeSet<String> = params.iter().filter_map(key_text).collect();
         let is_param = |value: &Value| key_text(value).is_some_and(|p| texts.contains(&p));
-        let result = seeded.result.get("ok").unwrap_or(&Value::Null);
+        let result = ok_of(&seeded.call, &seeded.result);
         let origins = items(&result["origins"]);
         let computed = origins.iter().any(|o| o["table"].is_null());
         let partly_read = |t: &&String| names_table(&words, t) && !self.full.contains(*t);
@@ -94,12 +94,12 @@ impl Plan {
         seeded: &SeededCall,
         summary: &str,
     ) -> Option<Divergence> {
-        let (sql, params) = postgres(&seeded.call)?;
-        let result = seeded.result.get("ok").unwrap_or(&Value::Null);
+        let (sql, params) = sql_of(&seeded.call, self.system)?;
+        let result = ok_of(&seeded.call, &seeded.result);
         let one_table = origin_tables(items(&result["origins"])).len() == 1;
-        let bound = keys::bound(sql, params).into_iter().filter(|_| one_table);
+        let bound = keys::bound(&sql, params).into_iter().filter(|_| one_table);
         let bound: Map<String, Value> = bound.collect();
-        result_rows(result).find_map(|(table, columns)| {
+        result_rows(&result).find_map(|(table, columns)| {
             let columns = keys::with_bound(schema.tables.get(&table), columns, &bound);
             let key = self.known.primary(schema, &table, &columns)?;
             let seeded = self.seeded.get(&table)?.get(&key)?;
@@ -119,8 +119,8 @@ fn recorded_read(summary: &str, table: &Table, unplaced: bool) -> String {
     let keys = unique_keys(table).into_iter().map(|key| key.join(", "));
     let keys = keys.collect::<Vec<_>>().join(" or ");
     let filter = format!(
-        "Seeded replay proves a read only when it filters with column = $n by a unique \
-         key of {name} ({keys}), or reads the whole table"
+        "Seeded replay proves a read only when it filters with column = $n (? in MySQL) by \
+         a unique key of {name} ({keys}), or reads the whole table"
     );
     if unplaced {
         return format!(

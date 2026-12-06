@@ -2,7 +2,7 @@
 //! `hooks::sqlx`, and its rows are `sqlx::mysql::MySqlRow`. A query records
 //! its SQL, parameters, rows as JSON objects, and columns (`fields`). In
 //! replay, `replay` gives the recorded rows to `sqlx` over a socket in the
-//! app. A seeded replay answers MySQL calls from the recording.
+//! app. In a seeded replay the pool goes to the seeded MySQL (decision 227).
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -10,7 +10,7 @@ use std::path::Path;
 use reproit_record::{Call, System};
 use reproit_wire_mysql::{Column, value};
 use serde_json::{Value, json};
-use sqlx::mysql::{MySqlColumn, MySqlDatabaseError, MySqlRow};
+use sqlx::mysql::{MySqlColumn, MySqlConnectOptions, MySqlDatabaseError, MySqlRow, MySqlSslMode};
 use sqlx::{Column as _, Executor as _, MySql, Row};
 
 use super::sqlx::{
@@ -62,7 +62,8 @@ impl MySqlPool {
 pub type MySqlPoolOptions = PoolOptions<MySql>;
 
 impl MySqlPoolOptions {
-    /// Replay, also a seeded replay, opens no connection.
+    /// Replay opens no connection. A seeded replay connects to the seeded
+    /// MySQL, whatever the app's URL says, because the URL is then a mask.
     pub async fn connect(self, url: &str) -> Result<MySqlPool, Error> {
         let options = self.0;
         let call = || Call::Database {
@@ -72,12 +73,26 @@ impl MySqlPoolOptions {
         };
         let mut pool = None;
         let live = || async {
-            pool = Some(options.connect(url).await.map_err(|e| error_json(&e))?);
+            let connected = match mode::seeded() {
+                Some(seeded) => options.connect_with(seeded_options(seeded)).await,
+                None => options.connect(url).await,
+            };
+            pool = Some(connected.map_err(|e| error_json(&e))?);
             Ok(json!({ "connected": true }))
         };
         mode::effect(call, live).await.map_err(Error::from_hook)?;
         Ok(MySqlPool { inner: pool })
     }
+}
+
+/// The seeded MySQL socket, as `root` with no password, which the CLI
+/// server allows.
+fn seeded_options(seeded: &mode::Seeded) -> MySqlConnectOptions {
+    MySqlConnectOptions::new()
+        .socket(&seeded.sql.1)
+        .username("root")
+        .database(&seeded.database)
+        .ssl_mode(MySqlSslMode::Disabled)
 }
 
 /// The result of `execute`, like `sqlx::mysql::MySqlQueryResult`.

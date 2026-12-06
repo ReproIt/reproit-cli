@@ -3,8 +3,9 @@
 //! its `last_insert_id`, a duplicate key, and a bug: an order reads a
 //! DECIMAL as `f64`, which `sqlx` refuses. `check` gives `same` for the
 //! successes, `fix` gives `still_fails`, the fix gives `fixed`, `keep` keeps
-//! it, and `check` passes. A fix that changes the SQL needs seeded replay,
-//! and MySQL has no seed part, so it gives `unsupported (seeded)`.
+//! it, and `check` passes. Seeded replay (decision 227) runs the order in a
+//! new MySQL: before the fix it gives `still_fails (seeded)`, and a fix that
+//! changes the SQL gives `fixed (seeded)`, which `keep` keeps.
 //!
 //! The test binary is also the app: `app` is an ignored test that runs only
 //! when `REPROIT_MODE` is set, because replay passes no other variable. The
@@ -118,7 +119,7 @@ async fn signup(pool: &MySqlPool) -> Result<Value, reproit::sqlx::Error> {
 
 /// The bug: `price` is a DECIMAL, and `sqlx` gives no `f64` for it. The fix
 /// is a file, so replay of the same binary runs the new code. `fixed-sql`
-/// changes the query, which only seeded replay could run.
+/// changes the query, which only seeded replay can run.
 async fn order(pool: &MySqlPool, sku: &str) -> Result<String, reproit::sqlx::Error> {
     let mut arguments = MySqlArguments::default();
     arguments.add(sku).unwrap();
@@ -462,18 +463,17 @@ fn a_mysql_bug_replays_is_fixed_kept_and_checked() {
     let (checked, out) = reproit(dir, &["check"]);
     println!("check: {}", out.trim());
     assert!(checked && out.contains("ok   fixed"), "{out}");
-    // A fix that changes the query needs seeded replay, and MySQL has no
-    // seed part: each command names the reason, and it does not block.
+    // Seeded replay: the order still fails in a new MySQL before the fix,
+    // and a fix that changes the query is fixed there and kept.
     std::fs::remove_file(dir.join("fixed")).unwrap();
+    let (_, out) = reproit(dir, &["check", "--seeded", &failure]);
+    println!("check --seeded before the fix: {}", out.trim());
+    assert!(out.contains("still_fails (seeded)"), "{out}");
     std::fs::write(dir.join("fixed-sql"), "").unwrap();
-    let reason = "a mysql call changed, and seeded replay cannot seed mysql";
-    for args in [&["check"][..], &["check", "--seeded"], &["fix", &failure]] {
+    for args in [&["check"][..], &["keep", &failure], &["check"]] {
         let (ok, out) = reproit(dir, args);
         println!("{}: {}", args.join(" "), out.trim());
         assert!(ok, "reproit {args:?}: {out}");
-        assert!(
-            out.contains("unsupported (seeded)") && out.contains(reason),
-            "{out}"
-        );
+        assert!(args[0] == "keep" || out.contains("fixed (seeded)"), "{out}");
     }
 }

@@ -354,7 +354,10 @@ impl Call {
     pub fn runs_seeded(&self) -> bool {
         matches!(
             self.statement(),
-            Some((System::Postgres | System::Redis | System::Mongodb, ..))
+            Some((
+                System::Postgres | System::Mysql | System::Redis | System::Mongodb,
+                ..
+            ))
         )
     }
 
@@ -771,9 +774,8 @@ mod tests {
         };
         assert!(get.runs_seeded() && query(System::Postgres).runs_seeded());
         assert!(query(System::Mongodb).runs_seeded());
-        for system in [System::Mysql, System::Sqlite] {
-            assert!(!query(system).runs_seeded(), "{system}");
-        }
+        assert!(query(System::Mysql).runs_seeded());
+        assert!(!query(System::Sqlite).runs_seeded());
         assert!(!Call::Env { name: "X".into() }.runs_seeded());
     }
 

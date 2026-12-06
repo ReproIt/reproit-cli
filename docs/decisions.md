@@ -4904,3 +4904,73 @@ for each.
       `a_container_server_starts_on_this_machine` (with Docker) in
       `crates/cli/src/seeded/mongodb/tests.rs`, and
       `sdk-ts/test/mongodb.test.ts` on the Mac.
+
+227. **Seeded replay of MySQL (trial 18).** A fix that changed a MySQL query
+    gave `unsupported (seeded)`, because the `sqlx` MySQL adapter (decision
+    215) and the `mysql2` adapter had no seed part. So a fix of a logic bug
+    in a MySQL app could not be proven.
+    - **The rule.** `Call::runs_seeded` is true for `mysql`. A capture seeds
+      one SQL system: the system of the first Postgres or MySQL call of the
+      target, else of the capture. The CLI starts that server: `mysql:8.4`
+      through Docker or Podman, else `mysqld`, `mysql`, `mysqldump`, and
+      `mysqladmin` from `[seeded] mysql` or `REPROIT_SEEDED_MYSQL_BIN`. The
+      first run makes a template database, `[seeded] migrate` fills it, and
+      each run copies it with `mysqldump`. The app reaches the server only
+      through a relay socket (`REPROIT_SEEDED_MYSQL`) as `root` with no
+      password. The SDKs read one SQL server value, the database, and Redis,
+      and a call of the SQL system that the CLI did not seed comes from the
+      recording. The seed engine reads MySQL text in the Postgres form, so
+      every key, `incomplete`, and limit rule is the one of Postgres. The
+      seed writes each row with `INSERT ... ON DUPLICATE KEY UPDATE`, with
+      `FOREIGN_KEY_CHECKS = 0` and strict SQL mode, and moves each
+      `AUTO_INCREMENT` past the seeded and made IDs. A one-row insert gives
+      its ID (`last_insert_id` or `insertId`), so the row it made is not
+      seeded. Windows stays `unsupported`.
+    - **Why.** The brief asked that the SDK record the source table and
+      column of each result column. `mysql2` already records them
+      (`orgTable` and `orgName`). `sqlx` 0.8 drops the table of a MySQL
+      column, so the engine reads the origins of a plain one-table
+      `SELECT` (`col`, `t.col`, `*`, `t.*`), and every other column is
+      computed. Statements in a transaction run live as other statements
+      (decision 226), so BEGIN, COMMIT, and ROLLBACK need no seed code. A
+      refused value is no proof that a MySQL read matches no row, because
+      MySQL compares it as a number.
+    - **Not chosen.** Two SQL servers for one capture would double the
+      server start of each seeded replay for a rare case. A MySQL dialect in
+      every rule would double the shared seed engine, so the dialect is one
+      translation. A MySQL `reproit` user would need a grant step for each
+      server start.
+    - **Where.** `crates/engine/src/seed/mysql.rs` (the translation, the
+      origins, the insert IDs, the schema query, and the script) and
+      `crates/cli/src/seeded/mysql.rs` (the image, the client lines, the
+      template copy, and the local server), the size entry `seed mysql`.
+      Dispatch in `crates/engine/src/seed.rs`, `seed/write.rs`,
+      `seed/reach.rs`, `seed/incomplete.rs`, `seed/answer.rs`, and
+      `crates/cli/src/seeded.rs`. `runs_seeded` in
+      `crates/record/src/effect.rs`, `[seeded] mysql` in
+      `crates/record/src/config.rs`, the MySQL outage texts in
+      `seed/outage.rs`. `Seeded` in `crates/sdk/src/mode.rs` and
+      `sdk-ts/src/mode.ts`, the seeded connect in
+      `crates/sdk/src/hooks/sqlx_mysql.rs` and `sdk-ts/src/hooks/mysql2.ts`.
+    - **Tests.** In `crates/engine/src/seed/mysql/tests.rs`:
+      `mysql_text_reads_in_the_postgres_form`,
+      `origins_come_from_mysql2_columns_or_from_a_plain_one_table_select`,
+      `a_row_the_capture_inserted_is_not_seeded_and_keeps_its_id`,
+      `seeded_rows_are_upserted_with_typed_values_and_no_foreign_key_checks`,
+      `a_changed_read_is_proven_only_by_a_seeded_key`,
+      `a_typed_zero_fills_each_unread_column_of_a_mysql_type`, and
+      `a_capture_seeds_the_sql_system_of_its_target_else_its_first`. In
+      `crates/sdk/src/mode.rs`:
+      `seeded_needs_one_sql_server_the_database_and_redis` and
+      `only_database_and_cache_calls_run_live_when_seeded`. In
+      `sdk-ts/test/codec.test.ts`: `seeded replay takes one SQL server, the
+      database, and Redis`. Against MySQL 8 in Docker:
+      `crates/sdk/tests/sqlx_mysql.rs` and `sdk-ts/test/mysql2.test.ts`
+      give `still_fails (seeded)` under `check --seeded` before the fix,
+      then a fix that changes the query gives `fixed (seeded)` under
+      `check`, `keep` keeps it, and `check` passes.
+      `crates/sdk/tests/sqlx_transactions.rs` gives `still_fails (seeded)`
+      and then `fixed (seeded)` for the MySQL save in a transaction. Its
+      first run found that one fix file for both databases changed the
+      Postgres save in the prefix of the MySQL capture, which then diverged
+      (one SQL system per capture), so each database has its own fix file.

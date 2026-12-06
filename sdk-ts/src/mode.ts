@@ -62,11 +62,13 @@ let nextHttp = 0;
 /** Why every capture is incomplete: a hooked library that drifted. */
 let drifted: string | null = null;
 
-/** Seeded replay (decision 94): the sockets of the seeded Postgres and
+/** Seeded replay (decision 94): the sockets of the seeded SQL server and
  * Redis. They are read once at startup, because in replay the env hook
- * answers every later read from the recording. */
+ * answers every later read from the recording. The SQL server is Postgres,
+ * at the directory of its socket, or MySQL, at its socket (decision 227). */
 export interface Seeded {
-  postgresDir: string;
+  sqlSystem: "postgres" | "mysql";
+  sqlPath: string;
   database: string;
   redisPath: string;
 }
@@ -140,12 +142,27 @@ export function init(revision: string): Mode {
   return mode;
 }
 
-function seededFromEnv(): Seeded | null {
-  const postgresDir = process.env.REPROIT_SEEDED_POSTGRES;
-  const database = process.env.REPROIT_SEEDED_DATABASE;
-  const redisPath = process.env.REPROIT_SEEDED_REDIS;
-  if (!postgresDir || !database || !redisPath) return null;
-  return { postgresDir, database, redisPath };
+/** The seeded servers from the CLI: one SQL server, the database, and Redis. */
+export function seededFromEnv(env: NodeJS.ProcessEnv = process.env): Seeded | null {
+  const { REPROIT_SEEDED_POSTGRES: postgres, REPROIT_SEEDED_MYSQL: mysql } = env;
+  const database = env.REPROIT_SEEDED_DATABASE;
+  const redisPath = env.REPROIT_SEEDED_REDIS;
+  if (!database || !redisPath || Boolean(postgres) === Boolean(mysql)) return null;
+  return postgres
+    ? { sqlSystem: "postgres", sqlPath: postgres, database, redisPath }
+    : { sqlSystem: "mysql", sqlPath: mysql as string, database, redisPath };
+}
+
+/** The seeded servers when the CLI seeded the SQL system `system`, else null. */
+export function seededSql(system: Seeded["sqlSystem"]): Seeded | null {
+  return seededTargets?.sqlSystem === system ? seededTargets : null;
+}
+
+/** True when the seeded servers serve this call. A capture seeds one SQL
+ * system, so a call of the other comes from the recording. */
+function served(call: Call): boolean {
+  const system = call.kind === "database" ? call.call.system : null;
+  return (system !== "postgres" && system !== "mysql") || system === seededTargets?.sqlSystem;
 }
 
 /** The seeded servers in seeded replay, else null. */
@@ -511,7 +528,7 @@ export async function effect<T>(
   const path = pathOf();
   if (path.kind === "replay") {
     const built = call();
-    if (seededTargets && native.runsSeeded(JSON.stringify(built))) {
+    if (seededTargets && served(built) && native.runsSeeded(JSON.stringify(built))) {
       return seededCall(path.context, built, live, errorOf);
     }
     return fromRecorded(replayLookup(path.context, built).value);

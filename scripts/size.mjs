@@ -32,9 +32,10 @@ const ADAPTERS = [
   ["sdk-ts/src/hooks/redis.ts"],
 ];
 /** Seed parts of driver adapters, by name: the engine and CLI modules that
- * seed one system (decision 228). They count against the adapter limit. */
+ * seed one system (decisions 227 and 228). They count against the adapter limit. */
 const SEED_PARTS = [
   ["seed mongodb", "crates/engine/src/seed/mongodb.rs", "crates/engine/src/seed/mongodb", "crates/cli/src/seeded/mongodb.rs", "crates/cli/src/seeded/mongodb"],
+  ["seed mysql", "crates/engine/src/seed/mysql.rs", "crates/engine/src/seed/mysql", "crates/cli/src/seeded/mysql.rs"],
 ];
 
 function files(path) {
