@@ -1372,8 +1372,14 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 
 ## Backlog
 
-- Node.js record cost: the CPU gate passes at 142 to 145 us against 150 us
-  (decision 209), a small margin. The next steps are the fetch hook (about
+- A Node.js segfault in the same event loop turn as the begin record of
+  its request gives no crash capture, because the SDK writes the journal
+  queue once per turn (decision 209). `examples/crash.sh todo-express`
+  fails on `/crash/segfault`, which calls `process.kill` in the handler.
+  This breaks the release criterion for segfaults in Node.js (decision
+  225).
+- Node.js record cost: the CPU gate passes at 135 to 145 us against 150 us
+  (decisions 209 and 225), a small margin. The next steps are the fetch hook (about
   37 us for two calls, most of it `Headers` iteration and the rebuilt
   Response) and the Postgres and Redis hooks (about 18 us each).
 - The forced parse of each crypto journal record (about 9.6 us per request).
