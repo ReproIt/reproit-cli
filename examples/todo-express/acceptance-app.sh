@@ -16,7 +16,10 @@ build_app() {
 
 # start_app MODE PORT: starts the app and waits until it serves.
 start_app() {
-  (cd "$DIR" && REPROIT_MODE="$1" PORT="$2" exec node src/server.ts) >> "$WORK/app.log" 2>&1 &
+  # The AWS SDK reads HOME, and the kept checks of this app are committed:
+  # a fixed HOME keeps the path of the machine that made them out of git.
+  (cd "$DIR" && REPROIT_MODE="$1" PORT="$2" HOME=/home/app exec node src/server.ts) \
+    >> "$WORK/app.log" 2>&1 &
   APP_PID=$!
   for _ in $(seq 1 100); do
     curl -s -o /dev/null "http://127.0.0.1:$2/health" && return 0

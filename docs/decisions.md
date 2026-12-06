@@ -4509,9 +4509,15 @@ for each.
       `remove <id>` refuses a raw capture of a newer format before it
       deletes anything, because such a capture can hold subjects that this
       build cannot find. The SDKs write captures but do not read them, so
-      they need no read check. The 20 kept checks of `examples/todo-axum`
-      and `examples/todo-express` got the field. No file holds a digest
-      over a whole capture, so no digest changed.
+      they need no read check. `examples/acceptance.sh todo-axum` and
+      `todo-express` regenerated the 20 kept checks of the two examples on
+      the merged source of decisions 220 to 223, so they also have the masks
+      of decision 221 and the key of decision 222. Since decision 209 an
+      environment value that is no secret is recorded as it is, so the
+      Express example now starts with `HOME=/home/app`: a committed check
+      must not hold the home path of the machine that made it.
+      `examples/init-test.sh` now expects the `use` line that `init` writes
+      for `PgArguments`.
     - **Tests.** In `crates/record/src/encode.rs`:
       `format_one_reads_and_is_written`,
       `newer_format_gives_the_upgrade_error_before_the_schema` (format 2

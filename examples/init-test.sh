@@ -69,7 +69,7 @@ before="$(tree_hash)"
 "$REPROIT" init --dry-run --sdk-path "$ROOT/crates/sdk" > "$WORK/dry-run.diff"
 [ "$(tree_hash)" = "$before" ] || fail "init --dry-run changed a file"
 grep -q AGE-SECRET-KEY "$WORK/dry-run.diff" && fail "init --dry-run printed a private key"
-for edit in "+use reproit::sqlx::PgPool;" "reproit::sqlx::postgres::PgArguments::default()" \
+for edit in "+use reproit::sqlx::PgPool;" "+use reproit::sqlx::postgres::PgArguments;" \
   "reproit::sqlx::query_as_with::<" "+    reproit::serve(listener" "+    reproit::init!();"; do
   grep -qF -- "$edit" "$WORK/dry-run.diff" || fail "the dry-run diff has no $edit"
 done
