@@ -107,7 +107,7 @@ the clippy ban list reports. Then `cargo clippy` reports each new bypass.
 
 | Instead of | Use |
 |---|---|
-| `sqlx::PgPool`, `sqlx::MySqlPool`, `query`, `query_as`, `query_scalar`, their `_with` forms, `PgArguments`, `MySqlArguments` | `reproit::sqlx::...` with the same names. Rows stay `sqlx::postgres::PgRow` and `sqlx::mysql::MySqlRow`. |
+| `sqlx::PgPool`, `sqlx::MySqlPool`, `query`, `query_as`, `query_scalar`, their `_with` forms, `PgArguments`, `MySqlArguments`, `Transaction`, `PoolConnection`, `PgConnection`, `MySqlConnection`, `Executor` | `reproit::sqlx::...` with the same names. `pool.begin()`, `pool.acquire()`, `conn.begin()`, `commit`, `rollback`, and statements on `&mut *tx` and `&mut *conn` work as in `sqlx`. A transaction that is dropped open rolls back. Rows stay `sqlx::postgres::PgRow` and `sqlx::mysql::MySqlRow`. |
 | `redis::Client`, `redis::cmd` | `reproit::redis::Client`, `reproit::redis::cmd` |
 | `reqwest::Client`, `std::env::var` | `reproit::http::Client`, `reproit::env::var` |
 | `SystemTime::now`, `Instant::now`, `chrono::Utc::now` | `reproit::time::now`, `reproit::time::Instant::now`, `reproit::time::utc` |

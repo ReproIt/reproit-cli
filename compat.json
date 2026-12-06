@@ -8,7 +8,7 @@
       "jsonwebtoken": { "oldest": "10.4.0", "newest": "10.4.0", "test": "roundtrip", "io": false },
       "redis": { "oldest": "1.8.3", "newest": "1.8.3", "test": "seeded", "io": true },
       "reqwest": { "oldest": "0.13.4", "newest": "0.13.5", "test": "journal_privacy", "io": true },
-      "sqlx": { "oldest": "0.8.6", "newest": "0.8.6", "test": ["seeded", "sqlx_mysql"], "io": true },
+      "sqlx": { "oldest": "0.8.6", "newest": "0.8.6", "test": ["seeded", "sqlx_mysql", "sqlx_transactions"], "io": true },
       "tokio": { "oldest": "1.53.1", "newest": "1.54.1", "test": "roundtrip", "io": true },
       "tracing-subscriber": { "oldest": "0.3.0", "newest": "0.3.23", "test": "roundtrip", "io": false },
       "uuid": { "oldest": "1.24.0", "newest": "1.29.3", "test": "roundtrip", "io": false }

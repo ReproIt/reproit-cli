@@ -11,9 +11,11 @@ use reproit_record::{Call, System};
 use reproit_wire_mysql::{Column, value};
 use serde_json::{Value, json};
 use sqlx::mysql::{MySqlColumn, MySqlDatabaseError, MySqlRow};
-use sqlx::{Column as _, MySql, Row};
+use sqlx::{Column as _, Executor as _, MySql, Row};
 
-use super::sqlx::{Error, Param, PoolOptions, Query, QueryArguments, QueryPool};
+use super::sqlx::{
+    Connection, Driver, Error, Param, PoolOptions, Query, QueryArguments, Run, Target,
+};
 use crate::mode;
 
 mod replay;
@@ -28,9 +30,14 @@ pub struct MySqlPool {
 /// Arguments for `query_with`, as `sqlx::mysql::MySqlArguments`.
 pub type MySqlArguments = QueryArguments;
 
+/// One connection of a pool, as `sqlx::mysql::MySqlConnection`.
+pub type MySqlConnection = Connection<MySql>;
+
 /// The `sqlx::mysql` names.
 pub mod mysql {
-    pub use super::{MySqlArguments, MySqlPool, MySqlPoolOptions, MySqlQueryResult};
+    pub use super::{
+        MySqlArguments, MySqlConnection, MySqlPool, MySqlPoolOptions, MySqlQueryResult,
+    };
     pub use sqlx::mysql::MySqlRow;
 }
 
@@ -108,12 +115,30 @@ fn bind(param: Param, query: Statement<'_>) -> Statement<'_> {
 
 type Fetched = super::sqlx::Fetched<MySqlRow, MySqlQueryResult>;
 
-impl QueryPool for MySqlPool {
-    type Database = MySql;
-    type Done = MySqlQueryResult;
+impl MySqlPool {
+    pub(super) fn target(&self) -> Target<'_, MySql> {
+        self.inner.as_ref().map_or(Target::None, Target::Pool)
+    }
+}
 
-    async fn run(&self, query: Query, want_rows: bool) -> Result<Fetched, Error> {
-        run(query, self, want_rows).await
+impl Run for &MySqlPool {
+    type Database = MySql;
+
+    async fn run(self, query: Query, want_rows: bool) -> Result<Fetched, Error> {
+        run(query, self.target(), want_rows).await
+    }
+}
+
+impl Driver for MySql {
+    type Done = MySqlQueryResult;
+    const SYSTEM: System = System::Mysql;
+
+    async fn run(
+        query: Query,
+        target: Target<'_, MySql>,
+        want_rows: bool,
+    ) -> Result<Fetched, Error> {
+        run(query, target, want_rows).await
     }
 
     fn recorded_done(result: &Value) -> MySqlQueryResult {
@@ -126,31 +151,35 @@ impl QueryPool for MySqlPool {
     async fn replay_rows(result: &Value, dir: &Path) -> Result<Vec<MySqlRow>, String> {
         replay::rows(result, dir).await
     }
+
+    fn error_json(error: &sqlx::Error) -> Value {
+        error_json(error)
+    }
 }
 
-async fn run(query: Query, pool: &MySqlPool, want_rows: bool) -> Result<Fetched, Error> {
+async fn run(query: Query, target: Target<'_, MySql>, want_rows: bool) -> Result<Fetched, Error> {
     let call = || Call::Database {
         system: System::Mysql,
         sql: query.sql.clone(),
         params: query.params.iter().map(Param::to_json).collect(),
     };
-    let live = || async {
-        let Some(inner) = &pool.inner else {
-            return Err(json!({ "code": null, "message": "pool has no connection" }));
-        };
+    let query = &query;
+    let live = move || async move {
+        let mut connection = target.connection().await?;
+        let inner = &mut *connection;
         let failed = |error: sqlx::Error| error_json(&error);
         let mut statement = sqlx::query(&query.sql);
         for param in query.params.iter().cloned() {
             statement = bind(param, statement);
         }
         let (rows, done) = if query.raw {
-            let done = sqlx::raw_sql(&query.sql).execute(inner).await;
+            let done = inner.execute(sqlx::raw_sql(&query.sql)).await;
             (Vec::new(), done.map_err(failed)?)
         } else if want_rows {
-            let rows = statement.fetch_all(inner).await.map_err(failed)?;
+            let rows = inner.fetch_all(statement).await.map_err(failed)?;
             (rows, sqlx::mysql::MySqlQueryResult::default())
         } else {
-            (Vec::new(), statement.execute(inner).await.map_err(failed)?)
+            (Vec::new(), inner.execute(statement).await.map_err(failed)?)
         };
         // A query that gives rows counts them as affected, as for Postgres.
         let counted = (want_rows && !query.raw).then_some(rows.len() as u64);

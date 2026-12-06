@@ -124,6 +124,11 @@ sqlx::MySqlPool sqlx/mysql reproit::sqlx::MySqlPool
 sqlx::mysql::MySqlPoolOptions sqlx/mysql reproit::sqlx::mysql::MySqlPoolOptions
 sqlx::mysql::MySqlArguments sqlx/mysql reproit::sqlx::mysql::MySqlArguments
 sqlx::mysql::MySqlQueryResult sqlx/mysql reproit::sqlx::mysql::MySqlQueryResult
+sqlx::MySqlConnection sqlx/mysql reproit::sqlx::MySqlConnection
+sqlx::PgConnection sqlx reproit::sqlx::PgConnection
+sqlx::pool::PoolConnection sqlx reproit::sqlx::PoolConnection
+sqlx::Transaction sqlx reproit::sqlx::Transaction
+sqlx::Executor sqlx reproit::sqlx::Executor
 sqlx::Error sqlx reproit::sqlx::Error
 redis::Client redis reproit::redis::Client
 redis::aio::MultiplexedConnection redis reproit::redis::aio::MultiplexedConnection
@@ -739,7 +744,7 @@ mod tests {
             assert_eq!(bans(table).count(), table.lines().count());
         }
         assert_eq!(bans(RUST_BANS).count(), 38);
-        assert_eq!(bans(RUST_BANNED_TYPES).count(), 21);
+        assert_eq!(bans(RUST_BANNED_TYPES).count(), 26);
     }
 
     #[test]

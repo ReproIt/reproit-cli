@@ -4604,6 +4604,79 @@ for each.
       is the cost that decision 209 accepted, but it breaks the release
       criterion for a segfault in Node.js. It is in the backlog.
     - Not run: the adoption trial, which is for the owner.
+226. **Transactions and pooled connections in `reproit::sqlx`.** Trial 18
+    had to delete a multi-statement transaction, because `MySqlPool` had no
+    `begin()`. The README calls the wrappers same-name replacements, so
+    `sqlx` code must compile after the import swap.
+    - **Rule.** `PgPool` and `MySqlPool` have `begin()` and `acquire()`.
+      `Transaction<'c, DB>` has `commit` and `rollback` and rolls back when
+      it is dropped open. `PoolConnection<DB>` and `Transaction` deref to
+      `Connection<DB>` (`PgConnection`, `MySqlConnection`), which has
+      `begin()` for a transaction or a savepoint. Every query function runs
+      on `&PgPool`, `&MySqlPool`, `&mut *conn`, and `&mut *tx`. App code
+      can name `E: Executor<'e, Database = Postgres>`, as in `sqlx` 0.8.
+    - **Record form.** BEGIN, COMMIT, ROLLBACK, `SAVEPOINT`, `RELEASE
+      SAVEPOINT`, and `ROLLBACK TO SAVEPOINT` are each one `Call::Database`
+      with no parameters and the SQL that `sqlx` sends at that depth. The
+      result is `{"rows": [], "rows_affected": 0}`, or the error. So
+      matching, redaction, seeding, and the turn order need no change. The
+      live part calls the `TransactionManager` of `sqlx`, so the
+      connection keeps the state that `sqlx` keeps. The connection counts
+      the depth itself too, because replay has no live connection.
+    - **Drop.** `sqlx` queues the rollback of a dropped transaction on the
+      connection. A drop cannot wait, so it records the ROLLBACK call with
+      `effect_sync`. `effect_sync` now runs a call of a seeded system live
+      in a seeded replay, and the turn of that call blocks the thread of
+      the drop for at most `TURN_WAIT` (2 s). In strict replay a
+      divergence of that call has no caller. The CLI already has it, so
+      the drop ignores the error.
+    - **Executors.** The trait `QueryPool` became two traits. `Driver`
+      (`Postgres`, `MySql`) is the adapter: `run` on a `Target` (a pool, a
+      connection, or none in replay), the recorded `execute` result, the
+      replay rows, and the error form. `Executor<'e>` is the name that app
+      code uses in bounds. The query functions take a hidden `Run` trait,
+      and every `Run` is an `Executor<'e>` for each `'e`. A lifetime that
+      only a bound names made the future of an Axum handler fail the
+      `Send` check ("implementation is not general enough"). A pool
+      statement acquires one connection, as `sqlx` does. The adapters call
+      the `sqlx::Executor` methods on that connection, because their boxed
+      futures pass the same check.
+    - **Catalog queries.** The Postgres catalog queries of record (`types`
+      and `origins`) run on the connection of the statement, also in a
+      transaction, as the type queries of `sqlx` do. Before, they used the
+      pool. In a transaction a second connection can wait for the whole
+      `acquire_timeout` when the pool is full.
+    - **Acquire.** An acquire is driver work, as a connect is: it runs live
+      and is not recorded. In replay a connection has no live part. An
+      acquire that fails in record mode and passes in replay can make the
+      replay diverge.
+    - **Init.** The ban list adds `sqlx::Transaction`,
+      `sqlx::pool::PoolConnection`, `sqlx::PgConnection`,
+      `sqlx::MySqlConnection` (with the `mysql` feature), and
+      `sqlx::Executor`, each to the same name in `reproit::sqlx`. Clippy
+      reports a trait in a bound too, so `Executor<'e, Database = ...>`
+      moves. A `use sqlx::Acquire` or `use sqlx::Connection` that only
+      served `begin()` becomes unused, and init removes it. To keep the
+      core size, the test helper `scan` of `keep.rs` moved into its test
+      module.
+    - **Not done.** `Pool::begin_with`, `Connection::begin_with`, `close`,
+      `ping`, `detach`, the `Acquire` trait, and a standalone
+      `PgConnection::connect`. A call to one of them is a compile error
+      after `init`, which the build reports.
+    - **Tests.** `crates/sdk/tests/sqlx_transactions.rs` runs an Axum app
+      on Postgres 17 and MySQL 8 in Docker through the real CLI. For each
+      database it records a transfer in a transaction with a savepoint
+      that rolls back, an explicit rollback with a count on a pooled
+      connection, and an error that drops an open transaction. It checks
+      the recorded statements in order. `check` gives `same` for the
+      successes, `fix` gives `still_fails (recorded)` and, after the fix,
+      `fixed (recorded)`, and `keep` and `check` pass. For Postgres,
+      `check --seeded` gives `still_fails (seeded)`, and a fix that
+      changes the SQL in the transaction gives `fixed (seeded)`. Unit
+      tests: `steps_have_the_sql_of_sqlx_at_each_depth` and
+      `transaction_names_change_only_paths`. A plain `sqlx` app with
+      transactions, savepoints, a generic executor, and `PoolConnection`
+      went through `reproit init --yes`, and then built with clippy clean.
 229. **`reproit check` with no kept checks fails (trial 18).** Trial 18
     ran `reproit check` in a project with no kept checks. It printed `0
     checked, 0 failed` and exited 0, so an empty CI step looked green.

@@ -15,7 +15,7 @@ const RANGES_SQL: &str = "SELECT rngmultitypid::int8, rngtypid::regtype::text \
 pub(super) trait Describe {
     fn add(&mut self, info: &PgTypeInfo, depth: usize) -> Result<(), String>;
 
-    async fn add_ranges(&mut self, pool: &sqlx::PgPool) -> Result<(), String>;
+    async fn add_ranges(&mut self, connection: &mut sqlx::PgConnection) -> Result<(), String>;
 }
 
 impl Describe for PgTypes {
@@ -74,7 +74,7 @@ impl Describe for PgTypes {
 
     /// Describes each multirange by its range type, which only the database
     /// knows: `sqlx` reads a multirange as a base type.
-    async fn add_ranges(&mut self, pool: &sqlx::PgPool) -> Result<(), String> {
+    async fn add_ranges(&mut self, connection: &mut sqlx::PgConnection) -> Result<(), String> {
         let base = self.0.iter().filter(|ty| ty.kind == PgKind::Simple);
         let oids: Vec<i64> = base.map(|ty| i64::from(ty.oid)).collect();
         if oids.is_empty() {
@@ -82,11 +82,15 @@ impl Describe for PgTypes {
         }
         let failed = |e: &dyn std::fmt::Display| format!("the range type of a multirange: {e}");
         let query = sqlx::query_as::<_, (i64, String)>(RANGES_SQL).bind(oids);
-        for (multirange, range) in query.fetch_all(pool).await.map_err(|e| failed(&e))? {
+        for (multirange, range) in query
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(|e| failed(&e))?
+        {
             // `sqlx` describes a type in a column, so one NULL of the type.
             let sql = format!("SELECT NULL::{range}");
             let row = sqlx::query(&sql)
-                .fetch_one(pool)
+                .fetch_one(&mut *connection)
                 .await
                 .map_err(|e| failed(&e))?;
             let info = row.columns()[0].type_info();
