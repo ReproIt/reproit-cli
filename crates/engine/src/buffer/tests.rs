@@ -162,7 +162,12 @@ fn failure_capture(dir: &std::path::Path, wait: std::time::Duration) -> Capture 
             .into_iter()
             .flatten();
         let mut found = found.map(|e| e.unwrap().path());
-        let failure = |p: &PathBuf| p.file_name().unwrap().to_string_lossy().starts_with("f-");
+        // A `.partial` file is renamed when its write ends, so only a
+        // finished capture is read.
+        let failure = |p: &PathBuf| {
+            let name = p.file_name().unwrap().to_string_lossy();
+            name.starts_with("f-") && name.ends_with(".json")
+        };
         if let Some(path) = found.find(failure) {
             return opened(&wait_for_file(&path));
         }
