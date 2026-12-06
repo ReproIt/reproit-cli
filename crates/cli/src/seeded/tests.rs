@@ -41,24 +41,27 @@ fn run(command: &mut Command) -> String {
 /// Seeds a database that the startup already filled, then reads it back
 /// through the relays the app would use.
 fn seeds_and_relays(servers: &Servers) {
-    servers.psql("postgres", "CREATE DATABASE t;").unwrap();
+    servers.sql(None, "CREATE DATABASE t;").unwrap();
     let schema_sql = "CREATE TABLE items (id bigserial PRIMARY KEY, name text NOT NULL, \
         stock integer NOT NULL, note text NOT NULL); \
         INSERT INTO items (name, stock, note) VALUES ('startup', 99, 'from startup');";
-    servers.psql("t", schema_sql).unwrap();
-    let schema = Schema::parse(&servers.psql("t", SCHEMA_QUERY).unwrap()).unwrap();
+    servers.sql(Some("t"), schema_sql).unwrap();
+    let schema = Schema::parse(&servers.sql(Some("t"), SCHEMA_QUERY).unwrap()).unwrap();
     let plan = Recorded::of(&capture()).plan(&schema);
     assert_eq!(plan.incomplete, None);
-    servers.psql("t", &plan.sql).unwrap();
+    servers.sql(Some("t"), &plan.sql).unwrap();
     servers.redis(&plan.redis).unwrap();
     let rows = servers
-        .psql("t", "SELECT id, name, stock, note FROM items ORDER BY id;")
+        .sql(
+            Some("t"),
+            "SELECT id, name, stock, note FROM items ORDER BY id;",
+        )
         .unwrap();
     // The recorded row replaces the startup row, and the column no read
     // returned keeps the startup value (an upsert writes only what it has).
     assert_eq!(rows.trim(), "1|widget|4|from startup\n2|gizmo|0|");
-    let next = servers.psql(
-        "t",
+    let next = servers.sql(
+        Some("t"),
         "INSERT INTO items (name, stock, note) VALUES ('n', 1, '') RETURNING id;",
     );
     assert_eq!(next.unwrap().trim(), "3");
@@ -67,7 +70,7 @@ fn seeds_and_relays(servers: &Servers) {
     let _pg = relay::Relay::start(
         "Postgres",
         &dir.path().join("pg/.s.PGSQL.5432"),
-        &servers.postgres,
+        &servers.database,
     )
     .unwrap();
     let _redis =
@@ -227,14 +230,14 @@ fn an_outage_is_an_error_and_never_a_verdict() {
 fn a_stopped_server_is_an_outage(servers: &mut Servers) {
     servers.stop();
     let cause = outage(None, servers.alive(), &[]).expect("an outage");
-    assert!(cause.contains("Postgres"), "{cause}");
-    let fault = connect_through_relay(&servers.postgres).expect("a fault");
+    assert!(cause.contains("postgres"), "{cause}");
+    let fault = connect_through_relay(&servers.database).expect("a fault");
     assert!(fault.contains("seeded Postgres"), "{fault}");
 }
 
 #[test]
 fn container_servers_seed_and_relay() {
-    match Servers::start(&config::Seeded::default(), DEFAULT_MAJOR, true) {
+    match Servers::start(&config::Seeded::default(), &Recorded::default(), true) {
         Ok(mut servers) => {
             seeds_and_relays(&servers);
             a_stopped_server_is_an_outage(&mut servers);
@@ -254,11 +257,12 @@ fn a_postgres_directory_needs_pg_ctl() {
     }
     let seeded = config::Seeded {
         postgres: Some(bin.path().into()),
+        mysql: None,
         redis: Some(bin.path().join("redis-server")),
         mongodb: None,
         migrate: None,
     };
-    let Err(error) = Servers::start(&seeded, DEFAULT_MAJOR, false) else {
+    let Err(error) = Servers::start(&seeded, &Recorded::default(), false) else {
         panic!("a directory without pg_ctl must be refused");
     };
     assert!(error.to_string().contains("no pg_ctl"), "{error}");
@@ -275,11 +279,12 @@ fn local_servers_seed_and_relay() {
     };
     let seeded = config::Seeded {
         postgres: Some(bin.into()),
+        mysql: None,
         redis: Some(redis.into()),
         mongodb: None,
         migrate: None,
     };
-    let mut servers = Servers::start(&seeded, DEFAULT_MAJOR, false).unwrap();
+    let mut servers = Servers::start(&seeded, &Recorded::default(), false).unwrap();
     seeds_and_relays(&servers);
     // A clean stop, not a kill, so Postgres frees its shared memory.
     let ended = servers.stop();
@@ -297,16 +302,17 @@ fn machine_paths_take_the_place_of_the_file_and_are_checked() {
     std::fs::write(&redis, "").unwrap();
     let file = config::Seeded {
         postgres: Some("/file/pg".into()),
+        mysql: None,
         redis: Some("/file/redis-server".into()),
         mongodb: None,
         migrate: Some("migrate".into()),
     };
     let os = |path: &Path| Some(path.as_os_str().to_owned());
-    let machine = with_machine_paths(&file, (os(dir.path()), os(&redis))).unwrap();
+    let machine = with_machine_paths(&file, [os(dir.path()), None, os(&redis)]).unwrap();
     assert_eq!(machine.postgres.as_deref(), Some(dir.path()));
     assert_eq!(machine.redis.as_deref(), Some(redis.as_path()));
     assert_eq!(machine.migrate.as_deref(), Some("migrate"));
-    let only_file = with_machine_paths(&file, (None, None)).unwrap();
+    let only_file = with_machine_paths(&file, [None, None, None]).unwrap();
     assert_eq!(only_file.postgres.as_deref(), Some(Path::new("/file/pg")));
     let wrong = [
         (Some(OsString::new()), None, ENV_POSTGRES_BIN),
@@ -315,7 +321,7 @@ fn machine_paths_take_the_place_of_the_file_and_are_checked() {
         (None, Some("redis-server".into()), ENV_REDIS_SERVER),
     ];
     for (postgres, redis, name) in wrong {
-        let error = with_machine_paths(&file, (postgres, redis)).unwrap_err();
+        let error = with_machine_paths(&file, [postgres, None, redis]).unwrap_err();
         assert!(error.to_string().starts_with(name), "{error}");
     }
 }

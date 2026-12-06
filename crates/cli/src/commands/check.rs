@@ -259,13 +259,14 @@ mod tests {
 
     #[test]
     fn a_changed_call_of_a_system_with_no_seed_part_is_unsupported_seeded() {
-        let found = unseedable(&stopped_at(System::Mysql)).unwrap();
+        let found = unseedable(&stopped_at(System::Sqlite)).unwrap();
         assert_eq!(found.verdict, Verdict::Unsupported);
         assert!(
-            found.detail.contains("cannot seed mysql"),
+            found.detail.contains("cannot seed sqlite"),
             "{}",
             found.detail
         );
         assert_eq!(unseedable(&stopped_at(System::Postgres)), None);
+        assert_eq!(unseedable(&stopped_at(System::Mysql)), None);
     }
 }

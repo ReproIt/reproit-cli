@@ -4,16 +4,20 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use reproit_record::limits::SEEDED_ROWS;
+use reproit_record::{System, limits::SEEDED_ROWS};
 use serde_json::{Map, Value, json};
 
-use super::{Column, KeyIndex, Plan, Read, Recorded, Schema, Table, reach, same_key};
+use super::{Column, KeyIndex, Plan, Read, Recorded, Schema, Table, mysql, reach, same_key};
 
 impl Recorded {
     /// The SQL and Redis commands that write the recorded state into a
     /// database with `schema`.
     pub fn plan(&self, schema: &Schema) -> Plan {
+        if let Some(named) = mysql::name_insert_ids(self, schema) {
+            return named.plan(schema);
+        }
         let mut plan = Plan {
+            system: self.system,
             full: self.full.clone(),
             results: self.results.clone(),
             absent: reach::Absent::of(schema, &self.empty_reads),
@@ -32,6 +36,10 @@ impl Recorded {
                 "the capture read {count} rows and cache keys, above the seeded limit of {SEEDED_ROWS}"
             ));
             return plan;
+        }
+        plan.redis = self.writes.concat();
+        if self.system == System::Mysql {
+            return mysql::with_script(plan, schema, &self.created);
         }
         plan.sql = String::from("BEGIN;\nSET LOCAL session_replication_role = replica;\n");
         for (table, rows) in &plan.seeded {
@@ -65,7 +73,6 @@ impl Recorded {
             }
         }
         plan.sql.push_str("COMMIT;\n");
-        plan.redis = self.writes.concat();
         plan
     }
 

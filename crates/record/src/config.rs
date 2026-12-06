@@ -95,6 +95,8 @@ impl From<SampleRate> for f64 {
 pub struct Seeded {
     /// The directory with the Postgres `initdb`, `postgres`, and `psql`.
     pub postgres: Option<std::path::PathBuf>,
+    /// The directory with the MySQL `mysqld`, `mysql`, `mysqldump`, and `mysqladmin`.
+    pub mysql: Option<std::path::PathBuf>,
     /// The `redis-server` program.
     pub redis: Option<std::path::PathBuf>,
     /// The directory with `mongod` and `mongosh`.

@@ -6,8 +6,9 @@
 //! the open transaction. Every statement, also BEGIN, COMMIT, ROLLBACK, and
 //! the rollback of the drop, is recorded. `check` gives `same` for the
 //! successes, `fix` gives `still_fails`, then `fixed`, and `keep` and
-//! `check` pass. For Postgres, `check --seeded` runs the transaction live, and
-//! a fix that changes its SQL gives `fixed (seeded)`.
+//! `check` pass. For each database `check --seeded` runs the transaction
+//! live, and a fix that changes its SQL gives `fixed (seeded)` (decision 227
+//! for MySQL).
 //!
 //! The test binary is also the app: `app` is an ignored test that runs only
 //! when `REPROIT_MODE` is set. The CLI binary must be built
@@ -178,8 +179,12 @@ async fn my_save(pool: &MySqlPool) -> Res<&'static str> {
     let mut tx = pool.begin().await?;
     let draft = query("INSERT INTO notes (body) VALUES (?)").bind("draft");
     draft.execute(&mut *tx).await?;
-    let again = query("INSERT INTO notes (id, body) VALUES (1, ?)").bind("again");
-    again.execute(&mut *tx).await?;
+    let sql = if Path::new("fixed-my-sql").exists() {
+        "INSERT IGNORE INTO notes (id, body) VALUES (1, ?)"
+    } else {
+        "INSERT INTO notes (id, body) VALUES (1, ?)"
+    };
+    query(sql).bind("again").execute(&mut *tx).await?;
     tx.commit().await?;
     Ok("saved")
 }
@@ -547,13 +552,17 @@ fn transactions_record_replay_and_fix() {
     let pg_save = replay_and_fix(dir, &captures, "pg");
     let my_save = replay_and_fix(dir, &captures, "my");
 
-    // Seeded replay runs the transaction live in a new Postgres.
-    let (_, out) = reproit(dir, &["check", "--seeded", &pg_save]);
-    assert!(out.contains("still_fails (seeded)"), "{out}");
-    std::fs::write(dir.join("fixed-sql"), "").unwrap();
-    let (_, out) = reproit(dir, &["fix", &pg_save]);
-    assert!(out.contains("fixed (seeded)"), "{out}");
-    std::fs::remove_file(dir.join("fixed-sql")).unwrap();
+    // Seeded replay runs the transaction live in a new Postgres or MySQL.
+    // Each database has its own fix file: the MySQL capture also holds the
+    // Postgres save, whose calls then come from the recording.
+    for (save, fix) in [(&pg_save, "fixed-sql"), (&my_save, "fixed-my-sql")] {
+        let (_, out) = reproit(dir, &["check", "--seeded", save]);
+        assert!(out.contains("still_fails (seeded)"), "{out}");
+        std::fs::write(dir.join(fix), "").unwrap();
+        let (_, out) = reproit(dir, &["fix", save]);
+        assert!(out.contains("fixed (seeded)"), "{out}");
+        std::fs::remove_file(dir.join(fix)).unwrap();
+    }
 
     std::fs::write(dir.join("fixed"), "").unwrap();
     for save in [&pg_save, &my_save] {

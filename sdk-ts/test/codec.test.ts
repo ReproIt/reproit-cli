@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { cryptoDigest, native } from "../src/engine.ts";
 import { decodeValue, encodeValue } from "../src/hooks/pg.ts";
-import { appPlace, calledByRuntime } from "../src/mode.ts";
+import { appPlace, calledByRuntime, seededFromEnv } from "../src/mode.ts";
 
 void test("values with dates, bytes, and big integers round-trip", () => {
   const value = { at: new Date("2026-01-02T03:04:05.000Z"), data: Buffer.from("hi"), big: 12n, list: [1, null] };
@@ -81,4 +81,15 @@ void test("the crypto digest matches the engine's for plain values and masks", (
     assert.equal(cryptoDigest(input), native.cryptoDigest(Buffer.from(input)), input);
   }
   for (const input of [bcrypt, argon2]) assert.equal(cryptoDigest(input), input);
+});
+
+void test("seeded replay takes one SQL server, the database, and Redis", () => {
+  const base = { REPROIT_SEEDED_DATABASE: "app", REPROIT_SEEDED_REDIS: "/r/redis.sock" };
+  assert.deepEqual(seededFromEnv({ ...base, REPROIT_SEEDED_POSTGRES: "/r/pg" }),
+    { sqlSystem: "postgres", sqlPath: "/r/pg", database: "app", redisPath: "/r/redis.sock" });
+  assert.deepEqual(seededFromEnv({ ...base, REPROIT_SEEDED_MYSQL: "/r/mysql.sock" }),
+    { sqlSystem: "mysql", sqlPath: "/r/mysql.sock", database: "app", redisPath: "/r/redis.sock" });
+  assert.equal(seededFromEnv(base), null);
+  assert.equal(seededFromEnv({ ...base, REPROIT_SEEDED_POSTGRES: "/r/pg", REPROIT_SEEDED_MYSQL: "/r/m.sock" }), null);
+  assert.equal(seededFromEnv({ REPROIT_SEEDED_POSTGRES: "/r/pg" }), null);
 });

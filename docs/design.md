@@ -311,7 +311,7 @@ A new database or queue is a small adapter, not a change across the engine.
   part in its own modules (`seed/<system>.rs` in the engine and
   `seeded/<system>.rs` in the CLI) is an adapter part for the size check
   (decision 228).
-- `mysql2` (`hooks/mysql2.ts`) has no seed part. It hooks `query` and
+- `mysql2` (`hooks/mysql2.ts`) hooks `query` and
   `execute` of the connection class, which the callback API, pools, and
   `mysql2/promise` all call. A result stores the rows, the public fields
   of each column, and for a write the `ResultSetHeader` fields. An error
@@ -319,18 +319,19 @@ A new database or queue is a small adapter, not a change across the engine.
   gives the library's own shapes. mysql2 connects in the connection
   constructor, so in replay each connection gets a socket that goes
   nowhere, and each protocol command (handshake, ping, reset, quit) ends at
-  once.
+  once. In seeded replay of MySQL every connection config goes to the
+  seeded socket as `root` with no password and no TLS. Its seed part is
+  the MySQL seed part (decision 227).
 - The `sqlx` adapters run a statement on a pool or on one connection. The
   facade (`hooks/sqlx.rs`) gives each adapter a `Target`: a pool, a
   connection, or none in replay. A transaction is its statements (decision
   226), so an adapter needs no transaction code, and its seed part needs
   none either.
-- `sqlx` MySQL (decision 215, `hooks/sqlx_mysql.rs` in the Rust SDK) has
-  no seed part. Each call is `Call::Database` with system `mysql` and the
-  SQL with its `?` placeholders, and `CONNECT` for a pool. In a seeded
-  replay each MySQL call still comes from the recording, so a fix that
-  changes a MySQL query gives `unsupported (seeded)`, also under `check
-  --seeded`. `init` bans the MySQL pool types when the manifest turns on
+- `sqlx` MySQL (decision 215, `hooks/sqlx_mysql.rs` in the Rust SDK): each
+  call is `Call::Database` with system `mysql` and the SQL with its `?`
+  placeholders, and `CONNECT` for a pool. In seeded replay of MySQL the
+  pool connects to the seeded socket as `root`, whatever the app's URL
+  says. Its seed part is the MySQL seed part (decision 227). `init` bans the MySQL pool types when the manifest turns on
   the `mysql` feature of `sqlx`, or when the source names `MySqlPool`.
 - `mongodb` (decision 214) replaces the driver's `executeOperation`, which
   runs every operation. The statement is `{"collection", "db", "op"}`, and
@@ -946,15 +947,31 @@ temporary database that holds the recorded state.
   cache call has no recording. `--seeded` forces it. A new call of any
   other kind stays `diverged`.
 - **Servers:** a temporary Postgres (`postgres:<major>-alpine`, default 17)
-  and Redis (`redis:7-alpine`), through Docker or Podman when available,
+  or MySQL (`mysql:8.4`, decision 227) and Redis (`redis:7-alpine`), through Docker or Podman when available,
   else the binaries in `[seeded] postgres` (needs `initdb`, `postgres`,
-  `psql`, `pg_ctl`) and `redis`. A capture with a MongoDB call also gets a
+  `psql`, `pg_ctl`) or `[seeded] mysql` (needs `mysqld`, `mysql`,
+  `mysqldump`, `mysqladmin`) and `redis`. A capture with a MongoDB call also gets a
   temporary MongoDB (`mongo:8`), else the binaries in `[seeded] mongodb`
   (needs `mongod` and `mongosh`). Each run gets a fresh database, Redis,
   MongoDB, and app. Seeded replay on Windows gives `unsupported`.
 - **Schema:** the app's migrations run at startup, or `[seeded] migrate`
   runs once into a template database. A missing table names
   `[seeded] migrate` in the error.
+- **MySQL:** a capture seeds one SQL system: the system of the first
+  Postgres or MySQL call of the target, else of the capture. Calls of the
+  other SQL system come from the recording. The app reaches the MySQL
+  through a relay socket (`REPROIT_SEEDED_MYSQL`) as `root` with no
+  password, whatever its URL says. MySQL has no template databases, so
+  each run copies the template with `mysqldump`. The rules read MySQL text
+  in the Postgres form: `?` is `$n`, a backtick name is a quoted name,
+  and `LIMIT a, b` is `LIMIT b OFFSET a`. `mysql2` records the source table
+  and column of each result column. `sqlx` does not, so the engine reads
+  them from a plain one-table `SELECT` (`col`, `t.col`, `*`, `t.*`), and
+  any other result column is computed. A one-row insert gives its
+  `AUTO_INCREMENT` ID (`last_insert_id` or `insertId`), so the row it made
+  is not seeded. A changed read with a refused value is not proven by that
+  value, because MySQL compares it as a number. Only a null parameter
+  matches no row.
 - **MongoDB:** the server is the one node of a replica set, as a hosted
   MongoDB is, so transactions run. The app's driver connects to a relay
   socket, with no TLS and no credentials, whatever its URL says. Before
@@ -983,11 +1000,14 @@ temporary database that holds the recorded state.
 - **Rows:** the SDK records the source table and column of each result
   column. Each recorded row is upserted by primary key, with the first
   recorded value, foreign key checks off, and sequences moved past recorded
-  IDs. A column that was not read gets its default, or a typed zero when it
+  IDs. MySQL uses `INSERT ... ON DUPLICATE KEY UPDATE` with
+  `FOREIGN_KEY_CHECKS = 0` and strict SQL mode, and moves each
+  `AUTO_INCREMENT` past the seeded and made IDs. A column that was not read gets its default, or a typed zero when it
   is `NOT NULL`. A computed column is not seeded. `RETURNING` rows are not
   seeded.
 - **Keys:** a read row is seeded only when its primary key is known: the read
-  selects it, binds it with `column = $n` in a one-table `SELECT`, or finds
+  selects it, binds it with `column = $n` (`column = ?` in MySQL) in a
+  one-table `SELECT`, or finds
   the row by a unique key that a row with the primary key also holds.
   Otherwise the capture is `incomplete`, with what to change in the query.
 - **Cache:** each key whose first command is a read is seeded with its
@@ -1297,6 +1317,13 @@ All limits are explicit and tested at the boundary.
   and a lookup that a recorded read found empty bind nothing. A server
   error that depends on the MongoDB version can differ, because the
   seeded server is MongoDB 8.
+- MySQL: a capture seeds one SQL system, so a fix that changes a call of
+  the other SQL system in the same capture is not proven. `sqlx` records no
+  source table, so only a plain one-table `SELECT` gives seedable rows.
+  `mysql2` reads `DATETIME` values in the app's time zone, and the seed
+  writes them as recorded. A name with a database (`db.table`) is not
+  seeded. A server error that depends on the MySQL version can differ,
+  because the seeded server is MySQL 8.4.
 - A database or cache outage cannot be replayed.
 - Redis Cluster, Sentinel, and `pg-native` are not seeded. A MongoDB call
   in a seeded replay of a capture with no MongoDB call diverges, because no
@@ -1399,7 +1426,10 @@ Rules:
 - A seed part of a driver adapter (the engine and CLI modules that seed
   one system, such as `seed/mongodb.rs` and `seeded/mongodb.rs`) is one
   adapter entry in the size check, at most 1,000 lines. A change to the
-  shared seed engine counts against the core (decision 228).
+  shared seed engine counts against the core (decision 228). The MySQL seed
+  part is `seed/mysql.rs` with `seed/mysql/` and `seeded/mysql.rs`, the
+  entry `seed mysql`. Its dispatch in the shared code counts against the
+  core (decision 227).
 - `node scripts/size.mjs` checks each budget and exits 1 when one is over.
 
 ## Release criteria

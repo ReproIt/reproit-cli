@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
@@ -151,13 +151,14 @@ void test("a MySQL bug replays, is fixed, kept, and checked", { skip: SKIP }, as
   const checked = run(dir, "check");
   assert.equal(checked.status, 0, checked.out);
   assert.match(checked.out, /ok +fixed/, checked.out);
-  // A fix that changes the query needs seeded replay, and MySQL has no seed
-  // part: each command names the reason, and `unsupported` does not block.
+  // Seeded replay: the order still fails in a new MySQL before the fix, and
+  // a fix that changes the query is fixed there and kept.
+  rmSync(join(dir, "fixed"));
+  assert.match(run(dir, "check", "--seeded", failure).out, /still_fails \(seeded\)/);
   writeFileSync(join(dir, "fixed-sql"), "");
-  const reason = /unsupported \(seeded\)[\s\S]*a mysql call changed, and seeded replay cannot seed mysql/;
-  for (const args of [["check"], ["check", "--seeded"], ["fix", failure]]) {
+  for (const args of [["check"], ["keep", failure], ["check"]]) {
     const changed = run(dir, ...args);
     assert.equal(changed.status, 0, `reproit ${args.join(" ")}: ${changed.out}`);
-    assert.match(changed.out, reason, `reproit ${args.join(" ")}`);
+    if (args[0] === "check") assert.match(changed.out, /fixed \(seeded\)/, `reproit ${args.join(" ")}`);
   }
 });

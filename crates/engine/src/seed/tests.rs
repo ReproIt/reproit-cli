@@ -816,13 +816,13 @@ fn an_incomplete_read_names_its_operation() {
     assert!(reason.reason.contains(place), "{}", reason.reason);
 }
 
-/// Each seed part takes only the calls of its own system: rows that a MySQL
+/// Each seed part takes only the calls of its own system: rows that a SQLite
 /// read returned never become Postgres rows.
 #[test]
 fn a_system_with_no_seed_part_seeds_nothing() {
     let (mut read, result) = items_read();
     if let Call::Database { system, .. } = &mut read {
-        *system = System::Mysql;
+        *system = System::Sqlite;
     }
     let plan = Recorded::of(&capture(vec![(read, result)])).plan(&schema());
     assert!(!plan.sql.contains("INSERT"), "{}", plan.sql);

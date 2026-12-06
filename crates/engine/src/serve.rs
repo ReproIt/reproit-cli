@@ -36,6 +36,8 @@ pub const ENV_TOKEN: &str = "REPROIT_REPLAY_TOKEN";
 pub const ENV_SEEDED_POSTGRES: &str = "REPROIT_SEEDED_POSTGRES";
 pub const ENV_SEEDED_DATABASE: &str = "REPROIT_SEEDED_DATABASE";
 pub const ENV_SEEDED_REDIS: &str = "REPROIT_SEEDED_REDIS";
+/// Seeded replay of MySQL: the path of the MySQL socket, in place of the Postgres one.
+pub const ENV_SEEDED_MYSQL: &str = "REPROIT_SEEDED_MYSQL";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

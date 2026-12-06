@@ -5,6 +5,7 @@
 //! applies decision 96 to the live calls. `mongodb` is the MongoDB seed part
 //! (decision 228). The CLI runs the servers: nothing here does I/O.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use reproit_record::{Call, Capture, Operation, System};
@@ -14,6 +15,7 @@ mod answer;
 mod incomplete;
 mod keys;
 pub mod mongodb;
+mod mysql;
 mod outage;
 mod reach;
 mod schema;
@@ -21,6 +23,7 @@ mod write;
 
 pub use answer::{answer_rows, answerable_read};
 use keys::{KeyIndex, Read};
+pub use mysql::SCHEMA_QUERY as MYSQL_SCHEMA_QUERY;
 pub use outage::server_failure;
 pub use schema::{Column, SCHEMA_QUERY, Schema, Sequence, Table};
 use schema::{addresses, same_key, unique_keys};
@@ -50,6 +53,8 @@ pub struct Recorded {
     places: BTreeMap<String, String>,
     /// The recorded Postgres major version.
     pub major: Option<u64>,
+    /// The SQL system that seeded replay seeds (the first in the capture).
+    pub system: System,
 }
 
 /// What seeded replay writes, and what it knows for `incomplete`.
@@ -77,6 +82,7 @@ pub struct Plan {
     results: reach::Results,
     absent: reach::Absent,
     places: BTreeMap<String, String>,
+    system: System,
 }
 
 impl Plan {
@@ -95,24 +101,33 @@ impl Recorded {
     pub fn of(capture: &Capture) -> Recorded {
         let mut operations: Vec<&Operation> = capture.operations().collect();
         operations.sort_by_key(|operation| operation.span.map(|span| span.start_us));
+        // The target's SQL system is seeded, else the capture's first one.
         let mut recorded = Recorded::default();
+        let sql = |s: System| matches!(s, System::Postgres | System::Mysql).then_some(s);
+        let target = std::iter::once(&capture.target).chain(operations.iter().copied());
+        let mut effects = target.flat_map(|operation| &operation.effects);
+        let found = effects.find_map(|e| sql(e.call.statement()?.0));
+        recorded.system = found.unwrap_or_default();
+        let system = recorded.system;
         // Each seed part takes the calls of its own system.
         for effect in operations.iter().flat_map(|operation| &operation.effects) {
-            match (effect.call.statement(), effect.result.get("ok")) {
-                (Some((System::Postgres, ..)), Some(ok)) if effect.answered => {
+            let ok = effect.result.get("ok");
+            match (sql_of(&effect.call, system), effect.call.statement(), ok) {
+                (Some(_), _, Some(ok)) if effect.answered => {
                     recorded.answered.extend(result_rows(ok));
                 }
-                (Some((System::Postgres, sql, params)), Some(ok)) => {
-                    recorded.database(&effect.call, sql, params, ok);
+                (Some((sql, params)), _, Some(_)) => {
+                    let ok = ok_of(&effect.call, &effect.result);
+                    recorded.database(&effect.call, &sql, params, &ok);
                 }
-                (Some((System::Redis, command, args)), Some(ok)) => {
+                (None, Some((System::Redis, command, args)), Some(ok)) => {
                     recorded.cache(command, args, ok);
                 }
                 _ => {}
             }
         }
-        recorded.results = reach::Results::of(capture);
-        recorded.empty_reads = reach::empty_reads(capture);
+        recorded.results = reach::Results::of(capture, system);
+        recorded.empty_reads = reach::empty_reads(capture, system);
         recorded.places = reach::places(capture);
         recorded
     }
@@ -201,13 +216,23 @@ impl Recorded {
     }
 }
 
-/// The SQL and parameters of a Postgres call, the calls that the Postgres
-/// seed part reads.
-fn postgres(call: &Call) -> Option<(&str, &[Value])> {
-    match call.statement()? {
-        (System::Postgres, sql, params) => Some((sql, params)),
+/// The SQL and parameters of a call of `system`, the calls that its seed part
+/// reads. Every rule reads MySQL text in the Postgres form.
+fn sql_of(call: &Call, system: System) -> Option<(Cow<'_, str>, &[Value])> {
+    match call.statement().filter(|s| s.0 == system)? {
+        (System::Mysql, sql, params) => Some((mysql::as_postgres(sql), params)),
+        (System::Postgres, sql, params) => Some((sql.into(), params)),
         _ => None,
     }
+}
+
+/// The `ok` part of a result, with the origin of each column (`mysql::with_origins`).
+fn ok_of<'a>(call: &Call, result: &'a Value) -> Cow<'a, Value> {
+    let ok = result.get("ok").unwrap_or(&Value::Null);
+    let mysql = call.statement().filter(|s| s.0 == System::Mysql);
+    mysql.map_or(Cow::Borrowed(ok), |(_, sql, _)| {
+        mysql::with_origins(sql, ok)
+    })
 }
 
 fn items(value: &Value) -> &[Value] {

@@ -6,11 +6,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use reproit_record::{Capture, Effect, Operation, OperationId};
+use reproit_record::{Capture, Effect, Operation, OperationId, System};
 use serde_json::Value;
 
 use super::keys::UniqueKey;
-use super::{Column, Schema, Table, clause_value, key_text, postgres, unique_keys, verb, words};
+use super::{Column, Schema, Table, clause_value, key_text, sql_of, unique_keys, verb, words};
 use crate::redact::is_masked;
 use crate::redact::sql::{Filter, filter};
 use crate::serve::SeededCall;
@@ -22,11 +22,11 @@ use crate::turns::state_of;
 pub(super) struct Results(BTreeMap<(String, String), Vec<Value>>);
 
 impl Results {
-    pub fn of(capture: &Capture) -> Results {
+    pub fn of(capture: &Capture, system: System) -> Results {
         let mut results = Results::default();
         for operation in capture.operations() {
             let selects = operation.effects.iter();
-            for effect in selects.filter(|e| is_select(e) == Some(true) && !e.answered) {
+            for effect in selects.filter(|e| is_select(e, system) == Some(true) && !e.answered) {
                 let key = (operation.id.to_string(), effect.call.key());
                 let list = results.0.entry(key).or_default();
                 list.push(state_of(&effect.result));
@@ -60,14 +60,14 @@ impl Places {
 }
 
 /// `Some(true)` for a Postgres `SELECT`, `Some(false)` for another statement.
-fn is_select(effect: &Effect) -> Option<bool> {
-    postgres(&effect.call).map(|(sql, _)| verb(sql) == "select")
+fn is_select(effect: &Effect, system: System) -> Option<bool> {
+    sql_of(&effect.call, system).map(|(sql, _)| verb(&sql) == "select")
 }
 
 /// True when a one-table `SELECT` can return no row and read no row: a term
 /// that every row must meet has a null parameter, or one the column type
 /// refuses.
-pub(super) fn matches_no_row(schema: &Schema, sql: &str, params: &[Value]) -> bool {
+pub(super) fn matches_no_row(schema: &Schema, sql: &str, params: &[Value], system: System) -> bool {
     let Some(filter) = filter(sql) else {
         return false;
     };
@@ -77,7 +77,9 @@ pub(super) fn matches_no_row(schema: &Schema, sql: &str, params: &[Value]) -> bo
             return false;
         };
         let column = table.and_then(|table| column(table, name));
-        param.is_null() || column.is_some_and(|c| refused(&c.type_name, param))
+        // MySQL compares a refused value as a number, so only null stands there.
+        let postgres = system == System::Postgres;
+        param.is_null() || (postgres && column.is_some_and(|c| refused(&c.type_name, param)))
     })
 }
 
@@ -135,12 +137,12 @@ fn uuid_form(text: &str) -> bool {
 /// operation can have removed a row, so an empty result shows the seeded
 /// state. The startup runs before the seed in both places, so it does not
 /// count. A capture without times gives none.
-pub(super) fn empty_reads(capture: &Capture) -> Vec<(String, Vec<Value>)> {
+pub(super) fn empty_reads(capture: &Capture, system: System) -> Vec<(String, Vec<Value>)> {
     let startup = OperationId::startup();
     let driven = || capture.operations().filter(|op| op.id != startup);
     let writes = driven().flat_map(|op| {
         let start = op.span.map_or(0, |span| span.start_us);
-        let writes = op.effects.iter().filter(|e| is_select(e) == Some(false));
+        let writes = (op.effects.iter()).filter(|e| is_select(e, system) == Some(false));
         writes.map(move |_| start)
     });
     let first_write = writes.min();
@@ -150,10 +152,11 @@ pub(super) fn empty_reads(capture: &Capture) -> Vec<(String, Vec<Value>)> {
     };
     let found_nothing = |e: &Effect| e.result["ok"]["rows"].as_array().is_some_and(Vec::is_empty);
     let effects = driven().flat_map(|op| &op.effects);
-    let empty = effects.filter(|e| is_select(e) == Some(true) && !e.answered && found_nothing(e));
-    let reads = empty.filter(before).filter_map(|e| postgres(&e.call));
+    let empty =
+        effects.filter(|e| is_select(e, system) == Some(true) && !e.answered && found_nothing(e));
+    let reads = empty.filter(before).filter_map(|e| sql_of(&e.call, system));
     reads
-        .map(|(sql, params)| (sql.to_owned(), params.to_vec()))
+        .map(|(sql, params)| (sql.into_owned(), params.to_vec()))
         .collect()
 }
 

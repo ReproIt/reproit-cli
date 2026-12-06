@@ -11,7 +11,7 @@
 
 import { Lazy } from "../buffer.ts";
 import { fits } from "../drift.ts";
-import { bindCaller, currentMode, driverWork, effect, passThrough, rethrow, type Seeded, seeded } from "../mode.ts";
+import { bindCaller, currentMode, driverWork, effect, passThrough, rethrow, type Seeded, seededSql } from "../mode.ts";
 
 type Query = (...args: unknown[]) => unknown;
 
@@ -289,7 +289,7 @@ interface Endpoint {
  * connects, so the client was built with the app's config. */
 function useSeeded(client: Endpoint & { connectionParameters?: Endpoint; connection?: { ssl?: unknown } }, target: Seeded): void {
   for (const endpoint of [client, client.connectionParameters ?? {}]) {
-    endpoint.host = target.postgresDir;
+    endpoint.host = target.sqlPath;
     endpoint.port = 5432;
     endpoint.user = "reproit";
     endpoint.database = target.database;
@@ -306,7 +306,7 @@ function useSeeded(client: Endpoint & { connectionParameters?: Endpoint; connect
 function hookedConnect(realConnect: Query): Query {
   return function connect(this: Endpoint, ...args: unknown[]): unknown {
     const callback = args.find((arg) => typeof arg === "function") as ((error: unknown) => void) | undefined;
-    const target = seeded();
+    const target = seededSql("postgres");
     if (target) useSeeded(this, target);
     else if (currentMode() === "replay") {
       if (callback) {
@@ -343,7 +343,7 @@ export function install(require: NodeJS.Require): void {
   if (!fits(require, "pg", { ...shape, ...pool })) return;
   client.query = hookedQuery(client.query as Query);
   client.connect = hookedConnect(client.connect as Query);
-  if (currentMode() === "replay" && !seeded()) {
+  if (currentMode() === "replay" && !seededSql("postgres")) {
     client.end = function end(...args: unknown[]): unknown {
       const callback = args.find((arg) => typeof arg === "function") as (() => void) | undefined;
       if (callback) process.nextTick(callback);

@@ -89,7 +89,7 @@ impl PgPoolOptions {
 /// parts so a path with spaces needs no escaping.
 fn seeded_options(seeded: &Seeded) -> PgConnectOptions {
     PgConnectOptions::new_without_pgpass()
-        .socket(&seeded.postgres_dir)
+        .socket(&seeded.sql.1)
         .port(5432)
         .username("reproit")
         .database(&seeded.database)
