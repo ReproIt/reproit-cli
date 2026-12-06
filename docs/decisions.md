@@ -5189,41 +5189,6 @@ for each.
       19 app made the edit above, and clippy passed on it.
     - **Size.** Core 20,940 to 20,949 of 21,000. Rust SDK 3,155 to 3,174
       of 4,000. `rust_edits.rs` 993 to 928 lines, `log_layer.rs` 192 lines.
-237. **The Rust crate comes from a cargo registry (trial 19).** In trial 19,
-    `init` wrote `reproit = { git = "https://github.com/ReproIt/reproit-cli" }`.
-    GitHub did not hold the commit of the build, so the tester had to copy
-    the SDK source into the build. A new user must get the crate the same
-    way as any other crate.
-    - **init.** `init` writes `reproit = "<version>"`, with the version of
-      the CLI that runs it (`REPROIT_BUILD_VERSION`). The CLI and the crate
-      then come from one build. A test reads the added line back as TOML.
-    - **Registry.** Kellnr 6 runs on the DGX next to Verdaccio, on port
-      4874, with its index and crates in
-      `~/agent-work/reproit-cargo-registry/storage/` on the host, so a
-      restart keeps every version. `examples/registry/crates.sh start HOST`
-      starts it and keeps a publish token in that folder. Kellnr must know
-      its own URL, so the port is fixed and not chosen by Docker.
-    - **Publish.** `registry.sh publish URL CARGO_URL` now publishes the five
-      crates (`reproit-record`, `reproit-wire-postgres`,
-      `reproit-wire-mysql`, `reproit-engine`, `reproit`) at the npm version
-      of the build. It checks both registries before it uploads anything, and
-      the crates go first. The crates come from a staged copy of the source
-      in which the workspace version is the build version and the reproit
-      dependencies name the registry at that exact version. The repository
-      manifests keep `publish = false`, so no other command can publish.
-    - **How an app gets it.** The dependency that `init` writes names
-      crates.io, and the crates are not there yet. A cargo config adds the
-      registry and a `[patch.crates-io]` entry:
-      `reproit = { version = "<version>", registry = "reproit" }`. Every
-      other crate still comes from crates.io. A source replacement of
-      crates.io was rejected, because it needs one index that holds both
-      the reproit crates and all of crates.io. `setup.txt` gives the
-      config.
-    - **Tests.** A publish to a second, temporary Kellnr and a build of a new
-      app in `rust:1` with an empty cargo cache, with only the config above,
-      found and built `reproit` from the registry. The stranger check now
-      gets the crate the same way.
-    - Size: core +1 (the dependency line). The scripts are not counted.
 236. **`init` writes the private key to a key file and never prints it
     (trial 19).** In trial 19 `reproit init` printed the seal private key
     into tool output, and the key was then given to remote processes. The
@@ -5304,3 +5269,38 @@ for each.
       with 0 failed and 2 ignored. Windows (VM): fmt, clippy on the
       workspace, the 86 CLI unit tests, `init_check.rs`, and `diff.rs`,
       all passed. The DACL test passed there.
+237. **The Rust crate comes from a cargo registry (trial 19).** In trial 19,
+    `init` wrote `reproit = { git = "https://github.com/ReproIt/reproit-cli" }`.
+    GitHub did not hold the commit of the build, so the tester had to copy
+    the SDK source into the build. A new user must get the crate the same
+    way as any other crate.
+    - **init.** `init` writes `reproit = "<version>"`, with the version of
+      the CLI that runs it (`REPROIT_BUILD_VERSION`). The CLI and the crate
+      then come from one build. A test reads the added line back as TOML.
+    - **Registry.** Kellnr 6 runs on the DGX next to Verdaccio, on port
+      4874, with its index and crates in
+      `~/agent-work/reproit-cargo-registry/storage/` on the host, so a
+      restart keeps every version. `examples/registry/crates.sh start HOST`
+      starts it and keeps a publish token in that folder. Kellnr must know
+      its own URL, so the port is fixed and not chosen by Docker.
+    - **Publish.** `registry.sh publish URL CARGO_URL` now publishes the five
+      crates (`reproit-record`, `reproit-wire-postgres`,
+      `reproit-wire-mysql`, `reproit-engine`, `reproit`) at the npm version
+      of the build. It checks both registries before it uploads anything, and
+      the crates go first. The crates come from a staged copy of the source
+      in which the workspace version is the build version and the reproit
+      dependencies name the registry at that exact version. The repository
+      manifests keep `publish = false`, so no other command can publish.
+    - **How an app gets it.** The dependency that `init` writes names
+      crates.io, and the crates are not there yet. A cargo config adds the
+      registry and a `[patch.crates-io]` entry:
+      `reproit = { version = "<version>", registry = "reproit" }`. Every
+      other crate still comes from crates.io. A source replacement of
+      crates.io was rejected, because it needs one index that holds both
+      the reproit crates and all of crates.io. `setup.txt` gives the
+      config.
+    - **Tests.** A publish to a second, temporary Kellnr and a build of a new
+      app in `rust:1` with an empty cargo cache, with only the config above,
+      found and built `reproit` from the registry. The stranger check now
+      gets the crate the same way.
+    - Size: core +1 (the dependency line). The scripts are not counted.
