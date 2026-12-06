@@ -5295,3 +5295,12 @@ for each.
       key, the file mode, and the rotation. `diff.rs` opens an old capture
       through the key file after a rotation from `REPROIT_PRIVATE_KEY`.
       The example scripts read the key file, and `test-key.sh` removes it.
+    - **Size.** Key custody adds about 190 core lines. A separate commit
+      makes room with no change of behavior: long chains that rustfmt
+      split one step per line, enum lists, and two-line comments that fit
+      on one line. Core goes from 20,950 to 20,906 of 21,000.
+    - **Checks.** The Mac and Linux (the DGX): fmt, clippy with warnings as
+      errors on the workspace, and 471 tests of record, engine, and CLI
+      with 0 failed and 2 ignored. Windows (VM): fmt, clippy on the
+      workspace, the 86 CLI unit tests, `init_check.rs`, and `diff.rs`,
+      all passed. The DACL test passed there.
