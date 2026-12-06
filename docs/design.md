@@ -985,6 +985,10 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
 - Runs every kept check in `reproit/kept/`. It needs no sink, credentials,
   or key. Seeded checks need Docker, Podman, or the seeded binaries.
 - Exit 0 when all pass, 1 when a check fails, 2 when a check could not run.
+- With no IDs and no kept checks, `check` exits 2 and prints `no kept
+  checks in <dir>`, the directory it read. An empty run proves nothing, so
+  it must not look green in CI. `check --seeded` and the MCP `check` tool
+  give the same error (decision 229).
 
 ## Setup
 

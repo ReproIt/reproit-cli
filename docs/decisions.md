@@ -4604,3 +4604,25 @@ for each.
       is the cost that decision 209 accepted, but it breaks the release
       criterion for a segfault in Node.js. It is in the backlog.
     - Not run: the adoption trial, which is for the owner.
+229. **`reproit check` with no kept checks fails (trial 18).** Trial 18
+    ran `reproit check` in a project with no kept checks. It printed `0
+    checked, 0 failed` and exited 0, so an empty CI step looked green.
+    - **The rule.** With no IDs and no kept checks, `check` exits 2 and
+      prints `error: no kept checks in <dir>`. `<dir>` is the kept checks
+      directory that it read (`reproit/kept/` under the project root), so
+      a user sees where it looked. A directory that does not exist and a
+      directory with no `.json` file give the same error.
+    - **Why exit 2.** Exit 1 means that a verdict failed. No verdict
+      exists here, so this is the code of a check that could not run. An
+      empty run proves nothing, as `diverged` proves nothing (decision
+      178).
+    - **Where.** `check::selected` in `crates/cli/src/commands/check.rs`
+      gives the error, so `check`, `check --seeded`, `check --json`, and
+      the MCP `check` tool all give it. `check <id>` reads the given IDs
+      and fails on a missing one as before. The `--help` text says it. No
+      example script or test ran `check` with no kept check.
+    - **Tests.** `crates/cli/tests/check.rs`:
+      `check_with_no_kept_checks_exits_2_and_names_the_directory` (`check`,
+      `check --seeded`, and `--json check`, with no directory and with a
+      directory that holds no check: exit 2, the exact stderr, no stdout)
+      and `the_mcp_check_tool_gives_the_same_error`.

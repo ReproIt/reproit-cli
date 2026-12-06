@@ -25,7 +25,8 @@ verdict is in `[check] block` in reproit.toml. The default list is `still_fails`
 met a call with no recording, so the result proves nothing. The output names the call and \
 prints the `reproit keep <id> --answer <call_key> <file>` command that fills it in. A check \
 that cannot run (seeded replay with no Docker or Podman and no [seeded] binaries) gets an \
-error in place of a verdict. The other checks still run, and check exits with code 2.";
+error in place of a verdict. The other checks still run, and check exits with code 2. With no \
+IDs and no kept checks, check exits with code 2: an empty check proves nothing.";
 
 #[derive(clap::Args, Debug, Default, serde::Deserialize)]
 #[serde(default)]
@@ -193,7 +194,15 @@ fn commits_since_change(root: &Path, path: &Path) -> Option<u32> {
 
 pub fn selected(project: &Project, ids: &[String]) -> Result<Vec<(Capture, Source)>, CliError> {
     if ids.is_empty() {
-        let kept = sink::kept(project)?.into_iter();
+        let kept = sink::kept(project)?;
+        if kept.is_empty() {
+            let dir = project.kept_dir();
+            return Err(CliError::Usage(format!(
+                "no kept checks in {}",
+                dir.display()
+            )));
+        }
+        let kept = kept.into_iter();
         let kept = kept.map(|(path, capture)| (capture, Source::Kept(path)));
         return Ok(kept.collect());
     }

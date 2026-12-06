@@ -65,7 +65,7 @@ Fix the bug in one line, and replay until it prints `fixed (recorded)`. `keep`
 masks the capture again, shrinks it, scans it for secrets, and writes
 `reproit/kept/<id>.json` to commit with the fix. `check` replays the kept
 checks with no sink and no key, also in CI. It exits with 1 when a verdict
-fails, and with 2 when a check cannot run.
+fails, and with 2 when a check cannot run or there is no kept check.
 
 ```sh
 perl -pi -e 's/discount\.unwrap\(\)/discount.unwrap_or(0)/' src/main.rs
