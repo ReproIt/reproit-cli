@@ -20,6 +20,8 @@ use crate::commands::init::{
 };
 use crate::error::CliError;
 
+mod log_layer;
+
 const PASSES: usize = 8;
 const COPY_FILES: usize = 20_000;
 /// A larger source file is not edited.
@@ -47,12 +49,6 @@ struct Edit {
     start: usize,
     end: usize,
     text: String,
-}
-
-impl Edit {
-    fn new(start: usize, end: usize, text: String) -> Edit {
-        Edit { start, end, text }
-    }
 }
 
 /// The parts of `cargo clippy --message-format=json` that init reads.
@@ -98,20 +94,15 @@ pub fn run(
             println!("{text}");
         }
     };
-    let diff = diff(dir, work.path(), &prefix, &changed);
-    if !diff.is_empty() {
-        out(&diff);
-    }
-    notes.iter().chain(&unfixed).for_each(|line| out(line));
+    let diff = Some(diff(dir, work.path(), &prefix, &changed)).filter(|d| !d.is_empty());
+    let lines = diff.iter().chain(&notes);
+    lines.chain(&unfixed).for_each(|line| out(line));
     let apply = !changed.is_empty() && !dry_run && (args.yes || confirm(&out, prompt)?);
-    if apply {
-        for rel in &changed {
-            let target = dir.join(rel);
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| CliError::io(parent.display(), &e))?;
-            }
-            std::fs::copy(copy.join(rel), &target).map_err(|e| CliError::io(rel.display(), &e))?;
-        }
+    for rel in changed.iter().filter(|_| apply) {
+        let target = dir.join(rel);
+        // A failed folder fails the copy, which reports it.
+        let _ = target.parent().map(std::fs::create_dir_all);
+        std::fs::copy(copy.join(rel), &target).map_err(|e| CliError::io(rel.display(), &e))?;
     }
     if !unfixed.is_empty() {
         let reason = format!("{} banned uses need a manual edit", unfixed.len());
@@ -199,13 +190,9 @@ fn setup(
     let absent = |rel: &str| !copy.join(rel).exists();
     let clippy = absent("clippy.toml").then(|| clippy_toml(manifest, uses_mysql_pool(copy)));
     edit("clippy.toml", clippy)?;
-    let custom = |l: &str| {
-        l.trim()
-            .strip_prefix("build")
-            .is_some_and(|r| r.trim().starts_with('='))
-    };
-    let builds = absent("build.rs") && !manifest.lines().any(custom);
-    edit("build.rs", builds.then(|| BUILD_RS.to_owned()))?;
+    let custom = Regex::new(r"(?m)^\s*build\s*=").is_ok_and(|r| r.is_match(manifest));
+    let build = (absent("build.rs") && !custom).then(|| BUILD_RS.to_owned());
+    edit("build.rs", build)?;
     let mut notes = Vec::new();
     let main = read_source(&copy.join("src/main.rs")).ok();
     match main.as_deref().map(with_init) {
@@ -213,7 +200,8 @@ fn setup(
         Some(None) => {}
         None => notes.push("note: add reproit::init!() as the first statement of main".into()),
     }
-    if has_dependency(manifest, "tracing-subscriber") && !log_layer(copy, &mut edit)? {
+    let tracing = has_dependency(manifest, "tracing-subscriber");
+    if tracing && !log_layer::add(copy, manifest, &mut edit)? {
         notes.push("note: add .with(reproit::log::Layer) to your tracing subscriber".into());
     }
     Ok(notes)
@@ -227,11 +215,9 @@ fn with_dependency(manifest: &str, sdk_path: Option<&Path>) -> Option<String> {
     if dependencies.is_some_and(|d| d.get("reproit").is_some()) {
         return None;
     }
-    let line = match sdk_path {
-        Some(path) => format!(
-            "reproit = {{ path = {} }}",
-            toml::Value::from(path.to_string_lossy().as_ref())
-        ),
+    let quoted = sdk_path.map(|path| toml::Value::from(path.to_string_lossy().as_ref()));
+    let line = match quoted {
+        Some(path) => format!("reproit = {{ path = {path} }}"),
         None => SDK_DEPENDENCY.to_owned(),
     };
     Some(match manifest.find("[dependencies]\n") {
@@ -249,40 +235,10 @@ fn with_init(main: &str) -> Option<String> {
     if main.contains("reproit::init!") {
         return None;
     }
-    let found = Regex::new(r"\bfn\s+main\s*\(\s*\)[^{]*\{")
-        .ok()?
-        .find(main)?;
+    let regex = Regex::new(r"\bfn\s+main\s*\(\s*\)[^{]*\{").ok()?;
+    let found = regex.find(main)?;
     let (head, tail) = main.split_at(found.end());
     Some(format!("{head}\n    reproit::init!();{tail}"))
-}
-
-/// Adds the layer to the first `registry()` chain in `src`. False when no
-/// file has a registry that ends with `.init()` or `.try_init()`.
-fn log_layer(
-    copy: &Path,
-    edit: &mut impl FnMut(&str, Option<String>) -> Result<(), CliError>,
-) -> Result<bool, CliError> {
-    for rel in rust_files(&copy.join("src"), "src")? {
-        let text = read_source(&copy.join(&rel))?;
-        if text.contains("reproit::log::Layer") {
-            return Ok(true);
-        }
-        let Some(registry) = text.find("registry()") else {
-            continue;
-        };
-        let rest = &text[registry..];
-        let ends = [".init()", ".try_init()"].map(|end| rest.find(end));
-        let Some(at) = ends.into_iter().flatten().min() else {
-            continue;
-        };
-        let (head, tail) = text.split_at(registry + at);
-        // The line break and indent before `.init()` repeat after the layer.
-        let space = &head[head.trim_end().len()..];
-        let layer = format!("{head}.with(reproit::log::Layer){space}{tail}");
-        edit(&rel.to_string_lossy(), Some(layer))?;
-        return Ok(true);
-    }
-    Ok(false)
 }
 
 /// True when a Rust file in `src` names `MySqlPool`: a workspace member can
@@ -399,7 +355,8 @@ fn file_edits(text: &str, spans: &[Leaf<'_>]) -> Vec<Edit> {
             leaves.push((start, end, replacement));
         } else if !replacement.is_empty() && !method_name(text, start, found) {
             let replacement = same_pool(found, replacement);
-            paths.push(Edit::new(start, end, replaced_path(found, &replacement)));
+            let text = replaced_path(found, &replacement);
+            paths.push(Edit { start, end, text });
         }
     }
     // A name that a rewritten `use` imports resolves to the replacement once
@@ -413,19 +370,19 @@ fn file_edits(text: &str, spans: &[Leaf<'_>]) -> Vec<Edit> {
         if lines.is_empty() {
             // The whole line goes.
             let end = end + usize::from(text[end..].starts_with('\n'));
-            return Edit::new(start - indent.len(), end, String::new());
+            let (start, text) = (start - indent.len(), String::new());
+            return Edit { start, end, text };
         }
-        Edit::new(start, end, lines.join(&format!("\n{indent}")))
+        let text = lines.join(&format!("\n{indent}"));
+        Edit { start, end, text }
     });
     let mut edits: Vec<Edit> = paths.into_iter().chain(items).collect();
     edits.sort_by_key(|edit| (edit.start, std::cmp::Reverse(edit.end)));
     let mut last_end = 0;
     edits.retain(|edit| {
-        let keep = edit.start >= last_end;
-        if keep {
-            last_end = edit.end;
-        }
-        keep
+        (edit.start >= last_end)
+            .then(|| last_end = edit.end)
+            .is_some()
     });
     edits
 }
@@ -460,11 +417,8 @@ const POOLS: [(&str, &str); 4] = [
 /// `sqlx::Pool::connect`, with the Postgres replacement. A pool method
 /// keeps the pool type that the app wrote.
 fn same_pool(found: &str, replacement: &str) -> String {
-    let path = found
-        .split('<')
-        .next()
-        .unwrap_or(found)
-        .trim_end_matches(':');
+    let path = found.split('<').next().unwrap_or(found);
+    let path = path.trim_end_matches(':');
     let mut segments = path.rsplit("::").map(str::trim);
     let (Some(method), Some(written)) = (segments.next(), segments.next()) else {
         return replacement.to_owned();
@@ -498,10 +452,9 @@ fn rewrite_use(item: &str, item_start: usize, leaves: &[Leaf<'_>]) -> Vec<String
     leaves.sort_by_key(|leaf| std::cmp::Reverse(leaf.0));
     for (start, end, replacement) in leaves {
         let (start, mut end) = (start - item_start, end - item_start);
+        // A whole item ends at its `;`, which is not part of the leaf.
         let whole = start == 0 && end == item.len();
-        if whole {
-            end -= 1;
-        }
+        end -= usize::from(whole);
         end += alias
             .as_ref()
             .and_then(|a| a.find(&item[end..]))
@@ -510,11 +463,8 @@ fn rewrite_use(item: &str, item_start: usize, leaves: &[Leaf<'_>]) -> Vec<String
         let name = leaf_name(leaf);
         if !replacement.is_empty() {
             let same = replacement.rsplit("::").next() == Some(name);
-            let alias = if same {
-                String::new()
-            } else {
-                format!(" as {name}")
-            };
+            let alias = (!same).then(|| format!(" as {name}"));
+            let alias = alias.unwrap_or_default();
             added.push(format!("{vis}use {replacement}{alias};"));
         }
         if whole {
@@ -525,10 +475,8 @@ fn rewrite_use(item: &str, item_start: usize, leaves: &[Leaf<'_>]) -> Vec<String
         let removed = if let Some(rest) = after.strip_prefix(',') {
             start..kept.len() - rest.trim_start().len()
         } else {
-            kept[..start]
-                .trim_end()
-                .strip_suffix(',')
-                .map_or(start, str::len)..end
+            let before = kept[..start].trim_end();
+            before.strip_suffix(',').map_or(start, str::len)..end
         };
         kept.replace_range(removed, "");
     }
@@ -537,10 +485,9 @@ fn rewrite_use(item: &str, item_start: usize, leaves: &[Leaf<'_>]) -> Vec<String
         kept.clear();
     }
     added.sort();
-    std::iter::once(kept)
-        .chain(added)
-        .filter(|line| !line.is_empty())
-        .collect()
+    added.insert(0, kept);
+    added.retain(|line| !line.is_empty());
+    added
 }
 
 /// The name a `use` leaf brings in: its alias, else its last segment.
@@ -580,12 +527,10 @@ fn clippy(copy: &Path, prefix: &Path, work: &Path) -> Result<Report, CliError> {
     let success = cargo(copy, work, &args)?;
     let output = cargo_output(work)?;
     let mut report = Report::default();
-    let messages = output
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok());
-    let messages: Vec<Value> = messages
-        .filter(|m| m["reason"] == "compiler-message")
-        .collect();
+    let parsed = |line: &str| serde_json::from_str::<Value>(line).ok();
+    let compiler = |m: &Value| m["reason"] == "compiler-message";
+    let messages = output.lines().filter_map(parsed);
+    let messages: Vec<Value> = messages.filter(compiler).collect();
     // Lints at deny level fail the run with messages. A run without any
     // failed before it compiled (a dependency that cannot be fetched).
     if !success && messages.is_empty() {
@@ -601,10 +546,8 @@ fn read_message(message: &Value, copy: &Path, prefix: &Path, report: &mut Report
     let code = message["code"]["code"].as_str().unwrap_or("");
     let text = message["message"].as_str().unwrap_or("");
     let spans = message["spans"].as_array().map_or(&[][..], Vec::as_slice);
-    let primary = spans
-        .iter()
-        .find(|s| s["is_primary"] == true)
-        .and_then(|s| span(s, copy, prefix));
+    let primary = spans.iter().find(|s| s["is_primary"] == true);
+    let primary = primary.and_then(|s| span(s, copy, prefix));
     if code.starts_with("clippy::disallowed_") {
         let banned = text.split('`').nth(1).unwrap_or("").to_owned();
         report.bans.extend(primary.map(|span| (span, banned)));
@@ -612,18 +555,15 @@ fn read_message(message: &Value, copy: &Path, prefix: &Path, report: &mut Report
         // One message can name several imports, each with a primary span.
         let names = spans.iter().filter(|s| s["is_primary"] == true);
         for name in names.filter_map(|s| span(s, copy, prefix)) {
-            report
-                .unused
-                .insert(((name.file.clone(), text.to_owned()), name));
+            let key = (name.file.clone(), text.to_owned());
+            report.unused.insert((key, name));
         }
     } else if message["level"] == "error"
         && !code.starts_with(|c: char| c.is_ascii_lowercase())
         && !text.starts_with("aborting due to")
     {
         let place = primary.map(|s| format!("{}:{}: ", s.file.display(), s.line));
-        report
-            .errors
-            .push(format!("{}{text}", place.unwrap_or_default()));
+        report.errors.push(place.unwrap_or_default() + text);
     }
 }
 
@@ -649,9 +589,8 @@ fn cargo(copy: &Path, work: &Path, args: &[&str]) -> Result<bool, CliError> {
     let mut command = Command::new("cargo");
     command.args(args).current_dir(copy).stdin(Stdio::null());
     command.env("CARGO_TARGET_DIR", work.join("target"));
-    command
-        .stdout(file("cargo.out")?)
-        .stderr(file("cargo.err")?);
+    command.stdout(file("cargo.out")?);
+    command.stderr(file("cargo.err")?);
     let what = format!("cargo {}", args[0]);
     let mut child = command.spawn().map_err(|e| CliError::io(&what, &e))?;
     let Some(status) = wait_up_to(&mut child, CARGO_TIME) else {
@@ -682,15 +621,11 @@ fn cargo_output(work: &Path) -> Result<String, CliError> {
 fn diff(dir: &Path, work: &Path, prefix: &Path, changed: &[&PathBuf]) -> String {
     let mut out = String::new();
     for rel in changed {
-        let old = dir.join(rel);
-        let old_arg = if old.exists() {
-            let copy = work.join("old").join(rel);
-            let _ = copy.parent().map(std::fs::create_dir_all);
-            let _ = std::fs::copy(&old, &copy);
-            Path::new("old").join(rel)
-        } else {
-            PathBuf::from("/dev/null")
-        };
+        // A new file has no old copy, and git compares it with nothing.
+        let (old, old_arg) = (work.join("old").join(rel), Path::new("old").join(rel));
+        let _ = old.parent().map(std::fs::create_dir_all);
+        let copied = std::fs::copy(dir.join(rel), &old).is_ok();
+        let old_arg = if copied { old_arg } else { "/dev/null".into() };
         let new_arg = Path::new("project").join(prefix).join(rel);
         let run = Command::new("git")
             .args(["diff", "--no-index", "--no-color", "--"])

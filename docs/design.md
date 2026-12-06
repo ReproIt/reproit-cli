@@ -254,7 +254,8 @@ app code can name `E: Executor<'e, Database = Postgres>` as in `sqlx`.
 Also in the SDK:
 
 - `reproit::init!()` embeds the revision. `init` adds it and a `build.rs`.
-- `reproit::log::Layer` makes `tracing::error!` count as a failure.
+- `reproit::log::Layer` makes `tracing::error!` count as a failure. `init`
+  adds it, and `serve` warns once when it is missing.
 - `reproit::fail(message)` is a soft assertion (see "Capture").
 - `reproit::job::{register, envelope, dispatch, spawn_worker}` give queue
   jobs their own operations.
@@ -439,7 +440,13 @@ number (decision 223).
   operation is a failure: `tracing::error!` through `reproit::log::Layer`,
   and `console.error`, pino, and winston. Its message is cut at 1,000
   characters. A library that logs an error it handles does not count.
-  `[capture] error_logs = false` turns this off.
+  `[capture] error_logs = false` turns this off. Rust cannot patch the
+  global subscriber, so `reproit init` adds the layer to the app's
+  subscriber: a `registry()` chain, a `fmt()` or `fmt::Subscriber::builder()`
+  chain that ends in `.init()` or `.try_init()`, `fmt::init()`, and the
+  argument of `tracing::subscriber::set_global_default`. When serving starts,
+  record mode looks for the layer in the current dispatcher and warns once
+  if it is missing (decision 235).
 - **Success:** a success is uploaded only when its path is new. The path is
   the route, the status, and the shapes of its calls: SQL without
   parameters, a URL without its query and with digit segments as `*`, a

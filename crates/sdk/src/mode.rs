@@ -336,6 +336,7 @@ pub(crate) fn finish_startup() {
     if STARTUP_DONE.swap(true, Ordering::AcqRel) {
         return;
     }
+    crate::hooks::log::warn_if_missing();
     if let (Some(recorder), Some(startup)) = (recorder(), STARTUP.get()) {
         let outcome = Outcome::new(200, Vec::new(), Body::Empty, startup.failure());
         guarded(|| recorder.end(&startup.id, outcome));

@@ -104,6 +104,9 @@ SDK logs one warning, and the captures are marked `incomplete`.
 wrapper with the same name as the raw crate. `init` adds the dependency,
 `build.rs`, `clippy.toml`, and `reproit::init!()`, and changes each call that
 the clippy ban list reports. Then `cargo clippy` reports each new bypass.
+`init` also adds `reproit::log::Layer` to your `tracing` subscriber. Without
+the layer, `tracing::error!` makes no failure capture, and `reproit::serve`
+prints one warning when it starts.
 
 | Instead of | Use |
 |---|---|
@@ -119,9 +122,13 @@ the clippy ban list reports. Then `cargo clippy` reports each new bypass.
 After `init`, the start of a server looks like this:
 
 ```rust,no_run
+use tracing_subscriber::prelude::*;
+
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     reproit::init!();
+    // An error log in a request is a failure capture, also with a 200.
+    tracing_subscriber::fmt().finish().with(reproit::log::Layer).init();
     let app = axum::Router::new().route("/", axum::routing::get(|| async { "ok" }));
     let listener = reproit::net::TcpListener::bind("0.0.0.0:8080").await?;
     // It also takes a tokio::net::TcpListener or an address, such as "0.0.0.0:8080".
@@ -196,7 +203,9 @@ its journal (`REPROIT_JOURNAL_DIR`, default `.reproit/journal/`):
 
 - A 5xx response, a thrown error, a panic, or a crash.
 - An error-level log inside a request (`console.error`, pino, winston,
-  `tracing::error!`), also when the app answers 200.
+  `tracing::error!`), also when the app answers 200. An error log is a
+  failure capture. In Rust it needs `reproit::log::Layer` in the subscriber
+  (see above). `[capture] error_logs = false` turns this off.
 - An assertion, for a wrong result with no error. The response does not
   change: `if (item.stock < 0) reproit.fail("stock went negative");`
 - A success with a new path (route, status, and the shape of its calls).

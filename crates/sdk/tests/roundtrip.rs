@@ -171,10 +171,16 @@ fn app() {
         return;
     }
     reproit::init_with_revision("abcdef0");
-    {
-        use tracing_subscriber::layer::SubscriberExt as _;
-        let subscriber = tracing_subscriber::registry().with(reproit::log::Layer);
-        tracing::subscriber::set_global_default(subscriber).unwrap();
+    // The subscriber of trial 19, then as `reproit init` edits it (decision
+    // 235). It writes to stdout, which the tests drop.
+    if std::env::var_os("ROUNDTRIP_NO_LOG_LAYER").is_some() {
+        tracing_subscriber::fmt().init();
+    } else {
+        use tracing_subscriber::prelude::*;
+        tracing_subscriber::fmt()
+            .finish()
+            .with(reproit::log::Layer)
+            .init();
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -214,7 +220,7 @@ fn spawn_app(dir: &Path, mode: &[(&str, String)]) -> Child {
         .env("REPROIT_REDACT_KEY", REDACT_KEY)
         .env("REPROIT_CONFIG", dir.join("reproit.toml"))
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(std::fs::File::create(dir.join("app.stderr")).unwrap());
     for (name, value) in mode {
         command.env(name, value);
     }
@@ -499,6 +505,41 @@ fn error_logs_off_gives_no_failure() {
         .map(|c| c.target.name.as_str())
         .collect();
     assert_eq!(failures, ["GET /check"]);
+}
+
+/// Decision 235 (trial 19): the app answers 200 and logs `tracing::error!`.
+/// With `reproit::log::Layer` that is a failure capture. Without it, the app
+/// warns once as it starts to serve, and the capture is a success.
+#[test]
+fn an_error_log_fails_with_the_log_layer_and_warns_without_it() {
+    let warning = "reproit: error logs make no failure captures";
+    for layer in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(dir.path(), "[app]\nstart = \"x\"\n");
+        let port = free_port();
+        let mut mode = vec![
+            (ENV_MODE, "record".into()),
+            ("ROUNDTRIP_PORT", port.to_string()),
+        ];
+        if !layer {
+            mode.push(("ROUNDTRIP_NO_LOG_LAYER", "1".into()));
+        }
+        let mut app = spawn_app(dir.path(), &mode);
+        assert_eq!(get_status(port, "/logged"), 200);
+        let captures = wait_for_captures(dir.path(), 1);
+        let _ = app.kill();
+        let _ = app.wait();
+        let logged = captures.iter().find(|c| c.target.name == "GET /logged");
+        let expected = if layer {
+            Label::Failure
+        } else {
+            Label::Success
+        };
+        assert_eq!(logged.unwrap().label, expected, "layer {layer}");
+        let said = std::fs::read_to_string(dir.path().join("app.stderr")).unwrap();
+        let warnings = said.matches(warning).count();
+        assert_eq!(warnings, usize::from(!layer), "layer {layer}: {said}");
+    }
 }
 
 /// Regression (decision 196): the layer buffered the whole response, so an
