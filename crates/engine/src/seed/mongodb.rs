@@ -18,15 +18,7 @@ use crate::redact::is_masked;
 use crate::serve::{Divergence, SeededCall};
 
 /// Commands whose result depends on which documents match their filter.
-const READS: &[&str] = &[
-    "find",
-    "aggregate",
-    "count",
-    "distinct",
-    "findAndModify",
-    "update",
-    "delete",
-];
+const READS: &str = "find aggregate count distinct findAndModify update delete";
 /// Pipeline stages that return each document whole, so the documents of an
 /// `aggregate` with only these stages are documents of its collection.
 const WHOLE: &[&str] = &["$match", "$sort", "$limit", "$skip"];
@@ -34,22 +26,10 @@ const WHOLE: &[&str] = &["$match", "$sort", "$limit", "$skip"];
 const JOINS: &[&str] = &["$lookup", "$graphLookup", "$unionWith"];
 /// Reply fields that a new server or a new cursor changes. A replica set adds
 /// `electionId` and `opTime`, so the key order in `$keys` changes too.
-const SERVER_FIELDS: &[&str] = &[
-    "$clusterTime",
-    "electionId",
-    "opTime",
-    "operationTime",
-    "$keys",
-];
+const SERVER_FIELDS: &str = "$clusterTime electionId opTime operationTime $keys";
 /// Errors of a server or a connection that failed, not of the app's command.
-const BROKEN_NAMES: &[&str] = &[
-    "MongoNetworkError",
-    "MongoNetworkTimeoutError",
-    "MongoServerSelectionError",
-    "MongoServerClosedError",
-    "MongoTopologyClosedError",
-    "MongoPoolClosedError",
-];
+const BROKEN_NAMES: &str = "MongoNetworkError MongoNetworkTimeoutError MongoServerSelectionError \
+    MongoServerClosedError MongoTopologyClosedError MongoPoolClosedError";
 /// Server error codes of a shutdown, a lost primary, or a network failure.
 const BROKEN_CODES: &[i64] = &[6, 7, 89, 91, 189, 10107, 11600, 11602, 13435, 13436];
 
@@ -244,10 +224,8 @@ impl Documents {
         seeded.partial = was_partial && partial;
         let order = ordered_keys(fields);
         for name in &order {
-            seeded
-                .fields
-                .entry((*name).clone())
-                .or_insert(fields[*name].clone());
+            let value = fields[*name].clone();
+            seeded.fields.entry((*name).clone()).or_insert(value);
         }
         // The first read, or the first whole document, gives the app's field
         // order. The fields of other reads follow.
@@ -325,7 +303,7 @@ impl Documents {
     }
 
     fn call_incomplete(&self, live: &SeededCall, command: &Command) -> Option<Divergence> {
-        if !READS.contains(&command.op.as_str()) {
+        if !listed(READS, &command.op) {
             return None;
         }
         let place = self.places.get(live.operation_id.as_str());
@@ -383,10 +361,8 @@ impl Documents {
         ns: &Namespace,
         summary: &str,
     ) -> Option<Divergence> {
-        let projection = command
-            .body
-            .get("projection")
-            .or(command.body.get("fields"));
+        let body = command.body;
+        let projection = body.get("projection").or(body.get("fields"));
         let wanted: Option<Vec<&String>> = match projection.and_then(Value::as_object) {
             Some(fields) if fields.values().all(truthy) => Some(
                 fields
@@ -431,7 +407,7 @@ pub fn server_failure(calls: &[SeededCall]) -> Option<String> {
             let error = (call.result.get("error")).or_else(|| call.result["ok"].get("error"))?;
             let name = error["name"].as_str().unwrap_or_default();
             let code = error["code"].as_i64().unwrap_or_default();
-            let broken = BROKEN_NAMES.contains(&name) || BROKEN_CODES.contains(&code);
+            let broken = listed(BROKEN_NAMES, name) || BROKEN_CODES.contains(&code);
             let text = error["message"].as_str().unwrap_or(name);
             broken.then(|| format!("{}: {text}", call.call.summary()))
         })
@@ -459,7 +435,7 @@ fn state(result: &Value) -> Value {
         .pointer_mut("/ok/reply")
         .and_then(Value::as_object_mut)
     {
-        reply.retain(|field, _| !SERVER_FIELDS.contains(&field.as_str()));
+        reply.retain(|field, _| !listed(SERVER_FIELDS, field));
         if let Some(cursor) = reply.get_mut("cursor").and_then(Value::as_object_mut) {
             cursor.remove("id");
             cursor.remove("$keys");
@@ -503,6 +479,11 @@ fn is_whole(stage: &Value) -> bool {
         .as_object()
         .and_then(|s| ordered_keys(s).into_iter().next());
     first.is_some_and(|name| WHOLE.contains(&name.as_str()))
+}
+
+/// True when `word` is one of the words of `list`.
+fn listed(list: &str, word: &str) -> bool {
+    list.split_whitespace().any(|item| item == word)
 }
 
 /// True for a value that is absent, null, or an empty document.

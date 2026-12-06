@@ -949,9 +949,11 @@ temporary database that holds the recorded state.
   and Redis (`redis:7-alpine`), through Docker or Podman when available,
   else the binaries in `[seeded] postgres` (needs `initdb`, `postgres`,
   `psql`, `pg_ctl`) and `redis`. A capture with a MongoDB call also gets a
-  temporary MongoDB (`mongo:8`), else the binaries in `[seeded] mongodb`
-  (needs `mongod` and `mongosh`). Each run gets a fresh database, Redis,
-  MongoDB, and app. Seeded replay on Windows gives `unsupported`.
+  temporary MongoDB (`mongo:8`, or `mongo:7` when MongoDB 8 ends at once,
+  as on Linux 6.19 to 7.0.13 in Docker Desktop for macOS), else the
+  binaries in `[seeded] mongodb` (needs `mongod` and `mongosh`). Each run
+  gets a fresh database, Redis, MongoDB, and app. Seeded replay on Windows
+  gives `unsupported`.
 - **Schema:** the app's migrations run at startup, or `[seeded] migrate`
   runs once into a template database. A missing table names
   `[seeded] migrate` in the error.
@@ -1296,7 +1298,7 @@ All limits are explicit and tested at the boundary.
 - MongoDB: only `_id` binds a key. A unique index on another field, `$or`,
   and a lookup that a recorded read found empty bind nothing. A server
   error that depends on the MongoDB version can differ, because the
-  seeded server is MongoDB 8.
+  seeded server is MongoDB 8, or 7 where MongoDB 8 does not start.
 - A database or cache outage cannot be replayed.
 - Redis Cluster, Sentinel, and `pg-native` are not seeded. A MongoDB call
   in a seeded replay of a capture with no MongoDB call diverges, because no

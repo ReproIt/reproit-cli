@@ -261,7 +261,8 @@ When the fix changes a database or cache call (an atomic update for a race, a
 cache invalidation), `check` and `keep` use seeded replay: a temporary
 Postgres and Redis in Docker or Podman with the rows that the capture read,
 marked `(seeded)`. A capture with MongoDB calls also gets a temporary
-MongoDB (`mongo:8`) with the documents that the capture read, by `_id`.
+MongoDB (`mongo:8`, or `mongo:7` where 8 does not start) with the
+documents that the capture read, by `_id`.
 Concurrent requests run again in their recorded order, 20 times.
 `reproit check --seeded <id>` forces it: before a fix it must give
 `still_fails`. Set `[seeded] migrate` when the app does not create its tables
