@@ -1368,7 +1368,13 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
    MySQL in Rust (decision 215). MongoDB commands get JSON redaction, and
    the SQL parameter rules read the `?` placeholders of MySQL. Adapters and
    wire modules have their own size budget (decision 212).
-4. A new adoption trial, once, after 1 to 3.
+4. **Done: trial 17** adopted with conditions.
+5. **Done (decisions 220 to 225): trial 17 conditions:** person fields
+   masked by default, record mode only with a valid `REPROIT_REDACT_KEY`,
+   only `.` as a decimal mark for cards, a Node.js Dockerfile in the
+   README, the reach of a capture in the privacy text, and a format version
+   in each capture and kept check.
+6. Trial 18: Axum, `sqlx`, and MySQL.
 
 ## Backlog
 

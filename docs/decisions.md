@@ -4561,3 +4561,46 @@ for each.
       `remove --subject` finds every capture and kept check that holds the
       subject, also only in an earlier request. `docs/design.md` "Deletion"
       says the same.
+225. **Closing checks of the trial 17 conditions (decisions 220 to 224).**
+    The published build is commit `77941324e69e`, version
+    `0.1.0-dev.20261206145352`.
+    - Size (`node scripts/size.mjs`): core 20,772 of 21,000, Rust SDK
+      2,738 and TypeScript SDK 3,044 of 4,000.
+    - The Mac: fmt, clippy with warnings as errors, 508 Rust tests passed,
+      0 failed, 8 ignored. TS lint, typecheck, and 87 of 87 tests, after
+      `npm ci` (the old `node_modules` had no `mysql2` or `mongodb`). One
+      `answer` test failed once on a loaded Mac and passed alone.
+    - Linux (the DGX): fmt, clippy, 508 Rust tests passed, 0 failed, 8
+      ignored, TS lint, typecheck, and 87 of 87 tests.
+    - Windows (VM, line tables): fmt, clippy, 497 Rust tests passed, 0
+      failed, 7 ignored. TS lint, typecheck, and 71 passed, 0 failed, 16
+      skipped (Docker and Unix-only tests). A clone with
+      `core.autocrlf=true` fails `readme_table_matches_compat_json`,
+      because the README then has CRLF line ends. The suite ran in a clone
+      with `core.autocrlf=false`.
+    - Node.js CPU gate (the DGX, Node.js v24.11.1, 10 rounds of 4,000
+      requests): 135 us added per request, against 150. Rust p99 gate
+      (strix, `todo-axum`, 30 rounds, S3Mock in place of MinIO and the
+      services on loopback ports, because strix has no edge proxy):
+      -3.79%, against 5%. Record CPU 410 us against 192 us off.
+    - `examples/install-test.sh` passed from an empty npm cache on strix
+      and the DGX (`node:22` and `node:22-alpine`), the Windows VM, and the
+      Mac.
+    - Stranger check: passed in a fresh `rust:1` container on the DGX with
+      empty npm and cargo caches. It installed the published CLI, ran the
+      README quickstart (`still_fails`, `fixed`, `keep`, `check`), then
+      `init` on a plain Axum app with `sqlx` tuples and on a plain Express
+      app with `pg`. Each failure replayed as `still_fails`. The script now
+      also sets the `REPROIT_REDACT_KEY` that `init` prints, as the README
+      says.
+    - Examples on the Mac: `acceptance.sh` (both apps), `init-test.sh`,
+      `quickstart-test.sh`, `finding-bugs.sh`, `seeded.sh`,
+      `sinks-test.sh`, `retention-test.sh`, and `crash.sh todo-axum` pass.
+    - Found, not fixed: `crash.sh todo-express` fails on
+      `/crash/segfault`, also at the base commit `f5a925a`. The handler
+      calls `process.kill(process.pid, "SIGSEGV")` in the turn of the
+      request's begin record, and the Node.js SDK writes its journal queue
+      once per turn (decision 209), so the journal holds no operation. This
+      is the cost that decision 209 accepted, but it breaks the release
+      criterion for a segfault in Node.js. It is in the backlog.
+    - Not run: the adoption trial, which is for the owner.
