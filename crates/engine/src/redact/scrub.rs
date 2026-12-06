@@ -115,9 +115,7 @@ impl Scrub {
         // is committed. The message is not part of the error identity.
         if let Some(error) = &mut outcome.error {
             // A container's home is often `/`, which must stay as it is.
-            let home = ["HOME", "USERPROFILE"]
-                .iter()
-                .find_map(|k| std::env::var(k).ok());
+            let home = (["HOME", "USERPROFILE"].iter()).find_map(|k| std::env::var(k).ok());
             let home = home.filter(|h| h.len() > 1).map(|h| (h, "~".to_owned()));
             // The SDK cuts a message at 1,000 characters, which can cut a
             // secret or the home path in two: the start left at the end goes.

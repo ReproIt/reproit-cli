@@ -137,9 +137,7 @@ pub fn normal_form(value: &str) -> Option<String> {
     let [Found { span, kind }] = found.as_slice() else {
         return None;
     };
-    if *span != (0..text.len()) {
-        return None;
-    }
+    (*span == (0..text.len())).then_some(())?;
     let value = url_text(text);
     let digits: String = value.chars().filter(char::is_ascii_digit).collect();
     let plus = text.starts_with('+') || value.starts_with('+');
@@ -191,8 +189,7 @@ fn scan(bytes: &[u8], mode: Mode, each: &mut dyn FnMut(Found) -> bool) {
 /// separator after a word of 3 digits and before 2 digits (`555-0199`).
 fn may_match(bytes: &[u8]) -> bool {
     let digit = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_digit);
-    let opens = |b: &u8| matches!(b, b'1'..=b'9' | b'(');
-    let plus = |at: usize| bytes.get(at + 1).is_some_and(opens);
+    let plus = |at: usize| matches!(bytes.get(at + 1), Some(b'1'..=b'9' | b'('));
     // A JSON escape such as `\n` can stand before the word.
     let escape = |end: usize, len: usize| {
         end >= len && bytes[end - len] == b'\\' && escape_bytes(&bytes[end - len..]) == len
@@ -277,10 +274,8 @@ fn email(bytes: &[u8], at: usize, kind: Kind, mode: Mode) -> Option<Found> {
     };
     // A loose scan can see an escape such as `\n` as part of the local part.
     let limit = LOCAL_BYTES + if mode == Mode::Strict { 0 } else { 8 };
-    let mut start = at;
-    while start > 0 && at - start < limit && local(bytes[start - 1]) {
-        start -= 1;
-    }
+    let before = bytes[..at].iter().rev().take(limit);
+    let start = at - before.take_while(|&&b| local(b)).count();
     let too_long = start > 0 && local(bytes[start - 1]) && mode == Mode::Strict;
     if start == at || too_long || (mode == Mode::Strict && in_authority(bytes, start)) {
         return None;
@@ -288,60 +283,56 @@ fn email(bytes: &[u8], at: usize, kind: Kind, mode: Mode) -> Option<Found> {
     let from = at + if encoded { 3 } else { 1 };
     let domain_byte = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-');
     let run = bytes[from..].iter().take(DOMAIN_BYTES + 1);
-    let mut end = from + run.take_while(|b| domain_byte(b)).count();
+    let end = from + run.take_while(|b| domain_byte(b)).count();
     // A sentence can end after an email.
-    while end > from && bytes[end - 1] == b'.' {
-        end -= 1;
-    }
+    let dots = bytes[from..end].iter().rev().take_while(|&&b| b == b'.');
+    let end = end - dots.count();
     let domain = std::str::from_utf8(&bytes[from..end]).ok()?;
     let accepted = domain.len() <= DOMAIN_BYTES
         && domain != MASK_DOMAIN
         && valid_domain(domain)
         && bytes.get(end) != Some(&b'_');
-    accepted.then_some(Found {
-        span: start..end,
-        kind,
-    })
+    let span = start..end;
+    accepted.then_some(Found { span, kind })
 }
 
 /// Domains reserved for tests and examples (RFC 2606 and RFC 6761). An
 /// address there cannot belong to a person, so it stays in clear.
-pub const RESERVED_DOMAINS: &str =
-    ".test .example .invalid .localhost .example.com .example.net .example.org";
+pub const RESERVED_DOMAINS: &[&str] = &[
+    ".test",
+    ".example",
+    ".invalid",
+    ".localhost",
+    ".example.com",
+    ".example.net",
+    ".example.org",
+];
 
 pub fn is_reserved_domain(domain: &str) -> bool {
     let domain = format!(".{}", domain.to_ascii_lowercase());
-    RESERVED_DOMAINS.split(' ').any(|end| domain.ends_with(end))
+    RESERVED_DOMAINS.iter().any(|end| domain.ends_with(end))
 }
 
 fn valid_domain(domain: &str) -> bool {
     if is_reserved_domain(domain) {
         return false;
     }
-    let labels: Vec<&str> = domain.split('.').collect();
-    let Some(last) = labels.last().filter(|_| labels.len() >= 2) else {
+    let Some((_, last)) = domain.rsplit_once('.') else {
         return false;
     };
     let file = FILE_EXTENSIONS.iter().any(|e| e.eq_ignore_ascii_case(last));
-    labels.iter().all(|label| !label.is_empty())
-        && last.len() >= 2
-        && last.bytes().all(|b| b.is_ascii_alphabetic())
-        && !file
+    let alphabetic = last.len() >= 2 && last.bytes().all(|b| b.is_ascii_alphabetic());
+    alphabetic && !file && domain.split('.').all(|label| !label.is_empty())
 }
 
 /// True when `start` is in the user information of a URL
 /// (`postgres://user:pw@db.host`), whose host is no email domain.
 fn in_authority(bytes: &[u8], start: usize) -> bool {
     let window = &bytes[start.saturating_sub(256)..start];
-    for (index, byte) in window.iter().enumerate().rev() {
-        match byte {
-            b'/' => return window[..=index].ends_with(b"://"),
-            b'?' | b'#' | b'"' | b'\'' | b'<' | b'>' => return false,
-            byte if byte.is_ascii_whitespace() => return false,
-            _ => {}
-        }
-    }
-    false
+    // Only a `/` stop can end `://`, so any other stop gives false.
+    let stop = |b: &u8| b"/?#\"'<>".contains(b) || b.is_ascii_whitespace();
+    let at = window.iter().rposition(stop);
+    at.is_some_and(|at| window[..=at].ends_with(b"://"))
 }
 
 fn number(bytes: &[u8], at: usize) -> Option<Found> {
@@ -352,10 +343,8 @@ fn number(bytes: &[u8], at: usize) -> Option<Found> {
     } else {
         (north_american(bytes, at)?, Kind::Phone)
     };
-    ends_word(bytes, end).then_some(Found {
-        span: at..end,
-        kind,
-    })
+    let span = at..end;
+    ends_word(bytes, end).then_some(Found { span, kind })
 }
 
 fn digits(bytes: &[u8], at: usize) -> usize {
@@ -378,7 +367,7 @@ fn ssn(bytes: &[u8], at: usize) -> Option<usize> {
 
 /// An area code or exchange: `NXX` where N is 2 to 9.
 fn nxx(bytes: &[u8], at: usize) -> bool {
-    bytes.get(at).is_some_and(|b| (b'2'..=b'9').contains(b)) && digits(bytes, at) >= 3
+    bytes.get(at).is_some_and(|b| (b'2'..=b'9').contains(b)) && digits(bytes, at) == 3
 }
 
 fn separator(byte: Option<&u8>) -> Option<u8> {
@@ -389,24 +378,18 @@ fn separator(byte: Option<&u8>) -> Option<u8> {
 /// separator. Ten bare digits never match: IDs have that shape.
 fn north_american(bytes: &[u8], at: usize) -> Option<usize> {
     let mut p = at;
-    if bytes[p] == b'1' && separator(bytes.get(p + 1)).is_some() {
-        p += 2;
-    }
+    p += 2 * usize::from(bytes[p] == b'1' && separator(bytes.get(p + 1)).is_some());
     if bytes.get(p) == Some(&b'(') {
-        (nxx(bytes, p + 1) && digits(bytes, p + 1) == 3 && bytes.get(p + 4) == Some(&b')'))
-            .then_some(())?;
+        (nxx(bytes, p + 1) && bytes.get(p + 4) == Some(&b')')).then_some(())?;
         p += 5;
-        if bytes.get(p) == Some(&b' ') {
-            p += 1;
-        }
-        (nxx(bytes, p) && digits(bytes, p) == 3).then_some(())?;
+        p += usize::from(bytes.get(p) == Some(&b' '));
+        nxx(bytes, p).then_some(())?;
         separator(bytes.get(p + 3))?;
     } else {
-        (nxx(bytes, p) && digits(bytes, p) == 3).then_some(())?;
+        nxx(bytes, p).then_some(())?;
         let sep = separator(bytes.get(p + 3))?;
         p += 4;
-        let exchange = nxx(bytes, p) && digits(bytes, p) == 3;
-        (exchange && bytes.get(p + 3) == Some(&sep)).then_some(())?;
+        (nxx(bytes, p) && bytes.get(p + 3) == Some(&sep)).then_some(())?;
     }
     p += 4;
     (digits(bytes, p) == 4).then_some(p + 4)
@@ -425,10 +408,7 @@ fn e164(bytes: &[u8], at: usize) -> Option<usize> {
     }
     let (mut end, mut paren) = (at + count, false);
     loop {
-        let mut q = end;
-        if separator(bytes.get(q)).is_some() {
-            q += 1;
-        }
+        let q = end + usize::from(separator(bytes.get(end)).is_some());
         let open = bytes.get(q) == Some(&b'(') && !paren;
         let n = digits(bytes, q + usize::from(open));
         let close = !open || bytes.get(q + 1 + n) == Some(&b')');
@@ -450,8 +430,7 @@ fn url_coded(bytes: &[u8]) -> bool {
     memchr::memchr2_iter(b'%', b'+', bytes).any(|at| {
         let next = bytes.get(at + 1..).unwrap_or_default();
         if bytes[at] == b'+' {
-            let opens = |b: &u8| b.is_ascii_digit() || *b == b'(';
-            return next.first().is_some_and(opens);
+            return matches!(next.first(), Some(b'0'..=b'9' | b'('));
         }
         let code = |c: &[u8]| c[0] == b'2' && b"B089DE".contains(&c[1].to_ascii_uppercase());
         next.get(..2).is_some_and(code) || next.get(2).is_some_and(u8::is_ascii_digit)

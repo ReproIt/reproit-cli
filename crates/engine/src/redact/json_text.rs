@@ -8,7 +8,9 @@
 //! this: it skips values under `MIN_SCRUB_CHARS` (`Mug` in trial 11) and
 //! escapes.
 
-use reproit_record::effect::{CardField, card_field, is_person_field, is_secret_name};
+use reproit_record::effect::{
+    CardField, card_field, is_bare_name, is_person_field, is_secret_name, marks_person,
+};
 use reproit_record::limits::{JSON_TEXT_BYTES, JSON_TEXT_DEPTH};
 use serde_json::Value;
 
@@ -93,13 +95,15 @@ pub fn masked_text_matches(recorded: &str, live: &str) -> bool {
     !masks.is_empty() && live.get(at..) == Some(&recorded[from..])
 }
 
-/// What one object holds for a card expiry (decision 197).
+/// What one object holds for a card expiry (decision 197) and a bare name.
 #[derive(Default)]
 struct ObjectCard {
     /// A CVC name, or a card number name with a value.
     named: bool,
     scalars: Vec<std::ops::Range<usize>>,
-    expiry: Vec<usize>,
+    person: bool,
+    /// The start of each card expiry (false) and bare name (true) value.
+    again: Vec<(usize, bool)>,
 }
 
 struct Hidden {
@@ -218,32 +222,39 @@ impl<'a> Scanner<'a> {
             return Ok(());
         }
         // Each card expiry value, hidden only when the object holds a card,
-        // and the span of each scalar, read for a card only then.
+        // the span of each scalar, read for a card only then, and each bare
+        // name, hidden only when the object holds a person.
         let mut object = ObjectCard::default();
         loop {
             self.space();
             let key_start = self.at;
-            if self.peek() != Some(b'"') {
-                return Err(Stop);
-            }
+            (self.peek() == Some(b'"')).then_some(()).ok_or(Stop)?;
             self.string()?;
             let key = self.decoded(key_start).ok_or(Stop)?;
             let key = key.as_str().unwrap_or_default();
             self.space();
-            if !self.eat(b':') {
-                return Err(Stop);
-            }
+            self.eat(b':').then_some(()).ok_or(Stop)?;
             self.space();
             let start = self.at;
-            self.member(depth, secret, key)?;
-            if let Mode::Rules(names) = self.mode {
+            // A field rule or a person field hides the whole value (null
+            // stays), so nothing inside it is collected again.
+            let rules = matches!(self.mode, Mode::Rules(_));
+            let rule = matches!(self.mode, Mode::Rules(names) if names.iter().any(|n| n == key));
+            let field = rule || (rules && is_person_field(key));
+            if field {
+                self.hide_whole(depth)?;
+            } else {
+                self.value(depth, secret || (rules && is_secret_name(key)))?;
+            }
+            if rules {
                 let null = self.bytes.get(start..self.at) == Some(b"null");
+                object.person |= marks_person(key);
+                (object.again).extend((!field && is_bare_name(key)).then_some((start, true)));
                 match card_field(key) {
                     Some(CardField::Cvc) => object.named = true,
                     Some(CardField::Number) => object.named |= !null,
                     Some(CardField::Expiry) if !secret && !is_secret_name(key) => {
-                        let field = names.iter().any(|name| name == key);
-                        object.expiry.extend((!field).then_some(start));
+                        object.again.extend((!field).then_some((start, false)));
                     }
                     _ => {}
                 }
@@ -253,24 +264,14 @@ impl<'a> Scanner<'a> {
             }
             self.space();
             if self.eat(b'}') {
-                return self.hide_expiry(depth, object);
+                return self.finish(depth, object);
             }
-            if !self.eat(b',') {
-                return Err(Stop);
-            }
+            self.eat(b',').then_some(()).ok_or(Stop)?;
         }
     }
 
-    /// Reads the value of the member `key`. A field rule or a person field
-    /// hides the whole value (null stays), so nothing inside it is collected
-    /// again.
-    fn member(&mut self, depth: usize, secret: bool, key: &str) -> Result<(), Stop> {
-        let Mode::Rules(names) = self.mode else {
-            return self.value(depth, secret);
-        };
-        if !names.iter().any(|name| name == key) && !is_person_field(key) {
-            return self.value(depth, secret || is_secret_name(key));
-        }
+    /// Hides the value here as a field's whole value, unless it is null.
+    fn hide_whole(&mut self, depth: usize) -> Result<(), Stop> {
         self.space();
         let start = self.at;
         let mut inner = Scanner::new(self.bytes, Mode::Skip, start);
@@ -283,22 +284,26 @@ impl<'a> Scanner<'a> {
     }
 
     /// Reads each card expiry value of `object` again as secret when the
-    /// object holds a card (`holds_card`). That read replaces what the first
-    /// one hid.
-    fn hide_expiry(&mut self, depth: usize, object: ObjectCard) -> Result<(), Stop> {
+    /// object holds a card (`holds_card`), and each bare name as a field
+    /// when it holds a person. That read replaces what the first one hid.
+    fn finish(&mut self, depth: usize, object: ObjectCard) -> Result<(), Stop> {
         let value = |span: &std::ops::Range<usize>| {
             let text = std::str::from_utf8(self.bytes.get(span.clone())?).ok()?;
             serde_json::from_str::<Value>(text).ok()
         };
         let scalars = || object.scalars.iter().filter_map(value);
-        if object.expiry.is_empty() || !(object.named || scalars().any(|v| is_card_value(&v))) {
-            return Ok(());
-        }
-        for start in object.expiry {
+        let expiry = object.again.iter().any(|(_, bare)| !bare);
+        let card = expiry && (object.named || scalars().any(|v| is_card_value(&v)));
+        let again = |bare: &bool| if *bare { object.person } else { card };
+        for (start, bare) in object.again.into_iter().filter(|(_, bare)| again(bare)) {
             let mut inner = Scanner::new(self.bytes, self.mode, start);
-            inner.value(depth, true)?;
+            if bare {
+                inner.hide_whole(depth)?;
+            } else {
+                inner.value(depth, true)?;
+            }
             let end = inner.at;
-            self.hidden.retain(|h| h.start < start || h.start >= end);
+            (self.hidden).retain(|hidden| hidden.start < start || hidden.start >= end);
             self.hidden.append(&mut inner.hidden);
         }
         Ok(())
@@ -316,9 +321,7 @@ impl<'a> Scanner<'a> {
             if self.eat(b']') {
                 return Ok(());
             }
-            if !self.eat(b',') {
-                return Err(Stop);
-            }
+            self.eat(b',').then_some(()).ok_or(Stop)?;
         }
     }
 

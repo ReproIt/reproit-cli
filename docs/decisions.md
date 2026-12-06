@@ -5124,6 +5124,99 @@ for each.
       passed, 0 failed, 18 skipped (Docker and Unix-only). The first
       Windows TS run failed only because the VM disk was full.
     - Not run: the adoption trial, which is for the owner.
+
+234. **A bare name next to a person or in a table of people is masked
+    (trial 19).** Trial 19 sent a request body with `email`, `password`,
+    `token`, and `name`. The default rules masked the first three, but the
+    bare `name` stayed in clear in the capture. The tester had to add a
+    `$.name` rule. Decision 221 kept a bare `name` in clear, because a
+    product or a tag has one too.
+    - **The rule.** A bare name is `name`, `username`, or `display_name`, in
+      the forms that `is_person_field` reads (case and `-`, `_`, or `.` do
+      not matter, so `displayName` counts). It is masked as a subject, as a
+      person field is, in two places. First, in a JSON object, a form body,
+      a query, or the named parameters of one SQL statement that also holds
+      another person field: a key that `is_person_field` finds, or a key
+      that holds `email` or `phone` in any case (`userEmail`,
+      `phone_number`). Second, in the parameters and the result rows of an
+      SQL statement whose `FROM`, `INTO`, `UPDATE`, or `JOIN` names a table
+      of people: `user`, `customer`, `person`, `people`, `contact`,
+      `member`, `account`, `employee`, `patient`, or `student`, singular or
+      plural (`s`), in any case, also as `schema.table`. A bare name in any
+      other place stays in clear, so `{"name": "Widget", "sku": "W-1"}` and
+      a row of `products` keep their names. `username` is a person field
+      everywhere since decision 221, and this does not change.
+    - **Where it applies.** Every path that masks a person field: JSON keys
+      at any depth (request and response bodies, dependency results,
+      MongoDB commands, and the crypto JSON digest), form bodies and query
+      parameters, SQL parameters with a named column and MySQL `SET ?`
+      objects, SQL result rows, JSON text, and the journal. The result of
+      a driver error does not get the table rule: the Postgres error object
+      has a `name` key (decision 197, trial 14).
+    - **SQL that the reader cannot read.** The SQL reader gives up on a
+      comment, a dollar-quoted string, a MySQL string with `\` or `?` in
+      it, or more than 16 KiB of text. Such a statement counts as one on a table of people when its text holds one
+      of the table words anywhere. So the rule fails closed.
+    - **Journal.** A bare name has its own scan patterns: `display_name` in
+      its four forms, and `name` after `"`, `?`, `&`, `(`, `,`, a space, or
+      a backtick, as `zip` and `dob` have (they now also take the
+      backtick). A bare name alone does not make a parse. The record is
+      parsed only when it also holds `email` or `phone` in any case, or its
+      SQL text holds a table word. The record's own `name` key, after `t`
+      and `id` as both SDKs write it, is not a bare name. The words are
+      searched directly, not as scan patterns: a known secret with the same
+      text (a name `Student` has the subject form `student`) would lose its
+      own pattern. A database record with a `name` column or result schema
+      now also runs this word search, and parses when the words are there.
+    - **Subjects.** The mask is of the subject form, so
+      `remove --subject "jane doe"` finds the capture, and the scrub gives
+      the raw text in a response the same mask. A check over a masked name
+      gives `same`.
+    - **Changed tests.** Two tests of decision 221 had a bare `name` next to
+      a person field and expected it in clear. Now it is masked:
+      `trial_17_person_fields_are_masked_with_the_default_rules` and the
+      journal test count 3 subjects, not 2, and the form body of
+      `person_fields_are_masked_in_every_form` masks `name=Mug`.
+    - **Tests.** `bare_names_person_keys_and_person_tables_are_found_in_any_form`
+      (record). In `redact/tests/bare_names.rs`:
+      `trial_19_bare_name_is_masked_with_the_default_rules` (the trial 19
+      body, its MySQL `INSERT`, a row of `` `Users` ``, and a `SET ?` object
+      on `app.customer`, all masked as subjects),
+      `a_product_name_stays_raw` (a body, a `products` parameter and row,
+      and JSON text, with a name next to a `phone` key in the same text
+      masked), `a_check_over_a_masked_name_is_the_same` (compare gives
+      `same` for the echoed mask and for the live raw name), and
+      `bare_names_in_the_journal` (Rust and Node.js bodies, an `INSERT`
+      on `members`, and a row of `Persons` are masked, and the bench query,
+      a `tags` update, and a Node.js body with a product name keep the
+      fast path). `a_statement_on_a_table_of_people_is_found` in
+      `redact/sql.rs`. `sdk-ts/test/privacy.test.ts` now sends a `name` in
+      the login body and checks that the journal and the spool do not hold
+      it. On the DGX it passes, and with the engine before this change it
+      fails: the name is in the journal.
+    - **TypeScript.** The Node.js SDK sends its records and captures to the
+      same engine through N-API, so it needed no change.
+    - **Costs.** The journal of the 7 records of one `bench-fastify`
+      request, timed in a release build on the DGX (100,000 rounds each):
+      13.55 us before, 14.03 us after. Most of the 0.47 us is the database
+      record (1.04 us to 1.72 us): its row and its result schema hold
+      `name` keys, so it now runs the word search, and it stays on the fast
+      path. A begin record costs about 0.1 us more for the new patterns.
+      The Node.js CPU gate (the DGX, 10 rounds of 4,000 requests) gave 150,
+      152, and 130 us after, and 143, 138, and 132 us before, in pairs run
+      one after the other. The gate varies by about 10 us between runs, so
+      the microbenchmark is the measure of this change.
+    - **Size.** Core lines go from 20,940 to 20,958 of 21,000 (+18). Some
+      redaction code is shorter to pay for the rule (`pii.rs`, `shape.rs`,
+      `mask.rs`, `mask_match.rs`, `scrub.rs`, and `json_text.rs`), with no
+      change in what it does. The tests of `redact/journal.rs` moved to
+      `redact/journal/tests.rs`, so the file goes from 1,109 to 576 lines.
+    - **Where.** `crates/record/src/effect.rs` (`is_bare_name`,
+      `marks_person`, `beside_person`, `is_person_key`, `PERSON_TABLES`,
+      `is_person_table`), `crates/engine/src/redact.rs`
+      (`secret_strings`, `mask_params`, `mask_pairs`, `mask_named`),
+      `redact/sql.rs` (`on_person_table`), `redact/json_text.rs`, and
+      `redact/journal.rs` (`scan`, `holds_word`).
 235. **An error log makes a failure capture, and init adds the layer for it
     (trial 19).** The trial 19 app called `reproit::init!()` and then
     `tracing_subscriber::fmt().init()`. `init` added the layer only to a

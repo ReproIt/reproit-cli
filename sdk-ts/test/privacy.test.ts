@@ -18,6 +18,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const TOKEN = "tok-auth-9f8e7d6c";
 const EMAIL = "alice@corp.example";
 const PASSWORD = "hunter22-pw";
+// A bare name next to an email is masked with no rule (trial 19, decision 234).
+const NAME = "Zelda Quartz";
 const ENV_SECRET = "env-api-5ecret-42";
 const RULES = '[redact]\nfields = ["$.email", "$.password"]\n';
 // An outbound call's secrets, new to the journal: the app sends the first
@@ -52,7 +54,7 @@ function login(port: number, fail: boolean): Promise<Response> {
   return fetch(`http://127.0.0.1:${port}/login`, {
     method: "POST",
     headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
-    body: JSON.stringify({ email: EMAIL, password: PASSWORD, fail }),
+    body: JSON.stringify({ email: EMAIL, password: PASSWORD, name: NAME, fail }),
   });
 }
 
@@ -123,7 +125,7 @@ void test("the journal and the spool hold no secret", async () => {
     if (name.endsWith(".journal")) assert.ok(!bytes.toString("latin1").includes("POST /login"), "the journal is sealed");
     const text = bytes.toString("latin1") + opened + journaled;
     const keyDigest = createHash("sha256").update(ENV_SECRET).digest("hex");
-    const secrets = [TOKEN, EMAIL, PASSWORD, ENV_SECRET, keyDigest, ...OUTBOUND_SECRETS, ...UPSTREAM_SECRETS];
+    const secrets = [TOKEN, EMAIL, PASSWORD, NAME, ENV_SECRET, keyDigest, ...OUTBOUND_SECRETS, ...UPSTREAM_SECRETS];
     for (const secret of secrets) assert.ok(!text.includes(secret), `${secret} in ${name}`);
     if (name.endsWith(".journal")) assert.ok(text.includes("POST /login") && text.includes("redacted-"), "the requests are journaled");
   }
