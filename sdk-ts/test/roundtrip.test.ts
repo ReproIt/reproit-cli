@@ -95,9 +95,10 @@ async function recordThenReplay(framework: string): Promise<void> {
 }
 
 /** The request bodies of decision 219: a long float and a decimal whose
- * whole part passes the card rule, and the cards that must stay masked. */
+ * whole part passes the card rule, and the cards that must stay masked. The
+ * CSV row has its own card, so no other form masks it (decision 220). */
 const priceBody = '{"rate":0.24285714285714285,"quantity":70,"big":"4111111111111111.5"}';
-const cardsBody = '{"spaced":"4111 1111 1111 1111","dashed":"4111-1111-1111-1111","quoted":"4111111111111111"}';
+const cardsBody = '{"spaced":"4111 1111 1111 1111","dashed":"4111-1111-1111-1111","quoted":"4111111111111111","csv":"5555555555554444,123"}';
 
 /** The rate and the decimal stay raw in the request and in the text body,
  * so the replayed price is the same, and each card form is masked. */
@@ -113,7 +114,7 @@ function numbersRawAndCardsMasked(opened: string[]): void {
     assert.ok(price.includes(raw), `${raw} changed: ${price}`);
   }
   const cards = route("POST /cards");
-  for (const card of ["4111 1111", "4111-1111", "4111111111111111"]) assert.ok(!cards.includes(card), `${card} leaked: ${cards}`);
+  for (const card of ["4111 1111", "4111-1111", "4111111111111111", "5555555555554444"]) assert.ok(!cards.includes(card), `${card} leaked: ${cards}`);
 }
 
 /** The recorded bytes of each random result in a capture, as hex. */
