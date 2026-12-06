@@ -4790,8 +4790,9 @@ for each.
     app could not be proven.
     - **The rule.** `Call::runs_seeded` is true for `mongodb`. A seeded
       replay of a capture with a MongoDB call also starts a temporary
-      MongoDB: `mongo:8` through Docker or Podman, else `mongod` and
-      `mongosh` from `[seeded] mongodb` or `REPROIT_SEEDED_MONGODB_BIN`. It
+      MongoDB: `mongo:8` (or `mongo:7`, see the note below) through Docker
+      or Podman, else `mongod` and `mongosh` from `[seeded] mongodb` or
+      `REPROIT_SEEDED_MONGODB_BIN`. It
       is the one node of a replica set (`rs`), as a hosted MongoDB is, so
       transactions run. On Linux the container has no network and listens
       on a Unix socket in a mounted directory. On macOS it publishes a
@@ -4887,3 +4888,19 @@ for each.
       A first run found that a replica set reply has `electionId` and
       `opTime`, so its `$keys` differ from a standalone reply: the compare
       now leaves out `$keys` of the reply too.
+    - **Note (macOS, after the merge).** On the Mac, Docker Desktop runs
+      Linux 7.0.12, and `mongo:8` (8.0 and later) refuses to start on Linux
+      6.19 to 7.0.13 (SERVER-121912). Its container ended at once, `--rm`
+      removed its log, and the CLI waited 60 s and said only that MongoDB
+      did not start. On the DGX (Linux 7.0.0-1019-nvidia) the same image
+      started, so the DGX run did not show this. Now the CLI tries
+      `mongo:8`, then `mongo:7`. A server that ends before it is ready
+      gives way to the next image, and the error names the fatal log line
+      of each image. The container has no `--rm`, so its log stays
+      readable, and the CLI removes it. The CLI reads the published port
+      on macOS only after the server is ready, because a container that
+      ended has none. Tests:
+      `the_fatal_message_of_a_mongod_log_is_found` and
+      `a_container_server_starts_on_this_machine` (with Docker) in
+      `crates/cli/src/seeded/mongodb/tests.rs`, and
+      `sdk-ts/test/mongodb.test.ts` on the Mac.

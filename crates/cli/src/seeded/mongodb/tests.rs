@@ -81,3 +81,42 @@ fn the_machine_directory_must_be_absolute() {
         .unwrap();
     assert!(error.to_string().starts_with(ENV_MONGODB_BIN), "{error}");
 }
+
+/// Trial 18: on Docker Desktop for macOS (Linux 7.0.12), `mongo:8` ends at
+/// once with this fatal line, and seeded replay waited 60 s for nothing.
+#[test]
+fn the_fatal_message_of_a_mongod_log_is_found() {
+    let message = "MongoDB cannot start: Linux kernel versions 6.19.0 through 7.0.13 have a \
+                   known incompatibility with this version of MongoDB.";
+    let log = format!(
+        "not json\n{}\n{}\n",
+        json!({"s": "I", "msg": "starting"}),
+        json!({"s": "F", "c": "CONTROL", "msg": message})
+    );
+    assert_eq!(fatal(&log).as_deref(), Some(message));
+    assert_eq!(fatal("{\"s\": \"I\", \"msg\": \"ok\"}"), None);
+}
+
+/// With Docker, a container server becomes the primary on this machine:
+/// the next image when the first one ends at once.
+#[test]
+fn a_container_server_starts_on_this_machine() {
+    let docker = Command::new("docker").args(["info"]).output();
+    if !docker.is_ok_and(|out| out.status.success()) {
+        eprintln!("skipped: Docker does not run");
+        return;
+    }
+    let mongo = Mongo::start(&capture(), &config::Seeded::default(), None, true);
+    let mongo = mongo.unwrap().unwrap();
+    mongo.reset().unwrap();
+    mongo.seed().unwrap();
+    mongo.alive().unwrap();
+    // Docker Desktop: the port of the image that started.
+    if !cfg!(target_os = "linux") {
+        assert!(
+            mongo.url().starts_with("mongodb://127.0.0.1:"),
+            "{}",
+            mongo.url()
+        );
+    }
+}
