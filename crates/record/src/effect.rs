@@ -58,6 +58,67 @@ pub fn is_secret_name(name: &str) -> bool {
         && !compact.ends_with("type")
 }
 
+/// Person field names (decision 221), with `_` where a name can have a
+/// separator, as in `SECRET_WORDS`.
+pub const PERSON_FIELDS: &[&str] = &[
+    "first_name",
+    "last_name",
+    "middle_name",
+    "full_name",
+    "given_name",
+    "family_name",
+    "surname",
+    "address_line1",
+    "address_line2",
+    "address_line3",
+    "postal_code",
+    "zip",
+    "zip_code",
+    "post_code",
+    "dob",
+    "birth_date",
+    "date_of_birth",
+];
+
+/// `<person>_name` is a person's name for each of these words.
+pub const PERSON_WORDS: &[&str] = &[
+    "customer",
+    "contact",
+    "recipient",
+    "holder",
+    "cardholder",
+    "billing",
+    "shipping",
+    "user",
+    "person",
+    "patient",
+    "employee",
+];
+
+/// A name that ends in one of these words is a person field, except an
+/// email address, which the email rule masks.
+pub const PERSON_ENDS: &[&str] = &["address", "street"];
+
+/// A JSON key, form field, or column that holds a person's name, address, or
+/// birth date (decision 221), in any case, with or without `-`, `_`, or `.`:
+/// a `PERSON_FIELDS` name, `<person>_name`, or a name that ends in a
+/// `PERSON_ENDS` word. A bare `name` or `city` is not. The check compares
+/// bytes in place, with no allocation: redaction asks about every key.
+pub fn is_person_field(name: &str) -> bool {
+    let compact = || {
+        (name.bytes().filter(|b| !matches!(b, b'-' | b'_' | b'.'))).map(|b| b.to_ascii_lowercase())
+    };
+    let ends = |word: &str| {
+        let mut back = compact().rev();
+        word.bytes().rev().all(|b| back.next() == Some(b))
+    };
+    let is = |word: &&str| compact().eq(word.bytes().filter(|b| *b != b'_'));
+    let person = |word: &&str| compact().eq(word.bytes().chain(*b"name"));
+    (PERSON_ENDS.iter().any(|word| ends(word)) && !ends("emailaddress"))
+        || PERSON_FIELDS.iter().any(is)
+        || (ends("name") && PERSON_WORDS.iter().any(person))
+}
+
 /// A card field by its name (decision 197). A CVC is always secret. An
 /// expiry is secret only in a JSON object, query, or form body that also
 /// holds a card number or a CVC, so a JWT `exp` claim and `cache_expiry`
@@ -523,6 +584,54 @@ mod tests {
             "description",
         ] {
             assert!(!is_secret_name(name), "{name}");
+        }
+    }
+
+    /// Regression (trial 17): a customer name and a shipping address were
+    /// clear with the default rules (decision 221).
+    #[test]
+    fn person_fields_are_found_in_any_case_and_form() {
+        for name in [
+            "customer_name",
+            "customerName",
+            "Customer-Name",
+            "CUSTOMER.NAME",
+            "first_name",
+            "lastName",
+            "surname",
+            "cardholder_name",
+            "user_name",
+            "username",
+            "shipping_address",
+            "address",
+            "ip_address",
+            "street",
+            "billingStreet",
+            "address_line2",
+            "postal_code",
+            "zip",
+            "ZipCode",
+            "postcode",
+            "dob",
+            "date_of_birth",
+            "birthDate",
+        ] {
+            assert!(is_person_field(name), "{name}");
+        }
+        for name in [
+            "name",
+            "city",
+            "product_name",
+            "email_address",
+            "emailAddress",
+            "address_type",
+            "zipper",
+            "streets",
+            "hostname",
+            "company_name",
+            "",
+        ] {
+            assert!(!is_person_field(name), "{name}");
         }
     }
 

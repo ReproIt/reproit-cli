@@ -9,7 +9,9 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use reproit_record::config::{JsonPath, Redact};
-use reproit_record::effect::{SECRET_HEADERS, SECRET_WORDS};
+use reproit_record::effect::{
+    PERSON_ENDS, PERSON_FIELDS, PERSON_WORDS, SECRET_HEADERS, SECRET_WORDS,
+};
 use reproit_record::limits::JOURNAL_SECRETS;
 use reproit_record::{Call, digest};
 use serde_json::Value;
@@ -192,6 +194,24 @@ impl Journaled {
                 patterns.insert(format!("{start}{word}{end}"), Found::Name);
             }
         }
+        for word in person_words() {
+            if word.len() >= 4 {
+                patterns.insert(word, Found::Name);
+                continue;
+            }
+            // `zip` and `dob` as a key's start, a query name, or an SQL
+            // column. Not `zip"`, which every `gzip` header value holds.
+            for (start, end) in [
+                ("\"", ""),
+                ("?", "="),
+                ("&", "="),
+                ("(", ""),
+                (",", ""),
+                (" ", ""),
+            ] {
+                patterns.insert(format!("{start}{word}{end}"), Found::Name);
+            }
+        }
         Journaled {
             patterns,
             secrets: HashMap::new(),
@@ -369,6 +389,15 @@ impl Journaled {
         self.secrets
             .insert(text.to_owned(), Known { env_only, mask });
     }
+}
+
+/// Each person field name (decision 221) with `_`, `-`, `.`, or nothing
+/// between its parts, as `is_person_field` reads it.
+fn person_words() -> impl Iterator<Item = String> {
+    let names = PERSON_WORDS.iter().map(|word| format!("{word}_name"));
+    let words = PERSON_FIELDS.iter().map(|w| (*w).to_owned()).chain(names);
+    let forms = words.flat_map(|w| ["_", "-", ".", ""].map(|by| w.replace('_', by)));
+    forms.chain(PERSON_ENDS.iter().map(|word| (*word).to_owned()))
 }
 
 /// The recorder's own fields of an end, fatal, or incomplete record. A time

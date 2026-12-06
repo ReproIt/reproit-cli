@@ -109,6 +109,18 @@ async fn cards(axum::Json(body): axum::Json<Value>) -> String {
     )
 }
 
+/// Echoes the order of trial 17: the replayed app gets the masked name and
+/// address, and answers with the masks that the capture holds (decision 221).
+async fn order(axum::Json(body): axum::Json<Value>) -> String {
+    let field = |name: &str| body[name].as_str().unwrap_or_default().to_owned();
+    format!(
+        "order of {} for {} to {}",
+        field("product_name"),
+        field("customer_name"),
+        field("shipping_address")
+    )
+}
+
 async fn boom() -> &'static str {
     let _ = reproit::rand::u64();
     panic!("boom")
@@ -176,6 +188,7 @@ fn app() {
             .route("/events", get(events))
             .route("/price", post(price))
             .route("/cards", post(cards))
+            .route("/order", post(order))
             .layer(tower_http::catch_panic::CatchPanicLayer::new())
             .layer(reproit::Layer::new());
         let port: u16 = std::env::var("ROUNDTRIP_PORT").map_or(0, |port| port.parse().unwrap());
@@ -314,7 +327,8 @@ fn record_then_replay() {
     assert_eq!(get_status(port, "/logged"), 200);
     assert_eq!(post_status(port, "/price", PRICE_BODY), 200);
     assert_eq!(post_status(port, "/cards", CARDS_BODY), 200);
-    let captures = wait_for_captures(dir.path(), 6);
+    assert_eq!(post_status(port, "/order", ORDER_BODY), 200);
+    let captures = wait_for_captures(dir.path(), 7);
     let _ = app.kill();
     let _ = app.wait();
 
@@ -324,6 +338,7 @@ fn record_then_replay() {
         .collect();
     assert!(!text.contains("s3cret-value"), "environment value leaked");
     numbers_raw_and_cards_masked(&captures);
+    person_fields_masked(&captures);
     for capture in &captures {
         let end = replay(dir.path(), capture, false);
         let verdict = compare(capture, &end, &[]).verdict;
@@ -405,6 +420,21 @@ fn record_then_replay() {
 /// whole part passes the card rule, and the cards that must stay masked.
 const PRICE_BODY: &str = r#"{"rate":0.24285714285714285,"quantity":70,"big":"4111111111111111.5"}"#;
 const CARDS_BODY: &str = r#"{"spaced":"4111 1111 1111 1111","dashed":"4111-1111-1111-1111","quoted":"4111111111111111"}"#;
+
+/// The order body of trial 17 (decision 221).
+const ORDER_BODY: &str =
+    r#"{"customer_name":"Jane  Doe","shipping_address":"1 Main St","product_name":"Blue Mug"}"#;
+
+/// The name and the address of the order are masked with no `[redact]`
+/// rule, also where the answer echoes them, and the product name is raw.
+fn person_fields_masked(captures: &[Capture]) {
+    let order = captures.iter().find(|c| c.target.name == "POST /order");
+    let order = serde_json::to_string(order.unwrap()).unwrap();
+    for raw in ["Jane", "Main St"] {
+        assert!(!order.contains(raw), "{raw} leaked: {order}");
+    }
+    assert!(order.contains("order of Blue Mug for redacted-"), "{order}");
+}
 
 /// The rate and the decimal stay raw in the request and in the text body,
 /// so the replayed price is the same, and each card form is masked.

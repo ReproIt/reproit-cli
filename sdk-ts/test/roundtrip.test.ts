@@ -54,7 +54,7 @@ async function recordThenReplay(framework: string): Promise<void> {
       try {
         statuses = [];
         for (const path of ["/work", "/boom", "/check"]) statuses.push((await fetch(`http://127.0.0.1:${port}${path}`)).status);
-        for (const [path, body] of [["/price", priceBody], ["/cards", cardsBody]] as const) {
+        for (const [path, body] of [["/price", priceBody], ["/cards", cardsBody], ["/order", orderBody]] as const) {
           const headers = { "content-type": "application/json" };
           statuses.push((await fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", headers, body })).status);
         }
@@ -64,14 +64,15 @@ async function recordThenReplay(framework: string): Promise<void> {
       }
     }
     console.log(`${framework}: the app answered after ${(performance.now() - started).toFixed(0)} ms`);
-    assert.deepEqual(statuses, [200, 500, 200, 200, 200], `app exit code ${child.exitCode}`);
-    const ids = await waitForCaptures(dir, 5);
+    assert.deepEqual(statuses, [200, 500, 200, 200, 200, 200], `app exit code ${child.exitCode}`);
+    const ids = await waitForCaptures(dir, 6);
     const opened = await Promise.all(ids.map((id) => readCapture(join(dir, ".reproit", "captures", `${id}.json`))));
     const stored = opened.join("");
     assert.ok(!stored.includes("fixture-secret-value"), "an environment value leaked");
     assert.ok(!stored.includes("fixture-db-password"), "a database password leaked");
     assert.ok(stored.includes('"0.08"') && stored.includes('"priceCents":1080'), "TAX_RATE is not raw");
     numbersRawAndCardsMasked(opened);
+    personFieldsMasked(opened);
     const checking = performance.now();
     const result = spawnSync(cli, ["check", "--json", ...ids], { cwd: dir, encoding: "utf8" });
     console.log(`${framework}: check took ${(performance.now() - checking).toFixed(0)} ms`);
@@ -80,8 +81,9 @@ async function recordThenReplay(framework: string): Promise<void> {
       const want = verdict.label === "failure" ? "still_fails" : "same";
       assert.equal(verdict.verdict, want, `${verdict.route}: ${verdict.detail}`);
     }
-    assert.equal(verdicts.length, 5);
+    assert.equal(verdicts.length, 6);
     if (framework === "express") {
+      keepOrder(dir, ids, opened);
       const work = await keepWithFreshRandom(dir, ids);
       await portWithFreshRandom(dir, work);
       newEnvReadDiverges(dir, ids, app);
@@ -114,6 +116,37 @@ function numbersRawAndCardsMasked(opened: string[]): void {
   }
   const cards = route("POST /cards");
   for (const card of ["4111 1111", "4111-1111", "4111111111111111"]) assert.ok(!cards.includes(card), `${card} leaked: ${cards}`);
+}
+
+/** The order body of trial 17 (decision 221). */
+const orderBody = '{"customer_name":"Jane  Doe","shipping_address":"1 Main St","product_name":"Blue Mug"}';
+
+function captureOf(opened: string[], name: string): string {
+  const found = opened.find((each) => (JSON.parse(each) as { target: { name: string } }).target.name === name);
+  assert.ok(found, `no capture of ${name}`);
+  return found;
+}
+
+/** With no `[redact]` rule the customer name and the shipping address are
+ * masked, also where the answer echoes them, and the product name is raw. */
+function personFieldsMasked(opened: string[]): void {
+  const order = captureOf(opened, "POST /order");
+  for (const raw of ["Jane", "Main St"]) assert.ok(!order.includes(raw), `${raw} leaked: ${order}`);
+  assert.match(order, /order of Blue Mug for redacted-[0-9a-f]{32} to redacted-[0-9a-f]{32}/);
+}
+
+/** A kept check of the order replays as `same`: replay sends the masked name,
+ * and the app answers with the mask that the check holds. */
+function keepOrder(dir: string, ids: string[], opened: string[]): void {
+  const order = captureOf(opened, "POST /order");
+  const { id } = JSON.parse(order) as { id: string };
+  assert.ok(ids.includes(id), `${id} is not in ${ids.join(" ")}`);
+  const kept = spawnSync(cli, ["keep", id], { cwd: dir, encoding: "utf8" });
+  assert.equal(kept.status, 0, kept.stderr);
+  const text = readFileSync(join(dir, "reproit", "kept", `${id}.json`), "utf8");
+  for (const raw of ["Jane", "Main St"]) assert.ok(!text.includes(raw), `the kept check holds ${raw}`);
+  const check = spawnSync(cli, ["check", "--json", id], { cwd: dir, encoding: "utf8" });
+  assert.equal((JSON.parse(check.stdout) as { verdict: string }[])[0]?.verdict, "same", check.stderr);
 }
 
 /** The recorded bytes of each random result in a capture, as hex. */

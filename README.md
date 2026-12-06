@@ -266,8 +266,10 @@ URL passwords, signed
 tokens, password hashes, and in any text, also URL-encoded: emails, phone
 numbers, US Social Security numbers, and card numbers (13 to 19 digits that
 pass the Luhn check, so about 1 in 10 long IDs is masked too). The same value
-gets the same mask everywhere, so replay still matches. A name or an address
-stays in clear: add a `[redact] fields` rule for it. `keep` refuses a check
+gets the same mask everywhere, so replay still matches. Person fields are
+masked too: names (`first_name`, `customer_name`), addresses
+(`shipping_address`, `zip`), and birth dates (`dob`). Add a
+`[redact] fields` rule for other personal data. `keep` refuses a check
 that still holds an email, a card, a token, or a key, and lists each stored
 field for your review.
 
@@ -279,8 +281,9 @@ captures at startup. Keys and sink access: [docs/security.md](docs/security.md).
 `reproit remove <id> --reason <text>` deletes a kept check.
 `reproit remove --subject alice@corp.io --dry-run` lists every capture and
 kept check that holds a person's masked value, and without `--dry-run`
-deletes them. The value can be a `[redact] fields` value, an email, or a
-phone number in any format, such as `+1 212 555 0199` or `(212) 555-0199`.
+deletes them. The value can be a `[redact] fields` value, a person field
+value in any case, an email, or a phone number in any format, such as
+`+1 212 555 0199` or `(212) 555-0199`.
 It needs the server's `REPROIT_REDACT_KEY`.
 
 ## Limits

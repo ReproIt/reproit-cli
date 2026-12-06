@@ -40,6 +40,12 @@ function cards(body: { spaced?: string; dashed?: string; quoted?: string }): str
   return `cards ${body.spaced} ${body.dashed} "${body.quoted}"`;
 }
 
+/** Echoes the order of trial 17: replay sends the masked name and address,
+ * and the answer holds the masks that the capture holds (decision 221). */
+function order(body: { customer_name?: string; shipping_address?: string; product_name?: string }): string {
+  return `order of ${body.product_name} for ${body.customer_name} to ${body.shipping_address}`;
+}
+
 /** A request that is still in flight when a crash test kills the app. */
 async function hang(): Promise<Record<string, unknown>> {
   await new Promise((resolve) => setTimeout(resolve, 60_000));
@@ -75,6 +81,7 @@ if (process.argv[2] === "fastify") {
   app.post("/echo", (request) => request.body);
   app.post("/price", (request, reply) => reply.type("text/plain").send(price(request.body as object)));
   app.post("/cards", (request, reply) => reply.type("text/plain").send(cards(request.body as object)));
+  app.post("/order", (request, reply) => reply.type("text/plain").send(order(request.body as object)));
   await app.listen({ port, host: "127.0.0.1" });
 } else {
   const app = express();
@@ -104,6 +111,9 @@ if (process.argv[2] === "fastify") {
   });
   app.post("/cards", (req, res) => {
     res.type("text/plain").send(cards(req.body as object));
+  });
+  app.post("/order", (req, res) => {
+    res.type("text/plain").send(order(req.body as object));
   });
   app.listen(port, "127.0.0.1");
 }

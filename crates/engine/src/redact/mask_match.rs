@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use serde_json::Value;
 
 use super::json_text::masked_text_matches;
-use super::{Redactor, is_masked, pii};
+use super::{Redactor, is_masked, pii, subject_form};
 
 /// Deeper values are not read for masks. It is the nesting limit of
 /// `serde_json`, so a value that came in as JSON is read in full.
@@ -29,7 +29,9 @@ pub fn matches_mask(recorded: &Value, live: &Value, masker: Option<&Redactor>) -
         },
         Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => return false,
     };
-    masker.is_none_or(|masker| masker.mask(&text) == mask)
+    // A subject's mask is of its subject form (decision 221).
+    let masks = |masker: &Redactor| [masker.mask(&text), masker.mask(&subject_form(&text))];
+    masker.is_none_or(|masker| masks(masker).iter().any(|made| made == mask))
 }
 
 /// `live` with the recorded value at each place where `recorded` holds a
@@ -123,6 +125,18 @@ mod tests {
             assert!(!matches_mask(&mask, &live, None), "{live}");
         }
         assert!(!matches_mask(&json!(STAMP), &json!(STAMP), None));
+    }
+
+    /// A subject is masked in its subject form (decision 221), so the raw
+    /// name that the app makes again matches the mask.
+    #[test]
+    fn a_subject_mask_matches_its_raw_text() {
+        let masker = keyed();
+        let mask = json!(masker.mask("jane doe"));
+        for live in ["jane doe", "Jane  Doe", " JANE DOE "] {
+            assert!(matches_mask(&mask, &json!(live), Some(&masker)), "{live}");
+        }
+        assert!(!matches_mask(&mask, &json!("Jane Roe"), Some(&masker)));
     }
 
     #[test]

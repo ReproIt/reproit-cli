@@ -6,7 +6,7 @@
 
 use std::process::ExitCode;
 
-use reproit_engine::redact::{Redactor, deployment_key, mask_hex};
+use reproit_engine::redact::{Redactor, deployment_key, mask_hex, subject_form};
 use reproit_record::limits::SUBJECT_CAPTURES;
 use serde::Serialize;
 
@@ -133,11 +133,21 @@ pub fn remove_subject(
     limit: usize,
     sealed: &mut Keys,
 ) -> Result<SubjectReport, CliError> {
-    let mask = (!value.trim().is_empty()).then(|| redactor.mask(value));
-    let hex = mask.as_deref().and_then(mask_hex).map(str::to_owned);
-    let hex = hex.ok_or_else(|| CliError::Usage("--subject is empty".into()))?;
+    if value.trim().is_empty() {
+        return Err(CliError::Usage("--subject is empty".into()));
+    }
+    // A subject is masked in its subject form (decision 221). Captures from
+    // before that hold the mask of the value as it was.
+    let mut hexes: Vec<String> = [value.to_owned(), subject_form(value)]
+        .iter()
+        .filter_map(|text| mask_hex(&redactor.mask(text)).map(str::to_owned))
+        .collect();
+    hexes.dedup();
     let store = project.store()?;
-    let index = store.list(&format!("subjects/{hex}/"))?;
+    let mut index = Vec::new();
+    for hex in &hexes {
+        index.extend(store.list(&format!("subjects/{hex}/"))?);
+    }
     if index.len() > limit {
         let message = format!("{} captures hold the subject, above {limit}", index.len());
         return Err(CliError::Usage(message));
@@ -151,16 +161,18 @@ pub fn remove_subject(
             if !dry_run {
                 sink::delete_capture(&store, &key, &sealed.open(&bytes, &key)?)?;
             }
-            removed.push(key);
+            if !removed.contains(&key) {
+                removed.push(key);
+            }
         }
         if !dry_run {
             store.delete(&entry)?;
         }
     }
-    let needle = format!("redacted-{hex}");
+    let needles: Vec<String> = hexes.iter().map(|hex| format!("redacted-{hex}")).collect();
     for path in sink::kept_paths(project)? {
         let text = std::fs::read_to_string(&path).map_err(|e| CliError::io(path.display(), &e))?;
-        if text.contains(&needle) {
+        if needles.iter().any(|needle| text.contains(needle)) {
             if !dry_run {
                 std::fs::remove_file(&path).map_err(|e| CliError::io(path.display(), &e))?;
             }

@@ -1,13 +1,14 @@
-//! Field rules and secret names inside JSON text (decision 180): a row
-//! cached with `JSON.stringify`, a JSON body sent as text, a JSON parameter.
-//! The app gets the recorded bytes back, and its own writer decides the key
-//! order, spacing, and escapes (decision 153), so only the bytes of each
-//! hidden value change, to the mask as a JSON string. A mask holds only
-//! ASCII letters, digits, and `-.@:/$+=`, which no JSON writer escapes. A
-//! rule applies by its last name at any depth. The scrub cannot do this: it
-//! skips values under `MIN_SCRUB_CHARS` (`Mug` in trial 11) and escapes.
+//! Field rules, secret names, and person fields inside JSON text (decision
+//! 180): a row cached with `JSON.stringify`, a JSON body sent as text, a JSON
+//! parameter. The app gets the recorded bytes back, and its own writer
+//! decides the key order, spacing, and escapes (decision 153), so only the
+//! bytes of each hidden value change, to the mask as a JSON string. A mask
+//! holds only ASCII letters, digits, and `-.@:/$+=`, which no JSON writer
+//! escapes. A rule applies by its last name at any depth. The scrub cannot do
+//! this: it skips values under `MIN_SCRUB_CHARS` (`Mug` in trial 11) and
+//! escapes.
 
-use reproit_record::effect::{CardField, card_field, is_secret_name};
+use reproit_record::effect::{CardField, card_field, is_person_field, is_secret_name};
 use reproit_record::limits::{JSON_TEXT_BYTES, JSON_TEXT_DEPTH};
 use serde_json::Value;
 
@@ -105,7 +106,7 @@ struct Hidden {
     start: usize,
     end: usize,
     value: Value,
-    /// A field rule hid it, not a secret name.
+    /// A field rule or a person field hid it, not a secret name.
     field: bool,
 }
 
@@ -260,13 +261,14 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// Reads the value of the member `key`. A field rule hides the whole
-    /// value (null stays), so nothing inside it is collected again.
+    /// Reads the value of the member `key`. A field rule or a person field
+    /// hides the whole value (null stays), so nothing inside it is collected
+    /// again.
     fn member(&mut self, depth: usize, secret: bool, key: &str) -> Result<(), Stop> {
         let Mode::Rules(names) = self.mode else {
             return self.value(depth, secret);
         };
-        if !names.iter().any(|name| name == key) {
+        if !names.iter().any(|name| name == key) && !is_person_field(key) {
             return self.value(depth, secret || is_secret_name(key));
         }
         self.space();
@@ -615,7 +617,8 @@ mod tests {
         let record = record.to_string();
         let written = redactor.journal(record.as_bytes(), false);
         let written = String::from_utf8(written.unwrap().into_owned()).unwrap();
-        let mask = redactor.mask("Mug");
+        // A field rule's value is a subject, masked in its subject form.
+        let mask = redactor.mask("mug");
         let expected = format!(r#"{{\"id\":1,\"name\":\"{mask}\"}}"#);
         assert!(written.contains(&expected), "{written}");
     }
