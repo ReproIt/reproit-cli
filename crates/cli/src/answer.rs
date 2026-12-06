@@ -340,7 +340,7 @@ mod tests {
                 "input": {}, "effects": effects, "outcome": outcome})
         };
         let target = operation("h1", "task", json!([env]));
-        let capture = serde_json::from_value(json!({"id": "f-1", "label": "failure",
+        let capture = serde_json::from_value(json!({"format": 1, "id": "f-1", "label": "failure",
             "revision": "abcdef0", "runtime": "test", "sdk_version": "0", "request_id": null,
             "captured_at_ms": 0, "replayability": {"state": "complete"},
             "startup": operation("startup", "startup", json!([])), "prefix": [],

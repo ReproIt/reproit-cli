@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-use crate::capture::{Capture, Replayability};
+use crate::capture::{Capture, FORMAT, Replayability, newer_format};
 use crate::limits::{
     BODY_BYTES, CAPTURE_BYTES, CHILD_OPERATIONS, EFFECTS_PER_OPERATION, PREFIX_OPERATIONS,
     SUBJECTS_PER_CAPTURE, TEXT_CHARS,
@@ -21,6 +21,8 @@ pub enum DecodeError {
     Format(#[from] serde_json::Error),
     #[error("capture is not valid: {0}")]
     Invalid(String),
+    #[error("{}", newer_format("capture", *found))]
+    Newer { found: u64 },
 }
 
 /// `sha256:<hex>` of `bytes`.
@@ -78,9 +80,28 @@ pub fn encode_capture(capture: &Capture) -> Result<Vec<u8>, DecodeError> {
 /// Parses and validates a capture from untrusted bytes.
 pub fn decode_capture(bytes: &[u8]) -> Result<Capture, DecodeError> {
     check_size(bytes.len())?;
+    check_format(bytes)?;
     let capture: Capture = serde_json::from_slice(bytes)?;
     validate(&capture)?;
     Ok(capture)
+}
+
+/// Reads the format before the rest, so a newer capture with fields this build
+/// does not know gives the upgrade error, not a schema error.
+fn check_format(bytes: &[u8]) -> Result<(), DecodeError> {
+    #[derive(serde::Deserialize)]
+    struct Head {
+        format: Option<Value>,
+    }
+    let Head { format } = serde_json::from_slice(bytes)?;
+    let format = format.ok_or_else(|| DecodeError::Invalid("it has no format field".into()))?;
+    match format.as_u64() {
+        Some(found) if found > u64::from(FORMAT) => Err(DecodeError::Newer { found }),
+        Some(1..) => Ok(()),
+        _ => Err(DecodeError::Invalid(format!(
+            "format {format} is not a format version"
+        ))),
+    }
 }
 
 /// Checks every rule that the types alone cannot hold.
@@ -176,7 +197,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::body::Body;
-    use crate::capture::{CaptureId, Label, Revision};
+    use crate::capture::{CaptureId, Format, Label, Revision};
     use crate::effect::{Call, Effect, System};
     use crate::operation::OperationId;
     use crate::outcome::Outcome;
@@ -210,6 +231,7 @@ pub(crate) mod tests {
             json!({"rows": []}),
         );
         Capture {
+            format: Format::CURRENT,
             id: CaptureId::try_from("c1".to_owned()).unwrap(),
             label: Label::Success,
             revision: Revision::try_from("abcdef0".to_owned()).unwrap(),
@@ -270,6 +292,46 @@ pub(crate) mod tests {
         capture.subjects = vec![];
         capture.mask_key = Some("key".into());
         assert!(encode_capture(&capture).is_err());
+    }
+
+    #[test]
+    fn format_one_reads_and_is_written() {
+        let bytes = encode_capture(&sample_capture()).unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["format"], json!(1));
+        assert_eq!(decode_capture(&bytes).unwrap().format.get(), FORMAT);
+    }
+
+    #[test]
+    fn newer_format_gives_the_upgrade_error_before_the_schema() {
+        let mut value = serde_json::to_value(sample_capture()).unwrap();
+        value["format"] = json!(2);
+        value["a_field_of_format_2"] = json!({"x": 1});
+        value["label"] = json!("a label of format 2");
+        let error = decode_capture(&serde_json::to_vec(&value).unwrap()).unwrap_err();
+        assert!(matches!(error, DecodeError::Newer { found: 2 }));
+        assert_eq!(
+            error.to_string(),
+            "capture has format 2, but this reproit reads format 1 and older. \
+             Upgrade the reproit CLI."
+        );
+    }
+
+    #[test]
+    fn missing_or_wrong_format_is_invalid() {
+        let mut value = serde_json::to_value(sample_capture()).unwrap();
+        value.as_object_mut().unwrap().remove("format");
+        let error = decode_capture(&serde_json::to_vec(&value).unwrap()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "capture is not valid: it has no format field"
+        );
+        for (bad, shown) in [(json!(0), "0"), (json!("1"), r#""1""#)] {
+            value["format"] = bad;
+            let error = decode_capture(&serde_json::to_vec(&value).unwrap()).unwrap_err();
+            let expected = format!("capture is not valid: format {shown} is not a format version");
+            assert_eq!(error.to_string(), expected);
+        }
     }
 
     #[test]

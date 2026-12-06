@@ -573,6 +573,7 @@ pub(crate) fn assemble_capture(
         Label::Success
     };
     Some(Capture {
+        format: reproit_record::Format::CURRENT,
         id: id(label)?,
         label,
         revision: settings.revision.clone(),

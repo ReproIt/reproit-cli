@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use reproit_engine::journal::sealed_crash;
 use reproit_engine::sink::seal::Opener;
 use reproit_engine::sink::{Store, subject_key};
-use reproit_record::{Capture, decode_capture, encode_capture};
+use reproit_record::{Capture, DecodeError, decode_capture, encode_capture, newer_format};
 
 use crate::config::Project;
 use crate::error::CliError;
@@ -114,10 +114,20 @@ impl Keys {
 /// Deletes a raw capture and the subject index objects that name it. `bytes`
 /// is the opened capture, because the sealed one hides its subjects.
 pub fn delete_capture(store: &Store, key: &str, bytes: &[u8]) -> Result<(), CliError> {
-    if let Ok(capture) = decode_capture(bytes) {
-        for subject in &capture.subjects {
-            store.delete(&subject_key(subject, capture.id.as_str()))?;
+    match decode_capture(bytes) {
+        Ok(capture) => {
+            for subject in &capture.subjects {
+                store.delete(&subject_key(subject, capture.id.as_str()))?;
+            }
         }
+        // A newer capture can hold subjects that this build cannot find.
+        Err(DecodeError::Newer { found }) => {
+            let id = key
+                .strip_prefix(CAPTURES)
+                .and_then(|k| k.strip_suffix(".json"));
+            return Err(newer(id.unwrap_or(key), found));
+        }
+        Err(_) => {}
     }
     Ok(store.delete(key)?)
 }
@@ -148,5 +158,12 @@ fn read_file(path: &Path, id: &str) -> Result<Capture, CliError> {
 }
 
 fn decode(bytes: &[u8], id: &str) -> Result<Capture, CliError> {
-    decode_capture(bytes).map_err(|e| CliError::capture(id, e))
+    decode_capture(bytes).map_err(|error| match error {
+        DecodeError::Newer { found } => newer(id, found),
+        error => CliError::capture(id, error),
+    })
+}
+
+fn newer(id: &str, found: u64) -> CliError {
+    CliError::Usage(newer_format(&format!("capture {id}"), found))
 }

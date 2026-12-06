@@ -362,6 +362,16 @@ Outcome
   status, headers, body, handled, error: Option<ErrorIdentity>
 ```
 
+`format` is the capture format version. `reproit_record::FORMAT` is the
+format that a build writes and the newest that it reads. A reader reads each
+format from 1 to its own, so a later replay mode reads old captures and kept
+checks. It reads `format` before the rest of the schema. A capture of a newer
+format fails with an error that names both versions and tells the user to
+upgrade the CLI, also when it has fields that the reader does not know. A
+capture with no `format`, or with a value that is not a whole number from 1
+up, is invalid. A format change that old readers cannot read gets the next
+number (decision 223).
+
 ## Capture
 
 - **Failure:** a response with status 5xx, a panic or unhandled rejection,
@@ -516,7 +526,9 @@ code.
 
 ### Kept checks
 
-Kept checks are plain JSON in git. `keep` protects them:
+Kept checks are plain JSON in git. A kept check is a capture, so it has the
+same `format` field and read rule (see "Record format"). `keep` protects
+them:
 
 - It replaces each random value with a fresh one and replays again. It
   stores the fresh values only when the verdict does not change. Otherwise

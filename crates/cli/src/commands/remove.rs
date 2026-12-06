@@ -107,12 +107,12 @@ pub fn remove_one(project: &Project, args: &Args) -> Result<RemoveReport, CliErr
     if !kept && stored.is_none() {
         return Err(sink::not_found(id));
     }
-    if kept {
-        std::fs::remove_file(&kept_path).map_err(|e| CliError::io(kept_path.display(), &e))?;
-    }
     if let Some((key, bytes)) = &stored {
         let plain = Keys::default().open(bytes, key)?;
         sink::delete_capture(&store, key, &plain)?;
+    }
+    if kept {
+        std::fs::remove_file(&kept_path).map_err(|e| CliError::io(kept_path.display(), &e))?;
     }
     Ok(RemoveReport {
         id: id.to_owned(),

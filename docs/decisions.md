@@ -4340,3 +4340,49 @@ for each.
       with text, and `POST /cards` echoes the three card forms. Both
       replay as `same`. Without the fix the Rust test fails because
       `4111111111111111.5` changed.
+
+223. **Each capture and kept check has a format version.** A later replay
+    mode must read old captures and kept checks (design "Long-term
+    direction"). Before this change a capture had no version, so a reader
+    could not tell an old file from a new one.
+    - **The rule.** Each capture and each kept check has `"format": 1`. A
+      kept check is a capture, so the two have one field and one rule.
+      `reproit_record::FORMAT` is the format that this build writes and the
+      newest that it reads. A reader reads each format from 1 to its own.
+      It reads `format` before the rest of the schema. So a capture of a
+      newer format with fields that this build does not know gives the
+      upgrade error, not a schema error: `capture <id> has format 2, but
+      this reproit reads format 1 and older. Upgrade the reproit CLI.` A
+      capture with no `format` is invalid: `capture <id>: capture is not
+      valid: it has no format field`. A format of 0 or a value that is not
+      a whole number is invalid too. No capture from before the release
+      exists, so there is no migration.
+    - **Why one number.** A version per field or a list of features makes
+      each reader check more. One number that only goes up tells a reader
+      at once whether it can read the file. Canonical JSON sorts the keys,
+      so `format` is not the first key in the file.
+    - **Where.** `crates/record/src/capture.rs` holds `FORMAT`, the
+      `Format` type (1 to `FORMAT` only, so an invalid value cannot exist
+      in memory), and the error text. `decode_capture` in
+      `crates/record/src/encode.rs` checks the format first. The CLI reads
+      kept checks and raw captures only through `crates/cli/src/sink.rs`,
+      so `fix`, `keep`, `check`, `bugs`, and `remove` give the same error.
+      `remove <id>` refuses a raw capture of a newer format before it
+      deletes anything, because such a capture can hold subjects that this
+      build cannot find. The SDKs write captures but do not read them, so
+      they need no read check. The 20 kept checks of `examples/todo-axum`
+      and `examples/todo-express` got the field. No file holds a digest
+      over a whole capture, so no digest changed.
+    - **Tests.** In `crates/record/src/encode.rs`:
+      `format_one_reads_and_is_written`,
+      `newer_format_gives_the_upgrade_error_before_the_schema` (format 2
+      with an unknown field and an unknown label), and
+      `missing_or_wrong_format_is_invalid` (no field, 0, and `"1"`). In
+      `crates/cli/tests/format.rs`:
+      `a_newer_kept_check_gives_the_upgrade_error` (`check <id>`, `check`,
+      `keep`, and `fix --no-replay`),
+      `a_newer_capture_gives_the_upgrade_error` (`fix`, `keep`, `check`,
+      and `remove`, which keeps the capture),
+      `a_kept_check_without_format_is_invalid`, and
+      `a_format_one_capture_reads` (`bugs`). The tests assert the full
+      error text.
