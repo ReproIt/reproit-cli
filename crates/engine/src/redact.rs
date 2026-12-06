@@ -10,14 +10,16 @@ use std::collections::BTreeSet;
 use std::sync::RwLock;
 
 use reproit_record::config::{JsonPath, Redact};
-use reproit_record::effect::{CardField, card_field, is_secret_header, is_secret_name};
+use reproit_record::effect::{
+    CardField, card_field, is_person_field, is_secret_header, is_secret_name,
+};
 use reproit_record::encode::to_canonical;
 use reproit_record::{Body, Call, Capture, EffectKind, Input, Outcome, System, digest};
 use serde_json::Value;
 
 use self::journal::Journaled;
 pub use self::mask::{
-    checked_key, crypto_digest, deployment_key, is_masked, key_warning, mask_hex,
+    checked_key, crypto_digest, deployment_key, is_masked, key_warning, mask_hex, subject_form,
 };
 use self::scrub::Secrets;
 pub use self::scrub::scrub_value;
@@ -105,7 +107,7 @@ impl Redactor {
         for path in &self.any_depth {
             path.visit_mut(&mut value, &mut hide);
         }
-        secret_strings(&mut value, None, &mut hide);
+        secret_strings(&mut value, None, &mut |_, found| hide(found));
         if let Ok(journaled) = self.journaled.read() {
             journaled.mask_known(&mut value);
         }
@@ -233,8 +235,8 @@ impl Redactor {
     }
 
     /// Masks each positional parameter whose column in the SQL text has a
-    /// field rule's name, or a secret name that hides its value (decisions
-    /// 153 and 195). The parameters of one statement are one object for a
+    /// field rule's name, or a secret or person name that hides its value
+    /// (decisions 153, 195, and 221). The parameters of one statement are one object for a
     /// card expiry (decision 197). MySQL binds an object to one `?` as
     /// `key = value` pairs (`SET ?`), so its keys name columns too.
     fn mask_params(&self, system: System, sql: &str, params: &mut [Value], secrets: &mut Secrets) {
@@ -251,8 +253,8 @@ impl Redactor {
             let Some(param) = params.get_mut(index) else {
                 continue;
             };
-            if field(column) {
-                self.mask_value(param, secrets);
+            if field(column) || (is_person_field(column) && hides(column, param)) {
+                self.mask_subject(param, secrets);
             } else if is_secret(column, card) && hides(column, param) {
                 self.mask_secret(param, secrets);
             }
@@ -264,7 +266,8 @@ impl Redactor {
     /// string and number, so `{"email": {"$in": [...]}}` keeps its shape and
     /// a live value still matches the mask at its place.
     fn mask_document(&self, param: &mut Value, secrets: &mut Secrets) {
-        secret_strings(param, None, &mut |found| self.mask_secret(found, secrets));
+        let mut named = |name: &str, found: &mut Value| self.mask_named(name, found, secrets);
+        secret_strings(param, None, &mut named);
         let mut leaves =
             |found: &mut Value| each_leaf(found, &mut |l| self.mask_subject(l, secrets));
         for path in &self.any_depth {
@@ -318,7 +321,8 @@ impl Redactor {
     fn mask_json(&self, value: &mut Value, paths: &[JsonPath], secrets: &mut Secrets) {
         // Secret names first: a field rule can mask a card that makes an
         // expiry secret (decision 197).
-        secret_strings(value, None, &mut |found| self.mask_secret(found, secrets));
+        let mut named = |name: &str, found: &mut Value| self.mask_named(name, found, secrets);
+        secret_strings(value, None, &mut named);
         for path in paths {
             path.visit_mut(value, &mut |found| self.mask_subject(found, secrets));
         }
@@ -331,26 +335,25 @@ impl Redactor {
         }
     }
 
-    /// Masks each `name=value` pair whose name is secret or a field rule's
-    /// name. The mask is of the decoded value, so it matches the value
-    /// where the app passes it on. All pairs are one object for a card
-    /// expiry (decision 197).
+    /// Masks each `name=value` pair whose name is secret, a person field, or
+    /// a field rule's name. The mask is of the decoded value, so it matches
+    /// the value where the app passes it on. All pairs are one object for a
+    /// card expiry (decision 197).
     fn mask_pairs(&self, pairs: &str, secrets: &mut Secrets) -> String {
-        let field = |name: &str| self.names.iter().any(|rule| rule == name);
+        let subject = |name: &str| is_person_field(name) || self.names.iter().any(|r| r == name);
         let card = pairs_hold_card(pairs, false);
-        let secret = |name: &str| is_secret(name, card) || field(name);
         let masked = pairs.split('&').map(|pair| match pair.split_once('=') {
-            Some((name, value)) if !value.is_empty() && secret(name) => {
+            Some((name, value)) if !value.is_empty() && subject(name) => {
+                let masked = self.subject_mask(&pii::url_text(value), secrets);
+                secrets.add(value, false);
+                secrets.aliases.insert(value.to_owned(), masked.clone());
+                format!("{name}={masked}")
+            }
+            Some((name, value)) if !value.is_empty() && is_secret(name, card) => {
                 let decoded = pii::url_text(value);
                 secrets.add(value, false);
                 secrets.add(&decoded, false);
-                let masked = self.mask(&decoded);
-                if field(name) {
-                    secrets
-                        .subjects
-                        .extend(mask_hex(&masked).map(str::to_owned));
-                }
-                format!("{name}={masked}")
+                format!("{name}={}", self.mask(&decoded))
             }
             _ => pair.to_owned(),
         });
@@ -375,12 +378,46 @@ impl Redactor {
         }
     }
 
-    /// Masks a value that a `[redact] fields` rule hides: an identity, such
-    /// as an email. Secret names (tokens) are not identities.
+    /// Masks a value that a `[redact] fields` rule or a person field hides:
+    /// an identity, such as an email or a name. Secret names (tokens) are not
+    /// identities.
     fn mask_subject(&self, value: &mut Value, secrets: &mut Secrets) {
-        self.mask_value(value, secrets);
-        let hex = (value.as_str().and_then(mask_hex)).filter(|h| !h.contains(char::is_uppercase));
+        match value {
+            Value::String(text) if secrets.random.contains(text.as_str()) => {}
+            Value::String(text) => *text = self.subject_mask(text, secrets),
+            _ => {
+                self.mask_value(value, secrets);
+                let hex = value.as_str().and_then(mask_hex).map(str::to_owned);
+                secrets
+                    .subjects
+                    .extend(hex.filter(|h| !h.contains(char::is_uppercase)));
+            }
+        }
+    }
+
+    /// The mask of a subject's text in its `subject_form`, which the scrub
+    /// also gives the raw text: `Jane Doe` in a response gets the mask that
+    /// replay sends in the request.
+    fn subject_mask(&self, text: &str, secrets: &mut Secrets) -> String {
+        let normal = subject_form(text);
+        let masked = self.mask(&normal);
+        secrets.add(text, false);
+        secrets.add(&normal, false);
+        if normal != text {
+            secrets.aliases.insert(text.to_owned(), masked.clone());
+        }
+        let hex = mask_hex(&masked).filter(|h| !h.contains(char::is_uppercase));
         secrets.subjects.extend(hex.map(str::to_owned));
+        masked
+    }
+
+    /// Masks a value under the secret or person name `name`.
+    fn mask_named(&self, name: &str, value: &mut Value, secrets: &mut Secrets) {
+        if is_person_field(name) {
+            self.mask_subject(value, secrets);
+        } else {
+            self.mask_secret(value, secrets);
+        }
     }
 
     /// Masks a value under a secret name. A card number such as `12` or
@@ -441,11 +478,12 @@ fn header_secrets(name: &str, value: &str) -> Vec<String> {
     parts.into_iter().filter(kept).map(str::to_owned).collect()
 }
 
-/// True when the secret name `name` hides `value`. Other numbers and booleans
-/// stay: they hold no credential (`max_tokens`), and an app computes with them.
+/// True when the secret or person name `name` hides `value`. Other numbers
+/// and booleans stay: they hold no credential (`max_tokens`), and an app
+/// computes with them. A person field hides a number too (a ZIP code).
 fn hides(name: &str, value: &Value) -> bool {
     let card = matches!(card_field(name), Some(CardField::Cvc | CardField::Expiry));
-    value.is_string() || (value.is_number() && card)
+    value.is_string() || (value.is_number() && (card || is_person_field(name)))
 }
 
 /// True when `name` is secret in an object that holds a card (`card`) or not.
@@ -494,9 +532,14 @@ pub(super) fn is_card_value(value: &Value) -> bool {
     }
 }
 
-/// Calls `visit` with each value that the nearest secret name above it hides.
-/// Whether an object holds a card is known before any member is masked.
-fn secret_strings(value: &mut Value, inside: Option<&str>, visit: &mut dyn FnMut(&mut Value)) {
+/// Calls `visit` with each value that the nearest secret or person name above
+/// it hides, and that name. Whether an object holds a card is known before
+/// any member is masked.
+fn secret_strings(
+    value: &mut Value,
+    inside: Option<&str>,
+    visit: &mut dyn FnMut(&str, &mut Value),
+) {
     match value {
         Value::Object(map) => {
             // Only an object with an expiry name needs the card search.
@@ -504,15 +547,18 @@ fn secret_strings(value: &mut Value, inside: Option<&str>, visit: &mut dyn FnMut
             let members = map.iter().map(|(key, value)| (key.as_str(), value));
             let card = expiry && holds_card(members, false);
             map.iter_mut().for_each(|(key, child)| {
-                let name = Some(key.as_str()).filter(|key| is_secret(key, card));
+                let hidden = |key: &&str| is_secret(key, card) || is_person_field(key);
+                let name = Some(key.as_str()).filter(hidden);
                 secret_strings(child, name.or(inside), visit);
             });
         }
         Value::Array(items) => items
             .iter_mut()
             .for_each(|item| secret_strings(item, inside, visit)),
-        leaf if inside.is_some_and(|name| hides(name, leaf)) => visit(leaf),
-        _ => {}
+        leaf => match inside {
+            Some(name) if hides(name, leaf) => visit(name, leaf),
+            _ => {}
+        },
     }
 }
 

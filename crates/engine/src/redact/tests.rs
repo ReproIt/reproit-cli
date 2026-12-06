@@ -901,3 +901,155 @@ fn journal_effect(call: &Call, result: &Value) -> String {
     let call = serde_json::to_value(call).unwrap();
     json!({"t": "effect", "id": "h1", "seq": 0, "call": call, "result": result}).to_string()
 }
+
+/// The order body of trial 17, where a customer name and a shipping address
+/// were clear with the default rules (decision 221).
+fn trial_17_order() -> Value {
+    json!({"customer_name": "Jane  Doe", "shipping_address": "1 Main St, Springfield",
+        "product_name": "Blue Mug", "name": "Mug", "city": "Springfield", "quantity": 2})
+}
+
+/// Decision 221: person fields are masked with no `[redact]` rule, in the
+/// subject form, and are subjects. The raw name in the response gets the
+/// mask that replay sends in the request.
+#[test]
+fn trial_17_person_fields_are_masked_with_the_default_rules() {
+    let redactor = Redactor::with_key(Redact::default(), checked_key(&[9; 32]).unwrap());
+    let input = http_input("POST", "/orders", trial_17_order());
+    let response = json!({"message": "Order for Jane  Doe", "product_name": "Blue Mug"});
+    let redacted = redactor.redact(capture_with(input, vec![], response));
+    let Input::Http {
+        body: Body::Json { value },
+        ..
+    } = &redacted.target.input
+    else {
+        panic!("json body expected");
+    };
+    let name = redactor.mask("jane doe");
+    assert_eq!(value["customer_name"], json!(name));
+    assert!(
+        is_masked(value["shipping_address"].as_str().unwrap()),
+        "{value}"
+    );
+    for (key, raw) in [
+        ("product_name", "Blue Mug"),
+        ("name", "Mug"),
+        ("city", "Springfield"),
+    ] {
+        assert_eq!(value[key], json!(raw), "{key}");
+    }
+    let Body::Json { value: expected } = &redacted.expected.body else {
+        panic!("json body expected");
+    };
+    assert_eq!(expected["message"], json!(format!("Order for {name}")));
+    assert!(
+        redacted
+            .subjects
+            .contains(&mask_hex(&name).unwrap().to_owned())
+    );
+    assert_eq!(redacted.subjects.len(), 2, "{:?}", redacted.subjects);
+}
+
+/// The journal masks the same person fields with no rule and names their
+/// subjects, in the Rust form of a body and in the raw bytes of Node.js.
+#[test]
+fn trial_17_person_fields_are_masked_in_the_journal() {
+    use base64::Engine as _;
+    let redactor = Redactor::with_key(Redact::default(), checked_key(&[9; 32]).unwrap());
+    let order = trial_17_order().to_string();
+    let raw = base64::engine::general_purpose::STANDARD.encode(&order);
+    let rust = serde_json::to_value(http_input("POST", "/orders", trial_17_order())).unwrap();
+    let node = json!({"kind": "http", "input": {"method": "POST", "path": "/orders",
+        "headers": [["accept-encoding", "gzip"]],
+        "body": {"raw": raw, "content_type": "application/json"}}});
+    for input in [rust, node] {
+        let begin = json!({"t": "begin", "id": "h1", "name": "POST /orders", "parent": null,
+            "input": input});
+        let begin = begin.to_string();
+        let out = redactor.journal(begin.as_bytes(), false).unwrap();
+        let text = String::from_utf8(out.to_vec()).unwrap();
+        for raw in ["Jane", "Main St"] {
+            assert!(!text.contains(raw), "{raw} in {text}");
+        }
+        assert!(text.contains("Blue Mug"), "{text}");
+        assert_eq!(redactor.journal_subjects(&out).len(), 2, "{text}");
+    }
+    // A record with no person field still takes the fast path, also with a
+    // `gzip` header value, which holds `zip`.
+    let plain = json!({"t": "begin", "id": "h1", "name": "GET /", "parent": null,
+        "input": {"kind": "http", "input": {"method": "GET", "path": "/",
+        "headers": [["accept-encoding", "gzip, deflate"]], "body": {"encoding": "empty"}}}});
+    let plain = plain.to_string();
+    let out = redactor.journal(plain.as_bytes(), false).unwrap();
+    assert!(
+        matches!(out, std::borrow::Cow::Borrowed(_)),
+        "the record was parsed"
+    );
+}
+
+/// Person fields in any case and separator, at any depth, in a form body,
+/// in SQL parameters and result columns, and in JSON text. A value of under
+/// `MIN_SCRUB_CHARS` is masked by its name alone.
+#[test]
+fn person_fields_are_masked_in_every_form() {
+    let redactor = redactor();
+    let body = json!({"order": {"customerName": "Ann Lee", "Last-Name": "Lee",
+        "contact": {"ZIP": 12345, "date_of_birth": "1990-01-02"}}, "name": "Mug", "city": "Oslo"});
+    let form = Call::Http {
+        method: "POST".into(),
+        url: "https://crm.test/people?FIRST_NAME=Al&page=2".into(),
+        headers: vec![],
+        body: Body::Text {
+            text: "first_name=Al&Postal-Code=0150&city=Oslo&name=Mug".into(),
+        },
+    };
+    let insert = Call::Database {
+        system: System::Postgres,
+        sql: "INSERT INTO people (full_name, street, city) VALUES ($1, $2, $3)".into(),
+        params: vec![json!("Bo"), json!("Kirkeveien 1"), json!("Oslo")],
+    };
+    let select = Call::Database {
+        system: System::Postgres,
+        sql: "SELECT given_name, city, name FROM people".into(),
+        params: vec![],
+    };
+    let rows = json!({"ok": {"rows": [{"given_name": "Cy", "city": "Oslo", "name": "Mug"}]}});
+    let cached = json!({"ok": {"value": "{\"billing_name\":\"Di\",\"city\":\"Oslo\"}"}});
+    let get = Call::Cache {
+        command: "GET".into(),
+        args: vec![json!("person:1")],
+    };
+    let ok = json!({"ok": {"status": 200, "headers": [], "body": {"encoding": "empty"}}});
+    let effects = vec![
+        effect(0, form, ok),
+        effect(1, insert, json!({"ok": {"rows": []}})),
+        effect(2, select, rows),
+        effect(3, get, cached),
+    ];
+    let input = http_input("POST", "/people", body);
+    let redacted = redactor.redact(capture_with(input, effects, Value::Null));
+    let text = String::from_utf8(encode_capture(&redacted).unwrap()).unwrap();
+    for raw in [
+        "Ann Lee",
+        "\"Lee\"",
+        "12345",
+        "1990-01-02",
+        "=Al",
+        "0150",
+        "\"Bo\"",
+        "Kirkeveien",
+    ] {
+        assert!(!text.contains(raw), "{raw} in {text}");
+    }
+    for raw in ["\"Cy\"", "Di\\\""] {
+        assert!(!text.contains(raw), "{raw} in {text}");
+    }
+    for kept in [
+        "\"city\":\"Oslo\"",
+        "\"name\":\"Mug\"",
+        "city=Oslo&name=Mug",
+        "\"Oslo\"]",
+    ] {
+        assert!(text.contains(kept), "{kept} not in {text}");
+    }
+}

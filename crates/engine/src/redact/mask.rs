@@ -75,6 +75,17 @@ pub fn crypto_digest(input: &[u8]) -> String {
     }
 }
 
+/// The one form of a subject's text before its mask (decision 221): trimmed,
+/// lowercase, with one space for each run of white space. So `remove
+/// --subject "jane doe"` finds `Jane  Doe`. A mask stays as it is.
+pub fn subject_form(text: &str) -> String {
+    if is_masked(text) {
+        return text.to_owned();
+    }
+    let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+    words.join(" ")
+}
+
 impl Redactor {
     /// The mask of `secret`. An email is trimmed and lowercased first, and a
     /// phone number or SSN gets one form (`pii::normal_form`), so `remove

@@ -189,8 +189,10 @@ fn write_config(dir: &Path) {
 /// Decision 196: an email or a phone number in free text, which no field
 /// rule names, is a subject. `remove --subject` finds it by the value the
 /// user types, in another case or format. A field-rule value still works.
+/// Decision 221: a person name under a person field is a subject with no
+/// rule, found in another case and spacing.
 #[test]
-fn remove_subject_finds_emails_and_phone_numbers_in_free_text() {
+fn remove_subject_finds_emails_phone_numbers_and_person_names() {
     let project = tempfile::tempdir().unwrap();
     let dir = project.path();
     write_config(dir);
@@ -200,6 +202,7 @@ fn remove_subject_finds_emails_and_phone_numbers_in_free_text() {
         ("note", "please mail erin@corp.io today", "Erin@Corp.io"),
         ("note", "call me on +1 (212) 555-0199", "212.555.0199"),
         ("email", "frank@corp.io", "frank@corp.io"),
+        ("customerName", "Grace  Hopper", "grace hopper"),
     ];
     let mut windows = Vec::new();
     for (field, value, _) in people {
@@ -211,7 +214,7 @@ fn remove_subject_finds_emails_and_phone_numbers_in_free_text() {
     for (key, capture) in &all {
         let text =
             String::from_utf8_lossy(&reproit_record::encode_capture(capture).unwrap()).into_owned();
-        for raw in ["erin@corp.io", "555-0199", "frank@corp.io"] {
+        for raw in ["erin@corp.io", "555-0199", "frank@corp.io", "Grace"] {
             assert!(!text.contains(raw), "{raw} in {key}");
         }
     }

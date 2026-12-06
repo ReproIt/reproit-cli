@@ -31,8 +31,9 @@ pub(super) struct Secrets {
     /// The personal data that the detector found. Only these are replaced in
     /// SQL text, because an environment value can also be a table name.
     pub(super) pii: BTreeSet<String>,
-    /// The URL-encoded form of a value (`carol%40corp.io`), and the mask in
-    /// the same form.
+    /// A secret whose mask is not its own: the URL-encoded form of a value
+    /// (`carol%40corp.io`) has the mask in the same form, and the raw text of
+    /// a subject has the mask of its `subject_form`.
     pub(super) aliases: BTreeMap<String, String>,
 }
 
@@ -51,17 +52,21 @@ impl Secrets {
 
     pub(super) fn into_scrub(self, redactor: &Redactor) -> Scrub {
         let all: BTreeSet<&String> = self.everywhere.iter().chain(&self.env).collect();
+        // An alias has its own mask, also when a rule added its text.
+        let mask = |s: &String| (self.aliases.get(s).cloned()).unwrap_or_else(|| redactor.mask(s));
+        let long = |s: &&String| s.chars().count() >= MIN_SCRUB_CHARS;
         let pairs = |mut set: Vec<&String>| {
-            // An alias has its own mask, also when a rule added its text.
-            set.retain(|s| s.chars().count() >= MIN_SCRUB_CHARS && !self.aliases.contains_key(*s));
-            let pairs = set.into_iter().map(|s| (s.clone(), redactor.mask(s)));
-            let mut pairs: Vec<(String, String)> = pairs.chain(self.aliases.clone()).collect();
+            set.retain(|s| long(s) && !self.aliases.contains_key(*s));
+            let pairs = set.into_iter().map(|s| (s.clone(), mask(s)));
+            let aliases =
+                (self.aliases.iter().filter(|(s, _)| long(s))).map(|(s, m)| (s.clone(), m.clone()));
+            let mut pairs: Vec<(String, String)> = pairs.chain(aliases).collect();
             // Longer secrets first, so a secret that contains another one is
             // replaced whole.
             pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
             pairs
         };
-        let digest_mask = |secret: &&String| (digest(secret.as_bytes()), redactor.mask(secret));
+        let digest_mask = |secret: &&String| (digest(secret.as_bytes()), mask(secret));
         Scrub {
             everywhere: pairs(self.everywhere.iter().collect()),
             in_effects: pairs(all.iter().copied().collect()),

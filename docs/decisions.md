@@ -4368,6 +4368,84 @@ for each.
       expect the `,` forms to stay raw. In `crates/sdk/tests/roundtrip.rs`
       and `sdk-ts/test/roundtrip.test.ts`, `POST /cards` also echoes the
       CSV row `7,5555555555554444,123`, and the card is masked.
+221. **Person fields are masked by default and are subjects.** Trial 17
+    found a customer name and a shipping address in clear in a decoded
+    capture with the default rules. The tester had to add `[redact] fields`
+    rules for them.
+    - **The rule.** A value under a person field name is masked with no
+      configuration, as a subject. The name check is in
+      `is_person_field` in `crates/record/src/effect.rs`, next to
+      `is_secret_name`, and the lists there are the one source. Case and
+      `-`, `_`, or `.` do not matter, so `customerName`, `Customer-Name`,
+      and `customer_name` are equal. A person field applies where a secret
+      name applies: JSON keys at any depth (bodies, dependency results,
+      MongoDB commands), form bodies, query parameters, SQL parameters with
+      a named column, query result columns, and JSON text. It hides a
+      string or a number (a ZIP code), and the whole value of an object or
+      a list.
+    - **The list.** Names: `first_name`, `last_name`, `middle_name`,
+      `full_name`, `given_name`, `family_name`, `surname`, and
+      `<person>_name` for `customer`, `contact`, `recipient`, `holder`,
+      `cardholder`, `billing`, `shipping`, `user`, `person`, `patient`, and
+      `employee`. Addresses: a name that ends in `address` or `street`,
+      `address_line1` to `address_line3`, `postal_code`, `zip`,
+      `zip_code`, and `post_code`. Birth dates: `dob`, `birth_date`, and
+      `date_of_birth`. A bare `name` or `city` and `product_name` stay in
+      clear. An email address name (`email_address`) is not a person field,
+      because the email rule masks its value.
+    - **`username`.** Separators do not matter, so `username` is
+      `user_name` and is masked. A login replays with the mask, because
+      the database results that the app reads are recorded.
+    - **Subject form.** A field-rule or person-field string is masked in
+      its subject form: trimmed, lowercase, with one space for each run of
+      white space, as an email is trimmed and lowercased. So
+      `remove --subject "jane doe"` finds `Jane  Doe`. The raw text gets
+      the same mask where the scrub finds it (an alias), so an answer that
+      echoes the name holds the mask that replay sends in the request.
+      `matches_mask` accepts a live value whose subject form has the mask.
+      `remove --subject` looks up the mask of the subject form and of the
+      value as typed, so it still finds captures from before this decision.
+    - **Costs.** Every name that ends in `address` is masked, also
+      `ip_address`, `mac_address`, `remote_address`, and `server_address`.
+      This is the owner's rule: a separate list of technical addresses can
+      miss a person's address. A test that compares such a value sees a
+      mask, and replay still matches it. Two field-rule values that differ
+      only in case or spacing now get one mask. A field-rule mask is now of
+      the subject form, so a value with upper case gets a new mask. Kept
+      checks hold their masks and do not change. The key check compares
+      bytes in place, with no allocation and no regex: about 30 short
+      compares per key, and most end at the first byte. It took 39 ns per
+      key in a release build on the Mac (`is_secret_name` takes 200 ns),
+      and it runs only when a record is parsed. The journal scan has
+      patterns for each person field (`zip` and `dob` only at the start of
+      a key, a query name, or an SQL column, because `gzip` holds `zip`).
+      The scan of a request record with no person field went from 654 ns
+      to 839 ns, because some anchors (`user`, `cont`, `post`) are also in
+      common headers. An effect record stayed at 376 ns. A record that
+      holds the word `address`, `street`, or `birth` is parsed (about
+      5.5 us).
+    - **Where.** `crates/record/src/effect.rs` (`PERSON_FIELDS`,
+      `PERSON_WORDS`, `PERSON_ENDS`, `is_person_field`),
+      `crates/engine/src/redact.rs` (`secret_strings`, `mask_params`,
+      `mask_pairs`, `mask_subject`, `subject_mask`),
+      `redact/json_text.rs`, `redact/journal.rs` (scan patterns),
+      `redact/mask.rs` (`subject_form`), `redact/scrub.rs` (an alias mask
+      for a digest too), `redact/mask_match.rs`, and
+      `crates/cli/src/commands/remove.rs`.
+    - **Tests.** `person_fields_are_found_in_any_case_and_form` (record).
+      `trial_17_person_fields_are_masked_with_the_default_rules`,
+      `trial_17_person_fields_are_masked_in_the_journal`, and
+      `person_fields_are_masked_in_every_form` in `redact/tests.rs`: the
+      trial 17 body with no rule, in the capture and in the journal (Rust
+      and Node.js bodies), and variants in a nested body, a query, a form
+      body, an `INSERT`, a result row, and cached JSON text, with `name`
+      and `city` raw. `a_subject_mask_matches_its_raw_text` in
+      `mask_match.rs`. `remove_subject_finds_emails_phone_numbers_and_person_names`
+      in `crates/cli/tests/subject.rs` finds `Grace  Hopper` by
+      `grace hopper`. `POST /order` in `crates/sdk/tests/roundtrip.rs` and
+      `sdk-ts/test/roundtrip.test.ts` (Express and Fastify) echoes the
+      trial 17 order and replays as `same`. On Express, `keep` stores the
+      order check with no raw name, and `check` gives `same`.
 223. **Each capture and kept check has a format version.** A later replay
     mode must read old captures and kept checks (design "Long-term
     direction"). Before this change a capture had no version, so a reader
