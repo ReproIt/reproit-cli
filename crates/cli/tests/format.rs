@@ -9,11 +9,23 @@ use serde_json::{Value, json};
 
 const ID: &str = "f-1796411025681-216052da79";
 
-/// A kept check of the todo-axum example, with `edit` applied.
+/// A failure kept check of the todo-axum example, under the id `ID`, with
+/// `edit` applied. Any one serves: the examples are written again with each
+/// format change.
 fn capture(edit: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Vec<u8> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(format!("../../examples/todo-axum/reproit/kept/{ID}.json"));
-    let mut value: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let kept = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/todo-axum/reproit/kept");
+    let mut paths: Vec<_> = (std::fs::read_dir(kept).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("f-")
+        })
+        .collect();
+    paths.sort();
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&paths[0]).unwrap()).unwrap();
+    value["id"] = json!(ID);
     edit(value.as_object_mut().unwrap());
     serde_json::to_vec_pretty(&value).unwrap()
 }
