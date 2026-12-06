@@ -325,16 +325,12 @@ impl Prompt {
 
 /// The defaults and the given rules. A rule list that replaced the defaults
 /// dropped `$.token`, and live tokens were stored (step 13 trial).
-fn redact_fields(
-    given: &[String],
-    ask_more: bool,
-    prompt: Prompt,
-) -> Result<Vec<String>, CliError> {
+fn redact_fields(given: &[String], ask: bool, prompt: Prompt) -> Result<Vec<String>, CliError> {
     let mut more = given.to_vec();
     let defaults = DEFAULT_FIELDS.join(", ");
     let question = format!("More body fields to redact, besides {defaults}: ");
     if more.is_empty()
-        && ask_more
+        && ask
         && let Some(line) = prompt.ask(&question)
     {
         let line = line.unwrap_or_default();
@@ -444,17 +440,14 @@ pub(crate) fn bans(table: &str) -> impl Iterator<Item = [&str; 3]> {
 /// manifest, or `mysql_pool` when the app names `MySqlPool`, for a member
 /// that takes the features of `sqlx` from its workspace.
 pub fn clippy_toml(manifest: &str, mysql_pool: bool) -> String {
-    let entry = |[path, _, replacement]: [&str; 3]| {
-        let replacement = replacement.trim_start_matches('~');
-        format!(
-            "  {{ path = \"{path}\", reason = \"use {replacement}, so Repro It records it\" }},\n"
-        )
+    let entry = |[path, _, to]: [&str; 3]| {
+        let to = to.trim_start_matches('~');
+        format!("  {{ path = \"{path}\", reason = \"use {to}, so Repro It records it\" }},\n")
     };
-    let present = |ban: &[&str; 3]| match ban[1].split_once('/') {
-        Some((krate, feature)) => {
-            has_dependency(manifest, krate) && (mysql_pool || has_feature(manifest, krate, feature))
-        }
-        None => ban[1] == "std" || has_dependency(manifest, ban[1]),
+    let present = |ban: &[&str; 3]| {
+        let (krate, feature) = ban[1].split_once('/').unwrap_or((ban[1], ""));
+        let featured = feature.is_empty() || mysql_pool || has_feature(manifest, krate, feature);
+        krate == "std" || has_dependency(manifest, krate) && featured
     };
     let entries = |table| bans(table).filter(present).map(entry).collect::<String>();
     let (methods, types) = (entries(RUST_BANS), entries(RUST_BANNED_TYPES));
@@ -480,12 +473,8 @@ fn init_node(dir: &Path, package: &str, fields: &[String]) -> Result<Init, CliEr
     if !source.contains(REGISTER) {
         updated = format!("import \"{REGISTER}\";\n{source}");
     }
-    let dependencies = &value["dependencies"];
-    let used = || {
-        FRAMEWORKS
-            .iter()
-            .filter(|f| dependencies.get(f.package).is_some())
-    };
+    let depends = |f: &&Framework| value["dependencies"].get(f.package).is_some();
+    let used = || FRAMEWORKS.iter().filter(depends);
     // An app that depends on two frameworks gets the middleware of the one it creates.
     let mut notes = Vec::new();
     match used().find_map(|f| with_middleware(&updated, f)) {
@@ -611,13 +600,11 @@ fn add_key(path: &Path, url: Option<&str>) -> Result<Option<String>, CliError> {
         (Some(url), None) => new.push(sink_lines(url)?),
         _ => {}
     }
-    let private = set("public_key")
-        .is_none()
-        .then(generate)
-        .map(|(public, private)| {
-            new.insert(0, format!("public_key = \"{public}\"\n"));
-            private
-        });
+    let pair = set("public_key").is_none().then(generate);
+    let private = pair.map(|(public, private)| {
+        new.insert(0, format!("public_key = \"{public}\"\n"));
+        private
+    });
     if new.is_empty() {
         return Ok(None);
     }
@@ -650,10 +637,8 @@ fn sink_lines(url: &str) -> Result<String, CliError> {
 /// command. `None` without the file or a `[sink]`.
 pub fn sink_of(path: &Path) -> Result<Option<Sink>, String> {
     let invalid = |e: &dyn std::fmt::Display| format!("{} [sink]: {e}", path.display());
-    let sink = sink_table(path)?
-        .map(toml::Value::try_into::<Sink>)
-        .transpose();
-    let sink = sink.map_err(|e| invalid(&e))?;
+    let sink = sink_table(path)?.map(toml::Value::try_into::<Sink>);
+    let sink = sink.transpose().map_err(|e| invalid(&e))?;
     if let Some(sink) = &sink {
         sink.check().map_err(|e| invalid(&e))?;
     }
@@ -712,8 +697,6 @@ pub(crate) fn write(path: &Path, text: &str) -> Result<(), CliError> {
     std::fs::write(path, text).map_err(|e| CliError::io(path.display(), &e))
 }
 
-/// A crate in the manifest's dependency tables, by line prefix. The manifest
-/// is user input, so this only reads names and never fails.
 /// True when the manifest turns on `feature` of `krate`, in its dependencies
 /// or in the dependencies of its workspace.
 pub(crate) fn has_feature(manifest: &str, krate: &str, feature: &str) -> bool {
@@ -726,9 +709,10 @@ pub(crate) fn has_feature(manifest: &str, krate: &str, feature: &str) -> bool {
     features.flatten().any(|f| f.as_str() == Some(feature))
 }
 
+/// A crate in the manifest's dependency tables, by line prefix. The manifest
+/// is user input, so this only reads names and never fails.
 pub(crate) fn has_dependency(manifest: &str, krate: &str) -> bool {
-    let declares =
-        |rest: &str| rest.trim_start().starts_with('=') || rest.starts_with(".workspace");
+    let declares = |r: &str| r.trim_start().starts_with('=') || r.starts_with(".workspace");
     let mut lines = manifest.lines();
     lines.any(|line| line.trim().strip_prefix(krate).is_some_and(declares))
 }

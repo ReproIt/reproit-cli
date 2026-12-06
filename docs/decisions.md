@@ -5124,6 +5124,71 @@ for each.
       passed, 0 failed, 18 skipped (Docker and Unix-only). The first
       Windows TS run failed only because the VM disk was full.
     - Not run: the adoption trial, which is for the owner.
+235. **An error log makes a failure capture, and init adds the layer for it
+    (trial 19).** The trial 19 app called `reproit::init!()` and then
+    `tracing_subscriber::fmt().init()`. `init` added the layer only to a
+    `registry()` chain, so the app had no `reproit::log::Layer`. Its
+    handlers logged `tracing::error!` and answered 200, and Repro It made
+    only success captures. The trial then added panics to get failure
+    captures.
+    - **The rule.** A `tracing::error!` from app code inside a request is a
+      failure capture, also with a 200 response, through
+      `reproit::log::Layer`. `[capture] error_logs = false` turns it off.
+    - **init.** `init` adds the layer to the first subscriber in `src` of
+      one of these forms (`crates/cli/src/commands/rust_edits/log_layer.rs`):
+      a `registry()` chain that ends in `.init()` or `.try_init()`, a
+      `fmt()`, `fmt::Subscriber::builder()`, or `FmtSubscriber::builder()`
+      chain that ends in `.init()` or `.try_init()` (it adds `.finish()`
+      unless the chain has it), `fmt::init()` and `fmt::try_init()`, and the
+      argument of `tracing::subscriber::set_global_default`. The trial 19
+      line becomes
+      `tracing_subscriber::fmt().finish().with(reproit::log::Layer).init();`.
+      `fmt::init()` becomes a builder that reads `RUST_LOG` as it does: an
+      `EnvFilter` when the app turns on `env-filter`, else a `Targets`
+      filter with the `INFO` default. The edit calls `SubscriberExt` and
+      `SubscriberInitExt`, so init adds `use tracing_subscriber::prelude::*;`
+      after the inner doc and attributes of the file, unless the file names
+      the traits it needs. No form needs a new feature: `fmt` turns on
+      `registry`. Another form still gets the note to add the layer.
+    - **Startup check.** `reproit::serve` calls `log::warn_if_missing` once,
+      as serving starts. It looks for the layer in the current dispatcher
+      with `tracing_core::dispatcher::get_default` and
+      `Dispatch::downcast_ref::<Layer>()`, which finds a layer inside
+      `Layered` and the `fmt` subscriber. Without the layer it prints
+      `reproit: error logs make no failure captures: add
+      .with(reproit::log::Layer) to the tracing subscriber` on stderr. The
+      check runs at serve and not in `init!`, because the app often sets
+      its subscriber after `init!` and always before it serves. It is quiet
+      in off mode, in replay mode (the capture already shows the error
+      logs), and with `error_logs = false`.
+    - **README.** It says that an error log is a failure capture, and its
+      Rust block sets up the subscriber with the layer. That block compiles
+      as a doctest (decision 230): the test `tracing-subscriber` turns on
+      `fmt`.
+    - **Room for the core budget.** `rust_edits.rs` and `init.rs` are
+      shorter with the same behavior: fewer broken chains, a struct literal
+      for `Edit` in place of `Edit::new`, one regex for a custom `build`
+      key, and a `has_dependency` doc comment back on its function.
+    - **Tests.** `crates/sdk/tests/roundtrip.rs`:
+      `an_error_log_fails_with_the_log_layer_and_warns_without_it` runs the
+      app with the trial 19 subscriber, then as init edits it. `GET
+      /logged` answers 200 and logs `tracing::error!`. With the layer the
+      capture is a failure and stderr has no warning. Without it the
+      capture is a success and stderr has the warning once. The test app
+      runs in its own process, so the global dispatcher of one run does not
+      reach another. `record_then_replay` checks the `error_log` failure
+      as before, now with the `fmt` subscriber. `log_layer.rs` unit tests:
+      `the_fmt_builder_of_trial_19_gets_the_layer_and_the_prelude`,
+      `a_builder_with_options_keeps_them_and_its_lines`,
+      `fmt_init_becomes_a_builder_that_reads_rust_log`,
+      `a_registry_chain_gets_the_layer_before_init`,
+      `the_subscriber_of_set_global_default_gets_the_layer`, and
+      `other_forms_and_files_with_the_layer_are_left_alone`. Each edited
+      form compiled and ran with `tracing-subscriber` 0.3.23, with and
+      without `env-filter`. `reproit init --dry-run` on a copy of the trial
+      19 app made the edit above, and clippy passed on it.
+    - **Size.** Core 20,940 to 20,949 of 21,000. Rust SDK 3,155 to 3,174
+      of 4,000. `rust_edits.rs` 993 to 928 lines, `log_layer.rs` 192 lines.
 237. **The Rust crate comes from a cargo registry (trial 19).** In trial 19,
     `init` wrote `reproit = { git = "https://github.com/ReproIt/reproit-cli" }`.
     GitHub did not hold the commit of the build, so the tester had to copy
