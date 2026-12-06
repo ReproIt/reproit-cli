@@ -592,7 +592,7 @@ mod tests {
     /// compared again (decision 158 revisited).
     #[test]
     fn a_mask_from_the_same_key_compares_exactly() {
-        let key = crate::redact::checked_key(&[3; 32]).unwrap();
+        let key = crate::redact::checked_key(&[3; 32]).ok();
         let masker = Redactor::with_key(reproit_record::config::Redact::default(), key);
         let expected = outcome(200, json!({"email": masker.mask("ann@corp.io")}));
         let same = outcome(200, json!({"email": "Ann@corp.io"}));
@@ -611,7 +611,7 @@ mod tests {
     #[test]
     fn a_masked_time_from_a_json_number_is_not_a_change() {
         const STAMP: u64 = 1_796_315_793_713;
-        let key = crate::redact::checked_key(&[3; 32]).unwrap();
+        let key = crate::redact::checked_key(&[3; 32]).ok();
         let masker = Redactor::with_key(reproit_record::config::Redact::default(), key);
         let mask = masker.mask(&STAMP.to_string());
         let expected = outcome(200, json!({"now": mask, "text": mask}));

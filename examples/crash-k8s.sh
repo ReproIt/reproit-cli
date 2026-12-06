@@ -65,7 +65,8 @@ sed "s|http://minio:9000|http://127.0.0.1:$PORT|" "$EXAMPLES/crash/reproit-$SERV
 list() { (cd "$WORK/project" && "$REPROIT" bugs --captures --json); }
 
 kubectl delete pod "todo-$SERVICE" --ignore-not-found >/dev/null
-sed -e "s/APP/$SERVICE/g" -e "s/__REVISION__/$REVISION/" -e "s|__COMMAND__|$COMMAND|" "$EXAMPLES/crash/k8s-app.yaml" | kubectl apply -f - >/dev/null
+sed -e "s/APP/$SERVICE/g" -e "s/__REVISION__/$REVISION/" -e "s|__COMMAND__|$COMMAND|" \
+  -e "s/__REDACT_KEY__/$REPROIT_REDACT_KEY/" "$EXAMPLES/crash/k8s-app.yaml" | kubectl apply -f - >/dev/null
 kubectl wait --for=condition=Ready "pod/todo-$SERVICE" --timeout=600s >/dev/null
 before="$(list | jq '[.[] | select(.route == "GET /crash/memory")] | length')"
 SENT="$(date +%s)"

@@ -81,7 +81,7 @@ fn login_request(field: &str, value: &str, fail: bool) -> String {
 /// uploads a capture, and the next login waits for it: the response can
 /// reach the client before the operation ends, and only an ended operation
 /// is in the prefix.
-fn record(dir: &Path, key: Option<&str>, logins: &[(&str, &str, bool)]) {
+fn record(dir: &Path, logins: &[(&str, &str, bool)]) {
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -96,11 +96,8 @@ fn record(dir: &Path, key: Option<&str>, logins: &[(&str, &str, bool)]) {
         .env("REPROIT_MODE", "record")
         .env("REPROIT_CONFIG", dir.join("reproit.toml"))
         .env("REPROIT_JOURNAL_DIR", dir.join("journal"))
-        .env_remove("REPROIT_REDACT_KEY")
+        .env("REPROIT_REDACT_KEY", KEY)
         .stdout(Stdio::null());
-    if let Some(key) = key {
-        command.env("REPROIT_REDACT_KEY", key);
-    }
     let mut app = command.spawn().unwrap();
     for (field, value, fail) in logins {
         let count = stored(dir).len();
@@ -207,7 +204,7 @@ fn remove_subject_finds_emails_phone_numbers_and_person_names() {
     let mut windows = Vec::new();
     for (field, value, _) in people {
         let start_ms = now_ms();
-        record(dir, Some(KEY), &[(field, value, true)]);
+        record(dir, &[(field, value, true)]);
         windows.push(start_ms..=now_ms());
     }
     let all = stored(dir);
@@ -251,10 +248,9 @@ fn remove_subject_deletes_every_capture_that_holds_the_person_and_no_other() {
         ("email", "alice@corp.io", false),
         ("email", "bob@corp.io", true),
     ];
-    record(dir, Some(KEY), &logins);
+    record(dir, &logins);
     let first_run_end_ms = now_ms();
-    record(dir, Some(KEY), &[("email", "carol@corp.io", true)]);
-    record(dir, None, &[("email", "dave@corp.io", true)]);
+    record(dir, &[("email", "carol@corp.io", true)]);
     let all = stored(dir);
     let first: Vec<&(String, Capture)> = (all.iter())
         .filter(|(_, c)| c.captured_at_ms <= first_run_end_ms)
@@ -300,10 +296,6 @@ fn remove_subject_deletes_every_capture_that_holds_the_person_and_no_other() {
     assert!(
         left.iter()
             .all(|(_, c)| c.captured_at_ms > first_run_end_ms)
-    );
-    assert!(
-        left.iter().any(|(_, c)| c.mask_key.is_none()),
-        "dave's process"
     );
     assert!(!dir.join(&kept).exists());
     // No index object is left for a removed capture.

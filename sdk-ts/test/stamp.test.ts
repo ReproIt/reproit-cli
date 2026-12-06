@@ -7,7 +7,6 @@
 // build:native`.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
@@ -15,7 +14,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { localSink, readCapture } from "./keys.ts";
+import { localSink, readCapture, redactKey } from "./keys.ts";
 import { projectWithApp } from "./project.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -23,8 +22,6 @@ const exe = process.platform === "win32" ? "reproit.exe" : "reproit";
 const target = process.env.CARGO_TARGET_DIR ?? join(here, "..", "..", "target");
 const cli = join(target, "debug", exe);
 const STAMP = "1796315793713";
-// The same key in record and in check, so compare can find a real change.
-const REDACT_KEY = randomBytes(32).toString("hex");
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -54,7 +51,7 @@ async function upstream(): Promise<{ url: string; close: () => void }> {
 async function record(dir: string, app: string): Promise<string[]> {
   const port = await freePort();
   const stub = await upstream();
-  const env = { ...process.env, PORT: String(port), STAMP_UPSTREAM: stub.url, REPROIT_REDACT_KEY: REDACT_KEY,
+  const env = { ...process.env, PORT: String(port), STAMP_UPSTREAM: stub.url, REPROIT_REDACT_KEY: redactKey,
     REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record", REPROIT_CONFIG: join(dir, "reproit.toml") };
   const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
   const folder = join(dir, ".reproit", "captures");
@@ -85,7 +82,8 @@ async function record(dir: string, app: string): Promise<string[]> {
 /** The verdict and detail of each capture, by its label. */
 function check(dir: string, app: string, mode: string, ids: string[]): Map<string, { verdict: string; detail: string }> {
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app} ${mode}"\n${localSink}`);
-  const env = { ...process.env, REPROIT_REDACT_KEY: REDACT_KEY };
+  // The key of record, so compare can find a real change.
+  const env = { ...process.env, REPROIT_REDACT_KEY: redactKey };
   const result = spawnSync(cli, ["check", "--json", ...ids], { cwd: dir, encoding: "utf8", env });
   const verdicts = JSON.parse(result.stdout) as { label: string; verdict: string; detail: string }[];
   assert.equal(verdicts.length, 2, result.stderr);
@@ -138,7 +136,7 @@ void test("a masked time that was a JSON number replays as the same value", asyn
   assert.equal(keptFailure.mask_key, undefined, "a mask from another key: the capture names no key");
   expect("fixed", "same", "fixed");
   // The success is kept with the key, so a real change of the time is found.
-  const keptSuccess = JSON.parse(keep("later", success, REDACT_KEY)) as { mask_key?: string };
+  const keptSuccess = JSON.parse(keep("later", success, redactKey)) as { mask_key?: string };
   assert.ok(keptSuccess.mask_key, "the kept success keeps its key");
   expect("later", "same", "still_fails");
   const back = expect("fixed", "changed", "fixed");

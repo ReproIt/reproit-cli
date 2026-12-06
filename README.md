@@ -34,10 +34,12 @@ This loop needs no cloud: `examples/quickstart`, Postgres in Docker, and a
 cd examples/quickstart
 docker compose up -d --wait          # Postgres on a free local port
 export DATABASE_URL="postgres://postgres:quickstart@$(docker compose port db 5432)/postgres"
-# Writes the sink and a public key in reproit.toml, and prints the private key once.
-# `tee -a` keeps that key in the git-ignored init.log, so a second run finds it.
+# Writes the sink and a public key in reproit.toml. Prints the private key and
+# REPROIT_REDACT_KEY once. The app records only with REPROIT_REDACT_KEY set.
+# `tee -a` keeps both keys in the git-ignored init.log, so a second run finds them.
 reproit init --yes --sink "dir://$PWD/captures" | tee -a init.log
 eval "$(grep '^export REPROIT_PRIVATE_KEY=' init.log)"
+export "$(grep '^REPROIT_REDACT_KEY=' init.log)"
 cargo build -q -p quickstart
 ../../target/debug/quickstart &
 # Waits up to 30 s until the app listens. No request reaches it before then.
@@ -79,7 +81,9 @@ docker compose down
 
 In your own app, `reproit init` shows these edits and makes them when you
 confirm. Set the `REPROIT_REDACT_KEY` that it prints on the server, and keep
-`REPROIT_PRIVATE_KEY` in CI. `reproit init --check` fails on unhooked I/O.
+`REPROIT_PRIVATE_KEY` in CI. Recording stays off without a valid
+`REPROIT_REDACT_KEY` of 32 or more bytes. `reproit init --check` fails on
+unhooked I/O and when that key is not valid.
 
 **Node.js.** Import the SDK first in your entry file, and add the middleware
 right after you create the app, before any body parser:

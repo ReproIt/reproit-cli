@@ -19,6 +19,9 @@ const TOKEN: &str = "tok-auth-9f8e7d6c";
 const EMAIL: &str = "alice@corp.example";
 const PASSWORD: &str = "hunter22-pw";
 const ENV_SECRET: &str = "env-api-5ecret-42";
+/// The `REPROIT_REDACT_KEY` of the recording app: record mode needs one
+/// (decision 222).
+const REDACT_KEY: &str = "test-redact-key-0123456789abcdef0123456789abcdef";
 
 /// Logs in with a body field rule, and calls an upstream with an
 /// environment secret in its URL and in a secret header.
@@ -111,6 +114,7 @@ fn spawn_app(dir: &Path, port: u16) -> Child {
         .env("REPROIT_CONFIG", dir.join("reproit.toml"))
         .env("REPROIT_JOURNAL_DIR", dir.join("journal"))
         .env(seal::ENV_KEY, JOURNAL_KEY.to_hex())
+        .env("REPROIT_REDACT_KEY", REDACT_KEY)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()

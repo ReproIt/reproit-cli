@@ -1039,7 +1039,7 @@ mod tests {
             fields: vec![JsonPath::try_from("$.email".to_owned()).unwrap()],
             ..reproit_record::config::Redact::default()
         };
-        let key = super::super::checked_key(&[9; 32]).unwrap();
+        let key = super::super::checked_key(&[9; 32]).ok();
         let keyed = Redactor::with_key(rules.clone(), key);
         let begin = |email: &str| {
             let body = json!({"email": email, "token": "tk-secret-1", "note": "x"});
@@ -1079,7 +1079,7 @@ mod tests {
     /// crash by the email or phone the user types.
     #[test]
     fn journal_subjects_include_shape_masked_emails_and_phone_numbers() {
-        let key = super::super::checked_key(&[9; 32]).unwrap();
+        let key = super::super::checked_key(&[9; 32]).ok();
         let keyed = Redactor::with_key(reproit_record::config::Redact::default(), key);
         let body = json!({"note": "write to Erin@Corp.io or call (212) 555-0199"});
         let input = crate::test_support::http_input("POST", "/a", body);

@@ -52,9 +52,9 @@ pub struct RemoveReport {
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
     if let Some(subject) = &args.subject {
-        let missing = "set REPROIT_REDACT_KEY to the key the app records with";
-        let key = deployment_key().map_err(CliError::Usage)?;
-        let key = key.ok_or(CliError::Usage(missing.into()))?;
+        let key = deployment_key().map_err(|problem| {
+            CliError::Usage(format!("{problem}: set it to the key the app records with"))
+        })?;
         let redactor = Redactor::with_key(project.config.redact.clone(), Some(key));
         let (dry_run, limit) = (args.dry_run, SUBJECT_CAPTURES);
         let report = remove_subject(
@@ -136,18 +136,11 @@ pub fn remove_subject(
     if value.trim().is_empty() {
         return Err(CliError::Usage("--subject is empty".into()));
     }
-    // A subject is masked in its subject form (decision 221). Captures from
-    // before that hold the mask of the value as it was.
-    let mut hexes: Vec<String> = [value.to_owned(), subject_form(value)]
-        .iter()
-        .filter_map(|text| mask_hex(&redactor.mask(text)).map(str::to_owned))
-        .collect();
-    hexes.dedup();
+    // A subject is masked in its subject form (decision 221).
+    let mask = redactor.mask(&subject_form(value));
+    let hex = mask_hex(&mask).ok_or_else(|| CliError::Usage("--subject is empty".into()))?;
     let store = project.store()?;
-    let mut index = Vec::new();
-    for hex in &hexes {
-        index.extend(store.list(&format!("subjects/{hex}/"))?);
-    }
+    let index = store.list(&format!("subjects/{hex}/"))?;
     if index.len() > limit {
         let message = format!("{} captures hold the subject, above {limit}", index.len());
         return Err(CliError::Usage(message));
@@ -161,18 +154,16 @@ pub fn remove_subject(
             if !dry_run {
                 sink::delete_capture(&store, &key, &sealed.open(&bytes, &key)?)?;
             }
-            if !removed.contains(&key) {
-                removed.push(key);
-            }
+            removed.push(key);
         }
         if !dry_run {
             store.delete(&entry)?;
         }
     }
-    let needles: Vec<String> = hexes.iter().map(|hex| format!("redacted-{hex}")).collect();
+    let needle = format!("redacted-{hex}");
     for path in sink::kept_paths(project)? {
         let text = std::fs::read_to_string(&path).map_err(|e| CliError::io(path.display(), &e))?;
-        if needles.iter().any(|needle| text.contains(needle)) {
+        if text.contains(&needle) {
             if !dry_run {
                 std::fs::remove_file(&path).map_err(|e| CliError::io(path.display(), &e))?;
             }
@@ -228,7 +219,7 @@ mod tests {
         };
         let redactor = Redactor::with_key(
             reproit_record::config::Redact::default(),
-            checked_key(&[5; 32]).unwrap(),
+            checked_key(&[5; 32]).ok(),
         );
         let ann = redactor.mask("ann@corp.io");
         let hex = mask_hex(&ann).unwrap();

@@ -32,6 +32,9 @@ fn opened(sealed: &[u8]) -> Capture {
 }
 
 const KEY: &[u8] = b"roundtrip-jwt-key";
+/// The `REPROIT_REDACT_KEY` of the recording app: record mode needs one
+/// (decision 222).
+const REDACT_KEY: &str = "test-redact-key-0123456789abcdef0123456789abcdef";
 
 async fn work() -> axum::Json<Value> {
     let wall = reproit::time::now();
@@ -205,6 +208,7 @@ fn spawn_app(dir: &Path, mode: &[(&str, String)]) -> Child {
         .current_dir(dir)
         .env("ROUNDTRIP_APP", "1")
         .env("ROUNDTRIP_SECRET", "s3cret-value")
+        .env("REPROIT_REDACT_KEY", REDACT_KEY)
         .env("REPROIT_CONFIG", dir.join("reproit.toml"))
         .stdout(Stdio::null())
         .stderr(Stdio::null());

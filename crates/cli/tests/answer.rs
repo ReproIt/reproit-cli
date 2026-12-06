@@ -22,6 +22,9 @@ use reproit_record::{Capture, Label, decode_capture};
 use serde_json::{Value, json};
 
 const DEADLINE: Duration = Duration::from_secs(30);
+/// The `REPROIT_REDACT_KEY` of the recording app: record mode needs one
+/// (decision 222).
+const REDACT_KEY: &str = "test-redact-key-0123456789abcdef0123456789abcdef";
 
 /// Fails before the fix. The fix charges the card first, a call that the
 /// capture never recorded. The fix is a file, so replay of the same binary
@@ -213,6 +216,7 @@ fn recorded_posts(posts: &[(&str, &str)], config: &str) -> (tempfile::TempDir, V
         .env("REPROIT_MODE", "record")
         .env("REPROIT_CONFIG", dir.join("reproit.toml"))
         .env("ANSWER_PORT", port.to_string())
+        .env("REPROIT_REDACT_KEY", REDACT_KEY)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()

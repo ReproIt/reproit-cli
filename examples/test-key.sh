@@ -4,7 +4,10 @@
 # key is committed. Needs ROOT and WORK, and REPROIT when the CLI is not
 # target/debug/reproit.
 #
-# new_key            exports REPROIT_PRIVATE_KEY and PUBLIC_KEY.
+# new_key            exports REPROIT_PRIVATE_KEY and PUBLIC_KEY. It also exports
+#                    REPROIT_REDACT_KEY from the init report, as a user sets it on
+#                    the server: without it the SDK does not record. A valid key
+#                    (32 or more bytes) that the caller set stays.
 # seal_config FILE   adds the public key under [sink] in FILE and moves an s3
 #                    sink to a prefix of this run: captures of an earlier run
 #                    are sealed to another key, and the CLI cannot open them.
@@ -23,11 +26,16 @@ new_key() {
   report="$("${REPROIT:-$ROOT/target/debug/reproit}" init --json --redact '$.email' --dir "$project")"
   REPROIT_PRIVATE_KEY="$(jq -r '.private_key // empty' <<<"$report")"
   PUBLIC_KEY="$(sed -n 's/^public_key = "\(age1pq1[0-9a-z]*\)"$/\1/p' "$project/reproit.toml")"
-  if [ -z "$REPROIT_PRIVATE_KEY" ] || [ -z "$PUBLIC_KEY" ]; then
-    echo "FAIL reproit init made no key pair: $report" >&2
+  REPROIT_REDACT_KEY="${REPROIT_REDACT_KEY:-}"
+  if [ "${#REPROIT_REDACT_KEY}" -lt 32 ]; then
+    REPROIT_REDACT_KEY="$(jq -r '.server_secret.value // empty' <<<"$report")"
+  fi
+  if [ -z "$REPROIT_PRIVATE_KEY" ] || [ -z "$PUBLIC_KEY" ] || [ "${#REPROIT_REDACT_KEY}" -lt 32 ]
+  then
+    echo "FAIL reproit init made no key pair or redact key: $report" >&2
     exit 1
   fi
-  export REPROIT_PRIVATE_KEY PUBLIC_KEY
+  export REPROIT_PRIVATE_KEY PUBLIC_KEY REPROIT_REDACT_KEY
 }
 
 seal_config() {

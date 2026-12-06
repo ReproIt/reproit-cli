@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use self::journal::Journaled;
 pub use self::mask::{
-    checked_key, crypto_digest, deployment_key, is_masked, key_warning, mask_hex, subject_form,
+    checked_key, crypto_digest, deployment_key, is_masked, mask_hex, record_key, subject_form,
 };
 use self::scrub::Secrets;
 pub use self::scrub::scrub_value;
@@ -53,10 +53,11 @@ pub struct Redactor {
 }
 
 impl Redactor {
-    /// A redactor with the deployment key, else (with `key_warning`) a new
-    /// random key, whose masks are stable only within the process.
+    /// A redactor with the deployment key, else a new random key, whose masks
+    /// are stable only within the process. Record mode needs the deployment
+    /// key (`Recorder::configured`), so only replay and the CLI get here.
     pub fn new(rules: Redact) -> Redactor {
-        Redactor::with_key(rules, deployment_key().ok().flatten())
+        Redactor::with_key(rules, deployment_key().ok())
     }
 
     pub fn with_key(rules: Redact, deployment: Option<[u8; 32]>) -> Redactor {

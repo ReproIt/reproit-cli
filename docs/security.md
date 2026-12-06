@@ -85,8 +85,9 @@ value then gets a different mask. The effects are:
   erase a person from older captures and kept checks, run it again with the
   old key in `REPROIT_REDACT_KEY`. Keep the old key while that data exists.
 
-Without a valid mask key (not set, or below 32 bytes), the SDK logs a warning
-and uses a random key per process. Its captures get no subject index.
+Without a valid mask key (not set, empty, or below 32 bytes), the SDK does
+not record. It logs one error that says how to make a key, and the app runs
+as usual. `reproit init --check` fails for the same reason.
 
 **Loss and leaks.**
 

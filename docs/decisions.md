@@ -4403,8 +4403,8 @@ for each.
       the same mask where the scrub finds it (an alias), so an answer that
       echoes the name holds the mask that replay sends in the request.
       `matches_mask` accepts a live value whose subject form has the mask.
-      `remove --subject` looks up the mask of the subject form and of the
-      value as typed, so it still finds captures from before this decision.
+      `remove --subject` looks up only the mask of the subject form. There
+      is no capture from before release to keep (decision 196).
     - **Costs.** Every name that ends in `address` is masked, also
       `ip_address`, `mac_address`, `remote_address`, and `server_address`.
       This is the owner's rule: a separate list of technical addresses can
@@ -4446,6 +4446,40 @@ for each.
       `sdk-ts/test/roundtrip.test.ts` (Express and Fastify) echoes the
       trial 17 order and replays as `same`. On Express, `keep` stores the
       order check with no raw name, and `check` gives `same`.
+222. **Record mode needs `REPROIT_REDACT_KEY`.** Adoption trial 17 ran the
+    app with an empty key. The SDK recorded with a random mask key for each
+    process and logged only a warning, so the captures had no subject index
+    and `reproit remove --subject` failed. A warning did not stop that.
+    - **Rule.** In `record` mode, a key that is not set, is empty, or has
+      fewer than 32 bytes turns recording off. The SDK logs one error line
+      and the app runs and serves as usual. The line says what is wrong and
+      how to fix it, for example `reproit: record mode is off:
+      REPROIT_REDACT_KEY is empty. Set it to a random secret of 32 or more
+      bytes, for example from `openssl rand -hex 32``. No capture and no
+      journal is written. `reproit init --check` also checks the key in its
+      environment and exits 1 with the same reason. Replay and the CLI do
+      not need the key: their masks stay stable within one process, as
+      before (decision 168).
+    - **Why.** A capture that no `remove --subject` can find breaks the
+      erasure promise. Off with one clear error is safe for the app, and
+      the operator sees the fix at the first start. The random key and its
+      warning are removed.
+    - **Where.** `crates/engine/src/redact/mask.rs` (`deployment_key`,
+      `record_key`, `checked_key`), `Recorder::configured` in
+      `crates/engine/src/buffer.rs`, which checks the key before it opens
+      the sink or the journal, and `coverage::run` in
+      `crates/cli/src/commands/coverage.rs` (`mask_key` in the report).
+      Both SDKs report the error through the existing record mode off path
+      (`crates/sdk/src/mode.rs`, `sdk-ts/native/src/lib.rs`). Every test,
+      example script, and benchmark that records now sets a key. The shell
+      examples take the key that `reproit init` prints.
+    - **Tests.** `record_mode_stays_off_without_a_valid_redact_key`
+      (`crates/sdk/tests/record_key.rs`) and its TypeScript twin start the
+      app with the key not set, empty, and 31 bytes. Each answers requests,
+      writes no capture and no journal, and logs exactly the one line. A
+      valid key records. `init_check_fails_without_a_valid_mask_key`
+      (`crates/cli/tests/init_check.rs`) checks exit 1 and the message for
+      the same three cases, and a pass with a valid key.
 223. **Each capture and kept check has a format version.** A later replay
     mode must read old captures and kept checks (design "Long-term
     direction"). Before this change a capture had no version, so a reader

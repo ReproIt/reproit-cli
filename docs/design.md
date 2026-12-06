@@ -507,8 +507,9 @@ code.
 - A mask is HMAC-SHA256 with a key derived from `REPROIT_REDACT_KEY`. The
   same value gives the same mask in every process of a deployment, so
   matching and person deletion work. An email is trimmed and lowercased
-  first. With no key, or one under 32 bytes, the SDK uses a random key for
-  each process and logs one warning. The capture stores which key made its
+  first. With no key, an empty key, or one under 32 bytes, `record` mode
+  stays off: the SDK logs one error that says how to make a key, and the
+  app runs as usual (decision 222). The capture stores which key made its
   masks (`mask_key`).
 - In replay, a masked value in a call matches the recorded mask in SQL
   parameters, cache arguments, and JSON bodies.
@@ -567,10 +568,8 @@ them:
   and a phone number gets its normal form, so any case or format the shape
   rules find gives the same mask. A field-rule or person-field value is
   masked in its subject form: trimmed, lowercase, and one space for each run
-  of white space. The command also looks up the mask of the value as typed,
-  for captures from before decision 221.
-- A capture made with no `REPROIT_REDACT_KEY`, or with another key, is not in
-  the index.
+  of white space.
+- A capture made with another key is not in the index.
 
 `docs/security.md` is the version of these rules for a security team. The
 README section "What leaves your server" links to it.
@@ -1020,8 +1019,10 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
   each direct runtime dependency as hooked, hooked outside the tested
   versions (a warning), or not hooked. It lists up to 50 file reads in the
   app source, which replay does not record. It exits 1 when a dependency that
-  does I/O is not hooked or a sink step fails, and 2 when it cannot read the
-  lockfile (pnpm, yarn, bun, and npm v1 lockfiles).
+  does I/O is not hooked or a sink step fails. `--check` also exits 1 when
+  `REPROIT_REDACT_KEY` in its environment is not valid, with the reason of
+  the SDK log. It exits 2 when it cannot read the lockfile (pnpm, yarn,
+  bun, and npm v1 lockfiles).
 
 ### Packaging
 

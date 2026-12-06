@@ -304,7 +304,7 @@ fn keyed(fields: &[&str]) -> Redactor {
         fields: fields.collect(),
         ..Redact::default()
     };
-    Redactor::with_key(rules, checked_key(&[9; 32]).unwrap())
+    Redactor::with_key(rules, checked_key(&[9; 32]).ok())
 }
 
 /// Regression (step 13 adoption trial 8): nothing mapped a person to the
@@ -576,7 +576,7 @@ fn a_session_id_from_a_random_result_stays_raw() {
 #[test]
 fn a_new_outcome_gets_the_masks_of_record() {
     const STAMP: u64 = 1_796_315_793_713;
-    let redactor = Redactor::with_key(Redact::default(), checked_key(&[7; 32]).unwrap());
+    let redactor = Redactor::with_key(Redact::default(), checked_key(&[7; 32]).ok());
     let mask = redactor.mask(&STAMP.to_string());
     let random = BTreeSet::from(["0123456789abcdef".to_owned()]);
     let value = json!({
@@ -914,7 +914,7 @@ fn trial_17_order() -> Value {
 /// mask that replay sends in the request.
 #[test]
 fn trial_17_person_fields_are_masked_with_the_default_rules() {
-    let redactor = Redactor::with_key(Redact::default(), checked_key(&[9; 32]).unwrap());
+    let redactor = Redactor::with_key(Redact::default(), checked_key(&[9; 32]).ok());
     let input = http_input("POST", "/orders", trial_17_order());
     let response = json!({"message": "Order for Jane  Doe", "product_name": "Blue Mug"});
     let redacted = redactor.redact(capture_with(input, vec![], response));
@@ -955,7 +955,7 @@ fn trial_17_person_fields_are_masked_with_the_default_rules() {
 #[test]
 fn trial_17_person_fields_are_masked_in_the_journal() {
     use base64::Engine as _;
-    let redactor = Redactor::with_key(Redact::default(), checked_key(&[9; 32]).unwrap());
+    let redactor = Redactor::with_key(Redact::default(), checked_key(&[9; 32]).ok());
     let order = trial_17_order().to_string();
     let raw = base64::engine::general_purpose::STANDARD.encode(&order);
     let rust = serde_json::to_value(http_input("POST", "/orders", trial_17_order())).unwrap();
