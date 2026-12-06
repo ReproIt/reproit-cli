@@ -4,9 +4,11 @@
 #
 #   examples/registry/registry.sh start HOST   starts the registry on HOST and
 #                                              prints its URL
-#   examples/registry/registry.sh publish URL  stages the eight packages from
-#                                              sdk-ts (dist/ and the prebuilt
-#                                              files in native/) and publishes them
+#   examples/registry/registry.sh publish URL CARGO_URL
+#                         stages the eight packages from sdk-ts (dist/ and the
+#                         prebuilt files in native/) and publishes them, and
+#                         publishes the reproit crates at the same version to
+#                         the cargo registry at CARGO_URL (crates.sh)
 #   examples/registry/registry.sh stop HOST    removes the registry container
 #
 # HOST is local (this machine) or a host that `on` reaches (strix, dgx). The
@@ -61,11 +63,16 @@ EOF
 }
 
 publish() {
-  local url="${1%/}"
+  local url="${1%/}" cargo_url="$2" version
+  version="$(tr -d "[:space:]" <"$ROOT/sdk-ts/native/VERSION")"
   STAGE="$(mktemp -d)"
   trap 'rm -rf "${STAGE:?}"' EXIT
   (cd "$ROOT/sdk-ts" && npm run --silent build && node scripts/stage-packages.mjs "$STAGE" >/dev/null)
   unpublished "$url" "$STAGE"/*/package.json
+  # Both registries are checked before either gets a file, and the crates go
+  # first, so a failed build leaves no npm version without its crates.
+  "$ROOT/examples/registry/crates.sh" unpublished "$cargo_url" "$version"
+  "$ROOT/examples/registry/crates.sh" publish "$cargo_url" "$version"
   # npm publish needs a token, and the registry accepts any for @reproit/*.
   # Each build is a prerelease, which npm publishes only with a tag. The tag
   # latest makes a plain `npm install @reproit/sdk` get the newest build.
@@ -109,7 +116,8 @@ EOF
 
 case "${1:-}" in
   start) start "${2:?usage: registry.sh start HOST}" ;;
-  publish) publish "${2:?usage: registry.sh publish URL}" ;;
+  publish) publish "${2:?usage: registry.sh publish URL CARGO_URL}" \
+    "${3:?usage: registry.sh publish URL CARGO_URL}" ;;
   stop) echo "docker rm -f $NAME >/dev/null && echo stopped" | run_on "${2:?usage: registry.sh stop HOST}" ;;
-  *) echo "usage: registry.sh start HOST | publish URL | stop HOST" >&2; exit 2 ;;
+  *) echo "usage: registry.sh start HOST | publish URL CARGO_URL | stop HOST" >&2; exit 2 ;;
 esac
