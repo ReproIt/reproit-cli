@@ -456,10 +456,8 @@ fn rewrite_use(item: &str, item_start: usize, leaves: &[Leaf<'_>]) -> Vec<String
         // A whole item ends at its `;`, which is not part of the leaf.
         let whole = start == 0 && end == item.len();
         end -= usize::from(whole);
-        end += alias
-            .as_ref()
-            .and_then(|a| a.find(&item[end..]))
-            .map_or(0, |m| m.end());
+        let alias_match = alias.as_ref().and_then(|a| a.find(&item[end..]));
+        end += alias_match.map_or(0, |m| m.end());
         let leaf = &item[if whole { vis.len() + 3 } else { start }..end];
         let name = leaf_name(leaf);
         if !replacement.is_empty() {
@@ -473,11 +471,10 @@ fn rewrite_use(item: &str, item_start: usize, leaves: &[Leaf<'_>]) -> Vec<String
             continue;
         }
         let after = kept[end..].trim_start();
-        let removed = if let Some(rest) = after.strip_prefix(',') {
-            start..kept.len() - rest.trim_start().len()
-        } else {
-            let before = kept[..start].trim_end();
-            before.strip_suffix(',').map_or(start, str::len)..end
+        let before = kept[..start].trim_end().strip_suffix(',');
+        let removed = match after.strip_prefix(',') {
+            Some(rest) => start..kept.len() - rest.trim_start().len(),
+            None => before.map_or(start, str::len)..end,
         };
         kept.replace_range(removed, "");
     }
@@ -508,8 +505,8 @@ fn apply(text: &str, mut edits: Vec<Edit>) -> String {
     let mut text = text.to_owned();
     let mut limit = text.len();
     for edit in edits {
-        if edit.end <= limit && text.is_char_boundary(edit.start) && text.is_char_boundary(edit.end)
-        {
+        let on_chars = text.is_char_boundary(edit.start) && text.is_char_boundary(edit.end);
+        if edit.end <= limit && on_chars {
             text.replace_range(edit.start..edit.end, &edit.text);
             limit = edit.start;
         }

@@ -5224,3 +5224,83 @@ for each.
       found and built `reproit` from the registry. The stranger check now
       gets the crate the same way.
     - Size: core +1 (the dependency line). The scripts are not counted.
+236. **`init` writes the private key to a key file and never prints it
+    (trial 19).** In trial 19 `reproit init` printed the seal private key
+    into tool output, and the key was then given to remote processes. The
+    tester had to rotate the key and delete the captures. A key in a
+    terminal log, a CI log, or an agent transcript is a leaked key.
+    - **Rule.** `init` and `init --rotate-key` never print a private key,
+      in text or in `--json`. They write the keys to a key file and print
+      its path and the CI step that copies the file into the CI secret:
+      `gh secret set REPROIT_PRIVATE_KEY < '<path>'`. `--json` gives the
+      path as `key_file`, and `--rotate-key --json` also gives the removed
+      old file as `removed`.
+    - **Folder.** `reproit/keys/` in the user config folder of the OS:
+      `$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application
+      Support` on macOS, `%APPDATA%` on Windows. A relative value is
+      ignored. Without one, `init` stops before it writes a key.
+    - **Name.** `<folder name>-<first 12 hex digits of the SHA-256 of the
+      public key>.key`. The folder name is the name of the project
+      directory, with each character other than ASCII letters, digits,
+      `.`, and `_` changed to `-`, and at most 64 characters. `init` knows
+      this name for Rust, Node.js, and a rotation alike, with no manifest
+      parse. The CLI finds the file by the hash part only, so a clone or a
+      moved or renamed project finds it, and two projects with the same
+      name do not collide. The search reads at most 10,000 folder entries.
+    - **Content.** The format of `REPROIT_PRIVATE_KEY`: the keys separated
+      by whitespace, newest first, one per line. So CI copies the file
+      into the secret as it is. A file that is not a valid key list is
+      never written. The CLI reads at most 64 KiB of it.
+    - **Write.** The file is made with `create_new`, so `init` never
+      replaces a key file. On Unix the file has mode 0600 from its
+      creation and the folder gets mode 0700, also when it exists already.
+      On Windows the folder first gets a protected DACL with one
+      inheritable entry, full control for the user, so a new file in it
+      is never open to others. The file then gets its own protected DACL
+      with one entry for the user, before the key bytes are written. When
+      a write fails, the file is removed. `init` writes the key file
+      before `reproit.toml`, so no config names a public key whose private
+      key is lost.
+    - **Windows ACL method.** `icacls.exe` from `%SystemRoot%\System32`
+      (`/inheritance:r /grant:r *<SID>:F`), with the SID that `whoami.exe
+      /user /fo csv` reads from the process token. The workspace denies
+      `unsafe_code`, and the core is at its line budget. The `windows-sys`
+      way (`OpenProcessToken`, `SetEntriesInAclW`,
+      `SetNamedSecurityInfoW`) needs an `unsafe` module of about 60
+      lines. The two programs need 15 lines of safe code, give the same
+      DACL for a new file, and are part of every Windows since Vista. The
+      SID is checked (`S-1-` and digits) before use, and both programs
+      come from System32, never from `PATH`. The test reads the DACL back
+      with `Get-Acl`: protected, one entry, the user SID, `FullControl`,
+      not inherited.
+    - **Read.** The CLI reads `REPROIT_PRIVATE_KEY` when it is set and not
+      empty, else the key file of `[sink] public_key`. When neither has a
+      key, the error names both places. `init --check` tests the unseal
+      step with the same keys.
+    - **Rotation.** `--rotate-key` makes a new pair, writes a new key file
+      with the new key and then the old keys, writes the new public key in
+      `reproit.toml`, and then removes the old key file. The old keys come
+      from the old key file, or from `REPROIT_PRIVATE_KEY` for a project
+      from before key files. It replaces the old public key text in
+      `reproit.toml`, and stops when the result does not parse to the new
+      key.
+    - **Tests.** The unit tests take the key folder as a parameter.
+      `a_key_file_is_for_this_user_only` checks mode 0600 and 0700 on Unix
+      and the DACL on Windows.
+      `a_key_file_is_named_for_the_project_and_found_by_its_public_key`
+      checks the name, the search, and that a file is never replaced. The
+      CLI tests set `HOME`, `XDG_CONFIG_HOME`, and `APPDATA` of the child
+      process, so no test writes into the config folder of the person who
+      runs it. `init_check.rs` checks that the text and the JSON hold no
+      key, the file mode, and the rotation. `diff.rs` opens an old capture
+      through the key file after a rotation from `REPROIT_PRIVATE_KEY`.
+      The example scripts read the key file, and `test-key.sh` removes it.
+    - **Size.** Key custody adds about 190 core lines. A separate commit
+      makes room with no change of behavior: long chains that rustfmt
+      split one step per line, enum lists, and two-line comments that fit
+      on one line. Core goes from 20,950 to 20,906 of 21,000.
+    - **Checks.** The Mac and Linux (the DGX): fmt, clippy with warnings as
+      errors on the workspace, and 471 tests of record, engine, and CLI
+      with 0 failed and 2 ignored. Windows (VM): fmt, clippy on the
+      workspace, the 86 CLI unit tests, `init_check.rs`, and `diff.rs`,
+      all passed. The DACL test passed there.

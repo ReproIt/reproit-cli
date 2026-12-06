@@ -137,6 +137,7 @@ struct Known {
 /// `JOURNAL_SECRETS`. When full, the oldest secret from a request is
 /// forgotten first. Secrets from the environment go last, because the app
 /// reads them once and uses them for its whole life.
+#[derive(Default)]
 pub(super) struct Journaled {
     patterns: Patterns,
     secrets: HashMap<String, Known>,
@@ -201,24 +202,16 @@ impl Journaled {
             }
             // `zip` and `dob` as a key's start, a query name, or an SQL
             // column. Not `zip"`, which every `gzip` header value holds.
-            for (start, end) in [
-                ("\"", ""),
-                ("?", "="),
-                ("&", "="),
-                ("(", ""),
-                (",", ""),
-                (" ", ""),
-            ] {
+            let mut ends = vec![("\"", ""), ("?", "="), ("&", "=")];
+            ends.extend([("(", ""), (",", ""), (" ", "")]);
+            for (start, end) in ends {
                 patterns.insert(format!("{start}{word}{end}"), Found::Name);
             }
         }
         Journaled {
             patterns,
-            secrets: HashMap::new(),
-            order: VecDeque::new(),
             blind_fields: rules.fields.iter().any(|path| path.last_field().is_none()),
-            subjects: HashSet::new(),
-            subject_order: VecDeque::new(),
+            ..Journaled::default()
         }
     }
 
@@ -280,11 +273,7 @@ impl Journaled {
         let rules_hit = hits.iter().any(|hit| !matches!(hit.2, Found::Secret(_)));
         let recorder = rules_hit.then(|| shape::recorder_parts(json, database));
         let parts = recorder.unwrap_or_default();
-        let held = |at, len| {
-            parts
-                .iter()
-                .any(|part| part.contains(&at) && at + len <= part.end)
-        };
+        let held = |at, len| parts.iter().any(|p| p.contains(&at) && at + len <= p.end);
         let mut spans = Vec::new();
         for &(at, pattern, found) in hits {
             let rest = &json[at + pattern.len()..];
@@ -339,10 +328,8 @@ impl Journaled {
 
     fn learn(&mut self, redactor: &Redactor, secrets: &Secrets, from_env: bool) {
         // Masks with a key per process name no subject (as in `redact`).
-        let subjects = secrets
-            .subjects
-            .iter()
-            .filter(|_| redactor.key_id.is_some());
+        let keyed = redactor.key_id.is_some();
+        let subjects = secrets.subjects.iter().filter(|_| keyed);
         for subject in subjects.filter_map(|hex| subject_bytes(hex.as_bytes())) {
             if !self.subjects.insert(subject) {
                 continue;

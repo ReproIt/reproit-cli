@@ -51,8 +51,7 @@ pub fn path_digest(route: &str, status: u16, shapes: &str) -> u64 {
 }
 
 impl Sampler {
-    /// A recent incomplete capture of an unsampled request does not stop a
-    /// full one.
+    /// A recent incomplete capture of an unsampled request does not stop a full one.
     pub(crate) fn allow(&mut self, identity_key: &str, now: Instant, captured: Captured) -> bool {
         let recent = |last: &Instant| now.duration_since(*last) < FAILURE_INTERVAL;
         let blocks = |(last, earlier): &(Instant, Captured)| {

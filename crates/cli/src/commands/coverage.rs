@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use crate::commands::{file_reads, init, print, retention};
 use crate::error::CliError;
+use crate::key_file;
 
 const COMPAT: &str = include_str!("../../../../compat.json");
 /// The lockfile of a large app is a few MiB.
@@ -177,7 +178,7 @@ fn text(lockfile: &Path, dependencies: &[Dependency], store: &str, steps: &[Valu
         println!("  {name:<6}  {}", error.as_deref().unwrap_or("ok"));
     }
     if !steps.iter().any(|step| step["step"] == "unseal") {
-        println!("  unseal  not tested: {PRIVATE_KEY} is not set");
+        println!("  unseal  not tested: no key in {PRIVATE_KEY} or a key file");
     }
 }
 
@@ -249,16 +250,17 @@ fn test_sink(dir: &Path, new_key: Option<&str>) -> (String, Steps) {
     let sealed = public_key
         .ok_or_else(|| SinkError::Failed(format!("{PUBLIC_KEY} is not set: run `reproit init`")));
     let sealed = sealed.and_then(|key| sealed_round_trip(&store, &Seal::parse(key)?));
-    let has_key = new_key.is_some() || std::env::var_os(PRIVATE_KEY).is_some();
-    let opened = sealed.as_ref().ok().filter(|_| has_key);
-    let key_reader = || new_key.map_or_else(Opener::from_env, |key| Opener::parse(Some(key)));
-    let differs = || SinkError::Failed("the opened object is different".into());
-    let opened = opened.map(|sealed| {
-        let plain = key_reader()?.open(sealed)?;
-        (plain == SEALED_BODY).then_some(()).ok_or_else(differs)
+    let keys = new_key.map_or_else(|| key_file::keys(public_key), |key| Ok(Some(key.into())));
+    let keys = keys.map_err(|e| e.to_string()).transpose();
+    let opened = sealed.as_ref().ok().zip(keys).map(|(sealed, keys)| {
+        let plain = Opener::parse(Some(&keys?)).and_then(|keys| keys.open(sealed));
+        let plain = plain.map_err(|e| e.to_string())?;
+        (plain == SEALED_BODY)
+            .then_some(())
+            .ok_or_else(|| "the opened object is different".into())
     });
     steps.push(("seal", sealed.map(drop).map_err(|e| e.to_string())));
-    steps.extend(opened.map(|opened| ("unseal", opened.map_err(|e| e.to_string()))));
+    steps.extend(opened.map(|opened| ("unseal", opened)));
     (name, steps)
 }
 

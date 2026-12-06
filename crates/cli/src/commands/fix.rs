@@ -179,13 +179,9 @@ pub fn replay_answered(
     loop {
         let decided = check::decide(replay, capture, false)?;
         let (end, comparison, _) = &decided;
-        let stopped = matches!(comparison.verdict, Verdict::Diverged | Verdict::Incomplete);
-        let stop = end
-            .as_ref()
-            .and_then(ReplayEnd::unrecorded)
-            .filter(|_| stopped)
-            .cloned();
-        match stop {
+        let stops = matches!(comparison.verdict, Verdict::Diverged | Verdict::Incomplete);
+        let stop = end.as_ref().and_then(ReplayEnd::unrecorded);
+        match stop.filter(|_| stops).cloned() {
             Some(stop) if answer::fill(capture, &stop, answers)? => {}
             _ => return Ok(decided),
         }

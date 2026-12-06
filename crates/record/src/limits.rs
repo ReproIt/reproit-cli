@@ -38,8 +38,7 @@ pub const DISK_RETRY: Duration = Duration::from_secs(30);
 pub const RETENTION_DAYS: u32 = 30;
 /// Expired captures that the app deletes from a `dir` sink at one start.
 pub const EXPIRED_CAPTURES: usize = 10_000;
-/// The largest `[sink] retention_days`. The subject index expires at this
-/// age.
+/// The largest `[sink] retention_days`. The subject index expires at this age.
 pub const RETENTION_DAYS_MAX: u32 = 365;
 /// Subjects (masked identity values) of one capture. A capture with more is
 /// dropped, because `remove --subject` could not find it.
@@ -60,8 +59,7 @@ pub const CRASH_GROUPS: usize = 1_024;
 /// request that `[record] sample` left out, unless a failure there is
 /// captured in full first.
 pub const SAMPLE_BOOST: Duration = Duration::from_mins(10);
-/// Boosted routes at one time. When full, the route whose time ends first
-/// gives its place.
+/// Boosted routes at one time. When full, the route whose time ends first gives its place.
 pub const BOOSTED_ROUTES: usize = 64;
 /// Successes uploaded per route and status in one `SUCCESS_INTERVAL`.
 pub const SUCCESS_BUDGET: u32 = 2;

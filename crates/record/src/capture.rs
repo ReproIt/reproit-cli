@@ -74,10 +74,7 @@ pub fn newer_format(subject: &str, found: u64) -> String {
     )
 }
 
-named_enum!(Label {
-    Failure = "failure",
-    Success = "success",
-});
+named_enum!(Label { Failure = "failure", Success = "success", });
 
 /// Whether replay can reproduce the capture.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,8 +92,7 @@ pub enum Replayability {
     },
 }
 
-/// The record that `reproit port` adds: where the check came from and each
-/// change to the original.
+/// The record that `reproit port` adds: where the check came from and each change to the original.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ported {
     pub from: CaptureId,

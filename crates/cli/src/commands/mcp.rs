@@ -54,11 +54,8 @@ pub fn run() -> Result<ExitCode, CliError> {
     loop {
         line.clear();
         let mut limited = std::io::stdin().lock().take(LINE_BYTES as u64 + 1);
-        if limited
-            .read_line(&mut line)
-            .map_err(|e| CliError::io("stdin", &e))?
-            == 0
-        {
+        let read = limited.read_line(&mut line);
+        if read.map_err(|e| CliError::io("stdin", &e))? == 0 {
             return Ok(ExitCode::SUCCESS);
         }
         let reply = if line.len() > LINE_BYTES {
@@ -96,11 +93,8 @@ fn handle(request: &Value) -> Option<Value> {
             json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
         }
         _ => {
-            return Some(error_reply(
-                &id,
-                -32601,
-                &format!("unknown method {method}"),
-            ));
+            let message = format!("unknown method {method}");
+            return Some(error_reply(&id, -32601, &message));
         }
     };
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
@@ -159,13 +153,11 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
         }
         "get" => json!(sink::load(project, &parse::<Capture>(arguments)?.id)?.0),
         "fix" => {
-            let Capture {
-                id, set, no_replay, ..
-            } = parse(arguments)?;
+            let capture: Capture = parse(arguments)?;
             let args = fix::Args {
-                id,
-                set,
-                no_replay,
+                id: capture.id,
+                set: capture.set,
+                no_replay: capture.no_replay,
                 ..fix::Args::default()
             };
             if args.no_replay || fix::is_identity(&args.id) {
@@ -180,18 +172,16 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
             json!(check::check_all(&replay, captures, args.seeded, |_| {}))
         }
         "keep" => {
-            let Capture {
-                id, set, routes, ..
-            } = parse(arguments)?;
+            let capture: Capture = parse(arguments)?;
             let edits = Edits {
-                routes,
-                set,
+                routes: capture.routes,
+                set: capture.set,
                 ..Edits::default()
             };
             if edits.any() {
-                json!(port::port_one(&replay, &id, &edits, &flags)?)
+                json!(port::port_one(&replay, &capture.id, &edits, &flags)?)
             } else {
-                json!(keep::keep_one(&replay, &id, keep::Shrink::Yes)?)
+                json!(keep::keep_one(&replay, &capture.id, keep::Shrink::Yes)?)
             }
         }
         "remove" => json!(remove::remove_one(project, &parse(arguments)?)?),

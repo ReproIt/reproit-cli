@@ -111,8 +111,7 @@ impl Plan {
     }
 }
 
-/// Why seeded replay cannot prove a read that the capture holds, and what to
-/// change (decision 183).
+/// Why seeded replay cannot prove a read that the capture holds, and what to change (decision 183).
 fn recorded_read(summary: &str, table: &Table, unplaced: bool) -> String {
     let name = &table.name;
     let pk = table.primary_key.as_deref().unwrap_or_default().join(", ");

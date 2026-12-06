@@ -104,8 +104,7 @@ fn record_revision(embedded: &str) -> Result<Revision, String> {
     Revision::try_from(revision).map_err(|error| format!("{error}. {hint}"))
 }
 
-/// The monotonic clock of `Span`, so a wall clock change cannot reorder
-/// operations.
+/// The monotonic clock of `Span`, so a wall clock change cannot reorder operations.
 pub fn elapsed_us() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     let elapsed = START.get_or_init(Instant::now).elapsed();
@@ -170,9 +169,8 @@ impl Recorder {
             let days = sink.map_or(RETENTION_DAYS, config::Sink::retention_days);
             let cutoff_ms = now_ms().saturating_sub(u64::from(days) * 86_400_000);
             let expire = move || store.delete_expired(cutoff_ms, EXPIRED_CAPTURES);
-            let _ = std::thread::Builder::new()
-                .name("reproit-retention".into())
-                .spawn(expire);
+            let thread = std::thread::Builder::new().name("reproit-retention".into());
+            let _ = thread.spawn(expire);
         }
         let public_key = sink.and_then(|sink| sink.public_key.as_deref());
         let seal = public_key.map(Seal::parse).transpose();
@@ -302,10 +300,8 @@ impl Recorder {
     /// `Uploader::submit`.
     pub fn submit_all(&self, captures: Vec<Capture>, durable: bool) -> usize {
         self.retry_disk();
-        captures
-            .into_iter()
-            .filter_map(|c| self.submit(c, durable))
-            .count()
+        let submitted = captures.into_iter().filter_map(|c| self.submit(c, durable));
+        submitted.count()
     }
 
     pub fn begin(&self, id: OperationId, name: String, parent: Option<OperationId>, input: Input) {
@@ -333,12 +329,9 @@ impl Recorder {
 
     pub fn effect(&self, operation: &OperationId, call: Call, result: Value) {
         self.inject(Fault::Effect);
-        // Serialized and redacted before the lock, so concurrent requests do
-        // not wait on it.
+        // Serialized and redacted before the lock, so concurrent requests do not wait on it.
         let json = (self.journal()).and_then(|_| journal::effect_json(operation, &call, &result));
-        let json = json
-            .as_deref()
-            .and_then(|json| self.redacted_effect(json, &call));
+        let json = (json.as_deref()).and_then(|json| self.redacted_effect(json, &call));
         let subjects = (json.as_deref()).map(|json| self.redactor.journal_subjects(json));
         let mut state = self.state.lock();
         let Some(open) = state.as_mut().ok().and_then(|s| s.open.get_mut(operation)) else {
@@ -427,8 +420,7 @@ impl Recorder {
             .store(thread.spawn(watch).is_ok(), Ordering::Relaxed);
     }
 
-    /// Assembles the captures whose wait is over, or with `all` (at shutdown)
-    /// every one.
+    /// Assembles the captures whose wait is over, or with `all` (at shutdown) every one.
     pub fn settle_captures(&self, all: bool) {
         let now = Instant::now() + if all { CAPTURE_WAIT } else { Duration::ZERO };
         let due = self.state.lock().map(|mut s| s.settle(None, now));
@@ -607,9 +599,8 @@ fn replayability(target: &Operation, incomplete: Option<String>) -> Replayabilit
     if let Some(reason) = stream_reason(target) {
         return Replayability::Unsupported { reason };
     }
-    incomplete.map_or(Replayability::Complete, |reason| {
-        Replayability::Incomplete { reason }
-    })
+    let incomplete = incomplete.map(|reason| Replayability::Incomplete { reason });
+    incomplete.unwrap_or(Replayability::Complete)
 }
 
 /// Replay answers a request with one response and sends no later frames,
@@ -636,8 +627,7 @@ fn stream_reason(target: &Operation) -> Option<String> {
     Some(format!("{stream}, and replay cannot reproduce a stream"))
 }
 
-/// Replay sends each recorded result in one frame, so a capture with a
-/// larger effect is incomplete.
+/// Replay sends each recorded result in one frame, so a capture with a larger effect is incomplete.
 pub(crate) fn mark_oversized(capture: &mut Capture) {
     let large = |e: &&Effect| to_canonical(e).map_or(true, |t| t.len() > FRAME_BYTES / 2);
     let oversized = capture.operations().flat_map(|op| &op.effects).find(large);

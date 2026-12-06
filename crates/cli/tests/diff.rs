@@ -66,10 +66,19 @@ fn diff_with(project: &tempfile::TempDir, target: &str, key: Option<&str>) -> Ou
         .args(["--json", "fix", "--no-replay", target])
         .current_dir(project.path())
         .env_remove("REPROIT_PRIVATE_KEY");
+    in_home(&mut command, project);
     if let Some(key) = key {
         command.env("REPROIT_PRIVATE_KEY", key);
     }
     command.output().unwrap()
+}
+
+/// Points the user config folder of each OS into the project, so a test reads
+/// and writes no key file of the person who runs it.
+fn in_home(command: &mut Command, project: &tempfile::TempDir) {
+    for name in ["HOME", "XDG_CONFIG_HOME", "APPDATA"] {
+        command.env(name, project.path().join("home"));
+    }
 }
 
 fn json(output: &Output) -> Value {
@@ -155,12 +164,21 @@ fn an_old_capture_opens_after_the_key_rotates() {
         KEYS.0
     );
     std::fs::write(&config, sink).unwrap();
-    let rotate = Command::new(env!("CARGO_BIN_EXE_reproit"))
+    // A project from before key files: the old key is in the environment.
+    let mut rotate = Command::new(env!("CARGO_BIN_EXE_reproit"));
+    in_home(&mut rotate, &project);
+    let rotate = rotate
         .args(["--json", "init", "--rotate-key"])
         .current_dir(project.path())
+        .env("REPROIT_PRIVATE_KEY", &KEYS.1)
         .output()
         .unwrap();
-    let new = json(&rotate)["private_key"].as_str().unwrap().to_owned();
+    let file = json(&rotate)["key_file"].as_str().unwrap().to_owned();
+    let keys = std::fs::read_to_string(file).unwrap();
+    let new = keys.split_whitespace().next().unwrap().to_owned();
+    assert_eq!(keys, format!("{new}\n{}\n", KEYS.1));
+    // Without REPROIT_PRIVATE_KEY the CLI opens the old capture with the file.
+    json(&diff_with(&project, &IDS[0][..16], None));
     let config = reproit_record::config::Config::load(&config).unwrap();
     let public = config.sink.unwrap().public_key.unwrap();
     assert_ne!(public, KEYS.0);

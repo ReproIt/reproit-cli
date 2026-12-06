@@ -36,10 +36,8 @@ impl Project {
     }
 
     pub fn start_argv(&self) -> Result<Vec<String>, CliError> {
-        self.config
-            .app
-            .start_argv()
-            .map_err(|e| CliError::Config(e.to_string()))
+        let argv = self.config.app.start_argv();
+        argv.map_err(|e| CliError::Config(e.to_string()))
     }
 
     pub fn store(&self) -> Result<Store, CliError> {

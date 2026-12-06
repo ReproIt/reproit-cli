@@ -63,7 +63,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
             subject,
             dry_run,
             limit,
-            &mut Keys::default(),
+            &mut Keys::of(&project),
         )?;
         return Ok(print(json, &report, |report| {
             let verb = if report.dry_run {
@@ -108,7 +108,7 @@ pub fn remove_one(project: &Project, args: &Args) -> Result<RemoveReport, CliErr
         return Err(sink::not_found(id));
     }
     if let Some((key, bytes)) = &stored {
-        let plain = Keys::default().open(bytes, key)?;
+        let plain = Keys::of(project).open(bytes, key)?;
         sink::delete_capture(&store, key, &plain)?;
     }
     if kept {
@@ -204,7 +204,7 @@ mod tests {
 
     fn keys() -> crate::sink::Keys {
         let opener = reproit_engine::sink::seal::Opener::parse(Some(&KEYS.1)).unwrap();
-        crate::sink::Keys(Some(opener))
+        crate::sink::Keys(Some(opener), None)
     }
 
     #[test]

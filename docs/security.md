@@ -38,7 +38,7 @@ A mask keeps the shape of the value, so replay still matches it. Names and
 street addresses stay in clear unless a `[redact] fields` rule names them.
 Never stored: the clear value of a masked field, the input and key of a
 crypto call (only their digests), the journal key (never written to disk), and
-`REPROIT_PRIVATE_KEY` (the app never reads it).
+the seal private key (the app never reads it, and `init` never prints it).
 
 ## Data flow
 
@@ -49,7 +49,7 @@ crypto call (only their digests), the journal key (never written to disk), and
 | 3. Sealed capture | Server process | The engine redacts the capture, then seals it to `[sink] public_key` (age, ML-KEM-768 and X25519). |
 | 4. Spool | Journal directory, `spool/` | Sealed captures that could not upload yet. |
 | 5. Sink | Your bucket or directory | `captures/<id>.json` (sealed), and one empty `subjects/<mask>/<id>.json` per subject. |
-| 6. CLI | Developer machine or CI | `bugs`, `fix`, `keep`, and `check` read the sink and open captures with `REPROIT_PRIVATE_KEY`. |
+| 6. CLI | Developer machine or CI | `bugs`, `fix`, `keep`, and `check` read the sink and open captures with `REPROIT_PRIVATE_KEY`, or else with the key file. |
 | 7. Kept checks | Repository, `reproit/kept/<id>.json` | Minimized, redacted, and not sealed. `keep` gives each random value new bytes, refuses data that looks secret, and lists each stored field for review. |
 
 Without `[sink] public_key`, the SDK writes and uploads no capture. A reader
@@ -61,18 +61,22 @@ names under `subjects/` hold masks, not clear values.
 | Key | Kind | Where it lives | Who holds it |
 |---|---|---|---|
 | Seal public key | age public key | `[sink] public_key` in `reproit.toml` | The repository and the app |
-| Seal private key | age private key | `REPROIT_PRIVATE_KEY` | Developers and CI. Never the server. |
+| Seal private key | age private key | The key file `reproit/keys/<project>-<hash>.key` in the user config folder (mode 0600, or a user-only ACL on Windows), and the CI secret `REPROIT_PRIVATE_KEY` | Developers and CI. Never the server. |
 | Mask key | 32 or more random bytes | `REPROIT_REDACT_KEY` | The server, and the secret store for `remove --subject` |
 
-`reproit init` makes the seal key pair and the mask key, and prints each secret
-one time. The mask key is the one secret of the server. Never commit a secret.
+`reproit init` makes the seal key pair and the mask key. It writes the private
+key to the key file and prints only its path, never the key (decision 236).
+Copy the file into the CI secret, for example with
+`gh secret set REPROIT_PRIVATE_KEY < <path>`. It prints the mask key one time.
+The mask key is the one secret of the server. Never commit a secret.
 
 **Seal key rotation.** `reproit init --rotate-key` makes a new key pair. It
 writes the new public key to `[sink] public_key`, so the SDK seals only with
-the newest key. It prints the new private key one time. `REPROIT_PRIVATE_KEY`
-can hold several private keys, one per line or separated by spaces. The CLI
-opens a capture with any key that it has. Keep the old private key until the
-captures sealed with it expire (`retention_days`).
+the newest key. It writes a new key file with the new private key and the old
+keys, and removes the old file. The key file and `REPROIT_PRIVATE_KEY` can hold
+several private keys, one per line or separated by spaces. The CLI opens a
+capture with any key that it has. Copy the new file into the CI secret. Keep an
+old private key until the captures sealed with it expire (`retention_days`).
 
 **Mask key rotation.** Set a new `REPROIT_REDACT_KEY` on the server. The same
 value then gets a different mask. The effects are:

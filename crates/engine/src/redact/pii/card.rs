@@ -41,12 +41,8 @@ const SHAPED: u8 = DOT | SLASH | SPACES_KIND | TAB;
 fn separator(bytes: &[u8], at: usize) -> Option<(u8, usize)> {
     let (kind, len) = match *bytes.get(at)? {
         b' ' => {
-            let rest = bytes.get(at..).unwrap_or_default();
-            let len = rest
-                .iter()
-                .take(SPACES + 1)
-                .take_while(|b| **b == b' ')
-                .count();
+            let rest = bytes.get(at..).unwrap_or_default().iter().take(SPACES + 1);
+            let len = rest.take_while(|b| **b == b' ').count();
             match len {
                 1 => (ONE_SPACE, 1),
                 2..=SPACES => (SPACES_KIND, len),
@@ -66,10 +62,8 @@ fn separator(bytes: &[u8], at: usize) -> Option<(u8, usize)> {
         }
         _ => return None,
     };
-    bytes
-        .get(at + len)
-        .is_some_and(u8::is_ascii_digit)
-        .then_some((kind, len))
+    let digit = bytes.get(at + len).is_some_and(u8::is_ascii_digit);
+    digit.then_some((kind, len))
 }
 
 fn is_word(byte: Option<&u8>) -> bool {
@@ -315,19 +309,14 @@ fn number_card(bytes: &[u8], at: usize) -> bool {
         }
         start -= 1;
     }
-    let len = bytes[start..]
-        .iter()
-        .take(NUMBER_BYTES + 1)
-        .take_while(|b| number_byte(**b))
-        .count();
+    let run = bytes[start..].iter().take(NUMBER_BYTES + 1);
+    let len = run.take_while(|b| number_byte(**b)).count();
     if len > NUMBER_BYTES {
         return true;
     }
     let text = std::str::from_utf8(&bytes[start..start + len]).unwrap_or_default();
-    text.parse::<serde_json::Number>()
-        .ok()
-        .and_then(|number| card_number(&number))
-        .is_some()
+    let number = text.parse::<serde_json::Number>().ok();
+    number.and_then(|number| card_number(&number)).is_some()
 }
 
 /// The digits of a JSON number that is a card, which redaction masks and

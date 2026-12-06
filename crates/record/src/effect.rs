@@ -10,8 +10,7 @@ use crate::body::Body;
 use crate::encode::digest_json;
 use crate::operation::OperationId;
 
-/// Headers that hold credentials. They never enter a call key, and redaction
-/// replaces their values.
+/// Headers that hold credentials. They never enter a call key, and redaction replaces their values.
 pub const SECRET_HEADERS: &[&str] = &[
     "authorization",
     "cookie",
@@ -142,9 +141,8 @@ pub fn card_field(name: &str) -> Option<CardField> {
 }
 
 fn compact(name: &str) -> String {
-    (name.chars().filter(|c| !matches!(c, '-' | '_' | '.')))
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
+    let kept = name.chars().filter(|c| !matches!(c, '-' | '_' | '.'));
+    kept.map(|c| c.to_ascii_lowercase()).collect()
 }
 
 /// `exp` or `expiry` as a word, which ends at a character that is not a letter
@@ -173,17 +171,8 @@ fn listed(names: &[&str], name: &str) -> bool {
     names.iter().any(|listed| listed.eq_ignore_ascii_case(name))
 }
 
-named_enum!(EffectKind {
-    Http = "http",
-    Database = "database",
-    Cache = "cache",
-    Clock = "clock",
-    Random = "random",
-    Timer = "timer",
-    Env = "env",
-    Crypto = "crypto",
-    Spawn = "spawn",
-});
+named_enum!(EffectKind { Http = "http", Database = "database", Cache = "cache", Clock = "clock",
+    Random = "random", Timer = "timer", Env = "env", Crypto = "crypto", Spawn = "spawn", });
 
 named_enum!(
     /// The system of a database or queue call, which its driver adapter

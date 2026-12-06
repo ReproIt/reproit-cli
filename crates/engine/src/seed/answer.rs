@@ -48,9 +48,7 @@ pub fn answer_rows(
     let is_param = |value: &Value| key_text(value).is_some_and(|v| params.contains(&v));
     let (mut addressed, mut names) = (false, BTreeSet::new());
     for (index, row) in rows.iter().enumerate() {
-        let row = row
-            .as_object()
-            .ok_or_else(|| format!("row {index} is not an object"))?;
+        let row = (row.as_object()).ok_or_else(|| format!("row {index} is not an object"))?;
         if let Some(column) = row.keys().find(|c| !columns.contains(c.as_str())) {
             let list = columns.iter().copied().collect::<Vec<_>>().join(", ");
             return Err(format!(
@@ -62,9 +60,8 @@ pub fn answer_rows(
                 "row {index} has no value for the primary key column {column}"
             ));
         }
-        let mut earlier = known
-            .iter()
-            .chain(rows[..index].iter().filter_map(Value::as_object));
+        let answered = rows[..index].iter().filter_map(Value::as_object);
+        let mut earlier = known.iter().chain(answered);
         if earlier.any(|other| same_key(table, other, row)) {
             return Err(format!(
                 "row {index} has the key of a row that the capture read, made, or answered. An \

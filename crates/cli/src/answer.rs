@@ -42,26 +42,20 @@ impl Stop {
         capture: &Capture,
         command: &str,
     ) -> Option<Stop> {
-        let stopped = end.and_then(ReplayEnd::unrecorded);
-        let stopped =
-            stopped.filter(|_| matches!(verdict, Verdict::Diverged | Verdict::Incomplete));
-        let Unrecorded {
-            operation,
-            call,
-            table,
-        } = stopped?;
+        let unproven = matches!(verdict, Verdict::Diverged | Verdict::Incomplete);
+        let stop = end.and_then(ReplayEnd::unrecorded).filter(|_| unproven)?;
+        let (operation, call) = (&stop.operation, &stop.call);
         let (kind, call_key) = (call.kind(), call.key());
         let summary = call.summary();
-        let target = summary
-            .strip_prefix(&format!("{kind} "))
-            .unwrap_or(&summary);
+        let prefix = format!("{kind} ");
+        let target = summary.strip_prefix(&prefix).unwrap_or(&summary);
         let held = recorded_in(capture, &call_key).is_some();
         let named = capture.operations().find(|op| op.id == *operation);
         let no = |why: &str| (false, why.to_owned());
         let (answerable, answer) = match (held, named.is_some()) {
             (true, _) => no("the capture already holds this call, and the app made it once more"),
             (_, false) => no("the capture does not hold this operation, so it takes no answer"),
-            _ => advice(call, table.as_ref()),
+            _ => advice(call, stop.table.as_ref()),
         };
         Some(Stop {
             kind,
@@ -175,9 +169,8 @@ pub fn read(pairs: &[String], capture: &Capture) -> Result<Vec<Answer>, CliError
         let usage = |reason: String| CliError::Usage(format!("--answer {call_key}: {reason}"));
         let hex = call_key.strip_prefix("sha256:").unwrap_or_default();
         if hex.len() != 64 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-            return Err(usage(
-                "a call key is sha256: and 64 lowercase hex digits".into(),
-            ));
+            let digits = "a call key is sha256: and 64 lowercase hex digits";
+            return Err(usage(digits.into()));
         }
         if answers.iter().any(|answer| &answer.call_key == call_key) {
             return Err(usage("the call key is given twice".into()));
@@ -218,10 +211,8 @@ pub fn fill(
     answers: &mut [Answer],
 ) -> Result<bool, CliError> {
     let call_key = stop.call.key();
-    let unused = answers
-        .iter_mut()
-        .find(|a| a.call_key == call_key && !a.used);
-    let Some(answer) = unused else {
+    let mut unused = answers.iter_mut();
+    let Some(answer) = unused.find(|a| a.call_key == call_key && !a.used) else {
         return Ok(false);
     };
     let file = answer.file.display();

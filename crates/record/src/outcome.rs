@@ -1,5 +1,4 @@
-//! The result of an operation, its error identity, and the verdicts that a
-//! compare can give.
+//! The result of an operation, its error identity, and the verdicts that a compare can give.
 
 use serde::{Deserialize, Serialize};
 
@@ -63,8 +62,7 @@ impl Outcome {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ErrorIdentity {
-    /// The error type: a panic, `assertion`, an exception class, `http_5xx`,
-    /// or `crashed:<kind>`.
+    /// The error type: a panic, `assertion`, an exception class, `http_5xx`, or `crashed:<kind>`.
     pub error_type: String,
     /// The first stack frame in application code, as `file:line`. The line
     /// is shown, but it is not part of the group key.
@@ -107,8 +105,7 @@ impl ErrorIdentity {
         }
     }
 
-    /// One line for people. A crash with no fatal error shows only its kind,
-    /// never an empty place.
+    /// One line for people. A crash with no fatal error shows only its kind, never an empty place.
     pub fn describe(&self) -> String {
         let parts = [
             (" in ", &self.function),
@@ -125,17 +122,9 @@ impl ErrorIdentity {
 
 named_enum!(
     /// The result of a compare (`docs/design.md`, "Compare").
-    Verdict {
-        Fixed = "fixed",
-        StillFails = "still_fails",
-        DifferentFailure = "different_failure",
-        Same = "same",
-        Changed = "changed",
-        Diverged = "diverged",
-        Stale = "stale",
-        Incomplete = "incomplete",
-        Unsupported = "unsupported",
-    }
+    Verdict { Fixed = "fixed", StillFails = "still_fails", DifferentFailure = "different_failure",
+        Same = "same", Changed = "changed", Diverged = "diverged", Stale = "stale",
+        Incomplete = "incomplete", Unsupported = "unsupported", }
 );
 
 impl Verdict {

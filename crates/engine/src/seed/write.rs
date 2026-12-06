@@ -1,5 +1,4 @@
-//! The SQL and Redis commands that write the recorded state into the seeded
-//! servers (decision 95).
+//! The SQL and Redis commands that write the recorded state into the seeded servers (decision 95).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -10,8 +9,7 @@ use serde_json::{Map, Value, json};
 use super::{Column, KeyIndex, Plan, Read, Recorded, Schema, Table, mysql, reach, same_key};
 
 impl Recorded {
-    /// The SQL and Redis commands that write the recorded state into a
-    /// database with `schema`.
+    /// The SQL and Redis commands that write the recorded state into a database with `schema`.
     pub fn plan(&self, schema: &Schema) -> Plan {
         if let Some(named) = mysql::name_insert_ids(self, schema) {
             return named.plan(schema);
@@ -161,8 +159,7 @@ fn insert(table: &Table, recorded: &Map<String, Value>) -> Result<String, String
     }
     let names: Vec<String> = values.keys().map(|n| ident(n)).collect();
     let key = table.primary_key.as_deref().unwrap_or_default();
-    // A typed zero only fills a new row: it never replaces a value the
-    // startup wrote.
+    // A typed zero only fills a new row: it never replaces a value the startup wrote.
     let updates: Vec<String> = (values.keys())
         .filter(|name| !key.contains(name) && recorded.contains_key(*name))
         .map(|name| format!("{0} = EXCLUDED.{0}", ident(name)))

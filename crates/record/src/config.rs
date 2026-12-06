@@ -52,8 +52,7 @@ impl SampleRate {
 
     /// True when a request with this uniform random number records in full.
     pub fn admits(self, random: u64) -> bool {
-        // The cast saturates. 1.0 is handled first, because `u64::MAX` would
-        // refuse one value.
+        // The cast saturates. 1.0 is handled first, because `u64::MAX` would refuse one value.
         #[allow(
             clippy::cast_precision_loss,
             clippy::cast_possible_truncation,
@@ -199,8 +198,7 @@ fn local_url() -> String {
     ".reproit".into()
 }
 
-/// Where a sink keeps its objects. The names are checked, so they are safe
-/// in a URL path.
+/// Where a sink keeps its objects. The names are checked, so they are safe in a URL path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SinkLocation {
     S3 {
@@ -331,8 +329,7 @@ impl Default for Check {
     }
 }
 
-/// One `[compare] ignore` entry: a JSON path in the response body, or
-/// `header:<name>`.
+/// One `[compare] ignore` entry: a JSON path in the response body, or `header:<name>`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum IgnoreRule {
@@ -361,8 +358,7 @@ impl From<IgnoreRule> for String {
     }
 }
 
-/// A JSON path subset: `$`, then `.name`, `..name` (any depth), `[n]`, or
-/// `[*]`.
+/// A JSON path subset: `$`, then `.name`, `..name` (any depth), `[n]`, or `[*]`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct JsonPath {

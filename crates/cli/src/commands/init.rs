@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use crate::commands::{coverage, print, retention, rust_edits};
 use crate::error::CliError;
+use crate::key_file;
 
 #[derive(clap::Args, Debug)]
 #[expect(
@@ -52,9 +53,9 @@ pub struct Args {
     /// Rust: depend on the SDK at this path instead of the git repository.
     #[arg(long)]
     pub sdk_path: Option<PathBuf>,
-    /// Replace `[sink] public_key` with a new key pair and print the new
-    /// private key. Keep the old one in `REPROIT_PRIVATE_KEY` too, until the
-    /// captures sealed with it expire. The mask key does not change.
+    /// Replace `[sink] public_key` with a new key pair. A new key file holds
+    /// the new private key and the old ones, and replaces the old key file.
+    /// The mask key does not change.
     #[arg(long, conflicts_with_all = ["check", "sink", "redact"])]
     pub rotate_key: bool,
 }
@@ -170,9 +171,15 @@ pub fn run(args: &Args, json: bool, prompt: Prompt) -> Result<ExitCode, CliError
         let mask_key = reproit_engine::redact::record_key().map(drop);
         return coverage::run(&args.dir, json, mask_key);
     }
+    let keys = key_file::folder()?;
     if args.rotate_key {
-        return rotate_key(&args.dir.join(FILE_NAME), json);
+        return rotate_key(&args.dir, &keys, json);
     }
+    init(args, json, prompt, &keys)
+}
+
+/// `init` with its key files in `keys`.
+fn init(args: &Args, json: bool, prompt: Prompt, keys: &Path) -> Result<ExitCode, CliError> {
     let dir = &args.dir;
     let manifest = dir.join("Cargo.toml");
     if manifest.is_file()
@@ -191,68 +198,67 @@ pub fn run(args: &Args, json: bool, prompt: Prompt) -> Result<ExitCode, CliError
     };
     written.extend(ignore_local_store(dir)?);
     let path = dir.join(FILE_NAME);
-    let private_key = add_key(&path, ask_sink(args, &path, prompt).as_deref())?;
+    let saved = add_key(&path, ask_sink(args, &path, prompt).as_deref(), keys)?;
     // The mask key goes with a new key pair, so a second run keeps the masks.
-    let mask_key = private_key.as_ref().map(|_| new_mask_key()).transpose()?;
+    let mask_key = saved.as_ref().map(|_| new_mask_key()).transpose()?;
     // An existing reproit.toml is the user's, with its own start command.
     if start.is_none() && written.iter().any(|path| path.ends_with(FILE_NAME)) {
         notes.push(NO_START);
     }
-    let report = json!({ "written": written, "start": start, "notes": notes,
-        "private_key": private_key });
+    let file = saved.as_ref().map(|(file, _)| file);
+    let report = json!({ "written": written, "start": start, "notes": notes, "key_file": file });
     if !json {
         let wrote = written.iter().map(|path| format!("wrote {path}"));
         for line in wrote.chain(notes.iter().map(ToString::to_string)) {
             println!("{line}");
         }
-        if let Some(key) = &private_key {
-            println!(
-                "wrote {PUBLIC_KEY} in {FILE_NAME}. The SDK seals each capture to it.\n\
-                 The private key opens the captures. It is shown only now and is not saved:\n\
-                 export {PRIVATE_KEY}='{key}'\n\
-                 Keep it in a secret store and in the CI secret {PRIVATE_KEY}. Never commit it."
-            );
+        if let Some(file) = file {
+            println!("wrote {PUBLIC_KEY} in {FILE_NAME}. The SDK seals each capture to it.");
+            println!("{}", key_file::note(file));
         }
     }
-    let (key, mask) = (private_key.as_deref(), mask_key.as_deref());
-    Ok(finish(dir, report, key, mask, json))
+    let key = saved.as_ref().map(|(_, key)| key.as_str());
+    Ok(finish(dir, report, key, mask_key.as_deref(), json))
 }
 
 /// A new key pair in place of `[sink] public_key`. The SDK seals only to the
-/// newest key, and the CLI opens a capture with any key it has.
-fn rotate_key(path: &Path, json: bool) -> Result<ExitCode, CliError> {
-    let has_key = |text: &str| -> Result<bool, CliError> {
+/// newest key, and the CLI opens a capture with any key it has, so the new
+/// key file also holds the old keys: those of the old key file, or
+/// `REPROIT_PRIVATE_KEY` for a project from before key files.
+fn rotate_key(dir: &Path, keys: &Path, json: bool) -> Result<ExitCode, CliError> {
+    let public_key = |text: &str| -> Result<Option<String>, CliError> {
         let sink = toml_table(text)?.remove("sink");
-        Ok(sink.is_some_and(|sink| sink.get("public_key").is_some()))
+        Ok(sink.and_then(|sink| Some(sink.get("public_key")?.as_str()?.to_owned())))
     };
-    let text = read(path)?;
-    if !has_key(&text)? {
+    let path = dir.join(FILE_NAME);
+    let text = read(&path)?;
+    let Some(old) = public_key(&text)? else {
         let why = format!("{FILE_NAME} has no {PUBLIC_KEY}: run reproit init first");
         return Err(CliError::Usage(why));
-    }
-    let (mut kept, mut in_sink) = (String::new(), false);
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') {
-            in_sink = trimmed == "[sink]";
-        }
-        if !in_sink || trimmed.split('=').next().map(str::trim) != Some("public_key") {
-            kept.push_str(line);
-            kept.push('\n');
-        }
-    }
-    if has_key(&kept)? {
-        let why = format!("cannot replace {PUBLIC_KEY} in {FILE_NAME}: edit it to one line");
+    };
+    let (public, private) = generate();
+    let text = text.replace(&old, &public);
+    if public_key(&text)?.as_ref() != Some(&public) {
+        let why = format!("cannot replace {PUBLIC_KEY} in {FILE_NAME}: make it a plain string");
         return Err(CliError::Config(why));
     }
-    write(path, &kept)?;
-    let key = add_key(path, None)?.ok_or_else(|| CliError::Config("no new key".into()))?;
-    Ok(print(json, &json!({ "private_key": key }), |_| {
+    let old_file = key_file::find(keys, &old);
+    let old_keys = match &old_file {
+        Some(file) => key_file::read(file)?,
+        None => std::env::var(PRIVATE_KEY).unwrap_or_default(),
+    };
+    let file = key_file::save(keys, dir, &public, &format!("{private}\n{old_keys}"))?;
+    write(&path, &text)?;
+    if let Some(old) = &old_file {
+        std::fs::remove_file(old).map_err(|e| CliError::io(old.display(), &e))?;
+    }
+    let report = json!({ "key_file": file, "removed": old_file });
+    Ok(print(json, &report, |_| {
         println!(
             "wrote a new {PUBLIC_KEY} in {FILE_NAME}. The SDK seals to it after the next deploy.\n\
-             The new private key is shown only now. Add it to {PRIVATE_KEY}:\n\
-             export {PRIVATE_KEY}=\"${PRIVATE_KEY} {key}\"\n\
-             Keep the old key there until the captures sealed with it expire (retention_days)."
+             The new key file also holds the old keys. Remove an old key when the captures \
+             sealed with it expire (retention_days).\n{}",
+            key_file::note(&file)
         );
     }))
 }
@@ -283,8 +289,8 @@ fn finish(
              store: `reproit remove --subject` needs it.\n{REDACT_KEY}={key}"
         ),
         None => println!(
-            "The keys exist from an earlier init, so init changed no key. That init printed \
-             the private key once and saved it nowhere. The server keeps its {REDACT_KEY}. \
+            "The keys exist from an earlier init, so init changed no key. Its key file holds \
+             the private key. The server keeps its {REDACT_KEY}. \
              For a new key pair, run reproit init --rotate-key."
         ),
     });
@@ -410,6 +416,9 @@ fn node_entry(dir: &Path, package: &Value, start: Option<&str>) -> Option<String
     let entry = candidates.find(|file| dir.join(file).is_file());
     entry.map(str::to_owned)
 }
+
+/// A new key file and the private key in it.
+type Saved = (PathBuf, String);
 
 /// The start command, the files written, and notes for the user.
 type Init = (Option<String>, Vec<String>, Vec<&'static str>);
@@ -584,10 +593,11 @@ fn ignore_local_store(dir: &Path) -> Result<Vec<String>, CliError> {
 }
 
 /// Adds a new public key under `[sink]` when the config has none, and the
-/// sink URL when it is given and the config has none. Returns the private
-/// key. The result must parse, so a bad edit is never written. The file may
-/// still lack a start command, so it is read as plain TOML.
-fn add_key(path: &Path, url: Option<&str>) -> Result<Option<String>, CliError> {
+/// sink URL when it is given and the config has none. The private key goes to
+/// a new file in `keys` before the config names the public key. Returns the
+/// file and the private key. The result must parse, so a bad edit is never
+/// written. The file may still lack a start command, so it is read as TOML.
+fn add_key(path: &Path, url: Option<&str>, keys: &Path) -> Result<Option<Saved>, CliError> {
     let text = read(path)?;
     let sink = toml_table(&text)?.remove("sink");
     let set = |key: &str| sink.as_ref().and_then(|sink| sink.get(key)).cloned();
@@ -601,10 +611,9 @@ fn add_key(path: &Path, url: Option<&str>) -> Result<Option<String>, CliError> {
         _ => {}
     }
     let pair = set("public_key").is_none().then(generate);
-    let private = pair.map(|(public, private)| {
+    if let Some((public, _)) = &pair {
         new.insert(0, format!("public_key = \"{public}\"\n"));
-        private
-    });
+    }
     if new.is_empty() {
         return Ok(None);
     }
@@ -617,8 +626,13 @@ fn add_key(path: &Path, url: Option<&str>) -> Result<Option<String>, CliError> {
     lines.insert(at + 1, new.concat());
     let text = lines.concat();
     toml_table(&text)?;
+    let dir = path.parent().unwrap_or(path);
+    let save = |(public, key): (String, String)| {
+        key_file::save(keys, dir, &public, &key).map(|file| (file, key))
+    };
+    let saved = pair.map(save).transpose()?;
     write(path, &text)?;
-    Ok(private)
+    Ok(saved)
 }
 
 fn toml_table(text: &str) -> Result<toml::Table, CliError> {
@@ -814,7 +828,9 @@ mod tests {
             sink: None,
             rotate_key: false,
         };
-        assert_eq!(run(&args, true, Prompt::Never).unwrap(), ExitCode::SUCCESS);
+        let keys = tempfile::tempdir().unwrap();
+        let code = init(&args, true, Prompt::Never, keys.path()).unwrap();
+        assert_eq!(code, ExitCode::SUCCESS);
         let config = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
         assert!(
             config.starts_with("[app]\n\n# Where captures go."),
@@ -839,29 +855,39 @@ mod tests {
 
     #[test]
     fn init_adds_one_key_pair_and_keeps_an_existing_public_key() {
-        let dir = tempfile::tempdir().unwrap();
+        let (dir, keys) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let path = dir.path().join(FILE_NAME);
-        let open = |private: &str| {
-            reproit_engine::sink::seal::Opener::parse(Some(private)).unwrap();
+        let add_key = |path: &Path| add_key(path, None, keys.path());
+        // The private key is in the key file, and nowhere else.
+        let open = |(file, private): (PathBuf, String)| {
+            reproit_engine::sink::seal::Opener::parse(Some(&private)).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&file).unwrap(),
+                format!("{private}\n")
+            );
+            assert!(file.starts_with(keys.path()));
+            assert!(
+                !std::fs::read_to_string(dir.path().join(FILE_NAME))
+                    .unwrap()
+                    .contains(&private)
+            );
         };
         std::fs::write(&path, "[app]\nstart = \"x\"\n[sink]\nurl = \"c\"").unwrap();
-        open(&add_key(&path, None).unwrap().unwrap());
+        open(add_key(&path).unwrap().unwrap());
         let config = Config::load(&path).unwrap();
         let sink = config.sink.unwrap();
-        assert!(sink.public_key.unwrap().starts_with("age1pq1"));
+        let public_key = sink.public_key.unwrap();
+        assert!(public_key.starts_with("age1pq1"));
+        assert!(key_file::find(keys.path(), &public_key).is_some());
         assert_eq!(sink.url, "c");
-        assert_eq!(
-            add_key(&path, None).unwrap(),
-            None,
-            "a second run keeps the key"
-        );
+        assert_eq!(add_key(&path).unwrap(), None, "a second run keeps the key");
 
         std::fs::write(&path, "[app]\nstart = \"x\"\n").unwrap();
-        open(&add_key(&path, None).unwrap().unwrap());
+        open(add_key(&path).unwrap().unwrap());
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("[app]\nstart = \"x\"\n\n[sink]\npublic_key = \"age1pq1"));
         std::fs::write(&path, "[app\n").unwrap();
-        assert!(add_key(&path, None).is_err());
+        assert!(add_key(&path).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "[app\n");
     }
 

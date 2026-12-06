@@ -18,6 +18,7 @@ use reproit_record::config::{Sink, SinkLocation};
 use reqwest::{Method, StatusCode};
 use serde_json::Value;
 
+use self::http::Response;
 pub use upload::{SPOOL_RETRY, Uploader, subject_key};
 
 #[derive(Debug, thiserror::Error)]
@@ -242,11 +243,9 @@ impl Store {
         }
         let captured_ms = |key: &str| key.split('-').nth(1)?.parse::<u64>().ok();
         let keys = self.list("captures/").unwrap_or_default();
-        let expired = keys
-            .iter()
-            .filter(|key| captured_ms(key).is_some_and(|at| at < cutoff_ms));
-        let deleted = expired.take(most).filter(|key| self.delete(key).is_ok());
-        deleted.count()
+        let old = |key: &&String| captured_ms(key).is_some_and(|at| at < cutoff_ms);
+        let expired = keys.iter().filter(old).take(most);
+        expired.filter(|key| self.delete(key).is_ok()).count()
     }
 }
 
@@ -286,22 +285,15 @@ impl RemoteStore {
 
     /// The body of a response with a success status, or an error with the
     /// status, the provider's error code, and a hint.
-    fn checked(
-        &self,
-        method: &str,
-        name: &str,
-        sent: http::Response,
-    ) -> Result<Vec<u8>, SinkError> {
+    fn checked(&self, method: &str, name: &str, sent: Response) -> Result<Vec<u8>, SinkError> {
         let host = self.target.0.split('/').nth(2).unwrap_or_default();
         let (reason, hint) = match sent {
             Ok((status, body)) if status.is_success() => return Ok(body),
             Ok((status, body)) => {
                 let code = error_code(&body);
                 let hint = self.status_hint(status.as_u16(), code.as_deref().unwrap_or_default());
-                let text = code
-                    .as_deref()
-                    .or(status.canonical_reason())
-                    .unwrap_or_default();
+                let canonical = status.canonical_reason();
+                let text = code.as_deref().or(canonical).unwrap_or_default();
                 (format!("{} {text}", status.as_u16()), hint)
             }
             Err(http::Failure(http::Cause::Connect, reason)) => {

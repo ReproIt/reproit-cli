@@ -31,10 +31,7 @@ impl Matcher {
             // Answered rows are seed state for seeded replay, not a result:
             // strict replay of that read diverges and goes to seeded replay.
             let state = |e: &Effect| e.call.statement().is_some();
-            let effects = operation
-                .effects
-                .iter()
-                .filter(|e| !(e.answered && state(e)));
+            let effects = (operation.effects.iter()).filter(|e| !(e.answered && state(e)));
             let slot = |effect: &Effect| Slot {
                 effect: effect.clone(),
                 used: false,
@@ -92,8 +89,7 @@ impl Matcher {
                 let latest = latest.ok_or_else(|| call.summary())?;
                 Ok((u32::MAX, latest.effect.result.clone()))
             }
-            // An env read is known by its name only, so the name of another
-            // variable is no help.
+            // An env read is known by its name only, so the name of another variable is no help.
             None if kind == EffectKind::Env => Err(call.summary()),
             None => Err(call.summary() + &nearest_difference(call, slots)),
         }
@@ -107,10 +103,8 @@ impl Matcher {
 pub fn first_left(capture: &Capture, calls: &[SeededCall]) -> Option<Divergence> {
     let mut matcher = Matcher::new(capture);
     let effects = capture.operations().flat_map(|op| &op.effects);
-    let answered: HashSet<&str> = effects
-        .filter(|e| e.answered)
-        .map(|e| e.call_key.as_str())
-        .collect();
+    let answered = (effects.filter(|e| e.answered)).map(|e| e.call_key.as_str());
+    let answered: HashSet<&str> = answered.collect();
     let mut driven = calls.iter().filter(|c| {
         c.operation_id != capture.startup.id
             && is_ordered_state_call(&c.call)
@@ -143,23 +137,17 @@ fn masked_match(recorded: &Effect, live: &Call) -> bool {
     };
     let mut rebuilt = live.clone();
     let adopted = match (&recorded.call, &mut rebuilt) {
-        (
-            Call::Http {
-                body: Body::Json { value: masks },
-                ..
-            },
-            Call::Http {
-                body: Body::Json { value },
-                ..
-            },
-        ) => with_recorded_masks(masks, value).map(|adopted| *value = adopted),
+        (Call::Http { body: stored, .. }, Call::Http { body, .. }) => match (stored, body) {
+            (Body::Json { value: masks }, Body::Json { value }) => {
+                with_recorded_masks(masks, value).map(|adopted| *value = adopted)
+            }
+            _ => None,
+        },
         (stored, rebuilt) => {
             let masks = stored.statement().map(|(_, _, masks)| masks);
             let values = live.statement().map(|(_, _, values)| values);
             let params = masks.zip(values).and_then(|(m, v)| list(m, v));
-            params
-                .zip(rebuilt.params_mut())
-                .map(|(params, old)| *old = params)
+            (params.zip(rebuilt.params_mut())).map(|(params, old)| *old = params)
         }
     };
     adopted.is_some() && rebuilt.key() == recorded.call_key
@@ -183,9 +171,8 @@ fn nearest_difference(call: &Call, slots: &[Slot]) -> String {
             best = Some((differences.len(), format!("{path}: recorded {l}, now {r}")));
         }
     }
-    best.map_or_else(String::new, |(_, first)| {
-        format!(" (nearest recording differs at {first})")
-    })
+    let found = best.map(|(_, first)| format!(" (nearest recording differs at {first})"));
+    found.unwrap_or_default()
 }
 
 #[cfg(test)]

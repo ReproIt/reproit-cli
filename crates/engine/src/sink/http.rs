@@ -147,9 +147,7 @@ pub(super) fn endpoint(
     names: &[&'static str],
     default: &str,
 ) -> Result<Endpoint, SinkError> {
-    let set = names
-        .iter()
-        .find_map(|name| Some((env(name)?, Some(*name))));
+    let set = names.iter().find_map(|n| Some((env(n)?, Some(*n))));
     let (url, origin) = match &sink.endpoint {
         Some(url) => (url.clone(), Some("[sink] endpoint")),
         None => set.unwrap_or_else(|| (default.to_owned(), None)),

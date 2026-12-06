@@ -196,11 +196,8 @@ pub fn selected(project: &Project, ids: &[String]) -> Result<Vec<(Capture, Sourc
     if ids.is_empty() {
         let kept = sink::kept(project)?;
         if kept.is_empty() {
-            let dir = project.kept_dir();
-            return Err(CliError::Usage(format!(
-                "no kept checks in {}",
-                dir.display()
-            )));
+            let reason = format!("no kept checks in {}", project.kept_dir().display());
+            return Err(CliError::Usage(reason));
         }
         let kept = kept.into_iter();
         let kept = kept.map(|(path, capture)| (capture, Source::Kept(path)));

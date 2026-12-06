@@ -34,11 +34,12 @@ This loop needs no cloud: `examples/quickstart`, Postgres in Docker, and a
 cd examples/quickstart
 docker compose up -d --wait          # Postgres on a free local port
 export DATABASE_URL="postgres://postgres:quickstart@$(docker compose port db 5432)/postgres"
-# Writes the sink and a public key in reproit.toml. Prints the private key and
-# REPROIT_REDACT_KEY once. The app records only with REPROIT_REDACT_KEY set.
-# `tee -a` keeps both keys in the git-ignored init.log, so a second run finds them.
+# Writes the sink and a public key in reproit.toml, and the private key to a
+# key file that only you can read. reproit reads that file, and it prints only
+# the path. It prints REPROIT_REDACT_KEY once. The app records only with
+# REPROIT_REDACT_KEY set. `tee -a` keeps it in the git-ignored init.log, so a
+# second run finds it.
 reproit init --yes --sink "dir://$PWD/captures" | tee -a init.log
-eval "$(grep '^export REPROIT_PRIVATE_KEY=' init.log)"
 export "$(grep '^REPROIT_REDACT_KEY=' init.log)"
 cargo build -q -p quickstart
 ../../target/debug/quickstart &
@@ -80,9 +81,19 @@ docker compose down
 ## Add the SDK
 
 In your own app, `reproit init` shows these edits and makes them when you
-confirm. Set the `REPROIT_REDACT_KEY` that it prints on the server, and keep
-`REPROIT_PRIVATE_KEY` in CI, never on the server: the SDK warns when the app
-has it. Recording stays off without a valid
+confirm. Set the `REPROIT_REDACT_KEY` that it prints on the server. `init`
+never prints the private key. It writes it to a key file in your user config
+folder, which only you can read, and prints the path. `reproit` reads
+`REPROIT_PRIVATE_KEY` first, then that file. For CI, copy the file into a CI
+secret. Never give the key to the server: the SDK warns when the app has it.
+
+```sh
+gh secret set REPROIT_PRIVATE_KEY < "$HOME/.config/reproit/keys/<project>-<hash>.key"
+```
+
+The folder is `~/.config/reproit/keys` on Linux (or `$XDG_CONFIG_HOME`),
+`~/Library/Application Support/reproit/keys` on macOS, and
+`%APPDATA%\reproit\keys` on Windows. Recording stays off without a valid
 `REPROIT_REDACT_KEY` of 32 or more bytes. `reproit init --check` fails on
 unhooked I/O and when that key is not valid.
 
@@ -305,10 +316,11 @@ read, and up to 64 recent earlier requests of the same process, so that
 replay rebuilds the app's memory state. Thus one person's data can be in the
 captures of later requests from other people. The SDK seals each
 capture to `[sink] public_key` (age, with the post-quantum ML-KEM-768 and
-X25519 recipient), so only `REPROIT_PRIVATE_KEY` opens it. Without the key, a
+X25519 recipient), so only the private key opens it. Without the key, a
 reader of the bucket sees only object names, sizes, and times. To rotate, run
-`reproit init --rotate-key`, and keep the old key in `REPROIT_PRIVATE_KEY` too
-until its captures expire.
+`reproit init --rotate-key`. It writes a new key file with the new key and the
+old keys, and removes the old file. Copy the new file into the CI secret
+again. Remove an old key from the file when its captures expire.
 
 **Redaction** runs before anything is written or sent. It replaces with a
 keyed mask: credential headers and `[redact] headers`, each value under a

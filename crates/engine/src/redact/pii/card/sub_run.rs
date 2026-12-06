@@ -136,10 +136,8 @@ fn with_groups(
 fn mark_decimals(groups: &mut [Group]) {
     let mut at = 0;
     while at < groups.len() {
-        let chain = 1 + groups[at + 1..]
-            .iter()
-            .take_while(|group| group.kind == DOT)
-            .count();
+        let dots = groups[at + 1..].iter().take_while(|g| g.kind == DOT);
+        let chain = 1 + dots.count();
         if chain == 2 {
             groups[at].decimal = true;
             groups[at + 1].decimal = true;

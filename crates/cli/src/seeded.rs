@@ -717,29 +717,24 @@ mod relay {
             let found = fault.clone();
             let thread = std::thread::Builder::new().name("reproit-seeded-relay".into());
             let thread = thread.spawn(move || {
+                let note = |text: String| record(&found, text);
                 while !stopped.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((client, _)) if active.load(Ordering::Relaxed) < 2 * RELAYED => {
                             let _ = client.set_nonblocking(false);
                             if let Err(error) = pipe(client, &to, &active, &found, &server) {
-                                record(
-                                    &found,
-                                    format!("cannot reach the seeded {server}: {error}"),
-                                );
+                                note(format!("cannot reach the seeded {server}: {error}"));
                             }
                         }
-                        Ok(_) => record(
-                            &found,
-                            format!(
-                                "the app opened more than {RELAYED} connections to the seeded \
+                        Ok(_) => note(format!(
+                            "the app opened more than {RELAYED} connections to the seeded \
                              {server} at once"
-                            ),
-                        ),
+                        )),
                         Err(error) if error.kind() == ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(5));
                         }
                         Err(error) => {
-                            record(&found, format!("the relay to the seeded {server}: {error}"));
+                            note(format!("the relay to the seeded {server}: {error}"));
                             return;
                         }
                     }
@@ -810,10 +805,8 @@ mod relay {
                     Err(error) if error.kind() == ErrorKind::Interrupted => continue,
                     Err(error) => {
                         if let Some((fault, name)) = &server {
-                            record(
-                                fault,
-                                format!("the seeded {name} broke a connection: {error}"),
-                            );
+                            let text = format!("the seeded {name} broke a connection: {error}");
+                            record(fault, text);
                         }
                         break;
                     }

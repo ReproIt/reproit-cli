@@ -121,11 +121,8 @@ pub(super) fn string_end(json: &[u8], at: usize) -> Option<usize> {
 }
 
 fn skip_space(json: &[u8], at: usize) -> usize {
-    let spaces = json.get(at..).unwrap_or_default();
-    at + spaces
-        .iter()
-        .take_while(|b| b.is_ascii_whitespace())
-        .count()
+    let spaces = json.get(at..).unwrap_or_default().iter();
+    at + spaces.take_while(|b| b.is_ascii_whitespace()).count()
 }
 
 #[cfg(test)]

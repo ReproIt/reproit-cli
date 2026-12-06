@@ -118,11 +118,10 @@ impl Uploader {
             return false;
         };
         // The sealed capture hides its subjects, so they go in the key line.
-        let subjects = serde_json::from_slice::<Subjects>(bytes)
-            .unwrap_or_default()
-            .subjects;
+        let parsed: Subjects = serde_json::from_slice(bytes).unwrap_or_default();
         let hex = |s: &String| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
-        let line = std::iter::once(key).chain(subjects.into_iter().filter(hex));
+        let subjects = parsed.subjects.into_iter().filter(hex);
+        let line = std::iter::once(key).chain(subjects);
         let item = Arc::new((line.collect::<Vec<_>>().join(" "), sealed));
         let mut queue = shared.lock();
         if queue.phase != Phase::Open || durable {
@@ -325,13 +324,8 @@ impl Outage {
     /// The line to log for one upload result. `kept`: the failed capture is
     /// in the spool. One more warning comes when the spool stops taking
     /// captures, so no line says that captures wait while they are dropped.
-    fn note(
-        &mut self,
-        result: &Result<(), SinkError>,
-        spooled: bool,
-        kept: bool,
-    ) -> Option<String> {
-        let Err(error) = result else {
+    fn note(&mut self, sent: &Result<(), SinkError>, spooled: bool, kept: bool) -> Option<String> {
+        let Err(error) = sent else {
             self.sent += u64::from(spooled);
             if let SinkState::Failing { kept } = self.state {
                 self.state = SinkState::Recovered { kept };
@@ -343,9 +337,8 @@ impl Outage {
             SinkState::Working => None,
         };
         let warn = said.is_none() || said == Some(true) && !kept;
-        self.state = SinkState::Failing {
-            kept: if warn { kept } else { said.unwrap_or(kept) },
-        };
+        let shown = if warn { kept } else { said.unwrap_or(kept) };
+        self.state = SinkState::Failing { kept: shown };
         let line = if kept {
             "reproit: uploads to the sink fail, captures wait in the spool"
         } else {
@@ -452,10 +445,7 @@ fn health(store: &Store) -> String {
 fn retried<E>(mut put: impl FnMut() -> Result<(), E>, stopped: impl Fn() -> bool) -> Result<(), E> {
     let mut delay = RETRY_BASE;
     for _ in 0..UPLOAD_RETRIES {
-        let error = match put() {
-            Ok(()) => return Ok(()),
-            Err(error) => error,
-        };
+        let Err(error) = put() else { return Ok(()) };
         std::thread::sleep(delay);
         delay *= 2;
         if stopped() {

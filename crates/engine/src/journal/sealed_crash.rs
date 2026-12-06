@@ -166,10 +166,7 @@ pub(crate) fn objects(bytes: &[u8], recorder: &Recorder) -> Option<Vec<(String, 
             lossy,
             target: String::from_utf8_lossy(token).into_owned(),
             record_key: STANDARD.encode(wrapped),
-            records: records
-                .iter()
-                .map(|record| STANDARD.encode(record))
-                .collect(),
+            records: records.iter().map(|r| STANDARD.encode(r)).collect(),
             subjects: subjects(&records),
         };
         let json = serde_json::to_vec(&object).ok()?;
@@ -242,10 +239,8 @@ pub fn open(plain: &[u8], private: &PrivateKey) -> Result<Option<Capture>, Strin
     for text in &object.records {
         let record = base64(text)?;
         // A damaged record is left out, as the reader of a journal does.
-        let Some(parsed) = key
-            .open(&record)
-            .and_then(|json| serde_json::from_slice::<Record>(&json).ok())
-        else {
+        let json = key.open(&record);
+        let Some(parsed) = json.and_then(|j| serde_json::from_slice::<Record>(&j).ok()) else {
             continue;
         };
         if let (Some((frame, _)), Record::Begin { id, .. }) = (frame::split(&record), &parsed)
