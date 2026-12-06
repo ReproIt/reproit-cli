@@ -5074,3 +5074,42 @@ for each.
       TS tests before the rebase. Windows (VM, a clone with
       `core.autocrlf=false`): lint, typecheck, 73 passed, 0 failed, 18
       skipped (Docker and Unix-only tests, the segfault test too).
+233. **Closing checks of the trial 18 fixes (decisions 226 to 232).** The
+    published build is commit `ec7f9c8e0618`, version
+    `0.1.0-dev.20261206195030`. Two commits after the merges fix faults
+    that the closing runs found: the seeded server error named `postgres`
+    in lower case next to `Redis`, which broke
+    `a_check_that_cannot_run_does_not_stop_the_others` on macOS and Linux,
+    and an unused `mut` that failed clippy on Windows. Both came from
+    decision 227.
+    - Size (`node scripts/size.mjs`): core 20,938 of 21,000, Rust SDK 3,155
+      and TypeScript SDK 3,092 of 4,000. Adapters: `seed mongodb` 996,
+      `seed mysql` 657, `sqlx_postgres` 691, `sqlx_mysql` 419 of 1,000.
+      Wire modules: 1,100 and 1,011 of 1,200.
+    - The Mac (`70cb003`, then the two fixes): 539 Rust tests passed, 1
+      failed (the error text above, fixed and passed again), 9 ignored. TS
+      lint, typecheck, and 92 of 92 tests. The MySQL and MongoDB seeded
+      tests pass with Docker Desktop.
+    - Linux (the DGX, `70cb003`): fmt and clippy, 538 Rust tests passed, 2
+      failed, 9 ignored. One was the error text above. The other,
+      `the_wait_ends_at_its_limit_and_at_shutdown`, passed 3 of 3 alone.
+      It is a timing test under load (backlog). TS 92 of 92. At
+      `ec7f9c8`: fmt, clippy, and the `answer` tests pass.
+    - Windows (VM, line tables, `70cb003`): fmt, 524 Rust tests passed, 0
+      failed, 8 ignored. TS lint, typecheck, 74 passed, 18 skipped (Docker
+      and Unix-only). Clippy failed on the unused `mut`. At `ec7f9c8`
+      clippy passes and the `answer` tests pass.
+    - Node.js CPU gate (the DGX, Node.js v24.11.1, 10 rounds of 4,000
+      requests): 148, 137, and 137 us added per request, against 150. Rust
+      p99 gate (strix, `todo-axum`, 30 rounds, S3Mock and loopback ports as
+      in decision 225): +1.13%, against 5%. Record CPU 410 us against 190
+      us off. Both ran at `70cb003`. The later two commits change no hot
+      path.
+    - `examples/crash.sh todo-express` and `todo-axum` pass every check on
+      the Mac, `/crash/segfault` too. On strix every check passes, but the
+      script needs `:z` on its bind mounts under SELinux and cannot delete
+      the files that the root container wrote (backlog).
+    - `examples/install-test.sh` passed on strix and the DGX (`node:22` and
+      `node:22-alpine`), the Windows VM, and the Mac. Stranger check:
+      passed in a fresh `rust:1` container on the DGX with empty caches.
+    - Not run: the adoption trial, which is for the owner.

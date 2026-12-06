@@ -1517,10 +1517,27 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
    only `.` as a decimal mark for cards, a Node.js Dockerfile in the
    README, the reach of a capture in the privacy text, and a format version
    in each capture and kept check.
-6. Trial 18: Axum, `sqlx`, and MySQL.
+6. **Done: trial 18** (Axum, `sqlx`, and MySQL) rejected the release.
+7. **Done (decisions 226 to 233): trial 18 fixes:** `sqlx` transactions
+   and pooled connections, seeded replay of MySQL (`sqlx` and `mysql2`) and
+   MongoDB, `check` fails with no kept checks, `reproit::serve` takes a
+   tokio listener and the README Rust code compiles in a test, the Node.js
+   journal through a staging buffer so a segfault gives a capture, a
+   16 MiB journal floor, and a warning for a private key in the app.
+8. Trial 19.
 
 ## Backlog
 
+- `buffer::tests::the_wait_ends_at_its_limit_and_at_shutdown` and
+  `a_capture_waits_for_the_operations_that_overlapped_its_target` failed
+  once each in a full run on a loaded host and pass alone (decision 233).
+- `examples/crash.sh` on a Linux host with SELinux: the bind mounts need
+  `:z`, and the cleanup cannot delete the files of the root container.
+- The Postgres and MySQL seeded containers still use `--rm` and read the
+  published port at once, so a server that ends at start gives an unclear
+  error, as MongoDB did before decision 228.
+- `run_containers` in `crates/cli/src/seeded.rs` is 78 lines, over the aim
+  of 70. The `seed mongodb` adapter is at 996 of 1,000 lines.
 - Node.js record cost: the CPU gate passes at 135 to 145 us against 150 us
   (decisions 209 and 225), a small margin. The next steps are the fetch hook (about
   37 us for two calls, most of it `Headers` iteration and the rebuilt
