@@ -37,12 +37,14 @@ interface Native {
   journalEndStartup(): void;
   drain(): Promise<number>;
   spoolQueued(): void;
-  /** Redacts, seals, and appends each journal record of a batch, in order.
-   * `hows[i]`: 0 as it is, 1 redacted on a scan hit, 2 always redacted. */
-  journalRecords(jsons: string[], hows: number[]): void;
-  /** Sets the function that a memory pressure report calls first, on this
-   * thread, so the captures hold the queued records (decision 216). */
-  journalOnPressure(flush: () => void): void;
+  /** The staging buffer of the journal, once, or null (decision 232). */
+  journalBuffer(): ArrayBuffer | null;
+  /** Redacts, seals, and appends each staged record, in order, then empties
+   * the buffer. */
+  journalDrain(): void;
+  /** Redacts, seals, and appends one record that does not fit in the buffer.
+   * `how`: 0 as it is, 1 redacted on a scan hit, 2 always redacted. */
+  journalRecord(json: string, how: number): void;
   finishClean(keep: boolean): void;
 }
 

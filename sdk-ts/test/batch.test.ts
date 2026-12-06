@@ -7,58 +7,98 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { native } from "../src/engine.ts";
-import { BATCH_CHARS, BATCH_RECORDS, JournalWriter } from "../src/journal.ts";
+import { JournalWriter } from "../src/journal.ts";
 import { readJournal } from "./keys.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-/** A writer whose batches go to `calls` instead of the engine. */
-function stubbed(): { writer: JournalWriter; calls: string[][]; restore: () => void } {
-  const calls: string[][] = [];
-  const real = Object.getOwnPropertyDescriptor(native, "journalRecords");
-  native.journalRecords = (jsons: string[]) => void calls.push(jsons);
-  return { writer: new JournalWriter(), calls, restore: () => real && Object.defineProperty(native, "journalRecords", real) };
+/** A writer over a test buffer of `bytes`. Each drain reads the published
+ * frames as the engine does (native/src/staging.rs) into `drains`, and each
+ * direct record goes to `direct`. */
+function stubbed(bytes = 1 << 12): { writer: JournalWriter; drains: string[][]; direct: string[]; restore: () => void } {
+  const buffer = new ArrayBuffer(bytes);
+  const end = new Int32Array(buffer, 0, 1);
+  Atomics.store(end, 0, 8);
+  const view = Buffer.from(buffer);
+  const drains: string[][] = [];
+  const direct: string[] = [];
+  const real = ["journalDrain", "journalRecord"].map((name) => [name, Object.getOwnPropertyDescriptor(native, name)] as const);
+  native.journalDrain = () => {
+    const records: string[] = [];
+    for (let at = 8; at < Atomics.load(end, 0); ) {
+      const length = view.readUInt32LE(at + 1);
+      records.push(`${view[at]}:${view.toString("utf8", at + 5, at + 5 + length)}`);
+      at += 5 + length;
+    }
+    drains.push(records);
+    Atomics.store(end, 0, 8);
+  };
+  native.journalRecord = (json: string, how: number) => void direct.push(`${how}:${json}`);
+  const restore = (): void => {
+    for (const [name, descriptor] of real) if (descriptor) Object.defineProperty(native, name, descriptor);
+  };
+  return { writer: new JournalWriter(buffer), drains, direct, restore };
 }
 
 const turn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
-void test("the records of one turn go to the engine in one call, in order", async () => {
-  const { writer, calls, restore } = stubbed();
+void test("the records of one turn are drained in one call, in order, with their redaction", async () => {
+  const { writer, drains, restore } = stubbed();
   try {
-    for (const t of ["begin", "effect", "end"]) writer.append({ t }, `{"t":"${t}"}`);
-    assert.equal(calls.length, 0);
+    writer.append({ t: "begin" }, '{"t":"begin","name":"caf\u00e9 é"}');
+    writer.append({ t: "effect", call: { kind: "env" } }, '{"t":"effect"}');
+    writer.append({ t: "end", error: null }, '{"t":"end"}');
+    assert.equal(drains.length, 0);
     await turn();
-    assert.deepEqual(calls, [['{"t":"begin"}', '{"t":"effect"}', '{"t":"end"}']]);
+    assert.deepEqual(drains, [['1:{"t":"begin","name":"caf\u00e9 é"}', '2:{"t":"effect"}', '0:{"t":"end"}']]);
+    // The next turn starts at the front of the buffer.
+    writer.appendPlain("x");
+    await turn();
+    assert.deepEqual(drains[1], ["0:x"]);
   } finally {
     restore();
   }
 });
 
-void test("a fatal record is written at once, after the records queued before it", () => {
-  const { writer, calls, restore } = stubbed();
+void test("a fatal record is drained at once, after the records staged before it", () => {
+  const { writer, drains, restore } = stubbed();
   try {
     writer.append({ t: "begin" }, "1");
     writer.append({ t: "fatal" }, "2");
-    assert.deepEqual(calls, [["1", "2"]]);
+    assert.deepEqual(drains, [["1:1", "1:2"]]);
   } finally {
     restore();
   }
 });
 
-void test("a full queue is written at once, at its record and size bounds", () => {
-  const { writer, calls, restore } = stubbed();
+void test("a full buffer is drained at once, and a record larger than it goes direct, in order", () => {
+  const { writer, drains, direct, restore } = stubbed(48);
   try {
-    for (let n = 0; n < BATCH_RECORDS - 1; n += 1) writer.appendPlain("x");
-    assert.equal(calls.length, 0);
-    writer.appendPlain("x");
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0]?.length, BATCH_RECORDS);
-    writer.appendPlain("y".repeat(BATCH_CHARS - 1));
-    assert.equal(calls.length, 1);
-    writer.appendPlain("z");
-    assert.equal(calls.length, 2);
+    // A record of 4 units reserves 5 + 3 * 4 = 17 bytes and uses 9. After
+    // three, 8 + 27 + 17 > 48.
+    for (let n = 0; n < 3; n += 1) writer.appendPlain("abcd");
+    assert.equal(drains.length, 0);
+    writer.appendPlain("efgh");
+    assert.deepEqual(drains, [["0:abcd", "0:abcd", "0:abcd"]]);
+    writer.appendPlain("y".repeat(20));
+    assert.deepEqual(drains[1], ["0:efgh"]);
+    assert.deepEqual(direct, [`0:${"y".repeat(20)}`]);
   } finally {
     restore();
+  }
+});
+
+void test("with no staging buffer each record goes to the engine in its own call", () => {
+  const real = Object.getOwnPropertyDescriptor(native, "journalRecord");
+  const direct: string[] = [];
+  native.journalRecord = (json: string, how: number) => void direct.push(`${how}:${json}`);
+  try {
+    const writer = new JournalWriter(null);
+    writer.appendPlain("a");
+    writer.append({ t: "fatal" }, "b");
+    assert.deepEqual(direct, ["0:a", "1:b"]);
+  } finally {
+    if (real) Object.defineProperty(native, "journalRecord", real);
   }
 });
 

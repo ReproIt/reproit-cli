@@ -1,8 +1,10 @@
 // The crash journal for Node.js. The engine (journal.rs) creates the
 // memory-mapped file, redacts and seals each record, and reads the journal
-// after a crash. Records are sealed at rest (decision 176), and sealing in
-// JavaScript cost more than an addon call, so the SDK sends the records of
-// each event loop turn to the engine in one call (decision 209).
+// after a crash. Records are sealed at rest (decision 176). The SDK encodes
+// each record into a staging buffer in native memory, and the engine drains
+// it once per event loop turn, so a record costs no addon call (decisions
+// 209 and 232). A memory pressure report and a fatal signal drain it from
+// another thread.
 
 import { native } from "./engine.ts";
 
@@ -25,42 +27,50 @@ export function howToWrite(record: { t: string; call?: unknown; error?: unknown 
   return kind === "env" || kind === "crypto" ? How.Forced : How.Scanned;
 }
 
-/** The queue bound: at either, the queue is written at once. */
-export const BATCH_RECORDS = 256;
-export const BATCH_CHARS = 1 << 20;
+/** The staging buffer layout of `native/src/staging.rs`: the end offset in
+ * word 0, then frames of the `How` byte, the length of the JSON (u32,
+ * little-endian), and the UTF-8 JSON. */
+const HEADER = 8;
+const FRAME = 5;
 
 /** Captured before any hook replaces it: a hooked timer would be recorded. */
 const realSetImmediate = globalThis.setImmediate;
 
-/** Queues records and sends them to the engine in one addon call per event
- * loop turn. One call per record cost more, mostly in cold caches
- * (decision 209). The engine still redacts each record before it writes it.
- * A SIGKILL or an out-of-memory kill loses the records of the current turn. */
+/** Encodes records into the staging buffer and publishes each with an atomic
+ * store of its end, so another thread of the engine sees only whole records.
+ * The engine drains the buffer once per event loop turn, when it is full,
+ * and before a fatal record. A SIGKILL or an out-of-memory kill loses the
+ * records of the current turn. A fatal signal does not (decision 232). */
 export class JournalWriter {
-  private jsons: string[] = [];
-  private hows: How[] = [];
-  private chars = 0;
+  private readonly bytes: Buffer;
+  private readonly end: Int32Array;
+  private at = HEADER;
   private scheduled = false;
 
-  /** Queues one record. A fatal record is written at once, with the queue. */
+  /** With no staging buffer, each record goes to the engine in its own call. */
+  constructor(staging: ArrayBuffer | null) {
+    this.bytes = Buffer.from(staging ?? new ArrayBuffer(0));
+    this.end = new Int32Array(staging ?? new ArrayBuffer(HEADER), 0, 1);
+  }
+
+  /** Stages one record. A fatal record is written at once, with the rest. */
   append(record: { t: string; call?: unknown; error?: unknown }, json: string): void {
-    this.queue(json, howToWrite(record));
+    this.stage(json, howToWrite(record));
     if (record.t === "fatal") this.flush();
   }
 
-  /** Queues a record that holds no text a rule masks, such as the begin
+  /** Stages a record that holds no text a rule masks, such as the begin
    * record of a request that was not sampled. */
   appendPlain(json: string): void {
-    this.queue(json, How.Plain);
+    this.stage(json, How.Plain);
   }
 
-  /** Writes the queued records, in order. */
+  /** Writes the staged records, in order, and empties the buffer. */
   flush(): void {
     this.scheduled = false;
-    if (this.jsons.length === 0) return;
-    const [jsons, hows] = [this.jsons, this.hows];
-    [this.jsons, this.hows, this.chars] = [[], [], 0];
-    native.journalRecords(jsons, hows);
+    if (this.at === HEADER) return;
+    this.at = HEADER;
+    native.journalDrain();
   }
 
   /** The startup operation ended: later records go to the ring. */
@@ -69,24 +79,34 @@ export class JournalWriter {
     native.journalEndStartup();
   }
 
-  private queue(json: string, how: How): void {
-    this.jsons.push(json);
-    this.hows.push(how);
-    this.chars += json.length;
-    if (this.jsons.length >= BATCH_RECORDS || this.chars >= BATCH_CHARS) this.flush();
-    else if (!this.scheduled) {
+  private stage(json: string, how: How): void {
+    // A UTF-16 unit is at most 3 bytes of UTF-8.
+    const room = FRAME + 3 * json.length;
+    if (this.at + room > this.bytes.length) {
+      this.flush();
+      if (HEADER + room > this.bytes.length) {
+        native.journalRecord(json, how);
+        return;
+      }
+    }
+    const length = this.bytes.write(json, this.at + FRAME);
+    this.bytes[this.at] = how;
+    this.bytes.writeUInt32LE(length, this.at + 1);
+    this.at += FRAME + length;
+    Atomics.store(this.end, 0, this.at);
+    if (!this.scheduled) {
       this.scheduled = true;
       realSetImmediate(() => this.flush());
     }
   }
 }
 
-/** The writer of this process's journal, or null when there is none yet. A
- * memory pressure report first writes the queued records of the current
- * turn, so its captures hold them (decision 216). */
+/** The staging buffer: the engine gives it once. */
+let staging: ArrayBuffer | null | undefined;
+
+/** The writer of this process's journal, or null when there is none yet. */
 export function openJournal(): JournalWriter | null {
   if (!native.journalReady()) return null;
-  const writer = new JournalWriter();
-  native.journalOnPressure(() => writer.flush());
-  return writer;
+  staging ??= native.journalBuffer();
+  return new JournalWriter(staging);
 }

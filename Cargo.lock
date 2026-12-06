@@ -2917,6 +2917,7 @@ name = "reproit-node"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "libc",
  "napi",
  "napi-build",
  "napi-derive",

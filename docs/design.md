@@ -286,6 +286,26 @@ When a library changes so that a patch cannot attach, the SDK does not patch
 it, logs one warning, and marks every capture of the process `incomplete`. It
 never changes app behavior.
 
+Journal records (decision 232):
+
+- The addon owns a 4 MiB staging buffer in native memory and gives it to
+  JavaScript once, as an external `ArrayBuffer`. The SDK writes each record
+  into it as a frame (the redaction kind, the length, the UTF-8 JSON) and
+  publishes it with `Atomics.store` of the end offset. A record costs no
+  addon call, and no record waits in JavaScript memory.
+- The engine drains the published frames, redacts and seals each record,
+  and writes it to the journal. Plain JSON stays in the anonymous buffer and
+  never reaches a file. The SDK drains with one addon call per event loop
+  turn. A record that does not fit in an empty buffer goes in its own call.
+- On Unix, the addon handles `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`, and
+  `SIGABRT`. The handler wakes a drain thread made at start, waits for the
+  drain at most 1 s, then calls the handler that was there before (Node.js
+  has one for WebAssembly traps), or restores the previous action and
+  raises the signal again. The process ends with the same signal. Windows
+  has no signal path and drains once per turn.
+- When the runtime does not allow external memory, the SDK sends each
+  record in its own addon call.
+
 ### Driver adapters
 
 A new database or queue is a small adapter, not a change across the engine.
@@ -627,9 +647,12 @@ systemd or Docker.
   memory-mapped journal file. The operating system keeps the file when the
   process dies, also after `SIGKILL`, a segfault, or an out-of-memory kill.
 - Each effect is written to the journal before its hook returns. The Node.js
-  SDK sends the records of one event loop turn in one addon call, at the end
-  of the turn, and at once before a fatal error, at exit, and before a memory
-  pressure report (decisions 209 and 216).
+  SDK writes each record into a staging buffer in native memory, and the
+  engine drains the buffer into the journal: once per event loop turn, at
+  once when the buffer is full, before a fatal error, at exit, before a
+  memory pressure report, and on a fatal signal (decision 232, "TypeScript
+  SDK"). A `SIGKILL` or an out-of-memory kill loses the records of the
+  current turn.
   A finished operation is marked done. An operation with no done mark after the process
   ended is a crash.
 - The engine redacts each record before it writes it. A record is scanned
@@ -668,10 +691,10 @@ systemd or Docker.
   and the peak, once for each episode. It writes each capture to the spool
   first, then marks the operation in the journal. A kill between the two
   steps can give the operation twice, but never loses it.
-- Before it reads the journal for a pressure report, the watch asks the
-  Node.js SDK to write the records it queued in the current event loop turn,
-  and waits until they are written, at most 250 ms. A thread that is busy for
-  longer gives a report without them (decision 216).
+- Before it reads the journal for a pressure report, the watch drains the
+  Node.js staging buffer on its own thread, so the report holds the records
+  of the current event loop turn, also when the JavaScript thread is busy
+  (decisions 216 and 232).
   `REPROIT_MEMORY_CGROUP` names another cgroup directory to watch. It is for
   tests only. Production finds its own cgroup.
 
@@ -1184,7 +1207,8 @@ All limits are explicit and tested at the boundary.
 | Spool and disk retry | 30 s |
 | Upload drain on `SIGTERM` | 5 s |
 | Memory pressure | 90% of the cgroup limit, polled every 50 ms |
-| Wait for the queued journal records before a pressure report | 250 ms |
+| Node.js journal staging buffer | 4 MiB |
+| Wait for the journal drain on a fatal signal | 1 s |
 | JSON text that redaction reads | 256 KiB, 64 levels |
 | SQL text read for parameter names | 16 KiB |
 | Subjects per capture | 4,096 |
@@ -1464,12 +1488,6 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 
 ## Backlog
 
-- A Node.js segfault in the same event loop turn as the begin record of
-  its request gives no crash capture, because the SDK writes the journal
-  queue once per turn (decision 209). `examples/crash.sh todo-express`
-  fails on `/crash/segfault`, which calls `process.kill` in the handler.
-  This breaks the release criterion for segfaults in Node.js (decision
-  225).
 - Node.js record cost: the CPU gate passes at 135 to 145 us against 150 us
   (decisions 209 and 225), a small margin. The next steps are the fetch hook (about
   37 us for two calls, most of it `Headers` iteration and the rebuilt

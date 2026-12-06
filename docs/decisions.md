@@ -4887,3 +4887,103 @@ for each.
       A first run found that a replica set reply has `electionId` and
       `opTime`, so its `$keys` differ from a standalone reply: the compare
       now leaves out `$keys` of the reply too.
+232. **The Node.js SDK journals through a staging buffer in native memory.**
+    Decision 225 found that `examples/crash.sh todo-express` fails on
+    `/crash/segfault`. The handler sends `SIGSEGV` in the event loop turn of
+    the request's begin record. The SDK queued the records of a turn in a
+    JavaScript array and wrote them with one addon call at the end of the
+    turn (decision 209), so the journal held no operation and no capture
+    came.
+    - **The rule.** The addon owns a 4 MiB staging buffer in native memory.
+      It gives the buffer to JavaScript once, as an external `ArrayBuffer`.
+      The SDK writes each record into it as a frame: the `How` byte, the
+      length as a little-endian `u32`, and the UTF-8 JSON
+      (`Buffer.write`). Then it publishes the frame with `Atomics.store` of
+      the end offset in word 0. No record makes an addon call, and no batch
+      waits in JavaScript memory. The engine drains the published frames,
+      redacts and seals each record as before, and writes it to the
+      memory-mapped journal: once per event loop turn (one addon call,
+      `journalDrain`), at once when the next record does not fit, before a
+      fatal record, at exit, before a memory pressure report, and on a
+      fatal signal. A record that does not fit in an empty buffer (more
+      than about 1.4 million UTF-16 units, 3 bytes each) goes to the engine
+      in its own call, after the staged records.
+    - **Fatal signals (Unix).** At start the addon makes a drain thread and
+      a pipe, and installs a handler for `SIGSEGV`, `SIGBUS`, `SIGILL`,
+      `SIGFPE`, and `SIGABRT`. The handler takes a ticket, writes one byte
+      to the pipe, and polls an atomic with `nanosleep` for at most 1 s
+      until the drain thread has drained the buffer. Then it calls the
+      previous handler, or restores the previous action and raises the
+      signal again. So the process still ends with the same signal, and
+      the Node.js handler for WebAssembly traps still runs. The handler
+      only uses async-signal-safe calls. The drain thread does the
+      redaction, which allocates. It blocks the fatal signals, so a signal
+      that `kill` sends never runs the handler on that thread. A fault
+      while the JavaScript thread holds the drain lock gives a report
+      after the 1 s wait, without the records of that turn. Windows has no
+      signal path and drains once per turn.
+    - **Why an `ArrayBuffer` and not a `SharedArrayBuffer`.** N-API can
+      make an `ArrayBuffer` over native memory
+      (`napi_create_external_arraybuffer`), but Node.js 22 has no N-API
+      call that makes a `SharedArrayBuffer` over native memory. The order
+      of memory between the threads does not need a shared buffer:
+      `Atomics.store` is valid on a typed array over an `ArrayBuffer`, and
+      V8 makes it the same sequentially consistent store as on a shared
+      one. The engine loads the end with `Acquire`, so it sees every byte
+      of each published frame. The JavaScript thread writes only past the
+      end. Only the drain on the JavaScript thread resets the buffer, under
+      the same lock as the other drains. The memory is leaked on purpose,
+      so it outlives the `ArrayBuffer` and every thread. When the runtime
+      does not allow external memory, the SDK sends each record in its own
+      call.
+    - **Privacy.** Plain JSON is only in the anonymous staging memory, as it
+      was in the JavaScript heap before. Each record is redacted and sealed
+      before it reaches the journal file. No other file gets it.
+    - **Memory pressure.** The watch now drains the buffer on its own
+      thread before a report. It no longer calls JavaScript through a
+      thread-safe function and waits up to 250 ms (decision 216), so a
+      report holds the records of the current turn also when the
+      JavaScript thread is busy. `PRESSURE_FLUSH_WAIT` is gone from
+      `crates/record/src/limits.rs` (core -3 lines).
+    - **Where.** `sdk-ts/native/src/staging.rs` (buffer and drain),
+      `sdk-ts/native/src/fatal.rs` (signal handler and drain thread),
+      `sdk-ts/native/src/lib.rs` (`journal_record` for one record, the
+      watch callback), `sdk-ts/src/journal.ts` (`JournalWriter`), and
+      `sdk-ts/src/engine.ts`.
+    - **Tests.** `sdk-ts/test/batch.test.ts`: the records of one turn are
+      drained in one call in order with their redaction kind, a fatal
+      record is drained at once, a full buffer is drained and a larger
+      record goes direct in order, and with no buffer each record goes in
+      its own call. `sdk-ts/test/segfault.test.ts` (Unix): an Express app
+      reads a secret environment value and sends `SIGSEGV` in the turn of
+      the begin record of a request with a bearer token. The process ends
+      by `SIGSEGV`. The journal holds the begin record and the environment
+      record, and the next start uploads a `crashed:` capture of
+      `GET /segfault`. Neither secret is in a journal record, the capture,
+      or any file under the app directory. A WebAssembly read past the end
+      of memory still throws `RuntimeError` in the same app. Without the
+      handler the test fails: the journal has no begin record.
+      `journal.test.ts` (with the pressure test), `privacy.test.ts`, and
+      `shutdown.test.ts` pass unchanged.
+    - **Gate.** Node.js CPU gate (`examples/bench.sh bench-fastify`, the
+      DGX, Node.js v24.11.1, 10 rounds of 4,000 requests, interleaved runs
+      on the same host): base commit 150, 135, and 135 us added per
+      request, this change 130, 147, and 130 us, against 150. The median is
+      135 us before and 130 us after, so the change is within the noise of
+      the host.
+    - **Crash test.** `examples/crash.sh todo-express` and `todo-axum` pass
+      every check on strix, also `/crash/segfault` for Express. Strix has
+      no edge proxy and no MinIO image, so the run used a local copy with
+      loopback ports and S3Mock, as in decision 225. Strix runs SELinux, so
+      the copy also added `:z` to the bind mount of the dir sink check:
+      without it the container cannot read its config. After the checks,
+      the script exits 1 on strix because it cannot delete the capture
+      files that the root container wrote to the mounted directory. These
+      two are faults of the script on a Linux host with SELinux, not of
+      the SDK. They are not fixed here.
+    - **Suites.** strix (rebased on decisions 226 to 231): fmt, clippy with
+      warnings as errors on the workspace, 531 Rust tests passed, 0 failed,
+      9 ignored, TS lint, typecheck, and 91 of 91 tests. The Mac: 89 of 89
+      TS tests before the rebase. Windows (VM, a clone with
+      `core.autocrlf=false`): lint, typecheck, 73 passed, 0 failed, 18
+      skipped (Docker and Unix-only tests, the segfault test too).
