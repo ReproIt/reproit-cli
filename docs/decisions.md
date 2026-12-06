@@ -4290,3 +4290,53 @@ for each.
       number also in SQL text and in a text body, so a value such as
       `0.24285714285714285` changes (decision 215).
     - Not run: the adoption trial, which is for the owner.
+219. **Card masking does not change decimal numbers.** Decision 215 found
+    that the card rule changed numbers that are no card. In text, the rule
+    looked for cards inside a longer run (decision 187), and one group of a
+    decimal number passed it alone. So `0.24285714285714285` became `0.`
+    and a mask, in a JSON string, SQL text, a query result, and a text
+    body. A migration with this literal replayed as a changed database
+    call, and a request with the rate as text replayed with another price.
+    `4111111111111111.5` lost its whole part the same way.
+    - **The rule.** In text, a digit run is a card candidate only when it
+      stands alone. It is not a candidate when it is part of a decimal
+      number, part of an exponent, or part of a longer word (unchanged: a
+      letter or `_` next to it). A decimal number is two groups of digits
+      with one `.` or `,` between them and no other mark next to them. An
+      exponent is the digits after `e+` or `e-` that follow a digit
+      (`1.5e-17`). Without a sign the `e` is a word byte. Cards with space
+      or dash groups are still found, and so are a dotted card
+      (`4111.1111.1111.1111`, more than one mark) and a card in a list
+      (`1,4111111111111111,12/25`). A JSON number is a card only when it is
+      a whole number (unchanged).
+    - **Cost of `,`.** A `,` is a decimal mark in many locales, so it
+      counts. But a CSV row with a card and one other number, such as
+      `4111111111111111,123`, has the same form as a decimal number and
+      stays raw. The other choice was `.` only, which keeps that row
+      masked. Locale output of a long float with `,` is rare. A card in
+      CSV text is not. Use a field rule for a card column in CSV text.
+    - **Where.** `crates/engine/src/redact/pii/card.rs` and
+      `card/sub_run.rs`. A `,` between digits now joins a run in text only.
+      In raw JSON a `,` ends a number, so the journal prefilter reads runs
+      as before and applies neither the decimal nor the exponent test. It
+      stays a superset of the text test, and a record that it flagged
+      before is flagged now, so there is no new cost per request. A `+`
+      that the URL-decoded pass reads as a space is checked in the raw
+      text.
+    - **Not changed.** The scrub masks a found card in all its places. So
+      `4111111111111111.5` still loses its whole part when
+      `4111111111111111` is also in the same capture, because those digits
+      are the card.
+    - **Tests.** `decimal_numbers_are_no_cards`,
+      `decimal_numbers_stay_raw_in_a_capture_and_in_the_journal`, and
+      `space_dash_and_quoted_cards_are_masked_in_a_capture_and_in_the_journal`
+      in `card/tests.rs` hold `0.24285714285714285` and
+      `4111111111111111.5` raw, and the space, dash, and quoted card
+      masked, in a JSON body, SQL text, a query result, and a text body.
+      The decimal test of decision 187 (`4111111111111111.3` gave a card)
+      now expects no card. In `crates/sdk/tests/roundtrip.rs` and
+      `sdk-ts/test/roundtrip.test.ts` (Express and Fastify), `POST /price`
+      computes a price from the rate `0.24285714285714285` and answers
+      with text, and `POST /cards` echoes the three card forms. Both
+      replay as `same`. Without the fix the Rust test fails because
+      `4111111111111111.5` changed.

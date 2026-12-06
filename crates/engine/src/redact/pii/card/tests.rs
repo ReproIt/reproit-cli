@@ -174,12 +174,9 @@ fn trial_11_dotted_cards_and_more_brands_are_found() {
         let json = serde_json::to_vec(&json!({"t": "end", "message": text})).unwrap();
         assert!(!has_any(&json), "{text}");
     }
-    // A decimal in text has groups that no card has, but its whole part is
-    // a sub-run that is a card (decision 187).
-    assert_eq!(
-        found("4111111111111111.3"),
-        [("4111111111111111", Kind::Card)]
-    );
+    // A decimal in text is a number, not a card, also when its whole part
+    // passes the card rule (decision 219, which replaces decision 187 here).
+    assert_eq!(found("4111111111111111.3"), []);
 }
 
 /// Regression (decision 187): a run that failed the card rule was rejected
@@ -192,7 +189,6 @@ fn a_card_inside_a_longer_run_is_found() {
         ("4111 1111 1111 1111 12/25", &["4111 1111 1111 1111"][..]),
         ("/cards/4111111111111111/2", &["4111111111111111"]),
         ("qty 1 4111 1111 1111 1111", &["4111 1111 1111 1111"]),
-        ("4111111111111111.3", &["4111111111111111"]),
         (
             "2024/01/15 1.2.3.4 4111 1111 1111 1111 12/25",
             &["4111 1111 1111 1111"],
@@ -684,4 +680,144 @@ fn trial_11_card_forms_are_masked_in_the_journal() {
     let mask = redactor.mask("4111111111111111");
     assert_eq!(written.matches(&mask).count(), 4, "{written}");
     assert!(written.contains("94111111111111111"), "{written}");
+}
+
+/// Regression (decision 219): the card rule changed numbers that are no
+/// card. A group of a decimal number passed it as a sub-run, so the ratio
+/// `0.24285714285714285` became `0.` and a mask, and a migration with it
+/// replayed as a changed database call (decision 215). Now a group of a
+/// decimal number or an exponent is no card, and space and dash cards stay.
+#[test]
+fn decimal_numbers_are_no_cards() {
+    for text in [
+        "0.24285714285714285",
+        "4111111111111111.5",
+        "-0.24285714285714285",
+        "price 0.24285714285714285 USD",
+        "0,24285714285714285",
+        "4111111111111111,5",
+        "1.5e17",
+        "4.111111111111111e15",
+        "1.5e-4111111111111111",
+        "2E+6759649826438453",
+        "4111111111111111e5",
+        "4111 1111 1111 1111.5",
+    ] {
+        assert_eq!(found(text), [], "{text}");
+    }
+    for (text, card) in [
+        ("4111 1111 1111 1111", "4111 1111 1111 1111"),
+        ("4111-1111-1111-1111", "4111-1111-1111-1111"),
+        ("\"4111111111111111\"", "4111111111111111"),
+        ("pan 4111111111111111.", "4111111111111111"),
+        ("4111111111111111, exp 12/25", "4111111111111111"),
+        // More than one mark is no decimal number: a dotted card, a list.
+        ("4111.1111.1111.1111", "4111.1111.1111.1111"),
+        ("1,4111111111111111,12/25", "4111111111111111"),
+        ("1.2.4111111111111111", "4111111111111111"),
+    ] {
+        assert_eq!(found(text), [(card, Kind::Card)], "{text}");
+        let json = serde_json::to_vec(&json!({"note": text})).unwrap();
+        assert!(has_any(&json), "{text}");
+    }
+}
+
+const DECIMAL_SQL: &str =
+    "INSERT INTO prices (ratio, big) VALUES (0.24285714285714285, 4111111111111111.5)";
+const CARD_SQL: &str = "SELECT id FROM cards WHERE pan IN \
+    ('4111 1111 1111 1111', '4111-1111-1111-1111', \"4111111111111111\")";
+const CARD_FORMS: [&str; 3] = [
+    "4111 1111 1111 1111",
+    "4111-1111-1111-1111",
+    "\"4111111111111111\"",
+];
+
+/// A capture with `values` in a JSON body, SQL text, query results, and a
+/// text body. A card and a decimal that holds its digits are in separate
+/// captures: the scrub masks a found card in all its places.
+fn capture_of(values: &Value, sql: &str, text: String) -> reproit_record::Capture {
+    let call = Call::Database {
+        system: System::Postgres,
+        sql: sql.into(),
+        params: vec![],
+    };
+    let rows = json!({"ok": {"rows": [values]}});
+    let input = http_input("POST", "/prices", values.clone());
+    let mut capture = capture_with(input, vec![Effect::new(0, call, rows)], Value::Null);
+    let outcome = reproit_record::Outcome::new(200, vec![], Body::Text { text }, None);
+    (capture.target.outcome, capture.expected) = (outcome.clone(), outcome);
+    capture
+}
+
+#[test]
+fn decimal_numbers_stay_raw_in_a_capture_and_in_the_journal() {
+    let values = json!({"ratio": 0.242_857_142_857_142_85_f64, "big": 4_111_111_111_111_111.5_f64,
+        "ratio_text": "0.24285714285714285", "big_text": "4111111111111111.5",
+        "comma": "0,24285714285714285", "exp": "1.5e17"});
+    let text = format!("ratio 0.24285714285714285 big 4111111111111111.5\n{values}");
+    let capture = capture_of(&values, DECIMAL_SQL, text);
+    let redacted = keyed().redact(capture.clone());
+    assert_eq!(redacted.target, capture.target, "{}", text_of(&redacted));
+    assert_eq!(redacted.expected, capture.expected);
+    let records = [
+        begin("POST /prices", "/prices", &values),
+        effect(
+            "database",
+            json!({"sql": DECIMAL_SQL, "params": []}),
+            json!({"ok": {"rows": [values]}}),
+        ),
+    ];
+    for json in records {
+        let out = keyed().journal(json.as_bytes(), true).unwrap();
+        let value = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
+        assert_eq!(value(&out), value(json.as_bytes()), "{json}");
+    }
+}
+
+#[test]
+fn space_dash_and_quoted_cards_are_masked_in_a_capture_and_in_the_journal() {
+    let values = json!({"spaced": CARD_FORMS[0], "dashed": CARD_FORMS[1],
+        "quoted": CARD_FORMS[2], "pan": 4_111_111_111_111_111_u64});
+    let text = format!("cards {}\n{values}", CARD_FORMS.join(" "));
+    let redactor = keyed();
+    let redacted = redactor.redact(capture_of(&values, CARD_SQL, text));
+    let mask = redactor.mask("4111111111111111");
+    let Effect { call, result, .. } = &redacted.target.effects[0];
+    let Call::Database { sql, .. } = call else {
+        panic!("{call:?}");
+    };
+    let Body::Text { text } = &redacted.expected.body else {
+        panic!("{:?}", redacted.expected.body);
+    };
+    let Input::Http {
+        body: Body::Json { value },
+        ..
+    } = &redacted.target.input
+    else {
+        panic!("{:?}", redacted.target.input);
+    };
+    let places = [
+        sql.clone(),
+        text.clone(),
+        value.to_string(),
+        result.to_string(),
+    ];
+    for place in &places {
+        assert!(!place.contains("4111"), "{place}");
+        assert!(place.contains(&mask), "{place}");
+    }
+    assert_eq!(value["pan"], json!(mask));
+    let records = [
+        begin("POST /cards", "/cards", &values),
+        effect(
+            "database",
+            json!({"sql": CARD_SQL, "params": []}),
+            json!({"ok": {"rows": [values]}}),
+        ),
+    ];
+    for json in records {
+        let out = redactor.journal(json.as_bytes(), false).unwrap();
+        let out = std::str::from_utf8(&out).unwrap();
+        assert!(!out.contains("4111") && out.contains(&mask), "{out}");
+    }
 }

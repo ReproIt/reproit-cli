@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::routing::get;
+use axum::routing::{get, post};
 use reproit_engine::compare::{ReplayEnd, compare};
 use reproit_engine::matcher::Matcher;
 use reproit_engine::serve::{ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayServer};
@@ -89,6 +89,26 @@ async fn work() -> axum::Json<Value> {
     }))
 }
 
+/// A price from a long float in the request (decision 219): replay must
+/// send the rate raw, or the price changes.
+async fn price(axum::Json(body): axum::Json<Value>) -> String {
+    let rate = body["rate"].as_f64().unwrap_or_default();
+    let quantity = body["quantity"].as_f64().unwrap_or_default();
+    let big = body["big"].as_str().unwrap_or_default();
+    format!("rate {rate} big {big} price {}", rate * quantity)
+}
+
+/// Echoes cards with spaces, dashes, and in quotes: each one is masked.
+async fn cards(axum::Json(body): axum::Json<Value>) -> String {
+    let field = |name: &str| body[name].as_str().unwrap_or_default().to_owned();
+    format!(
+        "cards {} {} \"{}\"",
+        field("spaced"),
+        field("dashed"),
+        field("quoted")
+    )
+}
+
 async fn boom() -> &'static str {
     let _ = reproit::rand::u64();
     panic!("boom")
@@ -154,6 +174,8 @@ fn app() {
             .route("/check", get(check))
             .route("/logged", get(logged))
             .route("/events", get(events))
+            .route("/price", post(price))
+            .route("/cards", post(cards))
             .layer(tower_http::catch_panic::CatchPanicLayer::new())
             .layer(reproit::Layer::new());
         let port: u16 = std::env::var("ROUNDTRIP_PORT").map_or(0, |port| port.parse().unwrap());
@@ -178,10 +200,24 @@ fn spawn_app(dir: &Path, mode: &[(&str, String)]) -> Child {
 }
 
 fn get_status(port: u16, path: &str) -> u16 {
+    let request = format!("GET {path} HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n");
+    request_status(port, &request)
+}
+
+fn post_status(port: u16, path: &str, body: &str) -> u16 {
+    let length = body.len();
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\n\
+         content-length: {length}\r\nconnection: close\r\n\r\n{body}"
+    );
+    request_status(port, &request)
+}
+
+/// Sends a whole HTTP request and returns the status.
+fn request_status(port: u16, request: &str) -> u16 {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
-            let request = format!("GET {path} HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n");
             stream.write_all(request.as_bytes()).unwrap();
             let mut response = String::new();
             let _ = stream.read_to_string(&mut response);
@@ -276,7 +312,9 @@ fn record_then_replay() {
     assert_eq!(get_status(port, "/boom"), 500);
     assert_eq!(get_status(port, "/check"), 200);
     assert_eq!(get_status(port, "/logged"), 200);
-    let captures = wait_for_captures(dir.path(), 4);
+    assert_eq!(post_status(port, "/price", PRICE_BODY), 200);
+    assert_eq!(post_status(port, "/cards", CARDS_BODY), 200);
+    let captures = wait_for_captures(dir.path(), 6);
     let _ = app.kill();
     let _ = app.wait();
 
@@ -285,6 +323,7 @@ fn record_then_replay() {
         .map(|c| serde_json::to_string(c).unwrap())
         .collect();
     assert!(!text.contains("s3cret-value"), "environment value leaked");
+    numbers_raw_and_cards_masked(&captures);
     for capture in &captures {
         let end = replay(dir.path(), capture, false);
         let verdict = compare(capture, &end, &[]).verdict;
@@ -360,6 +399,36 @@ fn record_then_replay() {
         "{}",
         error.message
     );
+}
+
+/// The request bodies of decision 219: a long float and a decimal whose
+/// whole part passes the card rule, and the cards that must stay masked.
+const PRICE_BODY: &str = r#"{"rate":0.24285714285714285,"quantity":70,"big":"4111111111111111.5"}"#;
+const CARDS_BODY: &str = r#"{"spaced":"4111 1111 1111 1111","dashed":"4111-1111-1111-1111","quoted":"4111111111111111"}"#;
+
+/// The rate and the decimal stay raw in the request and in the text body,
+/// so the replayed price is the same, and each card form is masked.
+fn numbers_raw_and_cards_masked(captures: &[Capture]) {
+    let route = |name: &str| {
+        let capture = captures.iter().find(|c| c.target.name == name).unwrap();
+        serde_json::to_string(capture).unwrap()
+    };
+    let price = route("POST /price");
+    let expected = format!(
+        "rate 0.24285714285714285 big 4111111111111111.5 price {}",
+        0.242_857_142_857_142_85_f64 * 70.0
+    );
+    for raw in [
+        r#""rate":0.24285714285714285"#,
+        r#""big":"4111111111111111.5""#,
+    ] {
+        assert!(price.contains(raw), "{raw} changed: {price}");
+    }
+    assert!(price.contains(&expected), "{expected} changed: {price}");
+    let cards = route("POST /cards");
+    for card in ["4111 1111", "4111-1111", "4111111111111111"] {
+        assert!(!cards.contains(card), "{card} leaked: {cards}");
+    }
 }
 
 /// With `error_logs = false` an error log is no failure: the request is a

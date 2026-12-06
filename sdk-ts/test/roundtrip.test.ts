@@ -54,19 +54,24 @@ async function recordThenReplay(framework: string): Promise<void> {
       try {
         statuses = [];
         for (const path of ["/work", "/boom", "/check"]) statuses.push((await fetch(`http://127.0.0.1:${port}${path}`)).status);
+        for (const [path, body] of [["/price", priceBody], ["/cards", cardsBody]] as const) {
+          const headers = { "content-type": "application/json" };
+          statuses.push((await fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", headers, body })).status);
+        }
       } catch {
         statuses = [];
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     }
     console.log(`${framework}: the app answered after ${(performance.now() - started).toFixed(0)} ms`);
-    assert.deepEqual(statuses, [200, 500, 200], `app exit code ${child.exitCode}`);
-    const ids = await waitForCaptures(dir, 3);
+    assert.deepEqual(statuses, [200, 500, 200, 200, 200], `app exit code ${child.exitCode}`);
+    const ids = await waitForCaptures(dir, 5);
     const opened = await Promise.all(ids.map((id) => readCapture(join(dir, ".reproit", "captures", `${id}.json`))));
     const stored = opened.join("");
     assert.ok(!stored.includes("fixture-secret-value"), "an environment value leaked");
     assert.ok(!stored.includes("fixture-db-password"), "a database password leaked");
     assert.ok(stored.includes('"0.08"') && stored.includes('"priceCents":1080'), "TAX_RATE is not raw");
+    numbersRawAndCardsMasked(opened);
     const checking = performance.now();
     const result = spawnSync(cli, ["check", "--json", ...ids], { cwd: dir, encoding: "utf8" });
     console.log(`${framework}: check took ${(performance.now() - checking).toFixed(0)} ms`);
@@ -75,7 +80,7 @@ async function recordThenReplay(framework: string): Promise<void> {
       const want = verdict.label === "failure" ? "still_fails" : "same";
       assert.equal(verdict.verdict, want, `${verdict.route}: ${verdict.detail}`);
     }
-    assert.equal(verdicts.length, 3);
+    assert.equal(verdicts.length, 5);
     if (framework === "express") {
       const work = await keepWithFreshRandom(dir, ids);
       await portWithFreshRandom(dir, work);
@@ -87,6 +92,28 @@ async function recordThenReplay(framework: string): Promise<void> {
     if (child.exitCode === null && child.signalCode === null && child.kill()) await exited;
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
+}
+
+/** The request bodies of decision 219: a long float and a decimal whose
+ * whole part passes the card rule, and the cards that must stay masked. */
+const priceBody = '{"rate":0.24285714285714285,"quantity":70,"big":"4111111111111111.5"}';
+const cardsBody = '{"spaced":"4111 1111 1111 1111","dashed":"4111-1111-1111-1111","quoted":"4111111111111111"}';
+
+/** The rate and the decimal stay raw in the request and in the text body,
+ * so the replayed price is the same, and each card form is masked. */
+function numbersRawAndCardsMasked(opened: string[]): void {
+  const route = (name: string): string => {
+    const found = opened.find((each) => (JSON.parse(each) as { target: { name: string } }).target.name === name);
+    assert.ok(found, `no capture of ${name}`);
+    return found;
+  };
+  const price = route("POST /price");
+  const expected = `rate 0.24285714285714285 big 4111111111111111.5 price ${0.24285714285714285 * 70}`;
+  for (const raw of ['"rate":0.24285714285714285', '"big":"4111111111111111.5"', expected]) {
+    assert.ok(price.includes(raw), `${raw} changed: ${price}`);
+  }
+  const cards = route("POST /cards");
+  for (const card of ["4111 1111", "4111-1111", "4111111111111111"]) assert.ok(!cards.includes(card), `${card} leaked: ${cards}`);
 }
 
 /** The recorded bytes of each random result in a capture, as hex. */

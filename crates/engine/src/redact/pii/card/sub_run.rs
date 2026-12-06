@@ -4,12 +4,20 @@
 //! right with no overlap, the longest each group starts: first the shaped
 //! sub-runs (4-4-4-4 and its kin), then the others in the gaps, so a short
 //! group next to a card does not join it and leave its last group in clear.
-//! Bound: one read of the run into groups, and at most `2 * 19 * n` window
-//! steps for `n` groups, each a constant from the group Luhn sums.
+//! In text, a group of a decimal number is in no card (decision 219): two
+//! groups joined by one `.` or `,`, with no other mark next to them, so a
+//! dotted card (`4111.1111.1111.1111`) and a list (`1,4111...,12`) are no
+//! decimal. A `,` never joins two groups of a card.
+//! Bound: one read of the run into groups, one pass for the decimal marks,
+//! and at most `2 * 19 * n` window steps for `n` groups, each a constant
+//! from the group Luhn sums.
 
 use std::ops::Range;
 
-use super::{CARD_DIGITS, DOUBLED, GROUPS, Run, SHAPED, dotted, is_word, separator};
+use super::{
+    CARD_DIGITS, COMMA, DOUBLED, GROUPS, MARKS, Run, SHAPED, Source, dotted, is_exponent, is_word,
+    separator,
+};
 
 /// Groups that most runs hold with no heap memory.
 const STACK_GROUPS: usize = 32;
@@ -24,6 +32,8 @@ struct Group {
     len: u8,
     /// The Luhn sum when the last digit stays, and when it is doubled.
     sums: [u32; 2],
+    /// Part of a decimal number, in text.
+    decimal: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,7 +57,7 @@ pub(super) fn find(
     if !has_room(run) {
         return true;
     }
-    with_groups(bytes, start, run, &mut |groups| {
+    with_groups(bytes, start, run, Source::Text, &mut |groups| {
         let mut shaped = Vec::new();
         picks(bytes, groups, Pass::Shaped, &[], &mut |cards| {
             shaped.push(cards);
@@ -68,7 +78,7 @@ pub(super) fn find(
 /// True when a sub-run is a card, in raw JSON.
 pub(super) fn any(bytes: &[u8], start: usize, run: &Run) -> bool {
     has_room(run)
-        && !with_groups(bytes, start, run, &mut |groups| {
+        && !with_groups(bytes, start, run, Source::RawJson, &mut |groups| {
             picks(bytes, groups, Pass::Raw, &[], &mut |_| false)
         })
 }
@@ -81,6 +91,7 @@ fn with_groups(
     bytes: &[u8],
     start: usize,
     run: &Run,
+    source: Source,
     body: &mut dyn FnMut(&[Group]) -> bool,
 ) -> bool {
     let mut stack = [Group::default(); STACK_GROUPS];
@@ -108,16 +119,37 @@ fn with_groups(
             None => heap.push(group),
         }
         count += 1;
-        match separator(bytes, at).filter(|_| at < run.end) {
+        match separator(bytes, at, source).filter(|_| at < run.end) {
             Some((next, size)) => (kind, at) = (next, at + size),
             None => break,
         }
     }
-    if heap.is_empty() {
-        body(&stack[..count])
+    let groups = if heap.is_empty() {
+        &mut stack[..count]
     } else {
         heap.splice(0..0, stack);
-        body(&heap)
+        &mut heap[..]
+    };
+    if source == Source::Text {
+        mark_decimals(groups);
+    }
+    body(groups)
+}
+
+/// Marks each group of a decimal number: a chain of exactly two groups
+/// joined by a mark. A chain of more is a dotted card, a version, or a list.
+fn mark_decimals(groups: &mut [Group]) {
+    let mut at = 0;
+    while at < groups.len() {
+        let chain = 1 + groups[at + 1..]
+            .iter()
+            .take_while(|group| group.kind & MARKS != 0)
+            .count();
+        if chain == 2 {
+            groups[at].decimal = true;
+            groups[at + 1].decimal = true;
+        }
+        at += chain;
     }
 }
 
@@ -152,13 +184,16 @@ fn picks(
 /// `groups`.
 fn window(bytes: &[u8], groups: &[Group], pass: Pass) -> Option<usize> {
     let first = groups.first()?;
-    if pass != Pass::Raw && is_word(first.start.checked_sub(1).map(|i| &bytes[i])) {
+    let before = first.start.checked_sub(1).map(|i| &bytes[i]);
+    let refused = first.decimal || is_word(before) || is_exponent(bytes, first.start);
+    if pass != Pass::Raw && refused {
         return None;
     }
     let (mut digits, mut sums, mut lens, mut best) = (0, [0_u32; 2], [0_u8; GROUPS], None);
     let kind = groups.get(1).map_or(0, |group| group.kind);
     for (index, group) in groups.iter().enumerate() {
-        if index > 0 && group.kind != kind {
+        // Decimal flags are only set in text, so the raw pass reads on.
+        if index > 0 && (group.kind != kind || kind == COMMA || group.decimal) {
             break;
         }
         digits += usize::from(group.len);

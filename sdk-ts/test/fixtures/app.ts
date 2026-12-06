@@ -28,6 +28,18 @@ async function work(): Promise<Record<string, unknown>> {
   };
 }
 
+/** A price from a long float in the request (decision 219): replay must
+ * send the rate raw, or the price changes. */
+function price(body: { rate?: number; quantity?: number; big?: string }): string {
+  const rate = Number(body.rate);
+  return `rate ${rate} big ${body.big} price ${rate * Number(body.quantity)}`;
+}
+
+/** Echoes cards with spaces, dashes, and in quotes: each one is masked. */
+function cards(body: { spaced?: string; dashed?: string; quoted?: string }): string {
+  return `cards ${body.spaced} ${body.dashed} "${body.quoted}"`;
+}
+
 /** A request that is still in flight when a crash test kills the app. */
 async function hang(): Promise<Record<string, unknown>> {
   await new Promise((resolve) => setTimeout(resolve, 60_000));
@@ -61,6 +73,8 @@ if (process.argv[2] === "fastify") {
   app.get("/pid", () => ({ pid: process.pid }));
   app.post("/hang", () => hang());
   app.post("/echo", (request) => request.body);
+  app.post("/price", (request, reply) => reply.type("text/plain").send(price(request.body as object)));
+  app.post("/cards", (request, reply) => reply.type("text/plain").send(cards(request.body as object)));
   await app.listen({ port, host: "127.0.0.1" });
 } else {
   const app = express();
@@ -84,6 +98,12 @@ if (process.argv[2] === "fastify") {
   app.use(express.json());
   app.post("/hang", async (_req, res) => {
     res.json(await hang());
+  });
+  app.post("/price", (req, res) => {
+    res.type("text/plain").send(price(req.body as object));
+  });
+  app.post("/cards", (req, res) => {
+    res.type("text/plain").send(cards(req.body as object));
   });
   app.listen(port, "127.0.0.1");
 }

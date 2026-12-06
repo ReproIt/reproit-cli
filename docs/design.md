@@ -456,7 +456,14 @@ code.
   `-`, `.`, `/`, or runs of 2 to 3 spaces separate the groups, with one
   separator kind per number. After `.`, `/`, or a run of spaces the groups
   must have a card shape. A run that fails is searched for sub-runs that
-  match. A letter or `_` next to the run blocks the match. A `cvc`, `cvv`,
+  match. A letter or `_` next to the run blocks the match. In text, digits
+  that are part of a decimal number or an exponent are no card (decision
+  219). A decimal number is two groups of digits with one `.` or `,` between
+  them and no other mark next to them, so `0.24285714285714285` and
+  `4111111111111111.5` stay raw, and a dotted card or a list such as
+  `1,4111111111111111,12/25` does not count. An exponent is the digits
+  after `e+` or `e-` that follow a digit (`1.5e-17`). A JSON number is a card
+  only when it is a whole number. A `cvc`, `cvv`,
   or `cvv2` name is always secret. A card expiry name (the word `exp` or
   `expiry`, as in `exp_month`, `cardExpiry`, or `card[exp]`) hides its
   value only when the same JSON object also holds a card number (a value
@@ -1328,9 +1335,12 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 - A field rule value of 4 or more characters is also replaced inside other
   words (`Will` in `Willow`).
 - A card sub-run after an escaped tab in plain text is missed by `find`.
-- The text scrub masks a long digit run that passes the card rule also in
-  SQL text and text bodies, so a float such as `0.24285714285714285`
-  changes (decision 215).
+- A card and a value that holds its digits in one capture: the scrub
+  masks the found card in all its places, so `4111111111111111.5` becomes
+  a mask and `.5` when `4111111111111111` is also in the capture.
+- A card with a `,` and digits on only one side of it, such as the CSV row
+  `4111111111111111,123`, is a decimal number and stays raw. Use a field
+  rule for a card column in CSV text (decision 219).
 - A new environment variable read at startup makes every kept check
   `diverged` until each one is answered.
 - The `keep` review list can run to hundreds of lines (`NODE_V8_COVERAGE`

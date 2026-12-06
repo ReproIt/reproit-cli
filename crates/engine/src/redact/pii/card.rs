@@ -4,6 +4,9 @@
 //! `.`, `/`, 2 or 3 spaces, or a tab with the groups of a card (`dotted`),
 //! so dates, versions, and IP addresses do not match. A run is maximal and
 //! does not match when an ASCII letter or `_` touches it (a hex digest).
+//! In text, digits that are part of a decimal number (one `.` or `,` with
+//! digits on both sides) or of an exponent form (`1.5e-17`) are no card
+//! (decision 219), so a computed price or ratio stays raw.
 
 use std::ops::{Range, RangeInclusive};
 
@@ -30,12 +33,24 @@ const DOT: u8 = 4;
 const SLASH: u8 = 8;
 const SPACES_KIND: u8 = 16;
 const TAB: u8 = 32;
+/// A `,` between digits: a decimal mark or a list, never inside a card.
+const COMMA: u8 = 64;
+/// The kinds that can be a decimal mark.
+const MARKS: u8 = DOT | COMMA;
 /// The kinds after which the groups must have the shape of a card.
 const SHAPED: u8 = DOT | SLASH | SPACES_KIND | TAB;
 
+/// Where the bytes come from. In raw JSON a `,` ends a number, so it does
+/// not join a run, and the raw test stays a superset of the text test.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Text,
+    RawJson,
+}
+
 /// The separator at `at`, after a digit: its kind and its length in bytes,
 /// when a digit comes after it.
-fn separator(bytes: &[u8], at: usize) -> Option<(u8, usize)> {
+fn separator(bytes: &[u8], at: usize, source: Source) -> Option<(u8, usize)> {
     let (kind, len) = match *bytes.get(at)? {
         b' ' => {
             let rest = bytes.get(at..).unwrap_or_default();
@@ -54,6 +69,7 @@ fn separator(bytes: &[u8], at: usize) -> Option<(u8, usize)> {
         b'.' => (DOT, 1),
         b'/' => (SLASH, 1),
         b'\t' => (TAB, 1),
+        b',' if source == Source::Text => (COMMA, 1),
         // A tab as a JSON escape, with one more `\\` in each level of JSON
         // text in a string, so the prefilter takes what `find` takes.
         b'\\' => {
@@ -71,6 +87,15 @@ fn separator(bytes: &[u8], at: usize) -> Option<(u8, usize)> {
 
 fn is_word(byte: Option<&u8>) -> bool {
     byte.is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+}
+
+/// True when the digits at `start` are the exponent of a number with a
+/// sign (`1.5e-17`). Without a sign the `e` is a word byte.
+pub(super) fn is_exponent(bytes: &[u8], start: usize) -> bool {
+    let byte = |back: usize| start.checked_sub(back).map(|at| bytes[at]);
+    matches!(byte(1), Some(b'+' | b'-'))
+        && matches!(byte(2), Some(b'e' | b'E'))
+        && byte(3).is_some_and(|b| b.is_ascii_digit() || b == b'.')
 }
 
 struct Run {
@@ -93,7 +118,7 @@ const DOUBLED: [u32; 10] = [0, 2, 4, 6, 8, 1, 3, 5, 7, 9];
 impl Run {
     /// The run that starts at the digit at `start`. Callers go on after its
     /// end, so a long run costs linear work once.
-    fn at(bytes: &[u8], start: usize) -> Run {
+    fn at(bytes: &[u8], start: usize, source: Source) -> Run {
         let mut run = Run {
             end: start,
             len: 0,
@@ -118,7 +143,7 @@ impl Run {
                 *group = u8::try_from(run.len - first).unwrap_or(u8::MAX);
             }
             run.count += 1;
-            let Some((kind, len)) = separator(bytes, run.end) else {
+            let Some((kind, len)) = separator(bytes, run.end, source) else {
                 return run;
             };
             run.kinds |= kind;
@@ -131,7 +156,10 @@ impl Run {
         let shaped = || {
             self.kinds & SHAPED == 0 || (self.count <= GROUPS && dotted(&self.groups[..self.count]))
         };
-        digits && self.kinds.count_ones() <= 1 && shaped()
+        // A run with a `,` holds no whole card. Two groups and one `.` are
+        // a decimal number, which `dotted` already refuses.
+        let comma = self.kinds & COMMA != 0;
+        digits && !comma && self.kinds.count_ones() <= 1 && shaped()
     }
 }
 
@@ -151,9 +179,10 @@ pub(super) fn find(bytes: &[u8], each: &mut dyn FnMut(Found) -> bool) {
     while let Some(skip) = bytes[at..].iter().position(u8::is_ascii_digit) {
         // Each digit after the end of a run starts a run.
         let start = at + skip;
-        let run = Run::at(bytes, start);
-        let alone =
-            !is_word(start.checked_sub(1).map(|i| &bytes[i])) && !is_word(bytes.get(run.end));
+        let run = Run::at(bytes, start, Source::Text);
+        let alone = !is_word(start.checked_sub(1).map(|i| &bytes[i]))
+            && !is_word(bytes.get(run.end))
+            && !is_exponent(bytes, start);
         let mut emit = |span: Range<usize>| {
             each(Found {
                 span,
@@ -219,7 +248,7 @@ fn long_card(bytes: &[u8], start: usize, end: usize) -> bool {
     let mut at = start;
     while let Some(skip) = bytes[at..end].iter().position(u8::is_ascii_digit) {
         let first = at + skip;
-        let run = Run::at(bytes, first);
+        let run = Run::at(bytes, first, Source::RawJson);
         // A number with a fraction can be a card when 13 digits stand
         // before its `.`.
         let dotted = run.kinds & DOT != 0 && run.len > *CARD_DIGITS.start();
@@ -250,8 +279,9 @@ const NEAR: [u8; 256] = {
     table
 };
 
-/// The card test of `find` on raw JSON. The byte before the run is not
-/// read, because a JSON escape can end there. The hex digits of a `\u`
+/// The card test of `find` on raw JSON, a superset of it: the byte before
+/// the run is not read, because a JSON escape can end there, and a decimal
+/// number or an exponent is not refused. The hex digits of a `\u`
 /// escape can join the run, so the run after the escape is read too.
 fn raw_card(bytes: &[u8], start: usize, run: &Run) -> bool {
     let alone = |run: &Run| !is_word(bytes.get(run.end));
@@ -261,12 +291,12 @@ fn raw_card(bytes: &[u8], start: usize, run: &Run) -> bool {
     let Some(mut after) = escape_end(bytes, start) else {
         return false;
     };
-    if let Some((_, len)) = separator(bytes, after) {
+    if let Some((_, len)) = separator(bytes, after, Source::RawJson) {
         after += len;
     }
     let digit = bytes.get(after).is_some_and(u8::is_ascii_digit);
     digit && after < run.end && {
-        let rest = Run::at(bytes, after);
+        let rest = Run::at(bytes, after, Source::RawJson);
         (rest.card() && alone(&rest)) || sub_run::any(bytes, after, &rest)
     }
 }
@@ -329,7 +359,7 @@ pub fn card_number(number: &serde_json::Number) -> Option<String> {
             whole.then(|| format!("{value:.0}"))?
         }
     };
-    let run = Run::at(text.as_bytes(), 0);
+    let run = Run::at(text.as_bytes(), 0, Source::RawJson);
     (run.end == text.len() && run.card()).then_some(text)
 }
 

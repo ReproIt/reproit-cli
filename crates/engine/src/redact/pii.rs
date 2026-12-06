@@ -62,6 +62,10 @@ pub fn find(text: &str) -> Vec<Found> {
         let (decoded, starts) = url_decode(bytes, 0);
         for hit in find_plain(&decoded) {
             let span = starts[hit.span.start]..starts[hit.span.end];
+            // A `+` decodes to a space, which hides the sign of an exponent.
+            if hit.kind == Kind::Card && card::is_exponent(bytes, span.start) {
+                continue;
+            }
             let kind = match hit.kind {
                 Kind::Email if bytes[span.clone()] != decoded[hit.span] => Kind::EncodedEmail,
                 kind => kind,
