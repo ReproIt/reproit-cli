@@ -4,7 +4,8 @@
 # key is committed. Needs ROOT and WORK, and REPROIT when the CLI is not
 # target/debug/reproit.
 #
-# new_key            exports REPROIT_PRIVATE_KEY and PUBLIC_KEY. It also exports
+# new_key            exports REPROIT_PRIVATE_KEY (from the key file that init
+#                    writes) and PUBLIC_KEY. It also exports
 #                    REPROIT_REDACT_KEY from the init report, as a user sets it on
 #                    the server: without it the SDK does not record. A valid key
 #                    (32 or more bytes) that the caller set stays.
@@ -24,7 +25,17 @@ new_key() {
   # and .gitignore there. In a Cargo project it also runs the clippy edit pass.
   printf '{"name":"keygen","private":true}\n' > "$project/package.json"
   report="$("${REPROIT:-$ROOT/target/debug/reproit}" init --json --redact '$.email' --dir "$project")"
-  REPROIT_PRIVATE_KEY="$(jq -r '.private_key // empty' <<<"$report")"
+  # Init writes the private key to a key file, never to its output. A run
+  # key goes in the environment, as in CI, and its file is removed, so the
+  # user config folder keeps no key of a test run.
+  local key_file
+  key_file="$(jq -r '.key_file // empty' <<<"$report")"
+  if [ -n "$key_file" ] && [ -f "$key_file" ]; then
+    REPROIT_PRIVATE_KEY="$(cat "$key_file")"
+    rm -f -- "${key_file:?}"
+  else
+    REPROIT_PRIVATE_KEY=""
+  fi
   PUBLIC_KEY="$(sed -n 's/^public_key = "\(age1pq1[0-9a-z]*\)"$/\1/p' "$project/reproit.toml")"
   REPROIT_REDACT_KEY="${REPROIT_REDACT_KEY:-}"
   if [ "${#REPROIT_REDACT_KEY}" -lt 32 ]; then

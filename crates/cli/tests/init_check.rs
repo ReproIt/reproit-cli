@@ -2,6 +2,7 @@
 //! `init` writes no `[sink] kind`, so trial 12 added the sink later and saw no
 //! rule, though the README said init prints it.
 
+use std::path::Path;
 use std::process::Command;
 
 fn project(sink: &str) -> tempfile::TempDir {
@@ -61,7 +62,20 @@ fn init(dir: &tempfile::TempDir, args: &[&str], env: &[(&str, &str)]) -> std::pr
         .env_remove("AWS_ENDPOINT_URL")
         .env_remove("REPROIT_PRIVATE_KEY")
         .env_remove("REPROIT_REDACT_KEY");
+    // The user config folder of each OS, so a test writes no key file of
+    // the person who runs it.
+    let home = dir.path().join("home");
+    for name in ["HOME", "XDG_CONFIG_HOME", "APPDATA"] {
+        command.env(name, &home);
+    }
     command.envs(env.iter().copied()).output().unwrap()
+}
+
+/// The key file that init names in its JSON report, and its text.
+fn key_file(report: &serde_json::Value) -> (std::path::PathBuf, String) {
+    let path = std::path::PathBuf::from(report["key_file"].as_str().unwrap());
+    let text = std::fs::read_to_string(&path).unwrap();
+    (path, text)
 }
 
 /// `init --sink --yes` asks nothing. It writes the sink and the public key,
@@ -93,10 +107,31 @@ fn init_writes_the_sink_and_keys_and_prints_one_server_secret() {
     assert_eq!(report["server_secret"]["name"], "REPROIT_REDACT_KEY");
     let mask_key = report["server_secret"]["value"].as_str().unwrap();
     assert!(mask_key.len() == 64 && mask_key.bytes().all(|b| b.is_ascii_hexdigit()));
-    let private_key = report["private_key"].as_str().unwrap();
+    // Trial 19: init printed the private key. It is only in the key file.
+    let (path, private_key) = key_file(&report);
+    let private_key = private_key.trim();
+    assert!(
+        private_key.starts_with("AGE-SECRET-KEY-PQ-1"),
+        "{private_key}"
+    );
+    assert!(report.get("private_key").is_none(), "{report}");
+    let stdout = String::from_utf8(output.stdout.clone()).unwrap();
+    assert!(!stdout.contains("AGE-SECRET-KEY"), "{stdout}");
+    assert!(
+        path.starts_with(dir.path().join("home")),
+        "{}",
+        path.display()
+    );
     for entry in std::fs::read_dir(dir.path()).unwrap() {
         let text = std::fs::read_to_string(entry.unwrap().path()).unwrap_or_default();
         assert!(!text.contains(private_key) && !text.contains(mask_key));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &std::path::Path| path.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
     }
 
     // A second run keeps the keys, so it prints no new secret.
@@ -112,9 +147,10 @@ fn init_writes_the_sink_and_keys_and_prints_one_server_secret() {
 /// The new key pair is the one to test.
 #[test]
 fn a_new_init_tests_its_new_key_and_not_the_key_of_another_project() {
-    let other = init(&fresh(), &["--sink", "store", "--json"], &[]);
+    let other_dir = fresh();
+    let other = init(&other_dir, &["--sink", "store", "--json"], &[]);
     let other: serde_json::Value = serde_json::from_slice(&other.stdout).unwrap();
-    let other_key = other["private_key"].as_str().unwrap().to_owned();
+    let other_key = key_file(&other).1.trim().to_owned();
     let dir = fresh();
     let env = [("REPROIT_PRIVATE_KEY", other_key.as_str())];
     let output = init(&dir, &["--sink", "store", "--json"], &env);
@@ -156,8 +192,14 @@ fn init_prints_the_rule_it_cannot_set_and_ends_with_the_secret() {
         "{text}"
     );
     assert_eq!(text.matches("REPROIT_REDACT_KEY=").count(), 1, "{text}");
+    // The text names the key file and the CI step, never the key.
+    assert!(!text.contains("AGE-SECRET-KEY"), "{text}");
+    let home = dir.path().join("home");
+    let file = text.lines().find(|line| Path::new(line).starts_with(&home));
+    let file = file.unwrap_or_else(|| panic!("no key file path: {text}"));
+    assert!(Path::new(file).is_file(), "{text}");
     assert!(
-        text.contains("export REPROIT_PRIVATE_KEY='AGE-SECRET-KEY-PQ-1"),
+        text.contains(&format!("gh secret set REPROIT_PRIVATE_KEY < '{file}'")),
         "{text}"
     );
 }
@@ -200,6 +242,38 @@ fn a_second_init_changes_nothing_and_names_rotate_key() {
         config.as_bytes(),
         before[0].1,
         "--rotate-key writes a new public key"
+    );
+    let text = String::from_utf8(rotate.stdout).unwrap();
+    assert!(!text.contains("AGE-SECRET-KEY"), "{text}");
+}
+
+/// `--rotate-key --json` names the new key file and the old one it removed.
+/// The new file holds the new key first, then the old key.
+#[test]
+fn rotate_key_moves_the_keys_to_a_new_key_file() {
+    let dir = fresh();
+    let first = init(&dir, &["--sink", "store", "--json"], &[]);
+    let (old_path, old_keys) = key_file(&serde_json::from_slice(&first.stdout).unwrap());
+    let rotate = init(&dir, &["--rotate-key", "--json"], &[]);
+    assert!(rotate.status.success(), "{rotate:?}");
+    let report: serde_json::Value = serde_json::from_slice(&rotate.stdout).unwrap();
+    let (new_path, new_keys) = key_file(&report);
+    assert_eq!(report["removed"].as_str(), old_path.to_str(), "{report}");
+    assert!(!old_path.exists() && new_path != old_path);
+    let keys: Vec<&str> = new_keys.split_whitespace().collect();
+    assert_eq!((keys.len(), keys[1]), (2, old_keys.trim()), "{new_keys}");
+    assert!(!String::from_utf8_lossy(&rotate.stdout).contains("AGE-SECRET-KEY"));
+    // The name is the project folder and 12 hex digits of the public key.
+    let name = new_path.file_name().unwrap().to_str().unwrap();
+    let folder = dir.path().canonicalize().unwrap();
+    let folder = folder.file_name().unwrap().to_str().unwrap().to_owned();
+    let hash = name.strip_prefix(&format!("{}-", folder.trim_start_matches('.')));
+    let hash = hash
+        .and_then(|rest| rest.strip_suffix(".key"))
+        .unwrap_or_default();
+    assert!(
+        hash.len() == 12 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{name}"
     );
 }
 

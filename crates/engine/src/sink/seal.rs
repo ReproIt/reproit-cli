@@ -15,8 +15,8 @@ pub const PRIVATE_KEY: &str = "REPROIT_PRIVATE_KEY";
 #[derive(Clone)]
 pub struct Seal(Recipient);
 
-/// Every key in `REPROIT_PRIVATE_KEY`: after `reproit init --rotate-key` it
-/// holds the new key and the old one until the old captures expire.
+/// Every key in `REPROIT_PRIVATE_KEY` or a key file. After `init --rotate-key`
+/// they are the new key and the old ones until the old captures expire.
 pub struct Opener(Vec<Identity>);
 
 /// More keys than any rotation needs is a pasted file, not a key list.
@@ -34,15 +34,11 @@ impl Seal {
 }
 
 impl Opener {
-    pub fn from_env() -> Result<Opener, SinkError> {
-        Opener::parse(std::env::var(PRIVATE_KEY).ok().as_deref())
-    }
-
     pub fn parse(text: Option<&str>) -> Result<Opener, SinkError> {
         let text = text.filter(|text| !text.trim().is_empty()).ok_or_else(|| {
             SinkError::Failed(format!(
                 "{PRIVATE_KEY} is not set. Captures in the sink are sealed: set it to the \
-                 private key that `reproit init` printed"
+                 keys in the key file that `reproit init` wrote"
             ))
         })?;
         let keys: Vec<&str> = text.split_whitespace().collect();

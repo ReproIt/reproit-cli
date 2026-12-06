@@ -8,11 +8,11 @@
 # 2. `reproit init --dry-run` prints the edits and changes no file.
 # 3. `reproit init --yes` makes them. Clippy with the written ban list then
 #    reports nothing.
-#    It writes a public key in reproit.toml and prints the private key and
-#    REPROIT_REDACT_KEY once.
+#    It writes a public key in reproit.toml and the private key to a key
+#    file in the user config folder, and prints REPROIT_REDACT_KEY once.
 # 4. The app records a planted bug against the example services, and
-#    `reproit check` gives still_fails with the private key
-#    that init printed. The coupon query decodes a tuple, and its argument
+#    `reproit check` gives still_fails with the key file
+#    that init wrote. The coupon query decodes a tuple, and its argument
 #    goes through `PgArguments` and `query_as_with`. `reproit check`
 #    gives same for a success of that route, so replayed rows decode as
 #    `sqlx` rows (trial 15).
@@ -27,6 +27,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/reproit-init-test.XXXXXX")"
 APP="$WORK/todo-axum"
 PORT="${PORT:-18194}"
 APP_PID=""
+KEY_FILE=""
 
 pass() { echo "PASS $*"; }
 fail() { echo "FAIL $*" >&2; exit 1; }
@@ -36,6 +37,8 @@ cleanup() {
     kill "$APP_PID" 2>/dev/null || true
     wait "$APP_PID" 2>/dev/null || true
   fi
+  # The key of this test copy only. It is in the user config folder.
+  if [ -n "${KEY_FILE:-}" ]; then rm -f -- "${KEY_FILE:?}"; fi
   rm -rf "${WORK:?}"
 }
 trap cleanup EXIT
@@ -79,9 +82,12 @@ pass "init --dry-run printed $(grep -c '^diff --git' "$WORK/dry-run.diff") file 
 "$REPROIT" init --yes --sdk-path "$ROOT/crates/sdk" > "$WORK/init.out"
 [ -f clippy.toml ] && [ -f build.rs ] && [ -f reproit.toml ] || fail "init wrote no setup files"
 grep -q '^public_key = "age1pq1' reproit.toml || fail "init wrote no public key in reproit.toml"
-# The line a user copies into the shell and the CI secret.
-eval "$(grep "^export REPROIT_PRIVATE_KEY='AGE-SECRET-KEY-PQ-1" "$WORK/init.out")"
-[ -n "${REPROIT_PRIVATE_KEY:-}" ] || fail "init printed no private key: $(cat "$WORK/init.out")"
+# Init never prints the private key (trial 19). It names the key file and the
+# CI step that copies it. The CLI reads the file, so the shell needs no key.
+grep -q AGE-SECRET-KEY "$WORK/init.out" && fail "init printed a private key"
+KEY_FILE="$(sed -n "s/^gh secret set REPROIT_PRIVATE_KEY < '\(.*\)'$/\1/p" "$WORK/init.out")"
+[ -f "$KEY_FILE" ] || fail "init named no key file: $(cat "$WORK/init.out")"
+unset REPROIT_PRIVATE_KEY
 # The secret that init tells the user to set on the server. Without it the
 # app does not record.
 redact_line="$(grep -E '^REPROIT_REDACT_KEY=[0-9a-f]{64}$' "$WORK/init.out" || true)"

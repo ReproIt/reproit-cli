@@ -579,23 +579,36 @@ code.
 ### Sealing
 
 - Every capture is sealed before it is written or uploaded, to
-  `[sink] public_key` (age, post-quantum `age1pq1` recipients). Only
-  `REPROIT_PRIVATE_KEY` opens it. A capture holds raw random values, because
-  replay needs them, so a bucket reader must not see it.
+  `[sink] public_key` (age, post-quantum `age1pq1` recipients). Only the
+  private key opens it. A capture holds raw random values, because replay
+  needs them, so a bucket reader must not see it.
 - Without `public_key`, the SDK writes and uploads nothing and logs one
   warning. An invalid key turns `record` mode off.
-- `REPROIT_PRIVATE_KEY` holds up to 16 private keys, separated by
-  whitespace. A reader of sealed data tries each one. The private key is
-  never written to a file.
+- Key custody (decision 236): `init` never prints a private key. It writes
+  the private keys to a key file in the user config folder, `reproit/keys/`
+  under `$XDG_CONFIG_HOME` or `~/.config` on Linux,
+  `~/Library/Application Support` on macOS, and `%APPDATA%` on Windows. The
+  file name is `<folder name>-<12 hex digits of the SHA-256 of the public
+  key>.key`, so a clone or a moved project finds the file through
+  `[sink] public_key`. Only the user can read the file and the folder: mode
+  0600 and 0700 on Unix, a protected DACL with one entry for the user on
+  Windows. `init` makes a new file only and never replaces one. `init`
+  prints the path and the CI step that copies the file into the CI secret.
+- The CLI reads `REPROIT_PRIVATE_KEY` first, then the key file of the
+  public key. Both hold up to 16 private keys, separated by whitespace,
+  newest first. A reader of sealed data tries each one. When neither has a
+  key, the error names both places.
 - The app never needs `REPROIT_PRIVATE_KEY`: it only seals. The key opens
   every capture, so only the people who run `reproit fix` and CI hold it.
   When it is set and not empty in `record` mode, the engine logs one
   warning at start, in both SDKs, and the app keeps recording (decision
   231).
-- `init --rotate-key` writes a new `public_key`, so new captures seal to it,
-  and prints the new private key once. Keep the old key in
-  `REPROIT_PRIVATE_KEY` until its captures expire. Rotation does not change
-  `REPROIT_REDACT_KEY`.
+- `init --rotate-key` writes a new `public_key`, so new captures seal to it.
+  It writes a new key file with the new key and then the old keys, before it
+  changes `reproit.toml`, and then removes the old file. The old keys come
+  from the old key file, or from `REPROIT_PRIVATE_KEY` for a project from
+  before key files. Remove an old key when its captures expire. Rotation
+  does not change `REPROIT_REDACT_KEY`.
 - The journal is sealed at rest with a key for each process. Each record
   keeps only its kind, its operation token, and its subject masks in clear.
   The header also holds the journal key sealed to `public_key`, so a crash
@@ -815,7 +828,7 @@ Environment variables:
 | Variable | Where | Use |
 |---|---|---|
 | `REPROIT_REDACT_KEY` | Server | Stable masks for a deployment |
-| `REPROIT_PRIVATE_KEY` | Developer, CI | Opens sealed captures |
+| `REPROIT_PRIVATE_KEY` | CI, developer | Opens sealed captures. Without it, the CLI reads the key file |
 | `REPROIT_REVISION` | Build or server | The revision, when the build does not embed it |
 | `REPROIT_MODE` | Server | `off` turns the SDK off |
 | `REPROIT_JOURNAL_DIR` | Server | Journal and spool directory |
@@ -1128,16 +1141,17 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
   after the one statement that creates the app. With none or several, it
   prints the line to add.
 - **Keys:** `init` makes the seal key pair and writes the public key. It
-  prints the private key once and a new `REPROIT_REDACT_KEY`. Run again, it
-  changes no key and no file, exits 0, and says that the first run printed
-  the private key once and saved it nowhere, and that `--rotate-key` makes a
-  new pair.
+  writes the private key to a new key file and prints its path, never the
+  key, and prints a new `REPROIT_REDACT_KEY` once. `--json` gives the path
+  as `key_file`. Run again, it changes no key and no file, exits 0, and says
+  that the key file of the first run holds the private key, and that
+  `--rotate-key` makes a new pair.
 - **Sink test:** `init` takes the sink from `--sink`, or asks on a terminal.
   It writes, reads, lists, and deletes one sealed test object, opens it, and
   prints the result of each step. When `init` makes the key pair, it opens
   the object with the new private key, because `REPROIT_PRIVATE_KEY` can
   still hold the key of another project. `--check` opens it with
-  `REPROIT_PRIVATE_KEY`. It sets or prints the lifecycle rule.
+  `REPROIT_PRIVATE_KEY` or the key file. It sets or prints the lifecycle rule.
 - **Questions:** `init` decides once, at start, whether stdin is a
   terminal. Each question (more redact rules, the sink, the Rust edits) takes
   that answer as a parameter, so a test never reads the real stdin.

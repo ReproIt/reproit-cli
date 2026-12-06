@@ -3,7 +3,7 @@
 // app, checks that npm installed only this platform's package, records a
 // request that fails, and replays it with `npx reproit check`. `reproit init`
 // makes the key pair that seals the capture, and check opens it with the
-// private key that init printed.
+// key file that init wrote.
 // It installs exactly VERSION with an empty npm cache, so no older build of
 // the same version can come from a cache. The CLI must print VERSION, and its
 // help must list each flag that README.md names (see readmeFlags).
@@ -12,7 +12,7 @@
 //
 // Usage: node install-test.mjs REGISTRY_URL VERSION [WORK_DIR]
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -137,15 +137,20 @@ if (loaded.status !== 0) throw new Error(`import("@reproit/sdk") failed: ${loade
 step(`import("@reproit/sdk") loaded the addon: ${loaded.stdout.trim()}`);
 const [initialized, report] = npm("npx", ["--no-install", "reproit", "init", "--json", "--redact", "$.email"]);
 if (initialized !== 0) throw new Error(`npx reproit init exited with ${initialized}`);
-const { private_key: privateKey, server_secret: serverSecret } = JSON.parse(report);
-if (!privateKey?.startsWith("AGE-SECRET-KEY-PQ-1")) throw new Error("reproit init printed no private key");
+// Init never prints the private key (trial 19). It writes it to a key file
+// that only this user can read, and the CLI reads the file.
+const { key_file: keyFile, server_secret: serverSecret } = JSON.parse(report);
+if (report.includes("AGE-SECRET-KEY")) throw new Error("reproit init printed a private key");
+if (!readFileSync(keyFile ?? "", "utf8").startsWith("AGE-SECRET-KEY-PQ-1")) {
+  throw new Error(`reproit init wrote no key file: ${report}`);
+}
 if (!readFileSync(join(app, "reproit.toml"), "utf8").includes("public_key = \"age1pq1")) {
   throw new Error("reproit init wrote no public key");
 }
 // The secret that init tells the user to set on the server. Without it the SDK does not record.
 const redactKey = serverSecret?.name === "REPROIT_REDACT_KEY" ? serverSecret.value : undefined;
 if (!/^[0-9a-f]{64}$/.test(redactKey ?? "")) throw new Error("reproit init printed no REPROIT_REDACT_KEY");
-step("npx reproit init wrote [sink] public_key and printed the private key and REPROIT_REDACT_KEY");
+step(`npx reproit init wrote [sink] public_key and ${keyFile}, and printed REPROIT_REDACT_KEY`);
 
 const env = {
   ...process.env,
@@ -187,10 +192,12 @@ try {
   server.kill();
 }
 
-// The user exports the private key that init printed.
-process.env.REPROIT_PRIVATE_KEY = privateKey;
-// A check that still fails blocks, so the CLI exits with 1.
+// The CLI opens the capture with the key file. A check that still fails
+// blocks, so the CLI exits with 1.
+delete process.env.REPROIT_PRIVATE_KEY;
 const [code, output] = npm("npx", ["--no-install", "reproit", "check", id, "--json"]);
+// The key of this test app only. It is in the user config folder.
+rmSync(keyFile, { force: true });
 const [result] = JSON.parse(output);
 step(`npx reproit check ${id}: ${result.verdict}, sandboxed ${result.sandboxed}, exit ${code} (${result.detail})`);
 if (code !== 1) throw new Error(`exit code ${code}, want 1`);

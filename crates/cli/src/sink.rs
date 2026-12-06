@@ -10,6 +10,7 @@ use reproit_record::{Capture, DecodeError, decode_capture, encode_capture, newer
 
 use crate::config::Project;
 use crate::error::CliError;
+use crate::key_file;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -25,7 +26,7 @@ pub fn load(project: &Project, id: &str) -> Result<(Capture, Source), CliError> 
     }
     let store = project.store()?;
     if let Some((_, bytes)) = stored_key(&store, id)? {
-        let plain = Keys::default().open(&bytes, id)?;
+        let plain = Keys::of(project).open(&bytes, id)?;
         return Ok((decode(&plain, id)?, Source::Store));
     }
     let checks = kept(project)?;
@@ -79,7 +80,7 @@ pub fn stored_key(store: &Store, id: &str) -> Result<Option<(String, Vec<u8>)>, 
 
 pub fn stored(project: &Project) -> Result<Vec<Capture>, CliError> {
     let store = project.store()?;
-    let (mut captures, mut keys) = (Vec::new(), Keys::default());
+    let (mut captures, mut keys) = (Vec::new(), Keys::of(project));
     for key in store.list(CAPTURES)? {
         if let Some(bytes) = store.get(&key)? {
             captures.push(decode(&keys.open(&bytes, &key)?, &key)?);
@@ -89,16 +90,20 @@ pub fn stored(project: &Project) -> Result<Vec<Capture>, CliError> {
     Ok(captures)
 }
 
-/// Opens sealed captures with `REPROIT_PRIVATE_KEY`. It reads the key at the
-/// first capture, so a command that finds no capture needs no key.
-#[derive(Default)]
-pub struct Keys(pub Option<Opener>);
+/// Opens sealed captures with the keys of `[sink] public_key` (`key_file`). It
+/// reads them at the first capture, so a command that finds no capture needs none.
+pub struct Keys(pub Option<Opener>, pub Option<String>);
 
 impl Keys {
+    pub fn of(project: &Project) -> Keys {
+        let sink = project.config.sink.as_ref();
+        Keys(None, sink.and_then(|sink| sink.public_key.clone()))
+    }
+
     pub fn open(&mut self, sealed: &[u8], id: &str) -> Result<Vec<u8>, CliError> {
         let opener = match &mut self.0 {
             Some(opener) => opener,
-            empty => empty.insert(Opener::from_env()?),
+            empty => empty.insert(key_file::opener(self.1.as_deref())?),
         };
         let plain = (opener.open(sealed)).map_err(|error| CliError::capture(id, error))?;
         // The crash of a process whose journal key was gone comes as its

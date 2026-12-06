@@ -7,6 +7,7 @@ mod commands;
 mod config;
 mod crash;
 mod error;
+mod key_file;
 mod sandbox;
 mod seeded;
 mod sink;
