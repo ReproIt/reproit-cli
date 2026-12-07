@@ -13,6 +13,7 @@ import {
   DivergedError,
   effectSync,
   isQuiet,
+  journalCleared,
   type OpContext,
   operations,
   outsideOperationInReplay,
@@ -134,6 +135,18 @@ function recorded(context: OpContext, delay: number, callback: () => void): () =
 
 type Callback = (...args: unknown[]) => void;
 
+/** Record mode: the operation and the delay of each timer that waits, so a
+ * clear ends its pending record (decision 240). */
+const waiting = new WeakMap<object, { context: OpContext; delay: number }>();
+
+/** Ends the pending record of a recorded timer that is cleared. */
+function cleared(timer: unknown): void {
+  const known = typeof timer === "object" && timer !== null ? waiting.get(timer) : undefined;
+  if (!known) return;
+  waiting.delete(timer as object);
+  journalCleared(known.context, timerCall(known.delay));
+}
+
 /** The operation a new timer belongs to, or undefined for a plain timer. */
 function timerContext(callback: unknown): OpContext | undefined {
   const context = current();
@@ -146,7 +159,15 @@ function hookedSetTimeout(callback: Callback, delay = 0, ...args: unknown[]): un
   if (!context) return real.setTimeout(callback, delay, ...args);
   if (currentMode() === "record") {
     recordPending(context, timerCall(delay));
-    return real.setTimeout(recorded(context, delay, () => callback(...args)), delay);
+    const timer: NodeJS.Timeout = real.setTimeout(
+      recorded(context, delay, () => {
+        waiting.delete(timer);
+        callback(...args);
+      }),
+      delay,
+    );
+    waiting.set(timer, { context, delay });
+    return timer;
   }
   const timer = new VirtualTimer();
   const position = replayFired(context, delay);
@@ -157,7 +178,20 @@ function hookedSetTimeout(callback: Callback, delay = 0, ...args: unknown[]): un
 function hookedSetInterval(callback: Callback, delay = 0, ...args: unknown[]): unknown {
   const context = timerContext(callback);
   if (!context) return realSetInterval(callback, delay, ...args);
-  if (currentMode() === "record") return realSetInterval(recorded(context, delay, () => callback(...args)), delay);
+  if (currentMode() === "record") {
+    // Each tick waits for the next one, so a crash leaves the next one pending.
+    const next = (): void => recordPending(context, timerCall(delay));
+    next();
+    const timer = realSetInterval(
+      recorded(context, delay, () => {
+        next();
+        callback(...args);
+      }),
+      delay,
+    );
+    waiting.set(timer, { context, delay });
+    return timer;
+  }
   const timer = new VirtualTimer();
   const tick = (): void => {
     const position = timer.cancelled ? null : replayFired(context, delay);
@@ -172,14 +206,47 @@ function hookedSetInterval(callback: Callback, delay = 0, ...args: unknown[]): u
   return timer;
 }
 
+/** Replay: each signal that `AbortSignal.timeout` made in an operation. It
+ * aborts only when a call pending at the crash waits on it, on a virtual
+ * timer, so the CLI decides whether it fires before the crash (decision
+ * 240). Record mode does not record these timers, so replay asks for none
+ * otherwise. */
+const timeoutSignals = new WeakMap<AbortSignal, { controller: AbortController; ms: number }>();
+
+/** Replay: starts the timer of a signal from `AbortSignal.timeout`. */
+export function armTimeout(signal: AbortSignal): void {
+  const found = timeoutSignals.get(signal);
+  if (!found) return;
+  timeoutSignals.delete(signal);
+  const reason = (): DOMException => new DOMException("The operation was aborted due to timeout", "TimeoutError");
+  hookedSetTimeout(() => found.controller.abort(reason()), found.ms);
+}
+
+function installAbortTimeout(): void {
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+  AbortSignal.timeout = (ms: number): AbortSignal => {
+    // The real one checks the delay and throws as Node.js does.
+    if (!current() || typeof ms !== "number" || !(ms >= 0)) return realTimeout(ms);
+    const controller = new AbortController();
+    timeoutSignals.set(controller.signal, { controller, ms });
+    return controller.signal;
+  };
+}
+
 function hookedClearTimeout(timer: unknown): void {
   if (timer instanceof VirtualTimer) timer.cancelled = true;
-  else real.clearTimeout(timer as Parameters<typeof clearTimeout>[0]);
+  else {
+    cleared(timer);
+    real.clearTimeout(timer as Parameters<typeof clearTimeout>[0]);
+  }
 }
 
 function hookedClearInterval(timer: unknown): void {
   if (timer instanceof VirtualTimer) timer.cancelled = true;
-  else realClearInterval(timer as Parameters<typeof clearInterval>[0]);
+  else {
+    cleared(timer);
+    realClearInterval(timer as Parameters<typeof clearInterval>[0]);
+  }
 }
 
 export function install(): void {
@@ -189,4 +256,5 @@ export function install(): void {
   globalThis.setInterval = hookedSetInterval as unknown as typeof setInterval;
   globalThis.clearTimeout = hookedClearTimeout;
   globalThis.clearInterval = hookedClearInterval;
+  if (currentMode() === "replay") installAbortTimeout();
 }

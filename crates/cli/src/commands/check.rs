@@ -110,8 +110,8 @@ pub fn check_all(
             Err(error) => Checked::Error(CheckError {
                 id: capture.id.to_string(),
                 label: capture.label,
-                route: capture.target.name.clone(),
-                error: error.to_string(),
+                route: super::masked(&capture.target.name),
+                error: error.masked().to_string(),
             }),
         }
     });

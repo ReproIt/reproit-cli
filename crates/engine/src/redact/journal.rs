@@ -371,16 +371,18 @@ impl Journaled {
         // An alias has its own mask, the value's mask in the alias's encoding.
         // It goes first, because a rule can also add the alias as a value.
         for (alias, mask) in &secrets.aliases {
-            self.add(alias, mask.clone(), false, from_env);
+            self.add(alias, || mask.clone(), false, from_env);
         }
         for (set, env_only) in [(&secrets.everywhere, false), (&secrets.env, true)] {
             for text in set {
-                self.add(text, redactor.mask(text), env_only, from_env || env_only);
+                self.add(text, || redactor.mask(text), env_only, from_env || env_only);
             }
         }
     }
 
-    fn add(&mut self, text: &str, mask: String, env_only: bool, from_env: bool) {
+    /// `mask` runs only for a new secret: an HMAC per record is most of
+    /// the cost of a small record.
+    fn add(&mut self, text: &str, mask: impl FnOnce() -> String, env_only: bool, from_env: bool) {
         if let Some(known) = self.secrets.get_mut(text) {
             known.env_only &= env_only;
             return;
@@ -399,6 +401,7 @@ impl Journaled {
             (self.patterns).insert(pattern, Found::Secret(text.to_owned()));
         }
         self.order.push_back((text.to_owned(), from_env));
+        let mask = mask();
         (self.secrets).insert(text.to_owned(), Known { env_only, mask });
     }
 }

@@ -37,6 +37,14 @@ impl Plan {
         if !words.first().is_some_and(|w| READS.contains(&w.as_str())) {
             return None;
         }
+        // A lock or statement timeout ended the read before it read a row,
+        // as the held lock of a pending call does (decision 240).
+        if matches!(
+            seeded.result["error"]["code"].as_str(),
+            Some("55P03" | "57014")
+        ) {
+            return None;
+        }
         if reach::matches_no_row(schema, sql, params, self.system) {
             return None;
         }
@@ -134,6 +142,25 @@ fn recorded_read(summary: &str, table: &Table, unplaced: bool) -> String {
          parameter is a unique key of {name}. {filter}. Change the query and record the \
          failure again"
     )
+}
+
+impl Schema {
+    /// The script that locks each table of `sql`, a Postgres call that was
+    /// pending at the crash, so it waits in seeded replay as it did in
+    /// production (decision 240). A write lock lets reads of the table pass.
+    pub fn pending_lock(&self, sql: &str) -> Option<String> {
+        let words = words(sql);
+        let tables = self.tables.keys().filter(|t| names_table(&words, t));
+        let quoted: Vec<String> = tables
+            .map(|t| format!("\"{}\"", t.replace('.', "\".\"")))
+            .collect();
+        let mode = match words.first().map(String::as_str).unwrap_or_default() {
+            "select" | "with" => "ACCESS EXCLUSIVE",
+            _ => "EXCLUSIVE",
+        };
+        (!quoted.is_empty())
+            .then(|| format!("BEGIN;\nLOCK TABLE {} IN {mode} MODE;\n", quoted.join(", ")))
+    }
 }
 
 fn names_table(words: &[String], table: &str) -> bool {

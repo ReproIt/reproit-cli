@@ -96,6 +96,16 @@ impl Redactor {
         value.as_str().unwrap_or_default().to_owned()
     }
 
+    /// `masked_text` for each string in `value`. A number stays, because in
+    /// output it is a time or a count, and record already masked cards.
+    pub fn mask_output(&self, value: &mut Value) {
+        each_leaf(value, &mut |leaf| {
+            if leaf.is_string() {
+                self.mask_pii(leaf);
+            }
+        });
+    }
+
     /// The input digest of a crypto call over JSON (JWT claims), taken after
     /// redaction, so record (real values) and replay (masks) agree. A value
     /// under a rule name becomes `redacted`, not a mask: masks differ between

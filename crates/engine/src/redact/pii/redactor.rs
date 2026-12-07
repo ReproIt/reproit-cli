@@ -93,14 +93,14 @@ impl Redactor {
     /// Masked identities are subjects, as field rule masks are (decision 168).
     fn pii_value(&self, value: &str, secrets: &mut Secrets) {
         // A value found before has its subject already: no new HMAC.
-        let known = secrets.pii.contains(value);
+        let known = secrets.pii.contains_key(value);
         if known || is_masked(value) || secrets.random.contains(value) {
             return;
         }
         secrets.add(value, false);
-        secrets.pii.insert(value.to_owned());
         let mask = self.mask(value);
         secrets.subjects.extend(mask_hex(&mask).map(str::to_owned));
+        secrets.pii.insert(value.to_owned(), mask);
     }
 
     /// Replaces the personal data in each string of `value` with its mask,

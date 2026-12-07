@@ -17,6 +17,7 @@ use crate::commands::{bugs, check, fix, keep, port, remove};
 use crate::config::Project;
 use crate::error::CliError;
 use crate::sink;
+use reproit_engine::buffer::rules_redactor;
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
 /// One request line. A larger line is rejected.
@@ -88,7 +89,8 @@ fn handle(request: &Value) -> Option<Value> {
             let name = request["params"]["name"].as_str().unwrap_or_default();
             let called = call(name, &request["params"]["arguments"]);
             let is_error = called.is_err();
-            let value = called.unwrap_or_else(|error| json!({ "error": error.to_string() }));
+            let error = |error: CliError| json!({ "error": error.masked().to_string() });
+            let value = called.unwrap_or_else(error);
             let text = serde_json::to_string_pretty(&value).unwrap_or_default();
             json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
         }
@@ -151,7 +153,16 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
                 json!(bugs::groups(project)?)
             }
         }
-        "get" => json!(sink::load(project, &parse::<Capture>(arguments)?.id)?.0),
+        "get" => {
+            let mut capture = json!(sink::load(project, &parse::<Capture>(arguments)?.id)?.0);
+            // The operations hold the capture values. IDs and times stay (decision 241).
+            for part in ["startup", "prefix", "target", "children"] {
+                if let Some(value) = capture.get_mut(part) {
+                    rules_redactor().mask_output(value);
+                }
+            }
+            capture
+        }
         "fix" => {
             let capture: Capture = parse(arguments)?;
             let args = fix::Args {

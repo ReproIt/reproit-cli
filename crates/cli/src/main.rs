@@ -76,7 +76,7 @@ fn main() -> ExitCode {
         Command::Mcp => mcp::run(),
     };
     result.unwrap_or_else(|error| {
-        eprintln!("error: {error}");
+        eprintln!("error: {}", error.masked());
         ExitCode::from(2)
     })
 }

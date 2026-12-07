@@ -277,15 +277,72 @@ export function finishStartup(): void {
 /** Effects one operation may record. */
 const EFFECTS_PER_OPERATION = 1024;
 
-/** Record mode: adds one finished call to its operation. */
 /** Calls that can wait: a crash before the result leaves one pending (decision 240). */
 const WAITS = new Set(["database", "http", "cache", "timer"]);
 
 /** Journals a call that started, so a crash before its effect record leaves it pending. */
 export function recordPending(context: OpContext, call: Call): void {
+  if (handed?.context === context && call.kind === "database") {
+    handed = null;
+    return;
+  }
   if (WAITS.has(call.kind)) journal({ t: "pending", id: context.id, call, at_ms: real.dateNow() });
 }
 
+// A statement that first waits for a pool client is pending from the start
+// of the wait (decision 240). The pool hook journals its pending record, and
+// when the client arrives the statement hook does not journal a second one.
+// Both steps are synchronous, so one slot of each is enough.
+type PoolStatement = { context: OpContext; call: Call };
+let poolStatement: PoolStatement | null = null;
+let handed: PoolStatement | null = null;
+
+/** Record mode: runs `start`, a pool call that waits for a client and then
+ * runs the statement `call` on it, with the pending record of the statement
+ * journaled first. `call` gives null for a statement the hook leaves live. */
+export function waitForPool<T>(call: () => Call | null, start: () => T): T {
+  const path = pathOf();
+  const built = path.kind === "record" ? call() : null;
+  if (!built || path.kind !== "record") return start();
+  recordPending(path.context, built);
+  poolStatement = { context: path.context, call: built };
+  try {
+    return start();
+  } finally {
+    poolStatement = null;
+  }
+}
+
+/** The arguments of a pool's client wait. Inside `waitForPool`, its callback
+ * ends the pending record with the pool's error, or hands the record to the
+ * statement that the callback runs. */
+export function poolCallback(args: unknown[]): unknown[] {
+  const statement = poolStatement;
+  poolStatement = null;
+  if (!statement) return args;
+  return args.map((arg) => {
+    if (typeof arg !== "function") return arg;
+    return (error: unknown, ...rest: unknown[]): unknown => {
+      // Only the journal gets the error: a capture of a finished operation is unchanged.
+      if (error) journal({ t: "effect", id: statement.context.id, call: statement.call, result: { error: errorJson(error) } });
+      else handed = statement;
+      try {
+        return (arg as (...a: unknown[]) => unknown)(error, ...rest);
+      } finally {
+        handed = null;
+      }
+    };
+  });
+}
+
+/** Ends the pending record of a timer cleared before it fired. A cleared
+ * timer was not waiting at a crash (decision 240). Only the journal gets the
+ * record: a capture of a finished operation keeps no cleared timer. */
+export function journalCleared(context: OpContext, call: Call): void {
+  journal({ t: "effect", id: context.id, call, result: { ok: { fired: false } } });
+}
+
+/** Record mode: adds one finished call to its operation. */
 export function recordEffect(context: OpContext, call: Call, result: unknown): void {
   if (context.effects.length >= EFFECTS_PER_OPERATION) {
     markIncomplete(context, `more than ${EFFECTS_PER_OPERATION} effects`);
@@ -529,13 +586,15 @@ export function suppressed<T>(context: OpContext | undefined, live: () => T): T 
 /**
  * The one shape of every hook: the record path and the replay path side by
  * side. `live` returns the value to record and the value for the app. In
- * replay `fromRecorded` rebuilds the app value from the recording.
+ * replay `fromRecorded` rebuilds the app value from the recording, and
+ * `whilePending` runs for a call that was pending at the crash.
  */
 export async function effect<T>(
   call: () => Call,
   live: () => Promise<{ recorded: unknown; value: T }>,
   fromRecorded: (recorded: unknown) => T,
   errorOf: (thrown: unknown) => unknown = errorJson,
+  whilePending?: () => Promise<T>,
 ): Promise<T> {
   const path = pathOf();
   if (path.kind === "replay") {
@@ -544,8 +603,9 @@ export async function effect<T>(
       return seededCall(path.context, built, live, errorOf);
     }
     const found = replayLookup(path.context, built);
-    // A call pending at the crash never answers (decision 240).
-    if (found.pending === true) return new Promise<T>(() => undefined);
+    // A call pending at the crash never answers (decision 240). A hook can
+    // still end it as the driver would, for example with its own timeout.
+    if (found.pending === true) return whilePending?.() ?? new Promise<T>(() => undefined);
     return fromRecorded(found.value);
   }
   if (path.kind === "live") return (await live()).value;

@@ -30,7 +30,8 @@ pub(super) struct Secrets {
     pub(super) random: BTreeSet<String>,
     /// The personal data that the detector found. Only these are replaced in
     /// SQL text, because an environment value can also be a table name.
-    pub(super) pii: BTreeSet<String>,
+    /// Each has its mask, so the scrub makes no second HMAC.
+    pub(super) pii: BTreeMap<String, String>,
     /// A secret whose mask is not its own: the URL-encoded form of a value
     /// (`carol%40corp.io`) has the mask in the same form, and the raw text of
     /// a subject has the mask of its `subject_form`.
@@ -52,8 +53,19 @@ impl Secrets {
 
     pub(super) fn into_scrub(self, redactor: &Redactor) -> Scrub {
         let all: BTreeSet<&String> = self.everywhere.iter().chain(&self.env).collect();
-        // An alias has its own mask, also when a rule added its text.
-        let mask = |s: &String| (self.aliases.get(s).cloned()).unwrap_or_else(|| redactor.mask(s));
+        // An alias has its own mask, also when a rule added its text. Each
+        // mask is made once, because an HMAC costs more than a small record.
+        let made = |s: &String| {
+            let known = self.aliases.get(s).or_else(|| self.pii.get(s)).cloned();
+            known.unwrap_or_else(|| redactor.mask(s))
+        };
+        let masks: BTreeMap<&String, String> = all
+            .iter()
+            .copied()
+            .chain(self.pii.keys())
+            .map(|s| (s, made(s)))
+            .collect();
+        let mask = |s: &String| masks.get(s).cloned().unwrap_or_else(|| made(s));
         let long = |s: &&String| s.chars().count() >= MIN_SCRUB_CHARS;
         let pairs = |mut set: Vec<&String>| {
             set.retain(|s| long(s) && !self.aliases.contains_key(*s));
@@ -70,7 +82,7 @@ impl Secrets {
         Scrub {
             everywhere: pairs(self.everywhere.iter().collect()),
             in_effects: pairs(all.iter().copied().collect()),
-            in_sql: pairs(self.pii.iter().collect()),
+            in_sql: pairs(self.pii.keys().collect()),
             digests: all.iter().map(digest_mask).collect(),
         }
     }

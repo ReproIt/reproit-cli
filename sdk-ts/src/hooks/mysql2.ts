@@ -15,8 +15,10 @@ import { Duplex } from "node:stream";
 
 import { Lazy } from "../buffer.ts";
 import { fits } from "../drift.ts";
+import type { Call } from "../engine.ts";
 import {
-  bindCaller, current, currentMode, driverWork, effect, HookError, markIncomplete, passThrough, quietly, type Seeded, seededSql,
+  bindCaller, current, currentMode, driverWork, effect, HookError, markIncomplete, passThrough, poolCallback, quietly, type Seeded,
+  seededSql, waitForPool,
 } from "../mode.ts";
 import { decodeValue, encodeValue, inColumnOrder } from "./pg.ts";
 import { owner } from "./redis.ts";
@@ -29,6 +31,7 @@ type Callback = (error: Error | null, rows?: unknown, fields?: unknown) => void;
 interface Command extends EventEmitter {
   sql?: unknown;
   values?: unknown;
+  timeout?: unknown;
   onResult?: Callback;
   handshake?: unknown;
 }
@@ -46,6 +49,8 @@ interface Statement {
   /** The Query that a pool passed in, not text or options. */
   command: Command | null;
   named: boolean;
+  /** mysql2's own timeout of the call, in ms. */
+  timeout: unknown;
 }
 
 function statementOf(args: unknown[], execute: boolean): Statement | null {
@@ -54,17 +59,17 @@ function statementOf(args: unknown[], execute: boolean): Statement | null {
     const command = first as Command & { namedPlaceholders?: unknown };
     if (typeof command.sql !== "string") return null;
     const named = Boolean(command.namedPlaceholders);
-    return { sql: command.sql, values: command.values, callback: command.onResult, command, named };
+    return { sql: command.sql, values: command.values, callback: command.onResult, command, named, timeout: command.timeout };
   }
   const callback = [second, third].find((arg) => typeof arg === "function") as Callback | undefined;
   const given = typeof second === "function" ? undefined : second;
-  if (typeof first === "string") return { sql: first, values: given, callback, command: null, named: false };
-  const options = first as { sql?: unknown; values?: unknown; namedPlaceholders?: unknown } | null;
+  if (typeof first === "string") return { sql: first, values: given, callback, command: null, named: false, timeout: undefined };
+  const options = first as { sql?: unknown; values?: unknown; namedPlaceholders?: unknown; timeout?: unknown } | null;
   if (typeof options?.sql !== "string") return null;
   // The two functions of mysql2 merge the values of options and arguments in
   // opposite order.
   const values = execute ? (options.values ?? given) : (given ?? options.values);
-  return { sql: options.sql, values, callback, command: null, named: Boolean(options.namedPlaceholders) };
+  return { sql: options.sql, values, callback, command: null, named: Boolean(options.namedPlaceholders), timeout: options.timeout };
 }
 
 /** The positional values: mysql2 binds a single value as a list of one, and
@@ -191,6 +196,22 @@ function withCallback(args: unknown[], statement: Statement, done: Callback): un
   return args.map((arg) => (arg === statement.callback ? done : arg));
 }
 
+function statementCall(statement: Statement): Call {
+  return { kind: "database", call: { system: "mysql", sql: statement.sql, params: encodeValue(paramsOf(statement.values)) } };
+}
+
+/** mysql2's own timeout. In replay mysql2 does not run, so a call pending at
+ * the crash gets the same timer and error here. The timer hook asks the CLI
+ * whether it ends before the crash (decision 240). */
+function timedOut(ms: unknown): (() => Promise<never>) | undefined {
+  if (typeof ms !== "number" || !(ms > 0)) return undefined;
+  const error = (): Error => {
+    const fields = { errorno: "PROTOCOL_SEQUENCE_TIMEOUT", code: "PROTOCOL_SEQUENCE_TIMEOUT", syscall: "query" };
+    return Object.assign(new Error("Query inactivity timeout"), fields);
+  };
+  return () => new Promise((_, reject) => setTimeout(() => reject(error()), ms));
+}
+
 function hookedCall(real: Method, execute: boolean): Method {
   const name = execute ? "execute" : "query";
   return function call(this: Connection, ...args: unknown[]): unknown {
@@ -214,8 +235,7 @@ function hookedCall(real: Method, execute: boolean): Method {
         returned = real.apply(this, withCallback(args, statement, done));
       });
     const params = paramsOf(statement.values);
-    const built = () => ({ kind: "database" as const, call: { system: "mysql", sql: statement.sql, params: encodeValue(params) } });
-    const run = effect(built, live, resultOf, errorOf);
+    const run = effect(() => statementCall(statement), live, resultOf, errorOf, timedOut(statement.timeout));
     // A pool releases its connection at the `end` of the command, after the
     // callback. The SDK's own `end` comes after the app's callback, quietly:
     // the release reads the clock.
@@ -266,9 +286,24 @@ function useSeeded(config: { prototype: object }, target: Seeded): void {
  * driver work. With a free connection there is none. */
 function hookedGetConnection(real: Method): Method {
   return function getConnection(this: { _freeConnections?: { length: number } }, ...args: unknown[]): unknown {
-    if ((this._freeConnections?.length ?? 0) > 0) return real.apply(this, args);
-    const bound = bindCaller(args);
+    const own = poolCallback(args);
+    if ((this._freeConnections?.length ?? 0) > 0) return real.apply(this, own);
+    const bound = bindCaller(own);
     return driverWork(() => real.apply(this, bound));
+  };
+}
+
+/** `pool.query` and `pool.execute` wait for a connection before they call
+ * the connection's method, so the statement is pending from the start of that
+ * wait (decision 240). The checks are those of `hookedCall`. */
+function hookedPoolCall(real: Method, execute: boolean): Method {
+  return function call(this: { config?: { connectionConfig?: Connection["config"] } }, ...args: unknown[]): unknown {
+    const statement = (): Call | null => {
+      const found = statementOf(args, execute);
+      if (!found?.callback || (execute && !bindable(found, { config: this.config?.connectionConfig }))) return null;
+      return statementCall(found);
+    };
+    return waitForPool(statement, () => real.apply(this, args));
   };
 }
 
@@ -301,13 +336,16 @@ export function install(require: NodeJS.Require): void {
   const shape = Object.fromEntries(names.map((name) => [`Connection.prototype.${name}`, methods[name]?.[name]]));
   const pool = mysql.Pool?.prototype;
   const config = mysql.ConnectionConfig;
-  if (!fits(require, "mysql2", { ...shape, "Pool.prototype.getConnection": pool?.getConnection, ConnectionConfig: config })) return;
+  const poolShape = { "Pool.prototype.getConnection": pool?.getConnection, "Pool.prototype.query": pool?.query, "Pool.prototype.execute": pool?.execute };
+  if (!fits(require, "mysql2", { ...shape, ...poolShape, ConnectionConfig: config })) return;
   const { query, execute, prepare, addCommand } = methods as Record<string, Record<string, unknown>>;
   if (!query || !execute || !prepare || !addCommand || !pool || !config) return;
   query.query = hookedCall(query.query as Method, false);
   execute.execute = hookedCall(execute.execute as Method, true);
   prepare.prepare = hookedPrepare(prepare.prepare as Method);
   pool.getConnection = hookedGetConnection(pool.getConnection as Method);
+  pool.query = hookedPoolCall(pool.query as Method, false);
+  pool.execute = hookedPoolCall(pool.execute as Method, true);
   const target = seededSql("mysql");
   if (target) useSeeded(config, target);
   else if (currentMode() === "replay") {

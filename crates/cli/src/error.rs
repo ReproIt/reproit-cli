@@ -32,6 +32,19 @@ impl CliError {
     pub fn capture(id: impl Display, reason: impl Display) -> CliError {
         CliError::Capture(id.to_string(), reason.to_string())
     }
+
+    /// The error for output: personal data in the text of a capture or a
+    /// replay is masked (decision 241). A capture ID stays, because a
+    /// millisecond time in it can pass the card check.
+    pub fn masked(self) -> CliError {
+        match self {
+            CliError::Capture(id, reason) => {
+                CliError::Capture(id, crate::commands::masked(&reason))
+            }
+            CliError::Replay(reason) => CliError::Replay(crate::commands::masked(&reason)),
+            other => other,
+        }
+    }
 }
 
 impl From<SinkError> for CliError {

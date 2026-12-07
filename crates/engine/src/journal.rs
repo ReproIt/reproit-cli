@@ -559,10 +559,10 @@ impl Recovered {
                 }
             }
             Record::Pending { id, call, at_ms } => {
-                if let Some(open) = self.open.get_mut(&id) {
-                    if open.pending.len() < EFFECTS_PER_OPERATION {
-                        open.pending.push((call, at_ms));
-                    }
+                if let Some(open) = self.open.get_mut(&id)
+                    && open.pending.len() < EFFECTS_PER_OPERATION
+                {
+                    open.pending.push((call, at_ms));
                 }
             }
             Record::Effect { id, call, result } => {

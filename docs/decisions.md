@@ -5496,3 +5496,111 @@ for each.
       through the `[patch.crates-io]` config, and `init` printed no private
       key.
     - Not run: the adoption trial, which is for the owner.
+240. **A call with no result at a crash is pending, and replay holds it
+    until the crash (trial 20).** In trial 20 a request read a customer by
+    email while another session held a lock on the table. The process was
+    killed with SIGKILL while the query waited. The crash capture had no
+    record of the query, so replay could not tell a fix that times out the
+    query from an app that still waits.
+    - **The record.** Before a database, HTTP, cache, or timer call starts,
+      both SDKs journal `{"t":"pending","id","call","at_ms"}`. The effect
+      record of the call ends it. The disk thread writes the wall clock to
+      the journal header (`ALIVE_AT`) every 100 ms. Recovery, at a next
+      start or from a sealed crash object, turns each pending call with no
+      effect into an effect with a null result and `pending_ms`: the time
+      from its start to the last alive time. A capture with a pending call
+      is not `incomplete`. Pending is a state of a call that started, and
+      incomplete means that the recording lost something.
+    - **Hooks that can wait.** In both SDKs, every database, HTTP, cache,
+      and timer call goes through the one effect path, which journals the
+      pending record. Rust: a pool `acquire()` and `begin()` now take the
+      connection inside the call of the first statement, so the wait for a
+      free connection is part of a call that can be pending. Node.js: a
+      statement through `pg` `Pool.query` or `mysql2` `pool.query` and
+      `pool.execute` is pending from the start of the pool wait.
+      `setInterval` journals each tick, and a cleared timer journals a
+      `fired: false` effect, so it is never pending. A Rust `sleep` that the
+      app drops stays pending, as it never ended when recorded. It can make
+      the wait of replay longer, up to the time to the crash.
+    - **Crash paths.** SIGKILL, an OOM kill, and a Node.js segfault end the
+      process with no handler, so the pending record and the alive time are
+      all that is left. A sealed crash object carries the alive time.
+      Objects from before this decision have none, and their pending calls
+      get `pending_ms` 0.
+    - **Replay.** The matcher answers a pending call with `{"pending":
+      true}`, and the SDK never resolves it. A hook can end it as its
+      driver does: `pg` `query_timeout`, `mysql2` `timeout`, a `fetch`
+      signal, and the `http.request` timeout. The CLI waits the longest
+      `pending_ms` of the target plus 1 s. An app that still waits then ends
+      as the recorded crash, so `fix` gives `still_fails`. An app that
+      answers in time is compared as usual.
+    - **New timers.** In the target of a crash, a new timer fires when its
+      delay is under the time to the crash that earlier new timers have not
+      spent. So a timeout fires, and a retry loop ends when the retries add
+      up past the crash. Timers that run at the same time also add up. This
+      can give `still_fails` for a fix with several timeouts in parallel,
+      but never a false `fixed`.
+    - **Seeded replay.** A fix that changes the query (`SET lock_timeout`)
+      diverges from the recording and goes to seeded replay. Seeded replay
+      holds the wait as a lock: when the target starts, a psql session of
+      its own locks each table that a pending Postgres statement names,
+      `ACCESS EXCLUSIVE` for a read and `EXCLUSIVE` for a write. The
+      statement then waits as in production, and a lock or statement
+      timeout of the fix ends it (`55P03` or `57014`). A read that such a
+      timeout ended needs no seed rows. After the wait the run ends as the
+      recorded crash. A pending MySQL, Redis, or MongoDB call gives
+      `unsupported`, because the CLI has no way yet to hold one.
+    - **Cost.** A Rust micro benchmark wrote 20,000 pending records to an
+      open journal (release build). Per call on the DGX: 4.5 us for a
+      query on `customers` with an email parameter (6.4 us before the
+      change below), 2.6 us for the same query by ID, 4.5 us for an HTTP
+      call with an email in its body, 0.6 us for a cache call, and 0.2 us
+      for a timer. On the Mac, under a load of 10 from other work: 6.6,
+      3.6, 6.1, 0.9, and 0.3 us. The cost is the redaction of the call, the
+      same work as for its effect record. Each mask is now made once per
+      record, not up to three times, which made both records about 25%
+      cheaper.
+    - **Not done.** A Node.js `pool.connect()` or `getConnection()` that
+      waits for a client is not pending, because the statement is not known
+      yet. A server timeout in the connection settings is not a call, so
+      replay of the pending call still gives `still_fails`. A memory
+      pressure capture with a pending call ends as the crash after the
+      wait, also for a fix that lowers the memory.
+241. **An email at a reserved test domain is masked, and CLI output masks
+    capture values (trial 20).** The trial 20 crash capture held the raw
+    email `capture.20@example.invalid`, and `fix` printed it in the detail
+    of `incomplete`.
+    - **Root cause.** The PII scan skipped emails at domains reserved for
+      tests (RFC 2606 and RFC 6761) since decision 27, on the theory that
+      no person has one. Test and staging systems give such addresses to
+      people. Normal captures of trial 20 masked the email only through the
+      `$.email` field rule and through secrets that an earlier request in
+      the same process taught the journal. The crash request was a GET with
+      the email in its path, and no earlier request of that process held
+      it.
+    - **The fix at the source.** Redaction now masks an email at a
+      reserved domain as any other email, in captures and in the journal.
+      The `keep` scan still accepts one as test data (decision 27). A
+      constant in SQL text, such as a seed email in a migration, is now
+      masked too. So in replay a mask in SQL text matches the live text
+      when the replay rules mask the live text to a mask in the same
+      place.
+    - **CLI output.** Each value that the CLI shows from a capture or a
+      replay is masked for emails, phone numbers, SSNs, and cards: verdict
+      details, divergences, stops and answered calls, diffs, `bugs` rows,
+      `check` errors, `port` details, error messages, and MCP `get` and
+      tool errors. A capture or kept check from before this decision can
+      still hold a raw email, so output masking is needed as well as the
+      fix at the source. In a value, only strings are masked. In text, a
+      bare run of digits outside quotes is not taken as a card. A
+      millisecond time, as a number or in a capture ID, can pass the card
+      check (546 of 2,000 sample IDs changed when masked as text). A card
+      in a value is quoted, so it is still masked.
+    - **Not masked on purpose.** The `keep` and `port` list of stored fields
+      shows the kept file as it is, so a person can review it before a
+      commit. The command that `fix` prints to answer a stop repeats the
+      user's own `--set` values.
+    - **Example checks.** Two kept checks of the examples held the app's
+      own sender `todo@example.test` in an email body. `keep` redaction
+      masked them again, so the characterization test that a second
+      redaction changes nothing passes.

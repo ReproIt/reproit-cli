@@ -4,6 +4,7 @@
 
 use std::ffi::OsStr;
 use std::fs::File;
+use std::io::ErrorKind::{TimedOut, WouldBlock};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -190,23 +191,14 @@ fn drive_strict(
         }
     }
     let before = server.divergence_count();
-    // A call pending at the crash never answers. When the recorded wait has
-    // passed and the app still waits, replay ends as the crash (decision 240).
-    let pending = capture
-        .pending_wait_ms()
-        .map(|ms| Duration::from_millis(ms) + PENDING_GRACE);
+    let pending = pending_wait(capture);
     let end = match control.run(&capture.target, pending.map_or(limit, |p| p.min(limit))) {
         Ok(ran) => outcome(ran),
         Err(_)
-            if let (Some(wait), Some(crash)) = (pending, &capture.crash)
+            if let Some(end) = still_waits(capture)
                 && matches!(child.try_wait(), Ok(None)) =>
         {
-            let detail =
-                format!("after {wait:?} the app still waited for the call that was pending");
-            ReplayEnd::Exited {
-                kind: crash.kind.clone(),
-                detail,
-            }
+            end
         }
         Err(error) => {
             let reason = format!("target {}: {error}", capture.target.id);
@@ -227,6 +219,21 @@ fn drive_strict(
     }
 }
 
+/// A call pending at the crash never answers. Replay waits the recorded time
+/// to the crash, and a little for the app to reach the call (decision 240).
+fn pending_wait(capture: &Capture) -> Option<Duration> {
+    let wait = capture.pending_wait_ms().map(Duration::from_millis);
+    wait.map(|wait| wait + PENDING_GRACE)
+}
+
+/// After the wait, an app that still waits ends as the recorded crash.
+fn still_waits(capture: &Capture) -> Option<ReplayEnd> {
+    let (wait, crash) = (pending_wait(capture)?, capture.crash.as_ref()?);
+    let detail = format!("after {wait:?} the app still waited for the call that was pending");
+    let kind = crash.kind.clone();
+    Some(ReplayEnd::Exited { kind, detail })
+}
+
 /// Seeded replay: seeds after the startup, then runs the prefix and the
 /// target, with operations that overlapped in the recording at the same
 /// time, in recorded start order. Any call without a recording diverges.
@@ -245,6 +252,7 @@ fn drive_seeded(
     server.keep_order(seeding.order.clone());
     let mut running: Vec<&Operation> = Vec::new();
     let (mut target, mut result) = (None, Ok(()));
+    let mut waits_until = None;
     // Before the next operation starts, the running ones that do not overlap
     // it end. After the last, all of them end.
     for next in operations.into_iter().map(Some).chain([None]) {
@@ -253,7 +261,9 @@ fn drive_seeded(
             spans.is_some_and(|(a, b)| a.overlaps(b))
         };
         while result.is_ok() && !running.is_empty() && !running.iter().any(overlaps) {
-            result = control.next_outcome(OPERATION_TIMEOUT).map(|(id, ran)| {
+            let left = waits_until.map(|at: Instant| at.saturating_duration_since(Instant::now()));
+            let timeout = left.map_or(OPERATION_TIMEOUT, |left| left.min(OPERATION_TIMEOUT));
+            result = control.next_outcome(timeout).map(|(id, ran)| {
                 server.finished(&id);
                 running.retain(|op| op.id != id);
                 if id == capture.target.id {
@@ -262,9 +272,19 @@ fn drive_seeded(
             });
         }
         if let Some(next) = next {
+            if next.id == capture.target.id {
+                seeding.hold(capture);
+                waits_until = pending_wait(capture).map(|wait| Instant::now() + wait);
+            }
             result = result.and_then(|()| control.start(next));
             running.push(next);
         }
+    }
+    let timed_out = |e: &ServeError| matches!(e, ServeError::Io(e) if matches!(e.kind(), WouldBlock | TimedOut));
+    if let (Err(error), None, Some(end)) = (&result, &target, still_waits(capture))
+        && (waits_until.is_some() && timed_out(error))
+    {
+        return end;
     }
     // A call without a recording decides first, also over an outcome.
     match (result, target) {
