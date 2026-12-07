@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use reproit_record::{Operation, OperationId};
+use reproit_record::{Effect, Operation, OperationId};
 use serde_json::Value;
 
 use crate::compare::json_differences;
@@ -61,8 +61,7 @@ impl Turns {
         for operation in operations {
             let mut sent_us = operation.span.map_or(0, |span| span.start_us);
             // An answered read has no recorded time: the app makes it live.
-            let ordered =
-                |e: &&reproit_record::Effect| is_ordered_state_call(&e.call) && !e.answered;
+            let ordered = |e: &&Effect| is_ordered_state_call(&e.call) && !e.answered;
             let state = operation.effects.iter().filter(ordered);
             for (index, effect) in state.enumerate() {
                 let Some(at_us) = effect.at_us else {
