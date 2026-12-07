@@ -92,10 +92,8 @@ pub fn port_one(
     let changes = changes_of(&before, &ported);
     let holds = keep::expect(&mut ported, &decided, "ported", &command(id, edits, flags))?;
     answer::refuse_unused(&answers)?;
-    ported.ported = Some(Ported {
-        from: original.id.clone(),
-        changes,
-    });
+    let from = original.id.clone();
+    ported.ported = Some(Ported { from, changes });
     // Not shrunk: a shrink moves or drops the places that the changes name.
     let is_new = !matches!(source, Source::Kept(_));
     let (seeded, comparison) = (decided.2, decided.1);

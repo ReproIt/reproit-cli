@@ -80,12 +80,8 @@ fn with_layer(text: &str, env_filter: bool) -> Option<String> {
         let line = line.trim();
         line.is_empty() || line.starts_with("//") || line.starts_with("#!")
     });
-    let at = header.map(str::len).sum::<usize>();
-    Some(format!(
-        "{}use tracing_subscriber::prelude::*;\n{}",
-        &text[..at],
-        &text[at..]
-    ))
+    let (head, tail) = text.split_at(header.map(str::len).sum::<usize>());
+    Some(format!("{head}use tracing_subscriber::prelude::*;\n{tail}"))
 }
 
 #[cfg(test)]
