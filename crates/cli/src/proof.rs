@@ -76,11 +76,10 @@ pub fn after_prefix(
         return Ok(comparison);
     }
     let reasons: Vec<&str> = prefix.iter().map(|d| d.reason.as_str()).collect();
+    let (before, reasons) = (&target.detail, reasons.join("\n"));
     let detail = format!(
-        "{}\n{PREFIX_NOTE}{}\nthe same replay gave still_fails before the change, so the change \
-         fixed it",
-        target.detail,
-        reasons.join("\n")
+        "{before}\n{PREFIX_NOTE}{reasons}\nthe same replay gave still_fails before the change, so \
+         the change fixed it"
     );
     Ok(Comparison::new(Verdict::Fixed, detail))
 }
@@ -119,14 +118,13 @@ fn judged(capture: &Capture, comparison: Comparison, reproduced: bool) -> Compar
     if comparison.verdict != Verdict::Fixed || reproduced || !claims_failure {
         return comparison;
     }
-    let id = &capture.id;
+    let (id, before) = (&capture.id, &comparison.detail);
     let detail = format!(
-        "{}\nreplay of this capture never gave still_fails, so this result proves no fix. \
+        "{before}\nreplay of this capture never gave still_fails, so this result proves no fix. \
          Replay the code that has the bug first: `reproit fix {id}` must give still_fails. \
          When it does not, replay takes another path than production: the app can read a \
          masked input (add a [redact] keep rule and capture the bug again), or the capture \
-         misses state",
-        comparison.detail
+         misses state"
     );
     Comparison::new(Verdict::Incomplete, detail)
 }

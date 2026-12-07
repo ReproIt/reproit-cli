@@ -222,11 +222,8 @@ fn with_dependency(manifest: &str, sdk_path: Option<&Path>) -> Option<String> {
         Some(path) => format!("reproit = {{ path = {path} }}"),
         None => SDK_DEPENDENCY.to_owned(),
     };
-    Some(match manifest.find("[dependencies]\n") {
-        Some(at) => {
-            let (head, tail) = manifest.split_at(at + "[dependencies]\n".len());
-            format!("{head}{line}\n{tail}")
-        }
+    Some(match manifest.split_once("[dependencies]\n") {
+        Some((head, tail)) => format!("{head}[dependencies]\n{line}\n{tail}"),
         None => format!("{}\n[dependencies]\n{line}\n", manifest.trim_end()),
     })
 }
