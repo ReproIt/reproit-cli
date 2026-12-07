@@ -86,9 +86,15 @@ pub fn keep_one(replay: &Replay, id: &str, shrink: Shrink) -> Result<KeepReport,
     if is_new && let Some(twin) = corpus_twin(&sink::kept(replay.project)?, &capture) {
         return Err(CliError::capture(&capture.id, covered(twin)));
     }
-    let replayed = proof::Replayed::new(&capture, !is_new)?;
     let (end, comparison, seeded) = check::decide(replay, &capture, false)?;
-    let comparison = proof::proven(replay.project, &capture, &replayed, comparison)?;
+    let comparison = proof::proven(
+        replay.project,
+        &capture,
+        !is_new,
+        end.as_ref(),
+        seeded,
+        comparison,
+    )?;
     let decided = (end, comparison, seeded);
     let prefix_before = capture.prefix.len();
     let command = answer::command("keep", capture.id.as_str(), replay.sandbox);

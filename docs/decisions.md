@@ -6542,3 +6542,54 @@ for each.
       runs. Without the request and with no key, the app runs with its one
       line. `capture_required_reads_the_raw_request` covers the read, and
       the `init` test checks that a new file asks.
+259. **One proof of a fix (joins decisions 252 and 254).** Two branches
+    merged at the same time. Each added a record that a replay of the old
+    code gave `still_fails` before a `fixed` counts. Decision 252 wrote
+    `.reproit/reproduced/<capture id>` in `proof.rs` and checked each
+    `fixed` of a recorded failure. Decision 254 wrote empty files to
+    `.reproit/baselines/` in `baseline.rs` and checked a `fixed` target
+    after ended prefix operations. The two digests differed, the two
+    folders differed, and only the first file was bounded. A write error
+    stopped the command in one and became a note in the other. This
+    decision supersedes the overlap. Decisions 252 and 254 stay as history.
+    - **One record.** `.reproit/proofs/<capture id>` holds one line for
+      each `still_fails`: the SHA-256 of the input and the SHA-256 of the
+      replay. The input is the capture as replay starts it, after `--set`
+      and `--route`, with each answered effect removed. An answer is always
+      an added effect, so the digest is the same before and after the
+      answers, and in each place that computes it. The replay is strict or
+      seeded, and the operation and call key where each ended prefix
+      operation diverged. The file keeps the newest 32 lines, is at most
+      16 KiB, and is written atomically. A line that is not two digests
+      stops the command with the path. Old `reproduced` and `baselines`
+      files are not read: replay the bug again.
+    - **One rule.** A plain `fixed` of a recorded failure needs a line with
+      the same input, as in decision 252. A `fixed` target after ended
+      prefix operations needs a line with the same input and the same
+      replay, as in decision 254. So a proof from a replay with ended
+      operations also proves a plain `fixed` of the same input, as decision
+      252 allowed. Without the proof the verdict is `incomplete` or
+      `diverged`, as before. The unedited kept check keeps its exemption
+      for a plain `fixed` only. After ended prefix operations it needs the
+      proof, as in decision 254.
+    - **One place.** `crates/cli/src/proof.rs` reads and writes the
+      record. `after_prefix` reads it in each replay run, because each
+      seeded run must pass on its own. `proven` writes the proof of the
+      deciding replay of `fix`, `keep`, `check`, and a port, and judges a
+      plain `fixed`. The replays of the shrink, the fresh values, and the
+      redaction write no proof, so they cannot push real proofs out of the
+      bounded file. Decision 254 saved a baseline for those replays too.
+      A write error now stops each command, as in decision 252.
+    - **Not chosen.** One digest that also holds the replay kind and the
+      ended calls for a plain `fixed`. A fix that needs seeded replay, for
+      example one that adds a write, then needs a seeded `still_fails` of
+      the old code, and decision 252 did not ask for that.
+    - **Tests.** The `proof::tests` unit tests join the tests of both
+      modules: each failure kind, the kept and success exemptions, a plain
+      `fixed` after a proof with ended operations and with answers, an
+      edit as another input, the ended call and the replay kind for each
+      kept state, the bound of 32, and a file that is not a record.
+      `crates/sdk/tests/fixed_proof.rs`, `crates/sdk/tests/prefix_divergence.rs`,
+      `crates/cli/tests/answer.rs`, `sdk-ts/test/proof.test.ts`,
+      `sdk-ts/test/prefix-masked.test.ts`, and `sdk-ts/test/prefix.test.ts`
+      pass with no change.

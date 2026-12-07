@@ -18,10 +18,10 @@ use reproit_engine::serve::{
 use reproit_record::OperationKind::{Cron, Http, Job};
 use reproit_record::{Capture, Operation, OperationId};
 
-use crate::baseline;
 use crate::config::Project;
 use crate::crash;
 use crate::error::CliError;
+use crate::proof;
 use crate::sandbox;
 use crate::seeded::Run;
 
@@ -137,7 +137,7 @@ impl Replay<'_> {
         let comparison = compare(capture, &end, &self.project.config.compare.ignore);
         // Each seeded run is read on its own, as each must pass.
         let seeded = seeding.is_some();
-        let comparison = baseline::apply(self.project, capture, &end, seeded, comparison);
+        let comparison = proof::after_prefix(self.project, capture, &end, seeded, comparison)?;
         Ok((end, comparison, server.diverged_at_state()))
     }
 

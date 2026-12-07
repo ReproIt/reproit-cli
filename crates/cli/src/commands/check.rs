@@ -125,9 +125,16 @@ fn check_one(
     source: &Source,
     force_seeded: bool,
 ) -> Result<CheckResult, CliError> {
-    let replayed = proof::Replayed::new(capture, matches!(source, Source::Kept(_)))?;
+    let kept = matches!(source, Source::Kept(_));
     let (end, comparison, seeded) = decide(replay, capture, force_seeded)?;
-    let comparison = proof::proven(replay.project, capture, &replayed, comparison)?;
+    let comparison = proof::proven(
+        replay.project,
+        capture,
+        kept,
+        end.as_ref(),
+        seeded,
+        comparison,
+    )?;
     let command = answer::command("keep", capture.id.as_str(), replay.sandbox);
     Ok(CheckResult {
         id: capture.id.to_string(),

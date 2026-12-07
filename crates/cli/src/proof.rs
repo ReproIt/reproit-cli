@@ -1,75 +1,122 @@
-//! The proof that replay runs the path of a failure (decision 252). Replay
-//! gives the app masked inputs, seeded state, and answered calls. So a
-//! failure can replay as `fixed` with the bug still in the code: in trial 22
-//! a masked name sent the app past its error log. A failure is `fixed` only
-//! after a replay of the same capture gave `still_fails`. That replay writes
-//! its proof to `.reproit/reproduced/<capture id>`. A kept check of a
-//! failure needs none: `keep` stored it only when its replay still failed.
+//! The proof that replay runs the path of a failure (decision 259, which
+//! joins 252 and 254). Masked inputs, seeded state, answers, and ended
+//! prefix operations can each make the code with the bug replay as `fixed`.
+//! So each `still_fails` writes a proof to `.reproit/proofs/<capture id>`:
+//! the digest of the capture as replay starts it (after `--set` and
+//! `--route`, before the answers), then the digest of the replay kind and
+//! the calls where prefix operations ended. A plain `fixed` needs a proof of
+//! the same input, and a `fixed` after ended prefix operations a proof of the
+//! same input and replay.
 
+use std::io::Read as _;
 use std::path::PathBuf;
 
-use reproit_engine::compare::Comparison;
+use reproit_engine::compare::{Comparison, PREFIX_NOTE, ReplayEnd, compare};
+use reproit_engine::serve::Divergence;
+use reproit_record::encode::digest_json;
 use reproit_record::{Capture, Label, Verdict, encode_capture};
+use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use crate::config::Project;
 use crate::error::CliError;
 
-/// Proofs kept for one capture, one for each set of `--set` values.
+/// Proofs kept for one capture ID. The oldest goes first.
 const PROOFS_PER_CAPTURE: usize = 32;
+/// Far above 32 proofs. A larger file is not a record.
+const RECORD_BYTES: u64 = 16 * 1024;
 
-/// The capture as replay starts it: after `--set` and `--route`, before the
-/// answers.
-pub struct Replayed {
-    digest: String,
-    kept: bool,
-}
-
-impl Replayed {
-    /// `kept` is true for a kept check that replays with no edit.
-    pub fn new(capture: &Capture, kept: bool) -> Result<Replayed, CliError> {
-        let bytes = encode_capture(capture).map_err(|e| CliError::capture(&capture.id, e))?;
-        let digest = hex::encode(Sha256::digest(bytes));
-        Ok(Replayed { digest, kept })
+/// The capture without the answers: a fix can need them, and the replay of
+/// the old code never asked for them. An answer is always an added effect.
+fn input(capture: &Capture) -> Result<String, CliError> {
+    let mut input = capture.clone();
+    for operation in input.operations_mut() {
+        operation.effects.retain(|effect| !effect.answered);
     }
+    let bytes = encode_capture(&input).map_err(|e| CliError::capture(&capture.id, e))?;
+    Ok(hex::encode(Sha256::digest(bytes)))
 }
 
-/// The comparison that the command reports. A `still_fails` of a failure
-/// writes its proof. A `fixed` with no proof becomes `incomplete`.
+/// The input, then strict or seeded and the call where each ended prefix
+/// operation diverged: ended operations leave state that can decide the target.
+fn proof(capture: &Capture, end: Option<&ReplayEnd>, seeded: bool) -> Result<String, CliError> {
+    let prefix = match end {
+        Some(ReplayEnd::AfterPrefixDivergence { prefix, .. }) => prefix.as_slice(),
+        _ => &[],
+    };
+    let ended = |d: &Divergence| match &d.unrecorded {
+        Some(call) => json!([call.operation, call.call.key()]),
+        None => json!([d.reason]),
+    };
+    let ended: Vec<Value> = prefix.iter().map(ended).collect();
+    let replay = digest_json(&json!({"seeded": seeded, "ended": ended}));
+    let (input, replay) = (input(capture)?, replay.trim_start_matches("sha256:"));
+    Ok(format!("{input} {replay}"))
+}
+
+/// One replay run: a `diverged` whose target gave `fixed` after ended prefix
+/// operations is `fixed` when the same replay gave `still_fails`, because
+/// only the code changed. Each seeded run is read on its own.
+pub fn after_prefix(
+    project: &Project,
+    capture: &Capture,
+    ran: &ReplayEnd,
+    seeded: bool,
+    comparison: Comparison,
+) -> Result<Comparison, CliError> {
+    let ReplayEnd::AfterPrefixDivergence { prefix, end } = ran else {
+        return Ok(comparison);
+    };
+    let target = compare(capture, end, &project.config.compare.ignore);
+    if comparison.verdict != Verdict::Diverged
+        || target.verdict != Verdict::Fixed
+        || !read(project, capture)?.contains(&proof(capture, Some(ran), seeded)?)
+    {
+        return Ok(comparison);
+    }
+    let reasons: Vec<&str> = prefix.iter().map(|d| d.reason.as_str()).collect();
+    let detail = format!(
+        "{}\n{PREFIX_NOTE}{}\nthe same replay gave still_fails before the change, so the change \
+         fixed it",
+        target.detail,
+        reasons.join("\n")
+    );
+    Ok(Comparison::new(Verdict::Fixed, detail))
+}
+
+/// The deciding replay of a command. A `still_fails` writes its proof. A
+/// `fixed` of a recorded failure with no proof of its input is `incomplete`.
+/// `kept` is an unedited kept check: `keep` stored it only when it still
+/// failed, so its plain `fixed` needs no proof.
 pub fn proven(
     project: &Project,
     capture: &Capture,
-    replayed: &Replayed,
+    kept: bool,
+    end: Option<&ReplayEnd>,
+    seeded: bool,
     comparison: Comparison,
 ) -> Result<Comparison, CliError> {
-    if !claims_recorded_failure(capture) || replayed.kept {
-        return Ok(comparison);
-    }
     match comparison.verdict {
         Verdict::StillFails => {
-            write(project, capture, &replayed.digest)?;
+            write(project, capture, proof(capture, end, seeded)?)?;
             Ok(comparison)
         }
-        Verdict::Fixed => {
+        Verdict::Fixed if !kept => {
+            let input = input(capture)?;
             let proofs = read(project, capture)?;
-            let reproduced = proofs.contains(&replayed.digest);
+            let reproduced = proofs.iter().any(|p| p.starts_with(&input));
             Ok(judged(capture, comparison, reproduced))
         }
         _ => Ok(comparison),
     }
 }
 
-/// A failure capture whose expected outcome is still the recorded failure.
-/// A kept fixed check expects its new outcome, so its `fixed` is a compare.
-fn claims_recorded_failure(capture: &Capture) -> bool {
-    capture.label == Label::Failure && capture.expected.is_failure()
-}
-
-/// `comparison`, or `incomplete` when it is a `fixed` that no replay of the
-/// failure supports. The failure kind does not matter: a status, a panic or
-/// exception, an error log, and a crash all need the proof.
+/// `comparison`, or `incomplete` for a `fixed` that no replay of the failure
+/// supports, for each failure kind. A kept fixed check expects its new
+/// outcome, so its `fixed` is a compare.
 fn judged(capture: &Capture, comparison: Comparison, reproduced: bool) -> Comparison {
-    if comparison.verdict != Verdict::Fixed || reproduced || !claims_recorded_failure(capture) {
+    let claims_failure = capture.label == Label::Failure && capture.expected.is_failure();
+    if comparison.verdict != Verdict::Fixed || reproduced || !claims_failure {
         return comparison;
     }
     let id = &capture.id;
@@ -85,35 +132,46 @@ fn judged(capture: &Capture, comparison: Comparison, reproduced: bool) -> Compar
 }
 
 fn path(project: &Project, capture: &Capture) -> PathBuf {
-    project
-        .root
-        .join(".reproit/reproduced")
-        .join(capture.id.as_str())
+    let dir = project.root.join(".reproit/proofs");
+    dir.join(capture.id.as_str())
 }
 
 fn read(project: &Project, capture: &Capture) -> Result<Vec<String>, CliError> {
     let path = path(project, capture);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(CliError::io(path.display(), &error)),
+    let io = |error: std::io::Error| CliError::io(path.display(), &error);
+    let file = match std::fs::File::open(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        file => file.map_err(io)?,
+    };
+    let mut text = String::new();
+    let mut limited = file.take(RECORD_BYTES + 1);
+    limited.read_to_string(&mut text).map_err(io)?;
+    let digest = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let pair = |l: &str| {
+        l.split_once(' ')
+            .is_some_and(|(a, b)| digest(a) && digest(b))
+    };
+    if text.len() as u64 > RECORD_BYTES || !text.lines().all(pair) {
+        let reason = "is not a proof record. Remove it and replay the bug again";
+        return Err(CliError::Replay(format!("{} {reason}", path.display())));
     }
+    Ok(text.lines().map(str::to_owned).collect())
 }
 
-/// Adds `digest` as the newest proof, and keeps the newest proofs only.
-fn write(project: &Project, capture: &Capture, digest: &str) -> Result<(), CliError> {
+/// Adds `proof` as the newest, keeps the newest only, and replaces the file
+/// atomically.
+fn write(project: &Project, capture: &Capture, proof: String) -> Result<(), CliError> {
     let mut proofs = read(project, capture)?;
-    if proofs.iter().any(|proof| proof == digest) {
+    if proofs.contains(&proof) {
         return Ok(());
     }
-    proofs.push(digest.to_owned());
+    proofs.push(proof);
     let start = proofs.len().saturating_sub(PROOFS_PER_CAPTURE);
     let path = path(project, capture);
     let io = |at: &PathBuf, error: std::io::Error| CliError::io(at.display(), &error);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| io(&dir.to_path_buf(), e))?;
-    }
-    let partial = path.with_extension("partial");
+    let dir = project.root.join(".reproit/proofs");
+    std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
+    let partial = path.with_file_name(format!("{}.partial", capture.id.as_str()));
     let text = proofs[start..].join("\n") + "\n";
     std::fs::write(&partial, text).map_err(|e| io(&partial, e))?;
     std::fs::rename(&partial, &path).map_err(|e| io(&path, e))
@@ -121,26 +179,39 @@ fn write(project: &Project, capture: &Capture, digest: &str) -> Result<(), CliEr
 
 #[cfg(test)]
 mod tests {
-    use reproit_record::{Body, Crash, CrashKind, CrashSource, ErrorIdentity, Outcome};
+    use reproit_record::{
+        Body, Call, Crash, CrashKind, CrashSource, Effect, ErrorIdentity, OperationId, Outcome,
+    };
     use serde_json::json;
 
     use super::*;
 
+    fn outcome(status: u16) -> Value {
+        json!({"status": status, "headers": [], "body": {"encoding": "empty"},
+            "body_digest": Body::Empty.digest(), "error": null})
+    }
+
+    /// A 500 failure whose target follows one prefix request.
+    fn capture() -> Capture {
+        let operation = |id: &str, kind: &str| {
+            let input = json!({"method": "GET", "path": "/x", "headers": [],
+                "body": {"encoding": "empty"}});
+            let input = if kind == "http" { input } else { json!({}) };
+            json!({"id": id, "name": "GET /x", "parent": null, "kind": kind, "input": input,
+                "effects": [], "outcome": outcome(500)})
+        };
+        serde_json::from_value(json!({"format": 1, "id": "f-1", "label": "failure",
+            "revision": "abcdef0", "runtime": "test", "sdk_version": "0", "request_id": null,
+            "captured_at_ms": 0, "replayability": {"state": "complete"},
+            "startup": operation("startup", "startup"), "prefix": [operation("h0", "http")],
+            "target": operation("h1", "http"), "expected": outcome(500), "children": [],
+            "ported": null}))
+        .unwrap()
+    }
+
     /// A failure capture of each kind, as the SDKs record it.
     fn failure(kind: &str) -> Capture {
-        let outcome = json!({"status": 500, "headers": [], "body": {"encoding": "empty"},
-            "body_digest": Body::Empty.digest(), "error": null});
-        let operation = |id: &str, kind: &str| {
-            json!({"id": id, "name": "POST /customers", "parent": null, "kind": kind,
-                "input": {}, "effects": [], "outcome": outcome})
-        };
-        let mut capture: Capture = serde_json::from_value(json!({"format": 1, "id": "f-1",
-            "label": "failure", "revision": "abcdef0", "runtime": "test", "sdk_version": "0",
-            "request_id": null, "captured_at_ms": 0, "replayability": {"state": "complete"},
-            "startup": operation("startup", "startup"), "prefix": [],
-            "target": operation("h1", "task"), "expected": outcome, "children": [],
-            "ported": null}))
-        .unwrap();
+        let mut capture = capture();
         let identity = |error_type: &str| ErrorIdentity {
             error_type: error_type.into(),
             frame: "src/main.rs:18".into(),
@@ -170,26 +241,63 @@ mod tests {
         capture
     }
 
+    fn project() -> (tempfile::TempDir, Project) {
+        let dir = tempfile::tempdir().unwrap();
+        let toml = dir.path().join("reproit.toml");
+        std::fs::write(&toml, "[app]\nstart = \"x\"\n").unwrap();
+        let config = reproit_record::config::Config::load(&toml).unwrap();
+        let root = dir.path().to_path_buf();
+        (dir, Project { root, config })
+    }
+
+    fn replied(status: u16) -> ReplayEnd {
+        let outcome = Outcome::new(status, vec![], Body::Empty, None);
+        ReplayEnd::Outcome {
+            outcome,
+            handled: true,
+            peak_memory_bytes: None,
+        }
+    }
+
+    /// The target replied with `status` after `h0` ended at env `name`.
+    fn ended(name: &str, status: u16) -> ReplayEnd {
+        let operation = OperationId::try_from("h0".to_owned()).unwrap();
+        let call = Call::Env { name: name.into() };
+        let reason = format!("h0 (GET /x): env {name}");
+        let prefix = vec![Divergence::at(reason, &operation, &call, None)];
+        ReplayEnd::AfterPrefixDivergence {
+            prefix,
+            end: Box::new(replied(status)),
+        }
+    }
+
+    /// One command: each run, then the proof of the deciding replay.
+    fn decided(
+        project: &Project,
+        capture: &Capture,
+        kept: bool,
+        end: &ReplayEnd,
+        seeded: bool,
+    ) -> Comparison {
+        let compared = compare(capture, end, &[]);
+        let run = after_prefix(project, capture, end, seeded, compared).unwrap();
+        proven(project, capture, kept, Some(end), seeded, run).unwrap()
+    }
+
     fn verdict(capture: &Capture, verdict: Verdict, reproduced: bool) -> Verdict {
         judged(capture, Comparison::new(verdict, "status 200"), reproduced).verdict
     }
 
-    /// Every kind: a `fixed` with no replay that still failed is
-    /// `incomplete`, and with one it stays `fixed`. Other verdicts stay.
+    /// Decision 252: every kind gives `incomplete` for a `fixed` with no
+    /// replay that still failed, and `fixed` with one. Other verdicts stay.
     #[test]
     fn a_fixed_failure_of_any_kind_needs_a_replay_that_still_failed() {
         for kind in ["status", "panic", "exception", "error_log", "crash"] {
             let capture = failure(kind);
-            assert_eq!(
-                verdict(&capture, Verdict::Fixed, false),
-                Verdict::Incomplete,
-                "{kind}"
-            );
-            assert_eq!(
-                verdict(&capture, Verdict::Fixed, true),
-                Verdict::Fixed,
-                "{kind}"
-            );
+            let fixed = verdict(&capture, Verdict::Fixed, false);
+            assert_eq!(fixed, Verdict::Incomplete, "{kind}");
+            let fixed = verdict(&capture, Verdict::Fixed, true);
+            assert_eq!(fixed, Verdict::Fixed, "{kind}");
             for other in [
                 Verdict::StillFails,
                 Verdict::DifferentFailure,
@@ -198,16 +306,9 @@ mod tests {
                 assert_eq!(verdict(&capture, other, false), other, "{kind}");
             }
         }
-        let detail = judged(
-            &failure("error_log"),
-            Comparison::new(Verdict::Fixed, "x"),
-            false,
-        );
-        assert!(
-            detail.detail.contains("never gave still_fails"),
-            "{}",
-            detail.detail
-        );
+        let fixed = Comparison::new(Verdict::Fixed, "x");
+        let detail = judged(&failure("error_log"), fixed, false).detail;
+        assert!(detail.contains("never gave still_fails"), "{detail}");
     }
 
     /// A kept fixed check expects its new outcome: its `fixed` is a compare
@@ -220,5 +321,88 @@ mod tests {
         let mut success = failure("status");
         success.label = Label::Success;
         assert_eq!(verdict(&success, Verdict::Same, false), Verdict::Same);
+    }
+
+    /// Decision 252 through the record: a plain `fixed` is `incomplete`
+    /// until a replay of the same input gave `still_fails`, also when that
+    /// replay ended prefix operations. Answers are not part of the input.
+    /// An unedited kept check needs no proof.
+    #[test]
+    fn a_plain_fix_needs_a_still_fails_of_the_same_input() {
+        let (_dir, project) = project();
+        let capture = capture();
+        let fix = decided(&project, &capture, false, &replied(200), false);
+        assert_eq!(fix.verdict, Verdict::Incomplete, "{}", fix.detail);
+        assert_eq!(
+            decided(&project, &capture, true, &replied(200), false).verdict,
+            Verdict::Fixed
+        );
+        let still = decided(&project, &capture, false, &ended("A", 500), true);
+        assert_eq!(still.verdict, Verdict::StillFails, "{}", still.detail);
+        let mut answered = capture.clone();
+        let mut effect = Effect::new(0, Call::Env { name: "NEW".into() }, json!({"value": "x"}));
+        effect.answered = true;
+        answered.target.effects.push(effect);
+        let fix = decided(&project, &answered, false, &replied(200), false);
+        assert_eq!(fix.verdict, Verdict::Fixed, "{}", fix.detail);
+        // An edit by `--set` is another input.
+        let mut edited = capture.clone();
+        edited.captured_at_ms = 1;
+        let fix = decided(&project, &edited, false, &replied(200), false);
+        assert_eq!(fix.verdict, Verdict::Incomplete, "{}", fix.detail);
+    }
+
+    /// Decision 254: `fixed` after ended prefix operations stands only when
+    /// the same replay gave `still_fails`, with the same ended calls and the
+    /// same replay kind. Unedited kept checks follow the same rule.
+    #[test]
+    fn a_fix_after_ended_prefix_operations_needs_the_same_replay_to_fail_first() {
+        let (_dir, project) = project();
+        let capture = capture();
+        for kept in [false, true] {
+            let fixed = ended("A", 200);
+            let verdict =
+                |end: &ReplayEnd, seeded| decided(&project, &capture, kept, end, seeded).verdict;
+            let still_failed = path(&project, &capture).is_file();
+            let before = if still_failed {
+                Verdict::Fixed
+            } else {
+                Verdict::Diverged
+            };
+            assert_eq!(verdict(&fixed, false), before);
+            assert_eq!(verdict(&ended("A", 500), false), Verdict::StillFails);
+            let proven = decided(&project, &capture, kept, &fixed, false);
+            assert_eq!(proven.verdict, Verdict::Fixed, "{}", proven.detail);
+            assert!(
+                proven.detail.contains("h0 (GET /x): env A"),
+                "{}",
+                proven.detail
+            );
+            let gave = "the same replay gave still_fails before the change";
+            assert!(proven.detail.contains(gave), "{}", proven.detail);
+            // Another ended call, or seeded replay, is another replay.
+            assert_eq!(verdict(&ended("B", 200), false), Verdict::Diverged);
+            assert_eq!(verdict(&fixed, true), Verdict::Diverged);
+            // A different failure stays diverged also with a proof.
+            assert_eq!(verdict(&ended("A", 503), false), Verdict::Diverged);
+        }
+    }
+
+    /// The record keeps the newest 32 proofs, and refuses a file that is
+    /// not a record.
+    #[test]
+    fn the_record_is_bounded_and_checked() {
+        let (_dir, project) = project();
+        let capture = capture();
+        let proofs = (0..=PROOFS_PER_CAPTURE).map(|n| format!("{n:064x} {}", "0".repeat(64)));
+        let proofs: Vec<String> = proofs.collect();
+        for proof in &proofs {
+            write(&project, &capture, proof.clone()).unwrap();
+        }
+        let read = read(&project, &capture).unwrap();
+        assert_eq!(read, proofs[1..]);
+        std::fs::write(path(&project, &capture), "not a proof\n").unwrap();
+        let error = super::read(&project, &capture).unwrap_err().to_string();
+        assert!(error.contains("not a proof record"), "{error}");
     }
 }
