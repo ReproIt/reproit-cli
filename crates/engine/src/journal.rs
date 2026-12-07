@@ -220,7 +220,7 @@ impl Journal {
         map[ALIVE_AT..ALIVE_AT + 8].copy_from_slice(&crate::buffer::now_ms().to_le_bytes());
         map[..MAGIC.len()].copy_from_slice(MAGIC);
         let area = (HEADER_BYTES, HEADER_BYTES + STARTUP_BYTES);
-        let writer = Writer {
+        let writer = Mutex::new(Writer {
             map,
             area,
             position: area.0,
@@ -229,12 +229,8 @@ impl Journal {
             seq: 0,
             scratch: Vec::new(),
             last_digest: (String::new(), String::new()),
-        };
-        Ok(Journal {
-            writer: Mutex::new(writer),
-            file,
-            path,
-        })
+        });
+        Ok(Journal { writer, file, path })
     }
 
     /// The mapping stays valid, so a late write still has memory to go to
@@ -697,26 +693,20 @@ pub(crate) fn input_of(mut value: Value) -> Option<Input> {
     serde_json::from_value(value).ok()
 }
 
-/// Says whether a crash capture of this identity may be made (the crash limit).
-pub(crate) type Admit<'a> = dyn FnMut(&ErrorIdentity) -> bool + 'a;
-
-/// Makes a capture from the startup, the earlier operations, the target, and
-/// why it is incomplete.
-pub(crate) type Assemble<'a> =
-    dyn Fn(Operation, Vec<Operation>, Operation, Option<String>) -> Option<Capture> + 'a;
-
 /// Why the capture is made, the peak memory, and the operations already
 /// reported for pressure.
 pub(crate) type HowEnded<'a> = (CrashSource, Option<u64>, Option<&'a HashSet<OperationId>>);
 
-/// The crash captures of the unfinished operations that `admit` takes, with
-/// the revision and runtime of the recording process. When a fatal error
-/// names an operation, only that one is captured: it stopped the others.
+/// The crash captures of the unfinished operations that `admit` takes (the
+/// crash limit), with the revision and runtime of the recording process.
+/// When a fatal error names an operation, only that one is captured: it
+/// stopped the others. `assemble` makes a capture from the startup, the
+/// earlier operations, the target, and why it is incomplete.
 pub(crate) fn crash_captures_with(
     recovered: Recovered,
     (source, peak_bytes, reported): HowEnded<'_>,
-    assemble: &Assemble<'_>,
-    admit: &mut Admit<'_>,
+    assemble: &dyn Fn(Operation, Vec<Operation>, Operation, Option<String>) -> Option<Capture>,
+    admit: &mut dyn FnMut(&ErrorIdentity) -> bool,
 ) -> Vec<Capture> {
     let meta = recovered.meta;
     let Some(startup) = recovered.startup else {
@@ -753,8 +743,7 @@ pub(crate) fn crash_captures_with(
             let mut target = item.operation;
             target.outcome = Outcome::undigested(500, vec![], Body::Empty, Some(error));
             let incomplete = item.incomplete.or_else(|| reason.map(str::to_owned));
-            let earlier = earlier.clone();
-            let mut capture = assemble(startup.clone(), earlier, target, incomplete)?;
+            let mut capture = assemble(startup.clone(), earlier.clone(), target, incomplete)?;
             capture.revision = Revision::try_from(meta.revision.clone()).ok()?;
             (capture.runtime, capture.sdk_version) =
                 (meta.runtime.clone(), meta.sdk_version.clone());

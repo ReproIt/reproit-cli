@@ -128,14 +128,12 @@ fn on_route(route: &str, name: &str) -> bool {
     if route == name {
         return true;
     }
-    let (Some((route_method, template)), Some((method, path))) =
-        (route.split_once(' '), name.split_once(' '))
-    else {
+    let Some((method, path)) = name.split_once(' ') else {
         return false;
     };
-    if route_method != method {
+    let Some(template) = route.strip_prefix(method).and_then(|r| r.strip_prefix(' ')) else {
         return false;
-    }
+    };
     let mut segments = path.split('/');
     for part in template.split('/') {
         if part.starts_with('*') || part.starts_with("{*") {
