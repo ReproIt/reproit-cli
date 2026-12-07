@@ -387,6 +387,11 @@ const SINK_EXAMPLE: &str = "# Where captures go. Without url: .reproit/captures/
                             # url = \"s3://bucket/app\"   # s3://, gs://, azure://, or a path\n\
                             # endpoint = \"http://minio:9000\"   # MinIO and other S3 stores\n\n";
 
+/// A deploy with capture off fails at start, not in silence (decision 256).
+const CAPTURE_REQUIRED: &str = "# The app does not start when it cannot capture. REPROIT_MODE=off\n\
+                                # runs it without capture, for example in unit tests.\n\
+                                [capture]\nrequired = true\n\n";
+
 /// `reproit.toml`. Without a start command it has no `start` line, so the
 /// user adds the right one instead of finding a wrong guess later.
 fn config_text(build: Option<&str>, start: Option<&str>, fields: &[String]) -> String {
@@ -397,8 +402,8 @@ fn config_text(build: Option<&str>, start: Option<&str>, fields: &[String]) -> S
     let (build, start) = (line("build", build), line("start", start));
     let fields = toml::Value::from(fields.to_vec());
     format!(
-        "[app]\n{build}{start}\n{SINK_EXAMPLE}[compare]\nignore = []\n\n[redact]\n\
-         fields = {fields}\n"
+        "[app]\n{build}{start}\n{CAPTURE_REQUIRED}{SINK_EXAMPLE}[compare]\nignore = []\n\n\
+         [redact]\nfields = {fields}\n"
     )
 }
 
@@ -871,11 +876,13 @@ mod tests {
         assert_eq!(code, ExitCode::SUCCESS);
         let config = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
         assert!(
-            config.starts_with("[app]\n\n# Where captures go."),
+            config.starts_with("[app]\n\n# The app does not start"),
             "{config}"
         );
         let with_start = config.replace("[app]\n", "[app]\nstart = \"node app.js\"\n");
-        let sink = Config::parse(&with_start, "t").unwrap().sink.unwrap();
+        let parsed = Config::parse(&with_start, "t").unwrap();
+        assert!(parsed.capture.required, "a new project asks for capture");
+        let sink = parsed.sink.unwrap();
         let public_key = sink.public_key.clone().unwrap();
         assert!(config.contains(&format!("[sink]\npublic_key = \"{public_key}\"\n# url")));
         assert_eq!(
@@ -886,7 +893,7 @@ mod tests {
             config_text(Some("cargo build"), Some("./target/debug/a \"b\""), &[]),
             format!(
                 "[app]\nbuild = \"cargo build\"\nstart = './target/debug/a \"b\"'\n\n\
-                 {SINK_EXAMPLE}[compare]\nignore = []\n\n[redact]\nfields = []\n"
+                 {CAPTURE_REQUIRED}{SINK_EXAMPLE}[compare]\nignore = []\n\n[redact]\nfields = []\n"
             )
         );
     }

@@ -105,7 +105,8 @@ pub struct Seeded {
     pub migrate: Option<String>,
 }
 
-/// `[capture]`: which operations count as failures.
+/// `[capture]`: which operations count as failures, and whether the app
+/// may start with capture off.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CaptureRules {
@@ -113,6 +114,19 @@ pub struct CaptureRules {
     pub error_logs: bool,
     /// The crash journal size in MiB, `JOURNAL_MIB_MIN` to `JOURNAL_MIB_MAX`.
     pub journal_mib: u32,
+    /// A start with record mode off fails (decision 256). Read through
+    /// `capture_required`.
+    pub required: bool,
+}
+
+/// Whether the text of a `reproit.toml` sets `[capture] required` to a
+/// value other than `false` (decision 256). It reads the raw TOML, so a
+/// file that the full parse refuses for another reason still states the
+/// request. A value that is not a boolean counts as a request.
+pub fn capture_required(text: &str) -> bool {
+    let table: toml::Table = text.parse().unwrap_or_default();
+    let required = table.get("capture").and_then(|c| c.get("required"));
+    required.is_some_and(|value| value.as_bool() != Some(false))
 }
 
 impl Default for CaptureRules {
@@ -120,6 +134,7 @@ impl Default for CaptureRules {
         CaptureRules {
             error_logs: true,
             journal_mib: JOURNAL_MIB,
+            required: false,
         }
     }
 }
@@ -747,6 +762,26 @@ fields = ["$.email", "$.password"]
         assert_eq!(parse(16_384).unwrap(), JOURNAL_MIB_MAX);
         assert!(parse(15).is_err());
         assert!(parse(16_385).is_err());
+    }
+
+    /// Decision 256: only a file that asks, in any form, requires capture.
+    #[test]
+    fn capture_required_reads_the_raw_request() {
+        let with = |capture: &str| format!("[app]\nstart = \"x\"\n[capture]\n{capture}\n");
+        assert!(capture_required(&with("required = true")));
+        assert!(capture_required(&with("required = \"yes\"")));
+        // The full parse refuses this file, and the request still counts.
+        assert!(capture_required(&with("required = true\nunknown = 1")));
+        assert!(
+            Config::parse(&with("required = true"), "t")
+                .unwrap()
+                .capture
+                .required
+        );
+        assert!(!capture_required(&with("required = false")));
+        assert!(!capture_required(&with("error_logs = true")));
+        assert!(!capture_required(""));
+        assert!(!capture_required("[capture\nrequired = true"));
     }
 
     #[test]
