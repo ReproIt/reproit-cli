@@ -7363,3 +7363,50 @@ for each.
     - **Tests.** `a_whole_message_keeps_a_word_that_starts_a_secret`, and
       `a_message_cut_inside_a_home_path_or_secret_loses_the_start` now cuts
       its messages at 1,000 characters.
+272. **An answer is refused only for a call that its own operation
+    recorded (trial 26).** Decision 266 found this and did not change it.
+    `answer::recorded_in` looked for a call key in each operation of the
+    capture. In trial 26 a crash target `POST /customers` was cut off
+    before its partner call, and its 64 earlier `POST /customers`
+    operations held that call. A fix that made the call before the end of
+    the recording stopped there, and the stop said "the capture already
+    holds this call, and the app made it once more". That was wrong for the
+    target, which never made the call. `--answer` for the call was refused
+    as already recorded, so the fix stayed `diverged`.
+    - **The rule.** The matcher serves an operation only from its own
+      recording, so a call that only other operations recorded is new in
+      this operation. It takes an answer, and the stop says "the call is new
+      in this operation", then the answer form. An answer is still refused
+      when its operation recorded the call, because it would replace that
+      recording. Only then does the stop say "this operation holds this
+      call, and the app made it once more".
+    - **What stays capture-wide.** An env read. The environment belongs to
+      the process (decision 251), so an answer for a name that any
+      operation recorded is refused before replay, as before. Such a read
+      stops replay only when the recorded values differ, and the stop now
+      says "the capture recorded other values of this name: no answer".
+    - **Where each check runs.** `answer::read` runs before replay, when no
+      operation is known, so it refuses only an env read that the capture
+      recorded. `answer::fill` refuses a call that the stopped operation
+      recorded. `Stop::of` and `name_first_left` in `seeded.rs` use the
+      operation of the stop. So a seeded stop that is new in its operation
+      stays the stop, and the first call that left the recording is only
+      named in the detail.
+    - **Decision 266 still holds.** In the unchanged app of trial 26 the
+      call comes after the last recorded effect, so replay ends there as the
+      crash and never stops at the call. An answer for it is now refused as
+      unused, not as recorded.
+    - **Tests.** `answer::tests::a_call_that_only_another_operation_recorded_takes_an_answer`.
+      In `crates/cli/tests/answer.rs`,
+      `a_crash_target_cut_before_a_call_of_its_prefix_takes_an_answer`
+      records a charge and an order that both make the partner call, then
+      cuts the order after its env read and marks it as a crash. The
+      unchanged app refuses the answer as unused. The fix makes the call
+      before the read: `fix` gives `diverged` with the stop "the call is new
+      in this operation", and the answer gives `fixed (1 answered call)`.
+      The CLI test fails before the change: the answer is refused because
+      operation h0 already has a recording of the call.
+    - **Checks** (Linux, the DGX): fmt, clippy of the workspace with
+      warnings as errors, and 483 tests of the CLI and engine crates passed,
+      0 failed. Size: core 23,099 of 23,000 (+11). The size pass that
+      follows brings it under the limit.

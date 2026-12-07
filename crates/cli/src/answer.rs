@@ -12,7 +12,7 @@ use reproit_engine::seed::{Unread, answer_rows, answerable_read};
 use reproit_engine::serve::Unrecorded;
 use reproit_record::answer::{ANSWERED_KINDS, check, expected};
 use reproit_record::limits::FRAME_BYTES;
-use reproit_record::{Call, Capture, Effect, EffectKind, Operation, Verdict};
+use reproit_record::{Call, Capture, Effect, EffectKind, Operation, OperationId, Verdict};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -50,14 +50,17 @@ impl Stop {
         let summary = call.summary();
         let prefix = format!("{kind} ");
         let target = summary.strip_prefix(&prefix).unwrap_or(&summary);
-        let held = recorded_in(capture, &call_key).is_some();
         let named = capture.operations().find(|op| op.id == *operation);
         let shown = |op: &Operation| format!("{} ({})", op.id, crate::commands::masked(&op.name));
         let no = |why: &str| (false, why.to_owned());
-        let (answerable, answer) = match (held, named.is_some()) {
-            (true, _) => no("the capture already holds this call, and the app made it once more"),
-            (_, false) => no("the capture does not hold this operation, so it takes no answer"),
-            _ => advice(call, stop.unread.as_ref()),
+        // Only the same operation makes a call once more (decision 272).
+        let held = recorded_in(capture, Some(operation), &call_key).is_some();
+        let new = |(y, f): (bool, String)| (y, format!("the call is new in this operation. {f}"));
+        let (answerable, answer) = match (held, named.is_some(), kind == EffectKind::Env) {
+            (_, false, _) => no("the capture does not hold this operation, so it takes no answer"),
+            (true, _, true) => no("the capture recorded other values of this name: no answer"),
+            (true, ..) => no("this operation holds this call, and the app made it once more"),
+            _ => new(advice(call, stop.unread.as_ref())),
         };
         Some(Stop {
             kind,
@@ -161,7 +164,7 @@ pub struct Answer {
 }
 
 /// Reads each `--answer` pair. A call key that is not valid, given twice,
-/// or recorded in the capture is refused before any replay.
+/// or an env read that the capture recorded is refused before any replay.
 pub fn read(pairs: &[String], capture: &Capture) -> Result<Vec<Answer>, CliError> {
     let mut answers: Vec<Answer> = Vec::new();
     for pair in pairs.chunks(2) {
@@ -177,7 +180,7 @@ pub fn read(pairs: &[String], capture: &Capture) -> Result<Vec<Answer>, CliError
         if answers.iter().any(|answer| &answer.call_key == call_key) {
             return Err(usage("the call key is given twice".into()));
         }
-        refuse_recorded(capture, call_key)?;
+        refuse_recorded(capture, None, call_key)?;
         let file = PathBuf::from(file);
         let result = read_json(&file).map_err(usage)?;
         answers.push(Answer {
@@ -218,7 +221,7 @@ pub fn fill(
     let file = answer.file.display();
     let refused = |reason: String| CliError::Usage(format!("--answer {call_key} {file}: {reason}"));
     check(&stop.call, &answer.result).map_err(refused)?;
-    refuse_recorded(capture, &call_key)?;
+    refuse_recorded(capture, Some(&stop.operation), &call_key)?;
     // Rows and documents become seed state, checked against the table or
     // collection where seeded replay stopped. Strict replay never serves them
     // (see `Matcher::new`).
@@ -256,8 +259,12 @@ pub fn refuse_unused(answers: &[Answer]) -> Result<(), CliError> {
 }
 
 /// An answer never replaces or shadows a recorded call.
-fn refuse_recorded(capture: &Capture, call_key: &str) -> Result<(), CliError> {
-    match recorded_in(capture, call_key) {
+fn refuse_recorded(
+    capture: &Capture,
+    operation: Option<&OperationId>,
+    call_key: &str,
+) -> Result<(), CliError> {
+    match recorded_in(capture, operation, call_key) {
         Some(operation) => Err(CliError::Usage(format!(
             "--answer {call_key}: operation {operation} already has a recording of this call. An \
              answer never replaces a recorded call"
@@ -266,10 +273,13 @@ fn refuse_recorded(capture: &Capture, call_key: &str) -> Result<(), CliError> {
     }
 }
 
-pub fn recorded_in(capture: &Capture, call_key: &str) -> Option<String> {
-    let mut operations = capture.operations();
-    let holds = |op: &&Operation| op.effects.iter().any(|e| e.call_key == call_key);
-    operations.find(holds).map(|op| op.id.to_string())
+/// The operation whose recording an answer in `at` would replace: `at`, or for
+/// an env read any operation (decision 251). With no `at`, only env reads count.
+pub fn recorded_in(capture: &Capture, at: Option<&OperationId>, key: &str) -> Option<String> {
+    let env = |e: &Effect| e.kind() == EffectKind::Env;
+    let shadows = |o: &Operation, e: &Effect| e.call_key == key && (at == Some(&o.id) || env(e));
+    let holds = |o: &&Operation| o.effects.iter().any(|e| shadows(o, e));
+    capture.operations().find(holds).map(|op| op.id.to_string())
 }
 
 /// The answered calls of a capture, for example `POST payments.test/charge`.
@@ -309,7 +319,7 @@ pub fn verdict_text(verdict: Verdict, seeded: bool, answered: &[String]) -> Stri
 
 #[cfg(test)]
 mod tests {
-    use reproit_record::{Body, OperationId};
+    use reproit_record::Body;
     use serde_json::json;
 
     use super::*;
@@ -448,6 +458,81 @@ mod tests {
         held.target.effects.push(again);
         let shown = Stop::of(Some(&end), Verdict::Diverged, &held, &port).unwrap();
         assert!(shown.command.is_none());
+        assert!(
+            shown.answer.contains("made it once more"),
+            "{}",
+            shown.answer
+        );
+    }
+
+    /// Trial 26: the prefix holds the call, and the target never made it.
+    /// The call is new in the target and takes an answer. A call that the
+    /// target recorded and an env read that any operation recorded do not.
+    #[test]
+    fn a_call_that_only_another_operation_recorded_takes_an_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut capture, stop) = capture();
+        let key = stop.call.key();
+        let mut earlier = capture.target.clone();
+        earlier.id = OperationId::try_from("h0".to_owned()).unwrap();
+        let paid = json!({"ok": {"status": 200, "headers": [], "body": {"encoding": "empty"}}});
+        earlier
+            .effects
+            .push(Effect::new(1, stop.call.clone(), paid.clone()));
+        capture.prefix.push(earlier);
+        let end = ReplayEnd::Diverged(reproit_engine::serve::Divergence {
+            reason: "http".into(),
+            unrecorded: Some(stop.clone()),
+        });
+        let port = command("keep", "f-1", true);
+        let shown = Stop::of(Some(&end), Verdict::Diverged, &capture, &port).unwrap();
+        assert!(shown.command.is_some());
+        assert!(
+            shown
+                .answer
+                .starts_with("the call is new in this operation. an http answer")
+        );
+        assert!(!shown.answer.contains("once more"), "{}", shown.answer);
+
+        let flags = answers(dir.path(), &[(&key, paid)]);
+        let mut first = read(&flags, &capture).unwrap();
+        assert!(fill(&mut capture, &stop, &mut first).unwrap());
+        assert!(capture.target.effects.last().unwrap().answered);
+        // The target now holds the call: a second answer would replace it.
+        let mut again = read(&flags, &capture).unwrap();
+        let refused = fill(&mut capture, &stop, &mut again)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("operation h1 already has a recording"),
+            "{refused}"
+        );
+
+        // The environment belongs to the process (decision 251).
+        let env = capture.target.effects[0].clone();
+        capture.target.effects.clear();
+        let ok = json!({"ok": {"value": "x"}});
+        let flags = answers(dir.path(), &[(&env.call_key, ok)]);
+        let refused = read(&flags, &capture).err().unwrap().to_string();
+        assert!(
+            refused.contains("operation h0 already has a recording"),
+            "{refused}"
+        );
+        let stop = Unrecorded {
+            call: env.call,
+            ..stop
+        };
+        let end = ReplayEnd::Diverged(reproit_engine::serve::Divergence {
+            reason: "env".into(),
+            unrecorded: Some(stop),
+        });
+        let shown = Stop::of(Some(&end), Verdict::Diverged, &capture, &port).unwrap();
+        assert!(shown.command.is_none());
+        assert!(
+            shown.answer.contains("other values of this name"),
+            "{}",
+            shown.answer
+        );
     }
 
     #[test]

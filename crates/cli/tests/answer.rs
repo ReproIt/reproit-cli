@@ -109,6 +109,45 @@ async fn greet(body: String) -> (StatusCode, [(HeaderName, &'static str); 1], St
     (StatusCode::INTERNAL_SERVER_ERROR, json, error.to_string())
 }
 
+/// The partner call of trial 26. Nothing listens on the port, so the call
+/// is recorded as an error, and replay serves it from the recording.
+const PARTNER: &str = "http://127.0.0.1:9/charge";
+
+async fn partner_call() -> bool {
+    let client = reproit::http::Client::new();
+    let charge = client
+        .post(PARTNER)
+        .json(&json!({"cents": 500}))
+        .send()
+        .await;
+    charge.is_ok_and(|response| response.status().is_success())
+}
+
+/// Each charge makes the partner call and fails, so its operation is in the
+/// prefix of a later capture.
+async fn charge() -> (StatusCode, &'static str) {
+    partner_call().await;
+    (StatusCode::INTERNAL_SERVER_ERROR, "charged")
+}
+
+/// Reads the shop, then makes the partner call. The fix makes the call
+/// before it reads the shop, so before the end of a recording cut after
+/// the read.
+async fn buy() -> (StatusCode, &'static str) {
+    let fixed = Path::new("fixed").exists();
+    let paid = fixed && partner_call().await;
+    let _ = reproit::env::var("SHOP_NAME");
+    if fixed {
+        return if paid {
+            (StatusCode::OK, "paid")
+        } else {
+            (StatusCode::BAD_GATEWAY, "no")
+        };
+    }
+    partner_call().await;
+    (StatusCode::INTERNAL_SERVER_ERROR, "no payment")
+}
+
 #[test]
 #[ignore = "the app process of the answer tests"]
 fn app() {
@@ -126,6 +165,8 @@ fn app() {
             .route("/ship", post(ship))
             .route("/users", post(user))
             .route("/greet", post(greet))
+            .route("/charge", post(charge))
+            .route("/buy", post(buy))
             .layer(reproit::Layer::new());
         let port: u16 = std::env::var("ANSWER_PORT").map_or(0, |port| port.parse().unwrap());
         reproit::serve(("127.0.0.1", port), router).await.unwrap();
@@ -654,6 +695,74 @@ fn an_answer_never_replaces_a_recorded_call() {
     assert!(!dir.join(format!("reproit/kept/{id}.json")).exists());
 }
 
+/// Trial 26: a crash target cut off before a call that its prefix holds.
+/// The unchanged app ends at the end of the recording (decision 266), so an
+/// answer for the call is unused. A fix that makes the call before the end
+/// stops there: the call is new in the target, and its answer is accepted.
+#[test]
+fn a_crash_target_cut_before_a_call_of_its_prefix_takes_an_answer() {
+    let (project, ids) = recorded_failures(&["/charge", "/buy"], "");
+    let dir = project.path();
+    let id = &ids[1];
+    let mut capture = captures(dir)
+        .into_iter()
+        .find(|c| c.id.as_str() == id)
+        .unwrap();
+    let is_call = |e: &reproit_record::Effect| e.kind().as_str() == "http";
+    let call_key = capture
+        .target
+        .effects
+        .iter()
+        .find(|e| is_call(e))
+        .unwrap()
+        .call_key
+        .clone();
+    let held = |op: &reproit_record::Operation| op.effects.iter().any(|e| e.call_key == call_key);
+    assert!(capture.prefix.iter().any(held), "the prefix holds the call");
+    capture.target.effects.retain(|e| !is_call(e));
+    capture.crash = Some(reproit_record::Crash {
+        source: reproit_record::CrashSource::Crashed,
+        kind: reproit_record::CrashKind::Unknown,
+        memory_limit_bytes: None,
+        peak_memory_bytes: None,
+    });
+    let seal = reproit_engine::sink::seal::Seal::parse(&SEAL.0).unwrap();
+    let plain = reproit_record::encode_capture(&capture).unwrap();
+    let file = dir.join(format!(".reproit/captures/{id}.json"));
+    assert!(file.exists(), "{}", file.display());
+    std::fs::write(file, seal.seal(&plain).unwrap()).unwrap();
+
+    let paid = json!({"ok": {"status": 200, "headers": [], "body": {"encoding": "empty"}}});
+    let paid = write(dir, "paid.json", &paid);
+    let answered = ["fix", id, "--no-sandbox", "--answer", &call_key, &paid];
+    let unused = reproit(dir, &answered);
+    let shown = text(&unused);
+    assert_eq!(unused.status.code(), Some(2), "{shown}");
+    assert!(
+        shown.contains("replay did not stop at this call"),
+        "{shown}"
+    );
+    apply_fix(dir, id);
+
+    let stopped = reproit(dir, &["fix", id, "--no-sandbox", "--json"]);
+    let report: Value = serde_json::from_slice(&stopped.stdout).unwrap();
+    assert_eq!(report["verdict"], "diverged", "{report}");
+    let stop = &report["stopped_at"];
+    assert_eq!(stop["call_key"], call_key.as_str(), "{report}");
+    let answer = stop["answer"].as_str().unwrap();
+    assert!(
+        answer.starts_with("the call is new in this operation."),
+        "{answer}"
+    );
+    assert!(!answer.contains("once more"), "{answer}");
+    let fixed = reproit(dir, &answered);
+    let shown = text(&fixed);
+    assert!(fixed.status.success(), "{shown}");
+    assert!(
+        shown.contains("fixed (1 answered call: POST 127.0.0.1:9/charge)"),
+        "{shown}"
+    );
+}
 /// Local Postgres and Redis binaries for seeded replay: the directory of
 /// `pg_ctl` and the `redis-server` program, from `REPROIT_TEST_PG_BIN` and
 /// `REPROIT_TEST_REDIS` or from `PATH`.
