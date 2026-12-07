@@ -129,7 +129,7 @@ fn is_uuid(text: &str) -> bool {
 /// Bytes as a database gives them in a row or a parameter: `\x` and hex.
 /// Their type sets their form (a blob, a time, an address), so a mask would
 /// not decode in replay. Binary data stays, as a binary body does.
-fn is_hex_bytes(text: &str) -> bool {
+pub(super) fn is_hex_bytes(text: &str) -> bool {
     text.strip_prefix("\\x")
         .is_some_and(|hex| hex.len() % 2 == 0 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }

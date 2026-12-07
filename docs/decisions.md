@@ -6058,3 +6058,62 @@ for each.
       "danger-full-access"` and `approval_policy = "never"`, and the user
       Codex config trusts the trial folders. The command and the prompt
       are as the loop requires.
+249. **A typed date, time, bytes, or ID is no card.** The pg and mysql2
+    hooks store a row date as a JSON number in a typed value:
+    `{"$date_ms": 1796652430127}`. The card rule took a whole JSON number of
+    13 to 19 digits that passes the Luhn check as a card (decision 179), and
+    masked it into a string. About 1 in 10 millisecond times pass the Luhn
+    check. The hook does not decode a mask, so in replay the app got a
+    plain object, and `createdAt.toISOString()` threw. So about 1 capture
+    in 10 of a Postgres row with a date replayed wrong. `todo-express`
+    showed it from time to time.
+    - **The rule.** A typed value of a type that holds no card is no card:
+      an object with one key of `$date_ms`, `$date`, `$timestamp`,
+      `$bytes`, `$binary`, `$oid`, or `$uuid`. The card rule does not read
+      it, the scrub leaves it whole, and `keep` does not refuse it. The
+      scrub also leaves the `\x` hex bytes of the Rust SDK whole (a blob, or
+      a Postgres `time` or `interval`). Before, a card found in another
+      place was replaced in their digits, and the bytes did not decode.
+      `pii::holds_no_card` is the one test, and `each_card_leaf` is the one
+      walk of the card rule and the scrub. `keep` gave fresh random values
+      with the scrub, and an ObjectId holds random bytes. So `keep` now uses
+      its own replace (`replace_texts`), which also reads typed values.
+      Without it the MongoDB `keep` test refused its capture.
+    - **The wrappers.** `$date_ms`: pg and mysql2 rows (TypeScript).
+      `$date`: pg and mysql2 parameters (ISO text) and MongoDB dates (ISO
+      text, or `$numberLong` text out of the ISO range). `$timestamp`,
+      `$oid`, `$uuid`, and `$binary`: MongoDB. `$bytes`: pg, mysql2, and
+      redis Buffers. The Rust SDK writes a date or a time as ISO text and
+      bytes as `\x` hex. The card rule finds no card in them: ISO text has
+      no 13 digits with one separator kind, and a letter touches each digit
+      run in hex. Only the scrub changed hex bytes.
+    - **Not changed.** A number wrapper can hold a card, because an app can
+      keep a card in a `BIGINT` column. So the card rule still reads
+      `$bigint`, `$numberLong`, `$numberDecimal`, and `$numberDouble`, and
+      a plain number or string. The MongoDB hook gives a masked number
+      wrapper as its mask (decision 179). The pg hook threw on a masked
+      `$bigint` (`BigInt` of a mask), and now gives the mask too. Default
+      masking (decision 244) does not change: it masks only strings, and
+      each typed string above stays raw (an ISO date, a decimal number, a
+      token, a UUID, or bytes).
+    - **Known limit.** A JSON body of the app with an object of one such
+      key, such as `{"$date": 4111111111111111}`, is no card either. The
+      SDKs write these keys, and an app rarely does.
+    - **Tests.** `a_typed_date_bytes_or_id_is_no_card_and_a_plain_number_is_one`
+      in `card/tests.rs` holds each wrapper with digits that pass the Luhn
+      check where the type allows them (`1796652430127` ms, the MongoDB
+      date `253402300800002`, base64 with a card run, an all-digit `$oid`)
+      and the Rust ISO and hex forms raw, in a capture and in the journal,
+      while the same digits as a plain number and string, a `$numberLong`,
+      and a `$bigint` get the card mask.
+      `only_a_typed_value_with_one_key_holds_no_card` holds the bounds of
+      the test. `a_typed_date_is_no_card_and_a_plain_number_is_one` in
+      `keep.rs` does the same for the `keep` scan. In
+      `sdk-ts/test/redaction.test.ts`, Postgres holds the time
+      `1796652430127` ms, and the app answers it as ISO text and as a
+      number. The capture holds `$date_ms` raw and the number masked, and
+      `check` gives `same`. Before the fix the capture held a masked
+      `$date_ms`. `codec.test.ts` decodes a masked `$bigint`.
+      `keep_replaces_inside_a_typed_value_and_the_scrub_does_not` in
+      `scrub.rs` holds the `keep` replace. Rust has no
+      millisecond form, so it needs no end to end test of its own.

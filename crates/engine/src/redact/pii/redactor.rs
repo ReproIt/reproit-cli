@@ -4,9 +4,9 @@
 use reproit_record::{Call, Capture, EffectKind, Outcome};
 use serde_json::Value;
 
-use super::{Kind, card_number, find, url_text};
+use super::{Kind, card_number, find, holds_no_card, url_text};
 use crate::redact::scrub::{Part, call_parts, input_parts, message_parts};
-use crate::redact::{Redactor, Secrets, each_leaf, is_masked, mask_hex};
+use crate::redact::{Redactor, Secrets, each_card_leaf, is_masked, mask_hex};
 
 impl Redactor {
     pub(in crate::redact) fn pii_capture(&self, capture: &mut Capture, secrets: &mut Secrets) {
@@ -51,9 +51,11 @@ impl Redactor {
         }
     }
 
-    /// Keys are names, which the scrub keeps.
+    /// Keys are names, which the scrub keeps. A typed date, time, bytes, or
+    /// ID holds no card (decision 249).
     pub(in crate::redact) fn pii_json(&self, value: &Value, secrets: &mut Secrets) {
         match value {
+            Value::Object(_) if holds_no_card(value) => {}
             Value::String(text) => self.pii_text(text, secrets),
             Value::Array(items) => items.iter().for_each(|item| self.pii_json(item, secrets)),
             Value::Object(map) => map.values().for_each(|item| self.pii_json(item, secrets)),
@@ -106,7 +108,7 @@ impl Redactor {
     /// Replaces the personal data in each string of `value` with its mask,
     /// as the capture holds it, so record and replay digest the same claims.
     pub(in crate::redact) fn mask_pii(&self, value: &mut Value) {
-        each_leaf(value, &mut |leaf| match leaf {
+        each_card_leaf(value, &mut |leaf| match leaf {
             Value::String(text) => {
                 for found in find(text).iter().rev() {
                     let raw = &text[found.span.clone()];

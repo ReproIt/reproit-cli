@@ -15,6 +15,19 @@ use super::{Found, Kind};
 mod sub_run;
 
 const CARD_DIGITS: RangeInclusive<usize> = 13..=19;
+/// The typed JSON values that the SDKs write for a type that holds no card
+/// (decision 249): a date or a time (`$date_ms` of the pg and mysql2 hooks,
+/// MongoDB `$date` and `$timestamp`), bytes (`$bytes`, `$binary`), and an ID
+/// (`$oid`, `$uuid`). Their digits are no card, and a mask would not decode.
+const NO_CARD_TYPES: [&str; 7] = [
+    "$date_ms",
+    "$date",
+    "$timestamp",
+    "$bytes",
+    "$binary",
+    "$oid",
+    "$uuid",
+];
 /// The longest JSON number text that the journal prefilter reads: 19
 /// digits, a sign, a fraction, and an exponent fit.
 const NUMBER_BYTES: usize = 40;
@@ -317,6 +330,16 @@ fn number_card(bytes: &[u8], at: usize) -> bool {
     let text = std::str::from_utf8(&bytes[start..start + len]).unwrap_or_default();
     let number = text.parse::<serde_json::Number>().ok();
     number.and_then(|number| card_number(&number)).is_some()
+}
+
+/// True when `value` is a typed value of a type that holds no card: an
+/// object with one key of `NO_CARD_TYPES`. A number wrapper (`$bigint`,
+/// `$numberLong`, `$numberDecimal`) can hold a card, so the card rule reads it.
+pub fn holds_no_card(value: &serde_json::Value) -> bool {
+    let typed = |map: &serde_json::Map<String, serde_json::Value>| {
+        map.len() == 1 && map.keys().all(|key| NO_CARD_TYPES.contains(&key.as_str()))
+    };
+    value.as_object().is_some_and(typed)
 }
 
 /// The digits of a JSON number that is a card, which redaction masks and
