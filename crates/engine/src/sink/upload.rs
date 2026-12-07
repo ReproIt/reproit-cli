@@ -432,9 +432,7 @@ fn put_capture(store: &Store, line: &str, bytes: &[u8]) -> Result<(), SinkError>
 /// The result of `Store::check`: all steps passed, or the first error.
 fn health(store: &Store) -> String {
     let checked = store.check();
-    let failed = checked
-        .iter()
-        .find_map(|(step, result)| Some((step, result.as_ref().err()?)));
+    let failed = (checked.iter()).find_map(|(step, result)| Some((step, result.as_ref().err()?)));
     match failed {
         None => format!("{}: write, read, list, delete ok", store.describe()),
         Some((step, error)) => format!("check: {step} failed: {error}"),

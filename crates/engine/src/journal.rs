@@ -358,9 +358,7 @@ fn get_u32(bytes: &[u8], at: usize) -> usize {
 }
 
 pub(crate) fn alive_ms(bytes: &[u8]) -> u64 {
-    let raw = bytes
-        .get(ALIVE_AT..ALIVE_AT + 8)
-        .and_then(|s| s.try_into().ok());
+    let raw = (bytes.get(ALIVE_AT..ALIVE_AT + 8)).and_then(|s| s.try_into().ok());
     raw.map_or(0, u64::from_le_bytes)
 }
 

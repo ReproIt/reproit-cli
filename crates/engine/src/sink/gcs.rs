@@ -26,9 +26,7 @@ struct GcsStore {
 pub(super) fn open(sink: &Sink, bucket: String, env: Env) -> Opened {
     let scheme = |host: &str| if host.contains("://") { "" } else { "http://" };
     let emulator = env("STORAGE_EMULATOR_HOST").map(|host| format!("{}{host}", scheme(&host)));
-    let default = emulator
-        .as_deref()
-        .unwrap_or("https://storage.googleapis.com");
+    let default = (emulator.as_deref()).unwrap_or("https://storage.googleapis.com");
     let (endpoint, origin) = http::endpoint(sink, &env, &[], default)?;
     let token = emulator.is_none().then(|| Cached::new("GCP", env));
     let target = (format!("{endpoint}/{bucket}"), origin);
@@ -110,14 +108,10 @@ impl Remote for GcsStore {
         };
         let prefixes = |rules: &Value| -> Vec<Value> {
             let rules = rules["rule"].as_array().into_iter().flatten();
-            rules
-                .map(|rule| rule["condition"]["matchesPrefix"].clone())
-                .collect()
+            (rules.map(|rule| rule["condition"]["matchesPrefix"].clone())).collect()
         };
-        let ours = prefixes(rules);
-        prefixes(&current["lifecycle"])
-            .iter()
-            .any(|theirs| !ours.contains(theirs))
+        let (ours, theirs) = (prefixes(rules), prefixes(&current["lifecycle"]));
+        theirs.iter().any(|prefix| !ours.contains(prefix))
     }
 }
 

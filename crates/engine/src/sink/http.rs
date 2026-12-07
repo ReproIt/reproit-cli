@@ -81,14 +81,9 @@ fn innermost(error: &(dyn Error + 'static)) -> String {
 /// A rustls error reaches the client as an `InvalidData` I/O error, which
 /// can sit inside another I/O error that hides it from `source`.
 fn is_tls(error: &(dyn Error + 'static)) -> bool {
-    let mut io = error.downcast_ref::<std::io::Error>();
-    while let Some(error) = io {
-        if error.kind() == std::io::ErrorKind::InvalidData {
-            return true;
-        }
-        io = error.get_ref().and_then(|inner| inner.downcast_ref());
-    }
-    false
+    let first = error.downcast_ref::<std::io::Error>();
+    let mut ios = std::iter::successors(first, |&io| io.get_ref()?.downcast_ref());
+    ios.any(|io| io.kind() == std::io::ErrorKind::InvalidData)
 }
 
 /// Sends a request and reads at most `limit` body bytes. The error text
