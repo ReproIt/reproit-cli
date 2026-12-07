@@ -61,6 +61,11 @@ const JOURNAL = { headerBytes: 4096, startupBytes: 1024 * 1024, activeAt: 12, sa
  * `journalKey`, in the order they were written. An area ends at its first
  * empty or damaged record. */
 export function readJournal(bytes: Buffer, key = journalKey): string[] {
+  return journalRecords(bytes, key).map((record) => record.text);
+}
+
+/** `readJournal` with the offset of each record in the file. */
+export function journalRecords(bytes: Buffer, key = journalKey): { at: number; text: string }[] {
   if (bytes.subarray(0, 8).toString("latin1") !== "RPITJNL2") throw new Error("not a sealed journal");
   const { headerBytes, startupBytes, activeAt, saltAt, saltBytes } = JOURNAL;
   const salt = bytes.subarray(saltAt, saltAt + saltBytes);
@@ -73,7 +78,7 @@ export function readJournal(bytes: Buffer, key = journalKey): string[] {
     [ringAt + (1 - active) * half, half],
     [ringAt + active * half, half],
   ] as const;
-  const records: string[] = [];
+  const records: { at: number; text: string }[] = [];
   for (const [start, size] of areas) {
     for (let at = start; at + 4 <= start + size; ) {
       const length = bytes.readUInt32LE(at);
@@ -88,7 +93,8 @@ export function readJournal(bytes: Buffer, key = journalKey): string[] {
       decipher.setAAD(record.subarray(0, frameLength));
       decipher.setAuthTag(record.subarray(length - 16));
       try {
-        records.push(Buffer.concat([decipher.update(record.subarray(frameLength + 8, length - 16)), decipher.final()]).toString("utf8"));
+        const text = Buffer.concat([decipher.update(record.subarray(frameLength + 8, length - 16)), decipher.final()]).toString("utf8");
+        records.push({ at, text });
       } catch {
         break;
       }

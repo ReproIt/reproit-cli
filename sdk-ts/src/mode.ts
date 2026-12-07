@@ -160,9 +160,11 @@ export function seededSql(system: Seeded["sqlSystem"]): Seeded | null {
 }
 
 /** True when the seeded servers serve this call. A capture seeds one SQL
- * system, so a call of the other comes from the recording. */
+ * system, so a call of the other comes from the recording. A capture with no
+ * MongoDB call starts no MongoDB, so its calls come from the recording too. */
 function served(call: Call): boolean {
   const system = call.kind === "database" ? call.call.system : null;
+  if (system === "mongodb") return seededMongodbSocket !== null;
   return (system !== "postgres" && system !== "mysql") || system === seededTargets?.sqlSystem;
 }
 

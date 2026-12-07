@@ -1148,11 +1148,12 @@ Environment variables:
 7. A call with no recording stops replay with `diverged`. The output names
    the call kind, the target, and the `call_key`, and prints the
    `--answer` command for it. The live system is never used. An env read
-   is the exception of "Answers". After ended prefix operations (item 8)
-   the output names the call that decided the verdict: the target's own
-   call, else the call where the first ended operation diverged. A call of
-   an ended operation is never named as the place where seeded replay first
-   left the recording (decision 264).
+   is the exception of "Answers", and a call past the end of the recording
+   of a crash target is the exception of "Crashes". After ended prefix
+   operations (item 8) the output names the call that decided the verdict:
+   the target's own call, else the call where the first ended operation
+   diverged. A call of an ended operation is never named as the place where
+   seeded replay first left the recording (decision 264).
 8. A divergence in the prefix ends only that operation, in strict and in
    seeded replay. Then only `still_fails`, `same`, and the kept outcome of a
    kept fixed check stand. `fixed` stands when the same replay gave
@@ -1271,6 +1272,19 @@ None needs privileges. If the sandbox cannot start, the command fails.
 - A fix runs past the crash, where nothing was recorded. In the target of a
   crash, a new clock read repeats the latest recorded value of that clock in
   the target, else in the capture (decision 255).
+- The recording of a crash target can end before the crash: the journal
+  lost its tail, a call started less than one alive tick (100 ms) before
+  the kill, or a memory pressure capture holds the request only up to the
+  report (decision 266). In a target with no pending call, after the last
+  recorded effect, the first call that replay cannot serve ends the replay
+  as the recorded crash. So the unchanged app gives `still_fails`.
+  - A new call before that point still diverges, and an answer fills it
+    in. An answer never fills in a call after that point.
+  - Strict replay leaves a database or cache call after that point to
+    seeded replay. Seeded replay runs it live, and a live call uses up its
+    recording.
+  - In seeded replay, a MongoDB call of a capture that holds no MongoDB
+    call comes from the recording, because no MongoDB starts.
 
 ## Compare and verdicts
 
@@ -1848,7 +1862,13 @@ All limits are explicit and tested at the boundary.
 - A memory pressure capture whose target had a pending call ends as the
   recorded crash after the wait, also for a fix that lowers the memory.
 - A kill less than 100 ms (one tick) after a call starts leaves that call
-  out of the crash capture, as before decision 240.
+  out of the crash capture, as before decision 240. Replay ends at that
+  call as the crash (decision 266). The time from the call to the crash is
+  not known, so a timeout of a fix cannot give `fixed` there. A fix that
+  makes the call before the last recorded effect, with an answer, can.
+- A crash target with no recorded effect ends at its first call that
+  replay cannot serve. Such a capture gives `still_fails` for each fix that
+  still makes that call.
 - New timers of a crash target add up, also when they run at the same time.
   A fix with several timeouts in parallel can give `still_fails`, never a
   false `fixed`.

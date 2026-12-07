@@ -14,12 +14,16 @@
 // a Redis BLPOP on the empty seeded list, a Redis GET on a paused Redis, and
 // a MongoDB insert on a collection lock, so the unchanged app still fails
 // and a timeout fixes it.
+// Decision 266 (trial 26): a crash target whose recording ends before the
+// crash, from a cut journal and from memory pressure. The unchanged app ends
+// at the end of the recording as the crash, also when the capture holds no
+// MongoDB call for seeded replay, and `keep` keeps it.
 // Postgres, MySQL, and Redis are REPROIT_TEST_<KIND>_URL or Docker containers
 // (servers.ts). Needs `npm run build:native`.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
@@ -30,7 +34,7 @@ import { Redis } from "ioredis";
 import mysql from "mysql2/promise.js";
 import pg from "pg";
 
-import { localSink, readCapture, readJournal } from "./keys.ts";
+import { journalRecords, localSink, readCapture, readJournal } from "./keys.ts";
 import { killApp, projectWithApp } from "./project.ts";
 import { CLI_SEEDED_SKIP, pgQuery, serversMissing, startServer, type TestServer } from "./servers.ts";
 
@@ -542,4 +546,118 @@ void test("a MongoDB insert to a server that does not answer is held by a seeded
   // maxTimeMS is part of the insert command, so the fix runs seeded.
   writeFileSync(join(app.dir, "fixed"), "");
   assertFixedSeededAndKept(app.dir, capture.id);
+});
+
+/** Cuts the journal of the killed process at its first pending record, as a
+ * lost tail or a call too new for a pending record leaves it (decision 266). */
+function cutAtPending(dir: string): void {
+  const journals = join(dir, ".reproit", "journal");
+  const name = readdirSync(journals).find((file) => file.endsWith(".journal"));
+  assert.ok(name, "no journal");
+  const path = join(journals, name);
+  const bytes = readFileSync(path);
+  const pending = journalRecords(bytes).find((record) => record.text.includes('"t":"pending"'));
+  assert.ok(pending, "no pending record");
+  bytes.writeUInt32LE(0, pending.at);
+  writeFileSync(path, bytes);
+}
+
+/** The one crash capture of `name`, and the kinds of its target effects. */
+async function endedCapture(dir: string, name: string): Promise<{ capture: Capture; kinds: string[] }> {
+  const found = (await crashCaptures(dir)).filter(({ capture }) => capture.target.name.startsWith(name));
+  assert.equal(found.length, 1, `crash captures of ${name}`);
+  const { capture, text } = found[0]!;
+  assertNoEmail(text, "the crash capture");
+  return { capture, kinds: capture.target.effects.map((effect) => effect.kind) };
+}
+
+/** The unchanged app ends at the end of the recording as the crash, and
+ * `keep` keeps the capture. */
+function assertEndsAtRecordingEnd(dir: string, id: string, seeded: boolean): void {
+  const found = fixVerdict(dir, id);
+  assert.deepEqual([found.verdict, found.seeded], ["still_fails", seeded], found.detail);
+  assert.match(found.detail, /the recording of the target ends before/);
+  const kept = reproit(dir, "keep", id, "--no-sandbox");
+  assert.equal(kept.status, 0, kept.out);
+}
+
+function endApp(env: Record<string, string>): App {
+  return { dir: project("customers-end.ts", ["mongodb"]), fixture: "customers-end.ts", env };
+}
+
+void test("a crash target that holds no MongoDB call ends at the end of its recording", { skip: CLI_SEEDED_SKIP, timeout: TEST_MS }, async () => {
+  const silent = await silentServer();
+  const app = endApp({ MONGO_URL: `mongodb://127.0.0.1:${silent.port}/?directConnection=true` });
+  const waiting = async (port: number, requests: AbortController): Promise<void> => {
+    send(port, "/customers/new/ada", requests);
+    await pause(300);
+  };
+  const release = async (): Promise<void> => {
+    await silent.close();
+    cutAtPending(app.dir);
+  };
+  await recordCrash(app, waiting, release);
+  const { capture, kinds } = await endedCapture(app.dir, "GET /customers/new/");
+  assert.ok(kinds.includes("random") && !kinds.includes("database"), kinds.join(", "));
+  // Strict replay leaves the insert to seeded replay, which has no MongoDB.
+  assertEndsAtRecordingEnd(app.dir, capture.id, true);
+});
+
+void test("a memory pressure capture that holds no MongoDB call ends at the end of its recording", { skip: CLI_SEEDED_SKIP, timeout: TEST_MS }, async () => {
+  const silent = await silentServer();
+  const dir = project("customers-end.ts", ["mongodb"]);
+  const group = join(dir, "cgroup");
+  mkdirSync(group);
+  // A limit that replay of the request stays far below.
+  writeFileSync(join(group, "memory.max"), `${8 * 1024 ** 3}\n`);
+  writeFileSync(join(group, "memory.current"), "100\n");
+  const env = { MONGO_URL: `mongodb://127.0.0.1:${silent.port}/?directConnection=true`, REPROIT_MEMORY_CGROUP: group };
+  const app = { dir, fixture: "customers-end.ts", env };
+  const requests = new AbortController();
+  const { child, port } = await startApp(app, journalKey);
+  try {
+    send(port, "/customers/new/ada", requests);
+    const pressure = async (): Promise<true | undefined> => ((await crashCaptures(dir)).length > 0 ? true : undefined);
+    await until("the memory pressure capture", pressure);
+  } finally {
+    requests.abort();
+    await killApp(child, "SIGKILL");
+    await silent.close();
+  }
+  const { capture, kinds } = await endedCapture(dir, "GET /customers/new/");
+  assert.match(JSON.stringify(capture.crash), /memory_pressure/);
+  assert.ok(kinds.includes("random") && !kinds.includes("database"), kinds.join(", "));
+  assertEndsAtRecordingEnd(dir, capture.id, true);
+});
+
+void test("a crash target that ends before a call that the prefix holds ends there", { timeout: TEST_MS }, async () => {
+  // A partner that answers the first call and never the next ones.
+  let calls = 0;
+  const partner = createHttpServer((_request, response) => {
+    calls += 1;
+    if (calls === 1) response.writeHead(200).end();
+  });
+  await new Promise<void>((resolve) => partner.listen(0, "127.0.0.1", resolve));
+  const address = partner.address();
+  const url = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}/status/200`;
+  const app = endApp({ PARTNER_URL: url, MONGO_URL: "mongodb://127.0.0.1:9/" });
+  const waiting = async (port: number, requests: AbortController): Promise<void> => {
+    const first = await fetch(`http://127.0.0.1:${port}/partner/check`, { signal: AbortSignal.timeout(WAIT_MS) });
+    assert.equal(first.status, 200);
+    send(port, "/partner/check", requests);
+    await until("the partner call waits", () => Promise.resolve(calls >= 2 ? true : undefined));
+  };
+  const release = async (): Promise<void> => {
+    partner.closeAllConnections();
+    await new Promise((resolve) => partner.close(resolve));
+    cutAtPending(app.dir);
+  };
+  await recordCrash(app, waiting, release);
+  const { capture, kinds } = await endedCapture(app.dir, "GET /partner/check");
+  assert.ok(kinds.includes("clock") && !kinds.includes("http"), kinds.join(", "));
+  // Trial 26: the prefix holds the same call, which replay named as made
+  // once more.
+  const held = capture.prefix.some((op) => op.effects.some((effect) => effect.call.url === url));
+  assert.ok(held, JSON.stringify(capture.prefix));
+  assertEndsAtRecordingEnd(app.dir, capture.id, false);
 });
