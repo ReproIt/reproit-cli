@@ -6,19 +6,26 @@
 // in the working directory, so replay of the same source runs the new code.
 // The /pooled routes share a pool of one client: while GET
 // /pooled/by-email/:email holds it on the locked table, GET /pooled/count
-// waits for the pool.
+// waits for the pool. As pino-http does, a log line ends each response after
+// the SDK ended its operation, and reads the clock then (trial 21).
 import "../../src/register.ts";
 import * as reproit from "../../src/index.ts";
 import express from "express";
 import { existsSync } from "node:fs";
 import pg from "pg";
+import pino from "pino";
 
 const SQL = "SELECT id FROM customers WHERE email = $1";
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
 const small = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
 
+const log = pino();
 const app = express();
 app.use(reproit.express());
+app.use((_req, res, next) => {
+  res.on("finish", () => log.info({ status: res.statusCode }, "request completed"));
+  next();
+});
 app.get("/ready", (_req, res) => {
   res.send("ready");
 });
@@ -42,4 +49,5 @@ app.get("/pooled/count", async (_req, res) => {
   const { rows } = await small.query<{ count: string }>("SELECT count(*) FROM customers");
   res.send(rows[0]?.count ?? "none");
 });
+log.info("starting");
 app.listen(Number(process.env.PORT ?? "0"), "127.0.0.1");

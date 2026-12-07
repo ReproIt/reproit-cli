@@ -23,6 +23,10 @@ pub struct Matcher {
     /// The target of a crash capture, and the time to the crash that its new
     /// timers have not spent yet: at first the longest wait of a pending call.
     pending: Option<(OperationId, u64)>,
+    /// The target of a crash capture, and the latest recorded value of each
+    /// clock. A fix runs past the crash, where nothing was recorded, so a
+    /// new clock read there repeats the latest value (decision 255).
+    crash_clocks: Option<(OperationId, Vec<(Call, Value)>)>,
 }
 
 struct Slot {
@@ -46,11 +50,19 @@ impl Matcher {
         let operations = capture.operations().map(slots).collect();
         let others = capture.operations().filter(|op| op.id != capture.target.id);
         let names = others.map(|op| (op.id.clone(), op.name.clone())).collect();
+        let mut clocks: Vec<(Call, Value)> = Vec::new();
+        let effects = capture.operations().flat_map(|op| &op.effects);
+        for effect in effects.filter(|e| e.kind() == EffectKind::Clock) {
+            clocks.retain(|(call, _)| *call != effect.call);
+            clocks.push((effect.call.clone(), effect.result.clone()));
+        }
+        let crash_clocks = (capture.crash.is_some()).then(|| (capture.target.id.clone(), clocks));
         Matcher {
             operations,
             names,
             seeded: false,
             pending: (capture.pending_wait_ms()).map(|ms| (capture.target.id.clone(), ms)),
+            crash_clocks,
         }
     }
 
@@ -84,6 +96,7 @@ impl Matcher {
             format!("{summary} in operation {operation}, which the capture does not contain")
         })?;
         let (kind, key) = (call.kind(), call.key());
+        let crash_target = (self.crash_clocks.as_ref()).is_some_and(|(id, _)| id == operation);
         // A timer's key is its kind only, so it also needs the same delay: a
         // driver's idle timer (pg's pool) must not take the app's timer.
         let same = |s: &Slot| kind != EffectKind::Timer || s.effect.call == *call;
@@ -131,11 +144,18 @@ impl Matcher {
                 };
                 Ok((u32::MAX, result))
             }
-            None if kind == EffectKind::Clock && self.seeded => {
+            None if kind == EffectKind::Clock && (self.seeded || crash_target) => {
                 let same = slots.iter().filter(|s| s.effect.call == *call);
                 let latest = same.clone().rfind(|s| s.used).or(same.clone().next());
-                let latest = latest.ok_or_else(|| call.summary())?;
-                Ok((u32::MAX, latest.effect.result.clone()))
+                let in_capture = || {
+                    let clocks = self.crash_clocks.iter().flat_map(|(_, clocks)| clocks);
+                    clocks
+                        .filter(|(c, _)| c == call)
+                        .map(|(_, value)| value)
+                        .next()
+                };
+                let latest = latest.map(|s| &s.effect.result).or_else(in_capture);
+                Ok((u32::MAX, latest.ok_or_else(|| call.summary())?.clone()))
             }
             // The environment belongs to the process: a read that its
             // operation did not record takes the value that the capture
@@ -385,6 +405,46 @@ mod tests {
             "env PAYMENTS_URL"
         );
         assert!(seeded.answer(&target, &env("DATABASE_URL")).is_ok());
+    }
+
+    /// Trial 21: a fix of a crash runs past the crash, and Fastify and pino
+    /// read the clock when the response ends. The target repeats its latest
+    /// clock value, or the latest of the capture. Others still diverge.
+    #[test]
+    fn a_crash_target_repeats_the_latest_clock_value() {
+        let clock = |source: &str| Call::Clock {
+            source: source.into(),
+        };
+        let effects = vec![Effect::new(0, clock("monotonic"), json!({"ok": 1}))];
+        let mut capture = capture_with(http_input("GET", "/", Value::Null), effects, Value::Null);
+        let wall = Effect::new(0, clock("wall"), json!({"ok": 7}));
+        capture.startup.effects.push(wall);
+        let target = capture.target.id.clone();
+        let startup = capture.startup.id.clone();
+        let extra = |capture: &Capture| {
+            let mut matcher = Matcher::new(capture);
+            let first = matcher.answer(&target, &clock("monotonic")).map(|a| a.1);
+            assert_eq!(first, Ok(json!({"ok": 1})));
+            let more = matcher.answer(&target, &clock("monotonic")).map(|a| a.1);
+            let wall = matcher.answer(&target, &clock("wall")).map(|a| a.1);
+            let _ = matcher.answer(&startup, &clock("wall"));
+            (
+                more,
+                wall,
+                matcher.answer(&startup, &clock("wall")).is_err(),
+            )
+        };
+        let (more, wall, _) = extra(&capture);
+        assert!(more.is_err() && wall.is_err(), "not a crash: strict");
+        capture.crash = Some(reproit_record::Crash {
+            source: reproit_record::CrashSource::Crashed,
+            kind: reproit_record::CrashKind::Unknown,
+            memory_limit_bytes: None,
+            peak_memory_bytes: None,
+        });
+        let (more, wall, startup_diverges) = extra(&capture);
+        assert_eq!((more, wall), (Ok(json!({"ok": 1})), Ok(json!({"ok": 7}))));
+        assert!(startup_diverges, "only the target");
     }
 
     #[test]

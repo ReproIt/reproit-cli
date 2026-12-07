@@ -719,3 +719,42 @@ fn only_a_call_in_flight_at_the_tick_gets_a_pending_record() {
     recorder.settled(slow);
     assert!(recorder.in_flight.lock().unwrap().calls.is_empty());
 }
+
+/// Trial 21: Fastify logs `request completed` after the response, and the
+/// log line reads the clock. The Node.js SDK keeps that effect in the
+/// finished operation, so the reader keeps it too, also for the startup
+/// (decision 255). An effect of an operation that the journal never began
+/// is dropped.
+#[test]
+fn an_effect_after_the_end_record_stays_in_its_operation() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = sample(dir.path());
+    let clock = |operation: &str, ms: u64| Record::Effect {
+        id: id(operation),
+        call: Call::Clock {
+            source: "wall".into(),
+        },
+        result: json!({ "ok": ms }),
+    };
+    for (operation, ms) in [("h0", 7), ("startup", 8), ("h9", 9)] {
+        write(&journal, &clock(operation, ms));
+    }
+    let recovered = read(&contents(&only_file(dir.path())), Some(&key())).unwrap();
+    let h0 = &recovered.finished.ops[0].0;
+    assert_eq!(h0.id.as_str(), "h0");
+    let results = |op: &Operation| {
+        op.effects
+            .iter()
+            .map(|e| e.result.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(results(h0), [json!({"ok": 7})]);
+    assert_eq!(
+        results(recovered.startup.as_ref().unwrap()),
+        [json!({"ok": 8})]
+    );
+    assert_eq!(recovered.unfinished[0].operation.effects.len(), 1);
+    let recorder = recorder(&dir.path().join("r"));
+    let captures = crash_captures(recovered, CrashSource::Crashed, None, None, &recorder);
+    assert_eq!(captures[0].prefix[0].effects[0].seq, 0);
+}

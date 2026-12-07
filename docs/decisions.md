@@ -6424,6 +6424,60 @@ for each.
       SDK, `test/prefix.test.ts` now expects `fixed` after its
       `still_fails`, and `test/prefix-masked.test.ts` shows the same with
       `pg`, `mysql2`, and `fetch`.
+255. **A crash capture keeps the effects after the end of an operation,
+    and a fixed crash target can read the clock (trial 21).** In trial 21 (Fastify, Postgres, Redis, pino) a request
+    waited on a locked table, and the app container was killed with
+    SIGKILL. The next start uploaded a `crashed:unknown` capture. `fix` and
+    `keep` on it gave `diverged` at `h0 (GET /health): clock wall`, also at
+    the captured source revision.
+    - **Root cause.** Fastify logs `request completed` after the onResponse
+      hooks, so after the SDK ended the operation. pino stamps the line with
+      `Date.now()`, which the operation still records. The Node.js SDK keeps
+      such an effect in the finished operation, because the buffer holds
+      the operation's effects until a capture encodes them. So every
+      capture of the live process had the clock read. The journal has the
+      effect record too, after the end record, but the reader dropped each
+      effect of an operation that was not open. Each health check in the
+      prefix of the crash capture then had one clock read less than replay
+      asked for. Express with pino-http, or any `finish` listener that logs,
+      does the same. The Rust SDK ends the operation after the response
+      body, and its engine drops a later effect in both paths, so its
+      captures and crash captures agree.
+    - **Fix of the prefix.** The journal reader puts an effect record that
+      comes after the end record into its finished operation: the startup,
+      or one in the prefix ring. The walk that makes sealed crash objects
+      keeps the record with its operation in the same way. So a crash
+      capture holds what a capture of the live process holds. A pending
+      record after the end stays ignored. An effect of an operation that
+      left the ring, or that the journal never began, is dropped.
+    - **The fixed target.** The tests found a second divergence. The
+      target of a crash ended at the crash, so its recording has no clock
+      read after that point. A fix that answers, for example with a query
+      timeout, runs on: Fastify reads `performance.now()` for the response
+      time, and pino stamps the log line. Each new read diverged, with
+      Express and with Fastify. Seeded replay already repeats the latest
+      clock value for a new read. Now the target of a crash does the same:
+      a new clock read repeats the latest recorded value of that clock in
+      the target, else the latest in the capture. So the clock stands still
+      after the crash. New timers keep the rule of decision 240. Other
+      operations, and captures that are not crashes, still diverge on a
+      new clock read.
+    - **Tests.** `sdk-ts/test/crash-pending.test.ts` runs the trial 20 test
+      with Express and with a new Fastify fixture. Both log with pino at
+      startup and after each response, and both run `fix`, `keep`, and
+      `check` from a crash capture and from a sealed crash object. The
+      Rust test `crates/sdk/tests/crash_pending.rs` adds `tracing`, a
+      `TraceLayer`, clock reads at startup and in GET /health, and a sealed
+      crash object. Engine unit tests cover the reader, the sealed walk,
+      and the matcher. Before the fix, the Express test failed at the
+      missing clock read of GET /ready and at `fixed` (`diverged`, `clock
+      wall`). The Fastify test gave `diverged` (`clock monotonic`).
+    - **Not done.** Fastify reads the clock and `Math.random` once for each
+      route that it adds at startup (avvio times each plugin). In trial 21
+      the kept checks diverged at `startup: clock wall` while two test
+      routes were in the source, and passed when they were removed. A fix
+      that adds a route still diverges in the startup. Strict replay keeps
+      a new clock or random read as a divergence.
 256. **A start with capture off fails when the project asks for capture
     (trial 21).** Trial 21 deployed a container with an invalid
     `REPROIT_REDACT_KEY`. The app stayed healthy, reported

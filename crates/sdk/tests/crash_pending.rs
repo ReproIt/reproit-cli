@@ -8,6 +8,10 @@
 //! no capture, and no output of `bugs`, `fix`, `keep`, or `check`, also when
 //! a capture holds it raw and replay stops at a call that sends it.
 //!
+//! Trial 21 (decision 255): the app logs with `tracing` and reads the clock
+//! at startup and in GET /health, and a next start that cannot open the old
+//! journal key makes a sealed crash object, which fixes and keeps the same.
+//!
 //! The test binary is also the app: `app` is an ignored test that runs only
 //! when `REPROIT_MODE` is set. The CLI binary must be built
 //! (`cargo build -p reproit-cli`). Postgres comes from
@@ -29,6 +33,7 @@ use reproit::sqlx::{PgPool, PgPoolOptions, query, query_scalar, raw_sql};
 use reproit_engine::journal::seal::JournalKey;
 use reproit_record::{Capture, decode_capture};
 use sqlx::{Connection, Executor, PgConnection};
+use tracing_subscriber::layer::SubscriberExt as _;
 
 static SEAL: std::sync::LazyLock<(String, String)> =
     std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
@@ -86,6 +91,12 @@ async fn by_email(
     }
 }
 
+/// Reads the clock and logs it, as a health check with a timestamp does.
+async fn health() -> &'static str {
+    tracing::info!(at = ?reproit::time::now(), "health");
+    "ok"
+}
+
 /// Waits in `begin` for the only connection of the pool, which `by_email`
 /// holds while the table is locked.
 async fn count(axum::extract::State(pool): axum::extract::State<PgPool>) -> String {
@@ -105,6 +116,10 @@ fn app() {
         return;
     }
     reproit::init_with_revision("abcdef0");
+    let subscriber = tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_writer(std::io::sink))
+        .with(reproit::log::Layer);
+    tracing::subscriber::set_global_default(subscriber).unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -114,11 +129,13 @@ fn app() {
         let pool = PgPoolOptions::new().max_connections(1);
         let pool = pool.connect(&url).await.unwrap();
         raw_sql(MIGRATION).execute(&pool).await.unwrap();
+        tracing::info!(at = ?reproit::time::now(), "starting");
         let router = Router::new()
-            .route("/health", get(|| async { "ok" }))
+            .route("/health", get(health))
             .route("/customers/by-email/{email}", get(by_email))
             .route("/customers/count", get(count))
             .with_state(pool)
+            .layer(tower_http::trace::TraceLayer::new_for_http())
             .layer(reproit::Layer::new());
         let port: u16 = reproit::env::var("CRASH_APP_PORT")
             .unwrap()
@@ -152,6 +169,9 @@ fn run(command: &mut Command) -> (bool, String) {
     (status.success(), format!("{}{}", text(&out), text(&err)))
 }
 
+/// The tests of this binary run at the same time: each gets its own server name.
+static NEXT_SERVER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// A Postgres database for this test, dropped when the test ends: a new
 /// database on the shared server, or a container.
 enum Server {
@@ -162,7 +182,8 @@ enum Server {
 impl Server {
     fn start() -> Option<(Server, String)> {
         if let Ok(admin) = std::env::var("REPROIT_TEST_POSTGRES_URL") {
-            let database = format!("reproit_crash_{}", std::process::id());
+            let n = NEXT_SERVER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let database = format!("reproit_crash_{}_{n}", std::process::id());
             block_on(async {
                 let mut connection = PgConnection::connect(&admin).await.unwrap();
                 let create = format!("CREATE DATABASE {database}");
@@ -179,7 +200,8 @@ impl Server {
         if !docker {
             return None;
         }
-        let name = format!("reproit-crash-pending-{}", std::process::id());
+        let n = NEXT_SERVER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("reproit-crash-pending-{}-{n}", std::process::id());
         let args = [
             "run",
             "-d",
@@ -298,7 +320,7 @@ fn fetch(port: u16, path: &str) -> String {
     response
 }
 
-fn start_app(dir: &Path, url: &str, port: u16) -> Killed {
+fn start_app(dir: &Path, url: &str, port: u16, journal_key: &str) -> Killed {
     let exe = std::env::current_exe().unwrap();
     let child = Command::new(&exe)
         .args(["--ignored", "--exact", "app", "--nocapture"])
@@ -306,7 +328,7 @@ fn start_app(dir: &Path, url: &str, port: u16) -> Killed {
         .env("REPROIT_MODE", "record")
         .env("REPROIT_CONFIG", dir.join("reproit.toml"))
         .env("REPROIT_REDACT_KEY", REDACT_KEY)
-        .env("REPROIT_JOURNAL_KEY", JOURNAL_KEY)
+        .env("REPROIT_JOURNAL_KEY", journal_key)
         .env("REPROIT_JOURNAL_DIR", dir.join("journal"))
         .env("CRASH_APP_PORT", port.to_string())
         .env("PG_URL", url)
@@ -317,14 +339,27 @@ fn start_app(dir: &Path, url: &str, port: u16) -> Killed {
     Killed(child)
 }
 
-fn captures(dir: &Path) -> Vec<Capture> {
+/// Each stored object opened, with its ID.
+fn stored(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let opener = reproit_engine::sink::seal::Opener::parse(Some(&SEAL.1)).unwrap();
     let entries = std::fs::read_dir(dir.join(".reproit/captures")).into_iter();
     let paths = entries.flatten().map(|entry| entry.unwrap().path());
     let json = paths.filter(|path| path.extension().is_some_and(|ext| ext == "json"));
-    let open = |path| opener.open(&std::fs::read(path).unwrap()).unwrap();
-    json.map(|path| decode_capture(&open(path)).unwrap())
-        .collect()
+    let open = |path: PathBuf| {
+        let id = path.file_stem().unwrap().to_string_lossy().into_owned();
+        (id, opener.open(&std::fs::read(path).unwrap()).unwrap())
+    };
+    json.map(open).collect()
+}
+
+const SEALED: &[u8] = br#"{"sealed_crash":"#;
+
+/// The stored captures. A sealed crash object is not one: only the CLI opens it.
+fn captures(dir: &Path) -> Vec<Capture> {
+    let plain = stored(dir)
+        .into_iter()
+        .filter(|(_, b)| !b.starts_with(SEALED));
+    plain.map(|(_, b)| decode_capture(&b).unwrap()).collect()
 }
 
 /// The text of every record in the journal of the killed process.
@@ -341,10 +376,11 @@ fn journal_text(dir: &Path) -> String {
 }
 
 /// Records the crash: the query waits for the lock, the count waits for the
-/// pool, the app is killed, and the next start makes the captures.
-fn record_crash(dir: &Path, url: &str) -> (Capture, Capture) {
+/// pool, the app is killed, and the next start with `next_key` makes the
+/// captures. Returns when `made` finds them.
+fn record_crash<T>(dir: &Path, url: &str, next_key: &str, made: impl Fn() -> Option<T>) -> T {
     let port = free_port();
-    let mut app = start_app(dir, url, port);
+    let mut app = start_app(dir, url, port, JOURNAL_KEY);
     assert!(fetch(port, "/health").contains("ok"));
     let mut lock = block_on(PgConnection::connect(url)).unwrap();
     block_on(lock.execute("BEGIN; LOCK TABLE customers IN ACCESS EXCLUSIVE MODE")).unwrap();
@@ -366,22 +402,61 @@ fn record_crash(dir: &Path, url: &str) -> (Capture, Capture) {
     let journal = journal_text(dir);
     assert!(journal.contains(r#""t":"pending""#), "{journal}");
     assert!(!journal.contains(EMAIL), "a journal record holds the email");
-    let _next = start_app(dir, url, free_port());
+    let _next = start_app(dir, url, free_port(), next_key);
     let deadline = Instant::now() + DEADLINE;
     loop {
-        let crashes = captures(dir).into_iter().filter(|c| c.crash.is_some());
-        let (mut by_email, mut count) = (None, None);
-        for crash in crashes {
-            match crash.target.name.as_str() {
-                "GET /customers/count" => count = Some(crash),
-                _ => by_email = Some(crash),
-            }
-        }
-        if let (Some(by_email), Some(count)) = (by_email, count) {
-            break (by_email, count);
+        if let Some(found) = made() {
+            break found;
         }
         assert!(Instant::now() < deadline, "no crash captures");
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The crash captures of GET /customers/by-email and GET /customers/count.
+fn both_crashes(dir: &Path) -> Option<(Capture, Capture)> {
+    let crashes = captures(dir).into_iter().filter(|c| c.crash.is_some());
+    let (mut by_email, mut count) = (None, None);
+    for crash in crashes {
+        match crash.target.name.as_str() {
+            "GET /customers/count" => count = Some(crash),
+            _ => by_email = Some(crash),
+        }
+    }
+    by_email.zip(count)
+}
+
+/// A project whose app is this test binary, with its sink key.
+fn project() -> tempfile::TempDir {
+    let project = tempfile::tempdir().unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let start = format!("'{}' --ignored --exact app --nocapture", exe.display());
+    let config = format!(
+        "[app]\nstart = \"{}\"\n\n[sink]\npublic_key = \"{}\"\n",
+        start.replace('\\', "\\\\"),
+        SEAL.0
+    );
+    std::fs::write(project.path().join("reproit.toml"), config).unwrap();
+    project
+}
+
+/// GET /health read the clock in the prefix, and the fix replays it: `fixed`,
+/// then `keep` and `check` pass.
+fn fix_keep_check(dir: &Path, id: &str) {
+    std::fs::write(dir.join("fixed"), "").unwrap();
+    assert_eq!(
+        verdict(dir, &["--json", "fix", id, "--no-sandbox"]),
+        "fixed"
+    );
+    reproit(dir, &["fix", id, "--no-sandbox"]);
+    let (kept, out) = reproit(dir, &["keep", id, "--no-sandbox"]);
+    assert!(kept, "{out}");
+    for args in [
+        &["check", "--no-sandbox"][..],
+        &["--json", "check", "--no-sandbox"],
+    ] {
+        let (checked, out) = reproit(dir, args);
+        assert!(checked, "{out}");
     }
 }
 
@@ -438,17 +513,16 @@ fn a_query_pending_at_a_kill_replays_as_the_crash_and_a_timeout_fixes_it() {
         eprintln!("skipped: no REPROIT_TEST_POSTGRES_URL and no Docker");
         return;
     };
-    let project = tempfile::tempdir().unwrap();
+    let project = project();
     let dir = project.path();
-    let exe = std::env::current_exe().unwrap();
-    let start = format!("'{}' --ignored --exact app --nocapture", exe.display());
-    let config = format!(
-        "[app]\nstart = \"{}\"\n\n[sink]\npublic_key = \"{}\"\n",
-        start.replace('\\', "\\\\"),
-        SEAL.0
+    let (crash, count) = record_crash(dir, &url, JOURNAL_KEY, || both_crashes(dir));
+    let health = crash.prefix.iter().find(|op| op.name == "GET /health");
+    let clock = |e: &reproit_record::Effect| matches!(e.call, reproit_record::Call::Clock { .. });
+    assert!(
+        health.is_some_and(|op| op.effects.iter().any(clock)),
+        "{:?}",
+        crash.prefix
     );
-    std::fs::write(dir.join("reproit.toml"), config).unwrap();
-    let (crash, count) = record_crash(dir, &url);
     let text = serde_json::to_string(&(&crash, &count)).unwrap();
     assert!(!text.contains(EMAIL), "a capture holds the email: {text}");
     let (call, waited) = pending(&crash);
@@ -491,16 +565,28 @@ fn a_query_pending_at_a_kill_replays_as_the_crash_and_a_timeout_fixes_it() {
         }
         std::fs::remove_file(dir.join(format!("reproit/kept/{old}.json"))).unwrap();
     }
-    std::fs::write(dir.join("fixed"), "").unwrap();
-    assert_eq!(fix(&id), "fixed");
-    reproit(dir, &["fix", &id, "--no-sandbox"]);
-    let (kept, out) = reproit(dir, &["keep", &id, "--no-sandbox"]);
-    assert!(kept, "{out}");
-    for args in [
-        &["check", "--no-sandbox"][..],
-        &["--json", "check", "--no-sandbox"],
-    ] {
-        let (checked, out) = reproit(dir, args);
-        assert!(checked, "{out}");
-    }
+    fix_keep_check(dir, &id);
+}
+
+/// Trial 21: a next start with a new journal key makes a sealed crash object
+/// (decision 176), and the CLI replays its prefix as it does a capture's.
+#[test]
+fn a_sealed_crash_object_replays_its_prefix_and_a_timeout_fixes_it() {
+    let Some((_server, url)) = Server::start() else {
+        eprintln!("skipped: no REPROIT_TEST_POSTGRES_URL and no Docker");
+        return;
+    };
+    let project = project();
+    let dir = project.path();
+    let other = "2".repeat(64);
+    let sealed = || {
+        let objects = stored(dir)
+            .into_iter()
+            .filter(|(_, b)| b.starts_with(SEALED));
+        objects.map(|(id, _)| id).next()
+    };
+    let id = record_crash(dir, &url, &other, sealed);
+    let fix = verdict(dir, &["--json", "fix", &id, "--no-sandbox"]);
+    assert_eq!(fix, "still_fails");
+    fix_keep_check(dir, &id);
 }
