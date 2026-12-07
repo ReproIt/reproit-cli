@@ -21,9 +21,8 @@ const ALIVE_EVERY: Duration = Duration::from_millis(100);
 
 pub fn retry_interval(setting: Option<&str>) -> Duration {
     let valid = |every: &Duration| (SHORTEST_RETRY..=DISK_RETRY).contains(every);
-    let ms = setting.and_then(|text| text.parse().ok());
-    let given = ms.map(Duration::from_millis).filter(valid);
-    given.unwrap_or(DISK_RETRY)
+    let given = (setting.and_then(|text| text.parse().ok())).map(Duration::from_millis);
+    given.filter(valid).unwrap_or(DISK_RETRY)
 }
 
 /// The directory that could not be written, while writing is stopped.
@@ -147,12 +146,8 @@ impl Recorder {
             unsampled: false,
         });
         for effect in &op.effects {
-            let Some(json) = journal::effect_json(id, &effect.call, &effect.result) else {
-                continue;
-            };
-            if let Some(redacted) = self.redacted_effect(&json, &effect.call) {
-                journal.write_record(&redacted, &self.redactor().journal_subjects(&redacted));
-            }
+            let json = journal::effect_json(id, &effect.call, &effect.result);
+            self.write_effect(journal, json.as_deref(), &effect.call);
         }
         write(Record::End {
             id: id.clone(),

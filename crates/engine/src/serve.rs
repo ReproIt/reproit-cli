@@ -144,10 +144,7 @@ pub fn write_frame<T: Serialize>(stream: &mut impl Write, message: &T) -> Result
     let len = text.len();
     let length = u32::try_from(len).ok().filter(|_| len <= FRAME_BYTES);
     let length = length.ok_or(ServeError::FrameTooLarge(len))?;
-    let mut frame = Vec::with_capacity(4 + len);
-    frame.extend_from_slice(&length.to_be_bytes());
-    frame.extend_from_slice(text.as_bytes());
-    stream.write_all(&frame)?;
+    stream.write_all(&[&length.to_be_bytes()[..], text.as_bytes()].concat())?;
     Ok(stream.flush()?)
 }
 
@@ -165,9 +162,8 @@ pub fn read_frame<T: DeserializeOwned>(stream: &mut impl Read) -> Result<Option<
     }
     let mut body = vec![0_u8; length];
     stream.read_exact(&mut body)?;
-    serde_json::from_slice(&body)
-        .map(Some)
-        .map_err(|error| ServeError::Message(error.to_string()))
+    let message = serde_json::from_slice(&body).map_err(|e| ServeError::Message(e.to_string()))?;
+    Ok(Some(message))
 }
 
 /// The CLI side: serves effects from a matcher and drives operations.
@@ -249,9 +245,8 @@ pub struct Divergence {
 impl Divergence {
     /// A divergence with no call: the replay stopped for another reason.
     pub fn text(reason: impl Into<String>) -> Divergence {
-        let reason = reason.into();
         Divergence {
-            reason,
+            reason: reason.into(),
             unrecorded: None,
         }
     }

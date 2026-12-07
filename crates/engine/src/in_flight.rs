@@ -15,10 +15,7 @@ use crate::journal;
 /// Calls in flight at most. A call beyond it gets no pending record.
 const IN_FLIGHT_CALLS: usize = 4096;
 
-#[derive(Default)]
-pub(crate) struct InFlight {
-    pub(crate) calls: HashMap<u64, Started>,
-}
+pub(crate) type InFlight = HashMap<u64, Started>;
 
 pub(crate) struct Started {
     operation: OperationId,
@@ -44,10 +41,10 @@ impl Recorder {
             written: false,
         };
         let mut in_flight = self.in_flight.lock().ok()?;
-        if in_flight.calls.len() >= IN_FLIGHT_CALLS {
+        if in_flight.len() >= IN_FLIGHT_CALLS {
             return None;
         }
-        in_flight.calls.insert(ticket, started);
+        in_flight.insert(ticket, started);
         Some(ticket)
     }
 
@@ -55,27 +52,20 @@ impl Recorder {
     /// orders it after a pending record that a tick writes at the same time.
     pub fn settled(&self, ticket: u64) {
         if let Ok(mut in_flight) = self.in_flight.lock() {
-            in_flight.calls.remove(&ticket);
+            in_flight.remove(&ticket);
         }
     }
 
     /// The disk thread: writes the pending record of each call in flight
     /// that has none yet.
     pub(crate) fn write_pending(&self) {
-        let Some(journal) = self.journal() else {
-            return;
-        };
-        let Ok(mut in_flight) = self.in_flight.lock() else {
-            return;
-        };
-        for started in in_flight.calls.values_mut().filter(|s| !s.written) {
-            started.written = true;
-            let json = journal::pending_json(&started.operation, &started.call, started.at_ms);
-            let json = json
-                .as_deref()
-                .and_then(|j| self.redacted_effect(j, &started.call));
-            if let Some(json) = json {
-                journal.write_record(&json, &self.redactor().journal_subjects(&json));
+        if let Some(journal) = self.journal()
+            && let Ok(mut in_flight) = self.in_flight.lock()
+        {
+            for started in in_flight.values_mut().filter(|s| !s.written) {
+                started.written = true;
+                let json = journal::pending_json(&started.operation, &started.call, started.at_ms);
+                self.write_effect(journal, json.as_deref(), &started.call);
             }
         }
     }
