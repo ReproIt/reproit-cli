@@ -39,10 +39,8 @@ impl Plan {
         }
         // A lock or statement timeout ended the read before it read a row,
         // as the held lock of a pending call does (decision 240).
-        if matches!(
-            seeded.result["error"]["code"].as_str(),
-            Some("55P03" | "57014")
-        ) {
+        let code = seeded.result["error"]["code"].as_str();
+        if matches!(code, Some("55P03" | "57014")) {
             return None;
         }
         if reach::matches_no_row(schema, sql, params, self.system) {

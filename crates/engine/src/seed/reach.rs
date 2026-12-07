@@ -224,9 +224,7 @@ pub(super) fn places(capture: &Capture) -> BTreeMap<String, String> {
     let children = capture.children.iter();
     let children = children.map(|op| (op, format!("the child operation {}", name(op))));
     let startup = [(&capture.startup, "the startup".to_owned())].into_iter();
-    let all = startup
-        .chain(prefix)
-        .chain([(&capture.target, target)])
-        .chain(children);
+    let head = startup.chain(prefix).chain([(&capture.target, target)]);
+    let all = head.chain(children);
     all.map(|(op, text)| (op.id.to_string(), text)).collect()
 }

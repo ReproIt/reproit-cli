@@ -82,10 +82,8 @@ impl Matcher {
                 slot.used = true;
                 // A call pending at the crash never answers (decision 240).
                 let pending = slot.effect.pending_ms.map(|_| json!({"pending": true}));
-                Ok((
-                    slot.effect.seq,
-                    pending.unwrap_or_else(|| slot.effect.result.clone()),
-                ))
+                let result = pending.unwrap_or_else(|| slot.effect.result.clone());
+                Ok((slot.effect.seq, result))
             }
             // A timer is recorded when it fires. A timer with no recording was
             // cleared before it fired, so in replay it never fires. In the
