@@ -26,7 +26,9 @@ pub(super) const MATCHES_PER_TEXT: usize = 256;
 const LOCAL_BYTES: usize = 64;
 const DOMAIN_BYTES: usize = 253;
 /// The last label of a file name, which `icon@2x.png` has.
-const FILE_EXTENSIONS: &str = "png jpg jpeg gif svg webp ico js mjs css map json html";
+const FILE_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "js", "mjs", "css", "map", "json", "html",
+];
 /// The domain of an email mask. `.invalid` is reserved, so no person has it.
 const MASK_DOMAIN: &str = "redacted.invalid";
 
@@ -256,9 +258,7 @@ fn email(bytes: &[u8], at: usize, kind: Kind, mode: Mode) -> Option<Found> {
     let encoded = kind == Kind::EncodedEmail;
     // In a query, `+` is a space and `%` starts an escape.
     let local = |b: u8| {
-        b.is_ascii_alphanumeric()
-            || matches!(b, b'.' | b'_' | b'-')
-            || (!encoded && matches!(b, b'%' | b'+'))
+        b.is_ascii_alphanumeric() || b"._-".contains(&b) || (!encoded && b"%+".contains(&b))
     };
     // A loose scan can see an escape such as `\n` as part of the local part.
     let limit = LOCAL_BYTES + if mode == Mode::Strict { 0 } else { 8 };
@@ -287,21 +287,26 @@ fn email(bytes: &[u8], at: usize, kind: Kind, mode: Mode) -> Option<Found> {
 /// Domains reserved for tests and examples (RFC 2606 and RFC 6761). The
 /// `keep` scan accepts an address there as test data. Redaction masks it,
 /// because tests and staging give such addresses to people (trial 20).
-const RESERVED_DOMAINS: &str = ".test .example .invalid .localhost .example.com .example.net \
-    .example.org";
+const RESERVED_DOMAINS: &[&str] = &[
+    ".test",
+    ".example",
+    ".invalid",
+    ".localhost",
+    ".example.com",
+    ".example.net",
+    ".example.org",
+];
 
 pub fn is_reserved_domain(domain: &str) -> bool {
     let domain = format!(".{}", domain.to_ascii_lowercase());
-    let reserved = |end: &str| domain.ends_with(end);
-    RESERVED_DOMAINS.split_whitespace().any(reserved)
+    RESERVED_DOMAINS.iter().any(|end| domain.ends_with(end))
 }
 
 fn valid_domain(domain: &str) -> bool {
     let Some((_, last)) = domain.rsplit_once('.') else {
         return false;
     };
-    let extension = |e: &str| e.eq_ignore_ascii_case(last);
-    let file = FILE_EXTENSIONS.split_whitespace().any(extension);
+    let file = FILE_EXTENSIONS.iter().any(|e| e.eq_ignore_ascii_case(last));
     let alphabetic = last.len() >= 2 && last.bytes().all(|b| b.is_ascii_alphabetic());
     alphabetic && !file && domain.split('.').all(|label| !label.is_empty())
 }

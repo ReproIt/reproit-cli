@@ -389,10 +389,8 @@ impl Journaled {
 
     fn learn(&mut self, redactor: &Redactor, secrets: &Secrets, from_env: bool) {
         // Masks with a key per process name no subject (as in `redact`).
-        let subjects = secrets
-            .subjects
-            .iter()
-            .filter(|_| redactor.key_id.is_some());
+        let keyed = redactor.key_id.is_some();
+        let subjects = secrets.subjects.iter().filter(|_| keyed);
         for subject in subjects.filter_map(|hex| subject_bytes(hex.as_bytes())) {
             if !self.subjects.insert(subject) {
                 continue;
