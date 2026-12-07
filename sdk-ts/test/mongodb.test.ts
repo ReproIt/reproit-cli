@@ -289,7 +289,11 @@ void test("mongodb: a session pool and a new env read on the fixed path", { skip
       const fixed = run(long.dir, "fix", long.failure.id, "--answer", call.call_key, answer);
       assert.match(fixed.out, /fixed \(seeded, 1 answered call: POST (http:\/\/)?127\.0\.0\.1:\d+\/enrich/, fixed.out);
       // The first request of a process came before any read of ENRICH_URL:
-      // the CLI asks for its value, then for the enrichment call.
+      // the CLI asks for its value, then for the enrichment call. As a user
+      // does, replay the bug on the code that has it first: a fix stands
+      // only after a replay of the same capture still failed (decision 259).
+      const bug = run(first.dir, "fix", "--json", first.failure.id);
+      assert.equal(bug.verdict?.verdict, "still_fails", bug.out);
       startWith(first.dir, first.app, "fixed");
       const shown = run(first.dir, "fix", first.failure.id);
       assert.match(shown.out, /diverged \(seeded\): env ENRICH_URL/, shown.out);
