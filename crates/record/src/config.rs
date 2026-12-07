@@ -376,6 +376,18 @@ pub struct Redact {
     /// Routes (`POST /files`) whose request bodies default masking leaves
     /// raw: a text body has no path, and a mask changes its length.
     pub keep_bodies: Vec<String>,
+    /// What the SDKs do with the lines of the app's own loggers (decision 257).
+    pub app_logs: AppLogs,
+}
+
+/// `[redact] app_logs`: `mask` (the default) masks personal data and secrets
+/// in the lines that the app's loggers write. `raw` writes them as they are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppLogs {
+    #[default]
+    Mask,
+    Raw,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]

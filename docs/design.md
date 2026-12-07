@@ -265,6 +265,8 @@ Also in the SDK:
 - `reproit::init!()` embeds the revision. `init` adds it and a `build.rs`.
 - `reproit::log::Layer` makes `tracing::error!` count as a failure. `init`
   adds it, and `serve` warns once when it is missing.
+- `reproit::log::Mask` masks each line of the `tracing` fmt output (see
+  "App logs"). `init` adds it.
 - `reproit::fail(message)` is a soft assertion (see "Capture").
 - `reproit::job::{register, envelope, dispatch, spawn_worker}` give queue
   jobs their own operations.
@@ -287,7 +289,8 @@ One import, `import "@reproit/sdk/register"`, patches:
 - Drivers: `pg`, `mysql2`, `redis`, `ioredis`, `mongodb` (6.19 and later).
 - Secret crypto: `jsonwebtoken`, `bcrypt`, `argon2`.
 - Environment: `process.env`.
-- Error logs: `console.error`, pino, winston.
+- Logs: `console.error`, pino, and winston. An error log is a failure, and
+  each line of pino, winston, and `console` is masked (see "App logs").
 
 Middleware for Express 5 and Fastify captures inbound requests. It must come
 before any body parser.
@@ -709,6 +712,47 @@ keep_bodies = ["POST /files"]
   default, so it is never masked again. A default mask is no subject, so
   `remove --subject` and the 4,096 limit see only the rule masks.
 
+### App logs
+
+The app's own log lines leave the server through the team's log shipper,
+not through Repro It. The SDKs mask them too (decision 257, trial 21).
+
+- **Where.** The log hooks mask each line before the logger writes it.
+  TypeScript: pino (the JSON line of each logger and child logger), winston
+  (the fields and `%s` arguments of each info object, before the formats
+  make the line), and `console.log`, `info`, `warn`, `error`, and `debug`.
+  Rust: `reproit::log::Mask`, a writer for the `tracing` fmt output,
+  `fmt().with_writer(|| reproit::log::Mask(std::io::stdout()))`. `init`
+  adds it after the first `fmt()`, `fmt::Subscriber::builder()`, or
+  `fmt::layer()` with no writer of its own. An app with its own writer
+  wraps it in `Mask`. Other output is not masked: `println!`, `eprintln!`,
+  `process.stdout.write`, and other loggers.
+- **Rules.** The rules that need no whole capture: secret names and person
+  fields by key (a JSON field, or `name=value` and `name: value` in text),
+  `[redact] fields`, emails, phone numbers, SSNs, cards, a word with a
+  known token prefix, the token after `Bearer` or `Basic`, a URL password,
+  and in record mode each secret that the journal knows from a request.
+  Default masking (decision 244) does not apply: a log must stay readable,
+  and most of its words are code.
+- **Masks.** The engine masks with the redactor of record mode, so a log
+  line holds the capture mask of the same value. A support engineer finds
+  the capture from the masked email in a log line. Without a valid
+  `REPROIT_REDACT_KEY` there are no captures, and the masks use a key of the
+  process.
+- **Modes.** Masking runs in record and replay mode, and also when record
+  mode is off because the redaction key is missing or not valid.
+  `REPROIT_MODE=off` turns off the whole SDK, also the masking.
+  `[redact] app_logs = "raw"` turns off only the masking. The default is
+  `mask`.
+- **Form.** A JSON line keeps its key order: only the changed string values
+  are written again. A text line keeps each byte that holds no secret. A
+  line with a hit loses its ANSI colors. A line is never dropped. A line
+  over 1 MiB becomes a notice of its size, and so does a string over
+  256 KiB. A fault in masking writes the line as it is.
+- **Cost.** One scan finds no hit in most lines, and then the line is not
+  parsed. On the DGX a pino line with no hit costs 1.0 us more in
+  Node.js, and a line with an email 6.0 us more (see "Overhead").
+
 ### Sealing
 
 - Every capture is sealed before it is written or uploaded, to
@@ -1034,7 +1078,7 @@ Other keys:
 | `[sink]` | `endpoint`, `region`, `retention_days` |
 | `[record]` | `sample` |
 | `[capture]` | `error_logs`, `journal_mib`, `required` |
-| `[redact]` | `headers`, `keep_env`, `keep`, `keep_bodies` |
+| `[redact]` | `headers`, `keep_env`, `keep`, `keep_bodies`, `app_logs` |
 | `[compare]` | `ignore` |
 | `[check]` | `block` |
 | `[seeded]` | `migrate`, `postgres`, `redis`, `mongodb` |
@@ -1533,6 +1577,15 @@ tools. Every command also has `--json`.
   1.0. `record` may add at most 150 us of CPU per request over `off`: the
   median of the paired round differences, after 5,000 warmup requests,
   where both modes reach their steady state (decision 209).
+- **Log lines:** each change to log masking reports the CPU per log line
+  (decision 257). The DGX, Node.js v24.11.1, a release addon, pino to a
+  stream that drops the bytes, 200,000 lines after 20,000 warmup lines,
+  the median of 3 runs: a line with no hit costs 1.67 us against 0.64 us
+  with no hooks (+1.0 us), and a line with an email 6.72 us against
+  0.69 us (+6.0 us). The engine alone (release, the DGX): 0.81 us for a
+  pino line with no hit, 0.49 us for a fmt text line with no hit, 3.6 us
+  for a pino line with an email, and 6.3 us for a text line with an email,
+  a password, and a phone number.
 - **CPU per request:** each change reports the CPU per request that `record`
   adds over `off`, in both SDKs. A change may add at most 25 us unless a
   decision gives the reason and the owner accepts it.
@@ -1659,6 +1712,9 @@ All limits are explicit and tested at the boundary.
 
 - A name, a street address, or the last four digits of a card in free text
   is masked only by a field rule.
+- An app log line is masked by names and shapes only. A name or an address
+  in the free text of a log line stays, unless the journal knows it from a
+  request. A line that does not go through a hooked logger is not masked.
 - A field rule in JSON text applies by name at any depth, so it can mask
   more than its path. JSON text encoded twice is not read. JSON text over
   256 KiB or 64 levels is masked whole when it holds a rule's key.

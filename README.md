@@ -134,7 +134,9 @@ wrapper with the same name as the raw crate. `init` adds the dependency,
 the clippy ban list reports. Then `cargo clippy` reports each new bypass.
 `init` also adds `reproit::log::Layer` to your `tracing` subscriber. Without
 the layer, `tracing::error!` makes no failure capture, and `reproit::serve`
-prints one warning when it starts.
+prints one warning when it starts. `init` also makes the fmt output write
+through `reproit::log::Mask`, which masks personal data in each log line. If
+the subscriber has its own writer, wrap each writer that it makes in `Mask`.
 
 | Instead of | Use |
 |---|---|
@@ -155,8 +157,13 @@ use tracing_subscriber::prelude::*;
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     reproit::init!();
-    // An error log in a request is a failure capture, also with a 200.
-    tracing_subscriber::fmt().finish().with(reproit::log::Layer).init();
+    // An error log in a request is a failure capture, also with a 200. Mask
+    // masks personal data and secrets in each log line.
+    tracing_subscriber::fmt()
+        .with_writer(|| reproit::log::Mask(std::io::stdout()))
+        .finish()
+        .with(reproit::log::Layer)
+        .init();
     let app = axum::Router::new().route("/", axum::routing::get(|| async { "ok" }));
     let listener = reproit::net::TcpListener::bind("0.0.0.0:8080").await?;
     // It also takes a tokio::net::TcpListener or an address, such as "0.0.0.0:8080".
@@ -343,6 +350,7 @@ retention_days = 30                 # at most 365
 [redact]
 fields = ["$.email", "$.password", "$.token", "$.phone"]
 keep = ["$.title"]                  # left raw; also the column `title`
+app_logs = "mask"                   # "raw" writes your app's log lines unmasked
 [compare]
 ignore = ["$.updated_at", "header:x-request-id"]   # not compared in replay
 [record]
@@ -450,6 +458,19 @@ masked too: names (`first_name`, `customer_name`), addresses
 `[redact] fields` rule for other personal data. `keep` refuses a check
 that still holds an email, a card, a token, or a key, and lists each stored
 field for your review.
+
+**Your app's own logs** leave the server through your log shipper, not
+through Repro It. The SDK masks personal data and secrets in each line that
+pino, winston, `console`, or the Rust `tracing` fmt output (through
+`reproit::log::Mask`) writes: emails, phone numbers, SSNs, cards, known token
+formats, URL passwords, the token after `Bearer`, and the values of secret and
+person fields, also as `name=value` in text. Other text stays, so the log stays
+readable. A masked value has the mask that the captures have, so a log line
+leads to its capture. Lines are masked also when recording is off because the
+redaction key is missing. `[redact] app_logs = "raw"` turns this off, and so
+does `REPROIT_MODE=off`. Other output, such as `println!` or
+`process.stdout.write`, is not masked. A name in free text stays, so keep your
+usual log redaction too.
 
 **Retention and deletion.** A capture expires after `retention_days`. For
 `s3` and `gcs`, `init` sets the bucket lifecycle rule. For `azure` it prints

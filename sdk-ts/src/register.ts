@@ -54,8 +54,13 @@ function start(): void {
     console.error(`reproit: ${(error as Error).message}`);
     process.exit(process.env.REPROIT_MODE === "replay" ? 70 : 78);
   }
-  if (mode === "off") return;
   const require = createRequire(join(process.cwd(), "package.json"));
+  if (mode === "off") {
+    // Record mode is off with no redaction key, but the app's log lines are
+    // still masked. `REPROIT_MODE=off` turns off the whole SDK (decision 257).
+    if (process.env.REPROIT_MODE !== "off") guarded(() => log.install(require, { notes: false, masks: native.masksAppLogs() }));
+    return;
+  }
   time.install();
   rand.install();
   http.install();
@@ -66,7 +71,7 @@ function start(): void {
   crypto.install(require);
   express.install(require);
   // `[capture] error_logs`: both modes read it, so replay counts the same failures.
-  if (native.errorLogs()) log.install(require);
+  log.install(require, { notes: native.errorLogs(), masks: native.masksAppLogs() });
   serve.install();
   // Observes an error that will crash the process, without changing that.
   process.on("uncaughtExceptionMonitor", (error) => {

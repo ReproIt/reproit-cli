@@ -137,7 +137,7 @@ export function install(require: NodeJS.Require): void {
   const realHandle = Router?.handle as Method | undefined;
   const realHandleError = Layer?.handleError as Method | undefined;
   const shape = { "router Router.prototype.handle": realHandle, "router Layer.prototype.handleError": realHandleError };
-  if (!fits(require, "express", shape, false) || !Router || !Layer || !realHandle || !realHandleError) return;
+  if (!fits(require, "express", shape, "Its errors are not noted") || !Router || !Layer || !realHandle || !realHandleError) return;
   Router.handle = function handle(this: unknown, req: unknown, res: unknown, done: unknown): unknown {
     if (typeof done !== "function") return realHandle.call(this, req, res, done);
     return realHandle.call(this, req, res, (error?: unknown) => {

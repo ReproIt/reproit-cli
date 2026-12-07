@@ -547,6 +547,23 @@ pub fn crypto_json_digest(json: String) -> String {
     redactor.crypto_json_digest(&json)
 }
 
+/// Whether the log hooks mask the app's own log lines: `[redact] app_logs`
+/// (decision 257).
+#[napi]
+pub fn masks_app_logs() -> bool {
+    reproit_engine::buffer::rules_redactor().masks_app_logs()
+}
+
+/// One line of the app's own log with personal data and secrets masked, or
+/// null when it needs no change (`Redactor::mask_log`). The masks are those
+/// of the captures. A fault writes the line as it is.
+#[napi]
+pub fn mask_log(line: String) -> Option<String> {
+    let redactor =
+        recorder().map_or_else(reproit_engine::buffer::rules_redactor, Recorder::redactor);
+    std::panic::catch_unwind(AssertUnwindSafe(|| redactor.mask_log(&line))).unwrap_or(None)
+}
+
 /// Record-mode counters, for tests and diagnostics.
 #[napi]
 pub fn stats() -> String {

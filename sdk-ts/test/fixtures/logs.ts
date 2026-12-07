@@ -8,5 +8,6 @@ import { newContext, operations } from "../../src/mode.ts";
 const app = process.argv[2] ?? "";
 const { fromApp } = (await import(pathToFileURL(app).href)) as { fromApp: (work: () => void) => void };
 const context = newContext("h0", "POST /todos/import");
-operations.run(context, () => fromApp(() => console.error("import skipped a todo")));
+const line = process.argv[3] ?? "import skipped a todo";
+operations.run(context, () => fromApp(() => console.error(line)));
 process.stdout.write(`${JSON.stringify(context.logged)}\n`);

@@ -203,7 +203,11 @@ fn setup(
     }
     let tracing = has_dependency(manifest, "tracing-subscriber");
     if tracing && !log_layer::add(copy, manifest, &mut edit)? {
-        notes.push("note: add .with(reproit::log::Layer) to your tracing subscriber".into());
+        notes.push(
+            "note: add .with(reproit::log::Layer) to your tracing subscriber, \
+             and write its fmt output through reproit::log::Mask"
+                .into(),
+        );
     }
     Ok(notes)
 }

@@ -1,10 +1,17 @@
 //! `reproit::log::Layer` in the app's `tracing` subscriber, so an error log
-//! makes a failure capture also when the app answers 200 (decision 235).
+//! makes a failure capture also when the app answers 200 (decision 235), and
+//! `reproit::log::Mask` as the writer of its fmt output, so its log lines are
+//! masked (decision 257).
 
 use super::{CliError, Path, Regex, read_source, rust_files};
 use crate::commands::init::has_feature;
 
 const LAYER: &str = ".with(reproit::log::Layer)";
+const MASK: &str = ".with_writer(|| reproit::log::Mask(std::io::stdout()))";
+/// The fmt builders and layer that get the writer. One with its own writer
+/// keeps it: the README says how to wrap it.
+const FMT_FORMS: &str =
+    r"\bfmt\(\)|\b(fmt::Subscriber|FmtSubscriber)::builder\(\)|\bfmt::layer\(\)";
 /// The starts of the subscriber forms that init edits.
 const FORMS: &str = concat!(
     r"\bregistry\(\)|\bfmt\(\)|\b(fmt::Subscriber|FmtSubscriber)::builder\(\)",
@@ -32,7 +39,8 @@ pub(super) fn add(
         let done = text.contains("reproit::log::Layer");
         let layered = (!done).then(|| with_layer(&text, env_filter)).flatten();
         if done || layered.is_some() {
-            return edit(&rel.to_string_lossy(), layered).map(|()| true);
+            let masked = with_mask(layered.as_deref().unwrap_or(&text));
+            return edit(&rel.to_string_lossy(), masked.or(layered)).map(|()| true);
         }
     }
     Ok(false)
@@ -82,6 +90,21 @@ fn with_layer(text: &str, env_filter: bool) -> Option<String> {
     });
     let (head, tail) = text.split_at(header.map(str::len).sum::<usize>());
     Some(format!("{head}use tracing_subscriber::prelude::*;\n{tail}"))
+}
+
+/// `text` with `MASK` after its first fmt builder or layer, unless the text
+/// has it or the statement sets its own writer.
+fn with_mask(text: &str) -> Option<String> {
+    if text.contains("reproit::log::Mask") {
+        return None;
+    }
+    let found = Regex::new(FMT_FORMS).ok()?.find(text)?;
+    let statement = text[found.end()..].split(';').next().unwrap_or_default();
+    if statement.contains(".with_writer(") {
+        return None;
+    }
+    let at = found.end();
+    Some(format!("{}{MASK}{}", &text[..at], &text[at..]))
 }
 
 #[cfg(test)]
@@ -174,7 +197,7 @@ mod tests {
         );
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("src")).unwrap();
-        let main = "fn main() { fmt().with(reproit::log::Layer).init(); }\n";
+        let main = format!("fn main() {{ fmt(){MASK}.with(reproit::log::Layer).init(); }}\n");
         std::fs::write(dir.path().join("src/main.rs"), main).unwrap();
         let mut edits = Vec::new();
         // A call with no text writes nothing.
@@ -184,5 +207,34 @@ mod tests {
         };
         assert!(add(dir.path(), "", &mut edit).unwrap());
         assert_eq!(edits, Vec::<String>::new());
+    }
+
+    /// Decision 257: the fmt output gets the writer that masks each line, also
+    /// in a file that has the layer from an earlier init.
+    #[test]
+    fn the_fmt_output_gets_the_mask_writer_unless_it_has_its_own() {
+        let layered = with_layer(&main_with("tracing_subscriber::fmt().init();"), false);
+        let out = with_mask(&layered.unwrap()).unwrap();
+        let line =
+            format!("tracing_subscriber::fmt(){MASK}.finish().with(reproit::log::Layer).init();");
+        assert!(out.contains(&line), "{out}");
+        let registry =
+            "fn main() { registry().with(fmt::layer()).with(reproit::log::Layer).init(); }";
+        let out = with_mask(registry).unwrap();
+        assert!(out.contains(&format!(".with(fmt::layer(){MASK})")), "{out}");
+        let own = "fn main() { fmt().with_writer(std::io::stderr).finish().init(); }";
+        assert_eq!(with_mask(own), None);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        let main = "fn main() { fmt().with(reproit::log::Layer).init(); }\n";
+        std::fs::write(dir.path().join("src/main.rs"), main).unwrap();
+        let mut edits = Vec::new();
+        let mut edit = |_: &str, text: Option<String>| {
+            edits.extend(text);
+            Ok(())
+        };
+        assert!(add(dir.path(), "", &mut edit).unwrap());
+        let masked = format!("fn main() {{ fmt(){MASK}.with(reproit::log::Layer).init(); }}\n");
+        assert_eq!(edits, [masked]);
     }
 }

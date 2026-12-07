@@ -6542,6 +6542,96 @@ for each.
       runs. Without the request and with no key, the app runs with its one
       line. `capture_required_reads_the_raw_request` covers the read, and
       the `init` test checks that a new file asks.
+257. **The SDKs mask personal data and secrets in the app's own log lines
+    (trial 21).** The trial 21 app logged an error with pino, and the line
+    held the customer email of a planted bug. The Repro It captures held
+    only its mask, but the app's log went out through the team's log
+    shipper as it was. The trial counted this as a blocker.
+    - **Default on.** Masking is on for every app with the SDK, also an app
+      that upgrades, because the product is privacy first. `[redact]
+      app_logs = "raw"` turns it off (an enum, not a flag, so a later form
+      has a name). `init` writes nothing for it. `REPROIT_MODE=off` turns
+      off the whole SDK, also the masking, as the mode table says.
+    - **Loggers.** The hooks that note error logs (decision 86) also mask,
+      at every level. TypeScript: pino through `asJson` on the logger
+      prototype, so each logger and child logger gives its JSON line to the
+      engine before the stream gets it. winston through `Logger.write`: the
+      fields and the `%s` arguments of the info object, before the formats
+      make the line. `console.log`, `info`, `warn`, `error`, and `debug`:
+      the formatted text, and a masked line is written as one string. A
+      line with no hit keeps its arguments, so it prints as before. Rust:
+      the fmt layer writes each event in one call, so
+      `reproit::log::Mask(writer)` masks each line. A layer cannot change
+      the fmt output, so this is a writer. `init` adds
+      `.with_writer(|| reproit::log::Mask(std::io::stdout()))` after the
+      first `fmt()`, `fmt::Subscriber::builder()`, or `fmt::layer()` with no
+      writer of its own, also in a file that has the layer from an earlier
+      init. `todo-axum` and the README use it. Other output is not masked:
+      `println!`, `process.stdout.write`, bunyan, and others.
+    - **Rules.** One engine function (`Redactor::mask_log`) for both SDKs.
+      A JSON object line gets the secret and person names at any depth,
+      `[redact] fields`, and the shapes (emails, phone numbers, SSNs,
+      cards, and a number under a card number name). Each string, and a
+      text line, also gets `name=value`, `name: value`, and `"name":
+      "value"` pairs with a secret or person name, a word with a known
+      token prefix (the list of the environment rule), a token after
+      `Bearer` or `Basic`, and a URL password. In record mode the secrets
+      that the journal knows from the requests are masked too, so a name
+      that came in `customer_name` is masked in a log line of free text. Default masking (decision 244) and
+      the high-entropy rule do not apply: they mask code words, trace IDs,
+      and hashes, and the log must stay readable.
+    - **Masks.** Record mode masks with the recorder's redactor, so a log
+      line has the capture mask of the same value. A Rust test reads the
+      email mask from the error-log capture and finds it in the app's
+      stderr. Without a valid `REPROIT_REDACT_KEY`, record mode is off
+      (decision 222), the hooks still mask, and the masks use the key of the
+      process. Before decision 257 the TypeScript SDK installed no hook at
+      all then.
+    - **Form.** A JSON line keeps its key order: the engine parses it to
+      find the changed strings, then writes each changed string literal
+      again in the original text. A change of another kind (a card number)
+      writes the parsed value. A text line changes only at the masked
+      ranges. ANSI codes are taken out of a line with a hit, because the
+      fmt output colors put codes between a name and its `=`. A line is
+      never dropped. A line over 1 MiB, or a string over 256 KiB (the limit
+      of the shape scan), becomes a notice of its size, so no text that was
+      not scanned leaves. A panic in masking writes the line as it is, as an
+      SDK fault never changes the app.
+    - **Cost** (the DGX, Node.js v24.11.1, a release addon, pino to a
+      stream that drops the bytes, 200,000 lines after 20,000 warmup lines,
+      the median of 3 runs). A line with no hit: 1.67 us against 0.64 us
+      with no hooks, so +1.0 us. Most of it is the crossing into the addon
+      and the one scan. A line with an email: 6.72 us against 0.69 us, so
+      +6.0 us, for the parse, the HMAC, and the new line. The engine alone
+      (release, the DGX, 200,000 calls): 0.81 us for a pino line with no
+      hit, 0.49 us for a fmt text line with no hit, 3.6 us for a pino line
+      with an email, and 6.3 us for a text line with three hits. A request
+      that writes two clean lines adds about 2 us, within the 25 us of
+      "Overhead". The error-log hooks alone add nothing that the run can
+      tell from no hooks.
+    - **Drift.** A pino without `asJson` or `write`, or a winston without
+      `Logger.write`, is not hooked, and the warning says that its error
+      logs are not noted and its lines are not masked. `fits` takes this
+      text in place of the `io` flag.
+    - **Tests.** Engine: a pino line and a `tracing` text line with an
+      email, a phone number, a card, a token, a password, a URL password,
+      and a person field, in the message and in fields: each is masked,
+      with the capture's mask, the rest of the line stays, and the keys
+      keep their order. Colored lines, lines with no hit, a card number
+      under its name next to a time that passes the Luhn check, a huge
+      line, and `app_logs = "raw"`. Rust SDK: the fmt output through
+      `Mask`, and the error-log capture of the roundtrip app with the same
+      mask in its stderr. CLI: the init edit. TypeScript: pino,
+      winston, and console output are masked and still mark the operation,
+      a line with no hit does not change, record mode off with no key still
+      masks, and `REPROIT_MODE=off` and `app_logs = "raw"` do not.
+    - **A time is no card.** The first run masked a pino `time` in about 1
+      line of 30: a millisecond time passes the Luhn check one time in ten.
+      So a JSON number in a log line is masked only under a card number
+      name. A card number in text is still masked.
+    - **Size** (`node scripts/size.mjs`): core 22,073 to 22,454 lines
+      (+381, the engine `redact/log.rs` and the init edit), Rust SDK 3,232
+      to 3,273 (+41), TypeScript SDK 3,344 to 3,413 (+69).
 259. **One proof of a fix (joins decisions 252 and 254).** Two branches
     merged at the same time. Each added a record that a replay of the old
     code gave `still_fails` before a `fixed` counts. Decision 252 wrote

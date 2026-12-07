@@ -236,6 +236,23 @@ impl Journaled {
         });
     }
 
+    /// For a line of the app's log (decision 257): true when a rule name or
+    /// a person's bare name hits, and each known secret in it with its mask.
+    pub(super) fn log_scan(&self, bytes: &[u8]) -> (bool, Vec<(String, String)>) {
+        let (hits, mut rule) = self.scan(bytes);
+        let mut known = Vec::new();
+        for (_, _, found) in hits {
+            match found {
+                Found::Secret(text) if text.chars().count() >= MIN_SCRUB_CHARS => {
+                    known.extend((self.secrets.get(text)).map(|k| (text.clone(), k.mask.clone())));
+                }
+                Found::Secret(_) => {}
+                _ => rule = true,
+            }
+        }
+        (rule, known)
+    }
+
     /// Only a parse can redact the record: a Node.js body (raw base64)
     /// whose bytes hold a pattern or an escape, or an HTTP body when a field
     /// rule has no key to find.

@@ -143,10 +143,17 @@ async fn check() -> &'static str {
     "looks fine"
 }
 
+/// The email of the error log of `logged`: the app log masks it (decision 257).
+const LOGGED_EMAIL: &str = "jane.doe@corp.io";
+
 /// Catches an error, logs it, and answers 200.
 async fn logged() -> &'static str {
     let _ = reproit::rand::u64();
-    tracing::error!(code = 7, "lookup failed");
+    tracing::error!(
+        code = 7,
+        customer_email = LOGGED_EMAIL,
+        "lookup failed for {LOGGED_EMAIL}"
+    );
     "fallback"
 }
 
@@ -172,12 +179,14 @@ fn app() {
     }
     reproit::init_with_revision("abcdef0");
     // The subscriber of trial 19, then as `reproit init` edits it (decision
-    // 235). It writes to stdout, which the tests drop.
+    // 235). The first writes to stdout, which the tests drop. The second
+    // masks each line and writes it to `app.stderr` (decision 257).
     if std::env::var_os("ROUNDTRIP_NO_LOG_LAYER").is_some() {
         tracing_subscriber::fmt().init();
     } else {
         use tracing_subscriber::prelude::*;
         tracing_subscriber::fmt()
+            .with_writer(|| reproit::log::Mask(std::io::stderr()))
             .finish()
             .with(reproit::log::Layer)
             .init();
@@ -425,7 +434,7 @@ fn record_then_replay() {
         (Label::Failure, "error_log")
     );
     assert!(
-        error.message.starts_with("lookup failed code=7"),
+        error.message.starts_with("lookup failed for redacted-"),
         "{}",
         error.message
     );
@@ -553,6 +562,13 @@ fn an_error_log_fails_with_the_log_layer_and_warns_without_it() {
         let said = std::fs::read_to_string(dir.path().join("app.stderr")).unwrap();
         let warnings = said.matches(warning).count();
         assert_eq!(warnings, usize::from(!layer), "layer {layer}: {said}");
+        if layer {
+            // The log line has the mask that the capture has (decision 257).
+            let error = logged.unwrap().target.outcome.error.as_ref().unwrap();
+            let mask = error.message.split(' ').find(|w| w.ends_with(".invalid"));
+            assert!(said.contains(mask.unwrap()), "{said}");
+            assert!(!said.contains(LOGGED_EMAIL) && said.contains("lookup failed for"));
+        }
     }
 }
 
