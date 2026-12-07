@@ -8,7 +8,7 @@
 
 export { express } from "./middleware/express.ts";
 export { fastify } from "./middleware/fastify.ts";
-export { currentMode as mode, fail } from "./mode.ts";
+export { capturing, currentMode as mode, fail } from "./mode.ts";
 
 import { dispatch, envelope, register, spawnWorker } from "./hooks/task.ts";
 

@@ -259,6 +259,17 @@ export function currentMode(): Mode {
   return mode;
 }
 
+/** Whether this process makes captures now, for a health endpoint: record
+ * mode is on with a public key, the journal is open, and the disk can be
+ * written. It never throws (decision 242). */
+export function capturing(): boolean {
+  try {
+    return mode === "record" && journalWriter !== null && native.capturing();
+  } catch {
+    return false;
+  }
+}
+
 /** The operation of the current async context. Before serving starts, the
  * startup operation; after that, none outside a request or job. */
 export function current(): OpContext | undefined {
