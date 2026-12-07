@@ -176,7 +176,8 @@ fn hash_mask(secret: &str, mac: &[u8]) -> Option<String> {
     }
     let head = argon2_head(secret)?;
     let (salt, hash) = secret[head.len()..].split_once('$')?;
-    (!salt.is_empty() && !hash.is_empty() && is_b64(salt) && is_b64(hash)).then_some(())?;
+    let b64 = |part: &str| !part.is_empty() && part.bytes().all(b64_byte);
+    (b64(salt) && b64(hash)).then_some(())?;
     // `redacted` is 6 whole bytes of base64, so the salt stays canonical.
     let salt = STANDARD_NO_PAD.encode(&mac[..10]);
     let hash = STANDARD_NO_PAD.encode(mac);
@@ -194,13 +195,12 @@ pub(super) fn mask_spans(text: &str) -> Vec<std::ops::Range<usize>> {
             rest.get(range).is_some_and(|part| part.bytes().all(ok))
         };
         let hex = |b: u8| b.is_ascii_hexdigit();
-        let b64 = |b: u8| b.is_ascii_alphanumeric() || b == b'+' || b == b'/';
         let dot = |b: u8| b == b'.';
         let len = if rest.starts_with(MASK_PREFIX) && all(9..41, hex) {
             41
         } else if all(8..21, hex) && all(22..52, hex) && all(21..22, dot) && all(52..53, dot) {
             53
-        } else if all(8..22, b64) && all(23..66, b64) && all(22..23, |b| b == b'$') {
+        } else if all(8..22, b64_byte) && all(23..66, b64_byte) && all(22..23, |b| b == b'$') {
             66
         } else {
             continue;
@@ -247,9 +247,8 @@ fn argon2_head(text: &str) -> Option<&str> {
     (head.len() <= 128 && head.bytes().all(param)).then(|| &text[..=head.len()])
 }
 
-fn is_b64(text: &str) -> bool {
-    text.bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+fn b64_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'+' || b == b'/'
 }
 
 #[cfg(test)]
