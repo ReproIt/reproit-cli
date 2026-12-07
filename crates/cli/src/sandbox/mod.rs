@@ -2,9 +2,8 @@
 //! socket in the replay directory. Each host has its own mechanism, and none
 //! needs privileges.
 
-use std::ffi::OsString;
 use std::path::Path;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 use crate::error::CliError;
 
@@ -22,29 +21,31 @@ use windows::run_helper as platform_helper;
 /// then starts the app.
 pub const HELPER: &str = "__sandbox";
 
-/// The command line that starts `argv` in the sandbox, or without it when
+/// The command that starts `argv` in the sandbox, or without it when
 /// `enabled` is false. `replay_dir` holds the replay socket.
 pub fn command(
     argv: &[String],
     replay_dir: &Path,
     project_root: &Path,
     enabled: bool,
-) -> Result<Vec<OsString>, CliError> {
-    if argv.is_empty() {
+) -> Result<Command, CliError> {
+    let Some((program, program_args)) = argv.split_first() else {
         return Err(CliError::Config("[app] start is empty".into()));
-    }
-    let app = argv.iter().map(OsString::from);
+    };
     if !enabled {
-        return Ok(app.collect());
+        let mut command = Command::new(program);
+        command.args(program_args);
+        return Ok(command);
     }
     if cfg!(not(any(target_os = "macos", target_os = "linux", windows))) {
         let reason = "this operating system has no replay sandbox";
         return Err(CliError::Sandbox(reason.into()));
     }
     let exe = std::env::current_exe().map_err(|e| CliError::Sandbox(e.to_string()))?;
-    let mut line = vec![exe.into_os_string(), HELPER.into(), replay_dir.into()];
-    line.extend([project_root.into(), "--".into()]);
-    Ok(line.into_iter().chain(app).collect())
+    let mut command = Command::new(exe);
+    command.arg(HELPER).arg(replay_dir).arg(project_root);
+    command.arg("--").args(argv);
+    Ok(command)
 }
 
 /// The helper. `args`: the replay directory, the project root, `--`, then
@@ -70,7 +71,7 @@ fn platform_helper(replay_dir: &Path, _: &Path, argv: &[String]) -> ExitCode {
         eprintln!("error: sandbox: {reason}");
         return ExitCode::from(126);
     }
-    let error = std::process::Command::new(&argv[0]).args(&argv[1..]).exec();
+    let error = Command::new(&argv[0]).args(&argv[1..]).exec();
     eprintln!("error: sandbox: cannot start {}: {error}", argv[0]);
     ExitCode::from(127)
 }

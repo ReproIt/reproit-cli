@@ -3,7 +3,7 @@
 //! target over the control channel.
 
 use std::collections::HashSet;
-use std::ffi::OsString;
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::ErrorKind::{TimedOut, WouldBlock};
 use std::path::Path;
@@ -148,9 +148,10 @@ impl Replay<'_> {
         argv.splice(0..0, self.launcher.iter().cloned());
         let sandboxed = sandbox::command(&argv, dir, &self.project.root, self.sandbox)?;
         // The debugger runs outside the sandbox and starts the sandboxed app.
-        let mut wrapped: Vec<OsString> = self.wrapper.iter().map(OsString::from).collect();
-        wrapped.extend(sandboxed);
-        let mut command = Command::new(&wrapped[0]);
+        let mut wrapped: Vec<&OsStr> = self.wrapper.iter().map(OsStr::new).collect();
+        wrapped.push(sandboxed.get_program());
+        wrapped.extend(sandboxed.get_args());
+        let mut command = Command::new(wrapped[0]);
         command.args(&wrapped[1..]).current_dir(&self.project.root);
         // The app sees only what it needs to start. A hooked read returns the
         // recorded mask, and an unhooked read finds no real secret.
