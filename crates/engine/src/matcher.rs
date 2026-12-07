@@ -155,8 +155,7 @@ fn masked_match(recorded: &Effect, live: &Call) -> bool {
         let adopted: Vec<Option<Value>> = pairs.map(|(m, v)| with_recorded_masks(m, v)).collect();
         adopted.iter().any(Option::is_some).then(|| {
             let each = adopted.into_iter().zip(values);
-            each.map(|(a, v)| a.unwrap_or_else(|| v.clone()))
-                .collect::<Vec<_>>()
+            each.map(|(a, v)| a.unwrap_or_else(|| v.clone())).collect()
         })
     };
     let mut rebuilt = live.clone();
@@ -172,9 +171,8 @@ fn masked_match(recorded: &Effect, live: &Call) -> bool {
             let values = live.statement().map(|(_, _, values)| values);
             let params = masks.zip(values).and_then(|(m, v)| list(m, v));
             let sql = adopt_sql(stored, rebuilt);
-            (params.zip(rebuilt.params_mut()))
-                .map(|(params, old)| *old = params)
-                .or(sql)
+            let params = params.zip(rebuilt.params_mut()).map(|(p, old)| *old = p);
+            params.or(sql)
         }
     };
     adopted.is_some() && rebuilt.key() == recorded.call_key
