@@ -121,6 +121,11 @@ impl Recorder {
     pub fn from_environment(revision: &str, runtime: &str, sdk: &str) -> Result<Self, String> {
         // First, so a record mode that stays off prints only its reason.
         let recorder = Recorder::configured(revision, runtime, sdk)?;
+        // Without a seal key record mode runs and captures nothing, which a
+        // required capture refuses (decision 256).
+        if recorder.uploader.seal().is_none() && capture_required() {
+            return Err(format!("{PUBLIC_KEY} is not set in reproit.toml"));
+        }
         if std::env::var_os(PRIVATE_KEY).is_some_and(|key| !key.is_empty()) {
             eprintln!(
                 "reproit: {PRIVATE_KEY} is set, but the app must not hold it: it opens every \
@@ -662,6 +667,29 @@ pub fn shapes(operation: &Operation) -> String {
 /// `REPROIT_CONFIG`, or `reproit.toml` in the working directory.
 fn config_path() -> PathBuf {
     std::env::var("REPROIT_CONFIG").map_or_else(|_| PathBuf::from(config::FILE_NAME), PathBuf::from)
+}
+
+/// The exit code of a start that `[capture] required` stops: `EX_CONFIG`.
+pub const EXIT_CAPTURE_OFF: i32 = 78;
+
+/// Whether `reproit.toml` asks for capture (decision 256). A file that cannot
+/// be read asks for nothing, as with no file.
+fn capture_required() -> bool {
+    let text = std::fs::read_to_string(config_path()).unwrap_or_default();
+    config::capture_required(&text)
+}
+
+/// Why the start must fail, when record mode cannot run for `reason` and
+/// `reproit.toml` asks for capture: a config error that a deploy must see
+/// (decision 256). `None`: record mode stays off and the app runs. The SDK
+/// prints the line after `reproit: ` and exits with `EXIT_CAPTURE_OFF`.
+pub fn required_failure(reason: &str) -> Option<String> {
+    capture_required().then(|| {
+        format!(
+            "[capture] required is set, so the app does not start with capture off: \
+             {reason}. To run without capture, set REPROIT_MODE=off"
+        )
+    })
 }
 
 /// `[capture]`, read once, so replay counts the same failures as record

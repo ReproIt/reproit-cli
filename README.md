@@ -199,6 +199,14 @@ its journal (`REPROIT_JOURNAL_DIR`, default `.reproit/journal/`):
   Kubernetes `emptyDir`), and use a restart policy.
 - **Memory.** On Linux, at 90% of the cgroup memory limit, the SDK uploads
   the requests in flight, before an out-of-memory kill.
+- **Capture required.** `reproit init` writes `[capture] required = true`
+  in `reproit.toml`. Then the app does not start when it cannot capture: no
+  valid `REPROIT_REDACT_KEY`, no revision, no valid `[sink] public_key`, or
+  a config error. It prints one line that starts with `reproit: [capture]
+  required is set` and exits with code 78, so the deploy fails as on any
+  other config error. After the start, a full disk or a sink outage never
+  stops the app. Set `REPROIT_MODE=off` where the app must run without
+  capture, for example in unit tests.
 - **Revision.** Each capture names its git commit. Without it the app runs
   and records nothing. Without `.git`, pass it at build time:
   `docker build --build-arg REPROIT_REVISION=$(git rev-parse HEAD) .`
@@ -251,8 +259,9 @@ its journal (`REPROIT_JOURNAL_DIR`, default `.reproit/journal/`):
 
 ## Monitoring
 
-The app runs on when it cannot capture, so check capture health apart
-from app health. `reproit::capturing()` in Rust and `reproit.capturing()`
+With `[capture] required` (see "Deploy"), a start with capture off fails.
+After the start the app runs on when it cannot capture, so check capture
+health apart from app health. `reproit::capturing()` in Rust and `reproit.capturing()`
 in Node.js return true only when the process makes captures now: record
 mode is on with a valid `REPROIT_REDACT_KEY` and `[sink] public_key`, the
 journal is open, and the disk can be written. A sink outage keeps it true,
@@ -280,6 +289,7 @@ lines in the app log:
 
 | Line starts with | Meaning |
 |---|---|
+| `reproit: [capture] required is set` | The start failed with capture off. The line gives the reason. |
 | `reproit: record mode is off:` | No valid `REPROIT_REDACT_KEY` or revision. Nothing is recorded. |
 | `reproit: [sink] public_key is not set` | No `reproit.toml` or no key in it. Nothing is captured. |
 | `reproit: cannot write the journal` or `the spool` | Disk full. It ends with `can be written again`. |
@@ -324,6 +334,8 @@ keep = ["$.title"]                  # left raw; also the column `title`
 ignore = ["$.updated_at", "header:x-request-id"]   # not compared in replay
 [record]
 sample = 1.0                        # the part of requests to record
+[capture]
+required = true                     # no start with capture off (init)
 ```
 
 Each sink uses the standard credentials of its platform: the AWS chain,

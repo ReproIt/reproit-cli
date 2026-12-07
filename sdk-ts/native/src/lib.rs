@@ -24,7 +24,7 @@ use base64::engine::general_purpose::STANDARD;
 use napi::bindgen_prelude::{AsyncTask, Buffer, Object, ToNapiValue};
 use napi::{Env, Error, Result, Task};
 use napi_derive::napi;
-use reproit_engine::buffer::Recorder;
+use reproit_engine::buffer::{Recorder, required_failure};
 use reproit_engine::redact::crypto_digest as engine_crypto_digest;
 use reproit_engine::serve::{
     ControlClient, ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayClient, ReplayError,
@@ -93,15 +93,15 @@ pub fn init(revision: String, version: String) -> Result<String> {
                 match Recorder::from_environment(&revision, &runtime, &version) {
                     Ok(recorder) => Runtime::Record(Box::new(recorder)),
                     Err(reason) => {
-                        eprintln!("reproit: record mode is off: {reason}");
-                        Runtime::Off
+                        let line = format!("reproit: record mode is off: {reason}");
+                        stay_off(&reason, &line)?
                     }
                 }
             }
-            Ok(other) => {
-                eprintln!("reproit: unknown REPROIT_MODE {other:?}, using off");
-                Runtime::Off
-            }
+            Ok(other) => stay_off(
+                &format!("REPROIT_MODE is {other:?}, not record, replay, or off"),
+                &format!("reproit: unknown REPROIT_MODE {other:?}, using off"),
+            )?,
         };
         let _ = RUNTIME.set(runtime);
         if let Some(recorder) = recorder() {
@@ -118,6 +118,17 @@ pub fn init(revision: String, version: String) -> Result<String> {
         _ => "off",
     }
     .into())
+}
+
+/// Record mode cannot run for `reason`. When `reproit.toml` asks for capture
+/// it throws, and `register` ends the start (decision 256). Otherwise the
+/// app runs with `line` in its log.
+fn stay_off(reason: &str, line: &str) -> Result<Runtime> {
+    if let Some(stop) = required_failure(reason) {
+        return Err(failure(stop));
+    }
+    eprintln!("{line}");
+    Ok(Runtime::Off)
 }
 
 fn recorder() -> Option<&'static Recorder> {

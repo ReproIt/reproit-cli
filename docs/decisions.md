@@ -6058,3 +6058,67 @@ for each.
       "danger-full-access"` and `approval_policy = "never"`, and the user
       Codex config trusts the trial folders. The command and the prompt
       are as the loop requires.
+256. **A start with capture off fails when the project asks for capture
+    (trial 21).** Trial 21 deployed a container with an invalid
+    `REPROIT_REDACT_KEY`. The app stayed healthy, reported
+    `capturing=false`, served requests, and captured nothing. Trial 20
+    found the same. `capturing()` (decision 242) shows the state only to a
+    check that someone adds and reads, so a deploy with capture off went
+    out without notice.
+    - **Rule.** `[capture] required = true` in `reproit.toml` asks for
+      capture. With it, each reason that keeps `record` mode off at start
+      stops the process with one line and exit code 78 (`EX_CONFIG`):
+      `reproit: [capture] required is set, so the app does not start with
+      capture off: <reason>. To run without capture, set REPROIT_MODE=off`.
+      The reasons are the ones of the `record mode is off` line (the
+      redact key, the revision, a config or sink URL that is not valid, a
+      public key that is not valid), and also no `[sink] public_key` and
+      a `REPROIT_MODE` that is not known. `REPROIT_MODE=off` still turns
+      the SDK off. Without the request, nothing changes (decision 222).
+    - **Init.** A new `reproit.toml` from `init` has `[capture] required
+      = true`, with a comment that names `REPROIT_MODE=off`. So the
+      default path of a new project is the safe one. `init` does not
+      change an existing file.
+    - **Only at start.** A full disk, a journal that cannot be made, a
+      sink outage, and an engine panic keep their fail-open rules, also
+      with the request. They are faults of the run, not of the config,
+      and Repro It never takes the app down at runtime. A journal that
+      cannot be made at start is a disk fault too.
+    - **Why a setting in the file, not `REPROIT_MODE=record`.** Many tests,
+      scripts, and decision 222 itself use `REPROIT_MODE=record` with a
+      config that keeps record mode off, and expect the app to run. A new
+      meaning for that value would break them, and `init` cannot set an
+      environment variable of a deploy. The file is what `init` writes,
+      and it goes into the image with the app.
+    - **Why not a check command or a readiness snippet.** Both need a step
+      that the team adds to each deploy, and the trial team did not add
+      one. A start that fails needs no step: the platform sees a process
+      that exits, as with any other config error.
+    - **Read.** The engine reads the request from the raw TOML of the
+      file (`config::capture_required`), so a file that the full parse
+      refuses still states it. Any value but `false` asks. A file that is
+      missing or is not valid TOML has no request. One engine function,
+      `required_failure`, makes the line. The Rust SDK prints it and
+      exits. The addon throws it, and `register` prints it and exits with
+      78.
+    - **Limits.** A deploy without `reproit.toml` cannot ask. A Node.js SDK
+      that cannot load its platform package cannot read the file, so it
+      keeps its one error line and runs.
+    - **Where.** `capture_required` and `CaptureRules::required` in
+      `crates/record/src/config.rs`, `required_failure` and the public
+      key check in `Recorder::from_environment`
+      (`crates/engine/src/buffer.rs`), `stay_off` in
+      `crates/sdk/src/mode.rs` and `sdk-ts/native/src/lib.rs`, the exit in
+      `sdk-ts/src/register.ts`, and `config_text` in
+      `crates/cli/src/commands/init.rs`.
+    - **Tests.** `crates/sdk/tests/capture_required.rs` and
+      `sdk-ts/test/required.test.ts`. With the request, each invalid config
+      fails the start with exit code 78 and exactly one line: the redact
+      key not set, empty, and 31 bytes, no public key, an unknown
+      `REPROIT_MODE`, a public key that is not valid, and no revision. A
+      valid config starts and captures. A full disk with a sink that does
+      not answer, and an engine panic at the end of each request
+      (`REPROIT_FAULT=end`), keep the app serving. `REPROIT_MODE=off`
+      runs. Without the request and with no key, the app runs with its one
+      line. `capture_required_reads_the_raw_request` covers the read, and
+      the `init` test checks that a new file asks.

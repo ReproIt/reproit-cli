@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use reproit_engine::buffer::Recorder;
+use reproit_engine::buffer::{EXIT_CAPTURE_OFF, Recorder, required_failure};
 use reproit_engine::serve::{
     ENV_MODE, ENV_SEEDED_DATABASE, ENV_SEEDED_MYSQL, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS,
     ENV_SOCKET, ENV_TOKEN, ReplayClient, ReplayError, is_ordered_state_call,
@@ -203,13 +203,12 @@ pub fn init_with_revision(revision: &str) {
         Ok("off") => Runtime::Off,
         Ok("replay") => connect_replay(),
         Ok("record") | Err(_) => record_runtime(revision).unwrap_or_else(|reason| {
-            eprintln!("reproit: record mode is off: {reason}");
-            Runtime::Off
+            stay_off(&reason, &format!("reproit: record mode is off: {reason}"))
         }),
-        Ok(other) => {
-            eprintln!("reproit: unknown REPROIT_MODE {other:?}, using off");
-            Runtime::Off
-        }
+        Ok(other) => stay_off(
+            &format!("REPROIT_MODE is {other:?}, not record, replay, or off"),
+            &format!("reproit: unknown REPROIT_MODE {other:?}, using off"),
+        ),
     };
     let _ = RUNTIME.set(runtime);
     let startup = OpContext::new(OperationId::startup(), "startup".into(), true);
@@ -238,6 +237,18 @@ pub fn mode() -> Mode {
         Some(Runtime::Replay(_)) => Mode::Replay,
         Some(Runtime::Off) | None => Mode::Off,
     }
+}
+
+/// Record mode cannot run for `reason`. When `reproit.toml` asks for capture
+/// the start fails, so the deploy fails as on any config error (decision
+/// 256). Otherwise the app runs with `line` in its log.
+fn stay_off(reason: &str, line: &str) -> Runtime {
+    if let Some(failure) = required_failure(reason) {
+        eprintln!("reproit: {failure}");
+        std::process::exit(EXIT_CAPTURE_OFF);
+    }
+    eprintln!("{line}");
+    Runtime::Off
 }
 
 fn record_runtime(revision: &str) -> Result<Runtime, String> {

@@ -103,6 +103,11 @@ and give them to the engine.
 The SDK never changes app behavior in `record` mode. This includes return
 types: a wrapper returns the same types as the library it wraps.
 
+`[capture] required = true` in `reproit.toml` asks for capture. Then a start
+where `record` mode cannot run fails, so a deploy with capture off fails
+like any other config error (decision 256). This is a check at start only.
+After the start, a fault never stops the app.
+
 `REPROIT_FAULT=begin|effect|end|sink` makes the engine panic at that point in
 `record` mode. Tests use it to prove fail-open.
 
@@ -661,7 +666,8 @@ keep_bodies = ["POST /files"]
   matching and person deletion work. An email is trimmed and lowercased
   first. With no key, an empty key, or one under 32 bytes, `record` mode
   stays off: the SDK logs one error that says how to make a key, and the
-  app runs as usual (decision 222). The capture stores which key made its
+  app runs as usual (decision 222). With `[capture] required`, the start
+  fails instead (see "Capture required"). The capture stores which key made its
   masks (`mask_key`).
 - In replay, a masked value in a call matches the recorded mask in SQL
   parameters, cache arguments, JSON bodies, header values, and text
@@ -883,6 +889,33 @@ the sink returns. A full spool drops the oldest capture and logs it. The
 Node.js SDK also needs its own journal writer. The call reads a mutex and
 two fields, and catches every panic or error. It never fails the app.
 
+### Capture required
+
+`capturing()` shows capture off only to a check that reads it. A deploy
+must fail at once when the team asked for capture and the config turns it
+off (decision 256). `[capture] required = true` in `reproit.toml` is that
+request, and `init` writes it.
+
+- At start, with the request, each reason that keeps `record` mode off
+  stops the process: `REPROIT_REDACT_KEY` not set, empty, or short, no
+  revision, a `reproit.toml` that is not valid, a sink URL that is not
+  valid, no `[sink] public_key` or one that is not valid, and a
+  `REPROIT_MODE` that is not `record`, `replay`, or `off`. The SDK prints
+  one line and exits with code 78 (`EX_CONFIG`):
+  `reproit: [capture] required is set, so the app does not start with
+  capture off: <reason>. To run without capture, set REPROIT_MODE=off`.
+  The reason is the same text as the `record mode is off` line.
+- `REPROIT_MODE=off` runs the app without capture, for example in unit
+  tests.
+- A fault after the start never stops the app: a full disk, a sink
+  outage, a journal that cannot be made, and an engine panic keep their
+  fail-open rules. A journal that cannot be made at start is a disk fault,
+  not a config error, so it does not stop the start either.
+- Without the request, `record` mode stays off with its one line, as
+  before.
+- The SDK reads the request from the raw TOML of the file, so a file that
+  the full parse refuses still states it. Any value but `false` asks.
+
 ### Sinks and credentials
 
 The scheme of `[sink] url` selects the sink. Each one uses the standard
@@ -952,6 +985,9 @@ public_key = "age1pq1..."
 
 [redact]
 fields = ["$.email", "$.password", "$.token"]
+
+[capture]
+required = true
 ```
 
 Other keys:
@@ -960,7 +996,7 @@ Other keys:
 |---|---|
 | `[sink]` | `endpoint`, `region`, `retention_days` |
 | `[record]` | `sample` |
-| `[capture]` | `error_logs`, `journal_mib` |
+| `[capture]` | `error_logs`, `journal_mib`, `required` |
 | `[redact]` | `headers`, `keep_env`, `keep`, `keep_bodies` |
 | `[compare]` | `ignore` |
 | `[check]` | `block` |
@@ -976,7 +1012,7 @@ Environment variables:
 | `REPROIT_REDACT_KEY` | Server | Stable masks for a deployment |
 | `REPROIT_PRIVATE_KEY` | CI, developer | Opens sealed captures. Without it, the CLI reads the key file |
 | `REPROIT_REVISION` | Build or server | The revision, when the build does not embed it |
-| `REPROIT_MODE` | Server | `off` turns the SDK off |
+| `REPROIT_MODE` | Server | `off` turns the SDK off, also with `[capture] required` |
 | `REPROIT_JOURNAL_DIR` | Server | Journal and spool directory |
 | `REPROIT_CONFIG` | Any | Path of `reproit.toml` |
 | `REPROIT_DEBUGGER` | Developer | Debugger command for `fix --debugger` |
@@ -1309,6 +1345,9 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
   as `key_file`. Run again, it changes no key and no file, exits 0, and says
   that the key file of the first run holds the private key, and that
   `--rotate-key` makes a new pair.
+- **Capture required:** `init` writes `[capture] required = true` in a new
+  `reproit.toml`, so a deploy with capture off fails at start (decision
+  256). It does not change an existing file.
 - **Sink test:** `init` takes the sink from `--sink`, or asks on a terminal.
   It writes, reads, lists, and deletes one sealed test object, opens it, and
   prints the result of each step. When `init` makes the key pair, it opens
@@ -1459,6 +1498,11 @@ All limits are explicit and tested at the boundary.
 
 ### Capture
 
+- `[capture] required` needs `reproit.toml` to state it. A deploy without
+  the file, or with a file that is not valid TOML, has no request, and
+  `record` mode stays off with its one line. A Node.js SDK that cannot load
+  its platform package cannot read the file, so it keeps its one error line
+  and the app runs.
 - A crash is lost when the restart gets a new filesystem, or the process
   never starts again. Keep a restart policy and a journal directory that
   survives.
