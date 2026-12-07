@@ -7,31 +7,54 @@ import { once } from "node:events";
 import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
+import { after } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-const made: string[] = [];
+/** The temporary directories that are not removed yet. */
+const made = new Set<string>();
 
-/** A temporary directory that is deleted when the test process exits. Each
- * app run leaves a 256 MiB journal there, which Windows allocates in full,
- * so the folders the tests left filled the disk of the Windows VM. */
+function removeDir(dir: string): void {
+  if (!made.has(dir)) return;
+  // Windows cannot delete the working directory of a live process.
+  if (!relative(dir, process.cwd()).startsWith("..")) process.chdir(tmpdir());
+  // A linked `node_modules` is the SDK's own: remove the link, not its files.
+  const link = join(dir, "node_modules");
+  if (existsSync(link) && lstatSync(link).isSymbolicLink()) unlinkSync(link);
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  made.delete(dir);
+}
+
+/** A temporary directory that is deleted when the test that makes it ends,
+ * also when the test fails. Made outside a test, it is deleted when the
+ * test file ends. A project is about 600 MiB, and each app run leaves a
+ * 256 MiB journal, which Windows allocates in full. When the folders waited
+ * for the exit of the test process, a run that a signal or a timeout ended
+ * left all of them, and they filled the disk. */
 export function tempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
-  made.push(dir);
+  made.add(dir);
+  after(() => removeDir(dir));
   return dir;
 }
 
+// The last chance for a directory whose hook did not run, or failed. A
+// signal ends the process with no "exit" event, so each signal that ends a
+// test run exits through it.
 process.on("exit", () => {
-  // Windows cannot delete the working directory of a live process.
-  process.chdir(tmpdir());
   for (const dir of made) {
-    // A linked `node_modules` is the SDK's own: remove the link, not its files.
-    const link = join(dir, "node_modules");
-    if (existsSync(link) && lstatSync(link).isSymbolicLink()) unlinkSync(link);
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    try {
+      removeDir(dir);
+    } catch (error) {
+      console.error(`could not remove ${dir}: ${String(error)}`);
+      process.exitCode = 1;
+    }
   }
 });
+for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]] as const) {
+  process.once(signal, () => process.exit(code));
+}
 
 /** The installed package directories that `names` need at run time, from
  * their `dependencies` and the optional ones that are installed. Each one is
