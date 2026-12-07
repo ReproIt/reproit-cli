@@ -172,7 +172,10 @@ impl Server {
             let url = format!("{base}/{database}");
             return Some((Server::Shared { admin, database }, url));
         }
-        let docker = run(Command::new("docker").arg("info")).0;
+        // A machine with no docker program skips, as one with no daemon does.
+        let mut info = Command::new("docker");
+        info.arg("info").stdout(Stdio::null()).stderr(Stdio::null());
+        let docker = info.status().is_ok_and(|status| status.success());
         if !docker {
             return None;
         }
