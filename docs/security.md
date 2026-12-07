@@ -28,9 +28,9 @@ and the error type, frame, function, and route also stay. An error text
 keeps its words, but each value that is masked elsewhere is replaced in it.
 A text that the app made from a random value (`todos/7/<uuid>`, with only
 plain parts besides) stays raw too, and so does white space only.
-`[redact] keep` keeps more strings raw by JSON path, `table.column`, or the
-request body of a route (`POST /files`). A kept value still gets each rule
-below.
+`[redact] keep` keeps more strings raw by JSON path, whose last name also
+names an SQL column. `[redact] keep_bodies` keeps the request body of a route
+(`POST /files`). A kept value still gets each rule below.
 
 The rules below run first and also apply to plain values. They replace each
 of these values with a keyed mask:
@@ -56,11 +56,15 @@ default mask is `redacted-` and 32 hex digits, and replay matches it too.
 A name or a street address that is one plain token (`Ann`, `Main-St`) stays
 in clear unless a person field or a `[redact] fields` rule names it. A
 longer name or address gets a default mask.
-- **The journal** gets the rules but not default masking, because of its
-  CPU budget. It is sealed with a per-process key and deleted after a clean
-  exit. A crash capture made from it gets default masking when it is built.
-  The sealed crash object holds the journal text under the seal until it
-  expires.
+- **The journal** gets the rules but not default masking, because it runs
+  on the request path and has a CPU budget. So the journal and a sealed
+  crash object keep the strings that only default masking would mask,
+  under the seal. The journal is sealed with a per-process key and deleted
+  after a clean exit. A sealed crash object holds the journal records under
+  a record key sealed to `[sink] public_key` until it expires. A crash
+  capture gets default masking when it is built: at the next start before
+  upload, and in the CLI when it opens a sealed crash object. Every CLI
+  output of a crash capture is default-masked.
 Never stored: the clear value of a masked field, the input and key of a
 crypto call (only their digests), the journal key (never written to disk), and
 the seal private key (the app never reads it, and `init` never prints it).

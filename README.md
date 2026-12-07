@@ -238,7 +238,7 @@ retention_days = 30                 # at most 365
 
 [redact]
 fields = ["$.email", "$.password", "$.token", "$.phone"]
-keep = ["$.title", "todos.title"]   # left raw: a JSON path, table.column, or route
+keep = ["$.title"]                  # left raw; also the column `title`
 [compare]
 ignore = ["$.updated_at", "header:x-request-id"]   # not compared in replay
 [record]

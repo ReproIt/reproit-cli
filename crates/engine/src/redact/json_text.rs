@@ -35,7 +35,7 @@ impl Redactor {
         if !starts_json(text) {
             return false;
         }
-        let hidden = match read(text, &Mode::Rules(&self.names)) {
+        let hidden = match read(text, &Mode::Rules(&self.fields.names)) {
             Read::NotJson => return false,
             Read::Hidden(hidden) => hidden,
             // Fail closed: a value that the rules hide cannot be found, so
@@ -82,10 +82,14 @@ pub(super) fn default_spans(text: &str, keep: &[String]) -> Option<Vec<(Range<us
     Some(hidden.into_iter().filter_map(text).collect())
 }
 
-/// True when `live` is `recorded` with any JSON value where `recorded` holds
-/// a mask. The app can make a hidden value itself (a constant), as for a
-/// database parameter (decision 165).
-pub fn masked_text_matches(recorded: &str, live: &str) -> bool {
+/// True when `live` is `recorded` with a JSON value that `accept` takes
+/// where `recorded` holds a mask. The app can make a hidden value itself (a
+/// constant), as for a database parameter (decision 165).
+pub fn masked_text_matches(
+    recorded: &str,
+    live: &str,
+    accept: &dyn Fn(&Value, &Value) -> bool,
+) -> bool {
     // Every mask holds this word, so most texts need no scan.
     if live.len() > JSON_TEXT_BYTES || !recorded.contains("redacted") {
         return false;
@@ -95,13 +99,20 @@ pub fn masked_text_matches(recorded: &str, live: &str) -> bool {
     };
     let (recorded, live) = (recorded.as_bytes(), live.as_bytes());
     let (mut from, mut at) = (0, 0);
-    for Hidden { start, end, .. } in &masks {
+    for Hidden {
+        start, end, value, ..
+    } in &masks
+    {
         let same = &recorded[from..*start];
         if !live.get(at..).is_some_and(|rest| rest.starts_with(same)) {
             return false;
         }
         let mut scanner = Scanner::new(live, Mode::Skip, at + same.len());
         if scanner.value(0, false).is_err() {
+            return false;
+        }
+        let now = serde_json::from_slice(&live[at + same.len()..scanner.at]);
+        if !now.is_ok_and(|now| accept(value, &now)) {
             return false;
         }
         (from, at) = (*end, scanner.at);
@@ -615,22 +626,26 @@ mod tests {
         let recorded = format!(r#"{{"id":1,"name":"{mask}","n":[2]}}"#);
         assert!(masked_text_matches(
             &recorded,
-            r#"{"id":1,"name":"Mug","n":[2]}"#
+            r#"{"id":1,"name":"Mug","n":[2]}"#,
+            &|_, _| true
         ));
         assert!(masked_text_matches(
             &recorded,
-            r#"{"id":1,"name":{"a":"b"},"n":[2]}"#
+            r#"{"id":1,"name":{"a":"b"},"n":[2]}"#,
+            &|_, _| true
         ));
         assert!(!masked_text_matches(
             &recorded,
-            r#"{"id":2,"name":"Mug","n":[2]}"#
+            r#"{"id":2,"name":"Mug","n":[2]}"#,
+            &|_, _| true
         ));
         assert!(!masked_text_matches(
             &recorded,
-            r#"{"id":1,"name":"Mug","n":[2]} "#
+            r#"{"id":1,"name":"Mug","n":[2]} "#,
+            &|_, _| true
         ));
         assert!(
-            !masked_text_matches(r#"{"id":1}"#, r#"{"id":1}"#),
+            !masked_text_matches(r#"{"id":1}"#, r#"{"id":1}"#, &|_, _| true),
             "no mask"
         );
     }

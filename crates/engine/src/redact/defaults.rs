@@ -5,22 +5,26 @@
 //! value that they masked keeps its mask. A default mask is not a subject.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use reproit_record::config::{JsonPath, KeepRule};
-use reproit_record::effect::is_secret_header;
+use reproit_record::config::JsonPath;
 use reproit_record::{Body, Call, Capture, Input, Outcome, System};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use super::json_text::default_spans;
-use super::scrub::{MIN_SCRUB_CHARS, replace_all};
-use super::{Redactor, is_masked, pii, sql};
+use super::scrub::{Scrub, Secrets};
+use super::{Paths, Redactor, is_masked, pii, scrub_value, sql, without_schema};
 
 /// The longest token that stays raw: an enum value, a code, or an ID.
 const TOKEN_CHARS: usize = 32;
-/// The shortest random value that `made_from_random` looks for in a text: 8 bytes
-/// as hex, the shortest that `keep` replaces in other text.
+/// The shortest random value that `made_from_random` looks for in a text: 8
+/// bytes as hex, the shortest that `keep` replaces in other text.
 const MIN_RANDOM_CHARS: usize = 16;
+/// The parts of a URL or a form body that get a mask one by one.
+const URL_DELIMITERS: [char; 5] = ['/', '?', '&', '=', '#'];
+
+/// The keys of binary JSON values, which stay whole.
+const BYTES: [&str; 2] = ["$binary", "$bytes"];
 
 /// HTTP protocol headers. Their values are media types, encodings, dates,
 /// and options that replay needs as they are, not personal data.
@@ -46,83 +50,62 @@ pub fn is_plain(text: &str) -> bool {
         || is_number(text)
         || is_iso_time(text)
         || is_uuid(text)
+        || is_hex_bytes(text)
 }
 
 /// A decimal number of any length, as a database gives a `NUMERIC`.
 fn is_number(text: &str) -> bool {
     let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
     let (whole, fraction) = digits.split_once('.').unwrap_or((digits, "0"));
-    let some_digits = |part: &str| !part.is_empty() && digits_of(part.as_bytes());
+    let some_digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
     some_digits(whole) && some_digits(fraction)
 }
 
-/// Bytes as a database gives them in a row or a parameter: `\x` and hex.
-/// Their type sets their form (a blob, a time, an interval, an address), so
-/// a mask would not decode in replay. Binary data stays, as a binary body
-/// does.
-fn is_hex_bytes(text: &str) -> bool {
-    text.strip_prefix("\\x")
-        .is_some_and(|hex| hex.len() % 2 == 0 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+/// `text` with each digit as `9`.
+fn shape(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_ascii_digit() { '9' } else { c })
+        .collect()
 }
 
 /// `2026-12-07`, `10:30`, or `10:30:00.123`, or a date and a time with `T`
-/// or a space between them. A time can have a zone: `Z`, `+01`, `+0100`, or
-/// `+01:00`. A time alone can have a sign and three hour digits, as a MySQL
-/// `TIME` (`-838:59:58`).
+/// or a space between them. A time alone can have a sign and three hour
+/// digits, as a MySQL `TIME` (`-838:59:58`).
 fn is_iso_time(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let digits = |part: &[u8]| part.iter().all(u8::is_ascii_digit);
-    let date = |d: &[u8]| {
-        d.len() == 10
-            && digits(&d[..4])
-            && digits(&d[5..7])
-            && digits(&d[8..])
-            && d[4] == b'-'
-            && d[7] == b'-'
-    };
-    match bytes.get(10) {
-        None if bytes.len() == 10 => date(bytes),
-        Some(b'T' | b't' | b' ') => date(&bytes[..10]) && is_time(&bytes[11..]),
-        _ => {
-            let time = bytes.strip_prefix(b"-").unwrap_or(bytes);
-            let hour_digits = time.iter().take_while(|b| b.is_ascii_digit()).count();
-            (hour_digits == 3 && is_time(&time[1..])) || is_time(time)
-        }
-    }
-}
-
-fn is_time(bytes: &[u8]) -> bool {
-    let two = |at: usize| bytes.get(at..at + 2).is_some_and(digits_of);
-    if !(two(0) && bytes.get(2) == Some(&b':') && two(3)) {
+    // Most text is no time: the shape is made only for text that can be one.
+    let date_or_time = text.as_bytes().get(4) == Some(&b'-') || text.contains(':');
+    if text.len() > 40 || !date_or_time {
         return false;
     }
-    let mut at = 5;
-    if bytes.get(at) == Some(&b':') {
-        if !two(at + 1) {
-            return false;
+    let shape = shape(text);
+    match shape.strip_prefix("9999-99-99") {
+        Some("") => true,
+        Some(time) => time.strip_prefix(['T', 't', ' ']).is_some_and(is_time),
+        None => {
+            let time = shape.strip_prefix('-').unwrap_or(&shape);
+            is_time(time) || time.strip_prefix('9').is_some_and(is_time)
         }
-        at += 3;
-        if bytes.get(at) == Some(&b'.') {
-            let rest = bytes.get(at + 1..).unwrap_or_default();
-            let fraction = rest.iter().take_while(|b| b.is_ascii_digit()).count();
-            if !(1..=9).contains(&fraction) {
-                return false;
-            }
-            at += 1 + fraction;
-        }
-    }
-    let zone = &bytes[at..];
-    let hours = |z: &[u8]| z.len() >= 3 && matches!(z[0], b'+' | b'-') && digits_of(&z[1..3]);
-    match zone {
-        [] | [b'Z' | b'z'] => true,
-        [_, _, _] => hours(zone),
-        [_, _, _, m1, m2] | [_, _, _, b':', m1, m2] => hours(zone) && digits_of(&[*m1, *m2]),
-        _ => false,
     }
 }
 
-fn digits_of(part: &[u8]) -> bool {
-    part.iter().all(u8::is_ascii_digit)
+/// The shape of `10:30`, `10:30:00`, or `10:30:00.123`, with a zone or not:
+/// `Z`, `+01`, `+0100`, or `+01:00`.
+fn is_time(shape: &str) -> bool {
+    let zone_at = shape
+        .get(5..)
+        .and_then(|rest| rest.find(['Z', 'z', '+', '-']));
+    let (clock, zone) = shape.split_at(zone_at.map_or(shape.len(), |at| at + 5));
+    let fraction = |f: &str| (1..=9).contains(&f.len()) && f.bytes().all(|b| b == b'9');
+    let clock = match clock.split_once('.') {
+        Some((seconds, f)) if seconds.len() == 8 && fraction(f) => seconds,
+        Some(_) => return false,
+        None => clock,
+    };
+    let zone = match zone.strip_prefix(['+', '-']) {
+        Some(hours) => matches!(hours, "99" | "9999" | "99:99"),
+        None => matches!(zone, "" | "Z" | "z"),
+    };
+    matches!(clock, "99:99" | "99:99:99") && zone
 }
 
 /// A UUID as `8-4-4-4-12` hex digits, also in braces or after `urn:uuid:`.
@@ -132,357 +115,206 @@ fn is_uuid(text: &str) -> bool {
     let text = braced
         .or_else(|| text.strip_prefix("urn:uuid:"))
         .unwrap_or(text);
-    let dash = |at: usize| matches!(at, 8 | 13 | 18 | 23);
-    text.len() == 36
-        && (text.bytes().enumerate()).all(|(at, b)| {
-            if dash(at) {
-                b == b'-'
-            } else {
-                b.is_ascii_hexdigit()
-            }
-        })
-}
-
-/// The `[redact] keep` rules in the forms that each place reads.
-#[derive(Default)]
-pub(super) struct Keep {
-    /// JSON paths from the root of a body or a job message.
-    paths: Vec<JsonPath>,
-    /// The last name of each path, which applies at any depth in a database
-    /// or cache value and in JSON text, as a field rule does.
-    names: Vec<String>,
-    /// `$..name` for each of `names`.
-    deep: Vec<JsonPath>,
-    columns: Vec<(String, String)>,
-    /// Routes whose request bodies stay raw.
-    bodies: Vec<String>,
-}
-
-impl Keep {
-    pub(super) fn new(rules: &[KeepRule]) -> Keep {
-        let mut keep = Keep::default();
-        for rule in rules {
-            match rule {
-                KeepRule::Path(path) => keep.paths.push(path.clone()),
-                KeepRule::Column { table, column } => {
-                    keep.columns.push((table.clone(), column.clone()));
-                }
-                KeepRule::Body { route } => keep.bodies.push(route.clone()),
-            }
+    let shape = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx".bytes();
+    let digit = |(b, s): (u8, u8)| {
+        if s == b'x' {
+            b.is_ascii_hexdigit()
+        } else {
+            b == s
         }
-        keep.names = keep
-            .paths
-            .iter()
-            .filter_map(JsonPath::last_field)
-            .map(str::to_owned)
-            .collect();
-        let deep = |name: &String| JsonPath::try_from(format!("$..{name}")).ok();
-        keep.deep = keep.names.iter().filter_map(deep).collect();
-        keep
-    }
+    };
+    text.len() == 36 && text.bytes().zip(shape).all(digit)
+}
 
-    /// True when a rule keeps `column` of one of `tables`.
-    fn column(&self, tables: &[&str], column: &str) -> bool {
-        let table = |t: &String| tables.iter().any(|named| named.eq_ignore_ascii_case(t));
-        (self.columns.iter()).any(|(t, c)| c.eq_ignore_ascii_case(column) && table(t))
-    }
+/// Bytes as a database gives them in a row or a parameter: `\x` and hex.
+/// Their type sets their form (a blob, a time, an address), so a mask would
+/// not decode in replay. Binary data stays, as a binary body does.
+fn is_hex_bytes(text: &str) -> bool {
+    text.strip_prefix("\\x")
+        .is_some_and(|hex| hex.len() % 2 == 0 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// One default masking pass over a capture or an outcome.
-pub(super) struct Pass<'a> {
+struct Pass<'a> {
     redactor: &'a Redactor,
     /// The capture's random forms, which replay needs raw (`Secrets::random`).
     random: &'a BTreeSet<String>,
-    /// Each masked value long enough to replace inside error texts.
-    masked: BTreeMap<String, String>,
-    /// True in a MongoDB result, where a typed Extended JSON value stays.
+    /// Each masked value, which then gets its mask in error texts too.
+    masked: Secrets,
+    /// True in a MongoDB result, where the driver reads a mask in a regular
+    /// expression as a string, so the expression stays.
     typed: bool,
 }
 
-impl<'a> Pass<'a> {
-    pub(super) fn new(redactor: &'a Redactor, random: &'a BTreeSet<String>) -> Pass<'a> {
-        Pass {
-            redactor,
-            random,
-            masked: BTreeMap::new(),
-            typed: false,
-        }
-    }
-
-    pub(super) fn capture(mut self, capture: &mut Capture) {
+impl Redactor {
+    /// Default masking of a capture after the rules (decision 244).
+    pub(super) fn default_capture(&self, capture: &mut Capture, random: &BTreeSet<String>) {
+        let mut pass = self.pass(random);
         for operation in capture.operations_mut() {
-            self.input(&operation.name, &mut operation.input);
-            self.outcome(&mut operation.outcome);
+            match &mut operation.input {
+                Input::Http {
+                    path,
+                    headers,
+                    body,
+                    ..
+                } => {
+                    pass.url(path);
+                    pass.headers(headers);
+                    if !self.rules.keep_bodies.contains(&operation.name) {
+                        pass.body(body);
+                    }
+                }
+                Input::Job { message } => pass.json(message, &self.keep.roots),
+                Input::Startup {} | Input::Task {} | Input::Cron { .. } => {}
+            }
+            pass.outcome(&mut operation.outcome);
             for effect in &mut operation.effects {
-                self.effect(&mut effect.call, &mut effect.result);
+                pass.effect(&mut effect.call, &mut effect.result);
             }
         }
-        self.outcome(&mut capture.expected);
+        pass.outcome(&mut capture.expected);
         // An error text keeps its words, but not a value masked elsewhere.
-        let pairs = self.error_pairs();
+        let scrub = pass.into_scrub();
         for operation in capture.operations_mut() {
-            errors_of(&mut operation.outcome, &pairs);
+            scrub.error(&mut operation.outcome);
             for effect in &mut operation.effects {
                 if let Some(error) = effect.result.get_mut("error") {
-                    super::scrub_value(error, &pairs);
+                    scrub_value(error, &scrub.everywhere);
                 }
                 effect.call_key = effect.call.key();
             }
         }
-        errors_of(&mut capture.expected, &pairs);
+        scrub.error(&mut capture.expected);
     }
 
-    pub(super) fn outcome_only(mut self, outcome: &mut Outcome) {
-        self.outcome(outcome);
-        errors_of(outcome, &self.error_pairs());
+    pub(super) fn default_outcome(&self, outcome: &mut Outcome, random: &BTreeSet<String>) {
+        let mut pass = self.pass(random);
+        pass.outcome(outcome);
+        pass.into_scrub().error(outcome);
     }
 
-    fn error_pairs(&self) -> Vec<(String, String)> {
-        let mut pairs: Vec<(String, String)> = self.masked.clone().into_iter().collect();
-        pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
-        pairs
-    }
-
-    fn input(&mut self, route: &str, input: &mut Input) {
-        match input {
-            Input::Http {
-                path,
-                headers,
-                body,
-                ..
-            } => {
-                self.url(path);
-                let mut kept = Body::Empty;
-                let body = if self.keep().bodies.iter().any(|r| r == route) {
-                    &mut kept
-                } else {
-                    body
-                };
-                self.message(headers, body);
-            }
-            Input::Job { message } => self.json(message, &self.keep().paths),
-            Input::Startup {} | Input::Task {} | Input::Cron { .. } => {}
+    fn pass<'a>(&'a self, random: &'a BTreeSet<String>) -> Pass<'a> {
+        Pass {
+            redactor: self,
+            random,
+            masked: Secrets::default(),
+            typed: false,
         }
+    }
+}
+
+impl<'a> Pass<'a> {
+    /// The keep rules, borrowed from the redactor and not from the pass.
+    fn keep(&self) -> &'a Paths {
+        &self.redactor.keep
+    }
+
+    fn into_scrub(self) -> Scrub {
+        self.masked.into_scrub(self.redactor)
     }
 
     fn outcome(&mut self, outcome: &mut Outcome) {
-        self.message(&mut outcome.headers, &mut outcome.body);
+        self.headers(&mut outcome.headers);
+        self.body(&mut outcome.body);
         outcome.body_digest = outcome.body.digest();
     }
 
-    fn message(&mut self, headers: &mut [(String, String)], body: &mut Body) {
-        let extra = &self.redactor_rules().headers;
+    fn headers(&mut self, headers: &mut [(String, String)]) {
         for (name, value) in headers.iter_mut() {
-            let lower = name.to_ascii_lowercase();
-            let protocol = PROTOCOL_HEADERS.split_whitespace().any(|h| h == lower)
-                || ["access-control-", "sec-", "if-"]
-                    .iter()
-                    .any(|p| lower.starts_with(p));
-            // A credential header keeps its rule: its scheme and cookie names stay.
-            let secret =
-                is_secret_header(name) || extra.iter().any(|h| h.eq_ignore_ascii_case(name));
-            if !protocol && !secret {
-                self.text(value);
-            }
+            self.header(name, value);
         }
+    }
+
+    /// A credential header keeps its rule: its scheme and cookie names stay.
+    fn header(&mut self, name: &str, value: &mut String) {
+        let lower = name.to_ascii_lowercase();
+        let protocol = PROTOCOL_HEADERS.split_whitespace().any(|h| h == lower)
+            || ["access-control-", "sec-", "if-"]
+                .iter()
+                .any(|p| lower.starts_with(p));
+        if !protocol && !self.redactor.secret_header(name) {
+            self.text(value);
+        }
+    }
+
+    fn body(&mut self, body: &mut Body) {
         match body {
-            Body::Json { value } => self.json(value, &self.keep().paths),
-            Body::Text { text } if is_form(text) => *text = self.pairs(text),
+            Body::Json { value } => self.json(value, &self.keep().roots),
+            Body::Text { text } if is_form(text) => *text = self.parts(text),
             Body::Text { text } => self.text(text),
             Body::Empty | Body::Base64 { .. } | Body::Digest { .. } => {}
         }
     }
 
+    /// A database or cache call keeps the keep rules by name at any depth,
+    /// as a row or a MySQL `SET ?` object has its columns as keys.
     fn effect(&mut self, call: &mut Call, result: &mut Value) {
+        let keep = self.keep();
         match call {
             Call::Http {
                 url, headers, body, ..
             } => {
                 self.url(url);
-                self.message(headers, body);
-                self.http_result(result);
-            }
-            Call::Database {
-                system: System::Mongodb,
-                params,
-                ..
-            } => {
-                for param in params.iter_mut() {
-                    self.deep(param);
-                }
-                if let Some(ok) = result.get_mut("ok") {
-                    self.typed = true;
-                    self.deep(ok);
-                    self.typed = false;
-                }
+                self.headers(headers);
+                self.body(body);
+                return self.http_result(result);
             }
             Call::Database {
                 system,
                 sql,
                 params,
             } => {
-                let tables = sql::tables(*system, sql).unwrap_or_default();
-                self.params(*system, sql, &tables, params);
-                let kept = self.kept_columns(&tables, result);
-                self.rows(result, &kept);
+                // A MongoDB command has no positional parameter.
+                let named = sql::param_names(*system, sql);
+                for (at, param) in params.iter_mut().enumerate() {
+                    if !named
+                        .iter()
+                        .any(|(i, column)| *i == at && keep.names(column))
+                    {
+                        self.json(param, &keep.any_depth);
+                    }
+                }
+                self.typed = *system == System::Mongodb;
             }
             Call::Cache { command, args } => {
                 let values = cache_values(command);
                 for (_, arg) in args.iter_mut().enumerate().filter(|(at, _)| values(*at)) {
-                    self.deep(arg);
-                }
-                if let Some(ok) = result.get_mut("ok") {
-                    self.deep(ok);
+                    self.json(arg, &keep.any_depth);
                 }
             }
-            _ => {}
+            _ => return,
         }
+        // Column metadata is schema, not data (`without_schema`).
+        without_schema(call, result, |result| {
+            if let Some(ok) = result.get_mut("ok") {
+                self.json(ok, &keep.any_depth);
+            }
+        });
+        self.typed = false;
     }
 
     fn http_result(&mut self, result: &mut Value) {
         let Some(ok) = result.get_mut("ok") else {
             return;
         };
-        let mut headers: Vec<(String, String)> = Vec::new();
-        let list = ok
-            .get("headers")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten();
-        for pair in list.filter_map(Value::as_array) {
-            if let [Value::String(name), Value::String(value)] = pair.as_slice() {
-                headers.push((name.clone(), value.clone()));
-            }
-        }
-        let parsed = ok.get("body").cloned().map(serde_json::from_value::<Body>);
-        let mut body = match parsed {
-            Some(Ok(body)) => body,
-            _ => Body::Empty,
-        };
-        self.message(&mut headers, &mut body);
+        // A client checks the body against a checksum header. Neither a
+        // masked checksum nor one of the raw body holds for a masked body,
+        // so the header goes, and the client checks nothing.
         if let Some(list) = ok.get_mut("headers").and_then(Value::as_array_mut) {
-            let pairs = list.iter_mut().filter_map(Value::as_array_mut);
-            let strings =
-                pairs.filter(|p| matches!(p.as_slice(), [Value::String(_), Value::String(_)]));
-            for (pair, (_, value)) in strings.zip(headers) {
-                pair[1] = Value::String(value);
-            }
-            // A client checks the body against a checksum header. Neither
-            // a masked checksum nor one of the raw body holds for a masked
-            // body, so the header goes, and the client checks nothing.
-            list.retain(|pair| match pair.as_array().map(Vec::as_slice) {
+            list.retain_mut(|pair| match pair.as_array_mut().map(Vec::as_mut_slice) {
                 Some([Value::String(name), Value::String(value)]) => {
+                    self.header(name, value);
                     !(is_checksum_header(name) && is_masked(value))
                 }
                 _ => true,
             });
         }
-        if let Some(stored) = ok.get_mut("body").filter(|b| !b.is_null()) {
-            *stored = serde_json::to_value(body).unwrap_or(Value::Null);
+        if let Some(body) = ok.get_mut("body")
+            && let Ok(mut parsed) = serde_json::from_value::<Body>(body.clone())
+        {
+            self.body(&mut parsed);
+            *body = serde_json::to_value(parsed).unwrap_or(Value::Null);
         }
-    }
-
-    /// Positional parameters, each with the column that the SQL text names.
-    /// MySQL binds an object to one `?` as `column = value` pairs (`SET ?`).
-    fn params(&mut self, system: System, sql: &str, tables: &[&str], params: &mut [Value]) {
-        let named = sql::param_names(system, sql);
-        let keep = self.keep();
-        for (index, param) in params.iter_mut().enumerate() {
-            let mut columns = named.iter().filter(|(at, _)| *at == index);
-            if columns.any(|(_, column)| keep.column(tables, column)) {
-                continue;
-            }
-            match param {
-                Value::Object(pairs) if system == System::Mysql => {
-                    for (column, value) in pairs.iter_mut() {
-                        if !keep.column(tables, column) {
-                            self.sql_value(value);
-                        }
-                    }
-                }
-                param => self.sql_value(param),
-            }
-        }
-    }
-
-    /// The result columns that a keep rule names: by their source table and
-    /// column (`origins`), else by name in a statement on the rule's table.
-    fn kept_columns(&self, tables: &[&str], result: &Value) -> Vec<String> {
-        let keep = self.keep();
-        if keep.columns.is_empty() {
-            return Vec::new();
-        }
-        let ok = result.get("ok").unwrap_or(&Value::Null);
-        let text =
-            |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
-        let origins = ok.get("origins").and_then(Value::as_array);
-        let from_origins = origins.into_iter().flatten().filter_map(|origin| {
-            let (table, column) = (text(origin, "table")?, text(origin, "column")?);
-            keep.column(&[table.as_str()], &column)
-                .then(|| text(origin, "name"))?
-        });
-        let mut kept: Vec<String> = from_origins.collect();
-        let rows = ok
-            .get("rows")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten();
-        let names = rows.filter_map(Value::as_object).flat_map(Map::keys);
-        kept.extend(
-            names
-                .filter(|name| origins.is_none() && keep.column(tables, name))
-                .cloned(),
-        );
-        kept
-    }
-
-    /// The rows and other parts of a database result. Column metadata
-    /// (`origins`, `fields`, `types`) is schema, not data (`without_schema`).
-    fn rows(&mut self, result: &mut Value, kept: &[String]) {
-        let ok = match result.get_mut("ok") {
-            Some(Value::Object(ok)) => ok,
-            Some(other) => return self.walk(other),
-            None => return,
-        };
-        for (key, value) in ok.iter_mut() {
-            match key.as_str() {
-                "origins" | "fields" | "types" => {}
-                "rows" => {
-                    for row in value.as_array_mut().into_iter().flatten() {
-                        match row {
-                            Value::Object(columns) => (columns.iter_mut())
-                                .filter(|(name, _)| !kept.contains(name))
-                                .for_each(|(_, value)| self.sql_value(value)),
-                            row => self.sql_value(row),
-                        }
-                    }
-                }
-                _ => self.walk(value),
-            }
-        }
-    }
-
-    /// An SQL parameter or a value in a row, or an array of them.
-    fn sql_value(&mut self, value: &mut Value) {
-        match value {
-            Value::String(text) if is_hex_bytes(text) => {}
-            Value::Array(items) => items.iter_mut().for_each(|item| self.sql_value(item)),
-            value => self.walk(value),
-        }
-    }
-
-    /// A value whose keep rules apply by name at any depth.
-    fn deep(&mut self, value: &mut Value) {
-        self.json(value, &self.keep().deep);
-    }
-
-    /// The keep rules, borrowed from the redactor and not from the pass.
-    fn keep(&self) -> &'a Keep {
-        &self.redactor.keep
-    }
-
-    fn redactor_rules(&self) -> &'a reproit_record::config::Redact {
-        &self.redactor.rules
     }
 
     /// Masks `value` except where `keep` points: the kept values are taken
@@ -509,10 +341,8 @@ impl<'a> Pass<'a> {
             Value::Array(items) => items.iter_mut().for_each(|item| self.walk(item)),
             // Binary data stays, as a binary body does: a MongoDB `$binary`
             // and the `$bytes` of a TypeScript row. A mask would not decode.
-            Value::Object(map) if map.contains_key("$binary") || map.contains_key("$bytes") => {}
-            // The driver reads a mask in a typed value as a string, so a
-            // regular expression, a timestamp, or code in a result stays.
-            Value::Object(map) if self.typed && is_typed(map) => {}
+            Value::Object(map) if BYTES.iter().any(|key| map.contains_key(*key)) => {}
+            Value::Object(map) if self.typed && map.contains_key("$regularExpression") => {}
             // `$keys` holds the key order of a MongoDB document: names, not data.
             Value::Object(map) => (map.iter_mut())
                 .filter(|(key, _)| *key != "$keys")
@@ -557,60 +387,41 @@ impl<'a> Pass<'a> {
     }
 
     fn mask(&mut self, text: &str) -> String {
-        let mask = self.redactor.mask(text);
-        if text.chars().count() >= MIN_SCRUB_CHARS {
-            self.masked.insert(text.to_owned(), mask.clone());
-        }
-        mask
+        self.masked.add(text, false);
+        self.redactor.mask(text)
     }
 
-    /// The path segments, query values, and fragment of a URL. The scheme and
-    /// the host stay.
+    /// The path, the query, and the fragment of a URL get masks part by
+    /// part. The scheme and the host stay.
     fn url(&mut self, url: &mut String) {
-        let (rest, fragment) = url.split_once('#').unwrap_or((url.as_str(), ""));
-        let (base, query) = rest.split_once('?').unwrap_or((rest, ""));
-        let host_end = base.find("://").map_or(0, |at| {
-            at + 3 + base[at + 3..].find('/').unwrap_or(base.len() - at - 3)
+        let host = url.find("://").map(|at| at + 3);
+        let path_at = host.map_or(0, |at| {
+            url[at..]
+                .find(['/', '?', '#'])
+                .map_or(url.len(), |end| at + end)
         });
-        let (head, path) = base.split_at(host_end);
-        let (head, path, query, fragment) = (
-            head.to_owned(),
-            path.to_owned(),
-            query.to_owned(),
-            fragment.to_owned(),
-        );
-        let segments: Vec<String> = path.split('/').map(|s| self.part(s, "/")).collect();
-        let mut out = head + &segments.join("/");
-        if url.contains('?') {
-            out = out + "?" + &self.pairs(&query);
-        }
-        if url.contains('#') {
-            out = out + "#" + &self.part(&fragment, "/");
-        }
-        *url = out;
+        let parts = self.parts(&url[path_at..]);
+        url.replace_range(path_at.., &parts);
     }
 
-    /// Each value of `name=value` pairs, as a query or a form body has them.
-    fn pairs(&mut self, pairs: &str) -> String {
-        let each = pairs.split('&').map(|pair| match pair.split_once('=') {
-            Some((name, value)) => format!("{name}={}", self.part(value, "&/")),
-            None => self.part(pair, "&/"),
+    /// Each part between `URL_DELIMITERS` of a URL path or a form body: the
+    /// mask of its decoded text, with each delimiter in the mask encoded. A
+    /// name before `=` stays.
+    fn parts(&mut self, text: &str) -> String {
+        let each = text.split_inclusive(URL_DELIMITERS).map(|part| {
+            let raw = part.trim_end_matches(URL_DELIMITERS);
+            let decoded = pii::url_text(raw);
+            let name = part.ends_with('=');
+            if name || stays_raw(&decoded) || self.made_from_random(&decoded) {
+                return part.to_owned();
+            }
+            let mut mask = self.mask(&decoded);
+            for byte in URL_DELIMITERS {
+                mask = mask.replace(byte, &format!("%{:02X}", u32::from(byte)));
+            }
+            mask + &part[raw.len()..]
         });
-        each.collect::<Vec<_>>().join("&")
-    }
-
-    /// The mask of the decoded text of one part of a URL or a form body, with
-    /// each byte of `stop` encoded, so the mask stays one part.
-    fn part(&mut self, raw: &str, stop: &str) -> String {
-        let decoded = pii::url_text(raw);
-        if raw.is_empty() || stays_raw(&decoded) || self.made_from_random(&decoded) {
-            return raw.to_owned();
-        }
-        let mut mask = self.mask(&decoded);
-        for byte in stop.chars() {
-            mask = mask.replace(byte, &format!("%{:02X}", u32::from(byte)));
-        }
-        mask
+        each.collect()
     }
 }
 
@@ -628,14 +439,6 @@ fn is_form(text: &str) -> bool {
         && text.split('&').all(|pair| pair.contains('='))
 }
 
-/// A MongoDB Extended JSON value with a type (`$regularExpression`).
-fn is_typed(map: &Map<String, Value>) -> bool {
-    const TYPES: &str = "$oid $date $numberLong $numberDouble $numberDecimal $numberInt \
-        $regularExpression $timestamp $minKey $maxKey $code $symbol $dbPointer $uuid";
-    map.keys()
-        .any(|key| TYPES.split_whitespace().any(|t| t == key))
-}
-
 /// Which arguments of a cache command are values. Keys and hash fields
 /// stay, so seeded replay writes the keys that the app reads.
 fn cache_values(command: &str) -> impl Fn(usize) -> bool {
@@ -646,23 +449,5 @@ fn cache_values(command: &str) -> impl Fn(usize) -> bool {
         "MSET" | "MSETNX" => at % 2 == 1,
         "HSET" | "HMSET" | "HSETNX" => at >= 2 && at % 2 == 0,
         _ => at >= 1,
-    }
-}
-
-/// Replaces each masked value inside the error text of `outcome`.
-fn errors_of(outcome: &mut Outcome, pairs: &[(String, String)]) {
-    if let Some(error) = &mut outcome.error {
-        error.message = replace_all(&error.message, pairs);
-    }
-}
-
-impl Redactor {
-    /// Default masking of a capture after the rules (decision 244).
-    pub(super) fn default_capture(&self, capture: &mut Capture, random: &BTreeSet<String>) {
-        Pass::new(self, random).capture(capture);
-    }
-
-    pub(super) fn default_outcome(&self, outcome: &mut Outcome, random: &BTreeSet<String>) {
-        Pass::new(self, random).outcome_only(outcome);
     }
 }

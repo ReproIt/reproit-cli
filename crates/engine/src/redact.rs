@@ -20,8 +20,8 @@ use reproit_record::{Body, Call, Capture, EffectKind, Input, Outcome, System, di
 use serde_json::Value;
 use sha2::Sha256;
 
+use self::defaults::is_plain;
 pub use self::defaults::stays_raw;
-use self::defaults::{Keep, is_plain};
 use self::journal::Journaled;
 pub use self::mask::{
     checked_key, crypto_digest, deployment_key, is_masked, mask_hex, record_key, subject_form,
@@ -51,13 +51,44 @@ pub struct Redactor {
     /// Set for a deployment key: an ID that names the key, not the key.
     key_id: Option<String>,
     rules: Redact,
-    /// The last name of each field rule, which applies at any depth in a
-    /// dependency result, a query, and JSON text.
+    fields: Paths,
+    /// The `[redact] keep` paths (decision 244).
+    keep: Paths,
+    journaled: RwLock<Journaled>,
+}
+
+/// The paths of `[redact] fields` or `[redact] keep`. The last name of each
+/// applies at any depth in a dependency result, a query, and JSON text, and
+/// names an SQL column.
+#[derive(Default)]
+struct Paths {
+    /// The paths from the root of a body or a job message.
+    roots: Vec<JsonPath>,
     names: Vec<String>,
     /// `$..name` for each of `names`, parsed once.
     any_depth: Vec<JsonPath>,
-    keep: Keep,
-    journaled: RwLock<Journaled>,
+}
+
+impl Paths {
+    fn new(paths: Vec<JsonPath>) -> Paths {
+        let names: Vec<String> = (paths.iter().filter_map(JsonPath::last_field))
+            .map(str::to_owned)
+            .collect();
+        let path = |name: &String| JsonPath::try_from(format!("$..{name}")).ok();
+        let any_depth = names.iter().filter_map(path).collect();
+        Paths {
+            roots: paths,
+            names,
+            any_depth,
+        }
+    }
+
+    /// True when `column` is one of the names.
+    fn names(&self, column: &str) -> bool {
+        self.names
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(column))
+    }
 }
 
 impl Redactor {
@@ -73,19 +104,14 @@ impl Redactor {
         // Without OS randomness a fixed key still masks every value. Masks are
         // then guessable by brute force: weaker, but never unsafe for the app.
         let _ = getrandom::fill(&mut key);
-        let last = rules.fields.iter().filter_map(JsonPath::last_field);
-        let names: Vec<String> = last.map(str::to_owned).collect();
-        let path = |name: &String| JsonPath::try_from(format!("$..{name}")).ok();
-        let any_depth = names.iter().filter_map(path).collect();
         let key = deployment.unwrap_or(key);
         let mut redactor = Redactor {
             mac: <Hmac<Sha256> as KeyInit>::new_from_slice(&key).expect("HMAC takes any key"),
             key_id: None,
             journaled: RwLock::new(Journaled::new(&rules)),
-            keep: Keep::new(&rules.keep),
+            fields: Paths::new(rules.fields.clone()),
+            keep: Paths::new(rules.keep.clone()),
             rules,
-            names,
-            any_depth,
         };
         let id = deployment.map(|_| redactor.mask("reproit key id"));
         let hex = id.as_deref().and_then(mask_hex);
@@ -119,7 +145,7 @@ impl Redactor {
                 *found = Value::String("redacted".into());
             }
         };
-        for path in &self.any_depth {
+        for path in &self.fields.any_depth {
             path.visit_mut(&mut value, &mut hide);
         }
         secret_strings(&mut value, None, false, &mut |_, found| hide(found));
@@ -254,7 +280,11 @@ impl Redactor {
                     // fields of a driver error: `$.name` masked each Postgres error
                     // name `error` (trial 14). The scrub still masks rule values.
                     let app = rows.get("error").is_none();
-                    let paths = if app { self.any_depth.as_slice() } else { &[] };
+                    let paths = if app {
+                        self.fields.any_depth.as_slice()
+                    } else {
+                        &[]
+                    };
                     self.mask_json(rows, paths, people && app, secrets);
                 });
             }
@@ -271,10 +301,9 @@ impl Redactor {
         let people = sql::on_person_table(system, sql);
         if system == System::Mysql {
             for object in params.iter_mut().filter(|param| param.is_object()) {
-                self.mask_json(object, &self.any_depth, people, secrets);
+                self.mask_json(object, &self.fields.any_depth, people, secrets);
             }
         }
-        let field = |name: &str| (self.names.iter()).any(|rule| rule.eq_ignore_ascii_case(name));
         let named = sql::param_names(system, sql);
         let person = people || beside_person(named.iter().map(|(_, column)| *column));
         let columns = (named.iter()).filter_map(|(at, c)| Some((*c, params.get(*at)?)));
@@ -283,7 +312,8 @@ impl Redactor {
             let Some(param) = params.get_mut(index) else {
                 continue;
             };
-            if field(column) || (is_person_key(column, person) && hides(column, param)) {
+            if self.fields.names(column) || (is_person_key(column, person) && hides(column, param))
+            {
                 self.mask_subject(param, secrets);
             } else if is_secret(column, card) && hides(column, param) {
                 self.mask_secret(param, secrets);
@@ -300,7 +330,7 @@ impl Redactor {
         secret_strings(param, None, false, &mut named);
         let mut leaves =
             |found: &mut Value| each_leaf(found, &mut |l| self.mask_subject(l, secrets));
-        for path in &self.any_depth {
+        for path in &self.fields.any_depth {
             path.visit_mut(param, &mut leaves);
         }
     }
@@ -323,9 +353,13 @@ impl Redactor {
         self.mask_body(body, secrets);
     }
 
+    /// A credential header, or one that a `[redact] headers` rule names.
+    fn secret_header(&self, name: &str) -> bool {
+        is_secret_header(name) || (self.rules.headers.iter()).any(|h| h.eq_ignore_ascii_case(name))
+    }
+
     fn mask_header(&self, name: &str, value: &mut String, secrets: &mut Secrets) {
-        let extra = (self.rules.headers.iter()).any(|h| h.eq_ignore_ascii_case(name));
-        if is_secret_header(name) || extra {
+        if self.secret_header(name) {
             for secret in header_secrets(name, value) {
                 secrets.add(&secret, false);
                 *value = value.replace(&secret, &self.mask(&secret));
@@ -371,7 +405,8 @@ impl Redactor {
     /// card expiry (decision 197).
     fn mask_pairs(&self, pairs: &str, secrets: &mut Secrets) -> String {
         let person = beside_person(pairs.split('&').map(|p| p.split('=').next().unwrap_or("")));
-        let subject = |n: &str| is_person_key(n, person) || self.names.iter().any(|r| r == n);
+        let subject =
+            |n: &str| is_person_key(n, person) || self.fields.names.iter().any(|r| r == n);
         let card = pairs_hold_card(pairs, false);
         let masked = pairs.split('&').map(|pair| match pair.split_once('=') {
             Some((name, value)) if !value.is_empty() && subject(name) => {

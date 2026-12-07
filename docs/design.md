@@ -500,14 +500,15 @@ code.
   hour digits, as a MySQL `TIME`), a UUID (`8-4-4-4-12` hex, also in braces
   or after `urn:uuid:`), and a mask. Bytes in an SQL parameter or row
   (`\x` and hex) stay too: their column type sets their form, so a mask
-  would not decode in replay.
+  would not decode in replay. Such bytes stay raw wherever they are.
   Numbers, booleans, and null stay raw. The rules below run first, so a
   value that a rule masks keeps that mask. `[redact] keep` keeps more strings
   raw (see "Keep rules").
   - JSON text in a string keeps its form, and only its string values get
-    masks. Other text is masked whole. A form body and a query get a mask
-    for each value. A path segment gets a mask of its decoded text. The
-    scheme and the host of a URL stay.
+    masks. Other text is masked whole. Each part of a URL path, query, and
+    fragment, and of a form body, between `/`, `?`, `&`, `=`, and `#` gets
+    a mask of its decoded text. A query name before `=` stays, and so do
+    the scheme and the host of a URL.
   - Header values get masks, but protocol headers (`content-type`, `accept`,
     `cache-control`, `user-agent`, `access-control-*`, `sec-*`, `if-*`, and
     others in `PROTOCOL_HEADERS`) stay, because replay needs them. A
@@ -516,10 +517,9 @@ code.
     that the app reads. Column metadata (`origins`, `fields`, `types`) and
     the key order of a MongoDB document (`$keys`) stay. Binary data stays,
     as a binary body does: a MongoDB `$binary` and the `$bytes` of a
-    TypeScript row. In a MongoDB result, a typed Extended JSON value
-    (`$regularExpression`, `$timestamp`, `$code`, and the others that the
-    SDK reads) stays, because the driver reads a mask in it as a string. In
-    a MongoDB command it gets masks, because replay only matches it.
+    TypeScript row. In a MongoDB result, a `$regularExpression` stays,
+    because the driver reads a mask in it as a string. In a MongoDB command
+    it gets masks, because replay only matches it.
   - These stay as they are: SQL text (code, and seeded replay runs it), an
     environment value (its own rule), a binary body, the operation and
     route name, and the error type, frame, function, and route (they group
@@ -621,33 +621,27 @@ code.
 
 ### Keep rules
 
-`[redact] keep` lists what default masking leaves raw (decision 244):
+`[redact] keep` and `[redact] keep_bodies` list what default masking
+leaves raw (decision 244):
 
 ```toml
 [redact]
-keep = ["$.title", "$.items[*].sku", "todos.title", "POST /files"]
+keep = ["$.title", "$.items[*].sku"]
+keep_bodies = ["POST /files"]
 ```
 
-- An entry that starts with `$` is a JSON path, as in `[redact] fields`.
-  It applies from the root of a request or response body (inbound and
-  outbound) and of a job message. Its last name applies at any depth in a
-  MongoDB document, a cache value, and JSON text.
-- Any other entry is an SQL column as `table.column`. It keeps a parameter
-  whose column the SQL text names, in a statement whose `FROM`, `INTO`,
-  `UPDATE`, or `JOIN` names the table (a schema prefix does not matter),
-  and a result column whose source is that column (`origins`). Without
-  `origins`, a result column of that name in a statement on the table.
-  Names match in any case.
-- An entry that is a method and a route template (`POST /files`, as the
-  capture names the operation) keeps the request body of that route whole,
-  also a text body, which has no JSON path. Its path and headers still get
-  masks.
+- A `keep` entry is a JSON path, read as in `[redact] fields` (one matcher
+  serves both). It applies from the root of a request or response body
+  (inbound and outbound) and of a job message. Its last name applies at
+  any depth in an SQL row, a MongoDB document, a cache value, and JSON
+  text, and it keeps a positional SQL parameter whose column the SQL text
+  names. So `$.title` keeps the column `title` in any table, in any case.
+- A `keep_bodies` entry is a route as the capture names the operation
+  (`POST /files`). It keeps the request body of that route whole, also a
+  text body, which has no JSON path. Its path and headers still get masks.
 - A kept value still gets the secret, field, person, shape, and card rules,
-  so `keep` never unmasks a secret, an email, a phone number, a card, or a
-  person field. The config refuses an entry whose name is a secret name, a
-  person field, or a `[redact] fields` name, because it would mislead.
-  Any other entry that is not a JSON path, `table.column`, or a route is
-  refused.
+  because they run first, so `keep` never unmasks a secret, an email, a
+  phone number, a card, or a person field.
 - `init` writes no keep rule: only the team knows that a field holds no
   personal data.
 
@@ -663,11 +657,17 @@ keep = ["$.title", "$.items[*].sku", "todos.title", "POST /files"]
   app runs as usual (decision 222). The capture stores which key made its
   masks (`mask_key`).
 - In replay, a masked value in a call matches the recorded mask in SQL
-  parameters, cache arguments, JSON bodies, URL parts (a path segment, a
-  query value, the fragment), header values, and text bodies. Compare
-  reads masks in header values, text bodies, and JSON text in a string of
-  a JSON body. In JSON text, any live value matches a mask, as in the
-  matcher (decision 180).
+  parameters, cache arguments, JSON bodies, header values, and text
+  bodies.
+- Compare reads a recorded mask against the replayed value by one rule
+  (`read_mask`), in JSON values, header values, text bodies, and JSON text
+  in a string. With the key that made the mask, the replayed value must
+  have the same mask. Without it (a kept check, decision 158), the same
+  mask is the same, and another mask or a value that redaction leaves raw
+  (a number, a boolean, null, a date or time, a UUID, a token) is a
+  difference. Only other text, which the app made from masks, matches, and
+  the verdict detail says `a masked value could not be compared`. A card
+  number also matches (decision 179).
 - A default mask is the same HMAC. The HMAC state after the key is made
   once per redactor, so a mask hashes only its value. A mask stays raw by
   default, so it is never masked again. A default mask is no subject, so
@@ -914,7 +914,7 @@ Other keys:
 | `[sink]` | `endpoint`, `region`, `retention_days` |
 | `[record]` | `sample` |
 | `[capture]` | `error_logs`, `journal_mib` |
-| `[redact]` | `headers`, `keep_env`, `keep` |
+| `[redact]` | `headers`, `keep_env`, `keep`, `keep_bodies` |
 | `[compare]` | `ignore` |
 | `[check]` | `block` |
 | `[seeded]` | `migrate`, `postgres`, `redis`, `mongodb` |
@@ -1408,13 +1408,14 @@ All limits are explicit and tested at the boundary.
   random value and text that is not plain (`note for <uuid>`). The mask
   changes when `keep` gives the random value a fresh one, so `keep` can
   refuse the check. Add a `[redact] keep` rule for such a value.
-- A kept check holds no mask key (decision 158), so a default mask in it
-  matches any value. A change in a masked string (a title in upper case)
-  gives `same`, not `changed`. Add a `[redact] keep` rule for each field
-  whose changes a check must see.
+- A kept check holds no mask key (decision 158). A change in a string that
+  the app makes from masked data (`Dear <mask>`) is not seen: compare says
+  that a masked value could not be compared. Add a `[redact] keep` rule for
+  each such field whose changes a check must see.
 - A mask has another length than its value. An app that stores or checks
   the length of a masked value (the size of an upload, a length limit)
-  can diverge or take another path in replay. Add a `[redact] keep` rule.
+  can diverge or take another path in replay. Add a `[redact] keep` or
+  `keep_bodies` rule.
 - A JWT claim that is not plain (a name or an email) counts as `redacted`
   in the crypto JSON digest. Two tokens that differ only in such a claim
   give the same digest.

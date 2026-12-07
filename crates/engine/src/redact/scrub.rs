@@ -111,6 +111,10 @@ impl Scrub {
         let mut write = |part: Part| self.write(part, &self.everywhere);
         message_parts(&mut outcome.headers, &mut outcome.body, &mut write);
         outcome.body_digest = outcome.body.digest();
+        self.error(outcome);
+    }
+
+    pub(super) fn error(&self, outcome: &mut Outcome) {
         // A message can hold a stack trace with home paths, and a kept check
         // is committed. The message is not part of the error identity.
         if let Some(error) = &mut outcome.error {

@@ -5512,20 +5512,20 @@ for each.
       with an optional zone (`Z`, `+01`, `+0100`, `+01:00`), a MySQL `TIME`
       (`-838:59:58.000001`), a decimal number of any length (a `NUMERIC`),
       white space only (an app checks for a blank value: a mask of `"   "`
-      made the blank title of `finding-bugs.sh` a valid one),
-      a UUID (`8-4-4-4-12` hex, also in braces or after `urn:uuid:`), a
-      mask, and the random values of the capture (replay needs them).
-    - **Bytes in SQL values.** An SQL parameter or row value of the form
-      `\x` and hex stays raw. The Rust SDK gives a blob, a bit, a geometry,
-      and a Postgres `bytea`, time, interval, network, or geometric value in
-      this form, and the wire server decodes it by the column type. A mask
-      broke the MySQL `kinds` replay of `sqlx_mysql.rs` (status 200 became
-      500). Binary data stays raw, as a binary body does. So does a MongoDB
-      `$binary` and the `$bytes` of a TypeScript row: a mask there changed
-      a `Binary` to a string and a `Buffer` to other bytes in the TypeScript
-      tests. A typed Extended JSON value in a MongoDB result stays too (a
-      mask made a `RegExp` a string). In a command it gets masks, because
-      replay only matches a command.
+      made the blank title of `finding-bugs.sh` a valid one), a UUID
+      (`8-4-4-4-12` hex, also in braces or after `urn:uuid:`), a mask, and
+      the random values of the capture (replay needs them).
+    - **Bytes.** A string of the form `\x` and hex stays raw. The Rust SDK
+      gives a blob, a bit, a geometry, and a Postgres `bytea`, time,
+      interval, network, or geometric value in this form, and the wire
+      server decodes it by the column type. A mask broke the MySQL `kinds`
+      replay of `sqlx_mysql.rs` (status 200 became 500). Binary data stays
+      raw, as a binary body does. So does a MongoDB `$binary` and the
+      `$bytes` of a TypeScript row: a mask there changed a `Binary` to a
+      string and a `Buffer` to other bytes in the TypeScript tests. A
+      `$regularExpression` in a MongoDB result stays too (a mask made a
+      `RegExp` a string). In a command it gets masks, because replay only
+      matches a command.
     - **Values made from random values.** A text that holds a random value
       of the capture, and whose other parts between `/` and `:` are plain,
       stays raw (`todos/7/<uuid>`, the object key of an attachment). `keep`
@@ -5539,88 +5539,118 @@ for each.
       `x-amz-checksum-crc32`. No checksum holds for a masked body, so replay
       failed with `Checksum mismatch`. Without the header the SDK checks
       nothing.
-    - **A route keeps its request body.** A keep entry that is a method and
-      a route template (`POST /todos/{id}/attachments`) keeps the request
-      body of that route whole, also a text body, which has no JSON path.
-      The example apps store the size of an uploaded attachment. A mask has
-      another length, so the replayed insert did not match. Both example
-      apps keep this route, and the test uploads no personal data.
-    - **Keep rules in the examples.** `todo-axum` and `todo-express` keep
-      `$..title`, `$.titles`, `todos.title`, and the attachment upload
-      route. `acceptance.sh` changes `GET /todos` to answer titles in upper
-      case and wants `changed`. A kept check holds no mask key (decision
-      158), so a mask there matches any value, and a masked title gave
-      `same`. A todo title of these apps holds no personal data. Without
-      the route rule, `keep` refused bug A (the upload in its prefix
-      diverged), and bug C did not shrink.
-    - **JSON text in a JSON body.** Compare now reads masks in JSON text in
-      a string, as the matcher does (decision 180): any live value matches
-      a mask there. mysql2 prints a result header whose `info` text replay
-      makes again, and the default mask of the recorded text cannot match
-      it exactly.
-    - **Scope.** Path segments, query values, and the fragment of a URL get
-      a mask each. The scheme and the host stay. Header values get masks,
-      except protocol headers (`content-type`, `accept`, `cache-control`,
-      `user-agent`, `access-control-*`, `sec-*`, `if-*`, and others) and
-      credential headers, which keep their own rule. A JSON body is masked
-      by leaf. JSON text in a string keeps its form, and only its strings
-      get masks. A form body gets a mask for each value. Other text is
-      masked whole. A binary body stays.
+    - **Scope.** Each part of a URL path, query, and fragment between `/`,
+      `?`, `&`, `=`, and `#` gets a mask of its decoded text. A query name
+      before `=` stays, and so do the scheme and the host. Header values get
+      masks, except protocol headers (`content-type`, `accept`,
+      `cache-control`, `user-agent`, `access-control-*`, `sec-*`, `if-*`,
+      and others) and credential headers, which keep their own rule. A JSON
+      body is masked by leaf. JSON text in a string keeps its form, and only
+      its strings get masks. A form body gets a mask for each part, as a
+      query does. Other text is masked whole. A binary body stays.
     - **What stays as it is.** SQL text (code, and seeded replay runs it),
-      column metadata, the key order of a MongoDB document, binary data,
-      cache keys and hash fields (seeded replay writes the keys that the
-      app reads), environment values (decision 208 applies), clock and
-      random results, and the error type, frame, function, and route (they
-      group bugs). An error text and the error result of a call keep their
-      words, but each value of 4 or more characters that default masking
-      masked elsewhere in the capture is replaced in them.
-    - **Keep rules.** `[redact] keep` lists what stays raw: a JSON path
-      (`$.title`, `$.items[*].sku`) from the root of a body or a job
-      message, whose last name also applies at any depth in a MongoDB
-      document, a cache value, and JSON text, a column as `table.column`,
-      or a route (see above). A column rule keeps a parameter whose column the SQL
-      names, in a statement on that table, and a result column whose
-      `origins` name that table and column (by name when the result has no
-      `origins`). A kept value still gets the secret, field, person, shape,
-      and card rules, because they run first. The config refuses a keep rule
-      whose name is a secret name, a person field, or a field rule, and any
-      entry that is not a path, `table.column`, or a route. `init` writes and suggests
-      no keep rule: only the team knows that a field holds no personal data.
+      column metadata, the key order of a MongoDB document, cache keys and
+      hash fields (seeded replay writes the keys that the app reads),
+      environment values (decision 208 applies), clock and random results,
+      and the error type, frame, function, and route (they group bugs). An
+      error text and the error result of a call keep their words, but each
+      value of 4 or more characters that default masking masked elsewhere
+      in the capture is replaced in them, with the scrub of the rules.
+    - **Keep rules.** `[redact] keep` lists JSON paths whose strings stay
+      raw (`$.title`, `$.items[*].sku`). A path applies from the root of a
+      body or a job message. Its last name applies at any depth in an SQL
+      row, a MongoDB document, a cache value, and JSON text, and it names a
+      positional SQL parameter by its column. This is the matcher of
+      `[redact] fields` (one `Paths` type for both), so a column is kept by
+      its name in any table, as a field rule masks it in any table.
+      `[redact] keep_bodies` lists routes (`POST /files`, as the capture
+      names the operation) whose request body stays whole, also a text body,
+      which has no JSON path. A kept value still gets the secret, field,
+      person, shape, and card rules, because they run first, so `keep` never
+      unmasks an email, a card, a secret, or a person field. `init` writes
+      and suggests no keep rule: only the team knows that a field holds no
+      personal data.
+    - **Keep rules in the examples.** `todo-axum` and `todo-express` keep
+      `$..title` and `$.titles` (also the column `title`), and the request
+      body of the attachment upload (`keep_bodies`). `acceptance.sh`
+      changes `GET /todos` to answer titles in upper case and wants
+      `changed`. A masked title in upper case is text that the app made
+      from a mask, which compare cannot read (see Compare), so it gave
+      `same`. A todo title of these apps holds no personal data. The apps
+      store the size of an upload, and a mask has another length, so the
+      replayed insert did not match: without the body rule `keep` refused
+      bug A (the upload in its prefix diverged), and bug C did not shrink.
+      The test uploads no personal data.
     - **Masks.** A default mask is the same keyed HMAC as a rule mask, with
       `REPROIT_REDACT_KEY`, so the same value gets the same mask everywhere.
       A mask stays raw, so it is never masked again. The redactor makes the
-      HMAC state after the key once, and each mask hashes only its value.
-      A default mask is no subject: `remove --subject` finds a person by a
+      HMAC state after the key once, and each mask hashes only its value. A
+      default mask is no subject: `remove --subject` finds a person by a
       rule mask, and the 4,096 subject limit counts only those.
     - **Replay.** A recorded mask matches a live value with the same mask in
-      SQL parameters, cache arguments, JSON bodies, and now also in URL
-      parts, header values, and text bodies. Compare reads masks in header
-      values and text bodies too. The crypto JSON digest counts each claim
-      that is not plain as `redacted`, so record (the value) and replay (its
-      mask) agree.
+      SQL parameters, cache arguments, and JSON bodies, as before, and now
+      also in header values and text bodies of an outbound HTTP call. The S3
+      client sends `x-amz-content-sha256` of a body that replay masked, so
+      the replayed upload did not match without it. The
+      crypto JSON digest counts each claim that is not plain as `redacted`,
+      so record (the value) and replay (its mask) agree.
+    - **Compare.** A kept check holds no mask key (decision 158). If a mask
+      in it matched any value, a check would no longer see a changed
+      string, because most strings are masks now. So compare reads a
+      recorded mask `M` against the replayed value `r` by one rule
+      (`mask_match::read_mask`), also in headers, text bodies, and JSON text
+      in a string. `r` equal to `M` is the same. Another mask is a
+      difference: the app read another row, or wrote other data. A value
+      that redaction leaves raw (a number, a boolean, null, a date or time,
+      a UUID, a token) is a difference. Only other text (a value that the
+      app made from masks, such as `Dear <mask>`) matches, and the verdict
+      detail says `a masked value could not be compared`. A card number
+      matches too, because the card rule masks it and a millisecond time
+      can pass the Luhn check (decision 179). With the key, a mask is
+      compared with the mask of `r`, and only text that holds a mask cannot
+      be read. This narrows decision 158: a secret value that the app makes
+      again as a plain token is now a change.
     - **Old checks.** A capture or a kept check from before holds raw
       strings. Replay compares them as before, so the verdict stays. `keep`
       masks a whole check again (decision 185), so it gives an old check its
       default masks once, and the verdict stays because replay matches the
       masks.
-    - **The journal.** The journal gets the rules but not default masking,
-      because each request pays for it (the Node.js gate is 150 us CPU per
-      request). A crash capture gets default masking when the next start or
-      the CLI builds it from the journal.
-    - **Cost (the Mac, release, 1,000,000 rounds).** The raw test takes 17
-      to 72 ns per string. A mask takes 319 to 432 ns, against 443 to 466
+    - **The journal and sealed crash objects.** The journal gets the rules
+      but not default masking, because each request pays for the journal on
+      the request path in CPU (the Node.js gate is 150 us CPU per request).
+      So the journal, and a sealed crash object made from it, keep the
+      strings that only default masking would mask. They stay under the
+      seal: the journal key, and the record key sealed to `[sink]
+      public_key`. A crash capture gets default masking when it is built
+      from the journal: at the next start before upload (`submit`), and in
+      the CLI when it opens a sealed crash object (`sealed_crash::open`
+      redacts it as a next start does). Every CLI reader of a sink object
+      goes through that open, so every CLI output of a crash capture is
+      default-masked.
+    - **Cost (the Mac, release, 1,000,000 rounds).** The raw test takes 10
+      to 146 ns per string (a token 10 ns, other text 46 ns, a UUID 74 ns, a
+      date and time 146 ns). A mask takes 313 to 430 ns, against 443 to 466
       ns before: the HMAC state is made once, and only the kept hex is
-      encoded. The redaction of a capture with 62 strings, 42 of them
-      masked by default, takes 137 us, against 73 us before.
-    - **Checks.** The Mac: fmt, clippy with warnings as errors, 570 Rust
+      encoded. The redaction of a capture with 62 strings, 42 of them masked
+      by default, takes 141 us, against 73 us before.
+    - **Checks.** The Mac: fmt, clippy with warnings as errors, 571 Rust
       tests passed and 1 failed. The failure is `crash_pending`, which also
       fails at the base commit (a Tokio runtime that shuts down). TS lint,
       typecheck, and 100 of 101 tests. The failure is `stamp.test.ts`, which
       also fails at the base commit. `acceptance.sh`, `finding-bugs.sh`,
       `seeded.sh`, and `crash.sh` for both example apps, and
-      `quickstart-test.sh`, passed. The committed kept checks give the same
-      verdicts as before: 3 `still_fails` and 7 `same` in each app.
-    - **Size.** Core is 22,053 lines of 21,000, 903 more than before. No
-      rule became redundant: a plain value (`Ann`, a card number) still
-      needs the person, bare name, and card rules, and their masks are
-      subjects.
+      `quickstart-test.sh`, passed. Before the fixes, the kept checks of
+      `acceptance.sh` give 3 `still_fails` and 7 `same` in each app.
+    - **Size.** The change adds 669 counted core lines (core is 21,819 of
+      21,000). Default masking reuses the scrub for error texts, the effect
+      walk of the rules (`without_schema`), JSON text (`json_text`), and
+      one path and column matcher (`Paths`) for `[redact] fields` and
+      `[redact] keep`. Each part that stays has a reason, and a test or an
+      example run showed most of them: URL parts (routing), protocol
+      headers (the app reads `content-type`), checksum headers (S3), header
+      and text body matching (S3 uploads), values made from random values
+      (`todo-express`), bytes and `$regularExpression` (SDK tests), cache
+      keys (seeded replay), form bodies (the card and person rule tests),
+      and error texts (personal data in a driver error). No rule became redundant: a plain value
+      (`Ann`, a card number) still needs the person, bare name, and card
+      rules, and their masks are subjects.

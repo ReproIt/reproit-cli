@@ -7,9 +7,10 @@ use std::borrow::Cow;
 
 use serde_json::Value;
 
+use super::defaults::is_plain;
 use super::json_text::masked_text_matches;
 use super::mask::mask_spans;
-use super::{Redactor, is_masked, pii, subject_form};
+use super::{Redactor, is_card_value, is_masked, pii, subject_form};
 
 /// Deeper values are not read for masks. It is the nesting limit of
 /// `serde_json`, so a value that came in as JSON is read in full.
@@ -32,10 +33,42 @@ pub fn matches_mask(recorded: &Value, live: &Value, masker: Option<&Redactor>) -
     };
     // A subject's mask is of its subject form (decision 221).
     let masks = |masker: &Redactor| [masker.mask(&text), masker.mask(&subject_form(&text))];
-    // A value that holds a mask but is not one was made from masked data,
-    // so its mask cannot be made again (decision 244).
-    let made_from_masks = || !is_masked(&text) && !mask_spans(&text).is_empty();
-    masker.is_none_or(|masker| made_from_masks() || masks(masker).iter().any(|made| made == mask))
+    masker.is_none_or(|masker| masks(masker).iter().any(|made| made == mask))
+}
+
+/// How compare reads a recorded value against a replayed one that differs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaskRead {
+    Same,
+    /// A mask that no key can check against the value: the same, with a note.
+    Unread,
+    Differs,
+}
+
+/// Compare's rule for a recorded mask (decision 244). With `masker` the mask
+/// of the replayed value must be the recorded one. Without it, a kept check
+/// still sees a change: another mask, or a value that redaction leaves raw,
+/// differs. Only a value that the app made from masks, or a card number,
+/// which a rule masks, cannot be read.
+pub fn read_mask(recorded: &Value, live: &Value, masker: Option<&Redactor>) -> MaskRead {
+    if !recorded.as_str().is_some_and(is_masked) {
+        return MaskRead::Differs;
+    }
+    if recorded == live || (masker.is_some() && matches_mask(recorded, live, masker)) {
+        return MaskRead::Same;
+    }
+    let unread = match (live, masker) {
+        (Value::String(text), Some(_)) => !is_masked(text) && !mask_spans(text).is_empty(),
+        (Value::String(text), None) if is_masked(text) => false,
+        (live, None) if is_card_value(live) => true,
+        (Value::String(text), None) => !is_plain(text),
+        _ => false,
+    };
+    if unread {
+        MaskRead::Unread
+    } else {
+        MaskRead::Differs
+    }
 }
 
 /// `live` with the recorded value at each place where `recorded` holds a
@@ -64,7 +97,8 @@ fn holds_mask(value: &Value, depth: usize) -> bool {
 
 fn adopt(recorded: &Value, live: &Value, depth: usize, taken: &mut bool) -> Value {
     let texts = recorded.as_str().zip(live.as_str());
-    let text_matches = || texts.is_some_and(|(recorded, live)| masked_text_matches(recorded, live));
+    let text_matches =
+        || texts.is_some_and(|(recorded, live)| masked_text_matches(recorded, live, &|_, _| true));
     if matches_mask(recorded, live, None) || text_matches() {
         *taken = true;
         return recorded.clone();

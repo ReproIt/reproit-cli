@@ -8,9 +8,9 @@ use reproit_record::{Body, Call, Capture, Effect, EffectKind, Operation, Operati
 use serde_json::{Value, json};
 
 use crate::compare::{json_differences, shown};
+use crate::redact::is_masked;
 use crate::redact::json_text::masked_text_matches;
-use crate::redact::mask_match::{matches_mask, with_recorded_masks};
-use crate::redact::{is_masked, pii};
+use crate::redact::mask_match::with_recorded_masks;
 use crate::serve::{Divergence, SeededCall, is_ordered_state_call};
 
 pub struct Matcher {
@@ -162,28 +162,34 @@ fn masked_match(recorded: &Effect, live: &Call) -> bool {
     let adopted = match (&recorded.call, &mut rebuilt) {
         (
             Call::Http {
-                url: masked_url,
-                headers: masked_headers,
+                headers: masks,
                 body: stored,
                 ..
             },
-            Call::Http {
-                url, headers, body, ..
-            },
+            Call::Http { headers, body, .. },
         ) => {
-            let url = adopt_url(masked_url, url);
-            let headers = adopt_headers(masked_headers, headers);
+            // A header or a text body that default masking masked whole (a
+            // body digest, decision 244) takes its recorded mask.
+            let mut taken = false;
+            for (name, value) in headers.iter_mut() {
+                let masked = |(n, m): &&(String, String)| n == name && is_masked(m) && m != value;
+                if let Some((_, mask)) = masks.iter().find(masked) {
+                    value.clone_from(mask);
+                    taken = true;
+                }
+            }
             let body = match (stored, body) {
                 (Body::Json { value: masks }, Body::Json { value }) => {
                     with_recorded_masks(masks, value).map(|adopted| *value = adopted)
                 }
                 (Body::Text { text: masks }, Body::Text { text }) => {
-                    let whole = matches_mask(&json!(masks), &json!(text), None);
-                    (whole || masked_text_matches(masks, text)).then(|| text.clone_from(masks))
+                    let any = |_: &Value, _: &Value| true;
+                    let whole = is_masked(masks) || masked_text_matches(masks, text, &any);
+                    whole.then(|| text.clone_from(masks))
                 }
                 _ => None,
             };
-            (url || headers || body.is_some()).then_some(())
+            (taken || body.is_some()).then_some(())
         }
         (stored, rebuilt) => {
             let masks = stored.statement().map(|(_, _, masks)| masks);
@@ -193,50 +199,6 @@ fn masked_match(recorded: &Effect, live: &Call) -> bool {
         }
     };
     adopted.is_some() && rebuilt.key() == recorded.call_key
-}
-
-/// Delimiters of the parts of a URL that default masking masks one by one.
-const URL_DELIMITERS: [char; 5] = ['/', '?', '&', '#', '='];
-
-/// `live` with each URL part (a path segment, a query value, the fragment)
-/// where `recorded` holds a mask (decision 244). Both need the same parts.
-fn adopt_url(recorded: &str, live: &mut String) -> bool {
-    let cut = |part: &'_ str| match part.strip_suffix(URL_DELIMITERS) {
-        Some(text) => (text.to_owned(), part[text.len()..].to_owned()),
-        None => (part.to_owned(), String::new()),
-    };
-    let recorded: Vec<(String, String)> =
-        recorded.split_inclusive(URL_DELIMITERS).map(cut).collect();
-    let parts: Vec<(String, String)> = live.split_inclusive(URL_DELIMITERS).map(cut).collect();
-    let same_shape = recorded.len() == parts.len()
-        && (recorded.iter().zip(&parts)).all(|(mask, part)| mask.1 == part.1);
-    let masked = |(mask, part): (&(String, String), &(String, String))| {
-        mask.0 != part.0 && is_masked(&pii::url_text(&mask.0))
-    };
-    if !same_shape || !recorded.iter().zip(&parts).any(masked) {
-        return false;
-    }
-    let each = recorded.iter().zip(&parts).map(|pair| {
-        let ((mask, delimiter), (part, _)) = pair;
-        format!("{}{delimiter}", if masked(pair) { mask } else { part })
-    });
-    *live = each.collect();
-    true
-}
-
-/// `live` with the recorded value of each header that holds a whole mask.
-fn adopt_headers(recorded: &[(String, String)], live: &mut [(String, String)]) -> bool {
-    let mut taken = false;
-    for (name, value) in live.iter_mut() {
-        let mask = recorded
-            .iter()
-            .find(|(n, v)| n.eq_ignore_ascii_case(name) && is_masked(v));
-        if let Some((_, mask)) = mask.filter(|(_, mask)| mask != value) {
-            value.clone_from(mask);
-            taken = true;
-        }
-    }
-    taken
 }
 
 /// The first field in which the closest unused recording of the same kind

@@ -5,7 +5,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::effect::{is_person_field, is_secret_name};
 use crate::limits::{
     JOURNAL_MIB, JOURNAL_MIB_MAX, JOURNAL_MIB_MIN, RETENTION_DAYS, RETENTION_DAYS_MAX,
 };
@@ -314,87 +313,12 @@ pub struct Redact {
     /// Environment variables with no secret whose values are stored and
     /// replayed as they are, because a library branches on them (a region).
     pub keep_env: Vec<String>,
-    /// Strings that default masking leaves raw (decision 244).
-    pub keep: Vec<KeepRule>,
-}
-
-impl Redact {
-    /// A keep rule never unmasks a secret, a person field, or a field rule:
-    /// such an entry would only mislead the reader of the config.
-    fn check(&self) -> Result<(), ConfigError> {
-        let field = |name: &str| {
-            (self.fields.iter().filter_map(JsonPath::last_field))
-                .any(|rule| rule.eq_ignore_ascii_case(name))
-        };
-        let masked = |name: &&str| is_secret_name(name) || is_person_field(name) || field(name);
-        match self.keep.iter().find_map(|rule| rule.name().filter(masked)) {
-            Some(name) => Err(ConfigError::Invalid(format!(
-                "[redact] keep names `{name}`, which a rule always masks: remove it"
-            ))),
-            None => Ok(()),
-        }
-    }
-}
-
-/// One `[redact] keep` entry: a JSON path, an SQL column as `table.column`,
-/// or a route (`POST /files`) whose request body default masking leaves
-/// raw. A text body has no path, and a mask changes its length.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(try_from = "String", into = "String")]
-pub enum KeepRule {
-    Path(JsonPath),
-    Column { table: String, column: String },
-    Body { route: String },
-}
-
-impl KeepRule {
-    /// The name that the rule keeps: the last field of a path, or the column.
-    pub fn name(&self) -> Option<&str> {
-        match self {
-            KeepRule::Path(path) => path.last_field(),
-            KeepRule::Column { column, .. } => Some(column),
-            KeepRule::Body { .. } => None,
-        }
-    }
-}
-
-impl TryFrom<String> for KeepRule {
-    type Error = String;
-
-    fn try_from(text: String) -> Result<Self, Self::Error> {
-        const METHODS: [&str; 5] = ["POST ", "PUT ", "PATCH ", "DELETE ", "GET "];
-        if text.starts_with('$') {
-            return JsonPath::try_from(text).map(KeepRule::Path);
-        }
-        let path = METHODS.iter().find_map(|m| text.strip_prefix(m));
-        if path.is_some_and(|p| p.starts_with('/') && !p.contains(char::is_whitespace)) {
-            return Ok(KeepRule::Body { route: text });
-        }
-        let word = |w: &str| {
-            w.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-                && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        };
-        match text.split_once('.') {
-            Some((table, column)) if word(table) && word(column) => Ok(KeepRule::Column {
-                table: table.to_owned(),
-                column: column.to_owned(),
-            }),
-            _ => Err(format!(
-                "keep rule {text:?}: write a JSON path ($.title), a column (todos.title), \
-                 or a route (POST /files)"
-            )),
-        }
-    }
-}
-
-impl From<KeepRule> for String {
-    fn from(value: KeepRule) -> String {
-        match value {
-            KeepRule::Path(path) => path.text,
-            KeepRule::Column { table, column } => format!("{table}.{column}"),
-            KeepRule::Body { route } => route,
-        }
-    }
+    /// JSON paths whose strings default masking leaves raw (decision 244).
+    /// The last name also names an SQL column, as for `fields`.
+    pub keep: Vec<JsonPath>,
+    /// Routes (`POST /files`) whose request bodies default masking leaves
+    /// raw: a text body has no path, and a mask changes its length.
+    pub keep_bodies: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -624,7 +548,6 @@ impl Config {
             return Err(ConfigError::Invalid(reason));
         }
         config.sink.as_ref().map_or(Ok(()), Sink::check)?;
-        config.redact.check()?;
         Ok(config)
     }
 

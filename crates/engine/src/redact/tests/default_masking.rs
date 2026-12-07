@@ -1,8 +1,8 @@
 //! Decision 244: every string is masked by default unless it is clearly not
 //! personal data, and `[redact] keep` leaves more raw without weakening a rule.
 
-use reproit_record::config::{Config, KeepRule};
-use reproit_record::{ErrorIdentity, Operation, OperationId, Outcome};
+use reproit_record::config::{Config, JsonPath};
+use reproit_record::{ErrorIdentity, Operation, OperationId, Outcome, Verdict};
 
 use super::*;
 
@@ -11,9 +11,10 @@ const UUID: &str = "123e4567-e89b-12d3-a456-426614174000";
 fn keyed(keep: &[&str]) -> Redactor {
     let keep = keep
         .iter()
-        .map(|rule| KeepRule::try_from((*rule).to_owned()).unwrap());
+        .map(|path| JsonPath::try_from((*path).to_owned()).unwrap());
     let rules = Redact {
         keep: keep.collect(),
+        keep_bodies: vec!["POST /files".into()],
         ..Redact::default()
     };
     Redactor::with_key(rules, checked_key(&[9; 32]).ok())
@@ -434,7 +435,7 @@ fn an_error_text_loses_masked_values_and_keeps_its_identity() {
 
 #[test]
 fn keep_paths_and_columns_leave_strings_raw() {
-    let redactor = keyed(&["$.title", "$.items[*].sku", "todos.title", "$.note"]);
+    let redactor = keyed(&["$.title", "$.items[*].sku", "$.note"]);
     let input = http_input(
         "POST",
         "/todos",
@@ -489,10 +490,15 @@ fn keep_paths_and_columns_leave_strings_raw() {
             .2
             .to_vec()
     };
+    // The last name of a path names a column, as for a field rule.
     assert_eq!(params(0), vec![json!("buy milk"), json!(mask)]);
-    assert_eq!(params(1), vec![json!(mask)], "another table's column");
+    assert_eq!(params(1), vec![json!("buy milk")], "in any table");
     let rows = |at: usize| redacted.target.effects[at].result["ok"]["rows"][0].clone();
-    assert_eq!(rows(2), json!({"t": "buy milk", "b": mask}));
+    assert_eq!(
+        rows(2),
+        json!({"t": mask, "b": mask}),
+        "by the name in the row"
+    );
     assert_eq!(rows(3), json!({"title": "buy milk", "body": mask}));
     let Call::Cache { args, .. } = &redacted.target.effects[4].call else {
         panic!("cache call expected");
@@ -508,7 +514,7 @@ fn keep_paths_and_columns_leave_strings_raw() {
 /// but not its path, its headers, or the body of another route.
 #[test]
 fn a_route_rule_keeps_its_request_body() {
-    let redactor = keyed(&["POST /files"]);
+    let redactor = keyed(&[]);
     let text = |text: &str| Body::Text { text: text.into() };
     let mut input = http_input("POST", "/files/Ann%20Lee", Value::Null);
     if let Input::Http { body, headers, .. } = &mut input {
@@ -537,23 +543,13 @@ fn a_route_rule_keeps_its_request_body() {
         panic!("http input expected");
     };
     assert_eq!(body, &text(&redactor.mask("hello attachment")));
-    for rule in ["POST /files", "DELETE /a/{id}", "PATCH /a/:id"] {
-        assert_eq!(
-            String::from(KeepRule::try_from(rule.to_owned()).unwrap()),
-            rule
-        );
-    }
-    for rule in ["POST files", "POST /a b", "TRACE /a", "post /a"] {
-        assert!(KeepRule::try_from(rule.to_owned()).is_err(), "{rule}");
-    }
 }
 
 /// `keep` never unmasks: an email, a card, a secret name, and a person field
-/// under a kept path keep their masks, and the config refuses a keep rule
-/// that names a secret, a person field, or a field rule.
+/// under a kept path keep their masks, because the rules run first.
 #[test]
 fn keep_never_unmasks_an_email_a_card_a_secret_or_a_person() {
-    let redactor = keyed(&["$.profile", "$.contact", "$.card", "users.contact"]);
+    let redactor = keyed(&["$.profile", "$.contact", "$.card"]);
     let card = "4111111111111111";
     let input = http_input(
         "POST",
@@ -590,35 +586,21 @@ fn keep_never_unmasks_an_email_a_card_a_secret_or_a_person() {
     for raw in ["ann@corp.io", card, "hunter22", "\"Ann\"", "555-0199"] {
         assert!(!text.contains(raw), "{raw} in {text}");
     }
-    for rule in [
-        "$.password",
-        "$.user.first_name",
-        "users.api_token",
-        "$.email",
-    ] {
-        let config = format!(
-            "[app]\nstart = \"x\"\n[redact]\nfields = [\"$.email\"]\nkeep = [\"{rule}\"]\n"
-        );
-        let error = Config::parse(&config, "t").unwrap_err().to_string();
-        assert!(error.contains("always masks"), "{rule}: {error}");
-    }
-    for rule in ["title", "a.b.c", "$.", "1x.title", "todos.ti tle"] {
+    // A keep rule is a JSON path: a column alone is not one.
+    for rule in ["title", "todos.title", "$."] {
         let config = format!("[app]\nstart = \"x\"\n[redact]\nkeep = [\"{rule}\"]\n");
         assert!(Config::parse(&config, "t").is_err(), "{rule}");
     }
-    let config = "[app]\nstart = \"x\"\n[redact]\nkeep = [\"$.title\", \"todos.title\"]\n";
-    let keep = Config::parse(config, "t").unwrap().redact.keep;
-    assert_eq!(keep.len(), 2);
 }
 
-/// Replay matches a live call against default masks in a URL, a header, and
-/// a text body, and compare reads masks in headers and text bodies.
+/// Replay matches a live call against default masks in a header and a text
+/// body (a body digest and an upload), and compare reads masks in headers and text bodies.
 #[test]
 fn replay_matches_and_compares_default_masks() {
     let redactor = keyed(&[]);
     let call = |name: &str| Call::Http {
         method: "PUT".into(),
-        url: format!("http://s3.test/b/{}?tag={}", name.replace(' ', "%20"), name),
+        url: "http://s3.test/b/key".into(),
         headers: vec![("x-amz-content-sha256".into(), format!("{name} digest"))],
         body: Body::Text {
             text: format!("{name} body"),
@@ -659,7 +641,8 @@ fn replay_matches_and_compares_default_masks() {
     let expected = &redacted.expected;
     let difference =
         |actual: &Outcome, masker| crate::compare::difference(expected, actual, &[], masker);
-    assert_eq!(difference(&live("other", "other text"), None), None);
+    // Without the key, text that is not raw by default cannot be read.
+    assert_eq!(difference(&live("all ok", "other text"), None), None);
     assert_eq!(
         difference(&live("all good", "hello Jane"), Some(&redactor)),
         None
@@ -671,6 +654,65 @@ fn replay_matches_and_compares_default_masks() {
     // Text made from a mask cannot be masked again, so it matches.
     let made = format!("hello {}", redactor.mask("Jane"));
     assert_eq!(difference(&live("all good", &made), Some(&redactor)), None);
+}
+
+/// A kept success check holds default masks and no key. A wrong row gives
+/// another mask and a changed verdict, and so does a fix that reads another
+/// row. A greeting that the app makes from a mask cannot be compared, and
+/// the detail says so.
+#[test]
+fn a_kept_check_sees_a_string_from_another_row() {
+    let redactor = keyed(&[]);
+    let rows = json!({"ok": {"rows": [{"address": "12 Main St"}, {"address": "9 Elm St"}]}});
+    let select = Call::Database {
+        system: System::Postgres,
+        sql: "SELECT address FROM homes".into(),
+        params: vec![],
+    };
+    let effects = vec![Effect::new(0, select, rows)];
+    let response = json!({"address": "12 Main St", "note": "Dear 12 Main St"});
+    let input = http_input("GET", "/homes/1", Value::Null);
+    let mut kept = redactor.redact(capture_with(input, effects, response));
+    kept.mask_key = None;
+    let stored = &kept.target.effects[0].result["ok"]["rows"];
+    let (right, wrong) = (stored[0]["address"].clone(), stored[1]["address"].clone());
+    assert!(is_masked(right.as_str().unwrap()) && right != wrong);
+    let verdict = |address: &Value, note: String| {
+        let body = Body::Json {
+            value: json!({"address": address, "note": note}),
+        };
+        let end = crate::compare::ReplayEnd::Outcome {
+            outcome: Outcome::new(200, vec![], body, None),
+            handled: true,
+            peak_memory_bytes: None,
+        };
+        crate::compare::compare(&kept, &end, &[])
+    };
+    let note = kept.expected.body.clone();
+    let Body::Json { value: note } = note else {
+        panic!("json body expected");
+    };
+    let note = note["note"].as_str().unwrap().to_owned();
+    let same = verdict(&right, note.clone());
+    assert_eq!(same.verdict, Verdict::Same, "{}", same.detail);
+    assert_eq!(same.detail, "outcome is the same");
+    let made = verdict(&right, format!("Dear {}", right.as_str().unwrap()));
+    assert_eq!(made.verdict, Verdict::Same);
+    assert!(
+        made.detail.contains("could not be compared"),
+        "{}",
+        made.detail
+    );
+    let wrong_row = verdict(&wrong, note.clone());
+    assert_eq!(wrong_row.verdict, Verdict::Changed, "{}", wrong_row.detail);
+    assert!(
+        wrong_row.detail.starts_with("$.address"),
+        "{}",
+        wrong_row.detail
+    );
+    // A fix that reads the note from the other row changes it too.
+    let fixed = verdict(&right, wrong.as_str().unwrap().to_owned());
+    assert_eq!(fixed.verdict, Verdict::Changed, "{}", fixed.detail);
 }
 
 /// Compare reads default masks in JSON text inside a JSON body: the app
@@ -686,11 +728,15 @@ fn compare_reads_masks_in_json_text_of_a_json_body() {
     let difference =
         |value| crate::compare::difference(&redacted.expected, &live(value), &[], Some(&redactor));
     assert_eq!(difference(printed("Rows matched: 0")), None);
-    assert_eq!(
-        difference(printed("Rows matched: 1")),
+    let changed = difference(printed("Rows matched: 1"));
+    assert!(changed.is_some(), "the key reads the value under a mask");
+    let unkeyed = crate::compare::difference(
+        &redacted.expected,
+        &live(printed("Rows matched: 1")),
+        &[],
         None,
-        "any value under a mask"
     );
+    assert_eq!(unkeyed, None, "without the key it cannot be read");
     let other = json!({"json": r#"{"info":"Rows matched: 0","rows":1}"#});
     assert!(difference(other).is_some(), "a raw value changed");
 }
