@@ -205,16 +205,13 @@ impl Recorder {
         if sampling.rate.is_all() {
             return true;
         }
-        if sampling.boosted.load(Ordering::Relaxed) > 0
-            && let Ok(mut sampler) = self.sampler.lock()
-        {
-            let (on, count) = sampler.boosted(name, Instant::now());
-            sampling.boosted.store(count, Ordering::Relaxed);
-            if on {
-                return true;
-            }
-        }
-        sampling.rate.admits(sampling.coin.next())
+        let boosted = sampling.boosted.load(Ordering::Relaxed) > 0
+            && self.sampler.lock().is_ok_and(|mut sampler| {
+                let (on, count) = sampler.boosted(name, Instant::now());
+                sampling.boosted.store(count, Ordering::Relaxed);
+                on
+            });
+        boosted || sampling.rate.admits(sampling.coin.next())
     }
 
     pub(crate) fn end_boost(&self, sampler: &mut Sampler, route: &str) {

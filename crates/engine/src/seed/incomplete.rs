@@ -90,18 +90,13 @@ impl Plan {
             let table = Some(definition.clone());
             return Some(Divergence::at(reason, operation, call, table));
         }
-        self.default_value(schema, seeded, &summary)
+        self.defaulted(schema, seeded, &summary)
     }
 
     /// A result value from a seeded row that the capture never read holds a
     /// default or a typed zero. A row that does not return its key is found
     /// by the key that its query binds.
-    fn default_value(
-        &self,
-        schema: &Schema,
-        seeded: &SeededCall,
-        summary: &str,
-    ) -> Option<Divergence> {
+    fn defaulted(&self, schema: &Schema, seeded: &SeededCall, summary: &str) -> Option<Divergence> {
         let (sql, params) = sql_of(&seeded.call, self.system)?;
         let result = ok_of(&seeded.call, &seeded.result);
         let one_table = origin_tables(items(&result["origins"])).len() == 1;

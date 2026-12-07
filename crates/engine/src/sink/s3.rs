@@ -35,11 +35,10 @@ pub(super) fn open(sink: &Sink, bucket: &str, env: Env) -> Opened {
     let aws = format!("{aws}{region}.amazonaws.com");
     let (endpoint, origin) = http::endpoint(sink, &env, &names, &aws)?;
     let bucket_url = format!("{endpoint}/{bucket}");
-    let credentials = Cached::new("AWS", env);
     let store = S3Store {
         bucket_url: bucket_url.clone(),
         region,
-        credentials,
+        credentials: Cached::new("AWS", env),
     };
     Ok((Box::new(store), (bucket_url, origin)))
 }

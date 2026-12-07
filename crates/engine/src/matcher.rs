@@ -91,9 +91,8 @@ impl Matcher {
         let mut reads =
             all.filter(|s| s.effect.kind() == EffectKind::Env && s.effect.call_key == key);
         let first = &reads.next()?.effect.result;
-        reads
-            .all(|s| s.effect.result == *first)
-            .then(|| first.clone())
+        let agree = reads.all(|s| s.effect.result == *first);
+        agree.then(|| first.clone())
     }
 
     fn find(&mut self, operation: &OperationId, call: &Call) -> Result<(u32, Value), String> {
@@ -119,11 +118,8 @@ impl Matcher {
             // must have its length. Another length means that the code drew
             // in another order (trial 23), so replay stops (decision 251).
             Some(slot) if !same_length(&slot.effect.call, call) => {
-                let recorded = slot.effect.call.summary();
-                Err(format!(
-                    "{}, but the next recording is {recorded}",
-                    call.summary()
-                ))
+                let (live, recorded) = (call.summary(), slot.effect.call.summary());
+                Err(format!("{live}, but the next recording is {recorded}"))
             }
             Some(slot) => {
                 slot.used = true;
@@ -138,19 +134,14 @@ impl Matcher {
             None if kind == EffectKind::Timer => {
                 // Each one spends its delay of the time to the crash, so a
                 // retry loop in a fix ends.
-                let fires = match (call, &mut self.pending) {
+                let result = match (call, &mut self.pending) {
                     (Call::Timer { delay_ms }, Some((id, left)))
                         if id == operation && delay_ms < left =>
                     {
                         *left -= (*delay_ms).max(1);
-                        true
+                        json!({ "ok": { "fired": true, "elapsed": true } })
                     }
-                    _ => false,
-                };
-                let result = if fires {
-                    json!({ "ok": { "fired": true, "elapsed": true } })
-                } else {
-                    json!({ "ok": { "fired": false } })
+                    _ => json!({ "ok": { "fired": false } }),
                 };
                 Ok((u32::MAX, result))
             }
@@ -164,14 +155,9 @@ impl Matcher {
             None if kind == EffectKind::Clock && (self.seeded || crash_target || startup) => {
                 let same = slots.iter().filter(|s| s.effect.call == *call);
                 let latest = same.clone().rfind(|s| s.used).or(same.clone().next());
-                let in_capture = || {
-                    let crash = self.crash_clocks.iter().filter(|_| crash_target);
-                    let clocks = crash.flat_map(|(_, clocks)| clocks);
-                    clocks
-                        .filter(|(c, _)| c == call)
-                        .map(|(_, value)| value)
-                        .next()
-                };
+                let crash = self.crash_clocks.iter().filter(|_| crash_target);
+                let mut clocks = crash.flat_map(|(_, clocks)| clocks);
+                let in_capture = || clocks.find_map(|(c, value)| (c == call).then_some(value));
                 let latest = latest.map(|s| &s.effect.result).or_else(in_capture);
                 let latest = latest.ok_or_else(|| call.summary())?.clone();
                 self.startup_new += u32::from(startup);
@@ -237,9 +223,7 @@ pub fn first_left(capture: &Capture, calls: &[SeededCall]) -> Option<Divergence>
 /// other value must be equal, so the call key is the recorded one.
 fn masked_match(recorded: &Effect, live: &Call) -> bool {
     let list = |masks: &[Value], values: &[Value]| {
-        if masks.len() != values.len() {
-            return None;
-        }
+        (masks.len() == values.len()).then_some(())?;
         let pairs = masks.iter().zip(values);
         let adopted: Vec<Option<Value>> = pairs.map(|(m, v)| with_recorded_masks(m, v)).collect();
         adopted.iter().any(Option::is_some).then(|| {
