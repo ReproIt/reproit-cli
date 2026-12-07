@@ -52,7 +52,6 @@ impl Plan {
         let place = place.map_or_else(|| seeded.operation_id.to_string(), String::clone);
         let summary = format!("{}, in {place}", seeded.call.summary());
         let texts: BTreeSet<String> = params.iter().filter_map(key_text).collect();
-        let is_param = |value: &Value| key_text(value).is_some_and(|p| texts.contains(&p));
         let result = ok_of(&seeded.call, &seeded.result);
         let origins = items(&result["origins"]);
         let computed = origins.iter().any(|o| o["table"].is_null());
@@ -70,7 +69,7 @@ impl Plan {
             let rows = self.seeded.get(table).map(BTreeMap::values);
             let made = self.created.get(table);
             let mut rows = rows.into_iter().flatten().chain(made.into_iter().flatten());
-            if rows.any(|row| addresses(definition, row, &is_param)) {
+            if rows.any(|row| addresses(definition, row, &texts)) {
                 continue;
             }
             // A recorded read takes no answer, so the way forward is a query

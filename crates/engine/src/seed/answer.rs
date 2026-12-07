@@ -45,7 +45,6 @@ pub fn answer_rows(
     let others = others.filter(|(t, _)| t == name).map(|(_, r)| r.clone());
     let known: Vec<Map<String, Value>> = recorded.reads_of(table).chain(others).collect();
     let params: BTreeSet<String> = params.iter().filter_map(key_text).collect();
-    let is_param = |value: &Value| key_text(value).is_some_and(|v| params.contains(&v));
     let (mut addressed, mut names) = (false, BTreeSet::new());
     for (index, row) in rows.iter().enumerate() {
         let row = (row.as_object()).ok_or_else(|| format!("row {index} is not an object"))?;
@@ -68,7 +67,7 @@ pub fn answer_rows(
                  answer never hides a recorded row"
             ));
         }
-        addressed |= addresses(table, row, &is_param);
+        addressed |= addresses(table, row, &params);
         names.extend(row.keys());
     }
     if !addressed {
