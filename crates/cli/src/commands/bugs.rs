@@ -82,17 +82,15 @@ pub fn groups(project: &Project) -> Result<Vec<Group>, CliError> {
             group.1.push(capture);
         }
     }
-    let mut groups: Vec<Group> = found
-        .into_iter()
-        .map(|(identity, (error, captures))| Group {
-            error: super::masked(&error.describe()),
-            route: super::masked(&error.route),
-            count: captures.len(),
-            latest: captures[0].id.to_string(),
-            latest_at_ms: captures[0].captured_at_ms,
-            identity,
-        })
-        .collect();
+    let group = |(identity, (error, captures)): (String, (ErrorIdentity, Vec<Capture>))| Group {
+        error: super::masked(&error.describe()),
+        route: super::masked(&error.route),
+        count: captures.len(),
+        latest: captures[0].id.to_string(),
+        latest_at_ms: captures[0].captured_at_ms,
+        identity,
+    };
+    let mut groups: Vec<Group> = found.into_iter().map(group).collect();
     groups.sort_by_key(|group| std::cmp::Reverse(group.latest_at_ms));
     Ok(groups)
 }

@@ -18,6 +18,7 @@ use reproit_record::{Capture, Label, Verdict, encode_capture};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
+use crate::commands::check::Decided;
 use crate::config::Project;
 use crate::error::CliError;
 
@@ -92,23 +93,22 @@ pub fn proven(
     project: &Project,
     capture: &Capture,
     kept: bool,
-    end: Option<&ReplayEnd>,
-    seeded: bool,
-    comparison: Comparison,
-) -> Result<Comparison, CliError> {
-    match comparison.verdict {
+    (end, comparison, seeded): Decided,
+) -> Result<Decided, CliError> {
+    let comparison = match comparison.verdict {
         Verdict::StillFails => {
-            write(project, capture, proof(capture, end, seeded)?)?;
-            Ok(comparison)
+            write(project, capture, proof(capture, end.as_ref(), seeded)?)?;
+            comparison
         }
         Verdict::Fixed if !kept => {
             let input = input(capture)?;
             let proofs = read(project, capture)?;
             let reproduced = proofs.iter().any(|p| p.starts_with(&input));
-            Ok(judged(capture, comparison, reproduced))
+            judged(capture, comparison, reproduced)
         }
-        _ => Ok(comparison),
-    }
+        _ => comparison,
+    };
+    Ok((end, comparison, seeded))
 }
 
 /// `comparison`, or `incomplete` for a `fixed` that no replay of the failure
@@ -147,10 +147,8 @@ fn read(project: &Project, capture: &Capture) -> Result<Vec<String>, CliError> {
     let mut limited = file.take(RECORD_BYTES + 1);
     limited.read_to_string(&mut text).map_err(io)?;
     let digest = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
-    let pair = |l: &str| {
-        l.split_once(' ')
-            .is_some_and(|(a, b)| digest(a) && digest(b))
-    };
+    let both = |(a, b): (&str, &str)| digest(a) && digest(b);
+    let pair = |l: &str| l.split_once(' ').is_some_and(both);
     if text.len() as u64 > RECORD_BYTES || !text.lines().all(pair) {
         let reason = "is not a proof record. Remove it and replay the bug again";
         return Err(CliError::Replay(format!("{} {reason}", path.display())));
@@ -281,7 +279,8 @@ mod tests {
     ) -> Comparison {
         let compared = compare(capture, end, &[]);
         let run = after_prefix(project, capture, end, seeded, compared).unwrap();
-        proven(project, capture, kept, Some(end), seeded, run).unwrap()
+        let decided = (Some(end.clone()), run, seeded);
+        proven(project, capture, kept, decided).unwrap().1
     }
 
     fn verdict(capture: &Capture, verdict: Verdict, reproduced: bool) -> Verdict {

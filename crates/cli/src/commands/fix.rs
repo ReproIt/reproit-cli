@@ -95,16 +95,9 @@ pub fn fix_one(replay: &mut Replay, args: &Args) -> Result<FixReport, CliError> 
     let kept = matches!(source, Source::Kept(_)) && args.set.is_empty();
     attach_debugger(replay, args)?;
     let mut answers = answer::read(&args.answers, &capture)?;
-    let (end, comparison, seeded) = replay_answered(replay, &mut capture, &mut answers)?;
+    let decided = replay_answered(replay, &mut capture, &mut answers)?;
     answer::refuse_unused(&answers)?;
-    let comparison = proof::proven(
-        replay.project,
-        &capture,
-        kept,
-        end.as_ref(),
-        seeded,
-        comparison,
-    )?;
+    let (end, comparison, seeded) = proof::proven(replay.project, &capture, kept, decided)?;
     let Comparison { verdict, detail } = comparison;
     let set = args.set.iter().map(|value| ("--set", value));
     let command = answer::repeated("fix", &args.id, &args.replay, set, &args.answers);

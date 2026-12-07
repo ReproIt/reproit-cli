@@ -201,12 +201,10 @@ fn init(args: &Args, json: bool, prompt: Prompt, keys: &Path) -> Result<ExitCode
     let path = dir.join(FILE_NAME);
     let saved = add_key(&path, ask_sink(args, &path, prompt).as_deref(), keys)?;
     // A second run names the mask key file of the first run, when it exists.
+    let find = |sink: Sink| key_file::find_mask_key(keys, sink.public_key.as_deref()?);
     let mask_file = match &saved {
         Some(saved) => Some(saved.mask_key_file.clone()),
-        None => sink_of(&path)
-            .ok()
-            .flatten()
-            .and_then(|sink| key_file::find_mask_key(keys, sink.public_key.as_deref()?)),
+        None => sink_of(&path).ok().flatten().and_then(find),
     };
     // An existing reproit.toml is the user's, with its own start command.
     if start.is_none() && written.iter().any(|path| path.ends_with(FILE_NAME)) {
@@ -279,10 +277,8 @@ fn rotate_key(dir: &Path, keys: &Path, json: bool) -> Result<ExitCode, CliError>
             key_file::note(&file)
         );
         if let Some(mask) = &mask {
-            println!(
-                "The mask key does not change. Its file moved to:\n{}",
-                mask.display()
-            );
+            let mask = mask.display();
+            println!("The mask key does not change. Its file moved to:\n{mask}");
         }
     }))
 }
