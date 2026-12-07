@@ -202,16 +202,12 @@ pub(crate) fn objects(bytes: &[u8], recorder: &Recorder) -> Option<Vec<(String, 
 /// The records of the startup, the target, and the newest ended operations
 /// that fit in one capture, in write order. `None` when the startup and the
 /// target alone do not fit.
-fn select<'a>(
-    startup: &Op<'a>,
-    target: &Op<'a>,
-    finished: &VecDeque<Op<'a>>,
-) -> Option<Vec<&'a [u8]>> {
+fn select<'a>(startup: &Op<'a>, target: &Op<'a>, done: &VecDeque<Op<'a>>) -> Option<Vec<&'a [u8]>> {
     let budget = CAPTURE_BYTES - OBJECT_SLACK_BYTES;
     let mut used = startup.bytes + target.bytes;
     (used <= budget).then_some(())?;
     let mut chosen = vec![startup, target];
-    for op in finished.iter().rev() {
+    for op in done.iter().rev() {
         if used + op.bytes > budget {
             break;
         }

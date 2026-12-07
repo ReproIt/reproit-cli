@@ -88,14 +88,12 @@ pub fn keys(public_key: Option<&str>) -> Result<Option<String>, CliError> {
 
 pub fn opener(public_key: Option<&str>) -> Result<Opener, CliError> {
     let folder = folder().map_or("the user config folder".into(), |f| f.display().to_string());
-    let missing = || {
-        CliError::Sink(format!(
-            "{PRIVATE_KEY} is not set, and {folder} has no key file for the {PUBLIC_KEY}. \
-             Captures in the sink are sealed: run in the project that `reproit init` made \
-             the key for, or set {PRIVATE_KEY}"
-        ))
-    };
-    let keys = keys(public_key)?.ok_or_else(missing)?;
+    let missing = format!(
+        "{PRIVATE_KEY} is not set, and {folder} has no key file for the {PUBLIC_KEY}. Captures \
+         in the sink are sealed: run in the project that `reproit init` made the key for, or \
+         set {PRIVATE_KEY}"
+    );
+    let keys = keys(public_key)?.ok_or(CliError::Sink(missing))?;
     Ok(Opener::parse(Some(&keys))?)
 }
 
@@ -159,10 +157,8 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
 #[cfg(unix)]
 fn private_folder(folder: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(folder)?;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700).create(folder)?;
     std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
 }
 

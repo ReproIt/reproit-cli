@@ -62,14 +62,12 @@ fn scalar_json<T: Serialize + ?Sized>(value: &T) -> String {
 
 fn check_size(size: usize) -> Result<(), DecodeError> {
     let limit = CAPTURE_BYTES;
-    if size > limit {
-        return Err(DecodeError::TooLarge { size, limit });
-    }
-    Ok(())
+    let too_large = DecodeError::TooLarge { size, limit };
+    (size <= limit).then_some(()).ok_or(too_large)
 }
 
 pub fn encode_capture(capture: &Capture) -> Result<Vec<u8>, DecodeError> {
-    validate(capture)?;
+    validate(capture).map_err(DecodeError::Invalid)?;
     let bytes = to_canonical(capture)?.into_bytes();
     check_size(bytes.len())?;
     Ok(bytes)
@@ -80,7 +78,7 @@ pub fn decode_capture(bytes: &[u8]) -> Result<Capture, DecodeError> {
     check_size(bytes.len())?;
     check_format(bytes)?;
     let capture: Capture = serde_json::from_slice(bytes)?;
-    validate(&capture)?;
+    validate(&capture).map_err(DecodeError::Invalid)?;
     Ok(capture)
 }
 
@@ -103,11 +101,7 @@ fn check_format(bytes: &[u8]) -> Result<(), DecodeError> {
 }
 
 /// Checks every rule that the types alone cannot hold.
-pub fn validate(capture: &Capture) -> Result<(), DecodeError> {
-    validate_capture(capture).map_err(DecodeError::Invalid)
-}
-
-fn validate_capture(capture: &Capture) -> Result<(), String> {
+fn validate(capture: &Capture) -> Result<(), String> {
     if capture.startup.kind() != OperationKind::Startup {
         return Err("startup operation must have kind startup".into());
     }
@@ -178,8 +172,7 @@ fn validate_operation(operation: &Operation) -> Result<(), String> {
         }
     }
     if let Input::Http { body, .. } = &operation.input
-        && !body.is_digest_only()
-        && body.size() > BODY_BYTES as u64
+        && body.to_bytes().is_some_and(|b| b.len() > BODY_BYTES)
     {
         return Err(format!("{what} body is above its limit"));
     }
@@ -297,7 +290,7 @@ pub(crate) mod tests {
         let bytes = encode_capture(&sample_capture()).unwrap();
         let value: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(value["format"], json!(1));
-        assert_eq!(u32::from(decode_capture(&bytes).unwrap().format), FORMAT);
+        assert_eq!(decode_capture(&bytes).unwrap().format, Format::CURRENT);
     }
 
     #[test]

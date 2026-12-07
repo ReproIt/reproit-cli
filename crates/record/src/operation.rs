@@ -61,6 +61,9 @@ pub enum Input {
     },
 }
 
+/// The path, the headers, and the body of an HTTP input, to change in place.
+pub type HttpParts<'a> = (&'a mut String, &'a mut [(String, String)], &'a mut Body);
+
 impl Input {
     pub fn kind(&self) -> OperationKind {
         match self {
@@ -69,6 +72,18 @@ impl Input {
             Input::Job { .. } => OperationKind::Job,
             Input::Task {} => OperationKind::Task,
             Input::Cron { .. } => OperationKind::Cron,
+        }
+    }
+
+    pub fn http_mut(&mut self) -> Option<HttpParts<'_>> {
+        match self {
+            Input::Http {
+                path,
+                headers,
+                body,
+                ..
+            } => Some((path, headers, body)),
+            _ => None,
         }
     }
 }

@@ -21,9 +21,8 @@ const ALIVE_EVERY: Duration = Duration::from_millis(100);
 
 pub fn retry_interval(setting: Option<&str>) -> Duration {
     let valid = |every: &Duration| (SHORTEST_RETRY..=DISK_RETRY).contains(every);
-    let ms = setting.and_then(|text| text.parse().ok());
-    let given = ms.map(Duration::from_millis).filter(valid);
-    given.unwrap_or(DISK_RETRY)
+    let given = (setting.and_then(|text| text.parse().ok())).map(Duration::from_millis);
+    given.filter(valid).unwrap_or(DISK_RETRY)
 }
 
 /// The directory that could not be written, while writing is stopped.
@@ -95,18 +94,16 @@ impl Recorder {
         let Some((dir, meta, bytes, key)) = &self.journal_spec else {
             return;
         };
-        match Journal::create(dir, meta, *bytes, key, self.uploader().seal()) {
-            Ok(journal) => {
-                if let Some(startup) = startup {
-                    self.journal_operation(&journal, startup);
-                    journal.end_startup();
-                }
-                let _ = self.journal.set(journal);
-            }
-            Err(error) => {
-                self.uploader().disk().stop("journal", dir, &error);
-            }
+        let created = Journal::create(dir, meta, *bytes, key, self.uploader().seal());
+        let stop = |error| self.uploader().disk().stop("journal", dir, &error);
+        let Ok(journal) = created.map_err(stop) else {
+            return;
+        };
+        if let Some(startup) = startup {
+            self.journal_operation(&journal, startup);
+            journal.end_startup();
         }
+        let _ = self.journal.set(journal);
     }
 
     /// While writing is stopped, tries the journal and the spool again, and
@@ -147,12 +144,8 @@ impl Recorder {
             unsampled: false,
         });
         for effect in &op.effects {
-            let Some(json) = journal::effect_json(id, &effect.call, &effect.result) else {
-                continue;
-            };
-            if let Some(redacted) = self.redacted_effect(&json, &effect.call) {
-                journal.write_record(&redacted, &self.redactor().journal_subjects(&redacted));
-            }
+            let json = journal::effect_json(id, &effect.call, &effect.result);
+            self.write_effect(journal, json.as_deref(), &effect.call);
         }
         write(Record::End {
             id: id.clone(),

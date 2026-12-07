@@ -125,16 +125,13 @@ impl Recorded {
             let hides = known.any(|row| same_key(definition, &row, columns));
             let key = schema.row_key(table, columns).filter(|_| !hides);
             let rows = plan.seeded.entry(table.clone()).or_default();
-            match key {
-                Some(key) if !rows.contains_key(&key) => {
-                    rows.insert(key, columns.clone());
-                }
-                _ => {
-                    plan.incomplete = Some(format!(
-                        "an answered row of {table} has no primary key, or the key of another \
-                         row. An answer never hides a recorded row"
-                    ));
-                }
+            if let Some(key) = key.filter(|key| !rows.contains_key(key)) {
+                rows.insert(key, columns.clone());
+            } else {
+                plan.incomplete = Some(format!(
+                    "an answered row of {table} has no primary key, or the key of another row. \
+                     An answer never hides a recorded row"
+                ));
             }
         }
     }

@@ -83,7 +83,7 @@ pub fn scan(dir: &Path) -> Scan {
 fn source_files(dir: &Path, language: Language, truncated: &mut bool) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut stack = vec![(dir.to_path_buf(), 0)];
-    while let Some((current, depth)) = stack.pop() {
+    'walk: while let Some((current, depth)) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&current) else {
             continue;
         };
@@ -94,13 +94,13 @@ fn source_files(dir: &Path, language: Language, truncated: &mut bool) -> Vec<Pat
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            if kind.is_dir() && depth < MAX_DEPTH && !skipped_dir(&name) {
+            let skipped = name.starts_with('.') || SKIPPED_DIRS.split(' ').any(|dir| dir == name);
+            if kind.is_dir() && depth < MAX_DEPTH && !skipped {
                 stack.push((entry.path(), depth + 1));
             } else if kind.is_file() && is_app_source(&name, language) {
                 if files.len() == MAX_FILES {
                     *truncated = true;
-                    files.sort();
-                    return files;
+                    break 'walk;
                 }
                 files.push(entry.path());
             }
@@ -108,10 +108,6 @@ fn source_files(dir: &Path, language: Language, truncated: &mut bool) -> Vec<Pat
     }
     files.sort();
     files
-}
-
-fn skipped_dir(name: &str) -> bool {
-    name.starts_with('.') || SKIPPED_DIRS.split(' ').any(|dir| dir == name)
 }
 
 fn is_app_source(name: &str, language: Language) -> bool {

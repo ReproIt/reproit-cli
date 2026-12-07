@@ -34,13 +34,11 @@ pub fn load(project: &Project, id: &str) -> Result<(Capture, Source), CliError> 
     let stored = store.list(CAPTURES)?;
     ids.extend(stored.iter().filter_map(|key| Some(id_of(key)?.to_owned())));
     let matches: Vec<&String> = ids.iter().filter(|c| c.starts_with(id)).collect();
+    let many = format!("prefix matches {} captures", matches.len());
     match matches.as_slice() {
         [only] if only.as_str() != id => load(project, only),
         [] | [_] => Err(not_found(id)),
-        many => Err(CliError::capture(
-            id,
-            format!("prefix matches {} captures", many.len()),
-        )),
+        _ => Err(CliError::capture(id, many)),
     }
 }
 

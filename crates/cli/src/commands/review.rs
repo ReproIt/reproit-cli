@@ -122,10 +122,9 @@ pub fn shown(leaf: &Value) -> String {
 
 fn shown_text(text: &str) -> String {
     if is_masked(text) {
-        "(redacted)".to_owned()
-    } else {
-        format!("{text:?}")
+        return "(redacted)".to_owned();
     }
+    format!("{text:?}")
 }
 
 #[cfg(test)]

@@ -124,18 +124,14 @@ fn leading_kind_and_id(json: &[u8]) -> Option<(Kind, Option<Cow<'_, str>>)> {
     let rest = rest.strip_prefix(b"\"")?;
     let id = &rest[..memchr::memchr(b'"', rest)?];
     // An operation ID has no escape, so a backslash is a different record.
-    if memchr::memchr(b'\\', id).is_some() {
-        return None;
-    }
+    memchr::memchr(b'\\', id).is_none().then_some(())?;
     Some((kind, Some(Cow::Borrowed(std::str::from_utf8(id).ok()?))))
 }
 
 /// `startup` or `h<n>`, then `/t<n>` (task) or `/j<n>` (job) at any depth.
 pub(crate) fn generated_id(id: &str) -> bool {
-    let numbered = |part: &str, tag: char| {
-        part.strip_prefix(tag)
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-    };
+    let digits = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    let numbered = |part: &str, tag: char| part.strip_prefix(tag).is_some_and(digits);
     let mut parts = id.split('/');
     let first = parts.next().unwrap_or_default();
     (first == "startup" || numbered(first, 'h'))
@@ -146,10 +142,8 @@ pub(crate) fn generated_id(id: &str) -> bool {
 /// targets one.
 pub(crate) fn is_task(token: &[u8]) -> bool {
     let last = token.rsplit(|b| *b == b'/').next().unwrap_or_default();
-    token.contains(&b'/')
-        && last.first() == Some(&b't')
-        && last.len() > 1
-        && last[1..].iter().all(u8::is_ascii_digit)
+    let number = last.strip_prefix(b"t").unwrap_or_default();
+    token.contains(&b'/') && !number.is_empty() && number.iter().all(u8::is_ascii_digit)
 }
 
 #[cfg(test)]

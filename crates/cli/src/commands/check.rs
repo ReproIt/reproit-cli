@@ -92,11 +92,8 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         let could_not = could_not.unwrap_or_default();
         println!("{} checked, {failed} failed{could_not}", all.len());
     });
-    Ok(ExitCode::from(match (errors, failed) {
-        (0, 0) => 0,
-        (0, _) => 1,
-        _ => 2,
-    }))
+    let code = if errors > 0 { 2 } else { u8::from(failed > 0) };
+    Ok(ExitCode::from(code))
 }
 
 pub fn check_all(
@@ -126,15 +123,8 @@ fn check_one(
     force_seeded: bool,
 ) -> Result<CheckResult, CliError> {
     let kept = matches!(source, Source::Kept(_));
-    let (end, comparison, seeded) = decide(replay, capture, force_seeded)?;
-    let comparison = proof::proven(
-        replay.project,
-        capture,
-        kept,
-        end.as_ref(),
-        seeded,
-        comparison,
-    )?;
+    let decided = decide(replay, capture, force_seeded)?;
+    let (end, comparison, seeded) = proof::proven(replay.project, capture, kept, decided)?;
     let command = answer::command("keep", capture.id.as_str(), replay.sandbox);
     Ok(CheckResult {
         id: capture.id.to_string(),

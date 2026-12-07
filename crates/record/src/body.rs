@@ -71,13 +71,6 @@ impl Body {
         }
     }
 
-    pub fn size(&self) -> u64 {
-        match self {
-            Body::Digest { size, .. } => *size,
-            other => other.to_bytes().map_or(0, |bytes| bytes.len() as u64),
-        }
-    }
-
     pub fn is_digest_only(&self) -> bool {
         matches!(self, Body::Digest { .. })
     }
@@ -105,7 +98,7 @@ mod tests {
         let above = vec![b'a'; 17];
         let body = Body::capture(&above, None, 16);
         assert!(body.is_digest_only());
-        assert_eq!(body.size(), 17);
+        assert!(matches!(body, Body::Digest { size: 17, .. }));
         assert_eq!(body.digest(), digest(&above));
     }
 

@@ -7,7 +7,7 @@ use reproit_record::{Body, Call, EffectKind, Input, Operation, Outcome, digest};
 use serde_json::Value;
 
 use super::mask::mask_spans;
-use super::{Redactor, each_card_leaf, each_leaf, is_masked, pii, without_schema};
+use super::{Redactor, each_card_leaf, each_text, is_masked, pii, without_schema};
 
 /// Shorter values are not replaced inside other text: a short value such as
 /// `1` or `true` would match unrelated text.
@@ -59,12 +59,8 @@ impl Secrets {
             let known = self.aliases.get(s).or_else(|| self.pii.get(s)).cloned();
             known.unwrap_or_else(|| redactor.mask(s))
         };
-        let masks: BTreeMap<&String, String> = all
-            .iter()
-            .copied()
-            .chain(self.pii.keys())
-            .map(|s| (s, made(s)))
-            .collect();
+        let secrets = all.iter().copied().chain(self.pii.keys());
+        let masks: BTreeMap<&String, String> = secrets.map(|s| (s, made(s))).collect();
         let mask = |s: &String| masks.get(s).cloned().unwrap_or_else(|| made(s));
         let long = |s: &&String| s.chars().count() >= MIN_SCRUB_CHARS;
         let pairs = |mut set: Vec<&String>| {
@@ -176,18 +172,11 @@ pub(super) enum Part<'a> {
 }
 
 pub(super) fn input_parts(input: &mut Input, each: &mut dyn FnMut(Part)) {
-    match input {
-        Input::Http {
-            path,
-            headers,
-            body,
-            ..
-        } => {
-            each(Part::Text(path));
-            message_parts(headers, body, each);
-        }
-        Input::Job { message } => each(Part::Json(message)),
-        Input::Startup {} | Input::Task {} | Input::Cron { .. } => {}
+    if let Some((path, headers, body)) = input.http_mut() {
+        each(Part::Text(path));
+        message_parts(headers, body, each);
+    } else if let Input::Job { message } = input {
+        each(Part::Json(message));
     }
 }
 
@@ -246,11 +235,7 @@ pub(super) fn replace_all(text: &str, pairs: &[(String, String)]) -> String {
 /// typed value: `keep` gives each random value a fresh one, and an `ObjectId`
 /// holds random bytes.
 pub fn replace_texts(value: &mut Value, pairs: &[(String, String)]) {
-    each_leaf(value, &mut |leaf| {
-        if let Value::String(text) = leaf {
-            *text = replace_all(text, pairs);
-        }
-    });
+    each_text(value, &mut |text| *text = replace_all(text, pairs));
 }
 
 /// Replaces each `(old, new)` text pair in every string of `value`, and a

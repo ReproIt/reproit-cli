@@ -63,9 +63,8 @@ fn is_number(text: &str) -> bool {
 
 /// `text` with each digit as `9`.
 fn shape(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_ascii_digit() { '9' } else { c })
-        .collect()
+    let nine = |c: char| if c.is_ascii_digit() { '9' } else { c };
+    text.chars().map(nine).collect()
 }
 
 /// `2026-12-07`, `10:30`, or `10:30:00.123`, or a date and a time with `T`
@@ -91,9 +90,8 @@ fn is_iso_time(text: &str) -> bool {
 /// The shape of `10:30`, `10:30:00`, or `10:30:00.123`, with a zone or not:
 /// `Z`, `+01`, `+0100`, or `+01:00`.
 fn is_time(shape: &str) -> bool {
-    let zone_at = shape
-        .get(5..)
-        .and_then(|rest| rest.find(['Z', 'z', '+', '-']));
+    let sign = |rest: &str| rest.find(['Z', 'z', '+', '-']);
+    let zone_at = shape.get(5..).and_then(sign);
     let (clock, zone) = shape.split_at(zone_at.map_or(shape.len(), |at| at + 5));
     let fraction = |f: &str| (1..=9).contains(&f.len()) && f.bytes().all(|b| b == b'9');
     let clock = match clock.split_once('.') {
@@ -112,17 +110,10 @@ fn is_time(shape: &str) -> bool {
 /// The 32 digits alone are a token.
 fn is_uuid(text: &str) -> bool {
     let braced = text.strip_prefix('{').and_then(|t| t.strip_suffix('}'));
-    let text = braced
-        .or_else(|| text.strip_prefix("urn:uuid:"))
-        .unwrap_or(text);
+    let urn = || text.strip_prefix("urn:uuid:");
+    let text = braced.or_else(urn).unwrap_or(text);
     let shape = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx".bytes();
-    let digit = |(b, s): (u8, u8)| {
-        if s == b'x' {
-            b.is_ascii_hexdigit()
-        } else {
-            b == s
-        }
-    };
+    let digit = |(b, s): (u8, u8)| (s == b'x' && b.is_ascii_hexdigit()) || (s != b'x' && b == s);
     text.len() == 36 && text.bytes().zip(shape).all(digit)
 }
 
@@ -151,21 +142,14 @@ impl Redactor {
     pub(super) fn default_capture(&self, capture: &mut Capture, random: &BTreeSet<String>) {
         let mut pass = self.pass(random);
         for operation in capture.operations_mut() {
-            match &mut operation.input {
-                Input::Http {
-                    path,
-                    headers,
-                    body,
-                    ..
-                } => {
-                    pass.url(path);
-                    pass.headers(headers);
-                    if !self.rules.keep_bodies.contains(&operation.name) {
-                        pass.body(body);
-                    }
+            if let Some((path, headers, body)) = operation.input.http_mut() {
+                pass.url(path);
+                pass.headers(headers);
+                if !self.rules.keep_bodies.contains(&operation.name) {
+                    pass.body(body);
                 }
-                Input::Job { message } => pass.json(message, &self.keep.roots),
-                Input::Startup {} | Input::Task {} | Input::Cron { .. } => {}
+            } else if let Input::Job { message } = &mut operation.input {
+                pass.json(message, &self.keep.roots);
             }
             pass.outcome(&mut operation.outcome);
             for effect in &mut operation.effects {
@@ -265,11 +249,9 @@ impl<'a> Pass<'a> {
             } => {
                 // A MongoDB command has no positional parameter.
                 let named = sql::param_names(*system, sql);
+                let kept = |at: usize| named.iter().any(|&(i, c)| i == at && keep.names(c));
                 for (at, param) in params.iter_mut().enumerate() {
-                    if !named
-                        .iter()
-                        .any(|(i, column)| *i == at && keep.names(column))
-                    {
+                    if !kept(at) {
                         self.json(param, &keep.any_depth);
                     }
                 }
@@ -358,14 +340,11 @@ impl<'a> Pass<'a> {
         }
         match default_spans(text, &self.keep().names) {
             Some(spans) => {
-                let mut out = text.clone();
                 for (span, value) in spans.into_iter().rev() {
                     if !self.made_from_random(&value) {
-                        let mask = Value::String(self.mask(&value)).to_string();
-                        out.replace_range(span, &mask);
+                        text.replace_range(span, &Value::String(self.mask(&value)).to_string());
                     }
                 }
-                *text = out;
             }
             None => *text = self.mask(text),
         }
@@ -394,11 +373,8 @@ impl<'a> Pass<'a> {
     /// part. The scheme and the host stay.
     fn url(&mut self, url: &mut String) {
         let host = url.find("://").map(|at| at + 3);
-        let path_at = host.map_or(0, |at| {
-            url[at..]
-                .find(['/', '?', '#'])
-                .map_or(url.len(), |end| at + end)
-        });
+        let path = |at: usize| url[at..].find(['/', '?', '#']).map(|end| at + end);
+        let path_at = host.map_or(0, |at| path(at).unwrap_or(url.len()));
         let parts = self.parts(&url[path_at..]);
         url.replace_range(path_at.., &parts);
     }

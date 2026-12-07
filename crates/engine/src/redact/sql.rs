@@ -28,13 +28,12 @@ pub(crate) fn param_names(system: System, sql: &str) -> Vec<(usize, &str)> {
     let Some(tokens) = tokens(sql, system) else {
         return Vec::new();
     };
-    let mut names: Vec<(usize, &str)> = tokens
-        .windows(3)
-        .filter_map(|w| match w {
-            [Token::Word(name), Token::Punct(b'='), Token::Param(index)] => Some((*index, *name)),
-            _ => None,
-        })
-        .collect();
+    let mut names = Vec::new();
+    for window in tokens.windows(3) {
+        if let [Token::Word(name), Token::Punct(b'='), Token::Param(index)] = window {
+            names.push((*index, *name));
+        }
+    }
     names.extend(insert_names(&tokens).unwrap_or_default());
     names
 }
@@ -183,10 +182,10 @@ pub(crate) struct Filter<'a> {
 pub(crate) fn filter(sql: &str) -> Option<Filter<'_>> {
     let tokens = tokens(sql, System::Postgres)?;
     let (from, start) = one_table_where(&tokens)?;
-    let mut end = start + 1;
-    let mut depth = 0_usize;
+    let (mut end, mut depth) = (start + 1, 0_usize);
     let is = |at: usize, word: &str| keyword(tokens.get(at), word);
-    while end < tokens.len() && !(depth == 0 && CONDITION_END.iter().any(|w| is(end, w))) {
+    let ends = |at: usize| CONDITION_END.iter().any(|w| is(at, w));
+    while end < tokens.len() && !(depth == 0 && ends(end)) {
         match tokens[end] {
             Token::Punct(b'(') => depth += 1,
             Token::Punct(b')') => depth = depth.checked_sub(1)?,
@@ -221,9 +220,8 @@ fn one_table_where(tokens: &[Token]) -> Option<(usize, usize)> {
     let from = (0..tokens.len()).find(|&at| is(at, "from"))?;
     let start = (from..tokens.len()).find(|&at| is(at, "where"))?;
     // One table, maybe with an alias: no comma, no subquery.
-    let one_table = tokens[from + 1..start]
-        .iter()
-        .all(|t| matches!(t, Token::Word(_) | Token::Punct(b'.')));
+    let part = |t: &Token| matches!(t, Token::Word(_) | Token::Punct(b'.'));
+    let one_table = tokens[from + 1..start].iter().all(part);
     (one_table && start > from + 1).then_some((from, start))
 }
 

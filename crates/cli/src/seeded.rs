@@ -22,7 +22,7 @@ use reproit_engine::serve::{
 };
 use reproit_engine::turns::Turns;
 use reproit_record::limits::{SEEDED_RUNS, SEEDED_TIME};
-use reproit_record::{Call, Capture, Effect, OperationId, System, Verdict, config};
+use reproit_record::{Call, Capture, OperationId, System, Verdict, config};
 use tempfile::TempDir;
 
 use crate::answer;
@@ -41,6 +41,7 @@ const REDIS_ARGS: [&str; 4] = ["--save", "", "--appendonly", "no"];
 /// The database that `[seeded] migrate` fills once and each run copies.
 const TEMPLATE: &str = "seed_template";
 const STALLED: &str = "seeded replay could not keep the recorded order of the overlapping requests";
+const OVERFLOW: &str = "the replay made more live calls than the seeded limit";
 /// The `[seeded]` binaries of this machine take the place of the values in
 /// the committed `reproit.toml` (decision 186).
 pub const ENV_POSTGRES_BIN: &str = "REPROIT_SEEDED_POSTGRES_BIN";
@@ -68,9 +69,8 @@ pub fn check(
     if let Some(command) = &replay.project.config.seeded.migrate {
         let mut migrate = app::shell(replay.project, command);
         migrate.env("DATABASE_URL", servers.url(TEMPLATE));
-        if let Some(mongo) = &servers.mongodb {
-            migrate.env("MONGODB_URL", mongo.url());
-        }
+        let mongo = servers.mongodb.as_ref();
+        migrate.envs(mongo.map(|mongo| ("MONGODB_URL", mongo.url())));
         output(&mut migrate, "", "[seeded] migrate")?;
         if let Some(mongo) = &mut servers.mongodb {
             mongo.keep_schema()?;
@@ -126,15 +126,8 @@ fn with_machine_paths(
         postgres: postgres.or_else(|| file.postgres.clone()),
         mysql: mysql.or_else(|| file.mysql.clone()),
         redis: redis.or_else(|| file.redis.clone()),
-        mongodb: file.mongodb.clone(),
-        migrate: file.migrate.clone(),
+        ..file.clone()
     })
-}
-
-/// The target's calls that were pending at the crash.
-fn pending(capture: &Capture) -> impl Iterator<Item = &Effect> {
-    let effects = &capture.target.effects;
-    effects.iter().filter(|e| e.pending_ms.is_some())
 }
 
 /// True when two operations that replay runs overlapped in the recording.
@@ -188,9 +181,7 @@ fn one_run(
     turns.learn(&calls.calls);
     let incomplete = match run.seeded {
         Some(Err(reason)) => return Err(CliError::Replay(format!("seeded replay: {reason}"))),
-        _ if calls.overflow => Some(Divergence::text(
-            "the replay made more live calls than the seeded limit",
-        )),
+        _ if calls.overflow => Some(Divergence::text(OVERFLOW)),
         Some(Ok((schema, plan))) => plan.incomplete(&schema, &calls.calls).or_else(|| {
             let mongo = servers.mongodb.as_ref()?;
             mongo.incomplete(&calls.calls, plan.rows())
@@ -350,10 +341,8 @@ impl Run<'_> {
             }
             Ok((schema, plan))
         });
-        let seeded = seeded.map_err(|e| e.to_string());
-        let result = seeded.as_ref().map(|_| ()).map_err(Clone::clone);
-        self.seeded = Some(seeded);
-        result
+        let seeded = self.seeded.insert(seeded.map_err(|e| e.to_string()));
+        seeded.as_ref().map(|_| ()).map_err(Clone::clone)
     }
 
     /// Before the target starts, holds its calls that were pending at the
@@ -363,7 +352,9 @@ impl Run<'_> {
         let Some(Ok((schema, _))) = &self.seeded else {
             return;
         };
-        let pending: Vec<&Call> = pending(capture).map(|e| &e.call).collect();
+        let effects = &capture.target.effects;
+        let pending = effects.iter().filter(|e| e.pending_ms.is_some());
+        let pending: Vec<&Call> = pending.map(|e| &e.call).collect();
         let Some(wait_ms) = capture.pending_wait_ms().filter(|_| !pending.is_empty()) else {
             return;
         };
@@ -519,12 +510,11 @@ impl Servers {
             System::Mysql => ("init process done", "ready for connections"),
             _ => ("init process complete", "ready to accept connections"),
         };
-        let logs = Command::new(&logs[0]).args(&logs[1..]).output();
-        logs.is_ok_and(|logs| {
-            let text =
-                String::from_utf8_lossy(&logs.stderr) + String::from_utf8_lossy(&logs.stdout);
-            text.contains(done) && text.matches(ready).count() >= 2
-        })
+        let Ok(logs) = Command::new(&logs[0]).args(&logs[1..]).output() else {
+            return false;
+        };
+        let text = String::from_utf8_lossy(&logs.stderr) + String::from_utf8_lossy(&logs.stdout);
+        text.contains(done) && text.matches(ready).count() >= 2
     }
 
     /// Stops the servers and gives how each local process ended.
@@ -628,10 +618,8 @@ fn local(bin: &Path, redis_server: &Path, dir: TempDir) -> Result<Servers, CliEr
     let path = dir.path().to_owned();
     let data = path.join("data");
     // Without `pg_ctl` Postgres could only be killed, which leaks its memory.
-    let missing = ["initdb", "postgres", "pg_ctl", "psql"]
-        .into_iter()
-        .find(|p| !bin.join(p).is_file());
-    if let Some(program) = missing {
+    let programs = ["initdb", "postgres", "pg_ctl", "psql"];
+    if let Some(program) = programs.into_iter().find(|p| !bin.join(p).is_file()) {
         let reason = format!("[seeded] postgres has no {program} in {}", bin.display());
         return Err(CliError::Replay(reason));
     }

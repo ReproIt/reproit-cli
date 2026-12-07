@@ -195,11 +195,10 @@ impl Uploader {
     /// The worker checks the sink once and logs one line with the result.
     /// The app never waits for it.
     pub fn check_sink(&self) {
-        if self.0.seal.is_none() {
-            return;
+        if self.0.seal.is_some() {
+            self.0.check.store(true, Relaxed);
+            self.0.changed.notify_all();
         }
-        self.0.check.store(true, Relaxed);
-        self.0.changed.notify_all();
     }
 
     /// No capture waits in the spool directory, from any process.
@@ -294,20 +293,16 @@ impl Drop for Alive<'_> {
     }
 }
 
-/// What this process saw of the sink since its last line. In an outage,
-/// `kept` is what the last warning said: failed captures wait in the spool.
+/// What this process saw of the sink since its last line. In an outage, the
+/// flag (`kept`) is what the last warning said: failed captures wait in the spool.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum SinkState {
     #[default]
     Working,
-    Failing {
-        kept: bool,
-    },
+    Failing(bool),
     /// The sink took a capture after a failure. A new failure before the
     /// spool is empty is the same outage.
-    Recovered {
-        kept: bool,
-    },
+    Recovered(bool),
 }
 
 /// One line when uploads start to fail and one when the sink takes a capture
@@ -327,18 +322,18 @@ impl Outage {
     fn note(&mut self, sent: &Result<(), SinkError>, spooled: bool, kept: bool) -> Option<String> {
         let Err(error) = sent else {
             self.sent += u64::from(spooled);
-            if let SinkState::Failing { kept } = self.state {
-                self.state = SinkState::Recovered { kept };
+            if let SinkState::Failing(kept) = self.state {
+                self.state = SinkState::Recovered(kept);
             }
             return None;
         };
         let said = match self.state {
-            SinkState::Failing { kept } | SinkState::Recovered { kept } => Some(kept),
+            SinkState::Failing(kept) | SinkState::Recovered(kept) => Some(kept),
             SinkState::Working => None,
         };
         let warn = said.is_none() || said == Some(true) && !kept;
         let shown = if warn { kept } else { said.unwrap_or(kept) };
-        self.state = SinkState::Failing { kept: shown };
+        self.state = SinkState::Failing(shown);
         let line = if kept {
             "reproit: uploads to the sink fail, captures wait in the spool"
         } else {
@@ -351,7 +346,7 @@ impl Outage {
     /// The spool is empty. The outage ends when the sink took a capture
     /// after it, or when this process sent spooled captures.
     fn spool_empty(&mut self) -> Option<String> {
-        let recovered = matches!(self.state, SinkState::Recovered { .. });
+        let recovered = matches!(self.state, SinkState::Recovered(_));
         let sent_now = self.sent > 0 && self.state == SinkState::Working;
         if !recovered && !sent_now {
             return None;

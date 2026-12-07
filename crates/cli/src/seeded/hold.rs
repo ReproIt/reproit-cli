@@ -32,13 +32,9 @@ impl Held {
     /// error the holds that started end again.
     pub fn start(servers: &Servers, database: &str, holds: &Holds) -> Result<Held, CliError> {
         let mut held = Held::default();
-        match held.add(servers, database, holds) {
-            Ok(()) => Ok(held),
-            Err(error) => {
-                let _ = held.release(servers);
-                Err(error)
-            }
-        }
+        let added = held.add(servers, database, holds);
+        added.inspect_err(|_| drop(held.release(servers)))?;
+        Ok(held)
     }
 
     fn add(&mut self, servers: &Servers, database: &str, holds: &Holds) -> Result<(), CliError> {
@@ -52,16 +48,13 @@ impl Held {
             let mut command = Command::new(&mongo.shell[0]);
             command.args(&mongo.shell[1..]).stdin(Stdio::piped());
             command.stdout(Stdio::null()).stderr(Stdio::null());
-            let mut child = command.spawn().map_err(|e| CliError::io("mongosh", &e))?;
+            let io = |e: std::io::Error| CliError::io("mongosh", &e);
+            let mut child = command.spawn().map_err(io)?;
             // The script runs when its input ends.
-            let written = child
-                .stdin
-                .take()
-                .map(|mut s| s.write_all(script.as_bytes()));
+            let stdin = child.stdin.take();
+            let written = stdin.map(|mut s| s.write_all(script.as_bytes()));
             self.mongodb = Some(child);
-            written
-                .transpose()
-                .map_err(|e| CliError::io("mongosh", &e))?;
+            written.transpose().map_err(io)?;
             granted(|| mongo.script(MONGODB_HELD))?;
         }
         if let Some(pause) = &holds.redis {
@@ -74,13 +67,8 @@ impl Held {
     /// Ends the holds. A Redis that pauses every client answers `CLIENT
     /// UNPAUSE` only when its pause ends, `MARGIN` after the wait of replay.
     pub fn release(&mut self, servers: &Servers) -> Result<(), CliError> {
-        let end = |mut child: Child| {
-            let _ = child.kill();
-            let _ = child.wait();
-        };
-        if let Some(child) = self.sql.take() {
-            end(child);
-        }
+        let end = |mut child: Child| drop((child.kill(), child.wait()));
+        self.sql.take().into_iter().for_each(end);
         let mut result = Ok(());
         if let Some(child) = self.mongodb.take() {
             end(child);
@@ -124,19 +112,11 @@ impl Servers {
         command.stdin(Stdio::piped()).stdout(Stdio::null());
         let mut child = command.stderr(Stdio::null()).spawn().map_err(io)?;
         // The open input keeps the session and its locks.
-        let written = child
-            .stdin
-            .as_mut()
-            .map(|stdin| stdin.write_all(script.as_bytes()));
-        let result = match written.transpose() {
-            Ok(_) => granted(|| self.sql(Some(database), held)),
-            Err(error) => Err(io(error)),
-        };
-        if let Err(error) = result {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error);
-        }
+        let stdin = child.stdin.as_mut();
+        let written = stdin.map(|stdin| stdin.write_all(script.as_bytes()));
+        let written = written.transpose().map_err(io);
+        let result = written.and_then(|_| granted(|| self.sql(Some(database), held)));
+        result.inspect_err(|_| drop((child.kill(), child.wait())))?;
         Ok(child)
     }
 }

@@ -6926,3 +6926,42 @@ for each.
       `REPROIT_REDACT_KEY_FILE`, and the MongoDB test of decision 251 gives
       `incomplete` because it has no `still_fails` proof (decision 252).
       Size: core 22,799 (+40), the SDKs no change.
+261. **A second size pass brings core under its limit.** At `53cbb20` core
+    was 23,474 lines of 23,000, and pending branches add about 350 more.
+    Five parallel passes, one for each area, looked for cuts with no change
+    in behavior. Two later rounds looked again, the last with four fresh
+    passes over disjoint files. No mask rule, pattern, word, or case went
+    away (decision 247).
+    - **Engine, 187 lines.** Effect and pending records share one redacted
+      write. The in-flight registry is a plain map. A `peak_bytes` path for
+      a platform that `serve` does not build on went away, and so did
+      `compare::difference`, which only tests called. A turn move is a
+      pair. Two type aliases with one user each went away. `compare`,
+      `matcher`, `seed`, `seed/pending`, `sink`, the journal, the seal, and
+      the frame code have chains that rustfmt had expanded, written with a
+      `let`, a let-else, or a named closure.
+    - **Redaction, 173 lines.** Shared helpers for the string leaves of a
+      value, token prefixes, character kinds, base64 bytes, the Luhn step,
+      and the document walk of a log line. `Input::http_mut` takes the
+      place of three expanded `Input::Http` matches. Kept and hidden JSON
+      values share one skip.
+    - **CLI, 128 lines.** `proof::proven` takes and returns the decided
+      replay, so each of its four callers drops eight lines. The seeded
+      holds release on an error with `inspect_err`. Overlapping Rust edits
+      go with `dedup_by`. A call key that `rekey` already sets went away.
+      Long messages and chains use a `let`.
+    - **Record, 61 lines.** The config types lose `Serialize` and its
+      `From` impls, because nothing serializes them. Checked strings and
+      `Format` use the derived newtype form, which writes the same JSON.
+      `JsonPath` loses its unused text and `as_str`. `encode::validate` was
+      a wrapper of one private check.
+    - **Not cut.** Word lists as one text split on white space: that only
+      works around the rustfmt layout, and it adds a split to each name
+      check of the masking hot path. Its first version was taken back. The
+      MCP `keep` tool that read its edits with the full `Edits` parser: it
+      would take more fields than `routes` and `set`. One walker for
+      leaves and card leaves with a flag: a bare boolean and a check on
+      each node of a hot path. Moved doc comments, and forms that only get
+      past a clippy lint.
+    - **Result.** Core went from 23,474 to 22,925 lines, 549 fewer. fmt,
+      clippy, the workspace tests, and the sdk-ts suite pass on the DGX.

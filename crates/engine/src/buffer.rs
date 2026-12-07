@@ -134,9 +134,7 @@ impl Recorder {
             );
         }
         let (key, warning) = JournalKey::from_environment();
-        if let Some(warning) = warning {
-            eprintln!("{warning}");
-        }
+        warning.inspect(|warning| eprintln!("{warning}"));
         let key = key.map_err(|error| eprintln!("reproit: no crash journal: {error}"));
         let reporter = CrashReporter::new(journal::dir(), recorder, key.clone().ok());
         if reporter.recorder.uploader.seal().is_none() {
@@ -262,13 +260,19 @@ impl Recorder {
     /// An effect record, redacted. An environment value or a crypto output (a
     /// signed token, a password hash) is a secret that no scan knows yet.
     pub(crate) fn redacted_effect<'a>(&self, json: &'a str, call: &Call) -> Option<Cow<'a, [u8]>> {
+        use EffectKind::{Clock, Random, Spawn, Timer};
         let force = matches!(call, Call::Env { .. } | Call::Crypto { .. });
         match call.kind() {
             // No text that a rule masks, and capture redaction never changes them.
-            EffectKind::Clock | EffectKind::Random | EffectKind::Timer | EffectKind::Spawn => {
-                Some(Cow::Borrowed(json.as_bytes()))
-            }
+            Clock | Random | Timer | Spawn => Some(Cow::Borrowed(json.as_bytes())),
             _ => self.redactor.journal(json.as_bytes(), force),
+        }
+    }
+
+    /// Writes an effect or pending record, redacted as `redacted_effect` does.
+    pub(crate) fn write_effect(&self, journal: &Journal, json: Option<&str>, call: &Call) {
+        if let Some(json) = json.and_then(|j| self.redacted_effect(j, call)) {
+            journal.write_record(&json, &self.redactor.journal_subjects(&json));
         }
     }
 
@@ -499,18 +503,16 @@ impl Recorder {
         let now = Instant::now();
         if status >= 500 || error.is_some() {
             let key = error.map_or_else(|| format!("{name}:{status}"), ErrorIdentity::key);
-            let Ok(mut sampler) = self.sampler.lock() else {
-                return false;
-            };
-            let allowed = sampler.allow(&key, now, Captured::Full);
-            if allowed {
-                self.end_boost(&mut sampler, name);
-            }
-            return allowed;
+            return self.sampler.lock().is_ok_and(|mut sampler| {
+                let allowed = sampler.allow(&key, now, Captured::Full);
+                if allowed {
+                    self.end_boost(&mut sampler, name);
+                }
+                allowed
+            });
         }
         let path = path_digest(name, status, &shapes());
-        let mut sampler = self.sampler.lock();
-        (sampler.as_mut()).is_ok_and(|s| s.allow_success(name, status, path, now))
+        (self.sampler.lock()).is_ok_and(|mut s| s.allow_success(name, status, path, now))
     }
 
     /// Captures `target` with operations the SDK kept itself: the Node.js SDK
@@ -584,11 +586,8 @@ pub(crate) fn assemble_capture(
         }
     }
     children.drain(..children.len().saturating_sub(CHILD_OPERATIONS));
-    let label = if target.outcome.is_failure() {
-        Label::Failure
-    } else {
-        Label::Success
-    };
+    let fail = target.outcome.is_failure();
+    let label = if fail { Label::Failure } else { Label::Success };
     Some(Capture {
         format: reproit_record::Format::CURRENT,
         id: id(label)?,
@@ -684,12 +683,11 @@ fn capture_required() -> bool {
 /// (decision 256). `None`: record mode stays off and the app runs. The SDK
 /// prints the line after `reproit: ` and exits with `EXIT_CAPTURE_OFF`.
 pub fn required_failure(reason: &str) -> Option<String> {
-    capture_required().then(|| {
-        format!(
-            "[capture] required is set, so the app does not start with capture off: \
-             {reason}. To run without capture, set REPROIT_MODE=off"
-        )
-    })
+    let why = format!(
+        "[capture] required is set, so the app does not start with capture off: {reason}. To \
+         run without capture, set REPROIT_MODE=off"
+    );
+    capture_required().then_some(why)
 }
 
 /// `[capture]`, read once, so replay counts the same failures as record

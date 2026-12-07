@@ -109,9 +109,8 @@ pub fn diff_identity(identity: &str, captures: &[Capture]) -> Result<Diff, DiffE
     let route = &first.target.name;
     let successes = successes(route, captures);
     if successes.is_empty() {
-        return Err(DiffError::NoSuccess(
-            crate::buffer::rules_redactor().masked_text(route),
-        ));
+        let route = crate::buffer::rules_redactor().masked_text(route);
+        return Err(DiffError::NoSuccess(route));
     }
     let failure_leaves: Vec<Vec<Leaf>> = failures.iter().map(|c| leaves(c)).collect();
     let success_leaves: Vec<Vec<Leaf>> = successes.iter().map(|c| leaves(c)).collect();

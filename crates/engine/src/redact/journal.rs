@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use super::mask::{MASK_HEX_CHARS, MASK_PREFIX};
 use super::scrub::{MIN_SCRUB_CHARS, input_parts, replace_all};
-use super::{Redactor, Secrets, each_leaf, header_secrets, is_masked, pii, scrub_value, shape};
+use super::{Redactor, Secrets, each_text, header_secrets, is_masked, pii, scrub_value, shape};
 use crate::journal::SUBJECT_BYTES;
 use crate::journal::{Record, input_of};
 
@@ -57,19 +57,16 @@ impl Redactor {
     /// frame (decision 176): only masks this redaction made for a subject,
     /// and only with a deployment key, as in `redact`.
     pub fn journal_subjects(&self, redacted: &[u8]) -> Vec<[u8; SUBJECT_BYTES]> {
-        let mut found = Vec::new();
         let masks = memchr::memmem::find_iter(redacted, MASK_PREFIX.as_bytes()).filter_map(|at| {
             let start = at + MASK_PREFIX.len();
             subject_bytes(redacted.get(start..start + MASK_HEX_CHARS)?)
         });
         // Most records hold no mask, and those need no lock.
         let mut masks = masks.filter(|_| self.key_id.is_some()).peekable();
-        if masks.peek().is_none() {
-            return found;
-        }
-        let Ok(journaled) = self.journaled.read() else {
-            return found;
+        let Some(journaled) = masks.peek().and_then(|_| self.journaled.read().ok()) else {
+            return Vec::new();
         };
+        let mut found = Vec::new();
         for mask in masks {
             if journaled.subjects.contains(&mask) && !found.contains(&mask) {
                 found.push(mask);
@@ -100,7 +97,8 @@ impl Redactor {
             }
             _ => {
                 let value: Value = serde_json::from_slice(json).ok()?;
-                for (_, text) in app_fields(&value) {
+                let fields = value.as_object().into_iter().flatten();
+                for (_, text) in fields.filter(|(key, _)| !is_recorder_key(key)) {
                     self.pii_json(text, &mut secrets);
                 }
                 other = Some(value);
@@ -144,6 +142,7 @@ struct Known {
 /// `JOURNAL_SECRETS`. When full, the oldest secret from a request is
 /// forgotten first. Secrets from the environment go last, because the app
 /// reads them once and uses them for its whole life.
+#[derive(Default)]
 pub(super) struct Journaled {
     patterns: Patterns,
     secrets: HashMap<String, Known>,
@@ -185,9 +184,8 @@ impl Journaled {
         // `is_secret_name` reads it. `session` and `sid` alone are secret only
         // as a whole name, so `session:<id>` cache keys do not make every
         // request parse.
-        let forms = SECRET_WORDS
-            .iter()
-            .flat_map(|w| ["_", "-", ".", ""].map(|by| w.replace('_', by)));
+        let forms_of = |w: &&str| ["_", "-", ".", ""].map(|by| w.replace('_', by));
+        let forms = SECRET_WORDS.iter().flat_map(forms_of);
         for word in forms.chain(["\"session\"", "session=", "\"sid\"", "sid="].map(String::from)) {
             if word.len() >= 4 {
                 patterns.insert(word, Found::Name);
@@ -218,19 +216,14 @@ impl Journaled {
         }
         Journaled {
             patterns,
-            secrets: HashMap::new(),
-            order: VecDeque::new(),
             blind_fields: rules.fields.iter().any(|path| path.last_field().is_none()),
-            subjects: HashSet::new(),
-            subject_order: VecDeque::new(),
+            ..Journaled::default()
         }
     }
 
     pub(super) fn mask_known(&self, value: &mut Value) {
-        each_leaf(value, &mut |leaf| {
-            if let Value::String(text) = leaf
-                && let Some(known) = self.secrets.get(text.as_str())
-            {
+        each_text(value, &mut |text| {
+            if let Some(known) = self.secrets.get(text.as_str()) {
                 text.clone_from(&known.mask);
             }
         });
@@ -339,11 +332,7 @@ impl Journaled {
         let rules_hit = hits.iter().any(|hit| !matches!(hit.2, Found::Secret(_)));
         let recorder = rules_hit.then(|| shape::recorder_parts(json, database));
         let parts = recorder.unwrap_or_default();
-        let held = |at, len| {
-            parts
-                .iter()
-                .any(|part| part.contains(&at) && at + len <= part.end)
-        };
+        let held = |at, len| parts.iter().any(|p| p.contains(&at) && at + len <= p.end);
         let mut spans = Vec::new();
         for &(at, pattern, found) in hits {
             let rest = &json[at + pattern.len()..];
@@ -398,15 +387,12 @@ impl Journaled {
 
     fn learn(&mut self, redactor: &Redactor, secrets: &Secrets, from_env: bool) {
         // Masks with a key per process name no subject (as in `redact`).
-        let subjects = secrets
-            .subjects
-            .iter()
-            .filter(|_| redactor.key_id.is_some());
+        let keyed = redactor.key_id.is_some();
+        let subjects = secrets.subjects.iter().filter(|_| keyed);
         for subject in subjects.filter_map(|hex| subject_bytes(hex.as_bytes())) {
-            if !self.subjects.insert(subject) {
-                continue;
+            if self.subjects.insert(subject) {
+                self.subject_order.push_back(subject);
             }
-            self.subject_order.push_back(subject);
             if self.subject_order.len() > JOURNAL_SECRETS
                 && let Some(old) = self.subject_order.pop_front()
             {
@@ -498,11 +484,6 @@ fn own_name_at(json: &[u8]) -> Option<usize> {
 /// error, the reason, and any field this list does not know) is read.
 fn is_recorder_key(key: &str) -> bool {
     matches!(key, "t" | "id" | "status" | "at_us")
-}
-
-fn app_fields(record: &Value) -> impl Iterator<Item = (&String, &Value)> {
-    let map = record.as_object().into_iter().flatten();
-    map.filter(|(key, _)| !is_recorder_key(key))
 }
 
 /// A subject mask's hex is lowercase.

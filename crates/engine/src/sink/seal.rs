@@ -47,12 +47,9 @@ impl Opener {
             return Err(SinkError::Failed(why));
         }
         let parse = |(at, key): (usize, &&str)| {
-            Identity::from_str(key).map_err(|_| {
-                let (at, all) = (at + 1, keys.len());
-                SinkError::Failed(format!(
-                    "{PRIVATE_KEY}: key {at} of {all} is not an age private key"
-                ))
-            })
+            let (at, all) = (at + 1, keys.len());
+            let why = || format!("{PRIVATE_KEY}: key {at} of {all} is not an age private key");
+            Identity::from_str(key).map_err(|_| SinkError::Failed(why()))
         };
         let parsed: Result<Vec<Identity>, _> = keys.iter().enumerate().map(parse).collect();
         Ok(Opener(parsed?))
@@ -60,18 +57,16 @@ impl Opener {
 
     /// Opens `sealed` with the first key that matches it.
     pub fn open(&self, sealed: &[u8]) -> Result<Vec<u8>, SinkError> {
-        let mut opened = Err(age::DecryptError::NoMatchingKeys);
+        let mut error = age::DecryptError::NoMatchingKeys;
         for key in &self.0 {
-            opened = age::decrypt(key, sealed);
-            if opened.is_ok() {
-                break;
+            match age::decrypt(key, sealed) {
+                Ok(plain) => return Ok(plain),
+                Err(last) => error = last,
             }
         }
-        opened.map_err(|error| {
-            SinkError::Failed(format!(
-                "cannot open it with {PRIVATE_KEY} ({error}). The key must match {PUBLIC_KEY}"
-            ))
-        })
+        Err(SinkError::Failed(format!(
+            "cannot open it with {PRIVATE_KEY} ({error}). The key must match {PUBLIC_KEY}"
+        )))
     }
 }
 

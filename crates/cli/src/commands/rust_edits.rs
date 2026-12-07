@@ -84,10 +84,9 @@ pub fn run(
     if formatted && !cargo(&copy, work.path(), &["fmt", "--all"])? {
         return Err(cargo_error(work.path(), "cargo fmt"));
     }
-    let changed: Vec<&PathBuf> = touched
-        .iter()
-        .filter(|rel| std::fs::read(dir.join(rel)).ok() != std::fs::read(copy.join(rel)).ok())
-        .collect();
+    let differs =
+        |rel: &&PathBuf| std::fs::read(dir.join(rel)).ok() != std::fs::read(copy.join(rel)).ok();
+    let changed: Vec<&PathBuf> = touched.iter().filter(differs).collect();
     let out = |text: &str| {
         if json {
             eprintln!("{text}");
@@ -196,18 +195,15 @@ fn setup(
     edit("build.rs", build)?;
     let mut notes = Vec::new();
     let main = read_source(&copy.join("src/main.rs")).ok();
-    match main.as_deref().map(with_init) {
-        Some(Some(text)) => edit("src/main.rs", Some(text))?,
-        Some(None) => {}
-        None => notes.push("note: add reproit::init!() as the first statement of main".into()),
+    edit("src/main.rs", main.as_deref().and_then(with_init))?;
+    if main.is_none() {
+        notes.push("note: add reproit::init!() as the first statement of main".into());
     }
     let tracing = has_dependency(manifest, "tracing-subscriber");
     if tracing && !log_layer::add(copy, manifest, &mut edit)? {
-        notes.push(
-            "note: add .with(reproit::log::Layer) to your tracing subscriber, \
-             and write its fmt output through reproit::log::Mask"
-                .into(),
-        );
+        let note = "note: add .with(reproit::log::Layer) to your tracing subscriber, \
+                    and write its fmt output through reproit::log::Mask";
+        notes.push(note.into());
     }
     Ok(notes)
 }
@@ -225,11 +221,8 @@ fn with_dependency(manifest: &str, sdk_path: Option<&Path>) -> Option<String> {
         Some(path) => format!("reproit = {{ path = {path} }}"),
         None => SDK_DEPENDENCY.to_owned(),
     };
-    Some(match manifest.find("[dependencies]\n") {
-        Some(at) => {
-            let (head, tail) = manifest.split_at(at + "[dependencies]\n".len());
-            format!("{head}{line}\n{tail}")
-        }
+    Some(match manifest.split_once("[dependencies]\n") {
+        Some((head, tail)) => format!("{head}[dependencies]\n{line}\n{tail}"),
         None => format!("{}\n[dependencies]\n{line}\n", manifest.trim_end()),
     })
 }
@@ -383,12 +376,8 @@ fn file_edits(text: &str, spans: &[Leaf<'_>]) -> Vec<Edit> {
     });
     let mut edits: Vec<Edit> = paths.into_iter().chain(items).collect();
     edits.sort_by_key(|edit| (edit.start, std::cmp::Reverse(edit.end)));
-    let mut last_end = 0;
-    edits.retain(|edit| {
-        (edit.start >= last_end)
-            .then(|| last_end = edit.end)
-            .is_some()
-    });
+    // An edit that starts inside the last one kept goes.
+    edits.dedup_by(|edit, kept| edit.start < kept.end);
     edits
 }
 
@@ -497,10 +486,8 @@ fn leaf_name(leaf: &str) -> &str {
     let (path, alias) = leaf.split_once(" as ").unwrap_or((leaf, ""));
     let alias = alias.trim().trim_end_matches(';').trim();
     let last = path.trim().trim_end_matches(';').rsplit("::").next();
-    match alias {
-        "" => last.unwrap_or(""),
-        alias => alias,
-    }
+    let alias = Some(alias).filter(|alias| !alias.is_empty());
+    alias.or(last).unwrap_or("")
 }
 
 fn apply(text: &str, mut edits: Vec<Edit>) -> String {
@@ -629,11 +616,9 @@ fn diff(dir: &Path, work: &Path, prefix: &Path, changed: &[&PathBuf]) -> String 
         let copied = std::fs::copy(dir.join(rel), &old).is_ok();
         let old_arg = if copied { old_arg } else { "/dev/null".into() };
         let new_arg = Path::new("project").join(prefix).join(rel);
-        let run = Command::new("git")
-            .args(["diff", "--no-index", "--no-color", "--"])
-            .args([&old_arg, &new_arg])
-            .current_dir(work)
-            .output();
+        let mut git = Command::new("git");
+        git.args(["diff", "--no-index", "--no-color", "--"]);
+        let run = git.args([&old_arg, &new_arg]).current_dir(work).output();
         match run {
             Ok(output) if output.status.code() == Some(1) => {
                 let text = String::from_utf8_lossy(&output.stdout);

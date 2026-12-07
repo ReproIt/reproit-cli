@@ -146,11 +146,6 @@ pub fn peak_bytes() -> Option<u64> {
     }
 }
 
-#[cfg(not(any(unix, windows)))]
-pub fn peak_bytes() -> Option<u64> {
-    None
-}
-
 /// A cgroup v2 directory to watch in place of the process's own, so that a
 /// test can make memory pressure on any OS.
 pub const ENV_CGROUP: &str = "REPROIT_MEMORY_CGROUP";
@@ -199,8 +194,7 @@ fn group_dir(membership: &str, mounts: &str) -> Option<PathBuf> {
         Some((fields.next()?, fields.next()?))
     }
     let group = membership.lines().find_map(|l| l.strip_prefix("0::"))?;
-    let mount = mounts.lines().find_map(cgroup2);
-    let (root, mount_point) = mount.unwrap_or(("/", "/sys/fs/cgroup"));
+    let (root, mount_point) = (mounts.lines().find_map(cgroup2)).unwrap_or(("/", "/sys/fs/cgroup"));
     let relative = group.strip_prefix(root).unwrap_or(group);
     Some(Path::new(mount_point).join(relative.trim_start_matches('/')))
 }

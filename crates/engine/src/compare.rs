@@ -106,16 +106,6 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
         ReplayEnd::Exited { kind, detail } if capture.crash.is_some() => {
             return crash_verdict(capture.crash.as_ref(), kind, detail);
         }
-        ReplayEnd::Outcome {
-            peak_memory_bytes: Some(peak),
-            ..
-        } if out_of_memory(capture.crash.as_ref(), *peak) => {
-            let limit = capture.crash.as_ref().and_then(|c| c.memory_limit_bytes);
-            let limit = limit.unwrap_or_default();
-            let detail =
-                format!("peak memory {peak} bytes reached the recorded limit of {limit} bytes");
-            return Comparison::new(Verdict::StillFails, detail);
-        }
         ReplayEnd::Crashed(reason) | ReplayEnd::Exited { detail: reason, .. } => {
             let verdict = match capture.label {
                 Label::Failure => Verdict::DifferentFailure,
@@ -124,8 +114,13 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
             return Comparison::new(verdict, format!("app ended without an outcome: {reason}"));
         }
         ReplayEnd::Outcome {
-            outcome, handled, ..
-        } => (outcome, *handled),
+            outcome,
+            handled,
+            peak_memory_bytes,
+        } => match out_of_memory(capture.crash.as_ref(), *peak_memory_bytes) {
+            Some(detail) => return Comparison::new(Verdict::StillFails, detail),
+            None => (outcome, *handled),
+        },
     };
     if let Some(reason) = stale_reason(capture, actual, handled) {
         return Comparison::new(Verdict::Stale, reason);
@@ -146,12 +141,9 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
 /// replay gave `still_fails` before the change (decision 254).
 fn after_prefix_divergence(capture: &Capture, comparison: Comparison, reason: &str) -> Comparison {
     let note = format!("{PREFIX_NOTE}{reason}");
-    let kept_fixed = !capture.expected.is_failure();
+    let stands = !capture.expected.is_failure() || comparison.verdict != Verdict::Fixed;
     match comparison.verdict {
-        Verdict::StillFails | Verdict::Same => {
-            Comparison::new(comparison.verdict, format!("{}\n{note}", comparison.detail))
-        }
-        Verdict::Fixed if kept_fixed => {
+        Verdict::StillFails | Verdict::Same | Verdict::Fixed if stands => {
             Comparison::new(comparison.verdict, format!("{}\n{note}", comparison.detail))
         }
         Verdict::Diverged | Verdict::Stale | Verdict::Incomplete | Verdict::Unsupported => {
@@ -194,11 +186,12 @@ fn crash_verdict(crash: Option<&Crash>, kind: &CrashKind, detail: &str) -> Compa
 
 /// Replay has no cgroup, so an out-of-memory crash still fails when the
 /// peak memory of the replayed app reaches the recorded limit.
-fn out_of_memory(crash: Option<&Crash>, peak: u64) -> bool {
-    crash.is_some_and(|crash| {
-        matches!(crash.kind, CrashKind::OutOfMemory | CrashKind::Unknown)
-            && crash.memory_limit_bytes.is_some_and(|limit| peak >= limit)
-    })
+fn out_of_memory(crash: Option<&Crash>, peak: Option<u64>) -> Option<String> {
+    let kind = |c: &&Crash| matches!(c.kind, CrashKind::OutOfMemory | CrashKind::Unknown);
+    let limit = crash.filter(kind)?.memory_limit_bytes?;
+    let peak = peak.filter(|peak| *peak >= limit)?;
+    let detail = format!("peak memory {peak} bytes reached the recorded limit of {limit} bytes");
+    Some(detail)
 }
 
 fn compare_failure(capture: &Capture, actual: &Outcome, ignore: &[IgnoreRule]) -> Comparison {
@@ -245,13 +238,12 @@ fn stale_reason(capture: &Capture, actual: &Outcome, handled: bool) -> Option<St
     let route_gone = !handled && matches!(actual.status, 404 | 405);
     let rejected =
         matches!(actual.status, 400 | 422) && capture.label == Label::Success && recorded < 400;
-    (route_gone || rejected).then(|| {
-        format!(
-            "input rejected with status {} (recorded {recorded}): port it with \
-             `reproit keep {} --route` or `--set`",
-            actual.status, capture.id
-        )
-    })
+    let why = format!(
+        "input rejected with status {} (recorded {recorded}): port it with \
+         `reproit keep {} --route` or `--set`",
+        actual.status, capture.id
+    );
+    (route_gone || rejected).then_some(why)
 }
 
 /// The redactor that makes the masks of `capture` again: the deployment
@@ -262,30 +254,17 @@ pub fn masker(capture: &Capture) -> Option<&'static Redactor> {
     (key.is_some() && key == redactor.key_id()).then_some(redactor)
 }
 
-/// The first difference between two outcomes after the ignore rules. With
-/// `masker` a recorded mask is compared with the mask of the replayed value.
-/// Without it, `read_mask` decides (decision 244).
-pub fn difference(
-    expected: &Outcome,
-    actual: &Outcome,
-    ignore: &[IgnoreRule],
-    masker: Option<&Redactor>,
-) -> Option<String> {
-    compared(expected, actual, ignore, masker).err()
-}
-
 /// The detail of an outcome that is the same, or the same as the kept one.
 fn same_detail(same: &str, unread: bool) -> String {
-    let note = if unread {
-        ", but a masked value could not be compared"
-    } else {
-        ""
-    };
-    format!("outcome is {same}{note}")
+    let note = unread.then_some(", but a masked value could not be compared");
+    format!("outcome is {same}{}", note.unwrap_or_default())
 }
 
-/// `difference`, or `Ok(true)` when a recorded mask could not be read.
-fn compared(
+/// The first difference between two outcomes after the ignore rules, or
+/// `Ok(true)` when a recorded mask could not be read. With `masker` a recorded
+/// mask is compared with the mask of the replayed value. Without it,
+/// `read_mask` decides (decision 244).
+pub(crate) fn compared(
     expected: &Outcome,
     actual: &Outcome,
     ignore: &[IgnoreRule],
@@ -658,7 +637,7 @@ mod tests {
                 None,
             )
         };
-        assert!(difference(&with("a", "x"), &with("b", "y"), &[], None).is_none());
+        assert!(compared(&with("a", "x"), &with("b", "y"), &[], None).is_ok());
         let custom = |value: &str| {
             Outcome::new(
                 200,
@@ -667,7 +646,7 @@ mod tests {
                 None,
             )
         };
-        assert!(difference(&custom("a"), &custom("b"), &[], None).is_none());
+        assert!(compared(&custom("a"), &custom("b"), &[], None).is_ok());
     }
 
     /// Without the key (a kept check, decision 158), a recorded mask still
@@ -679,7 +658,7 @@ mod tests {
         let mask = "redacted-0123456789abcdef0123456789abcdef";
         let expected = outcome(200, json!({"name": mask, "n": 1}));
         let with = |name: Value| outcome(200, json!({"name": name, "n": 1}));
-        assert!(difference(&expected, &with(json!(mask)), &[], None).is_none());
+        assert!(compared(&expected, &with(json!(mask)), &[], None).is_ok());
         let other = "redacted-ffffffffffffffffffffffffffffffff";
         let raw = [
             json!(other),
@@ -691,24 +670,24 @@ mod tests {
             json!("6f1c-new"),
         ];
         for live in raw {
-            let changed = difference(&expected, &with(live.clone()), &[], None);
-            assert!(changed.is_some_and(|d| d.starts_with("$.name")), "{live}");
+            let changed = compared(&expected, &with(live.clone()), &[], None);
+            assert!(changed.is_err_and(|d| d.starts_with("$.name")), "{live}");
         }
         let made = with(json!(format!("Dear {mask}")));
-        assert!(difference(&expected, &made, &[], None).is_none());
+        assert!(compared(&expected, &made, &[], None).is_ok());
         // In JSON text, the same mask beside one that cannot be read.
         let text = |a: &str, b: &str| outcome(200, json!({"t": format!(r#"["{a}","{b}"]"#)}));
         let recorded = text(mask, mask);
         let live = text(mask, &format!("Dear {mask}"));
-        assert!(difference(&recorded, &live, &[], None).is_none());
-        assert!(difference(&recorded, &text(mask, other), &[], None).is_some());
+        assert!(compared(&recorded, &live, &[], None).is_ok());
+        assert!(compared(&recorded, &text(mask, other), &[], None).is_err());
         let changed = outcome(200, json!({"name": "Dear Ann", "n": 2}));
         assert_eq!(
-            difference(&expected, &changed, &[], None).unwrap(),
+            compared(&expected, &changed, &[], None).unwrap_err(),
             "$.n: 1 became 2"
         );
         let missing = outcome(200, json!({"n": 1}));
-        assert!(difference(&expected, &missing, &[], None).is_some());
+        assert!(compared(&expected, &missing, &[], None).is_err());
     }
 
     /// With the deployment key that made the masks, a masked value is
@@ -719,12 +698,12 @@ mod tests {
         let masker = Redactor::with_key(reproit_record::config::Redact::default(), key);
         let expected = outcome(200, json!({"email": masker.mask("ann@corp.io")}));
         let same = outcome(200, json!({"email": "Ann@corp.io"}));
-        assert!(difference(&expected, &same, &[], Some(&masker)).is_none());
+        assert!(compared(&expected, &same, &[], Some(&masker)).is_ok());
         let echoed = expected.clone();
-        assert!(difference(&expected, &echoed, &[], Some(&masker)).is_none());
+        assert!(compared(&expected, &echoed, &[], Some(&masker)).is_ok());
         let other = outcome(200, json!({"email": "bo@corp.io"}));
-        assert!(difference(&expected, &other, &[], Some(&masker)).is_some());
-        assert!(difference(&expected, &other, &[], None).is_none());
+        assert!(compared(&expected, &other, &[], Some(&masker)).is_err());
+        assert!(compared(&expected, &other, &[], None).is_ok());
     }
 
     /// Regression (sdk-ts "fastify: record, then replay each capture"): the
@@ -739,14 +718,14 @@ mod tests {
         let mask = masker.mask(&STAMP.to_string());
         let expected = outcome(200, json!({"now": mask, "text": mask}));
         let replayed = outcome(200, json!({"now": STAMP, "text": STAMP.to_string()}));
-        assert_eq!(difference(&expected, &replayed, &[], Some(&masker)), None);
-        assert_eq!(difference(&expected, &replayed, &[], None), None);
+        assert!(compared(&expected, &replayed, &[], Some(&masker)).is_ok());
+        assert!(compared(&expected, &replayed, &[], None).is_ok());
         // A real change of the time is found when the key is the same.
         let later = outcome(200, json!({"now": STAMP + 8, "text": STAMP.to_string()}));
-        let found = difference(&expected, &later, &[], Some(&masker)).unwrap();
+        let found = compared(&expected, &later, &[], Some(&masker)).unwrap_err();
         assert!(found.starts_with("$.now: "), "{found}");
         let later_text = outcome(200, json!({"now": STAMP, "text": (STAMP + 8).to_string()}));
-        let found = difference(&expected, &later_text, &[], Some(&masker)).unwrap();
+        let found = compared(&expected, &later_text, &[], Some(&masker)).unwrap_err();
         assert!(found.starts_with("$.text: "), "{found}");
         // A kept fixed failure compares the same way: `fixed`, not `changed`.
         let mut capture = failure(500, None);

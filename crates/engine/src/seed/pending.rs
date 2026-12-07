@@ -26,8 +26,6 @@ const CACHE_WRITES: &[&str] = &[
     "HINCRBY", "LPUSH", "RPUSH", "LPOP", "RPOP", "LMOVE", "SADD", "SREM", "ZADD", "ZREM",
     "ZINCRBY", "XADD", "MSET", "PUBLISH", "EVAL", "EVALSHA",
 ];
-/// MongoDB commands that read without a collection lock, so only a global
-/// lock holds them, and commands that write.
 /// Redis commands that wait for state, such as an item in an empty list.
 const CACHE_BLOCKING: &[&str] = &[
     "BLPOP",
@@ -40,6 +38,8 @@ const CACHE_BLOCKING: &[&str] = &[
     "BZMPOP",
     "WAIT",
 ];
+/// MongoDB commands that read without a collection lock, so only a global
+/// lock holds them, and commands that write.
 const MONGODB_READS: &[&str] = &["find", "aggregate", "count", "distinct", "getMore"];
 const MONGODB_WRITES: &[&str] = &["insert", "update", "delete", "findAndModify"];
 
@@ -70,9 +70,8 @@ impl Holds {
         let of = |wanted: System| {
             let calls = pending.iter().filter_map(|c| c.statement());
             let calls = calls.filter(move |(s, ..)| *s == wanted);
-            calls
-                .map(|(_, statement, params)| (statement, params))
-                .collect::<Vec<_>>()
+            let pairs = calls.map(|(_, statement, params)| (statement, params));
+            pairs.collect::<Vec<_>>()
         };
         let mongodb: Vec<&str> = of(System::Mongodb).into_iter().map(|(s, _)| s).collect();
         Ok(Holds {
@@ -85,20 +84,14 @@ impl Holds {
 
 /// Locks each table that a statement names: a read locks out reads and
 /// writes, and a write locks out writes, so reads of the table pass.
-fn sql_hold(
-    schema: &Schema,
-    system: System,
-    statements: &[String],
-) -> Result<Option<String>, String> {
+fn sql_hold(schema: &Schema, system: System, texts: &[String]) -> Result<Option<String>, String> {
     let mut reads: BTreeMap<&str, bool> = BTreeMap::new();
-    for sql in statements {
+    for sql in texts {
         let words = words(sql);
         let verb = words.first().map_or("", String::as_str);
         let read = matches!(verb, "select" | "with");
-        let named: Vec<&str> = (schema.tables.keys())
-            .filter(|t| names_table(&words, t))
-            .map(String::as_str)
-            .collect();
+        let named = schema.tables.keys().filter(|t| names_table(&words, t));
+        let named: Vec<&str> = named.map(String::as_str).collect();
         if named.is_empty() {
             return Err(format!(
                 "a {system} {} statement pending at the crash names no table of the seeded \
@@ -115,22 +108,17 @@ fn sql_hold(
     }
     let script = if system == System::Mysql {
         let mode = |read: bool| if read { "WRITE" } else { "READ" };
-        let tables = reads
-            .iter()
-            .map(|(t, read)| format!("`{t}` {}", mode(*read)));
-        let tables = tables.collect::<Vec<_>>().join(", ");
+        let table = |(t, read): (&&str, &bool)| format!("`{t}` {}", mode(*read));
+        let tables = reads.iter().map(table).collect::<Vec<_>>().join(", ");
         format!("LOCK TABLES {tables};\nSELECT GET_LOCK('reproit_pending', 0);\n")
     } else {
         let locks = [("ACCESS EXCLUSIVE", true), ("EXCLUSIVE", false)].map(|(mode, read)| {
             let tables = reads.iter().filter(move |(_, r)| **r == read);
             let quoted = tables.map(|(t, _)| format!("\"{}\"", t.replace('.', "\".\"")));
             let quoted = quoted.collect::<Vec<_>>();
+            let none = quoted.is_empty();
             let lock = format!("LOCK TABLE {} IN {mode} MODE;\n", quoted.join(", "));
-            if quoted.is_empty() {
-                String::new()
-            } else {
-                lock
-            }
+            if none { String::new() } else { lock }
         });
         format!("BEGIN;\n{}SELECT pg_advisory_lock(253);\n", locks.concat())
     };
@@ -151,11 +139,8 @@ fn redis_hold(calls: &[(&str, &[Value])], hold_ms: u64) -> Option<String> {
     };
     let held: Vec<_> = calls.iter().filter(|call| !blocks(call)).collect();
     let writes = |call: &&(&str, &[Value])| CACHE_WRITES.contains(&upper(call.0).as_str());
-    let mode = if held.iter().all(writes) {
-        "WRITE"
-    } else {
-        "ALL"
-    };
+    let only_writes = held.iter().all(writes);
+    let mode = if only_writes { "WRITE" } else { "ALL" };
     (!held.is_empty()).then(|| format!("CLIENT PAUSE {hold_ms} {mode}\n"))
 }
 
@@ -168,17 +153,14 @@ fn mongodb_hold(statements: &[&str], hold_ms: u64) -> Result<Option<String>, Str
     for statement in statements {
         let statement: Value = serde_json::from_str(statement).unwrap_or_default();
         let op = statement["op"].as_str().unwrap_or_default();
-        let ns = statement["db"]
-            .as_str()
-            .zip(statement["collection"].as_str());
+        let (db, collection) = (statement["db"].as_str(), statement["collection"].as_str());
+        let ns = db.zip(collection);
         match ns.map(|(db, collection)| format!("{db}.{collection}")) {
             Some(ns) if MONGODB_WRITES.contains(&op) => targets.push(Some(ns)),
             _ if MONGODB_READS.contains(&op) || MONGODB_WRITES.contains(&op) => targets.push(None),
             _ => {
-                return Err(format!(
-                    "seeded replay cannot hold the MongoDB {op} command that was pending at \
-                     the crash"
-                ));
+                let why = "command that was pending at the crash";
+                return Err(format!("seeded replay cannot hold the MongoDB {op} {why}"));
             }
         }
     }
@@ -186,10 +168,8 @@ fn mongodb_hold(statements: &[&str], hold_ms: u64) -> Result<Option<String>, Str
         return Ok(None);
     };
     // The first field names the command, so the text keeps this order.
-    let lock = match first
-        .as_ref()
-        .filter(|_| targets.iter().all(|t| t == first))
-    {
+    let alike = targets.iter().all(|t| t == first);
+    let lock = match first.as_ref().filter(|_| alike) {
         Some(ns) => format!(r#""lock": "r", "lockTarget": {}"#, Value::from(ns.as_str())),
         None => r#""lock": "w""#.to_owned(),
     };

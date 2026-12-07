@@ -15,11 +15,10 @@ pub(super) fn recorder_parts(json: &[u8], database: bool) -> Vec<Range<usize>> {
     let names = record.iter().filter(|m| m.key == b"name");
     let mut parts: Vec<_> = names.map(|m| m.key_span.clone()).collect();
     let result = record.iter().find(|m| m.key == b"result");
-    let ok = result
-        .filter(|_| database)
-        .and_then(|result| members(json, result.value.start))
-        .and_then(|result| result.into_iter().find(|m| m.key == b"ok"))
-        .and_then(|ok| members(json, ok.value.start));
+    let inner = |member: &Member<'_>| members(json, member.value.start);
+    let result = result.filter(|_| database).and_then(inner);
+    let ok = result.and_then(|result| result.into_iter().find(|m| m.key == b"ok"));
+    let ok = ok.as_ref().and_then(inner);
     let schema = |key: &[u8]| [&b"fields"[..], b"origins", b"types"].contains(&key);
     let columns = ok.into_iter().flatten().filter(|m| schema(m.key));
     parts.extend(columns.map(|m| m.value));

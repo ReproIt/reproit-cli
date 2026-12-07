@@ -20,9 +20,8 @@ type Query<'a> = &'a [(&'a str, &'a str)];
 fn list_query<'a>(prefix: &'a str, marker: Option<&'a str>) -> Vec<(&'a str, &'a str)> {
     let marker = marker.map(|marker| ("marker", marker));
     let rest = [("prefix", prefix), ("restype", "container")];
-    let mut query = vec![("comp", "list")];
-    query.extend(marker.into_iter().chain(rest));
-    query
+    let query = [("comp", "list")].into_iter().chain(marker);
+    query.chain(rest).collect()
 }
 
 #[derive(Clone)]

@@ -89,18 +89,15 @@ impl ErrorIdentity {
         let functions = self.function.is_empty()
             || other.function.is_empty()
             || self.function == other.function;
-        self.error_type == other.error_type
-            && self.file() == other.file()
-            && self.route == other.route
-            && functions
+        let [mine, theirs] = [self, other].map(|e| (&e.error_type, e.file(), &e.route));
+        mine == theirs && functions
     }
 
     /// The frame without its line number.
     pub fn file(&self) -> &str {
+        let number = |line: &str| !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit());
         match self.frame.rsplit_once(':') {
-            Some((file, line)) if !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()) => {
-                file
-            }
+            Some((file, line)) if number(line) => file,
             _ => &self.frame,
         }
     }
@@ -128,11 +125,7 @@ named_enum!(
 );
 
 impl Verdict {
-    pub const DEFAULT_BLOCK: [Verdict; 3] = [
-        Verdict::StillFails,
-        Verdict::DifferentFailure,
-        Verdict::Changed,
-    ];
+    pub const DEFAULT_BLOCK: [Self; 3] = [Self::StillFails, Self::DifferentFailure, Self::Changed];
 }
 
 #[cfg(test)]
