@@ -147,6 +147,8 @@ fn log_line_cost() {
     let lines = [
         r#"{"level":30,"time":1765100000000,"pid":7,"hostname":"api-7f9c","reqId":"req-1a","req":{"method":"GET","url":"/orders/8812"},"msg":"request completed","responseTime":12.5}"#.to_owned() + "\n",
         "2026-12-07T10:00:00.123456Z  INFO app::orders: order shipped order_id=8812 items=3 total_cents=4599\n".to_owned(),
+        // The sqlx line that todo-axum writes for most requests.
+        "2026-12-07T20:19:23.27Z DEBUG sqlx::query: summary=\"SELECT done, archived FROM …\" db.statement=\"\\n\\nSELECT done, archived FROM todos WHERE user_id = $1\\n\" rows_affected=20 rows_returned=20 elapsed=513.65µs elapsed_secs=0.00051365\n".to_owned(),
         format!(r#"{{"level":50,"time":1765100000000,"pid":7,"hostname":"api-7f9c","msg":"charge failed for {EMAIL}"}}"#) + "\n",
         format!("2026-12-07T10:00:00.123456Z ERROR app::orders: charge failed email={EMAIL} password=hunter22 phone={PHONE:?}\n"),
     ];
@@ -162,4 +164,17 @@ fn log_line_cost() {
             line.trim_end()
         );
     }
+}
+
+/// The word scan runs on bytes: a char of more than one byte ends a word as
+/// an ASCII separator does, and a line with no secret word finds none.
+#[test]
+fn secret_words_are_found_next_to_multibyte_chars() {
+    let line = format!("é{TOKEN}… Bearer ÿAbc123xyz9 key=…ghp_short ü→postgres://u:pw-9@db/x");
+    let found: Vec<&str> = secret_words(&line).into_iter().map(|r| &line[r]).collect();
+    assert_eq!(found, [TOKEN, "Abc123xyz9", "pw-9"]);
+    let sqlx = "DEBUG sqlx::query: summary=\"UPDATE todos SET done …\" \
+        db.statement=\"\\n\\nUPDATE todos SET done = $3 WHERE user_id = $2\\n\" elapsed=513.65µs";
+    assert_eq!(secret_words(sqlx), Vec::<Range<usize>>::new());
+    assert_eq!(redactor().mask_log(sqlx), None);
 }

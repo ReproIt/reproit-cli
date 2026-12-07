@@ -109,6 +109,14 @@ cpu_ms() {
     awk -F: '{ s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; printf "%d", s * 1000 }'
 }
 
+# A record run that does not record would pass the gate: the SDK writes
+# why and the app serves on. In a copy without git, set REPROIT_REVISION.
+record_is_on() {
+  local off
+  off="$(grep "record mode is off" "$WORK/app.log" | tail -1)" || return 0
+  fail "$off"
+}
+
 # One config for each mode: the sealed one, and one more for each sample.
 # Each run copies its config into place. restore_configs puts the committed
 # file back at exit.
@@ -129,6 +137,7 @@ for round in $(seq 1 "$ROUNDS"); do
     app_mode="record"
     [ "$mode" = off ] && app_mode="off"
     RELEASE=1 start_app "$app_mode" "$PORT"
+    [ "$app_mode" = off ] || record_is_on
     # Warm-up requests compile the code paths first, so CPU and latency are
     # the steady state of a long-running server.
     if (( ${WARMUP:-0} > 0 )); then
@@ -149,6 +158,13 @@ for round in $(seq 1 "$ROUNDS"); do
     echo "round $round $mode $(cat "$WORK/$mode-$round.json")"
   done
 done
+
+# The record runs must have made captures that open with the run key.
+cp "$WORK/record.toml" "$DIR/reproit.toml"
+CAPTURES="$("${REPROIT:-$ROOT/target/debug/reproit}" bugs --captures --json | jq length)" \
+  || fail "the captures of the record runs do not open"
+(( CAPTURES > 0 )) || fail "the record runs made no captures: record mode did not record"
+echo "bench: the record runs made $CAPTURES captures"
 
 median() { # MODE FIELD
   cat "$WORK/$1"-*.json | jq -s --arg f "$2" '[.[][$f]] | sort | .[(length / 2 | floor)]'

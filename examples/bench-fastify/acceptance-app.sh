@@ -41,12 +41,7 @@ start_app() {
     exec node src/server.ts) >> "$WORK/app.log" 2>&1 &
   APP_PID=$!
   for _ in $(seq 1 100); do
-    if curl -s -o /dev/null "http://127.0.0.1:$2/health"; then
-      # A record round that does not record would pass the gate.
-      ! grep -q "record mode is off" "$WORK/app.log" \
-        || fail "record mode is off: $(grep "record mode is off" "$WORK/app.log" | tail -1)"
-      return 0
-    fi
+    curl -s -o /dev/null "http://127.0.0.1:$2/health" && return 0
     sleep 0.1
   done
   fail "the app did not start: $(tail -5 "$WORK/app.log")"
