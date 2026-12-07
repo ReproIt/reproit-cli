@@ -6926,3 +6926,39 @@ for each.
       `REPROIT_REDACT_KEY_FILE`, and the MongoDB test of decision 251 gives
       `incomplete` because it has no `still_fails` proof (decision 252).
       Size: core 22,799 (+40), the SDKs no change.
+261. **A second size pass (core still over).** At `53cbb20` core was 23,474
+    lines of 23,000. Five parallel passes, one for each area, looked for
+    cuts with no change in behavior. Two later rounds looked again after
+    the merge of the trial 20 fixes. No mask rule, pattern, word, or case
+    went away (decision 247).
+    - **Engine, 143 lines.** Effect and pending records share one redacted
+      write. The in-flight registry is a plain map. A `peak_bytes` path for
+      a platform that `serve` does not build on went away. `compare`,
+      `matcher`, `seed`, `seed/pending`, `sink`, the journal, the seal, and
+      the frame code have chains that rustfmt had expanded, written with a
+      `let`, a let-else, or a named closure.
+    - **Redaction, 164 lines.** Shared helpers for the string leaves of a
+      value, token prefixes, character kinds, the Luhn step, and the
+      document walk of a log line. `Input::http_mut` takes the place of
+      three expanded `Input::Http` matches. Kept and hidden JSON values
+      share one skip.
+    - **CLI, 95 lines.** `proof::proven` takes and returns the decided
+      replay, so each of its four callers drops eight lines. The seeded
+      holds release on an error with `inspect_err`. Long messages and
+      chains use a `let`.
+    - **Record, 49 lines.** The config types lose `Serialize` and its
+      `From` impls, because nothing serializes them. `JsonPath` loses its
+      unused text and `as_str`. `encode::validate` was a wrapper of one
+      private check.
+    - **Not cut.** Word lists as one text split on white space: that only
+      works around the rustfmt layout, and it adds a split to each name
+      check of the masking hot path. Its first version was taken back. The
+      MCP `keep` tool that read its edits with the full `Edits` parser: it
+      would take more fields than `routes` and `set`. One walker for
+      leaves and card leaves with a flag: a bare boolean and a check on
+      each node of a hot path. Moved doc comments, and forms that only get
+      past a clippy lint.
+    - **Result.** Core went from 23,474 to 23,023 lines, 451 fewer. The
+      pass did not reach 22,950. Three rounds found no more cuts that keep
+      behavior exactly. The rest needs an owner decision, as in decision
+      247.
