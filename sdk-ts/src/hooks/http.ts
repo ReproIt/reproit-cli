@@ -24,6 +24,7 @@ import {
   replayLookup,
   suppressed,
 } from "../mode.ts";
+import { armTimeout } from "./time.ts";
 
 /** The real request functions, for the replay dispatcher. */
 export const realHttp = { request: http.request, get: http.get };
@@ -120,6 +121,20 @@ export async function fetchCall(input: string | URL | Request, init?: RequestIni
   return { call: httpCall(request.method, request.url, sortedHeaders(request.headers), body), send: () => realFetch(request) };
 }
 
+/** A request pending at the crash ends only when its signal aborts, with the
+ * signal's reason, as fetch rejects then (decision 240). */
+function aborted(signal: AbortSignal | null | undefined): Promise<never> {
+  return new Promise((_, reject) => {
+    if (!signal) return;
+    if (signal.aborted) {
+      reject(signal.reason as Error);
+      return;
+    }
+    signal.addEventListener("abort", () => reject(signal.reason as Error), { once: true });
+    armTimeout(signal);
+  });
+}
+
 async function hookedFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
   const mode = currentMode();
   if (passThrough()) return realFetch(input, init);
@@ -128,8 +143,7 @@ async function hookedFetch(input: string | URL | Request, init?: RequestInit): P
   if (mode === "replay" && !context?.suppressed) {
     try {
       const found = replayLookup(context, call);
-      // A request pending at the crash never answers (decision 240).
-      if (found.pending === true) return await new Promise<Response>(() => undefined);
+      if (found.pending === true) return await aborted(init?.signal ?? (input instanceof Request ? input.signal : null));
       return responseOf(found.value as Recorded);
     } catch (error) {
       throw appError(error);
@@ -240,9 +254,13 @@ class ReplayRequest extends Writable {
   path: string;
   private readonly options: http.RequestOptions;
   private readonly defaultProtocol: string;
+  private timeoutMs: number;
   constructor(options: http.RequestOptions, defaultProtocol: string) {
-    super();
+    // As a ClientRequest, it lives on after `end` until its response or
+    // error. A pending one can still time out and be destroyed with an error.
+    super({ autoDestroy: false });
     this.options = options;
+    this.timeoutMs = Number(options.timeout) || 0;
     this.defaultProtocol = defaultProtocol;
     this.method = (options.method ?? "GET").toUpperCase();
     this.path = options.path ?? "/";
@@ -266,7 +284,9 @@ class ReplayRequest extends Writable {
   removeHeader(name: string): void {
     this.headers.delete(name.toLowerCase());
   }
-  setTimeout(): this {
+  setTimeout(ms: number, callback?: () => void): this {
+    this.timeoutMs = Number(ms) || 0;
+    if (callback) this.once("timeout", callback);
     return this;
   }
   setNoDelay(): void {}
@@ -285,11 +305,16 @@ class ReplayRequest extends Writable {
     let recorded: Recorded;
     try {
       const found = replayLookup(current(), call);
-      if (found.pending === true) return;
+      // A request pending at the crash never answers. Its timeout still
+      // fires on a virtual timer, as the socket's does (decision 240).
+      if (found.pending === true) {
+        if (this.timeoutMs > 0) setTimeout(() => this.emit("timeout"), this.timeoutMs);
+        return;
+      }
       recorded = found.value as Recorded;
     } catch (error) {
       const thrown = appError(error);
-      process.nextTick(() => this.emit("error", thrown));
+      process.nextTick(() => this.destroy(thrown as Error));
       return;
     }
     const response = new Readable({ read() {} }) as Readable & Partial<http.IncomingMessage>;
@@ -302,7 +327,10 @@ class ReplayRequest extends Writable {
     });
     response.push(bodyBytes(recorded.body) ?? Buffer.alloc(0));
     response.push(null);
-    process.nextTick(() => this.emit("response", response));
+    process.nextTick(() => {
+      this.emit("response", response);
+      this.destroy();
+    });
   }
 }
 

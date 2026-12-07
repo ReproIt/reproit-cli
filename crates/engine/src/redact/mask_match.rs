@@ -47,6 +47,31 @@ pub fn with_recorded_masks(recorded: &Value, live: &Value) -> Option<Value> {
     taken.then_some(adopted)
 }
 
+/// True when `live` text, masked by the replay rules, is `recorded` with any
+/// mask in place of each mask: an app constant that redaction masked, such
+/// as an email in the SQL text of a startup migration (decision 241).
+pub fn masked_free_text_matches(recorded: &str, live: &str, rules: &Redactor) -> bool {
+    let shape = |text: &str| {
+        let mut parts = text.split(super::mask::MASK_PREFIX);
+        let head = parts.next().unwrap_or_default().to_owned();
+        parts.fold(head, |shaped, part| {
+            let hex = part.len()
+                - part
+                    .trim_start_matches(|c: char| c.is_ascii_hexdigit())
+                    .len();
+            let rest = if hex == super::mask::MASK_HEX_CHARS {
+                &part[hex..]
+            } else {
+                part
+            };
+            format!("{shaped}{}{rest}", super::mask::MASK_PREFIX)
+        })
+    };
+    recorded != live
+        && recorded.contains(super::mask::MASK_PREFIX)
+        && shape(recorded) == shape(&rules.masked_text(live))
+}
+
 /// True when a string within `MASK_DEPTH` levels holds `redacted`.
 fn holds_mask(value: &Value, depth: usize) -> bool {
     match value {
@@ -120,6 +145,33 @@ mod tests {
             assert!(!matches_mask(&mask, &live, None), "{live}");
         }
         assert!(!matches_mask(&json!(STAMP), &json!(STAMP), None));
+    }
+
+    /// Decision 241: a seed email in a migration is masked in the recording
+    /// and raw in replay. Only a value that redaction masks may differ.
+    #[test]
+    fn a_mask_in_free_text_matches_the_constant_that_it_hides() {
+        let masker = keyed();
+        let sql = |email: &str| format!("INSERT INTO users VALUES (1, '{email}')");
+        let recorded = sql(&masker.mask("admin@example.com"));
+        let rules = Redactor::new(Redact::default());
+        assert!(masked_free_text_matches(
+            &recorded,
+            &sql("admin@example.com"),
+            &rules
+        ));
+        assert!(masked_free_text_matches(
+            &recorded,
+            &sql("ops@example.org"),
+            &rules
+        ));
+        assert!(!masked_free_text_matches(&recorded, &sql("admin"), &rules));
+        let other = recorded.replace("users", "admins");
+        assert!(!masked_free_text_matches(
+            &other,
+            &sql("admin@example.com"),
+            &rules
+        ));
     }
 
     /// A subject is masked in its subject form (decision 221), so the raw

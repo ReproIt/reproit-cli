@@ -366,12 +366,6 @@ impl Recorder {
         }
     }
 
-    /// Whether this process can make crash captures: the journal is open
-    /// and the disk can be written (decision 242).
-    pub fn capturing(&self) -> bool {
-        self.journal().is_some() && !self.uploader.disk().stopped()
-    }
-
     /// Keeps the operation in the ring, and captures it when it fails or is
     /// sampled. A capture that waits for overlapping operations (`Pending`)
     /// returns no ID.

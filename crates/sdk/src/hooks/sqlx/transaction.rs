@@ -12,13 +12,15 @@ use reproit_record::Call;
 use serde_json::{Value, json};
 use sqlx::TransactionManager as _;
 
-use super::{Driver, Error, Fetched, MySql, MySqlPool, PgPool, Postgres, Query, Res, Run, Target};
-use crate::mode::{self, HookError};
+use super::{
+    Driver, Error, Fetched, Live, MySql, MySqlPool, PgPool, Postgres, Query, Res, Run, Target,
+};
+use crate::mode;
 
 /// One connection of a pool, as `sqlx::PgConnection` and
 /// `sqlx::MySqlConnection`. In replay it has no live connection.
 pub struct Connection<DB: Driver> {
-    live: Option<sqlx::pool::PoolConnection<DB>>,
+    live: Live<DB>,
     /// The open transaction and its savepoints. `sqlx` counts them on the
     /// live connection, and replay has none.
     depth: usize,
@@ -82,12 +84,9 @@ impl<DB: Driver> Connection<DB> {
 
     async fn step(&mut self, step: Step) -> Res<()> {
         let call = self.call(step);
-        let connection = self.live.as_mut();
+        let connection = &mut self.live;
         let live = move || async move {
-            let Some(connection) = connection else {
-                return Err(json!({ "code": null, "message": "pool has no connection" }));
-            };
-            let connection = &mut **connection;
+            let connection = &mut **connection.get().await?;
             let run = match step {
                 Step::Begin => DB::TransactionManager::begin(connection, None),
                 Step::Commit => DB::TransactionManager::commit(connection),
@@ -111,7 +110,7 @@ impl<DB: Driver> Connection<DB> {
     fn start_rollback(&mut self) {
         let call = self.call(Step::Rollback);
         let live = || {
-            if let Some(connection) = self.live.as_mut() {
+            if let Live::Held(connection) = &mut self.live {
                 DB::TransactionManager::start_rollback(&mut **connection);
             }
             Ok(done())
@@ -127,8 +126,7 @@ impl<DB: Driver> Run for &mut Connection<DB> {
     type Database = DB;
 
     async fn run(self, query: Query, rows: bool) -> Res<Fetched<DB::Row, DB::Done>> {
-        let target = self.live.as_mut().map_or(Target::None, Target::Connection);
-        DB::run(query, target, rows).await
+        DB::run(query, Target::Connection(&mut self.live), rows).await
     }
 }
 
@@ -162,32 +160,30 @@ impl<DB: Driver> Drop for Transaction<'_, DB> {
     }
 }
 
-/// Acquiring a connection is driver work, as a connect is: it runs live
-/// and is not recorded. In replay the connection has no live part.
-async fn acquire<DB: Driver>(target: Target<'_, DB>) -> Res<PoolConnection<DB>> {
+/// Acquiring a connection is driver work, as a connect is: it is not
+/// recorded. The connection leaves the pool at its first statement (`Live`).
+/// In replay the connection has no live part.
+fn acquire<DB: Driver>(target: &Target<'_, DB>) -> Connection<DB> {
     let live = match target {
-        Target::Pool(pool) => {
-            let failed = |e| Error::from_hook(HookError::Failed(DB::error_json(&e)));
-            Some(pool.acquire().await.map_err(failed)?)
-        }
-        Target::Connection(_) | Target::None => None,
+        Target::Pool(pool) => Live::Pool((*pool).clone()),
+        Target::Connection(_) | Target::None => Live::None,
     };
-    Ok(PoolConnection(Connection { live, depth: 0 }))
+    Connection { live, depth: 0 }
 }
 
 macro_rules! pool_transactions {
     ($pool:ty, $database:ty) => {
         impl $pool {
-            /// As `sqlx::Pool::acquire`.
-            pub async fn acquire(&self) -> Res<PoolConnection<$database>> {
-                acquire(self.target()).await
+            /// As `sqlx::Pool::acquire`, async as there. An acquire error
+            /// comes from the first statement.
+            pub fn acquire(&self) -> impl Future<Output = Res<PoolConnection<$database>>> {
+                std::future::ready(Ok(PoolConnection(acquire(&self.target()))))
             }
 
             /// As `sqlx::Pool::begin`: a transaction on a connection of
             /// the pool.
             pub async fn begin(&self) -> Res<Transaction<'static, $database>> {
-                let PoolConnection(connection) = acquire(self.target()).await?;
-                Transaction::begin(Hold::Owned(connection)).await
+                Transaction::begin(Hold::Owned(acquire(&self.target()))).await
             }
         }
     };

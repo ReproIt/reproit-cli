@@ -418,8 +418,14 @@ fn check_recorded(captures: &[Capture]) {
     assert_eq!(read["rows"][0]["price"], json!("12.30"));
     assert_eq!(read["rows"][0]["raw"], json!("\\x00ff"));
     let signup = capture(captures, "GET /signup");
-    let text: Value = serde_json::from_str(body(signup)["text"].as_str().unwrap()).unwrap();
-    let expected = json!({"rows": 1, "new": true, "email": "ann@example.com",
+    let mut text: Value = serde_json::from_str(body(signup)["text"].as_str().unwrap()).unwrap();
+    // An email at a reserved test domain is masked too (decision 241).
+    let email = text["email"].take();
+    assert!(
+        reproit_engine::redact::is_masked(email.as_str().unwrap()),
+        "{email}"
+    );
+    let expected = json!({"rows": 1, "new": true, "email": null,
         "duplicate": true, "number": 1062, "code": "23000"});
     assert_eq!(text, expected);
 }

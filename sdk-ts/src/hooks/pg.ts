@@ -11,7 +11,8 @@
 
 import { Lazy } from "../buffer.ts";
 import { fits } from "../drift.ts";
-import { bindCaller, currentMode, driverWork, effect, passThrough, rethrow, type Seeded, seededSql } from "../mode.ts";
+import type { Call } from "../engine.ts";
+import { bindCaller, currentMode, driverWork, effect, passThrough, poolCallback, rethrow, type Seeded, seededSql, waitForPool } from "../mode.ts";
 
 type Query = (...args: unknown[]) => unknown;
 
@@ -72,6 +73,7 @@ interface QueryConfig {
   values?: unknown[];
   rowMode?: string;
   name?: string;
+  query_timeout?: number;
 }
 
 /** Normalizes query(text, values?, callback?) and query(config, callback?). */
@@ -254,16 +256,31 @@ function resultOf(recorded: unknown): unknown {
   return { command: value.command, rowCount: value.rowCount, rows: ordered, fields: value.fields, oid: null };
 }
 
+/** pg's own read timeout, as `Client.query` sets it. In replay pg does not
+ * run, so a query pending at the crash gets the same timer and error here.
+ * The timer hook asks the CLI whether it ends before the crash (decision 240). */
+function readTimedOut(client: unknown, config: QueryConfig): (() => Promise<never>) | undefined {
+  const ms = config.query_timeout || (client as { connectionParameters?: QueryConfig }).connectionParameters?.query_timeout;
+  if (!ms) return undefined;
+  return () => new Promise((_, reject) => setTimeout(() => reject(new Error("Query read timeout")), ms));
+}
+
+function queryCall(config: QueryConfig): Call {
+  return { kind: "database", call: { sql: config.text, params: encodeValue(config.values ?? []) } };
+}
+
 function hookedQuery(realQuery: Query): Query {
   return function query(this: unknown, ...args: unknown[]): unknown {
     const parsed = queryArguments(args);
     if (!parsed || passThrough()) return realQuery.apply(this, args);
     const { config, callback } = parsed;
     const run = effect(
-      () => ({ kind: "database", call: { sql: config.text, params: encodeValue(config.values ?? []) } }),
+      () => queryCall(config),
       // The app's own argument shape: a config object makes pg copy it.
       () => liveQuery(this, realQuery, typeof args[0] === "string" ? [config.text, config.values] : [config]),
       resultOf,
+      undefined,
+      readTimedOut(this, config),
     ).catch(rethrow);
     if (!callback) return run;
     run.then(
@@ -322,11 +339,24 @@ function hookedConnect(realConnect: Query): Query {
 
 function hookedPoolConnect(realConnect: Query): Query {
   return function connect(this: { _idle?: unknown[] }, ...args: unknown[]): unknown {
+    const own = poolCallback(args);
     // With an idle client the pool connects nothing, so there is no driver
     // work to suppress.
-    if ((this._idle?.length ?? 0) > 0) return realConnect.apply(this, args);
-    const bound = bindCaller(args);
+    if ((this._idle?.length ?? 0) > 0) return realConnect.apply(this, own);
+    const bound = bindCaller(own);
     return driverWork(() => realConnect.apply(this, bound));
+  };
+}
+
+/** `Pool.query` waits for a client before it calls `Client.query`, so the
+ * statement is pending from the start of that wait (decision 240). */
+function hookedPoolQuery(realQuery: Query): Query {
+  return function query(this: unknown, ...args: unknown[]): unknown {
+    const call = (): Call | null => {
+      const parsed = queryArguments(args);
+      return parsed ? queryCall(parsed.config) : null;
+    };
+    return waitForPool(call, () => realQuery.apply(this, args));
   };
 }
 
@@ -339,7 +369,7 @@ export function install(require: NodeJS.Require): void {
   }
   const client = pg.Client?.prototype ?? {};
   const shape = { "Client.prototype.query": client.query, "Client.prototype.connect": client.connect, "Client.prototype.end": client.end };
-  const pool = pg.Pool ? { "Pool.prototype.connect": pg.Pool.prototype?.connect } : {};
+  const pool = pg.Pool ? { "Pool.prototype.connect": pg.Pool.prototype?.connect, "Pool.prototype.query": pg.Pool.prototype?.query } : {};
   if (!fits(require, "pg", { ...shape, ...pool })) return;
   client.query = hookedQuery(client.query as Query);
   client.connect = hookedConnect(client.connect as Query);
@@ -350,5 +380,8 @@ export function install(require: NodeJS.Require): void {
       return callback ? undefined : Promise.resolve();
     };
   }
-  if (pg.Pool) pg.Pool.prototype.connect = hookedPoolConnect(pg.Pool.prototype.connect as Query);
+  if (pg.Pool) {
+    pg.Pool.prototype.connect = hookedPoolConnect(pg.Pool.prototype.connect as Query);
+    pg.Pool.prototype.query = hookedPoolQuery(pg.Pool.prototype.query as Query);
+  }
 }

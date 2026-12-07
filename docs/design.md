@@ -242,8 +242,12 @@ app code can name `E: Executor<'e, Database = Postgres>` as in `sqlx`.
   records a ROLLBACK call at once, and `sqlx` sends the statement at the
   next use of the connection. In replay a divergence of that call has no
   caller, and the CLI reports it.
-- An acquire is driver work, as a connect is: it runs live and is not
-  recorded. In replay a connection has no live part.
+- An acquire is driver work, as a connect is: it is not recorded.
+  `pool.acquire()` and `pool.begin()` take no connection at once. The
+  connection leaves the pool inside the call of the first statement or
+  BEGIN. So a wait for a free connection is part of that call: a crash
+  during it leaves the call pending, and an acquire error is the recorded
+  error of the call (decision 240). In replay a connection has no live part.
 - In a seeded replay the Postgres statements of a transaction run live on
   one connection of the seeded server. The rollback of a drop waits for its
   turn on the thread of the drop, for at most `TURN_WAIT`.
@@ -542,7 +546,10 @@ code.
   characters is masked only where it is the whole value. `[redact]
   keep_env` lists values to keep even with a secret shape.
 - **Shapes:** emails, phone numbers, and US SSNs, in free text and in
-  URL-decoded text.
+  URL-decoded text. An email at a reserved test domain (`example.com`,
+  `.invalid`, and others) is masked too, because test and staging systems
+  give such addresses to people (decision 241). The `keep` scan still
+  accepts one as test data (decision 27).
 - **Cards:** a run of 13 to 19 digits that passes the Luhn check, in text, URL-decoded text, or a JSON number. Spaces,
   `-`, `.`, `/`, or runs of 2 to 3 spaces separate the groups, with one
   separator kind per number. After `.`, `/`, or a run of spaces the groups
@@ -568,8 +575,7 @@ code.
   shape of a hash. JWT claims are masked after redaction.
 - **Error messages:** known secrets are removed, and the home directory
   becomes `~`.
-- **Not masked:** clock and random results. Reserved test domains
-  (`example.com` and others).
+- **Not masked:** clock and random results.
 
 ### Masks
 
@@ -583,7 +589,16 @@ code.
   app runs as usual (decision 222). The capture stores which key made its
   masks (`mask_key`).
 - In replay, a masked value in a call matches the recorded mask in SQL
-  parameters, cache arguments, and JSON bodies.
+  parameters, cache arguments, and JSON bodies. In SQL text, a mask
+  matches the live text when the replay rules mask that text to a mask in
+  the same place: a constant such as a seed email in a migration (decision
+  241).
+- CLI output masks emails, phone numbers, SSNs, and cards in each value
+  that it shows from a capture or a replay: verdict details, divergences,
+  stops, answered calls, diffs, `bugs` rows, error messages, and MCP `get`.
+  Numbers, and bare digits in text such as a capture ID, are not taken as
+  cards, because a millisecond time can pass the card check. The `keep` list of stored fields shows the kept file as it
+  is, for review (decision 241).
 
 ### Sealing
 
@@ -676,7 +691,11 @@ systemd or Docker.
 - The SDK keeps in-flight operations and the ring of finished operations in a
   memory-mapped journal file. The operating system keeps the file when the
   process dies, also after `SIGKILL`, a segfault, or an out-of-memory kill.
-- Each effect is written to the journal before its hook returns. The Node.js
+- Each effect is written to the journal before its hook returns. A
+  database, HTTP, cache, or timer call also writes a `pending` record before
+  it starts, and its effect record ends it. The disk thread writes the wall
+  clock to the journal header every 100 ms, so a reader knows when a killed
+  process last ran (decision 240). The Node.js
   SDK writes each record into a staging buffer in native memory, and the
   engine drains the buffer into the journal: once per event loop turn, at
   once when the buffer is full, before a fatal error, at exit, before a
@@ -710,6 +729,9 @@ systemd or Docker.
   capture for each crash group of the unfinished operations of an ended
   process. It prints one line for each crash found:
   `reproit: an earlier process ended without a clean exit: <summary>`.
+- A call with a pending record and no effect record becomes an effect with
+  a null result and `pending_ms`: the time from its start to the last alive
+  time of the process. Such a capture is not `incomplete` (decision 240).
 - This needs the journal directory to survive the restart: a VM, systemd, a
   Docker restart, or a Kubernetes `emptyDir` volume. The README says so.
 - The next start cannot open the old process's journal key. It uploads a
@@ -865,7 +887,8 @@ Environment variables:
 4. Each hooked call is matched by kind and `call_key`. Ties go by recorded
    order. In TypeScript, completions are delivered in recorded order.
 5. Timers are virtual. A timer matches a recording with the same delay and
-   fires at once, in recorded order. A timer with no recording never fires.
+   fires at once, in recorded order. A timer with no recording never fires,
+   except in a crash target with a pending call ("Crashes").
 6. Migrations at startup are no-ops, because the database is replayed.
 7. A call with no recording stops replay with `diverged`. The output names
    the call kind, the target, and the `call_key`, and prints the
@@ -945,6 +968,13 @@ None needs privileges. If the sandbox cannot start, the command fails.
 - Out of memory: replay measures the peak memory of the operation and fails
   it at the recorded limit. This needs no cgroup, so it works on all three
   systems.
+- A call pending at the crash (decision 240) never answers. The CLI waits
+  the longest `pending_ms` of the target plus 1 s from the start of the
+  target. An app that still waits then ends as the recorded crash, so it
+  gives `still_fails`. An app that answers in time, for example with a new
+  timeout, is compared as usual. A new timer of the target fires when its
+  delay is under the time to the crash that its earlier new timers have not
+  spent, so a timeout fires and a retry loop ends.
 
 ## Compare and verdicts
 
@@ -1071,6 +1101,14 @@ temporary database that holds the recorded state.
 - **Other calls:** HTTP, the clock, randomness, the environment, and crypto
   still come from the recording. An extra clock read gets the latest
   recorded value.
+- **Pending calls** (decision 240): when the target starts, the CLI locks
+  each table that a Postgres statement pending at the crash names, in a
+  session of its own: `ACCESS EXCLUSIVE` for a read, `EXCLUSIVE` for a
+  write, so reads of the table pass. The statement then waits as in
+  production, and a lock or statement timeout of a fix ends it. A read that
+  such a timeout ended read no row, so it needs no seed. After the wait of
+  strict replay the run ends as the recorded crash. A pending MySQL,
+  Redis, or MongoDB call gives `unsupported`.
 - **Concurrency:** operations that overlapped run at the same time, and
   their database and cache calls run one at a time. The first run uses the
   order of the recorded replies. Each later run corrects the order from the
@@ -1348,6 +1386,8 @@ All limits are explicit and tested at the boundary.
 - A random value inside a digest (a session ID in signed claims) cannot be
   replaced by `keep`. When the verdict depends on it, `keep` refuses.
 - Kept checks in git history are not erased by `remove --subject`.
+- A capture or kept check made before decision 241 can hold an email at a
+  reserved test domain. The CLI masks it in output, but the file keeps it.
 - If every private key for a capture is lost, only bucket tools delete it.
 - A MongoDB value that a field rule or the card rule masks comes back as
   the mask string, as in Postgres. A masked cursor ID comes back as a Long
@@ -1358,6 +1398,16 @@ All limits are explicit and tested at the boundary.
 - Prefix operations that ran at the same time replay one after another. A
   bug that needs that overlap can give `different_failure`.
 - A fix that adds a migration and reads a new column diverges.
+- A fix by a server timeout in the connection settings (a
+  `statement_timeout` in the URL) makes no call, so replay of a pending call
+  still gives `still_fails`.
+- A memory pressure capture whose target had a pending call ends as the
+  recorded crash after the wait, also for a fix that lowers the memory.
+- New timers of a crash target add up, also when they run at the same time.
+  A fix with several timeouts in parallel can give `still_fails`, never a
+  false `fixed`.
+- A Node.js `pool.connect()` or `getConnection()` that waits for a client
+  at the crash is not pending. Its statement is not known yet.
 - SigV4-signed calls recorded on one OS do not match on another, because the
   signed user agent names the OS.
 - `mongodb`: versions before 6.19 are not hooked (`init` says out of
@@ -1374,6 +1424,11 @@ All limits are explicit and tested at the boundary.
   key.
 - A write from outside the app during the captured history is not recorded,
   so the seeded state can be wrong. Step 3 of "To prove a fix" catches this.
+- A pending Postgres call locks its tables from the start of the target. A
+  statement of the target before it that uses the same table also waits,
+  so a fix that times it out can give `fixed` for an earlier statement.
+  Every pending call counts as a wait for a lock, also one that was slow
+  for another cause.
 - A race whose calls give equal results in any order, or that needs more
   than 20 runs to correct, can pass every run. `fixed (seeded)` for a race
   is strong evidence, not proof.

@@ -106,7 +106,7 @@ pub fn port_one(
         id: ported.id.to_string(),
         verdict: comparison.verdict,
         seeded,
-        detail: comparison.detail,
+        detail: super::masked(&comparison.detail),
         changes: changes.unwrap_or_default(),
         path: path.display().to_string(),
         fields: review::stored_fields(&ported),

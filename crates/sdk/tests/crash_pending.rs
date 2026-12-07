@@ -1,10 +1,12 @@
 //! Trial 20 (decisions 240 and 241): a request waits for a query on a locked
-//! table, and the process is killed. The next start makes a crash capture in
-//! which the query is pending, not missing. `fix` gives `still_fails` for the
-//! app that still waits, and `fixed` for a fix that adds a query timeout.
-//! `keep` and `check` pass. The email in the path and in the query parameter
-//! is in no journal record, no capture, and no output of `bugs`, `fix`,
-//! `keep`, or `check`.
+//! table, a second one waits for the only pool connection in `begin`, and the
+//! process is killed. The next start makes crash captures in which the query
+//! and the BEGIN are pending, not missing. `fix` gives `still_fails` for the
+//! app that still waits, `fixed (seeded)` for a fix that sets a lock timeout,
+//! and `fixed` for a fix that adds a query timeout. `keep` and `check` pass.
+//! The email in the path and in the query parameter is in no journal record,
+//! no capture, and no output of `bugs`, `fix`, `keep`, or `check`, also when
+//! a capture holds it raw and replay stops at a call that sends it.
 //!
 //! The test binary is also the app: `app` is an ignored test that runs only
 //! when `REPROIT_MODE` is set. The CLI binary must be built
@@ -23,7 +25,7 @@ use axum::Router;
 use axum::extract::Path as Segment;
 use axum::http::StatusCode;
 use axum::routing::get;
-use reproit::sqlx::{PgPool, query_scalar, raw_sql};
+use reproit::sqlx::{PgPool, PgPoolOptions, query, query_scalar, raw_sql};
 use reproit_engine::journal::seal::JournalKey;
 use reproit_record::{Capture, decode_capture};
 use sqlx::{Connection, Executor, PgConnection};
@@ -37,32 +39,63 @@ const REDACT_KEY: &str = "test-redact-key-0123456789abcdef0123456789abcdef";
 /// The same journal key in both runs, so the test reads the journal and the
 /// next start opens it.
 const JOURNAL_KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
-/// An address at a test domain: trial 20 found one in clear (decision 241).
-const EMAIL: &str = "ann.crash@example.com";
+/// The address that trial 20 found in clear, at a reserved test domain
+/// (decision 241). The migration seeds it as a constant in its SQL text.
+const EMAIL: &str = "capture.20@example.invalid";
 const MIGRATION: &str = "CREATE TABLE IF NOT EXISTS customers (id int8 PRIMARY KEY, \
                          email text NOT NULL); INSERT INTO customers VALUES (1, \
-                         'ann.crash@example.com') ON CONFLICT DO NOTHING;";
+                         'capture.20@example.invalid') ON CONFLICT DO NOTHING;";
 const SQL: &str = "SELECT id FROM customers WHERE email = $1";
+const BUSY: (StatusCode, &str) = (StatusCode::LOCKED, "busy, try again");
 
-/// Waits for the row. The fix gives up after one second, so a locked table
-/// answers 423 and the process lives.
+/// Waits for the row. The fix in `fixed` gives up after one second, and the
+/// fix in `lock-timeout` asks Postgres to give up, so a locked table answers
+/// 423 and the process lives.
 async fn by_email(
     axum::extract::State(pool): axum::extract::State<PgPool>,
     Segment(email): Segment<String>,
 ) -> (StatusCode, String) {
-    let query = query_scalar::<_, i64>(SQL).bind(email).fetch_one(&pool);
-    let found = if Path::new("fixed").exists() {
+    let found = if Path::new("lock-timeout").exists() {
+        let mut connection = pool.acquire().await.unwrap();
+        let set = query("SET lock_timeout = '1s'")
+            .execute(&mut *connection)
+            .await;
+        set.unwrap();
+        let found = query_scalar::<_, i64>(SQL).bind(email);
+        match found.fetch_one(&mut *connection).await {
+            Err(error) if error.to_string().contains("lock timeout") => {
+                return (BUSY.0, BUSY.1.into());
+            }
+            found => found,
+        }
+    } else if Path::new("fixed").exists() {
+        let query = query_scalar::<_, i64>(SQL).bind(email).fetch_one(&pool);
         match reproit::time::timeout(Duration::from_secs(1), query).await {
             Ok(found) => found,
-            Err(_) => return (StatusCode::LOCKED, "busy, try again".into()),
+            Err(_) => return (BUSY.0, BUSY.1.into()),
         }
     } else {
-        query.await
+        query_scalar::<_, i64>(SQL)
+            .bind(email)
+            .fetch_one(&pool)
+            .await
     };
     match found {
         Ok(id) => (StatusCode::OK, id.to_string()),
         Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     }
+}
+
+/// Waits in `begin` for the only connection of the pool, which `by_email`
+/// holds while the table is locked.
+async fn count(axum::extract::State(pool): axum::extract::State<PgPool>) -> String {
+    let mut transaction = pool.begin().await.unwrap();
+    let count = query_scalar::<_, i64>("SELECT count(*) FROM customers");
+    count
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap()
+        .to_string()
 }
 
 #[test]
@@ -78,14 +111,19 @@ fn app() {
         .unwrap();
     runtime.block_on(async {
         let url = reproit::env::var("PG_URL").unwrap();
-        let pool = PgPool::connect(&url).await.unwrap();
+        let pool = PgPoolOptions::new().max_connections(1);
+        let pool = pool.connect(&url).await.unwrap();
         raw_sql(MIGRATION).execute(&pool).await.unwrap();
         let router = Router::new()
             .route("/health", get(|| async { "ok" }))
             .route("/customers/by-email/{email}", get(by_email))
+            .route("/customers/count", get(count))
             .with_state(pool)
             .layer(reproit::Layer::new());
-        let port: u16 = std::env::var("CRASH_APP_PORT").unwrap().parse().unwrap();
+        let port: u16 = reproit::env::var("CRASH_APP_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
         reproit::serve(("127.0.0.1", port), router).await.unwrap();
     });
 }
@@ -185,11 +223,25 @@ impl Drop for Server {
     }
 }
 
+/// One runtime for the whole test: a connection lives in the runtime that
+/// made it, so the lock connection needs the same one in every call.
+static RUNTIME: std::sync::LazyLock<tokio::runtime::Runtime> = std::sync::LazyLock::new(|| {
+    let mut runtime = tokio::runtime::Builder::new_multi_thread();
+    runtime.enable_all().worker_threads(2).build().unwrap()
+});
+
 fn block_on<T>(future: impl Future<Output = T>) -> T {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build();
-    runtime.unwrap().block_on(future)
+    RUNTIME.block_on(future)
+}
+
+/// A child process that is killed when the test ends, also on a panic.
+struct Killed(Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 fn cli() -> PathBuf {
@@ -243,9 +295,9 @@ fn fetch(port: u16, path: &str) -> String {
     response
 }
 
-fn start_app(dir: &Path, url: &str, port: u16) -> Child {
+fn start_app(dir: &Path, url: &str, port: u16) -> Killed {
     let exe = std::env::current_exe().unwrap();
-    Command::new(&exe)
+    let child = Command::new(&exe)
         .args(["--ignored", "--exact", "app", "--nocapture"])
         .current_dir(dir)
         .env("REPROIT_MODE", "record")
@@ -258,7 +310,8 @@ fn start_app(dir: &Path, url: &str, port: u16) -> Child {
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()
-        .unwrap()
+        .unwrap();
+    Killed(child)
 }
 
 fn captures(dir: &Path) -> Vec<Capture> {
@@ -284,9 +337,9 @@ fn journal_text(dir: &Path) -> String {
         .join("\n")
 }
 
-/// Records the crash: the query waits for the lock, the app is killed, and
-/// the next start makes the capture.
-fn record_crash(dir: &Path, url: &str) -> Capture {
+/// Records the crash: the query waits for the lock, the count waits for the
+/// pool, the app is killed, and the next start makes the captures.
+fn record_crash(dir: &Path, url: &str) -> (Capture, Capture) {
     let port = free_port();
     let mut app = start_app(dir, url, port);
     assert!(fetch(port, "/health").contains("ok"));
@@ -302,25 +355,78 @@ fn record_crash(dir: &Path, url: &str) -> Capture {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+    let _counting = send(port, "/customers/count");
     std::thread::sleep(Duration::from_millis(1_500));
-    app.kill().unwrap();
-    app.wait().unwrap();
+    app.0.kill().unwrap();
+    app.0.wait().unwrap();
     block_on(lock.execute("ROLLBACK")).unwrap();
     let journal = journal_text(dir);
     assert!(journal.contains(r#""t":"pending""#), "{journal}");
     assert!(!journal.contains(EMAIL), "a journal record holds the email");
-    let mut next = start_app(dir, url, free_port());
+    let _next = start_app(dir, url, free_port());
     let deadline = Instant::now() + DEADLINE;
-    let crash = loop {
-        if let Some(crash) = captures(dir).into_iter().find(|c| c.crash.is_some()) {
-            break crash;
+    loop {
+        let crashes = captures(dir).into_iter().filter(|c| c.crash.is_some());
+        let (mut by_email, mut count) = (None, None);
+        for crash in crashes {
+            match crash.target.name.as_str() {
+                "GET /customers/count" => count = Some(crash),
+                _ => by_email = Some(crash),
+            }
         }
-        assert!(Instant::now() < deadline, "no crash capture");
+        if let (Some(by_email), Some(count)) = (by_email, count) {
+            break (by_email, count);
+        }
+        assert!(Instant::now() < deadline, "no crash captures");
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Writes the crash as a kept check from before decision 241: the email is
+/// raw in its path, and its query is a recorded read of another address.
+fn raw_kept_check(dir: &Path, crash: &Capture) -> String {
+    let mut old = crash.clone();
+    let id = crash.id.as_str();
+    let last = if id.ends_with('0') { "1" } else { "0" };
+    old.id = format!("{}{last}", &id[..id.len() - 1]).try_into().unwrap();
+    if let reproit_record::Input::Http { path, .. } = &mut old.target.input {
+        *path = format!("/customers/by-email/{EMAIL}");
+    }
+    let query = &mut old.target.effects[0];
+    query.call = reproit_record::Call::Database {
+        system: reproit_record::System::Postgres,
+        sql: SQL.into(),
+        params: vec![serde_json::json!("other@example.invalid")],
     };
-    let _ = next.kill();
-    let _ = next.wait();
-    crash
+    (query.call_key, query.pending_ms) = (query.call.key(), None);
+    let kept = dir.join("reproit/kept");
+    std::fs::create_dir_all(&kept).unwrap();
+    let json = serde_json::to_vec_pretty(&old).unwrap();
+    std::fs::write(kept.join(format!("{}.json", old.id)), json).unwrap();
+    old.id.to_string()
+}
+
+/// The effect that was pending at the crash, and how long it had waited.
+fn pending(capture: &Capture) -> (&reproit_record::Call, u64) {
+    let effects = &capture.target.effects;
+    let pending = effects.iter().find_map(|e| Some((&e.call, e.pending_ms?)));
+    pending.unwrap_or_else(|| panic!("no pending call in {}", capture.target.name))
+}
+
+fn verdict(dir: &Path, args: &[&str]) -> String {
+    let (_, out) = reproit(dir, args);
+    let object = out.find('{').zip(out.rfind('}')).map(|(a, b)| &out[a..=b]);
+    let json: serde_json::Value =
+        serde_json::from_str(object.unwrap_or_default()).unwrap_or_default();
+    let label = json["verdict"].as_str().unwrap_or_else(|| panic!("{out}"));
+    format!(
+        "{label}{}",
+        if json["seeded"] == true {
+            " (seeded)"
+        } else {
+            ""
+        }
+    )
 }
 
 #[test]
@@ -339,22 +445,52 @@ fn a_query_pending_at_a_kill_replays_as_the_crash_and_a_timeout_fixes_it() {
         SEAL.0
     );
     std::fs::write(dir.join("reproit.toml"), config).unwrap();
-    let crash = record_crash(dir, &url);
-    let text = serde_json::to_string(&crash).unwrap();
-    assert!(!text.contains(EMAIL), "the capture holds the email: {text}");
-    let pending = crash.target.effects.iter().find(|e| e.pending_ms.is_some());
-    let waited = pending.expect("no pending query").pending_ms.unwrap();
-    assert!(waited >= 1_000, "pending for {waited} ms");
+    let (crash, count) = record_crash(dir, &url);
+    let text = serde_json::to_string(&(&crash, &count)).unwrap();
+    assert!(!text.contains(EMAIL), "a capture holds the email: {text}");
+    let (call, waited) = pending(&crash);
+    assert!(waited >= 1_000, "pending for {waited} ms: {call:?}");
+    let complete = reproit_record::Replayability::Complete;
+    assert_eq!(crash.replayability, complete, "pending is not incomplete");
+    let (call, _) = pending(&count);
+    assert!(
+        matches!(call.statement(), Some((_, "BEGIN", _))),
+        "{call:?}"
+    );
     let id = crash.id.to_string();
-    let (_, bugs) = reproit(dir, &["bugs", "--captures"]);
-    assert!(bugs.contains(&id), "{bugs}");
-    let (_, before) = reproit(dir, &["fix", &id, "--no-sandbox", "--json"]);
-    assert!(before.contains(r#""verdict": "still_fails""#), "{before}");
+    for args in [
+        &["bugs"][..],
+        &["bugs", "--captures"],
+        &["--json", "bugs", "--captures"],
+    ] {
+        let (_, bugs) = reproit(dir, args);
+        assert!(bugs.contains(&crash.target.name), "{bugs}");
+    }
+    let fix = |id: &str| verdict(dir, &["--json", "fix", id, "--no-sandbox"]);
+    assert_eq!(fix(&id), "still_fails");
+    assert_eq!(fix(count.id.as_str()), "still_fails");
+    std::fs::write(dir.join("lock-timeout"), "").unwrap();
+    assert_eq!(fix(&id), "fixed (seeded)");
+    std::fs::remove_file(dir.join("lock-timeout")).unwrap();
+    // A kept check made before decision 241 holds the email raw. With no
+    // pending call, seeded replay stops at the query that sends it, as in
+    // trial 20, and the output masks the email.
+    let old = raw_kept_check(dir, &crash);
+    for args in [&["fix", &old][..], &["--json", "fix", &old], &["check"]] {
+        let (_, out) = reproit(dir, &[args, &["--no-sandbox"]].concat());
+        assert!(out.contains("incomplete"), "{out}");
+    }
+    std::fs::remove_file(dir.join(format!("reproit/kept/{old}.json"))).unwrap();
     std::fs::write(dir.join("fixed"), "").unwrap();
-    let (_, after) = reproit(dir, &["fix", &id, "--no-sandbox", "--json"]);
-    assert!(after.contains(r#""verdict": "fixed""#), "{after}");
+    assert_eq!(fix(&id), "fixed");
+    reproit(dir, &["fix", &id, "--no-sandbox"]);
     let (kept, out) = reproit(dir, &["keep", &id, "--no-sandbox"]);
     assert!(kept, "{out}");
-    let (checked, out) = reproit(dir, &["check", "--no-sandbox"]);
-    assert!(checked, "{out}");
+    for args in [
+        &["check", "--no-sandbox"][..],
+        &["--json", "check", "--no-sandbox"],
+    ] {
+        let (checked, out) = reproit(dir, args);
+        assert!(checked, "{out}");
+    }
 }

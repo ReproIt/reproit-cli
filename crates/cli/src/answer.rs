@@ -63,7 +63,7 @@ impl Stop {
             command: answerable.then(|| format!("{command} --answer {call_key} <file>")),
             call_key,
             operation: named.map_or(operation.to_string(), |op| {
-                format!("{} ({})", op.id, op.name)
+                format!("{} ({})", op.id, crate::commands::masked(&op.name))
             }),
             answer: crate::commands::masked(&answer),
         })
@@ -273,7 +273,7 @@ pub fn answered(capture: &Capture) -> Vec<String> {
     let effects = capture.operations().flat_map(|op| &op.effects);
     effects
         .filter(|e| e.answered)
-        .map(|e| label(&e.call))
+        .map(|e| crate::commands::masked(&label(&e.call)))
         .collect()
 }
 

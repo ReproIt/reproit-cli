@@ -106,8 +106,33 @@ type FetchedOf<DB> = Fetched<<DB as sqlx::Database>::Row, <DB as Driver>::Done>;
 #[doc(hidden)]
 pub enum Target<'e, DB: sqlx::Database> {
     Pool(&'e sqlx::Pool<DB>),
-    Connection(&'e mut sqlx::pool::PoolConnection<DB>),
+    Connection(&'e mut Live<DB>),
     None,
+}
+
+/// The live part of a pool connection. It leaves the pool at its first
+/// statement, inside the call of that statement. So a kill while the pool
+/// has no free connection leaves that statement pending (decision 240), and
+/// an acquire error is the recorded error of the statement.
+#[doc(hidden)]
+pub enum Live<DB: sqlx::Database> {
+    None,
+    Pool(sqlx::Pool<DB>),
+    Held(sqlx::pool::PoolConnection<DB>),
+}
+
+impl<DB: Driver> Live<DB> {
+    async fn get(&mut self) -> Result<&mut sqlx::pool::PoolConnection<DB>, Value> {
+        if let Live::Pool(pool) = self {
+            *self = Live::Held(pool.acquire().await.map_err(|e| DB::error_json(&e))?);
+        }
+        match self {
+            Live::Held(connection) => Ok(connection),
+            Live::None | Live::Pool(_) => {
+                Err(json!({ "code": null, "message": "pool has no connection" }))
+            }
+        }
+    }
 }
 
 /// The connection that runs one live statement: one from the pool, or the
@@ -126,7 +151,7 @@ impl<'e, DB: Driver> Target<'e, DB> {
                 let acquired = pool.acquire().await.map_err(|e| DB::error_json(&e))?;
                 Ok(LiveConnection::Acquired(acquired))
             }
-            Target::Connection(connection) => Ok(LiveConnection::Borrowed(connection)),
+            Target::Connection(live) => Ok(LiveConnection::Borrowed(live.get().await?)),
             Target::None => Err(json!({ "code": null, "message": "pool has no connection" })),
         }
     }

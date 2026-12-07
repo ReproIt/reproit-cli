@@ -8,7 +8,7 @@ use reproit_record::{Body, Call, Capture, Effect, EffectKind, Operation, Operati
 use serde_json::{Value, json};
 
 use crate::compare::{json_differences, shown};
-use crate::redact::mask_match::with_recorded_masks;
+use crate::redact::mask_match::{masked_free_text_matches, with_recorded_masks};
 use crate::serve::{Divergence, SeededCall, is_ordered_state_call};
 
 pub struct Matcher {
@@ -18,7 +18,8 @@ pub struct Matcher {
     /// Seeded replay: drivers read the clock a different number of times, so
     /// an extra clock read repeats the latest recorded value in the operation.
     pub seeded: bool,
-    /// The target of a crash capture and the longest wait of its pending calls.
+    /// The target of a crash capture, and the time to the crash that its new
+    /// timers have not spent yet: at first the longest wait of a pending call.
     pending: Option<(OperationId, u64)>,
 }
 
@@ -90,19 +91,23 @@ impl Matcher {
             // cleared before it fired, so in replay it never fires. In the
             // target of a crash, a new timer that ends before the crash fires.
             None if kind == EffectKind::Timer => {
-                let fires = match (call, &self.pending) {
-                    (Call::Timer { delay_ms }, Some((id, wait_ms))) => {
-                        id == operation && delay_ms < wait_ms
+                // Each one spends its delay of the time to the crash, so a
+                // retry loop in a fix ends.
+                let fires = match (call, &mut self.pending) {
+                    (Call::Timer { delay_ms }, Some((id, left)))
+                        if id == operation && delay_ms < left =>
+                    {
+                        *left -= (*delay_ms).max(1);
+                        true
                     }
                     _ => false,
                 };
-                let fired = json!({ "ok": { "fired": true, "elapsed": true } });
-                Ok((
-                    u32::MAX,
-                    fires
-                        .then_some(fired)
-                        .unwrap_or(json!({ "ok": { "fired": false } })),
-                ))
+                let result = if fires {
+                    json!({ "ok": { "fired": true, "elapsed": true } })
+                } else {
+                    json!({ "ok": { "fired": false } })
+                };
+                Ok((u32::MAX, result))
             }
             None if kind == EffectKind::Clock && self.seeded => {
                 let same = slots.iter().filter(|s| s.effect.call == *call);
@@ -168,10 +173,23 @@ fn masked_match(recorded: &Effect, live: &Call) -> bool {
             let masks = stored.statement().map(|(_, _, masks)| masks);
             let values = live.statement().map(|(_, _, values)| values);
             let params = masks.zip(values).and_then(|(m, v)| list(m, v));
-            (params.zip(rebuilt.params_mut())).map(|(params, old)| *old = params)
+            let sql = adopt_sql(stored, rebuilt);
+            (params.zip(rebuilt.params_mut()))
+                .map(|(params, old)| *old = params)
+                .or(sql)
         }
     };
     adopted.is_some() && rebuilt.key() == recorded.call_key
+}
+
+/// SQL text with a mask where the app sends a constant that redaction masks,
+/// such as a seed email (decision 241), takes the recorded text.
+fn adopt_sql(recorded: &Call, live: &mut Call) -> Option<()> {
+    let (Call::Database { sql: masks, .. }, Call::Database { sql, .. }) = (recorded, live) else {
+        return None;
+    };
+    let rules = crate::buffer::rules_redactor();
+    masked_free_text_matches(masks, sql, rules).then(|| sql.clone_from(masks))
 }
 
 /// The first field in which the closest unused recording of the same kind
@@ -567,6 +585,11 @@ mod tests {
         let never = (u32::MAX, json!({"ok": {"fired": false}}));
         assert_eq!(matcher.answer(&target, &timer(1_000)).unwrap(), fired);
         assert_eq!(matcher.answer(&target, &timer(5_000)).unwrap(), never);
+        // A retry loop spends the time to the crash, then waits.
+        for _ in 0..3 {
+            assert_eq!(matcher.answer(&target, &timer(1_000)).unwrap(), fired);
+        }
+        assert_eq!(matcher.answer(&target, &timer(1_000)).unwrap(), never);
         let other = OperationId::startup();
         assert_eq!(matcher.answer(&other, &timer(1_000)).unwrap(), never);
     }

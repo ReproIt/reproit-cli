@@ -74,7 +74,8 @@ pub fn diff_failure(failure: &Capture, captures: &[Capture]) -> Result<Diff, Dif
         return Err(DiffError::NotFailure(failure.id.to_string()));
     }
     let route = &failure.target.name;
-    let success = closest_success(failure, captures).ok_or(DiffError::NoSuccess(route.clone()))?;
+    let route = crate::buffer::rules_redactor().masked_text(route);
+    let success = closest_success(failure, captures).ok_or(DiffError::NoSuccess(route))?;
     let (left, right) = (leaves(failure), leaves(success));
     let (left_map, right_map) = (by_field(&left), by_field(&right));
     let mut found = Vec::new();
@@ -108,7 +109,9 @@ pub fn diff_identity(identity: &str, captures: &[Capture]) -> Result<Diff, DiffE
     let route = &first.target.name;
     let successes = successes(route, captures);
     if successes.is_empty() {
-        return Err(DiffError::NoSuccess(route.clone()));
+        return Err(DiffError::NoSuccess(
+            crate::buffer::rules_redactor().masked_text(route),
+        ));
     }
     let failure_leaves: Vec<Vec<Leaf>> = failures.iter().map(|c| leaves(c)).collect();
     let success_leaves: Vec<Vec<Leaf>> = successes.iter().map(|c| leaves(c)).collect();
@@ -155,13 +158,18 @@ fn hidden(field: &str, other: &Fields) -> bool {
     field.starts_with("effect") && group.is_some_and(|group| !other.contains_key(group))
 }
 
+/// Values and fields are masked as all output is (decision 241).
 fn difference(field: &str, failure: Option<&Value>, success: Option<&Value>) -> Difference {
+    let rules = crate::buffer::rules_redactor();
     let show = |value: Option<&Value>| match value {
         Some(Value::String(text)) if is_masked(text) => Some(json!("<redacted>")),
-        other => other.cloned(),
+        other => other.cloned().map(|mut value| {
+            rules.mask_output(&mut value);
+            value
+        }),
     };
     Difference {
-        field: field.to_owned(),
+        field: rules.masked_text(field),
         failure: show(failure),
         success: show(success),
     }

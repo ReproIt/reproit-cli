@@ -297,6 +297,14 @@ mod tests {
 
     const SUBJECT: [u8; 16] = [0xab; 16];
 
+    fn query() -> reproit_record::Call {
+        reproit_record::Call::Database {
+            system: reproit_record::System::Postgres,
+            sql: "SELECT pg_sleep(9)".into(),
+            params: vec![],
+        }
+    }
+
     fn recorder(dir: &Path) -> Recorder {
         let settings = RecordSettings {
             revision: Revision::try_from("1234567".to_owned()).unwrap(),
@@ -349,6 +357,14 @@ mod tests {
         begin(&journal, "h1", &[]);
         end(&journal, "h1");
         begin(&journal, "h2", &[SUBJECT]);
+        // The query that h2 waited on at the crash (decision 240).
+        let pending = Record::Pending {
+            id: OperationId::try_from("h2".to_owned()).unwrap(),
+            call: query(),
+            at_ms: crate::buffer::now_ms() - 1_500,
+        };
+        journal.write_record(&serde_json::to_vec(&pending).unwrap(), &[]);
+        journal.touch();
         begin(&journal, "h2/t0", &[]);
         begin(&journal, "order-555-0100", &[]);
         journal.view().unwrap().to_vec()
@@ -420,6 +436,10 @@ mod tests {
             assert_eq!(decode_capture(&encoded).unwrap().id, capture.id);
             let target = capture.target.id.as_str().to_owned();
             if target == "h2" {
+                let pending = capture.target.effects.last().unwrap();
+                assert_eq!(pending.call, query());
+                let waited = pending.pending_ms.unwrap();
+                assert!((1_500..2_500).contains(&waited), "{waited}");
                 let subject = hex::encode(SUBJECT);
                 assert_eq!(capture.subjects, std::slice::from_ref(&subject));
                 let index = dir.path().join("sink").join(subject_key(&subject, &id));

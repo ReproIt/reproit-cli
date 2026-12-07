@@ -13,7 +13,6 @@
   "format": 1,
   "id": "s-1796567316304-9d81ef9ee",
   "label": "success",
-  "mask_key": "f8da19d496fc16ea",
   "ported": null,
   "prefix": [
     {
@@ -640,7 +639,7 @@
             "encoding": "json",
             "value": {
               "From": {
-                "Email": "todo@example.test"
+                "Email": "redacted-f2e96dc81474d9a4c6d07f8e2460de43@redacted.invalid"
               },
               "Subject": "New todo",
               "Text": "buy milk",
@@ -660,7 +659,7 @@
           "method": "POST",
           "url": "http://mail.reproit.localhost/api/v1/send"
         },
-        "call_key": "sha256:9be87e7ff512985dcb92f4c6eaa5f9e39fb685aef979e615706c20c86e748360",
+        "call_key": "sha256:35c46c06e618143b98e45c1671189378532eca50cfc0c5ddd480ba0decb24761",
         "kind": "http",
         "result": {
           "ok": {
