@@ -75,6 +75,7 @@ impl Recorder {
         let watch = move || loop {
             std::thread::sleep(ALIVE_EVERY);
             self.journal().inspect(|journal| journal.touch());
+            self.write_pending();
             since += ALIVE_EVERY;
             if since >= every {
                 since = Duration::ZERO;

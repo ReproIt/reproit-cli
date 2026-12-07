@@ -93,6 +93,7 @@ export const real = {
   setTimeout: globalThis.setTimeout,
   clearTimeout: globalThis.clearTimeout,
   setImmediate: globalThis.setImmediate,
+  setInterval: globalThis.setInterval,
 };
 
 export function newContext(id: string, name: string, parent: string | null = null, sampled = true): OpContext {
@@ -291,20 +292,57 @@ const EFFECTS_PER_OPERATION = 1024;
 /** Calls that can wait: a crash before the result leaves one pending (decision 240). */
 const WAITS = new Set(["database", "http", "cache", "timer"]);
 
-/** Journals a call that started, so a crash before its effect record leaves it pending. */
-export function recordPending(context: OpContext, call: Call): void {
+/** A call that started and has no result yet (decision 246). */
+export type Started = { context: OpContext; call: Call; atMs: number; written: boolean };
+
+/** Calls in flight at most. A call beyond it gets no pending record. */
+const IN_FLIGHT_CALLS = 4096;
+/** As the alive tick of the engine's disk thread. */
+const PENDING_TICK_MS = 100;
+const inFlight = new Set<Started>();
+let pendingTick: ReturnType<typeof setInterval> | null = null;
+
+/** A call started. A tick journals its pending record only when it still
+ * waits then, so a call that ends sooner costs no journal record. Pass the
+ * result to `recordEffect` or `settled`. */
+export function recordPending(context: OpContext, call: Call): Started | undefined {
   if (handed?.context === context && call.kind === "database") {
+    const started = handed.started;
     handed = null;
-    return;
+    return started;
   }
-  if (WAITS.has(call.kind)) journal({ t: "pending", id: context.id, call, at_ms: real.dateNow() });
+  if (!journalWriter || !WAITS.has(call.kind) || inFlight.size >= IN_FLIGHT_CALLS) return undefined;
+  if (!pendingTick) {
+    pendingTick = real.setInterval(writePending, PENDING_TICK_MS);
+    pendingTick.unref();
+  }
+  const started = { context, call, atMs: real.dateNow(), written: false };
+  inFlight.add(started);
+  return started;
+}
+
+/** The call has its result, or ended without one. True when a tick wrote
+ * its pending record, which the journal then needs to see ended. */
+export function settled(started: Started | undefined): boolean {
+  if (!started) return false;
+  inFlight.delete(started);
+  return started.written;
+}
+
+/** The pending record, with the start time, of each call that still waits. */
+function writePending(): void {
+  for (const started of inFlight) {
+    if (started.written) continue;
+    started.written = true;
+    journal({ t: "pending", id: started.context.id, call: started.call, at_ms: started.atMs });
+  }
 }
 
 // A statement that first waits for a pool client is pending from the start
 // of the wait (decision 240). The pool hook journals its pending record, and
 // when the client arrives the statement hook does not journal a second one.
 // Both steps are synchronous, so one slot of each is enough.
-type PoolStatement = { context: OpContext; call: Call };
+type PoolStatement = { context: OpContext; call: Call; started: Started | undefined };
 let poolStatement: PoolStatement | null = null;
 let handed: PoolStatement | null = null;
 
@@ -315,8 +353,7 @@ export function waitForPool<T>(call: () => Call | null, start: () => T): T {
   const path = pathOf();
   const built = path.kind === "record" ? call() : null;
   if (!built || path.kind !== "record") return start();
-  recordPending(path.context, built);
-  poolStatement = { context: path.context, call: built };
+  poolStatement = { context: path.context, call: built, started: recordPending(path.context, built) };
   try {
     return start();
   } finally {
@@ -335,8 +372,10 @@ export function poolCallback(args: unknown[]): unknown[] {
     if (typeof arg !== "function") return arg;
     return (error: unknown, ...rest: unknown[]): unknown => {
       // Only the journal gets the error: a capture of a finished operation is unchanged.
-      if (error) journal({ t: "effect", id: statement.context.id, call: statement.call, result: { error: errorJson(error) } });
-      else handed = statement;
+      if (!error) handed = statement;
+      else if (settled(statement.started)) {
+        journal({ t: "effect", id: statement.context.id, call: statement.call, result: { error: errorJson(error) } });
+      }
       try {
         return (arg as (...a: unknown[]) => unknown)(error, ...rest);
       } finally {
@@ -349,12 +388,14 @@ export function poolCallback(args: unknown[]): unknown[] {
 /** Ends the pending record of a timer cleared before it fired. A cleared
  * timer was not waiting at a crash (decision 240). Only the journal gets the
  * record: a capture of a finished operation keeps no cleared timer. */
-export function journalCleared(context: OpContext, call: Call): void {
-  journal({ t: "effect", id: context.id, call, result: { ok: { fired: false } } });
+export function journalCleared(started: Started | undefined): void {
+  if (!started || !settled(started)) return;
+  journal({ t: "effect", id: started.context.id, call: started.call, result: { ok: { fired: false } } });
 }
 
 /** Record mode: adds one finished call to its operation. */
-export function recordEffect(context: OpContext, call: Call, result: unknown): void {
+export function recordEffect(context: OpContext, call: Call, result: unknown, started?: Started): void {
+  settled(started);
   if (context.effects.length >= EFFECTS_PER_OPERATION) {
     markIncomplete(context, `more than ${EFFECTS_PER_OPERATION} effects`);
     return;
@@ -621,13 +662,13 @@ export async function effect<T>(
   }
   if (path.kind === "live") return (await live()).value;
   const built = call();
-  recordPending(path.context, built);
+  const started = recordPending(path.context, built);
   try {
     const result = await suppressed(path.context, live);
-    recordEffect(path.context, built, { ok: result.recorded });
+    recordEffect(path.context, built, { ok: result.recorded }, started);
     return result.value;
   } catch (thrown) {
-    recordEffect(path.context, built, { error: errorOf(thrown) });
+    recordEffect(path.context, built, { error: errorOf(thrown) }, started);
     throw thrown;
   }
 }

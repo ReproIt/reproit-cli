@@ -5,6 +5,7 @@
 pub mod buffer;
 mod crash_limit;
 pub mod disk;
+mod in_flight;
 pub mod journal;
 pub mod memory;
 pub mod redact;

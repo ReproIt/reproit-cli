@@ -438,8 +438,10 @@ where
         (Some(Runtime::Record(recorder)), Some(context)) if context.sampled => {
             let call = call();
             // A crash before the result leaves the call pending (decision 240).
-            guarded(|| recorder.pending(&context.id, &call));
+            let ticket = guarded(|| recorder.pending(&context.id, &call)).flatten();
+            let in_flight = InFlight(recorder, ticket);
             let result = live().await;
+            drop(in_flight);
             record(recorder, &context, call, result.as_ref().map(&stored_part));
             result
         }
@@ -502,6 +504,18 @@ fn wire(result: Result<&Value, &Value>) -> Value {
     match result {
         Ok(value) => json!({ "ok": value }),
         Err(error) => json!({ "error": error }),
+    }
+}
+
+/// A call in flight (decision 246). It ends when its result comes or when
+/// the app drops the future, so a dropped call leaves the registry too.
+struct InFlight<'a>(&'a Recorder, Option<u64>);
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if let Some(ticket) = self.1 {
+            guarded(|| self.0.settled(ticket));
+        }
     }
 }
 
