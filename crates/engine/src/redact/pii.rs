@@ -424,7 +424,7 @@ fn e164(bytes: &[u8], at: usize) -> Option<usize> {
 /// escaped `+`, space, parenthesis, `-`, or `.`, an escape before a digit
 /// (`%3D4111`, where the `D` joins the digits to a word), or `+` (a space
 /// in a query) before a digit or parenthesis.
-fn url_coded(bytes: &[u8]) -> bool {
+pub(crate) fn url_coded(bytes: &[u8]) -> bool {
     memchr::memchr2_iter(b'%', b'+', bytes).any(|at| {
         let next = bytes.get(at + 1..).unwrap_or_default();
         if bytes[at] == b'+' {

@@ -20,7 +20,7 @@ pub(crate) struct InFlight {
     pub(crate) calls: HashMap<u64, Started>,
 }
 
-struct Started {
+pub(crate) struct Started {
     operation: OperationId,
     call: Call,
     at_ms: u64,
