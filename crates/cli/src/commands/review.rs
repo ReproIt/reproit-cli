@@ -117,10 +117,7 @@ fn value_fields(label: &str, value: &Value) -> Vec<String> {
 /// escaped, so a newline or a direction mark cannot hide text or make a
 /// false line. A mask shows as `(redacted)`.
 pub fn shown(leaf: &Value) -> String {
-    match leaf.as_str() {
-        Some(text) => shown_text(text),
-        None => leaf.to_string(),
-    }
+    leaf.as_str().map_or_else(|| leaf.to_string(), shown_text)
 }
 
 fn shown_text(text: &str) -> String {

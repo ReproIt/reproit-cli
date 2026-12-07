@@ -31,7 +31,8 @@ pub fn load(project: &Project, id: &str) -> Result<(Capture, Source), CliError> 
     }
     let checks = kept(project)?;
     let mut ids: BTreeSet<String> = checks.iter().map(|(_, c)| c.id.to_string()).collect();
-    ids.extend(names(&store, CAPTURES)?);
+    let stored = store.list(CAPTURES)?;
+    ids.extend(stored.iter().filter_map(|key| Some(id_of(key)?.to_owned())));
     let matches: Vec<&String> = ids.iter().filter(|c| c.starts_with(id)).collect();
     match matches.as_slice() {
         [only] if only.as_str() != id => load(project, only),
@@ -65,9 +66,8 @@ pub fn kept_paths(project: &Project) -> Result<Vec<PathBuf>, CliError> {
         Err(error) => return Err(CliError::io(dir.display(), &error)),
     };
     let paths = entries.filter_map(Result::ok).map(|entry| entry.path());
-    Ok(paths
-        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-        .collect())
+    let json = |path: &PathBuf| path.extension().is_some_and(|ext| ext == "json");
+    Ok(paths.filter(json).collect())
 }
 
 /// The sink prefix of raw captures.
@@ -126,12 +126,7 @@ pub fn delete_capture(store: &Store, key: &str, bytes: &[u8]) -> Result<(), CliE
             }
         }
         // A newer capture can hold subjects that this build cannot find.
-        Err(DecodeError::Newer { found }) => {
-            let id = key
-                .strip_prefix(CAPTURES)
-                .and_then(|k| k.strip_suffix(".json"));
-            return Err(newer(id.unwrap_or(key), found));
-        }
+        Err(DecodeError::Newer { found }) => return Err(newer(id_of(key).unwrap_or(key), found)),
         Err(_) => {}
     }
     Ok(store.delete(key)?)
@@ -152,9 +147,9 @@ pub fn write_kept(project: &Project, capture: &Capture) -> Result<PathBuf, CliEr
     Ok(path)
 }
 
-fn names(store: &Store, prefix: &str) -> Result<Vec<String>, CliError> {
-    let name = |key: String| Some(key.strip_prefix(prefix)?.strip_suffix(".json")?.to_owned());
-    Ok(store.list(prefix)?.into_iter().filter_map(name).collect())
+/// The capture ID in a sink key of `CAPTURES`.
+fn id_of(key: &str) -> Option<&str> {
+    key.strip_prefix(CAPTURES)?.strip_suffix(".json")
 }
 
 fn read_file(path: &Path, id: &str) -> Result<Capture, CliError> {

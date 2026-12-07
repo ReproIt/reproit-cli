@@ -50,15 +50,14 @@ pub fn print_lifecycle(rule: &Value, apply: &str) {
 pub fn lifecycle(sink: &Sink) -> Option<(Value, String)> {
     let days = sink.retention_days();
     let under = |p: &str, dir: &str| format!("{p}/{dir}").trim_start_matches('/').to_owned();
-    let subjects = "subjects/";
     let file = "reproit-lifecycle.json";
     match sink.location().ok()? {
         SinkLocation::S3 { bucket, prefix } => {
-            let rule = |dir: &str, days| {
+            let rule = |dir: &str| {
                 json!({ "ID": format!("reproit-{}", dir.trim_end_matches('/')), "Status": "Enabled",
                     "Filter": { "Prefix": under(&prefix, dir) }, "Expiration": { "Days": days } })
             };
-            let rules = [rule("captures/", days), rule(subjects, days)];
+            let rules = [rule("captures/"), rule("subjects/")];
             let apply = format!(
                 "aws s3api put-bucket-lifecycle-configuration --bucket {bucket} \
                  --lifecycle-configuration file://{file}"
@@ -66,12 +65,11 @@ pub fn lifecycle(sink: &Sink) -> Option<(Value, String)> {
             Some((json!({ "Rules": rules }), apply))
         }
         SinkLocation::Gcs { bucket, prefix } => {
-            let rule = |dirs: &[&str], days| {
-                let dirs: Vec<String> = dirs.iter().map(|dir| under(&prefix, dir)).collect();
+            let rule = |dir: &str| {
                 json!({ "action": { "type": "Delete" },
-                    "condition": { "age": days, "matchesPrefix": dirs } })
+                    "condition": { "age": days, "matchesPrefix": [under(&prefix, dir)] } })
             };
-            let rules = json!({ "rule": [rule(&["captures/"], days), rule(&[subjects], days)] });
+            let rules = json!({ "rule": [rule("captures/"), rule("subjects/")] });
             let apply =
                 format!("gcloud storage buckets update gs://{bucket} --lifecycle-file={file}");
             Some((rules, apply))
@@ -81,18 +79,15 @@ pub fn lifecycle(sink: &Sink) -> Option<(Value, String)> {
             container,
             prefix,
         } => {
-            let rule = |name: &str, dirs: &[&str], days| {
-                let dirs: Vec<String> = dirs
-                    .iter()
-                    .map(|dir| format!("{container}/{}", under(&prefix, dir)))
-                    .collect();
+            let rule = |name: &str, dir: &str| {
+                let dir = format!("{container}/{}", under(&prefix, dir));
                 json!({ "enabled": true, "name": name, "type": "Lifecycle", "definition": {
                     "actions": { "baseBlob": { "delete": { "daysAfterModificationGreaterThan": days } } },
-                    "filters": { "blobTypes": ["blockBlob"], "prefixMatch": dirs } } })
+                    "filters": { "blobTypes": ["blockBlob"], "prefixMatch": [dir] } } })
             };
             let rules = [
-                rule("reproit-captures", &["captures/"], days),
-                rule("reproit-subjects", &[subjects], days),
+                rule("reproit-captures", "captures/"),
+                rule("reproit-subjects", "subjects/"),
             ];
             let apply = format!(
                 "az storage account management-policy create --account-name {account} \

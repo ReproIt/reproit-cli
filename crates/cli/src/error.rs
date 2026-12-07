@@ -4,6 +4,8 @@ use std::fmt::Display;
 
 use reproit_engine::sink::SinkError;
 
+use crate::commands::masked;
+
 #[derive(Debug, thiserror::Error)]
 pub enum CliError {
     #[error("{0}")]
@@ -38,10 +40,8 @@ impl CliError {
     /// millisecond time in it can pass the card check.
     pub fn masked(self) -> CliError {
         match self {
-            CliError::Capture(id, reason) => {
-                CliError::Capture(id, crate::commands::masked(&reason))
-            }
-            CliError::Replay(reason) => CliError::Replay(crate::commands::masked(&reason)),
+            CliError::Capture(id, reason) => CliError::Capture(id, masked(&reason)),
+            CliError::Replay(reason) => CliError::Replay(masked(&reason)),
             other => other,
         }
     }

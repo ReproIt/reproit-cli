@@ -88,10 +88,8 @@ pub fn save(folder: &Path, dir: &Path, public_key: &str, keys: &str) -> Result<P
     Opener::parse(Some(keys))?;
     let dir = std::fs::canonicalize(dir).unwrap_or_default();
     let name = dir.file_name().unwrap_or_default().to_string_lossy();
-    let name = name.replace(
-        |c: char| !c.is_ascii_alphanumeric() && !"._".contains(c),
-        "-",
-    );
+    let other = |c: char| !c.is_ascii_alphanumeric() && !"._".contains(c);
+    let name = name.replace(other, "-");
     let name: String = name.trim_matches(['-', '.']).chars().take(64).collect();
     let path = folder.join(format!("{name}{}", suffix(public_key)));
     let io = |path: &Path, e: std::io::Error| CliError::io(path.display(), &e);
@@ -156,12 +154,8 @@ fn user_only(path: &Path, rights: &str) -> std::io::Result<()> {
         return Err(failed(format!("whoami /user gave no SID: {user}")));
     }
     let mut icacls = Command::new(system.join("icacls.exe"));
-    let args = [
-        "/inheritance:r",
-        "/grant:r",
-        &format!("*{sid}:{rights}"),
-        "/q",
-    ];
+    let grant = format!("*{sid}:{rights}");
+    let args = ["/inheritance:r", "/grant:r", &grant, "/q"];
     let status = icacls.arg(path).args(args).stdout(Stdio::null()).status()?;
     let denied = format!("icacls cannot limit {} to this user", path.display());
     status.success().then_some(()).ok_or_else(|| failed(denied))

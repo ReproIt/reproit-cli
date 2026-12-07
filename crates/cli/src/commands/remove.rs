@@ -56,15 +56,8 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
             CliError::Usage(format!("{problem}: set it to the key the app records with"))
         })?;
         let redactor = Redactor::with_key(project.config.redact.clone(), Some(key));
-        let (dry_run, limit) = (args.dry_run, SUBJECT_CAPTURES);
-        let report = remove_subject(
-            &project,
-            &redactor,
-            subject,
-            dry_run,
-            limit,
-            &mut Keys::of(&project),
-        )?;
+        let (dry_run, limit, keys) = (args.dry_run, SUBJECT_CAPTURES, &mut Keys::of(&project));
+        let report = remove_subject(&project, &redactor, subject, dry_run, limit, keys)?;
         return Ok(print(json, &report, |report| {
             let verb = if report.dry_run {
                 "would remove"
