@@ -6355,6 +6355,103 @@ for each.
       `sdk/` in the project, because the SDK counts each file under the
       parent of its `src` as its own, and an error log there is not app
       code. Unit tests in `proof.rs` cover the crash kind.
+253. **Seeded replay holds a pending MySQL, Redis, or MongoDB call
+    (trial 22).** In trial 22 an insert waited for a MySQL table metadata
+    lock (`LOCK TABLES customers WRITE` in another session), and the app was
+    killed with SIGKILL. `fix` and `keep` gave `unsupported (seeded):
+    seeded replay cannot hold a mysql call pending at the crash`, so the
+    crash could not become a check. Decision 240 held only a Postgres
+    statement.
+    - **The rule.** When the target starts, each run of seeded replay holds
+      every call of the target that was pending at the crash, so it waits
+      as in production and a timeout of a fix ends it. After the wait of
+      strict replay the run ends as the recorded crash. The engine says how
+      to hold the calls (`seed::Holds`, no I/O), and the CLI starts and
+      ends the holds (`seeded/hold.rs`).
+    - **MySQL.** A session of its own runs `LOCK TABLES` on each table that
+      a pending statement names: `WRITE` for a read and `READ` for a write,
+      so reads pass. Then it takes a user lock, and the CLI polls for it, so
+      the target starts only when the table locks are granted. The
+      statement waits for the metadata lock, as in trial 22.
+      `lock_wait_timeout`, `max_execution_time` (a `SELECT`), and a client
+      timeout end it, as checked by hand on `mysql:8.4`.
+      `innodb_lock_wait_timeout` does not end a metadata lock wait. A row
+      lock wait in production replays as a metadata lock wait, so a fix
+      with only `innodb_lock_wait_timeout` gives `still_fails`, never a
+      false `fixed`.
+    - **Postgres.** As in decision 240. The session now takes an advisory
+      lock after its table locks, and the CLI polls for it, as for MySQL.
+      Several pending statements lock all their tables, each in the
+      strongest mode that one of them needs.
+    - **Redis.** Redis has no locks. A blocking command (`BLPOP`, `BRPOP`,
+      `BLMOVE`, `BRPOPLPUSH`, `BLMPOP`, `BZPOPMIN`, `BZPOPMAX`, `BZMPOP`,
+      `WAIT`, and `XREAD` or `XREADGROUP` with `BLOCK`) waits for state. A
+      key that the capture never read is empty in the seeded Redis, so the
+      live command waits again with no hold, and a fix that gives it a
+      timeout ends it. Any other pending command waited because Redis did
+      not answer. The CLI then pauses Redis with `CLIENT PAUSE`: `WRITE`
+      when each such command is a known write, else `ALL`, so an unknown
+      command still waits. Redis 7 refuses `CLIENT UNPAUSE` while it
+      pauses all clients, also from the pausing connection (checked on
+      `redis:7-alpine`). So the pause ends by itself 4 s after the wait of
+      replay (1 s of grace and a 3 s margin), and the CLI sends `CLIENT
+      UNPAUSE`, which returns when the pause ends.
+    - **MongoDB.** The seeded `mongod` runs with `enableTestCommands=1`,
+      and the CLI runs the `sleep` command in a `mongosh` of its own, which
+      holds a lock: a shared lock on the collection when each pending call
+      writes to that one collection, else the global write lock. A read
+      takes no collection lock since MongoDB 5, so only the global lock
+      holds it. On `mongo:7`, `maxTimeMS` ended an insert and a find that
+      waited on these locks after 1 s. The `failCommand` fail point with
+      `blockConnection` was rejected: it ignored `maxTimeMS` and blocked
+      for its full time. The lock ends by itself with the same margin as
+      Redis, and the CLI ends it at once with `killOp`.
+    - **Unsupported.** A pending SQL statement that names no table of the
+      seeded database, such as a `BEGIN` that waited for a pool connection,
+      gives `unsupported`. Before, a pending Postgres `BEGIN` ran live in
+      seeded replay, so a seeded run could give a false `fixed`. A pending
+      MongoDB command other than `find`, `aggregate`, `count`, `distinct`,
+      `getMore`, `insert`, `update`, `delete`, and `findAndModify` gives
+      `unsupported` too. A pending statement of the other SQL system comes
+      from the recording, which never answers it.
+    - **Strict replay of Redis.** A Redis client timeout changes no call,
+      so it replays strictly, and before this decision the pending call
+      never ended. The TypeScript hooks now end a pending command with the
+      client's own timer and error, as `pg` and `mysql2` do: ioredis
+      `commandTimeout` (`Command timed out`) and the node-redis command
+      `timeout` (`TimeoutError`). The Rust `redis` hook has no such timer
+      yet, so a Rust fix that adds only a client timeout to a pending
+      Redis call gives `still_fails`.
+    - **A read that a MySQL timeout ended.** As for `55P03` and `57014` in
+      Postgres, a changed read that ended with MySQL error 1205 (lock wait
+      timeout) or 3024 (`max_execution_time`) read no row, so it is not
+      `incomplete`. The error number is `number` from `sqlx` and `errno`
+      from `mysql2`.
+    - **A lost hold error.** `Run::finish` replaced the first fault of a
+      run with the fault of a relay, so a lock that was not granted was
+      lost, and the run went on with no hold. The first fault now stays.
+    - **MongoDB seed code.** Another branch changes the MongoDB seed part
+      (`seed mongodb`, 996 of 1,000 lines). This decision changes only
+      `crates/cli/src/seeded/mongodb.rs`, with no change in line count:
+      `FAST` adds `--setParameter enableTestCommands=1`, and the field
+      `shell` and the method `script` of `Mongo` are `pub(super)`, so the
+      hold module runs its scripts.
+    - **Tests.** Rust (`crates/sdk/tests/crash_pending.rs`, sqlx MySQL,
+      `mysql:8.4`): the trial 22 insert waits for `LOCK TABLES customers
+      WRITE` and the app is killed. `fix` gives `still_fails`, `check
+      --seeded` gives `still_fails (seeded)`, a fix that sets
+      `lock_wait_timeout` gives `fixed (seeded)`, and `keep` and `check`
+      pass. TypeScript (`sdk-ts/test/crash-pending.test.ts`): a mysql2 read
+      that waits on a locked table gives `still_fails (seeded)` and `fixed
+      (seeded)` for a fix that adds a `MAX_EXECUTION_TIME` hint, then `keep`
+      and `check` pass. The fixture now makes its table at startup, because
+      a table that the seeded database lacks names no table. An ioredis `BLPOP` on an empty list gives `still_fails
+      (seeded)`, and a `BLPOP` timeout gives `fixed (seeded)`. An ioredis
+      `GET` to a server that takes the connection and never answers gives
+      `still_fails (seeded)` on the paused Redis, and `commandTimeout`
+      gives `fixed` and `fixed (seeded)`. A MongoDB insert to such a server
+      gives `still_fails (seeded)` on the collection lock, and `maxTimeMS`
+      gives `fixed (seeded)`. Engine unit tests cover each hold rule.
 254. **A fix after an ended prefix operation is proven against a baseline
     (trial 22).** Adoption trial 22 (Axum, sqlx MySQL, Redis, a webhook)
     planted a query bug: `GET /customers/by-email/{email}` read `WHERE

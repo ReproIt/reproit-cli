@@ -10,30 +10,38 @@
 // cannot open the old journal key makes a sealed crash object that replays
 // the same, a statement that waits for a pool client is pending, the client
 // timeouts of fetch, http.request, and mysql2 end a pending call in replay.
-// Postgres and MySQL are REPROIT_TEST_<KIND>_URL or Docker containers
+// Decision 253: seeded replay holds a pending MySQL query on a table lock,
+// a Redis BLPOP on the empty seeded list, a Redis GET on a paused Redis, and
+// a MongoDB insert on a collection lock, so the unchanged app still fails
+// and a timeout fixes it.
+// Postgres, MySQL, and Redis are REPROIT_TEST_<KIND>_URL or Docker containers
 // (servers.ts). Needs `npm run build:native`.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
-import { createServer } from "node:net";
+import { createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { Redis } from "ioredis";
 import mysql from "mysql2/promise.js";
 import pg from "pg";
 
 import { localSink, readCapture, readJournal } from "./keys.ts";
 import { killApp, projectWithApp } from "./project.ts";
-import { pgQuery, serversMissing, startServer, type TestServer } from "./servers.ts";
+import { CLI_SEEDED_SKIP, pgQuery, serversMissing, startServer, type TestServer } from "./servers.ts";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
 const target = process.env.CARGO_TARGET_DIR ?? join(sdk, "..", "target");
 const cli = join(target, "debug", process.platform === "win32" ? "reproit.exe" : "reproit");
 const PG_SKIP = serversMissing("postgres");
 const MYSQL_SKIP = serversMissing("mysql");
+const REDIS_SKIP = serversMissing("redis");
+/** Seeded replay of MongoDB starts its own server, which needs Docker. */
+const MONGO_SKIP = CLI_SEEDED_SKIP || serversMissing("mongodb");
 /** The address trial 20 found in clear, at a reserved test domain. */
 const EMAIL = "capture.20@example.invalid";
 const FORMS = [EMAIL, encodeURIComponent(EMAIL)];
@@ -47,6 +55,7 @@ const journalKey = process.env.REPROIT_JOURNAL_KEY ?? "";
 
 let postgres: TestServer | undefined;
 let mysqlServer: TestServer | undefined;
+let redisServer: TestServer | undefined;
 
 before(async () => {
   const startPg = async (): Promise<void> => {
@@ -63,11 +72,14 @@ before(async () => {
       await connection.query("INSERT INTO customers VALUES (1, ?)", [EMAIL]);
     });
   };
-  await Promise.all([startPg(), startMysql()]);
+  const startRedis = async (): Promise<void> => {
+    if (!REDIS_SKIP) redisServer = await startServer("redis");
+  };
+  await Promise.all([startPg(), startMysql(), startRedis()]);
 }, { timeout: 900_000 });
 
 after(async () => {
-  await Promise.all([postgres?.close(), mysqlServer?.close()]);
+  await Promise.all([postgres?.close(), mysqlServer?.close(), redisServer?.close()]);
 });
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -181,7 +193,7 @@ async function recordCrash(app: App, waiting: (port: number, requests: AbortCont
 
 interface Effect {
   kind: string;
-  call: { sql?: string; url?: string };
+  call: { sql?: string; url?: string; command?: string };
   pending_ms?: number;
 }
 interface Capture {
@@ -225,12 +237,62 @@ function reproit(dir: string, ...args: string[]): { status: number | null; stdou
   return { status: result.status, stdout: result.stdout, out };
 }
 
-/** The verdict and the detail of `fix --json`. */
-function fixVerdict(dir: string, id: string): { verdict: string; detail: string } {
+interface Verdict {
+  verdict: string;
+  detail: string;
+  seeded: boolean;
+}
+
+/** The verdict of `fix --json`. */
+function fixVerdict(dir: string, id: string): Verdict {
   const fixed = reproit(dir, "fix", id, "--no-sandbox", "--json");
-  const found = JSON.parse(fixed.stdout || "{}") as { verdict?: string; detail?: string };
+  const found = JSON.parse(fixed.stdout || "{}") as Partial<Verdict>;
   assert.ok(found.verdict, `no verdict: ${fixed.out}`);
-  return { verdict: found.verdict, detail: found.detail ?? "" };
+  return { verdict: found.verdict, detail: found.detail ?? "", seeded: found.seeded === true };
+}
+
+/** The verdict of `check --seeded --json`: seeded replay of the app as it is. */
+function seededVerdict(dir: string, id: string): Verdict {
+  const checked = reproit(dir, "check", "--seeded", id, "--no-sandbox", "--json");
+  const [found] = JSON.parse(checked.stdout || "[]") as Partial<Verdict>[];
+  assert.ok(found?.verdict, `no verdict: ${checked.out}`);
+  return { verdict: found.verdict, detail: found.detail ?? "", seeded: found.seeded === true };
+}
+
+/** Seeded replay holds the pending call, so the unchanged app waits until
+ * the recorded crash (decision 253). */
+function assertSeededStillWaits(dir: string, id: string): void {
+  const { verdict, detail, seeded } = seededVerdict(dir, id);
+  assert.deepEqual([verdict, seeded], ["still_fails", true], detail);
+  assert.match(detail, /still waited for the call that was pending/);
+}
+
+/** `fix` gives `fixed (seeded)`, then `keep` and `check` pass. */
+function assertFixedSeededAndKept(dir: string, id: string): void {
+  const { verdict, detail, seeded } = fixVerdict(dir, id);
+  assert.deepEqual([verdict, seeded], ["fixed", true], detail);
+  const kept = reproit(dir, "keep", id, "--no-sandbox");
+  assert.equal(kept.status, 0, kept.out);
+  const checked = reproit(dir, "check", "--no-sandbox");
+  assert.equal(checked.status, 0, checked.out);
+}
+
+/** A server that takes each connection and never answers, as a database
+ * that hangs does. */
+async function silentServer(): Promise<{ port: number; close: () => Promise<void> }> {
+  const sockets = new Set<Socket>();
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.on("error", () => undefined);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  const close = async (): Promise<void> => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  };
+  return { port, close };
 }
 
 /** Replay waited for the pending call until the recorded crash. */
@@ -408,5 +470,76 @@ void test("a mysql2 query pending at a kill replays as the crash, and its timeou
   assert.ok(records.some((json) => json.includes('"t":"pending"') && json.includes(BY_EMAIL)), records.join("\n"));
   const capture = await pendingCapture(app.dir, "GET /customers/by-email/", isQuery(BY_EMAIL));
   assertStillWaits(app.dir, capture.id);
+  if (!CLI_SEEDED_SKIP) {
+    assertSeededStillWaits(app.dir, capture.id);
+    // The fix adds a MAX_EXECUTION_TIME hint, a changed query, so it runs seeded.
+    writeFileSync(join(app.dir, "lock-timeout"), "");
+    assertFixedSeededAndKept(app.dir, capture.id);
+    rmSync(join(app.dir, "lock-timeout"));
+  }
   assertFixed(app.dir, capture.id);
+});
+
+const isCache = (command: string) => (effect: Effect): boolean => effect.call.command === command;
+
+void test("a Redis BLPOP pending at a kill waits on the empty seeded list, and its timeout fixes it", { skip: REDIS_SKIP, timeout: TEST_MS }, async () => {
+  const url = redisServer?.url ?? "";
+  const app = { dir: project("jobs-redis.ts", ["ioredis"]), fixture: "jobs-redis.ts", env: { REDIS_URL: url } };
+  const watcher = new Redis(url, { lazyConnect: true, connectTimeout: WAIT_MS, commandTimeout: WAIT_MS });
+  await watcher.connect();
+  const waiting = async (port: number, requests: AbortController): Promise<void> => {
+    send(port, "/jobs/next", requests);
+    const blocked = async (): Promise<true | undefined> => (String(await watcher.client("LIST")).includes("cmd=blpop") ? true : undefined);
+    await until("the BLPOP waits", blocked);
+  };
+  try {
+    await recordCrash(app, waiting, () => Promise.resolve());
+  } finally {
+    watcher.disconnect();
+  }
+  const capture = await pendingCapture(app.dir, "GET /jobs/next", isCache("BLPOP"));
+  assertStillWaits(app.dir, capture.id);
+  if (CLI_SEEDED_SKIP) return;
+  assertSeededStillWaits(app.dir, capture.id);
+  // The fix gives BLPOP a timeout, a changed call, so it runs seeded.
+  writeFileSync(join(app.dir, "fixed"), "");
+  assertFixedSeededAndKept(app.dir, capture.id);
+});
+
+void test("a Redis GET to a server that does not answer is held by a paused seeded Redis, and a command timeout fixes it", { timeout: TEST_MS }, async () => {
+  const silent = await silentServer();
+  const app = { dir: project("jobs-redis.ts", ["ioredis"]), fixture: "jobs-redis.ts", env: { REDIS_URL: `redis://127.0.0.1:${silent.port}` } };
+  const waiting = async (port: number, requests: AbortController): Promise<void> => {
+    send(port, "/sessions/7", requests);
+    await pause(300);
+  };
+  await recordCrash(app, waiting, silent.close);
+  const capture = await pendingCapture(app.dir, "GET /sessions/", isCache("GET"));
+  assertStillWaits(app.dir, capture.id);
+  if (!CLI_SEEDED_SKIP && !REDIS_SKIP) assertSeededStillWaits(app.dir, capture.id);
+  // ioredis's commandTimeout changes no call: replay ends the pending GET
+  // with the client's own timer and error.
+  writeFileSync(join(app.dir, "fixed"), "");
+  const { verdict, detail } = fixVerdict(app.dir, capture.id);
+  assert.equal(verdict, "fixed", detail);
+  if (CLI_SEEDED_SKIP || REDIS_SKIP) return;
+  const seeded = seededVerdict(app.dir, capture.id);
+  assert.deepEqual([seeded.verdict, seeded.seeded], ["fixed", true], seeded.detail);
+});
+
+void test("a MongoDB insert to a server that does not answer is held by a seeded collection lock, and maxTimeMS fixes it", { skip: MONGO_SKIP, timeout: TEST_MS }, async () => {
+  const silent = await silentServer();
+  const app = { dir: project("orders-mongo.ts", ["mongodb"]), fixture: "orders-mongo.ts", env: { MONGO_URL: `mongodb://127.0.0.1:${silent.port}/?directConnection=true` } };
+  const waiting = async (port: number, requests: AbortController): Promise<void> => {
+    send(port, "/orders/add/MUG-1", requests);
+    await pause(300);
+  };
+  await recordCrash(app, waiting, silent.close);
+  const isInsert = (effect: Effect): boolean => effect.call.sql?.includes('"op":"insert"') ?? false;
+  const capture = await pendingCapture(app.dir, "GET /orders/add/", isInsert);
+  assertStillWaits(app.dir, capture.id);
+  assertSeededStillWaits(app.dir, capture.id);
+  // maxTimeMS is part of the insert command, so the fix runs seeded.
+  writeFileSync(join(app.dir, "fixed"), "");
+  assertFixedSeededAndKept(app.dir, capture.id);
 });
