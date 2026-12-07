@@ -7001,3 +7001,50 @@ for each.
       that, `seal_config` moves a local folder sink to a folder of the run,
       as it does for an S3 sink: captures of an earlier run are sealed to
       another key.
+263. **Closing checks of round 2 (the fixes of trials 21 to 23).** The
+    published build is commit `32e4addf8beb`, version
+    `0.1.0-dev.20261207212507`, on npm (Verdaccio) and in the cargo
+    registry (Kellnr) on the DGX. It holds decisions 249 to 262.
+    - Size (`node scripts/size.mjs`): core 22,943 of 23,000, Rust SDK
+      3,284 and TypeScript SDK 3,419 of 4,000.
+    - The Mac (`32e4add`): fmt, clippy with warnings as errors, 627 Rust
+      tests passed, 0 failed. TS lint, typecheck, and 138 of 138 tests
+      (at `0765fa6`, before the last change, which touched only the log
+      scan and `bench.sh`).
+    - Linux (the DGX, `32e4add`): 627 Rust tests passed, 0 failed. TS
+      138 of 138.
+    - Windows (VM, `0765fa6`): fmt and clippy pass. The first runs filled
+      the VM disk (11 GB free at the start). After a cleanup, 609 Rust
+      tests passed, and the one failure passed alone: it reads debug info,
+      which the second run had turned off to save space. TS: 120 passed,
+      0 failed, 17 skipped (Unix-only features, decisions 97, 232, 238).
+    - `examples/crash.sh todo-express` and `todo-axum` pass on the Mac.
+    - Node.js CPU gate (the DGX, Node.js v24.11.1, 10 rounds of 4,000):
+      145 us at `0765fa6` and 138 us at `32e4add`, against 150. Record mode
+      made 20 captures. Throughput at concurrency 24 is 24% lower in
+      record mode (reported, decision 258).
+    - Rust p99 gate (strix, `todo-axum`, 30 rounds): it passed at
+      `32e4add` with +4.74% (265 us), record CPU 402 us against 187 us
+      off, 240 captures. All the tries are kept here, because a gate that
+      passes once among failures needs a reason:
+      - The first run at `0765fa6` passed with record mode off: a `git
+        archive` copy has no revision. `bench.sh` now fails when record
+        mode records nothing (decision 262).
+      - With record mode on, `0765fa6` failed at +5.78% and +5.97%, and
+        `32e4add` failed at +13.24%, +10%, and +10.83%. During all of
+        them a user's game, Steam, and Parsec used one to one and a half
+        cores of strix, so the quiet check passed only just.
+      - A control under the same load, back to back: the round 1 release
+        `12459a4`, which passed at +4.2% in decision 248, failed at
+        +8.68%. `32e4add` then passed at +4.74%. On the DGX `12459a4`
+        failed 3 of 3 short runs too (decision 262). So the failures come
+        from the load, and record CPU (395 to 417 us against 402 us in
+        decision 248) shows no regression beyond the 7 us of app log
+        masking that decision 262 measured.
+    - `examples/install-test.sh` passed on strix, the DGX, the Windows VM,
+      and the Mac. Stranger check (a fresh `rust:1` container on the DGX,
+      empty npm and cargo caches): passed. Its script now reads the mask
+      key from `REPROIT_REDACT_KEY_FILE` and fails when `init` prints the
+      key (decision 250).
+    - Adoption trials 24 to 26 run on this build with `codex exec`, as in
+      decision 248.
