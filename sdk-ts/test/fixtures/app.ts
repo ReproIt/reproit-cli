@@ -85,6 +85,9 @@ if (process.argv[2] === "fastify") {
   await app.listen({ port, host: "127.0.0.1" });
 } else {
   const app = express();
+  // `express-late`: the wrong order, a body parser before the middleware
+  // (decision 264). Replay must still send each recorded body.
+  if (process.argv[2] === "express-late") app.use(express.json());
   app.use(reproit.express());
   app.get("/work", async (_req, res) => {
     res.json(await work());

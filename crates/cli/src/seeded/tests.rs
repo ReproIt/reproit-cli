@@ -149,6 +149,67 @@ fn an_unproven_run_names_the_first_call_that_left_the_recording() {
     assert_eq!(same, fixed);
 }
 
+/// Decision 264: a prefix operation that replay ended left the recording by
+/// design. Its write was named as the first call that left, and it became
+/// the stop, with a hint about database reads. The call that decided the
+/// verdict is the stop now.
+#[test]
+fn an_ended_prefix_operation_is_not_the_first_call_that_left() {
+    use reproit_engine::serve::Divergence;
+    use reproit_record::Call;
+
+    let mut capture = capture();
+    for effect in &mut capture.target.effects {
+        effect.call_key = effect.call.key();
+    }
+    let mut ended = capture.target.clone();
+    ended.id = OperationId::try_from("h0".to_owned()).unwrap();
+    ended.effects.clear();
+    capture.prefix.push(ended.clone());
+    let (h0, h1) = (&ended.id, &capture.target.id);
+    // The target holds this read, so the ended operation made it once more.
+    let held = capture.target.effects[1].call.clone();
+    let args = vec![json!("session:1"), json!("8")];
+    let write = Call::Cache {
+        command: "SET".into(),
+        args,
+    };
+    let live = |operation_id: &OperationId, seq| SeededCall {
+        operation_id: operation_id.clone(),
+        seq,
+        call: write.clone(),
+        result: json!({"ok": "OK"}),
+    };
+    let ended_at = || vec![Divergence::at("h0: GET".into(), h0, &held, None)];
+    let outcome = ReplayEnd::Outcome {
+        outcome: capture.target.outcome.clone(),
+        handled: true,
+        peak_memory_bytes: None,
+    };
+    let after = |end: ReplayEnd| ReplayEnd::AfterPrefixDivergence {
+        prefix: ended_at(),
+        end: Box::new(end),
+    };
+    let diverged = Comparison::new(Verdict::Diverged, "the target gave fixed");
+    let (named, comparison) =
+        name_first_left(&capture, &[live(h0, 0)], after(outcome), diverged.clone());
+    assert_eq!(comparison, diverged);
+    assert_eq!(
+        named.deciding().map(|u| (&u.operation, &u.call)),
+        Some((h0, &held))
+    );
+    // A call of the target diverged: it decided, so it is the stop.
+    let target = Divergence::at("h1: SET".into(), h1, &write, None);
+    let end = after(ReplayEnd::Diverged(target));
+    let calls = [live(h0, 0), live(h1, 1)];
+    let (named, comparison) = name_first_left(&capture, &calls, end, diverged.clone());
+    assert_eq!(comparison, diverged);
+    assert_eq!(
+        named.deciding().map(|u| (&u.operation, &u.call)),
+        Some((h1, &write))
+    );
+}
+
 /// Waits a bounded time for the relay to record a fault.
 fn fault_of(relay: &relay::Relay) -> Option<String> {
     for _ in 0..200 {

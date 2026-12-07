@@ -10,6 +10,7 @@ import { duplexPair } from "node:stream";
 import { bodyBytes, type Body, EMPTY_BODY, native, type RawOutcome, SDK_VERSION } from "./engine.ts";
 import { runJob } from "./hooks/task.ts";
 import { realHttp } from "./hooks/http.ts";
+import { watchBody } from "./middleware/begin.ts";
 import { currentMode, finishStartup, newContext, real } from "./mode.ts";
 
 export const OPERATION_HEADER = "x-reproit-operation";
@@ -123,6 +124,8 @@ export function install(): void {
   let started = false;
   http.Server.prototype.listen = function listen(this: http.Server, ...args: unknown[]): http.Server {
     finishStartup();
+    // Watch each body before any body parser reads it (decision 264).
+    if (currentMode() === "record") this.prependListener("request", (request: http.IncomingMessage) => watchBody(request));
     if (currentMode() !== "replay") return realListen.apply(this, args as Parameters<typeof realListen>);
     if (started) return this;
     started = true;

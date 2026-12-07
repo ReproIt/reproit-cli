@@ -313,22 +313,24 @@ fn seeded_end(server: &ReplayServer, capture: &Capture, end: ReplayEnd) -> Repla
     let in_prefix = |id: &OperationId| capture.prefix.iter().any(|op| &op.id == id);
     let ended = |divergence: &Divergence| {
         let operation = divergence.unrecorded.as_ref()?.operation.clone();
-        let child = capture.children.iter().find(|op| op.id == operation);
-        let parent = child.and_then(|op| op.parent.as_ref());
-        (in_prefix(&operation) || parent.is_some_and(in_prefix)).then_some(operation)
+        in_prefix(top_operation(capture, &operation)).then_some(operation)
     };
     let Some(all) = server.divergences() else {
         return ReplayEnd::Diverged(first);
     };
-    let mut seen = HashSet::new();
-    let mut prefix = Vec::new();
+    let (mut seen, mut prefix, mut end) = (HashSet::new(), Vec::new(), end);
     for divergence in all {
+        // The target's own call decides, as in strict replay (decision 264).
         let Some(operation) = ended(&divergence) else {
-            return ReplayEnd::Diverged(first);
+            end = ReplayEnd::Diverged(divergence);
+            break;
         };
         if seen.insert(operation) {
             prefix.push(divergence);
         }
+    }
+    if prefix.is_empty() {
+        return end;
     }
     let end = Box::new(end);
     ReplayEnd::AfterPrefixDivergence { prefix, end }
@@ -340,6 +342,12 @@ fn outcome(ran: Ran) -> ReplayEnd {
         handled: ran.handled,
         peak_memory_bytes: ran.peak_memory_bytes,
     }
+}
+
+/// The operation that runs `id`: a child task runs inside its parent.
+pub fn top_operation<'a>(capture: &'a Capture, id: &'a OperationId) -> &'a OperationId {
+    let child = capture.children.iter().find(|op| &op.id == id);
+    child.and_then(|op| op.parent.as_ref()).unwrap_or(id)
 }
 
 /// The prefix operations the CLI runs. A task runs inside its parent.

@@ -1,5 +1,6 @@
 // Express: the middleware that turns each request into an `http` operation.
-// Put it first: `app.use(reproit.express())`.
+// Put it first: `app.use(reproit.express())`. Record mode watches each request
+// body from its arrival, so a body parser before it still works (decision 264).
 //
 // Record mode begins the operation when the request arrives and ends it when
 // the response finishes, with the request body the parser received and the
@@ -15,6 +16,7 @@ import {
   endUnsampled,
   failureFor,
   finishOperation,
+  markIncomplete,
   newContext,
   nextHttpId,
   noteError,
@@ -22,7 +24,7 @@ import {
   sampleRequest,
 } from "../mode.ts";
 import { OPERATION_HEADER, NAME_HEADER, reportOutcome } from "../serve.ts";
-import { httpInput, httpOutcome, journalBegin, watchBody } from "./begin.ts";
+import { httpInput, httpOutcome, journalBegin, READ_EARLY, readTooEarly, unwatchBody, watchBody } from "./begin.ts";
 
 interface ExpressRequest extends IncomingMessage {
   route?: { path?: string };
@@ -69,11 +71,13 @@ export function express(): (request: ExpressRequest, response: ServerResponse, n
     const id = typeof replayed === "string" ? replayed : nextHttpId();
     const name = String(request.headers[NAME_HEADER] ?? `${request.method} ${request.url}`);
     const context = newContext(id, name);
+    const early = mode === "record" && readTooEarly(request);
     const received = mode === "record" ? watchBody(request) : [];
     // Headers are read once, for the journal and for the finished operation.
     const path = request.originalUrl ?? request.url ?? "/";
     const begun = mode === "record" ? httpInput(request.method ?? "GET", path, request.headers) : null;
     if (begun) journalBegin(context, begun, request, received);
+    if (early) markIncomplete(context, READ_EARLY);
     const sent = watchResponse(response);
     response.once("finish", () => {
       context.handled = request.route !== undefined;
@@ -102,6 +106,7 @@ function startName(request: ExpressRequest): string {
  * context, so a thrown error, an error log, or `reproit.fail` still fails it.
  * Its body and response are not watched. */
 function notSampled(request: ExpressRequest, response: ServerResponse, next: Next): void {
+  unwatchBody(request);
   const context = newContext(nextHttpId(), startName(request), null, false);
   beginUnsampled(context, request.method ?? "GET");
   response.once("finish", () => {

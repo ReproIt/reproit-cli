@@ -7048,3 +7048,52 @@ for each.
       key (decision 250).
     - Adoption trials 24 to 26 run on this build with `codex exec`, as in
       decision 248.
+264. **A body parser before the Express middleware, and the call that
+    decided a `diverged`.** Two defects misled a user with no error.
+    - **Body parser first.** The Express middleware watched the request
+      body by wrapping `push` of the request stream. After `express.json()`
+      the parser had read the whole body, so the capture held an empty body,
+      and replay sent it. Nothing reported it. Now the first `listen` of each
+      HTTP server in record mode adds a `request` listener before the app's
+      own. It starts the watch as the request arrives, and the middleware
+      takes the same chunks. When the body ended before the middleware ran,
+      the second journal record is written at once, because no `end` event
+      comes. A request that `[record] sample` leaves out stops the watch and
+      drops its chunks. A server that `listen` does not start, such as
+      `https`, has no watch. There the middleware sees a body that ended
+      before it, with no watch and a `content-length` or
+      `transfer-encoding`. It prints one `reproit: warning:` line that names
+      the fix and marks the capture `incomplete`. Fastify runs its
+      `onRequest` hook before any content parser, so its order was never at
+      risk. Plain `http` has no inbound capture.
+    - **The call that decided.** After an ended prefix operation, two
+      places named the wrong call. Seeded replay gave `diverged` at the
+      first divergence of the whole run when the target diverged, also when
+      that was a call of the ended prefix operation. Strict replay keeps the
+      target's call as the end. Now seeded replay does the same. And
+      `name_first_left` took the first live state call that left the
+      recording, which was often the insert of the ended operation. It added
+      `replay first left the recording at <insert>` to the detail. When the
+      stop was a call that the capture holds, the insert became the stop,
+      with the hint that a database call takes rows only at a read. The
+      ended operation left by design, and the detail already names it. Now
+      the calls of ended operations (and of their child tasks) do not count,
+      and `ReplayEnd::deciding` gives the stop: the target's own call, else
+      the call where the first ended operation diverged. The output and
+      the `--answer` loop of `fix` and `keep` both use it, so the printed
+      command fills the call that the loop fills. `unrecorded` keeps its
+      order for the check of unseedable calls.
+    - **Not chosen.** Only a warning for the wrong order: the body can be
+      captured, so a warning would leave a working app with incomplete
+      captures.
+    - **Tests.** `seeded::tests::an_ended_prefix_operation_is_not_the_first_call_that_left`
+      (it failed before the change: the detail named the ended operation's
+      write) and the `deciding` case in
+      `compare::tests::the_first_unrecorded_call_is_where_replay_stopped`.
+      In sdk-ts, "express after a body parser: record, then replay each
+      capture" puts `express.json()` before the middleware. Before the
+      change the capture of `POST /price` held an empty body. Now each
+      capture holds its body and replays as recorded. `body-order.test.ts`
+      serves the same order through a socket handoff with no `listen`: one
+      warning, an `incomplete` capture of the `POST`, and a complete one of
+      the `GET` with no body.

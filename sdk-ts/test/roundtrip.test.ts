@@ -244,3 +244,4 @@ function newEnvReadDiverges(dir: string, ids: string[], app: string): void {
 
 void test("express: record, then replay each capture", async () => recordThenReplay("express"));
 void test("fastify: record, then replay each capture", async () => recordThenReplay("fastify"));
+void test("express after a body parser: record, then replay each capture", async () => recordThenReplay("express-late"));

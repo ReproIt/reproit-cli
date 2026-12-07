@@ -44,15 +44,45 @@ export function httpOutcome(
   return { status, headers, body, error: failureFor(context, status) };
 }
 
-/** Watches the request stream: every chunk the HTTP parser pushes. */
+const watched = new WeakMap<IncomingMessage, Buffer[]>();
+
+/** Watches the request stream: every chunk the HTTP parser pushes. Record
+ * mode starts it as each request arrives (`serve.ts`), so a body parser
+ * before the middleware cannot hide the body (decision 264). */
 export function watchBody(request: IncomingMessage): Buffer[] {
+  const known = watched.get(request);
+  if (known) return known;
   const chunks: Buffer[] = [];
+  watched.set(request, chunks);
   const push = request.push.bind(request);
   request.push = ((chunk: unknown, encoding?: BufferEncoding) => {
-    if (chunk !== null && chunk !== undefined) chunks.push(Buffer.from(chunk as Uint8Array));
+    if (chunk !== null && chunk !== undefined && watched.has(request)) chunks.push(Buffer.from(chunk as Uint8Array));
     return push(chunk, encoding);
   }) as typeof request.push;
   return chunks;
+}
+
+/** Keeps no more of the body of a request that is not recorded. */
+export function unwatchBody(request: IncomingMessage): void {
+  watched.get(request)?.splice(0);
+  watched.delete(request);
+}
+
+/** Why a capture is incomplete: an HTTP server that `serve.ts` does not
+ * watch (such as `https`), and a body parser before the middleware. */
+export const READ_EARLY =
+  "a body parser read the request body before app.use(reproit.express()), so the capture has no request body";
+
+let warnedRead = false;
+
+/** True when the body was read before the middleware saw the request, and
+ * nothing watched it. Warns once with the fix. */
+export function readTooEarly(request: IncomingMessage): boolean {
+  const { "content-length": length, "transfer-encoding": chunked } = request.headers;
+  if (watched.has(request) || !request.readableEnded || ((length ?? "0") === "0" && !chunked)) return false;
+  if (!warnedRead) process.stderr.write(`reproit: warning: ${READ_EARLY}. Put it before express.json() and the other body parsers.\n`);
+  warnedRead = true;
+  return true;
 }
 
 /** Journals the request when it arrives, and again with its body once the
@@ -60,16 +90,14 @@ export function watchBody(request: IncomingMessage): Buffer[] {
  * with the body chunks as the server reads them. The second record has no
  * headers: the journal reader keeps those of the first, and redacting them
  * twice cost about 10 us per request (decision 209). */
-export function journalBegin(
-  context: OpContext,
-  input: HttpInput,
-  request: { once(event: "end", listener: () => void): unknown },
-  received: Buffer[],
-): void {
+export function journalBegin(context: OpContext, input: HttpInput, request: IncomingMessage, received: Buffer[]): void {
   beginOperation(context, { kind: "http", input: { ...input, body: { ...input.body, raw: "" } } });
-  request.once("end", () => {
+  const withBody = (): void => {
     if (received.length === 0) return;
     const body = { ...input.body, raw: Buffer.concat(received).toString("base64") };
     journalInput(context, { kind: "http", input: { ...input, headers: [], body } });
-  });
+  };
+  // A body parser before the middleware has read the whole body already.
+  if (request.readableEnded) withBody();
+  else request.once("end", withBody);
 }

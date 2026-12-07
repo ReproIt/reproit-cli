@@ -43,7 +43,7 @@ impl Stop {
         command: &str,
     ) -> Option<Stop> {
         let unproven = matches!(verdict, Verdict::Diverged | Verdict::Incomplete);
-        let stop = end.and_then(ReplayEnd::unrecorded).filter(|_| unproven)?;
+        let stop = end.and_then(ReplayEnd::deciding).filter(|_| unproven)?;
         let (operation, call) = (&stop.operation, &stop.call);
         let (kind, call_key) = (call.kind(), call.key());
         let summary = call.summary();
