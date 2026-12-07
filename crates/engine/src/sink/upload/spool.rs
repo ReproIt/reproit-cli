@@ -85,10 +85,11 @@ impl Spool {
         (written.map(|()| true), evicted)
     }
 
-    /// Whether the directory takes new data again, from a one-byte file.
+    /// Whether the directory takes new data, from a file as large as a
+    /// typical capture, so a disk with a few blocks left counts as full.
     pub(super) fn probe(&self) -> std::io::Result<()> {
         let partial = self.partial();
-        let written = write_private(&partial, b"\n");
+        let written = write_private(&partial, &vec![b'\n'; 64 << 10].into_boxed_slice());
         let _ = std::fs::remove_file(&partial);
         written
     }

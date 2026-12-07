@@ -192,6 +192,16 @@ impl Uploader {
         self.0.spool.probe()
     }
 
+    /// Stops writing when the spool cannot be written, also before a capture needs it.
+    pub(crate) fn check_spool(&self) {
+        let shared = &self.0;
+        if shared.seal.is_some()
+            && let Err(error) = shared.spool.probe()
+        {
+            shared.disk.stop("spool", shared.spool.dir(), &error);
+        }
+    }
+
     /// The worker checks the sink once and logs one line with the result.
     /// The app never waits for it.
     pub fn check_sink(&self) {

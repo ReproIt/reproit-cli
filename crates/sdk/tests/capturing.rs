@@ -187,3 +187,34 @@ fn capturing_stays_true_while_the_sink_is_down() {
     assert_eq!(capturing(port), "true");
     stop(app, port);
 }
+
+/// Trial 26: a full disk with the sink down lost a capture while
+/// `capturing()` stayed true. A spool that cannot be written makes it false
+/// before a capture needs the spool, it stays false while a failed upload is
+/// dropped, and it is true again when the directory can be written.
+#[test]
+fn capturing_is_false_while_the_spool_cannot_be_written() {
+    let project = tempfile::tempdir().unwrap();
+    let closed = free_port();
+    let sink = format!(
+        "url = \"s3://caps/p\"\nendpoint = \"http://127.0.0.1:{closed}\"\n{}",
+        public_key()
+    );
+    let journal = project.path().join("journal");
+    let (app, port) = start(project.path(), &sink, &journal, Some(REDACT_KEY));
+    wait_for(port, "true");
+    // A regular file where the spool directory should be: writes fail.
+    let spool = journal.join("spool");
+    if spool.is_dir() {
+        std::fs::remove_dir_all(&spool).unwrap();
+    }
+    std::fs::write(&spool, "").unwrap();
+    wait_for(port, "false");
+    assert_eq!(get_path(port, "/boom").0, 500);
+    // Four refused attempts and their pauses take about 1.4 s.
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(capturing(port), "false");
+    std::fs::remove_file(&spool).unwrap();
+    wait_for(port, "true");
+    stop(app, port);
+}

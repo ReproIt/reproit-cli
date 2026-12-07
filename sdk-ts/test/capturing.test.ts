@@ -3,12 +3,12 @@
 // and reads its `/health` route. Needs `npm run build:native`.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { localConfig, redactKey } from "./keys.ts";
+import { localConfig, redactKey, sinkKey } from "./keys.ts";
 import { killApp, projectWithApp } from "./project.ts";
 
 const WAIT_MS = 30_000;
@@ -51,7 +51,8 @@ async function withApp(
   const journal = blocked ? join("blocked", "journal") : "journal";
   const port = await freePort();
   const env: NodeJS.ProcessEnv = { ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0",
-    REPROIT_MODE: "record", REPROIT_JOURNAL_DIR: join(dir, journal), REPROIT_DISK_RETRY_MS: "200" };
+    REPROIT_MODE: "record", REPROIT_JOURNAL_DIR: join(dir, journal), REPROIT_DISK_RETRY_MS: "200",
+    AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "test", AWS_REGION: "us-east-1" };
   if (key === undefined) delete env.REPROIT_REDACT_KEY;
   else env.REPROIT_REDACT_KEY = key;
   delete env.REPROIT_PRIVATE_KEY;
@@ -93,4 +94,38 @@ void test("capturing() is false while the disk is full and true after", async ()
     },
     true,
   );
+});
+
+/** Asks until `capturing` is `want`, for at most WAIT_MS. */
+async function until(port: number, want: boolean): Promise<void> {
+  const deadline = performance.now() + WAIT_MS;
+  while ((await capturing(port)) !== want) {
+    if (performance.now() > deadline) throw new Error(`capturing() never became ${want}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+// Trial 26: a full disk with the sink down lost a capture while capturing()
+// stayed true. A spool that cannot be written makes it false before a
+// capture needs the spool. It stays false while a failed upload is dropped,
+// and it is true again when the directory can be written.
+void test("capturing() is false while the spool cannot be written and the sink is down", async () => {
+  const closed = await freePort();
+  const sink = `[sink]\nurl = "s3://caps/p"\nendpoint = "http://127.0.0.1:${closed}"\n${sinkKey}`;
+  const config = `[app]\nstart = "node app.ts"\n${sink}`;
+  await withApp(config, redactKey, async (port, dir) => {
+    await until(port, true);
+    // A regular file where the spool directory should be: writes fail.
+    const spool = join(dir, "journal", "spool");
+    rmSync(spool, { recursive: true, force: true });
+    writeFileSync(spool, "");
+    await until(port, false);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/boom`)).status, 500);
+    // Four refused attempts and their pauses take about 1.4 s (2 s each on Windows).
+    await new Promise((resolve) => setTimeout(resolve, 10_000));
+    assert.equal(await capturing(port), false);
+    assert.equal(readFileSync(spool, "utf8"), "", "the capture was dropped, not written");
+    rmSync(spool);
+    await until(port, true);
+  });
 });
