@@ -3,8 +3,9 @@
 // after a crash. Records are sealed at rest (decision 176). The SDK encodes
 // each record into a staging buffer in native memory, and the engine drains
 // it once per event loop turn, so a record costs no addon call (decisions
-// 209 and 232). A memory pressure report and a fatal signal drain it from
-// another thread.
+// 209 and 232). The redaction and the seal run on the engine's journal
+// thread, not on the event loop (decision 258). A memory pressure report
+// and a fatal signal drain it from another thread.
 
 import { native } from "./engine.ts";
 
@@ -40,7 +41,8 @@ const realSetImmediate = globalThis.setImmediate;
  * store of its end, so another thread of the engine sees only whole records.
  * The engine drains the buffer once per event loop turn, when it is full,
  * and before a fatal record. A SIGKILL or an out-of-memory kill loses the
- * records of the current turn. A fatal signal does not (decision 232). */
+ * records of the current turn and those that the journal thread has not
+ * written yet. A fatal signal does not (decisions 232 and 258). */
 export class JournalWriter {
   private readonly bytes: Buffer;
   private readonly end: Int32Array;
@@ -56,7 +58,7 @@ export class JournalWriter {
   /** Stages one record. A fatal record is written at once, with the rest. */
   append(record: { t: string; call?: unknown; error?: unknown }, json: string): void {
     this.stage(json, howToWrite(record));
-    if (record.t === "fatal") this.flush();
+    if (record.t === "fatal") this.flush(true);
   }
 
   /** Stages a record that holds no text a rule masks, such as the begin
@@ -65,12 +67,13 @@ export class JournalWriter {
     this.stage(json, How.Plain);
   }
 
-  /** Writes the staged records, in order, and empties the buffer. */
-  flush(): void {
+  /** Empties the buffer: the engine writes the staged records, in order. With
+   * `now` (a fatal record and the exit) they are in the journal on return. */
+  flush(now = false): void {
     this.scheduled = false;
-    if (this.at === HEADER) return;
+    if (this.at === HEADER && !now) return;
     this.at = HEADER;
-    native.journalDrain();
+    native.journalDrain(now);
   }
 
   /** The startup operation ended: later records go to the ring. */

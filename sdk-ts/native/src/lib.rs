@@ -601,10 +601,10 @@ const RECORD_PLAIN: u32 = 0;
 const RECORD_FORCED: u32 = 2;
 
 /// Redacts, seals, and appends one journal record that does not fit in the
-/// staging buffer (decision 232).
+/// staging buffer (decision 232), after the queued records.
 #[napi]
 pub fn journal_record(json: String, how: u32) {
-    write_record(json.as_bytes(), how);
+    staging::write_now(json.as_bytes(), how);
 }
 
 /// Redacts, seals, and appends one journal record, in its `How`.
@@ -626,6 +626,7 @@ fn write_record(json: &[u8], how: u32) {
 /// The startup operation ended: later records go to the ring.
 #[napi]
 pub fn journal_end_startup() {
+    staging::drain_published();
     if let Some(journal) = recorder().and_then(Recorder::journal) {
         journal.end_startup();
     }
@@ -638,6 +639,7 @@ pub fn journal_end_startup() {
 pub fn finish_clean(keep: bool) {
     if let Some(recorder) = recorder() {
         guarded(|| {
+            staging::drain_published();
             recorder.uploader().drain(Duration::ZERO);
             recorder.finish_clean(keep);
             Ok(())
@@ -665,6 +667,11 @@ impl Task for Drain {
         guarded(|| {
             let left = deadline.saturating_duration_since(Instant::now());
             spooled = recorder.uploader().drain(left);
+            Ok(())
+        });
+        // The journal records of the queue go before the clean mark.
+        guarded(|| {
+            staging::drain_published();
             Ok(())
         });
         // A shutdown by SIGTERM is not a crash.

@@ -104,9 +104,9 @@ pub fn install() {
     }
 }
 
-/// The drain thread never takes a signal that `kill` sends to the process:
-/// its handler would wait for this thread.
-fn block_signals() {
+/// The drain thread and the journal thread never take a signal that `kill`
+/// sends to the process: its handler would wait for them.
+pub(crate) fn block_signals() {
     // SAFETY: an empty set, then the fatal signals, for this thread only.
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();

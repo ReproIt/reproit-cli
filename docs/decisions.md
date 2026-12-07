@@ -6729,6 +6729,64 @@ for each.
     - **Size** (`node scripts/size.mjs`): core 22,073 to 22,454 lines
       (+381, the engine `redact/log.rs` and the init edit), Rust SDK 3,232
       to 3,273 (+41), TypeScript SDK 3,344 to 3,413 (+69).
+258. **The Node.js SDK redacts and seals journal records off the event
+    loop.** Adoption trial 21 (5,000 writes at concurrency 24, Fastify,
+    Postgres, Redis, one outbound call per write) gave 2,430 requests/s
+    with capture off and 1,087 in record mode. The CPU gate of 150 us did
+    not show it: it measures CPU per request at a moderate load, and a
+    Node.js app has one event loop.
+    - **Cause.** The SDK drained the journal staging buffer once per turn
+      (decision 232), and the drain redacted, sealed, and wrote each record
+      on the event loop. A record that holds an email or an address is
+      parsed and masked: 14 to 16 us each. Other records cost under 2 us.
+      A trial write has about 12 records. In a CPU profile of the trial app
+      in record mode (`node --cpu-prof`, the DGX) the drain callback in
+      `journal.ts` was 25% of all samples, the largest single item. With
+      the fix it is 0.9%.
+    - **The rule.** The drain of a turn only copies the published frames
+      to a queue and empties the buffer. The journal thread redacts,
+      seals, and writes them, in order. It pauses 2 ms after each write,
+      so the records of several turns come in one wake. When the queue
+      holds 8 MiB, the event loop writes the frames itself. A fatal record,
+      the exit, and the end of startup drain with `now`, and a fatal
+      signal, a memory pressure report, a record too large for the buffer,
+      and the `SIGTERM` drain write the queue first. So each of those
+      still finds every earlier record in the journal. One lock orders all
+      writes. A `SIGKILL` or an out-of-memory kill now also loses the
+      records that the journal thread has not written, about 2 ms more.
+    - **Fast cores.** On the DGX (10 Cortex-X925 and 10 Cortex-A725 cores)
+      the first version added 165 us per request in the gate, against 132
+      to 150 us for the base. With every thread pinned to the X925 cores
+      the base added 140 us and the change 135 us: the same work counted
+      more CPU time on a slow core. On Linux the journal thread now keeps
+      only the cores with the highest `cpuinfo_max_freq` in its mask. A
+      machine with one kind of core keeps its mask.
+    - **Trial workload** (a copy of the trial 21 app, the DGX, Node.js
+      v24.11.1, 5 interleaved rounds of 5,000 writes at concurrency 24
+      after 2,000 warmup writes, medians). Postgres ran with
+      `synchronous_commit = off`, because the commit `fsync` on the shared
+      disk made off mode vary from 1,334 to 3,892 requests/s. Before: off
+      4,712 requests/s, record 2,398 (49% lower, the trial had 55%), p50
+      4.44 and 9.48 ms, p99 10.92 and 16.91 ms, CPU 268 and 510 us per
+      request. After: off 4,752, record 3,544 (25% lower), p50 4.48 and
+      6.09 ms, p99 11.20 and 13.71 ms, CPU 270 and 468 us. Record mode
+      serves 48% more requests per second.
+    - **`examples/bench.sh`** now also loads each warm app with REQUESTS
+      more at `SAT_CONCURRENCY` (default 24) and prints the median
+      throughput of off and record mode. It is reported, not gated.
+    - **Node.js CPU gate** (`examples/bench.sh bench-fastify`, the DGX, 10
+      rounds of 4,000 requests): 140 us added per request after, 138 and
+      150 us before, against 150. Throughput at concurrency 24: before off
+      4,829 and record 3,332 requests/s (31% lower), after 4,784 and 3,690
+      (23% lower). Many gate runs ended as not quiet, because other builds
+      ran on the DGX. Only quiet runs are counted here.
+    - **Tests.** `batch.test.ts` checks that a turn drains without `now`
+      and a fatal record with it. The segfault, crash, journal, shutdown,
+      and exit tests check the native paths unchanged. strix: fmt, clippy
+      with warnings as errors on the workspace, TS lint, typecheck, and
+      110 of 110 tests.
+    - **Where.** `sdk-ts/native/src/staging.rs`, `lib.rs`, `fatal.rs`,
+      `sdk-ts/src/journal.ts`, `engine.ts`, and `mode.ts`.
 259. **One proof of a fix (joins decisions 252 and 254).** Two branches
     merged at the same time. Each added a record that a replay of the old
     code gave `still_fails` before a `fixed` counts. Decision 252 wrote

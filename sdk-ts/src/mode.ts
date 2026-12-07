@@ -135,7 +135,7 @@ export function init(revision: string): Mode {
     // A process that exits with code 0 ended cleanly: its journal holds no
     // crash, and it is deleted when nothing in it is unfinished.
     process.once("exit", (code) => {
-      guarded(() => journalWriter?.flush());
+      guarded(() => journalWriter?.flush(true));
       if (code === 0 && journalWriter) guarded(() => native.finishClean(unfinished.size > 0 || fatalJournaled));
     });
   }
