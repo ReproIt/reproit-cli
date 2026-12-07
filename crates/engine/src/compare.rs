@@ -106,16 +106,6 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
         ReplayEnd::Exited { kind, detail } if capture.crash.is_some() => {
             return crash_verdict(capture.crash.as_ref(), kind, detail);
         }
-        ReplayEnd::Outcome {
-            peak_memory_bytes: Some(peak),
-            ..
-        } if out_of_memory(capture.crash.as_ref(), *peak) => {
-            let limit = capture.crash.as_ref().and_then(|c| c.memory_limit_bytes);
-            let limit = limit.unwrap_or_default();
-            let detail =
-                format!("peak memory {peak} bytes reached the recorded limit of {limit} bytes");
-            return Comparison::new(Verdict::StillFails, detail);
-        }
         ReplayEnd::Crashed(reason) | ReplayEnd::Exited { detail: reason, .. } => {
             let verdict = match capture.label {
                 Label::Failure => Verdict::DifferentFailure,
@@ -124,8 +114,13 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
             return Comparison::new(verdict, format!("app ended without an outcome: {reason}"));
         }
         ReplayEnd::Outcome {
-            outcome, handled, ..
-        } => (outcome, *handled),
+            outcome,
+            handled,
+            peak_memory_bytes,
+        } => match out_of_memory(capture.crash.as_ref(), *peak_memory_bytes) {
+            Some(detail) => return Comparison::new(Verdict::StillFails, detail),
+            None => (outcome, *handled),
+        },
     };
     if let Some(reason) = stale_reason(capture, actual, handled) {
         return Comparison::new(Verdict::Stale, reason);
@@ -146,12 +141,9 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
 /// replay gave `still_fails` before the change (decision 254).
 fn after_prefix_divergence(capture: &Capture, comparison: Comparison, reason: &str) -> Comparison {
     let note = format!("{PREFIX_NOTE}{reason}");
-    let kept_fixed = !capture.expected.is_failure();
+    let stands = !capture.expected.is_failure() || comparison.verdict != Verdict::Fixed;
     match comparison.verdict {
-        Verdict::StillFails | Verdict::Same => {
-            Comparison::new(comparison.verdict, format!("{}\n{note}", comparison.detail))
-        }
-        Verdict::Fixed if kept_fixed => {
+        Verdict::StillFails | Verdict::Same | Verdict::Fixed if stands => {
             Comparison::new(comparison.verdict, format!("{}\n{note}", comparison.detail))
         }
         Verdict::Diverged | Verdict::Stale | Verdict::Incomplete | Verdict::Unsupported => {
@@ -194,11 +186,12 @@ fn crash_verdict(crash: Option<&Crash>, kind: &CrashKind, detail: &str) -> Compa
 
 /// Replay has no cgroup, so an out-of-memory crash still fails when the
 /// peak memory of the replayed app reaches the recorded limit.
-fn out_of_memory(crash: Option<&Crash>, peak: u64) -> bool {
-    crash.is_some_and(|crash| {
-        matches!(crash.kind, CrashKind::OutOfMemory | CrashKind::Unknown)
-            && crash.memory_limit_bytes.is_some_and(|limit| peak >= limit)
-    })
+fn out_of_memory(crash: Option<&Crash>, peak: Option<u64>) -> Option<String> {
+    let kind = |c: &&Crash| matches!(c.kind, CrashKind::OutOfMemory | CrashKind::Unknown);
+    let limit = crash.filter(kind)?.memory_limit_bytes?;
+    let peak = peak.filter(|peak| *peak >= limit)?;
+    let detail = format!("peak memory {peak} bytes reached the recorded limit of {limit} bytes");
+    Some(detail)
 }
 
 fn compare_failure(capture: &Capture, actual: &Outcome, ignore: &[IgnoreRule]) -> Comparison {
@@ -276,12 +269,8 @@ pub fn difference(
 
 /// The detail of an outcome that is the same, or the same as the kept one.
 fn same_detail(same: &str, unread: bool) -> String {
-    let note = if unread {
-        ", but a masked value could not be compared"
-    } else {
-        ""
-    };
-    format!("outcome is {same}{note}")
+    let note = unread.then_some(", but a masked value could not be compared");
+    format!("outcome is {same}{}", note.unwrap_or_default())
 }
 
 /// `difference`, or `Ok(true)` when a recorded mask could not be read.

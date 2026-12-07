@@ -156,17 +156,15 @@ impl Recorded {
             return;
         }
         let tables = origin_tables(origins);
-        let rows = items(&result["rows"]).len();
-        if tables.len() == 1 && !is_filtered(&words, params, rows) {
+        let (rows, one_table) = (items(&result["rows"]).len(), tables.len() == 1);
+        if one_table && !is_filtered(&words, params, rows) {
             self.full.extend(tables.iter().map(|t| (*t).to_owned()));
         }
         let call_key = call.key();
         self.reads.insert(call_key.clone());
         // A bound value belongs to the one table that the query reads.
-        let bound = match tables.len() {
-            1 => keys::bound(sql, params),
-            _ => Map::new(),
-        };
+        let bound = keys::bound(sql, params).into_iter().filter(|_| one_table);
+        let bound: Map<String, Value> = bound.collect();
         self.rows
             .extend(result_rows(result).map(|(table, columns)| Read {
                 table,

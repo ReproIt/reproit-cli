@@ -26,17 +26,15 @@ pub fn answer_rows(
     result: &Value,
 ) -> Result<Value, String> {
     let (Some((_, _, params)), true) = (call.statement(), answerable_read(call)) else {
-        return Err(
-            "a write takes no answer: seeded replay runs it against the seeded rows".into(),
-        );
+        let why = "a write takes no answer: seeded replay runs it against the seeded rows";
+        return Err(why.into());
     };
     let name = &table.name;
     let rows = items(&result["ok"]["rows"]);
     let pk = table.primary_key.as_deref().unwrap_or_default();
     if pk.is_empty() || rows.is_empty() {
-        return Err(format!(
-            "the answer needs rows of {name}, a table with a primary key"
-        ));
+        let why = format!("the answer needs rows of {name}, a table with a primary key");
+        return Err(why);
     }
     let columns = table.columns.iter().filter(|c| !c.generated);
     let columns: BTreeSet<&str> = columns.map(|c| c.name.as_str()).collect();
@@ -50,14 +48,12 @@ pub fn answer_rows(
         let row = (row.as_object()).ok_or_else(|| format!("row {index} is not an object"))?;
         if let Some(column) = row.keys().find(|c| !columns.contains(c.as_str())) {
             let list = columns.iter().copied().collect::<Vec<_>>().join(", ");
-            return Err(format!(
-                "row {index}: {name} has no column {column} (it has {list})"
-            ));
+            let why = format!("row {index}: {name} has no column {column} (it has {list})");
+            return Err(why);
         }
         if let Some(column) = pk.iter().find(|c| row.get(*c).is_none_or(Value::is_null)) {
-            return Err(format!(
-                "row {index} has no value for the primary key column {column}"
-            ));
+            let why = format!("row {index} has no value for the primary key column {column}");
+            return Err(why);
         }
         let answered = rows[..index].iter().filter_map(Value::as_object);
         let mut earlier = known.iter().chain(answered);
@@ -71,9 +67,8 @@ pub fn answer_rows(
         names.extend(row.keys());
     }
     if !addressed {
-        return Err(format!(
-            "no row has the key of {name} that the query asks for"
-        ));
+        let why = format!("no row has the key of {name} that the query asks for");
+        return Err(why);
     }
     let origin = |c: &String| json!({"name": c, "table": name, "column": c});
     let origins: Vec<Value> = names.into_iter().map(origin).collect();

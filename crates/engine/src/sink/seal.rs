@@ -47,12 +47,9 @@ impl Opener {
             return Err(SinkError::Failed(why));
         }
         let parse = |(at, key): (usize, &&str)| {
-            Identity::from_str(key).map_err(|_| {
-                let (at, all) = (at + 1, keys.len());
-                SinkError::Failed(format!(
-                    "{PRIVATE_KEY}: key {at} of {all} is not an age private key"
-                ))
-            })
+            let (at, all) = (at + 1, keys.len());
+            let why = || format!("{PRIVATE_KEY}: key {at} of {all} is not an age private key");
+            Identity::from_str(key).map_err(|_| SinkError::Failed(why()))
         };
         let parsed: Result<Vec<Identity>, _> = keys.iter().enumerate().map(parse).collect();
         Ok(Opener(parsed?))

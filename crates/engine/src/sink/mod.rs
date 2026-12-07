@@ -104,13 +104,12 @@ impl Store {
                 return Err(SinkError::Config(NO_CLOUD.into()));
             }
         };
-        let store = RemoteStore {
+        Ok(Store::Remote(RemoteStore {
             kind,
             prefix,
             remote,
             target,
-        };
-        Ok(Store::Remote(store))
+        }))
     }
 
     /// The kind and location, for a log line.
@@ -326,11 +325,8 @@ impl RemoteStore {
     fn status_hint(&self, status: u16, code: &str) -> String {
         let (s3, aws) = (self.kind == "S3", self.target.1.is_none());
         let bucket = self.target.0.rsplit('/').next().unwrap_or_default();
-        let word = if self.kind == "Azure" {
-            "container"
-        } else {
-            "bucket"
-        };
+        let azure = self.kind == "Azure";
+        let word = if azure { "container" } else { "bucket" };
         let hint = match (status, code) {
             (404, _) => return format!(" Create the {word} {bucket}, or fix [sink] url."),
             (301, _) | (_, "AuthorizationHeaderMalformed") => {
