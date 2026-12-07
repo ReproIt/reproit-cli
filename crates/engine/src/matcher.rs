@@ -87,17 +87,6 @@ impl Matcher {
         })
     }
 
-    /// The one result that the capture recorded for an env read with `key`
-    /// in any operation, or `None` when it has none or more than one.
-    fn env_elsewhere(&self, key: &str) -> Option<Value> {
-        let all = self.operations.values().flatten();
-        let mut reads =
-            all.filter(|s| s.effect.kind() == EffectKind::Env && s.effect.call_key == key);
-        let first = &reads.next()?.effect.result;
-        let agree = reads.all(|s| s.effect.result == *first);
-        agree.then(|| first.clone())
-    }
-
     fn find(&mut self, operation: &OperationId, call: &Call) -> Result<(u32, Value), String> {
         let slots = self.operations.get_mut(operation).ok_or_else(|| {
             let summary = call.summary();
@@ -173,8 +162,12 @@ impl Matcher {
             // recorded for the name elsewhere, when all agree (decision 251).
             // The name of another variable is no help.
             None if kind == EffectKind::Env => {
-                let value = self.env_elsewhere(&key);
-                value.map(|v| (u32::MAX, v)).ok_or_else(|| call.summary())
+                let all = self.operations.values().flatten();
+                let mut reads = all.filter(|s| s.effect.kind() == kind && s.effect.call_key == key);
+                let first = reads.next().map(|s| &s.effect.result);
+                let agree = first.filter(|f| reads.all(|s| s.effect.result == **f));
+                let value = agree.map(|v| (u32::MAX, v.clone()));
+                value.ok_or_else(|| call.summary())
             }
             // Past the last recorded effect of a crash target with no pending
             // call, a call that replay cannot serve, also with an answer, is
