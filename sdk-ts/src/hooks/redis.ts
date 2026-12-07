@@ -20,6 +20,14 @@ function commandCall(name: unknown, args: unknown[]): { kind: "cache"; call: { c
   };
 }
 
+/** The client's own command timeout. In replay the client does not run, so
+ * a command pending at the crash gets the same timer and error here. The
+ * timer hook asks the CLI whether it ends before the crash (decision 253). */
+function timedOut(ms: unknown, error: () => Error): (() => Promise<never>) | undefined {
+  if (typeof ms !== "number" || !(ms > 0)) return undefined;
+  return () => new Promise((_, reject) => setTimeout(() => reject(error()), ms));
+}
+
 /** The prototype that owns `name` in the chain of `instance`. */
 export function owner(instance: object, name: string): Record<string, unknown> | undefined {
   for (let proto: object | null = Object.getPrototypeOf(instance) as object | null; proto; proto = Object.getPrototypeOf(proto) as object | null) {
@@ -53,8 +61,9 @@ function seedNodeRedis(proto: Record<string, unknown>, path: string): void {
 
 function installNodeRedis(require: NodeJS.Require): void {
   let createClient: unknown;
+  let TimeoutError: (new () => Error) | undefined;
   try {
-    ({ createClient } = require("redis") as { createClient?: unknown });
+    ({ createClient, TimeoutError } = require("redis") as { createClient?: unknown; TimeoutError?: new () => Error });
   } catch {
     return;
   }
@@ -80,6 +89,8 @@ function installNodeRedis(require: NodeJS.Require): void {
         return { recorded: encodeValue(reply), value: reply };
       },
       decodeValue,
+      undefined,
+      timedOut((options as { timeout?: unknown } | undefined)?.timeout, () => (TimeoutError ? new TimeoutError() : new Error("Timeout"))),
     ).catch(rethrow);
   };
   if (target) seedNodeRedis(proto, target.redisPath);
@@ -131,6 +142,8 @@ function installIoredis(require: NodeJS.Require): void {
         return { recorded: encodeValue(reply), value: reply };
       },
       decodeValue,
+      undefined,
+      timedOut((this as { options?: { commandTimeout?: unknown } }).options?.commandTimeout, () => new Error("Command timed out")),
     ).then(
       (reply) => command.resolve(reply),
       (error: unknown) => command.reject(appError(error)),

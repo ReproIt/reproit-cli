@@ -15,20 +15,21 @@ use std::time::{Duration, Instant};
 
 use reproit_engine::compare::{Comparison, ReplayEnd};
 use reproit_engine::matcher::first_left;
-use reproit_engine::seed::{self, Plan, Recorded, SCHEMA_QUERY, Schema, server_failure};
+use reproit_engine::seed::{self, Holds, Plan, Recorded, SCHEMA_QUERY, Schema, server_failure};
 use reproit_engine::serve::{
     Divergence, ENV_SEEDED_DATABASE, ENV_SEEDED_MYSQL, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS,
     SeededCall, SeededCalls, Unrecorded,
 };
 use reproit_engine::turns::Turns;
 use reproit_record::limits::{SEEDED_RUNS, SEEDED_TIME};
-use reproit_record::{Capture, Effect, OperationId, System, Verdict, config};
+use reproit_record::{Call, Capture, Effect, OperationId, System, Verdict, config};
 use tempfile::TempDir;
 
 use crate::answer;
 use crate::app::{self, Replay};
 use crate::error::CliError;
 
+mod hold;
 mod mongodb;
 mod mysql;
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -52,13 +53,6 @@ pub fn check(
 ) -> Result<(Option<ReplayEnd>, Comparison), CliError> {
     if cfg!(windows) {
         let detail = "seeded replay does not run on Windows (decision 97)";
-        return Ok((None, Comparison::new(Verdict::Unsupported, detail)));
-    }
-    // A live server would answer a call that waited in production. Only a
-    // Postgres statement can wait again, on a table lock (decision 240).
-    let mut statements = pending(capture).filter_map(|e| e.call.statement());
-    if let Some((system, ..)) = statements.find(|(s, ..)| *s != System::Postgres) {
-        let detail = format!("seeded replay cannot hold a {system} call pending at the crash");
         return Ok((None, Comparison::new(Verdict::Unsupported, detail)));
     }
     let recorded = Recorded::of(capture);
@@ -178,7 +172,8 @@ fn one_run(
         calls: SeededCalls::default(),
         order: turns.order(),
         fault: None,
-        held: None,
+        held: hold::Held::default(),
+        unheld: None,
     };
     let (end, comparison, _) = replay.run(capture, Some(&mut run))?;
     let calls = run.calls;
@@ -186,6 +181,9 @@ fn one_run(
     // would be about the code. Check the servers before any verdict.
     if let Some(cause) = outage(run.fault, servers.alive(), &calls.calls) {
         return Err(CliError::Replay(cause));
+    }
+    if let Some(reason) = run.unheld {
+        return Ok((end, Comparison::new(Verdict::Unsupported, reason)));
     }
     turns.learn(&calls.calls);
     let incomplete = match run.seeded {
@@ -285,8 +283,10 @@ pub struct Run<'a> {
     pub order: Vec<(OperationId, usize)>,
     /// The first failure of a relay to reach a server.
     fault: Option<String>,
-    /// The session that locks the tables of a pending call (`hold`).
-    held: Option<Child>,
+    /// The holds of the pending calls (`hold`).
+    held: hold::Held,
+    /// Why a pending call cannot be held, so the run proves nothing.
+    unheld: Option<String>,
 }
 
 impl Run<'_> {
@@ -356,33 +356,38 @@ impl Run<'_> {
         result
     }
 
-    /// Before the target starts, locks the tables of its Postgres calls that
-    /// were pending at the crash, so they wait as in production and a lock or
-    /// statement timeout of a fix ends them (decision 240).
+    /// Before the target starts, holds its calls that were pending at the
+    /// crash, so they wait as in production and a timeout of a fix ends them
+    /// (decisions 240 and 253).
     pub fn hold(&mut self, capture: &Capture) {
         let Some(Ok((schema, _))) = &self.seeded else {
             return;
         };
-        let mut scripts =
-            pending(capture).filter_map(|e| schema.pending_lock(e.call.statement()?.1));
-        if let Some(script) = scripts.next() {
-            match self.servers.hold(&self.database, &script) {
-                Ok(child) => self.held = Some(child),
+        let pending: Vec<&Call> = pending(capture).map(|e| &e.call).collect();
+        let Some(wait_ms) = capture.pending_wait_ms().filter(|_| !pending.is_empty()) else {
+            return;
+        };
+        let margin = app::PENDING_GRACE + hold::MARGIN;
+        let hold_ms = wait_ms.saturating_add(margin.as_millis().try_into().unwrap_or(u64::MAX));
+        match Holds::of(schema, self.servers.system, &pending, hold_ms) {
+            Err(reason) => self.unheld = Some(reason),
+            Ok(holds) => match hold::Held::start(self.servers, &self.database, &holds) {
+                Ok(held) => self.held = held,
                 Err(error) => self.fault = Some(error.to_string()),
-            }
+            },
         }
     }
 
     /// Takes the live calls of the replay when it ends.
     pub fn finish(&mut self, calls: SeededCalls) {
         self.calls = calls;
-        if let Some(mut held) = self.held.take() {
-            let _ = held.kill();
-            let _ = held.wait();
+        if let Err(error) = self.held.release(self.servers) {
+            self.fault.get_or_insert(error.to_string());
         }
         #[cfg(unix)]
         {
-            self.fault = self.relays.iter().find_map(relay::Relay::fault);
+            let relay = self.relays.iter().find_map(relay::Relay::fault);
+            self.fault = self.fault.take().or(relay);
             self.relays.clear();
         }
     }
@@ -458,33 +463,6 @@ impl Servers {
         command.args(["-U", "reproit", "-d", database, "-X", "-q", "-A", "-t"]);
         command.args(["-v", "ON_ERROR_STOP=1", "-f", "-"]);
         output(&mut command, sql, "psql")
-    }
-
-    /// A session that runs `script` and keeps its locks until it is killed,
-    /// once Postgres has granted them.
-    fn hold(&self, database: &str, script: &str) -> Result<Child, CliError> {
-        let mut command = Command::new(&self.sql_command[0]);
-        command.args(&self.sql_command[1..]);
-        command.args(["-U", "reproit", "-d", database, "-X", "-q"]);
-        let io = |e: std::io::Error| CliError::io("psql", &e);
-        command.stdin(Stdio::piped()).stdout(Stdio::null());
-        let mut child = command.stderr(Stdio::null()).spawn().map_err(io)?;
-        // The open stdin keeps the session and its transaction.
-        let stdin = child.stdin.as_mut();
-        let written = stdin.map(|stdin| stdin.write_all(script.as_bytes()));
-        let granted = "SELECT count(*) FROM pg_locks WHERE locktype = 'relation' AND granted \
-                       AND mode IN ('ExclusiveLock', 'AccessExclusiveLock') AND pid <> pg_backend_pid();";
-        let started = Instant::now();
-        while written.as_ref().is_some_and(Result::is_ok) && started.elapsed() <= READY_TIMEOUT {
-            if self.sql(Some(database), granted)?.trim() != "0" {
-                return Ok(child);
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-        let reason = "the lock of the pending call was not granted";
-        Err(CliError::Replay(reason.into()))
     }
 
     fn redis(&self, script: &str) -> Result<(), CliError> {

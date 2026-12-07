@@ -27,7 +27,7 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
 const EXIT_GRACE: Duration = Duration::from_secs(5);
 /// Time for the replayed app to reach a pending call, after its recorded wait.
-const PENDING_GRACE: Duration = Duration::from_secs(1);
+pub const PENDING_GRACE: Duration = Duration::from_secs(1);
 const LOG_TAIL_LINES: usize = 20;
 /// The environment a process needs to start and find its tools, no secrets.
 const KEPT_ENV: &str = "PATH HOME USER LANG TMPDIR TEMP TMP SystemRoot SystemDrive USERPROFILE \

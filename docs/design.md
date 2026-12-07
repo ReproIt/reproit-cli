@@ -1090,6 +1090,11 @@ None needs privileges. If the sandbox cannot start, the command fails.
   timeout, is compared as usual. A new timer of the target fires when its
   delay is under the time to the crash that its earlier new timers have not
   spent, so a timeout fires and a retry loop ends.
+- A hook ends a pending call with the client's own timeout and error, as
+  the driver does: `pg` `query_timeout`, `mysql2` `timeout`, ioredis
+  `commandTimeout`, the node-redis command `timeout`, a `fetch` signal, and
+  the `http.request` timeout. A fix that changes the call runs seeded
+  replay.
 
 ## Compare and verdicts
 
@@ -1216,14 +1221,37 @@ temporary database that holds the recorded state.
 - **Other calls:** HTTP, the clock, randomness, the environment, and crypto
   still come from the recording. An extra clock read gets the latest
   recorded value.
-- **Pending calls** (decision 240): when the target starts, the CLI locks
-  each table that a Postgres statement pending at the crash names, in a
-  session of its own: `ACCESS EXCLUSIVE` for a read, `EXCLUSIVE` for a
-  write, so reads of the table pass. The statement then waits as in
-  production, and a lock or statement timeout of a fix ends it. A read that
-  such a timeout ended read no row, so it needs no seed. After the wait of
-  strict replay the run ends as the recorded crash. A pending MySQL,
-  Redis, or MongoDB call gives `unsupported`.
+- **Pending calls** (decisions 240 and 253): when the target starts, the
+  CLI holds each call of the target that was pending at the crash. The call
+  then waits as in production, and a timeout of a fix ends it. After the
+  wait of strict replay the run ends as the recorded crash.
+  - Postgres: a session of its own locks each table that the statement
+    names, `ACCESS EXCLUSIVE` for a read and `EXCLUSIVE` for a write, so
+    reads of the table pass. A lock or statement timeout ends the wait.
+  - MySQL: a session of its own runs `LOCK TABLES`, `WRITE` for a read and
+    `READ` for a write. The statement waits for the metadata lock, as in
+    trial 22. `lock_wait_timeout`, `max_execution_time` (a `SELECT`), or a
+    client timeout ends the wait.
+  - Redis: a blocking command (`BLPOP`, `BRPOP`, `BLMOVE`, `XREAD BLOCK`,
+    `WAIT`) waits for the state, and a list that the capture never read is
+    empty in the seeded Redis too. Any other command waited because Redis
+    did not answer, so the CLI pauses Redis (`CLIENT PAUSE`): only writes
+    when each such command is a write, else all clients. A client command
+    timeout ends the wait.
+  - MongoDB: the server runs with test commands, and the CLI holds a lock
+    with the `sleep` command: a shared lock on the collection when each
+    pending call writes to that one collection, else the global write lock,
+    because a read takes no collection lock. `maxTimeMS` or a client
+    timeout ends the wait.
+  - A Redis pause and a MongoDB lock end by themselves 4 s after the wait.
+    A read that a timeout ended read no row, so it needs no seed. A
+    statement of the other SQL system comes from the recording, which never
+    answers it.
+  - `unsupported`: a pending SQL statement that names no table of the
+    seeded database (a `BEGIN` that waited for a pool connection), and a
+    pending MongoDB command other than `find`, `aggregate`, `count`,
+    `distinct`, `getMore`, `insert`, `update`, `delete`, and
+    `findAndModify`.
 - **Concurrency:** operations that overlapped run at the same time, and
   their database and cache calls run one at a time. The first run uses the
   order of the recorded replies. Each later run corrects the order from the
@@ -1561,11 +1589,17 @@ All limits are explicit and tested at the boundary.
   key.
 - A write from outside the app during the captured history is not recorded,
   so the seeded state can be wrong. Step 3 of "To prove a fix" catches this.
-- A pending Postgres call locks its tables from the start of the target. A
+- A pending SQL call locks its tables from the start of the target. A
   statement of the target before it that uses the same table also waits,
   so a fix that times it out can give `fixed` for an earlier statement.
   Every pending call counts as a wait for a lock, also one that was slow
   for another cause.
+- A pending MySQL call waits for a metadata lock. A wait for a row lock in
+  production replays as that wait, so a fix with only
+  `innodb_lock_wait_timeout` gives `still_fails`, never a false `fixed`.
+- A Redis pause holds every Redis call of the run from the start of the
+  target, also of an operation that overlaps it. A pending MongoDB read
+  holds the global lock, so every MongoDB call of the run waits.
 - A race whose calls give equal results in any order, or that needs more
   than 20 runs to correct, can pass every run. `fixed (seeded)` for a race
   is strong evidence, not proof.

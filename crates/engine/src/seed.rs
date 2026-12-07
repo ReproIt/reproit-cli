@@ -17,6 +17,7 @@ mod keys;
 pub mod mongodb;
 mod mysql;
 mod outage;
+mod pending;
 mod reach;
 mod schema;
 mod write;
@@ -25,6 +26,7 @@ pub use answer::{answer_rows, answerable_read};
 use keys::{KeyIndex, Read};
 pub use mysql::SCHEMA_QUERY as MYSQL_SCHEMA_QUERY;
 pub use outage::server_failure;
+pub use pending::{Holds, MYSQL_HELD, POSTGRES_HELD};
 pub use schema::{Column, SCHEMA_QUERY, Schema, Sequence, Table};
 use schema::{addresses, same_key, unique_keys};
 

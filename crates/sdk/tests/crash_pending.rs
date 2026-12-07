@@ -4,6 +4,10 @@
 //! and the BEGIN are pending, not missing. `fix` gives `still_fails` for the
 //! app that still waits, `fixed (seeded)` for a fix that sets a lock timeout,
 //! and `fixed` for a fix that adds a query timeout. `keep` and `check` pass.
+//! Trial 22 (decision 253): an insert waits for a MySQL table lock, and the
+//! process is killed. Seeded replay holds the insert on a lock of its own, so
+//! `fix --seeded` gives `still_fails (seeded)` for the app that still waits,
+//! and a fix that sets `lock_wait_timeout` gives `fixed (seeded)`.
 //! The email in the path and in the query parameter is in no journal record,
 //! no capture, and no output of `bugs`, `fix`, `keep`, or `check`, also when
 //! a capture holds it raw and replay stops at a call that sends it.
@@ -12,7 +16,9 @@
 //! when `REPROIT_MODE` is set. The CLI binary must be built
 //! (`cargo build -p reproit-cli`). Postgres comes from
 //! `REPROIT_TEST_POSTGRES_URL` (a user that can create a database), else
-//! from Docker. Without both the test is skipped.
+//! from Docker. Without both the test is skipped. MySQL comes from
+//! `REPROIT_TEST_MYSQL_URL` (a user that can create a database), else from
+//! Docker (`mysql:8.4`).
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -25,10 +31,12 @@ use axum::Router;
 use axum::extract::Path as Segment;
 use axum::http::StatusCode;
 use axum::routing::get;
-use reproit::sqlx::{PgPool, PgPoolOptions, query, query_scalar, raw_sql};
+use reproit::sqlx::{
+    MySqlPool, MySqlPoolOptions, PgPool, PgPoolOptions, query, query_scalar, raw_sql,
+};
 use reproit_engine::journal::seal::JournalKey;
 use reproit_record::{Capture, decode_capture};
-use sqlx::{Connection, Executor, PgConnection};
+use sqlx::{Connection, Executor, MySqlConnection, PgConnection};
 
 static SEAL: std::sync::LazyLock<(String, String)> =
     std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
@@ -47,6 +55,9 @@ const MIGRATION: &str = "CREATE TABLE IF NOT EXISTS customers (id int8 PRIMARY K
                          'capture.20@example.invalid') ON CONFLICT DO NOTHING;";
 const SQL: &str = "SELECT id FROM customers WHERE email = $1";
 const BUSY: (StatusCode, &str) = (StatusCode::LOCKED, "busy, try again");
+const MYSQL_MIGRATION: &str = "CREATE TABLE IF NOT EXISTS customers (id BIGINT AUTO_INCREMENT \
+                               PRIMARY KEY, email VARCHAR(100) NOT NULL);";
+const MYSQL_INSERT: &str = "INSERT INTO customers (email) VALUES (?)";
 
 /// Waits for the row. The fix in `fixed` gives up after one second, and the
 /// fix in `lock-timeout` asks Postgres to give up, so a locked table answers
@@ -98,6 +109,45 @@ async fn count(axum::extract::State(pool): axum::extract::State<PgPool>) -> Stri
         .to_string()
 }
 
+async fn postgres_router() -> Router {
+    let url = reproit::env::var("PG_URL").unwrap();
+    let pool = PgPoolOptions::new().max_connections(1);
+    let pool = pool.connect(&url).await.unwrap();
+    raw_sql(MIGRATION).execute(&pool).await.unwrap();
+    Router::new()
+        .route("/customers/by-email/{email}", get(by_email))
+        .route("/customers/count", get(count))
+        .with_state(pool)
+}
+
+/// Trial 22: adds a customer. The fix in `lock-timeout` asks MySQL to give up
+/// waiting for a table lock after one second, so a locked table answers 423.
+async fn add(
+    axum::extract::State(pool): axum::extract::State<MySqlPool>,
+    Segment(email): Segment<String>,
+) -> (StatusCode, String) {
+    let mut connection = pool.acquire().await.unwrap();
+    if Path::new("lock-timeout").exists() {
+        let set = query("SET SESSION lock_wait_timeout = 1");
+        set.execute(&mut *connection).await.unwrap();
+    }
+    let added = query(MYSQL_INSERT).bind(email);
+    match added.execute(&mut *connection).await {
+        Ok(done) => (StatusCode::OK, done.last_insert_id().to_string()),
+        Err(error) if error.to_string().contains("Lock wait timeout") => (BUSY.0, BUSY.1.into()),
+        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    }
+}
+
+async fn mysql_router(url: &str) -> Router {
+    let pool = MySqlPoolOptions::new().max_connections(1);
+    let pool = pool.connect(url).await.unwrap();
+    raw_sql(MYSQL_MIGRATION).execute(&pool).await.unwrap();
+    Router::new()
+        .route("/customers/add/{email}", get(add))
+        .with_state(pool)
+}
+
 #[test]
 #[ignore = "the app process of the crash test"]
 fn app() {
@@ -110,15 +160,12 @@ fn app() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let url = reproit::env::var("PG_URL").unwrap();
-        let pool = PgPoolOptions::new().max_connections(1);
-        let pool = pool.connect(&url).await.unwrap();
-        raw_sql(MIGRATION).execute(&pool).await.unwrap();
-        let router = Router::new()
+        let router = match reproit::env::var("MYSQL_URL") {
+            Ok(url) => mysql_router(&url).await,
+            Err(_) => postgres_router().await,
+        };
+        let router = router
             .route("/health", get(|| async { "ok" }))
-            .route("/customers/by-email/{email}", get(by_email))
-            .route("/customers/count", get(count))
-            .with_state(pool)
             .layer(reproit::Layer::new());
         let port: u16 = reproit::env::var("CRASH_APP_PORT")
             .unwrap()
@@ -298,7 +345,8 @@ fn fetch(port: u16, path: &str) -> String {
     response
 }
 
-fn start_app(dir: &Path, url: &str, port: u16) -> Killed {
+/// `database` is the variable of the database URL (`PG_URL` or `MYSQL_URL`) and its value.
+fn start_app(dir: &Path, database: (&str, &str), port: u16) -> Killed {
     let exe = std::env::current_exe().unwrap();
     let child = Command::new(&exe)
         .args(["--ignored", "--exact", "app", "--nocapture"])
@@ -309,7 +357,7 @@ fn start_app(dir: &Path, url: &str, port: u16) -> Killed {
         .env("REPROIT_JOURNAL_KEY", JOURNAL_KEY)
         .env("REPROIT_JOURNAL_DIR", dir.join("journal"))
         .env("CRASH_APP_PORT", port.to_string())
-        .env("PG_URL", url)
+        .env(database.0, database.1)
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()
@@ -344,7 +392,7 @@ fn journal_text(dir: &Path) -> String {
 /// pool, the app is killed, and the next start makes the captures.
 fn record_crash(dir: &Path, url: &str) -> (Capture, Capture) {
     let port = free_port();
-    let mut app = start_app(dir, url, port);
+    let mut app = start_app(dir, ("PG_URL", url), port);
     assert!(fetch(port, "/health").contains("ok"));
     let mut lock = block_on(PgConnection::connect(url)).unwrap();
     block_on(lock.execute("BEGIN; LOCK TABLE customers IN ACCESS EXCLUSIVE MODE")).unwrap();
@@ -366,7 +414,7 @@ fn record_crash(dir: &Path, url: &str) -> (Capture, Capture) {
     let journal = journal_text(dir);
     assert!(journal.contains(r#""t":"pending""#), "{journal}");
     assert!(!journal.contains(EMAIL), "a journal record holds the email");
-    let _next = start_app(dir, url, free_port());
+    let _next = start_app(dir, ("PG_URL", url), free_port());
     let deadline = Instant::now() + DEADLINE;
     loop {
         let crashes = captures(dir).into_iter().filter(|c| c.crash.is_some());
@@ -438,16 +486,8 @@ fn a_query_pending_at_a_kill_replays_as_the_crash_and_a_timeout_fixes_it() {
         eprintln!("skipped: no REPROIT_TEST_POSTGRES_URL and no Docker");
         return;
     };
-    let project = tempfile::tempdir().unwrap();
+    let project = project();
     let dir = project.path();
-    let exe = std::env::current_exe().unwrap();
-    let start = format!("'{}' --ignored --exact app --nocapture", exe.display());
-    let config = format!(
-        "[app]\nstart = \"{}\"\n\n[sink]\npublic_key = \"{}\"\n",
-        start.replace('\\', "\\\\"),
-        SEAL.0
-    );
-    std::fs::write(dir.join("reproit.toml"), config).unwrap();
     let (crash, count) = record_crash(dir, &url);
     let text = serde_json::to_string(&(&crash, &count)).unwrap();
     assert!(!text.contains(EMAIL), "a capture holds the email: {text}");
@@ -494,6 +534,166 @@ fn a_query_pending_at_a_kill_replays_as_the_crash_and_a_timeout_fixes_it() {
     std::fs::write(dir.join("fixed"), "").unwrap();
     assert_eq!(fix(&id), "fixed");
     reproit(dir, &["fix", &id, "--no-sandbox"]);
+    let (kept, out) = reproit(dir, &["keep", &id, "--no-sandbox"]);
+    assert!(kept, "{out}");
+    for args in [
+        &["check", "--no-sandbox"][..],
+        &["--json", "check", "--no-sandbox"],
+    ] {
+        let (checked, out) = reproit(dir, args);
+        assert!(checked, "{out}");
+    }
+}
+
+/// A MySQL database for the trial 22 test, dropped when the test ends: a new
+/// database on the shared server, or a container.
+enum Mysql {
+    Shared { admin: String, database: String },
+    Container(String),
+}
+
+impl Mysql {
+    fn start() -> Option<(Mysql, String)> {
+        let database = format!("reproit_crash_{}", std::process::id());
+        if let Ok(admin) = std::env::var("REPROIT_TEST_MYSQL_URL") {
+            let create = format!("CREATE DATABASE {database}");
+            block_on(async {
+                let mut connection = MySqlConnection::connect(&admin).await.unwrap();
+                connection.execute(create.as_str()).await.unwrap();
+            });
+            let url = format!("{}/{database}", admin.trim_end_matches('/'));
+            return Some((Mysql::Shared { admin, database }, url));
+        }
+        let mut info = Command::new("docker");
+        info.arg("info").stdout(Stdio::null()).stderr(Stdio::null());
+        if !info.status().is_ok_and(|status| status.success()) {
+            return None;
+        }
+        let name = format!("reproit-crash-pending-mysql-{}", std::process::id());
+        let args = [
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            &name,
+            "-p",
+            "127.0.0.1::3306",
+        ];
+        let env = ["-e", "MYSQL_ALLOW_EMPTY_PASSWORD=yes", "-e"];
+        let image = [&format!("MYSQL_DATABASE={database}"), "mysql:8.4"];
+        let (started, out) = run(Command::new("docker").args(args).args(env).args(image));
+        let server = Mysql::Container(name.clone());
+        assert!(started, "docker run: {out}");
+        let (_, out) = run(Command::new("docker").args(["port", &name, "3306"]));
+        let port = out.lines().next().unwrap().rsplit(':').next().unwrap();
+        let url = format!("mysql://root@127.0.0.1:{}/{database}", port.trim());
+        // The image runs its init scripts on a server with no TCP, then
+        // starts it again. A connection over TCP works only after that.
+        let deadline = Instant::now() + Duration::from_secs(180);
+        while !block_on(async { MySqlConnection::connect(&url).await.is_ok() }) {
+            assert!(Instant::now() < deadline, "mysql did not start");
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        Some((server, url))
+    }
+}
+
+impl Drop for Mysql {
+    fn drop(&mut self) {
+        match self {
+            Mysql::Shared { admin, database } => block_on(async {
+                let mut connection = MySqlConnection::connect(admin).await.unwrap();
+                let drop = format!("DROP DATABASE IF EXISTS {database}");
+                let _ = connection.execute(drop.as_str()).await;
+            }),
+            Mysql::Container(name) => {
+                let _ = run(Command::new("docker").args(["rm", "-f", name]));
+            }
+        }
+    }
+}
+
+/// Records the crash of trial 22: another session locks the table, the
+/// insert waits for the metadata lock, the app is killed, and the next start
+/// makes the capture.
+fn record_mysql_crash(dir: &Path, url: &str) -> Capture {
+    let port = free_port();
+    let mut app = start_app(dir, ("MYSQL_URL", url), port);
+    assert!(fetch(port, "/health").contains("ok"));
+    let mut lock = block_on(MySqlConnection::connect(url)).unwrap();
+    block_on(lock.execute("LOCK TABLES customers WRITE")).unwrap();
+    let _waiting = send(port, &format!("/customers/add/{EMAIL}"));
+    let mut watch = block_on(MySqlConnection::connect(url)).unwrap();
+    let waits = "SELECT count(*) FROM information_schema.processlist \
+                 WHERE state = 'Waiting for table metadata lock'";
+    let deadline = Instant::now() + DEADLINE;
+    while block_on(sqlx::query_scalar::<_, i64>(waits).fetch_one(&mut watch)).unwrap() == 0 {
+        assert!(Instant::now() < deadline, "the insert never waited");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(1_500));
+    app.0.kill().unwrap();
+    app.0.wait().unwrap();
+    block_on(lock.execute("UNLOCK TABLES")).unwrap();
+    let journal = journal_text(dir);
+    assert!(journal.contains(r#""t":"pending""#), "{journal}");
+    assert!(!journal.contains(EMAIL), "a journal record holds the email");
+    let _next = start_app(dir, ("MYSQL_URL", url), free_port());
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        if let Some(crash) = captures(dir).into_iter().find(|c| c.crash.is_some()) {
+            break crash;
+        }
+        assert!(Instant::now() < deadline, "no crash capture");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// A project whose app is this test binary, with its captures sealed to `SEAL`.
+fn project() -> tempfile::TempDir {
+    let project = tempfile::tempdir().unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let start = format!("'{}' --ignored --exact app --nocapture", exe.display());
+    let config = format!(
+        "[app]\nstart = \"{}\"\n\n[sink]\npublic_key = \"{}\"\n",
+        start.replace('\\', "\\\\"),
+        SEAL.0
+    );
+    std::fs::write(project.path().join("reproit.toml"), config).unwrap();
+    project
+}
+
+#[test]
+fn a_mysql_insert_pending_at_a_kill_is_held_in_seeded_replay_and_a_lock_timeout_fixes_it() {
+    let Some((_server, url)) = Mysql::start() else {
+        eprintln!("skipped: no REPROIT_TEST_MYSQL_URL and no Docker");
+        return;
+    };
+    let project = project();
+    let dir = project.path();
+    let crash = record_mysql_crash(dir, &url);
+    let text = serde_json::to_string(&crash).unwrap();
+    assert!(!text.contains(EMAIL), "the capture holds the email: {text}");
+    let (call, waited) = pending(&crash);
+    assert!(waited >= 1_000, "pending for {waited} ms: {call:?}");
+    let insert = call
+        .statement()
+        .is_some_and(|(_, sql, _)| sql == MYSQL_INSERT);
+    assert!(insert, "{call:?}");
+    let id = crash.id.to_string();
+    let fix = || verdict(dir, &["--json", "fix", "--no-sandbox", &id]);
+    // `check --seeded` runs seeded replay of the unchanged app.
+    let seeded = || verdict(dir, &["--json", "check", "--seeded", "--no-sandbox", &id]);
+    assert_eq!(fix(), "still_fails");
+    // Seeded replay is Unix only (decision 97).
+    if cfg!(windows) {
+        assert_eq!(seeded(), "unsupported (seeded)");
+        return;
+    }
+    // The unchanged app waits on the lock of seeded replay until the crash.
+    assert_eq!(seeded(), "still_fails (seeded)");
+    std::fs::write(dir.join("lock-timeout"), "").unwrap();
+    assert_eq!(fix(), "fixed (seeded)");
     let (kept, out) = reproit(dir, &["keep", &id, "--no-sandbox"]);
     assert!(kept, "{out}");
     for args in [

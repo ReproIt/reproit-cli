@@ -34,9 +34,9 @@ pub const ENV_MONGODB_BIN: &str = "REPROIT_SEEDED_MONGODB_BIN";
 /// kernels 6.19 to 7.0.13 (SERVER-121912), such as the Docker Desktop VM of
 /// macOS. MongoDB 7 runs there.
 const IMAGES: [&str; 2] = ["mongo:8", "mongo:7"];
-/// A temporary server needs no diagnostics and little cache.
-const FAST: &str =
-    "--setParameter diagnosticDataCollectionEnabled=false --wiredTigerCacheSizeGB 0.25";
+/// No diagnostics, little cache, and the `sleep` test command (decision 253).
+const FAST: &str = "--setParameter diagnosticDataCollectionEnabled=false --wiredTigerCacheSizeGB \
+                    0.25 --setParameter enableTestCommands=1";
 /// Runs the `mongosh` script on stdin. `$0` is `mongosh` and `$1` the URL.
 const RUN_SCRIPT: &str = "f=$(mktemp) && cat > \"$f\" && \"$0\" --quiet --norc \"$1\" \
                           --file \"$f\"; s=$?; rm -f \"${f:?}\"; exit $s";
@@ -73,7 +73,7 @@ print(EJSON.stringify(schema, { relaxed: false }));
 pub struct Mongo {
     address: Address,
     /// A command that runs a `mongosh` script from stdin against the server.
-    shell: Vec<OsString>,
+    pub(super) shell: Vec<OsString>,
     /// Containers: the tool and the container name.
     container: Option<(String, String)>,
     process: Option<Child>,
@@ -188,7 +188,7 @@ impl Mongo {
         Ok((Relay::start("MongoDB", at, &self.address)?, value))
     }
 
-    fn script(&self, script: &str) -> Result<String, CliError> {
+    pub(super) fn script(&self, script: &str) -> Result<String, CliError> {
         let mut command = Command::new(&self.shell[0]);
         output(command.args(&self.shell[1..]), script, "mongosh")
     }
