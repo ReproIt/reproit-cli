@@ -217,10 +217,15 @@ fn drive_strict(
         }
     };
     let diverged = server.divergence_since(before).map(ReplayEnd::Diverged);
-    let end = Box::new(recording_end(server, capture).or(diverged).unwrap_or(end));
+    let end = recording_end(server, capture).or(diverged).unwrap_or(end);
+    after_prefix(prefix, end)
+}
+
+fn after_prefix(prefix: Vec<Divergence>, end: ReplayEnd) -> ReplayEnd {
     if prefix.is_empty() {
-        return *end;
+        return end;
     }
+    let end = Box::new(end);
     ReplayEnd::AfterPrefixDivergence { prefix, end }
 }
 
@@ -232,9 +237,8 @@ fn pending_wait(capture: &Capture) -> Option<Duration> {
 
 /// After the wait, an app that still waits ends as the recorded crash.
 fn still_waits(capture: &Capture) -> Option<ReplayEnd> {
-    let (wait, crash) = (pending_wait(capture)?, capture.crash.as_ref()?);
+    let (wait, kind) = (pending_wait(capture)?, capture.crash.as_ref()?.kind.clone());
     let detail = format!("after {wait:?} the app still waited for the call that was pending");
-    let kind = crash.kind.clone();
     Some(ReplayEnd::Exited { kind, detail })
 }
 
@@ -299,14 +303,11 @@ fn drive_seeded(
     {
         return end;
     }
-    if let Some(end) = recording_end(server, capture) {
-        return seeded_end(server, capture, end);
-    }
     // A call without a recording decides first, also over an outcome.
-    match (result, target) {
-        (Ok(()), Some(end)) => seeded_end(server, capture, end),
-        (Err(error), _) => crashed(server, 0, &format!("seeded replay: {error}"), log),
-        (Ok(()), None) => crashed(server, 0, "seeded replay: the target gave no outcome", log),
+    match (recording_end(server, capture), result, target) {
+        (Some(end), ..) | (None, Ok(()), Some(end)) => seeded_end(server, capture, end),
+        (None, Err(error), _) => crashed(server, 0, &format!("seeded replay: {error}"), log),
+        _ => crashed(server, 0, "seeded replay: the target gave no outcome", log),
     }
 }
 
@@ -335,11 +336,7 @@ fn seeded_end(server: &ReplayServer, capture: &Capture, end: ReplayEnd) -> Repla
             prefix.push(divergence);
         }
     }
-    if prefix.is_empty() {
-        return end;
-    }
-    let end = Box::new(end);
-    ReplayEnd::AfterPrefixDivergence { prefix, end }
+    after_prefix(prefix, end)
 }
 
 fn outcome(ran: Ran) -> ReplayEnd {
