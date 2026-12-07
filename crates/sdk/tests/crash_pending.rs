@@ -469,18 +469,25 @@ fn a_query_pending_at_a_kill_replays_as_the_crash_and_a_timeout_fixes_it() {
     let fix = |id: &str| verdict(dir, &["--json", "fix", id, "--no-sandbox"]);
     assert_eq!(fix(&id), "still_fails");
     assert_eq!(fix(count.id.as_str()), "still_fails");
-    std::fs::write(dir.join("lock-timeout"), "").unwrap();
-    assert_eq!(fix(&id), "fixed (seeded)");
-    std::fs::remove_file(dir.join("lock-timeout")).unwrap();
-    // A kept check made before decision 241 holds the email raw. With no
-    // pending call, seeded replay stops at the query that sends it, as in
-    // trial 20, and the output masks the email.
-    let old = raw_kept_check(dir, &crash);
-    for args in [&["fix", &old][..], &["--json", "fix", &old], &["check"]] {
-        let (_, out) = reproit(dir, &[args, &["--no-sandbox"]].concat());
-        assert!(out.contains("incomplete"), "{out}");
+    // Seeded replay is Unix only (decision 97). Windows names it.
+    if cfg!(windows) {
+        std::fs::write(dir.join("lock-timeout"), "").unwrap();
+        assert_eq!(fix(&id), "unsupported (seeded)");
+        std::fs::remove_file(dir.join("lock-timeout")).unwrap();
+    } else {
+        std::fs::write(dir.join("lock-timeout"), "").unwrap();
+        assert_eq!(fix(&id), "fixed (seeded)");
+        std::fs::remove_file(dir.join("lock-timeout")).unwrap();
+        // A kept check made before decision 241 holds the email raw. With no
+        // pending call, seeded replay stops at the query that sends it, as in
+        // trial 20, and the output masks the email.
+        let old = raw_kept_check(dir, &crash);
+        for args in [&["fix", &old][..], &["--json", "fix", &old], &["check"]] {
+            let (_, out) = reproit(dir, &[args, &["--no-sandbox"]].concat());
+            assert!(out.contains("incomplete"), "{out}");
+        }
+        std::fs::remove_file(dir.join(format!("reproit/kept/{old}.json"))).unwrap();
     }
-    std::fs::remove_file(dir.join(format!("reproit/kept/{old}.json"))).unwrap();
     std::fs::write(dir.join("fixed"), "").unwrap();
     assert_eq!(fix(&id), "fixed");
     reproit(dir, &["fix", &id, "--no-sandbox"]);
