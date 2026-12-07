@@ -20,6 +20,7 @@ import {
   real,
   recordEffect,
   recordPending,
+  type Started,
   replayLookup,
 } from "../mode.ts";
 
@@ -126,25 +127,24 @@ function replayFired(context: OpContext, delay: number): number | null {
 }
 
 /** In record: records the timer when it fires, then runs the callback. */
-function recorded(context: OpContext, delay: number, callback: () => void): () => void {
+function recorded(context: OpContext, delay: number, started: () => Started | undefined, callback: () => void): () => void {
   return () => {
-    recordEffect(context, timerCall(delay), { ok: { fired: true } });
+    recordEffect(context, timerCall(delay), { ok: { fired: true } }, started());
     callback();
   };
 }
 
 type Callback = (...args: unknown[]) => void;
 
-/** Record mode: the operation and the delay of each timer that waits, so a
- * clear ends its pending record (decision 240). */
-const waiting = new WeakMap<object, { context: OpContext; delay: number }>();
+/** Record mode: the start of each timer that waits, so a clear ends it
+ * (decision 240). */
+const waiting = new WeakMap<object, Started | undefined>();
 
-/** Ends the pending record of a recorded timer that is cleared. */
+/** Ends a recorded timer that is cleared. */
 function cleared(timer: unknown): void {
-  const known = typeof timer === "object" && timer !== null ? waiting.get(timer) : undefined;
-  if (!known) return;
-  waiting.delete(timer as object);
-  journalCleared(known.context, timerCall(known.delay));
+  if (typeof timer !== "object" || timer === null || !waiting.has(timer)) return;
+  journalCleared(waiting.get(timer));
+  waiting.delete(timer);
 }
 
 /** The operation a new timer belongs to, or undefined for a plain timer. */
@@ -158,15 +158,15 @@ function hookedSetTimeout(callback: Callback, delay = 0, ...args: unknown[]): un
   const context = timerContext(callback);
   if (!context) return real.setTimeout(callback, delay, ...args);
   if (currentMode() === "record") {
-    recordPending(context, timerCall(delay));
+    const started = recordPending(context, timerCall(delay));
     const timer: NodeJS.Timeout = real.setTimeout(
-      recorded(context, delay, () => {
+      recorded(context, delay, () => started, () => {
         waiting.delete(timer);
         callback(...args);
       }),
       delay,
     );
-    waiting.set(timer, { context, delay });
+    waiting.set(timer, started);
     return timer;
   }
   const timer = new VirtualTimer();
@@ -180,16 +180,16 @@ function hookedSetInterval(callback: Callback, delay = 0, ...args: unknown[]): u
   if (!context) return realSetInterval(callback, delay, ...args);
   if (currentMode() === "record") {
     // Each tick waits for the next one, so a crash leaves the next one pending.
-    const next = (): void => recordPending(context, timerCall(delay));
-    next();
+    let started = recordPending(context, timerCall(delay));
     const timer = realSetInterval(
-      recorded(context, delay, () => {
-        next();
+      recorded(context, delay, () => started, () => {
+        started = recordPending(context, timerCall(delay));
+        waiting.set(timer, started);
         callback(...args);
       }),
       delay,
     );
-    waiting.set(timer, { context, delay });
+    waiting.set(timer, started);
     return timer;
   }
   const timer = new VirtualTimer();

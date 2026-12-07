@@ -31,8 +31,11 @@ impl Redactor {
         let journaled = self.journaled.read().ok()?;
         let (hits, people) = journaled.scan(json);
         // Personal data has no fixed pattern to substitute: only a parse finds
-        // it, so `substitute` never sees a record that holds some.
-        let parse = force || people || journaled.unscannable(json) || pii::has_any(json);
+        // it, unless each piece is a known secret that a hit covers.
+        let parse = force
+            || people
+            || journaled.unscannable(json)
+            || (pii::has_any(json) && !journaled.known_pii(json, &hits));
         if hits.is_empty() && !parse {
             return Some(Cow::Borrowed(json));
         }
@@ -251,6 +254,32 @@ impl Journaled {
         };
         let (hits, people) = self.scan(&body);
         people || !hits.is_empty() || memchr::memchr(b'\\', &body).is_some() || pii::has_any(&body)
+    }
+
+    /// True when each piece of personal data in `json` is a known secret that
+    /// a hit covers outside SQL text, so `substitute` masks it as a parse
+    /// would. A request body's email (`$.email`) is then known in the later
+    /// records of its request, which need no parse (decision 246).
+    fn known_pii(&self, json: &[u8], hits: &[Hit<'_>]) -> bool {
+        let Ok(text) = std::str::from_utf8(json) else {
+            return false;
+        };
+        let sql = string_span(json, br#""sql":"#);
+        let covered = |span: &std::ops::Range<usize>| {
+            hits.iter().any(|&(at, pattern, found)| {
+                let known = |text: &String| self.secrets.get(text).is_some_and(|k| !k.env_only);
+                at == span.start
+                    && pattern.len() == span.len()
+                    && matches!(found, Found::Secret(t) if known(t))
+            })
+        };
+        let found = pii::find(text);
+        !pii::url_coded(json)
+            && !found.is_empty()
+            && found.iter().all(|f| {
+                !sql.is_some_and(|(start, end)| (start..end).contains(&f.span.start))
+                    && covered(&f.span)
+            })
     }
 
     /// The rule hits in `bytes`, and true when a bare name there can be a

@@ -352,11 +352,11 @@ function hookedPoolConnect(realConnect: Query): Query {
  * statement is pending from the start of that wait (decision 240). */
 function hookedPoolQuery(realQuery: Query): Query {
   return function query(this: unknown, ...args: unknown[]): unknown {
-    const call = (): Call | null => {
+    const builder = (): (() => Call) | null => {
       const parsed = queryArguments(args);
-      return parsed ? queryCall(parsed.config) : null;
+      return parsed ? () => queryCall(parsed.config) : null;
     };
-    return waitForPool(call, () => realQuery.apply(this, args));
+    return waitForPool(builder, () => realQuery.apply(this, args));
   };
 }
 

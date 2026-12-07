@@ -5787,3 +5787,47 @@ for each.
     - **Size.** Core +13 lines.
     - **Where.** `crates/engine/src/redact/journal.rs` (`scan`,
       `on_person_table`).
+246. **A pending record is written only for a call that still waits at the
+    alive tick.** Decision 240 journaled a pending record, redacted, before
+    each database, HTTP, cache, and timer call. That doubled the journal
+    work of each call. With the masking of test-domain emails (decision
+    241), the Node.js CPU gate failed: 152 to 170 us added per request
+    against 150, and 160 us at `2d4a60c` in this work. In Rust it added
+    about 10 us per request.
+    - **The registry.** A call that starts goes into a registry of calls in
+      flight: its operation, the call, and the start time. It leaves when
+      its result comes. In Rust the ticket leaves in a drop guard, so a
+      future that the app drops leaves it too. The disk thread writes the
+      alive time every 100 ms (decision 240), and at the same tick it writes
+      the pending record, with the start time, of each call that is still
+      in flight and has none yet. The Node.js SDK has the same registry and
+      an unref'd 100 ms interval. A pool hook gives a builder, so a pool
+      statement that gets a client before a tick never builds its call
+      twice. At most 4,096 calls are in flight. A call beyond that gets no
+      pending record.
+    - **The crash rule does not change.** A call that waits at the crash for
+      longer than one tick has its pending record, with its start time, so
+      the capture holds what decision 240 gives. The lock of the registry
+      orders a pending record before the effect record of its call.
+    - **Known limit.** A kill less than one tick (100 ms) after a call
+      starts leaves that call out of the capture, as before decision 240.
+      Also, a Rust call that the app drops after its pending record was
+      written stays pending, as in decision 240.
+    - **Known emails.** A journal record whose personal data is all known
+      secrets, each found by a hit outside SQL text and not URL-coded, is
+      now replaced in the bytes with no parse. The mask is the one a parse
+      gives. The gate app sends one of eight `buyerN@example.test` emails
+      in each request. Since decision 241 its cache record (`SET
+      bench:last:EMAIL`) was parsed every time. The record costs 1.3 us
+      with no parse and 4.7 us parsed (Mac).
+    - **Cost.** Mac micro benchmark (release, 200,000 calls): a call into
+      the registry and out costs 0.30 us for a query and 0.12 us for a
+      timer, against 6.6 and 0.3 us for the pending record of decision 240.
+    - **Node.js CPU gate** (the DGX, Node.js v24.11.1, 10 rounds of 4,000
+      requests, runs in turn): 160 us at `2d4a60c`. 155 us with the
+      registry only. 147 us with the known emails too. 150 and 148 us with
+      the pool builders as well (`e00f82e`). The gate of 150 us passes, with
+      little margin. `8d980c1`, before decision 240, gave 130 to 145 us.
+      The rest of the difference is not measured. A likely part is the
+      masking of the gate's test-domain email in each capture (decision
+      241), which a real email always cost.

@@ -556,3 +556,43 @@ fn secrets_with_one_start_spread_over_buckets_and_are_found() {
     patterns.remove(&texts[7]);
     assert_eq!(hits(&texts[7], &patterns), []);
 }
+
+/// Decision 246: a record whose only personal data is an email that an
+/// earlier record taught the journal needs no parse, and gets the mask that
+/// a parse gives. An email in SQL text, or one not known, still parses.
+#[test]
+fn a_known_email_is_substituted_as_a_parse_masks_it() {
+    let redactor = redactor();
+    let email = "buyer7@example.test";
+    let begin = json!({"t": "begin", "id": "h1", "name": "POST /checkout", "parent": null,
+        "input": {"kind": "job", "input": {"message": {"email": email}}}});
+    redactor
+        .journal(begin.to_string().as_bytes(), false)
+        .unwrap();
+    let insert = effect(
+        "database",
+        json!({"sql": "INSERT INTO orders (email) VALUES ($1)", "params": [email]}),
+        json!({"ok": {"rows_affected": 1}}),
+    );
+    let quick = redactor.journal(insert.as_bytes(), false).unwrap();
+    let parsed = redactor.journal(insert.as_bytes(), true).unwrap();
+    let mask = |out: &[u8]| -> Value { serde_json::from_slice(out).unwrap() };
+    assert_eq!(
+        mask(&quick)["call"]["call"]["params"],
+        mask(&parsed)["call"]["call"]["params"]
+    );
+    assert!(!String::from_utf8_lossy(&quick).contains(email));
+    let journaled = redactor.journaled.read().unwrap();
+    let (hits, _) = journaled.scan(insert.as_bytes());
+    assert!(journaled.known_pii(insert.as_bytes(), &hits));
+    let in_sql = effect(
+        "database",
+        json!({"sql": format!("SELECT '{email}'"), "params": []}),
+        json!({}),
+    );
+    let (hits, _) = journaled.scan(in_sql.as_bytes());
+    assert!(!journaled.known_pii(in_sql.as_bytes(), &hits));
+    let other = insert.replace("buyer7", "buyer8");
+    let (hits, _) = journaled.scan(other.as_bytes());
+    assert!(!journaled.known_pii(other.as_bytes(), &hits));
+}

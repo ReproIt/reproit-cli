@@ -22,6 +22,7 @@ import {
   recordEffect,
   recordPending,
   replayLookup,
+  type Started,
   suppressed,
 } from "../mode.ts";
 import { armTimeout } from "./time.ts";
@@ -150,13 +151,13 @@ async function hookedFetch(input: string | URL | Request, init?: RequestInit): P
     }
   }
   if (!context || context.suppressed) return send();
-  recordPending(context, call);
+  const started = recordPending(context, call);
   try {
     const response = await suppressed(context, send);
     const buffer = await response.arrayBuffer();
     const headers = sortedHeaders(response.headers);
     const recorded = recordResponse(response.status, headers, new Uint8Array(buffer));
-    recordEffect(context, call, { ok: recorded });
+    recordEffect(context, call, { ok: recorded }, started);
     // Pairs and an ArrayBuffer copy faster than a `Headers` and a view.
     return new Response(NULL_BODY_STATUS.has(response.status) ? null : buffer, {
       status: response.status,
@@ -164,7 +165,7 @@ async function hookedFetch(input: string | URL | Request, init?: RequestInit): P
       headers,
     });
   } catch (error) {
-    recordEffect(context, call, { error: errorJson(error) });
+    recordEffect(context, call, { error: errorJson(error) }, started);
     throw error;
   }
 }
@@ -213,6 +214,7 @@ function recordedRequest(real: RequestFunction, defaultProtocol: string, args: u
   const { options } = requestArguments(args);
   const request = suppressed(context, () => (real as (...a: unknown[]) => http.ClientRequest)(...args));
   const sent: Buffer[] = [];
+  let started: Started | undefined;
   const write = request.write.bind(request) as (...a: unknown[]) => boolean;
   const end = request.end.bind(request) as (...a: unknown[]) => http.ClientRequest;
   request.write = ((chunk: unknown, encoding?: unknown, cb?: unknown) => {
@@ -221,7 +223,7 @@ function recordedRequest(real: RequestFunction, defaultProtocol: string, args: u
   }) as typeof request.write;
   request.end = ((chunk?: unknown, encoding?: unknown, cb?: unknown) => {
     if (chunk && typeof chunk !== "function") sent.push(chunkBytes(chunk, encoding));
-    recordPending(context, callOf());
+    started = recordPending(context, callOf());
     return end(chunk, encoding, cb);
   }) as typeof request.end;
   const callOf = (): Call =>
@@ -234,13 +236,13 @@ function recordedRequest(real: RequestFunction, defaultProtocol: string, args: u
       if (event === "end") {
         const headers = sortedHeaders(Object.entries(response.headers));
         const recorded = recordResponse(response.statusCode ?? 0, headers, Buffer.concat(received));
-        recordEffect(context, callOf(), { ok: recorded });
+        recordEffect(context, callOf(), { ok: recorded }, started);
       }
       return emit(event, ...rest);
     }) as typeof response.emit;
   });
   request.prependListener("error", (error: Error) => {
-    recordEffect(context, callOf(), { error: errorJson(error) });
+    recordEffect(context, callOf(), { error: errorJson(error) }, started);
   });
   return request;
 }

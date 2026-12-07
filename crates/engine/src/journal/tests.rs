@@ -675,3 +675,47 @@ fn a_call_with_no_result_at_the_crash_is_pending() {
     assert_eq!(captures[0].pending_wait_ms(), Some(waited));
     assert!(incomplete(&captures[0]).is_none());
 }
+
+/// Decision 246: a call that ends before the tick gets no pending record,
+/// and a call that still waits at the tick gets one with its start time.
+#[test]
+fn only_a_call_in_flight_at_the_tick_gets_a_pending_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut recorder = recorder(&dir.path().join("r"));
+    recorder.journal_spec = Some((dir.path().join("journal"), meta(), 16 << 20, key()));
+    recorder.open_journal(None);
+    recorder.begin(id("startup"), "startup".into(), None, Input::Startup {});
+    recorder.end(&id("startup"), Outcome::new(200, vec![], Body::Empty, None));
+    let input = http_input("GET", "/x", Value::Null);
+    recorder.begin(id("h1"), "GET /x".into(), None, input);
+    let query = |n: u64| Call::Database {
+        system: reproit_record::System::Postgres,
+        sql: format!("SELECT {n}"),
+        params: vec![],
+    };
+    let fast = recorder.pending(&id("h1"), &query(1)).unwrap();
+    recorder.settled(fast);
+    recorder.effect(&id("h1"), query(1), json!({"ok": {"rows": []}}));
+    let clock = Call::Clock {
+        source: "wall".into(),
+    };
+    assert_eq!(
+        recorder.pending(&id("h1"), &clock),
+        None,
+        "a clock read never waits"
+    );
+    let slow = recorder.pending(&id("h1"), &query(2)).unwrap();
+    // Two ticks write one record.
+    recorder.write_pending();
+    recorder.write_pending();
+    let view = recorder.journal().unwrap().view().unwrap().to_vec();
+    let recovered = read(&view, Some(&key())).unwrap();
+    let captures = crash_captures(recovered, CrashSource::Crashed, None, None, &recorder);
+    let effects = &captures[0].target.effects;
+    assert_eq!(effects.len(), 2, "{effects:?}");
+    assert_eq!((&effects[0].call, effects[0].pending_ms), (&query(1), None));
+    assert_eq!(effects[1].call, query(2));
+    assert!(effects[1].pending_ms.is_some());
+    recorder.settled(slow);
+    assert!(recorder.in_flight.lock().unwrap().calls.is_empty());
+}
