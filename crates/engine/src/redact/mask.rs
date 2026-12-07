@@ -3,12 +3,14 @@
 //! a parseable hash), so input validation in the replayed app still passes.
 
 use std::borrow::Cow;
+use std::io::Read as _;
+use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use hmac::Mac;
 use reproit_record::digest;
-use reproit_record::limits::REDACT_KEY_MIN_BYTES;
+use reproit_record::limits::{REDACT_KEY_FILE_MAX_BYTES, REDACT_KEY_MIN_BYTES};
 use sha2::Sha256;
 
 use super::{Redactor, pii};
@@ -34,15 +36,52 @@ pub fn mask_hex(text: &str) -> Option<&str> {
         .filter(|hex| hex.len() == MASK_HEX_CHARS && hex.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
+pub const REDACT_KEY: &str = "REPROIT_REDACT_KEY";
+pub const REDACT_KEY_FILE: &str = "REPROIT_REDACT_KEY_FILE";
+
 /// `REPROIT_REDACT_KEY`, the secret of the deployment that makes masks
-/// stable across processes, as the HMAC key (its SHA-256). It never comes
-/// from configuration, so a mask cannot be made again from the repository.
-/// The error says what is wrong with the key.
+/// stable across processes, as the HMAC key (its SHA-256). Or the content of
+/// the file that `REPROIT_REDACT_KEY_FILE` names, such as a mounted Docker or
+/// Kubernetes secret, so the key need not be in the environment (decision
+/// 250). It never comes from configuration, so a mask cannot be made again
+/// from the repository. The error says what is wrong with the key.
 pub fn deployment_key() -> Result<[u8; 32], String> {
-    match std::env::var_os("REPROIT_REDACT_KEY") {
-        Some(key) => checked_key(&key.into_encoded_bytes()),
-        None => Err("REPROIT_REDACT_KEY is not set".into()),
+    let file = std::env::var_os(REDACT_KEY_FILE);
+    match (std::env::var_os(REDACT_KEY), file) {
+        // Two keys could differ, and a wrong key makes masks that no
+        // `remove --subject` finds, so neither one wins.
+        (Some(_), Some(_)) => Err(format!("{REDACT_KEY} and {REDACT_KEY_FILE} are both set")),
+        (Some(key), None) => checked(REDACT_KEY, &key.into_encoded_bytes()),
+        (None, Some(path)) => file_key(Path::new(&path)),
+        (None, None) => Err(format!("{REDACT_KEY} is not set")),
     }
+}
+
+/// The key in the file at `path`, without the line ends at its end, so a
+/// file made with `echo` gives the same key as one with no line end. At most
+/// `REDACT_KEY_FILE_MAX_BYTES`.
+fn file_key(path: &Path) -> Result<[u8; 32], String> {
+    if path.as_os_str().is_empty() {
+        return Err(format!("{REDACT_KEY_FILE} is empty"));
+    }
+    let name = format!("{REDACT_KEY_FILE} {}", path.display());
+    let mut bytes = Vec::new();
+    let file = std::fs::File::open(path);
+    let read = file.and_then(|f| {
+        f.take(REDACT_KEY_FILE_MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+    });
+    read.map_err(|e| format!("cannot read {name}: {e}"))?;
+    if bytes.len() as u64 > REDACT_KEY_FILE_MAX_BYTES {
+        return Err(format!(
+            "{name} has more than {REDACT_KEY_FILE_MAX_BYTES} bytes"
+        ));
+    }
+    let end = bytes
+        .iter()
+        .rposition(|b| !b"\r\n".contains(b))
+        .map_or(0, |at| at + 1);
+    checked(&name, &bytes[..end])
 }
 
 /// The deployment key of record mode, which stays off without it (decision
@@ -51,16 +90,22 @@ pub fn record_key() -> Result<[u8; 32], String> {
     deployment_key().map_err(|problem| {
         format!(
             "{problem}. Set it to a random secret of {REDACT_KEY_MIN_BYTES} or more bytes, \
-             for example from `openssl rand -hex 32`"
+             for example from `openssl rand -hex 32`, or set {REDACT_KEY_FILE} to the mask \
+             key file of `reproit init`"
         )
     })
 }
 
 pub fn checked_key(key: &[u8]) -> Result<[u8; 32], String> {
+    checked(REDACT_KEY, key)
+}
+
+/// `name` says where the key came from, never the key.
+fn checked(name: &str, key: &[u8]) -> Result<[u8; 32], String> {
     match key.len() {
-        0 => Err("REPROIT_REDACT_KEY is empty".into()),
+        0 => Err(format!("{name} is empty")),
         has if has < REDACT_KEY_MIN_BYTES => Err(format!(
-            "REPROIT_REDACT_KEY has {has} bytes, below {REDACT_KEY_MIN_BYTES}"
+            "{name} has {has} bytes, below {REDACT_KEY_MIN_BYTES}"
         )),
         _ => Ok(<Sha256 as sha2::Digest>::digest(key).into()),
     }
@@ -277,6 +322,48 @@ mod tests {
         assert!(checked_key(&[1; REDACT_KEY_MIN_BYTES]).is_ok());
         // Only emails are normalized: other values keep their case.
         assert_ne!(one.mask("ABC-123"), one.mask("abc-123"));
+    }
+
+    /// Decision 250: the key file gives the key of the same bytes in
+    /// `REPROIT_REDACT_KEY`, and is checked as strictly. Each error names the
+    /// file and never holds its content.
+    #[test]
+    fn a_key_file_gives_the_same_key_and_is_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = "0123456789abcdef0123456789abcdef";
+        let file = |name: &str, text: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        for text in [key.to_owned(), format!("{key}\n"), format!("{key}\r\n\n")] {
+            let path = file("key", text.as_bytes());
+            assert_eq!(file_key(&path), checked_key(key.as_bytes()));
+        }
+        let name = |path: &Path| format!("REPROIT_REDACT_KEY_FILE {}", path.display());
+        let short = file("short", &[b'k'; REDACT_KEY_MIN_BYTES - 1]);
+        let empty = file("empty", b"\n");
+        let max = usize::try_from(REDACT_KEY_FILE_MAX_BYTES).unwrap();
+        let large = file("large", &vec![b'k'; max + 1]);
+        assert!(file_key(&file("max", &vec![b'k'; max])).is_ok());
+        let missing = dir.path().join("missing");
+        let cases = [
+            (
+                short.clone(),
+                format!("{} has 31 bytes, below 32", name(&short)),
+            ),
+            (empty.clone(), format!("{} is empty", name(&empty))),
+            (
+                large.clone(),
+                format!("{} has more than 4096 bytes", name(&large)),
+            ),
+            ("".into(), "REPROIT_REDACT_KEY_FILE is empty".into()),
+        ];
+        for (path, error) in cases {
+            assert_eq!(file_key(&path).unwrap_err(), error);
+        }
+        let error = file_key(&missing).unwrap_err();
+        assert!(error.starts_with(&format!("cannot read {}: ", name(&missing))));
     }
 
     #[test]

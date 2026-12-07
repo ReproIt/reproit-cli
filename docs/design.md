@@ -662,7 +662,8 @@ keep_bodies = ["POST /files"]
 
 - A mask keeps the shape of its value (`redacted-<hex>`, an email form, a
   URL form), so the app still parses it in replay.
-- A mask is HMAC-SHA256 with a key derived from `REPROIT_REDACT_KEY`. The
+- A mask is HMAC-SHA256 with a key derived from `REPROIT_REDACT_KEY`, or
+  from the file that `REPROIT_REDACT_KEY_FILE` names (decision 250). The
   same value gives the same mask in every process of a deployment, so
   matching and person deletion work. An email is trimmed and lowercased
   first. With no key, an empty key, or one under 32 bytes, `record` mode
@@ -727,7 +728,27 @@ keep_bodies = ["POST /files"]
   changes `reproit.toml`, and then removes the old file. The old keys come
   from the old key file, or from `REPROIT_PRIVATE_KEY` for a project from
   before key files. Remove an old key when its captures expire. Rotation
-  does not change `REPROIT_REDACT_KEY`.
+  does not change the mask key. Its file moves to the name of the new key
+  file.
+- Mask key custody (decision 250): `init` never prints the mask key. It
+  writes it beside the private key file, as `<same name>.redact-key`, with
+  the same folder and file rules and no line end. `init` prints the path,
+  the commands that copy the file into a secret store (`gh secret set`,
+  `kubectl create secret generic --from-file`, `docker secret create`), and
+  last the line `REPROIT_REDACT_KEY_FILE=<path>`, which a script can
+  export. A second run finds the file through `[sink] public_key` and
+  prints the line again. `--json` gives the path as `redact_key_file`.
+- The engine reads `REPROIT_REDACT_KEY`, or the file that
+  `REPROIT_REDACT_KEY_FILE` names, such as a mounted Docker or Kubernetes
+  secret. Line ends at the end of the file are not part of the key. The file
+  has the checks of the variable (32 or more bytes) and at most 4,096 bytes.
+  Both variables set is an error, because two keys can differ. Each error
+  is one line that names the variable or the path, never the key. The CLI
+  does not look for the mask key file by itself: `remove --subject` must use
+  the key that the app records with.
+- Output never shows a credential that a user puts in `reproit.toml` or a
+  manifest by mistake. A sink URL is shown with no user info and no query,
+  and a TOML error names the line number and its bare key, never the line.
 - The journal is sealed at rest with a key for each process. Each record
   keeps only its kind, its operation token, and its subject masks in clear.
   The header also holds the journal key sealed to `public_key`, so a crash
@@ -879,7 +900,7 @@ The app runs on when it cannot capture, so a health endpoint needs its own
 signal (decision 242). `reproit::capturing()` and `reproit.capturing()` are
 true only when the process makes captures now:
 
-- record mode is on, so `REPROIT_REDACT_KEY` and the revision are valid,
+- record mode is on, so the mask key and the revision are valid,
 - `[sink] public_key` is set, so a capture can be sealed,
 - the journal is open, so a crash gives a capture,
 - and the disk is not stopped (see "Disk full").
@@ -980,6 +1001,7 @@ Environment variables:
 | Variable | Where | Use |
 |---|---|---|
 | `REPROIT_REDACT_KEY` | Server | Stable masks for a deployment |
+| `REPROIT_REDACT_KEY_FILE` | Server, developer | A file that holds the mask key, in place of `REPROIT_REDACT_KEY` |
 | `REPROIT_PRIVATE_KEY` | CI, developer | Opens sealed captures. Without it, the CLI reads the key file |
 | `REPROIT_REVISION` | Build or server | The revision, when the build does not embed it |
 | `REPROIT_MODE` | Server | `off` turns the SDK off |
@@ -1311,8 +1333,9 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
   prints the line to add.
 - **Keys:** `init` makes the seal key pair and writes the public key. It
   writes the private key to a new key file and prints its path, never the
-  key, and prints a new `REPROIT_REDACT_KEY` once. `--json` gives the path
-  as `key_file`. Run again, it changes no key and no file, exits 0, and says
+  key, and writes a new mask key to the mask key file and prints its path,
+  never the key. `--json` gives the paths as `key_file` and
+  `redact_key_file`. Run again, it changes no key and no file, exits 0, and says
   that the key file of the first run holds the private key, and that
   `--rotate-key` makes a new pair.
 - **Sink test:** `init` takes the sink from `--sink`, or asks on a terminal.
@@ -1329,7 +1352,8 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
   versions (a warning), or not hooked. It lists up to 50 file reads in the
   app source, which replay does not record. It exits 1 when a dependency that
   does I/O is not hooked or a sink step fails. `--check` also exits 1 when
-  `REPROIT_REDACT_KEY` in its environment is not valid, with the reason of
+  the mask key in its environment (`REPROIT_REDACT_KEY` or
+  `REPROIT_REDACT_KEY_FILE`) is missing or not valid, with the reason of
   the SDK log. It exits 2 when it cannot read the lockfile (pnpm, yarn,
   bun, and npm v1 lockfiles).
 
@@ -1439,6 +1463,7 @@ All limits are explicit and tested at the boundary.
 | Subjects per capture | 4,096 |
 | Captures one `remove --subject` deletes | 100,000 |
 | `REPROIT_REDACT_KEY` length | 32 bytes or more |
+| `REPROIT_REDACT_KEY_FILE` size | 4,096 bytes |
 | Keys in `REPROIT_PRIVATE_KEY` | 16 |
 | Capture retention, also for `subjects/` | 30 days default, 365 at most |
 | Expired captures and index objects deleted from a `dir` sink at one start | 10,000 |

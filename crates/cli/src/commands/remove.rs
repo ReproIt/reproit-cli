@@ -24,8 +24,8 @@ pub struct Args {
     #[arg(long)]
     pub reason: Option<String>,
     /// Remove every capture and kept check that holds this value, for
-    /// example an email. Needs `REPROIT_REDACT_KEY`, the key the app records
-    /// with.
+    /// example an email. Needs the key the app records with, in
+    /// `REPROIT_REDACT_KEY` or in the file that `REPROIT_REDACT_KEY_FILE` names.
     #[arg(long)]
     pub subject: Option<String>,
     /// With --subject: only list what would be removed.
@@ -53,7 +53,10 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
     if let Some(subject) = &args.subject {
         let key = deployment_key().map_err(|problem| {
-            CliError::Usage(format!("{problem}: set it to the key the app records with"))
+            let how = "set REPROIT_REDACT_KEY_FILE to the mask key file of the app";
+            CliError::Usage(format!(
+                "{problem}: {how}, or REPROIT_REDACT_KEY to the key"
+            ))
         })?;
         let redactor = Redactor::with_key(project.config.redact.clone(), Some(key));
         let (dry_run, limit, keys) = (args.dry_run, SUBJECT_CAPTURES, &mut Keys::of(&project));

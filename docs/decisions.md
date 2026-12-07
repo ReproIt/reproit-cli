@@ -5945,7 +5945,6 @@ for each.
       and error texts (personal data in a driver error). No rule became redundant: a plain value
       (`Ann`, a card number) still needs the person, bare name, and card
       rules, and their masks are subjects.
-
 245. **A size pass after the trial 20 fixes (core still over).** The merge
     of decisions 240 to 243 put core at 21,410 lines of 21,000. Four
     parallel passes, one for each part of the CLI and the engine, looked
@@ -6117,3 +6116,74 @@ for each.
       `keep_replaces_inside_a_typed_value_and_the_scrub_does_not` in
       `scrub.rs` holds the `keep` replace. Rust has no
       millisecond form, so it needs no end to end test of its own.
+250. **`init` writes the mask key to a file and never prints it (trial 23).**
+    In trial 23 `reproit init` printed `REPROIT_REDACT_KEY=<value>`, and the
+    README quickstart kept it in `init.log`. A shell or CI log then holds
+    the server secret. The trial counted it as a blocker. The mask key now
+    has the custody of the seal private key (decision 236).
+    - **Rule.** No `init` command prints the mask key, in text or in
+      `--json`. `--json` has no `server_secret` now. It gives the path as
+      `redact_key_file`.
+    - **File.** `init` writes the key beside the new private key file, with
+      the same name and the extension `.redact-key`. So the folder, the mode
+      0600 and 0700 on Unix, the protected DACL on Windows, `create_new`,
+      and the removal after a failed write are the ones of decision 236. The
+      file holds the 64 hex digits with no line end, so `gh secret set` and
+      a mounted secret get the same bytes. When the mask key write fails,
+      `init` removes the new private key file too, before `reproit.toml`
+      names its public key. The name never ends in `-<hash>.key`, so the
+      private key search never takes it.
+    - **Output.** `init` prints the path, the commands that copy the file
+      into a secret store (`gh secret set REPROIT_REDACT_KEY < '<path>'`,
+      `kubectl create secret generic reproit --from-file=redact-key='<path>'`,
+      `docker secret create reproit_redact_key '<path>'`), and last the line
+      `REPROIT_REDACT_KEY_FILE=<path>`. A script exports that line in place
+      of the old `REPROIT_REDACT_KEY=` line. A second run finds the file
+      through `[sink] public_key` and prints the same line, so the README
+      uses `tee init.log` and no longer `tee -a`.
+    - **Rotation.** `--rotate-key` does not change the mask key. It moves the
+      mask key file to the name of the new key file before it removes the
+      old key file, and prints the new path. `--json` gives it as
+      `redact_key_file`.
+    - **`REPROIT_REDACT_KEY_FILE`.** The engine, so both SDKs and the CLI,
+      reads the key from this file when `REPROIT_REDACT_KEY` is not set.
+      Docker and Kubernetes mount secrets as files, and a file keeps the key
+      out of the environment of the process and of `docker inspect`. Line
+      ends at the end of the file are not part of the key, so a file made
+      with `echo` gives the key of the same bytes in the variable. The file
+      has the checks of the variable: empty and fewer than 32 bytes fail,
+      and record mode stays off. It may hold at most 4,096 bytes. A file
+      that cannot be read fails. Both variables set fails, because two keys
+      can differ, and masks of a wrong key are never found by `remove
+      --subject`. Each error is one line that names the variable or the
+      path, never the key.
+    - **No search by the CLI.** `remove --subject` and `init --check` read
+      only the two variables. They do not look in the key folder: the key
+      must be the one the app records with, and `init --check` checks the
+      environment of the server. `init --check` still fails when neither
+      variable is set.
+    - **Other secret output.** An audit of the CLI output found no other
+      place that prints a key, the journal key, or a sink credential. The
+      `keep` list of stored fields shows only values that passed the
+      secret scan, and environment values with a secret name or a URL
+      password are masked at record time. It found three echoes of text
+      that a user writes in `reproit.toml`: a TOML error quotes the line
+      (also for `Cargo.toml` and `Cargo.lock` in `init --check`), a sink URL
+      that is not valid is quoted, and `init --sink` quotes the URL that the
+      file sets. A user can put a credential there by mistake
+      (`s3://KEY:SECRET@bucket`, an Azure SAS query, `secret_access_key =`).
+      A TOML error now names the line number, the key of the line when it
+      is a bare key, and the message, never the line. A sink URL is shown
+      with `***` for the user info and the query.
+    - **Known limits.** The tail of the app log in a replay error, and the
+      error output of `[seeded] migrate`, are the app's own output. They
+      get the personal data mask of decision 241 and no credential mask. A
+      serde type error can quote a value of the wrong type.
+    - **Tests.** The engine test reads keys from files with and without line
+      ends, and checks each error. The CLI tests check that no `init`,
+      `init --check`, or `init --rotate-key` run, in text or JSON, prints a
+      private key or the mask key, and that a credential in `reproit.toml`
+      shows in no error of `init --check`, `init --sink`, or `bugs`. The
+      subject test records with `REPROIT_REDACT_KEY_FILE` and removes with
+      `REPROIT_REDACT_KEY`, so both give the same masks. A TypeScript test
+      records with the file.

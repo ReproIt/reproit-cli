@@ -80,8 +80,13 @@ fn login_request(field: &str, value: &str, fail: bool) -> String {
 /// ends cleanly, so the upload queue drains into the sink. Each login
 /// uploads a capture, and the next login waits for it: the response can
 /// reach the client before the operation ends, and only an ended operation
-/// is in the prefix.
+/// is in the prefix. The app reads the key from a file with a line end
+/// (decision 250), and `remove` from `REPROIT_REDACT_KEY`: both give the
+/// same masks.
 fn record(dir: &Path, logins: &[(&str, &str, bool)]) {
+    // Outside `dir`, which the test searches for the key.
+    let key_file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(key_file.path(), format!("{KEY}\n")).unwrap();
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -96,7 +101,8 @@ fn record(dir: &Path, logins: &[(&str, &str, bool)]) {
         .env("REPROIT_MODE", "record")
         .env("REPROIT_CONFIG", dir.join("reproit.toml"))
         .env("REPROIT_JOURNAL_DIR", dir.join("journal"))
-        .env("REPROIT_REDACT_KEY", KEY)
+        .env_remove("REPROIT_REDACT_KEY")
+        .env("REPROIT_REDACT_KEY_FILE", key_file.path())
         .stdout(Stdio::null());
     let mut app = command.spawn().unwrap();
     for (field, value, fail) in logins {
@@ -128,6 +134,7 @@ fn reproit(dir: &Path, args: &[&str]) -> Output {
         .args(args)
         .current_dir(dir)
         .env("REPROIT_REDACT_KEY", KEY)
+        .env_remove("REPROIT_REDACT_KEY_FILE")
         .env("REPROIT_PRIVATE_KEY", &SEAL.1)
         .output()
         .unwrap();
@@ -335,9 +342,10 @@ fn remove_subject_needs_the_key() {
         .args(["remove", "--subject", "alice@corp.io"])
         .current_dir(project.path())
         .env_remove("REPROIT_REDACT_KEY")
+        .env_remove("REPROIT_REDACT_KEY_FILE")
         .output()
         .unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("REPROIT_REDACT_KEY"), "{stderr}");
+    assert!(stderr.contains("REPROIT_REDACT_KEY_FILE"), "{stderr}");
 }

@@ -8,8 +8,9 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use reproit_engine::redact::REDACT_KEY;
 use reproit_engine::sink::seal::{PRIVATE_KEY, PUBLIC_KEY, generate};
-use reproit_record::config::{FILE_NAME, JsonPath, Sink};
+use reproit_record::config::{FILE_NAME, JsonPath, Sink, shown_url, toml_error};
 use serde_json::{Value, json};
 
 use crate::commands::{coverage, print, retention, rust_edits};
@@ -199,14 +200,21 @@ fn init(args: &Args, json: bool, prompt: Prompt, keys: &Path) -> Result<ExitCode
     written.extend(ignore_local_store(dir)?);
     let path = dir.join(FILE_NAME);
     let saved = add_key(&path, ask_sink(args, &path, prompt).as_deref(), keys)?;
-    // The mask key goes with a new key pair, so a second run keeps the masks.
-    let mask_key = saved.as_ref().map(|_| new_mask_key()).transpose()?;
+    // A second run names the mask key file of the first run, when it exists.
+    let mask_file = match &saved {
+        Some(saved) => Some(saved.mask_key_file.clone()),
+        None => sink_of(&path)
+            .ok()
+            .flatten()
+            .and_then(|sink| key_file::find_mask_key(keys, sink.public_key.as_deref()?)),
+    };
     // An existing reproit.toml is the user's, with its own start command.
     if start.is_none() && written.iter().any(|path| path.ends_with(FILE_NAME)) {
         notes.push(NO_START);
     }
-    let file = saved.as_ref().map(|(file, _)| file);
-    let report = json!({ "written": written, "start": start, "notes": notes, "key_file": file });
+    let file = saved.as_ref().map(|saved| &saved.key_file);
+    let report = json!({ "written": written, "start": start, "notes": notes, "key_file": file,
+                         "redact_key_file": mask_file });
     if !json {
         let wrote = written.iter().map(|path| format!("wrote {path}"));
         for line in wrote.chain(notes.iter().map(ToString::to_string)) {
@@ -217,8 +225,9 @@ fn init(args: &Args, json: bool, prompt: Prompt, keys: &Path) -> Result<ExitCode
             println!("{}", key_file::note(file));
         }
     }
-    let key = saved.as_ref().map(|(_, key)| key.as_str());
-    Ok(finish(dir, report, key, mask_key.as_deref(), json))
+    let key = saved.as_ref().map(|saved| saved.private_key.as_str());
+    let mask = mask_file.as_deref().map(|file| (file, saved.is_some()));
+    Ok(finish(dir, report, key, mask, json))
 }
 
 /// A new key pair in place of `[sink] public_key`. The SDK seals only to the
@@ -249,10 +258,19 @@ fn rotate_key(dir: &Path, keys: &Path, json: bool) -> Result<ExitCode, CliError>
     };
     let file = key_file::save(keys, dir, &public, &format!("{private}\n{old_keys}"))?;
     write(&path, &text)?;
+    // The mask key does not change. Its file moves to the name of the new
+    // key file, so init finds it by the new public key.
+    let old_mask = old_file.as_deref().map(key_file::mask_key_path);
+    let mask = old_mask.filter(|old| old.is_file()).map(|old| {
+        let new = key_file::mask_key_path(&file);
+        std::fs::rename(&old, &new).map_err(|e| CliError::io(old.display(), &e))?;
+        Ok::<_, CliError>(new)
+    });
+    let mask = mask.transpose()?;
     if let Some(old) = &old_file {
         std::fs::remove_file(old).map_err(|e| CliError::io(old.display(), &e))?;
     }
-    let report = json!({ "key_file": file, "removed": old_file });
+    let report = json!({ "key_file": file, "removed": old_file, "redact_key_file": mask });
     Ok(print(json, &report, |_| {
         println!(
             "wrote a new {PUBLIC_KEY} in {FILE_NAME}. The SDK seals to it after the next deploy.\n\
@@ -260,16 +278,24 @@ fn rotate_key(dir: &Path, keys: &Path, json: bool) -> Result<ExitCode, CliError>
              sealed with it expire (retention_days).\n{}",
             key_file::note(&file)
         );
+        if let Some(mask) = &mask {
+            println!(
+                "The mask key does not change. Its file moved to:\n{}",
+                mask.display()
+            );
+        }
     }))
 }
 
-/// Runs the checks, sets the lifecycle rule, and prints the server secret.
-/// A check that cannot run (no lockfile yet) is a note, not a failure.
+/// Runs the checks, sets the lifecycle rule, and prints where the server
+/// secret is, never the secret (decision 250). `mask` is the mask key file,
+/// and whether this run made it. A check that cannot run (no lockfile yet) is
+/// a note, not a failure.
 fn finish(
     dir: &Path,
     mut report: Value,
     new_key: Option<&str>,
-    mask_key: Option<&str>,
+    mask: Option<(&Path, bool)>,
     json: bool,
 ) -> ExitCode {
     let (check, failed) = coverage::check(dir, json, new_key).unwrap_or_else(|error| {
@@ -281,18 +307,17 @@ fn finish(
     }
     report["check"] = check;
     report["lifecycle"] = retention::set(dir, json).unwrap_or_default();
-    report["server_secret"] =
-        json!(mask_key.map(|key| json!({ "name": REDACT_KEY, "value": key })));
-    let _ = print(json, &report, |_| match mask_key {
-        Some(key) => println!(
-            "Set this one secret in the server's environment, and keep it in your secret \
-             store: `reproit remove --subject` needs it.\n{REDACT_KEY}={key}"
-        ),
-        None => println!(
-            "The keys exist from an earlier init, so init changed no key. Its key file holds \
-             the private key. The server keeps its {REDACT_KEY}. \
-             For a new key pair, run reproit init --rotate-key."
-        ),
+    let _ = print(json, &report, |_| {
+        if mask.is_none_or(|(_, new)| !new) {
+            println!(
+                "The keys exist from an earlier init, so init changed no key. Its key file \
+                 holds the private key. The server keeps its {REDACT_KEY}. \
+                 For a new key pair, run reproit init --rotate-key."
+            );
+        }
+        if let Some((file, _)) = mask {
+            println!("{}", key_file::mask_note(file));
+        }
     });
     ExitCode::from(u8::from(failed))
 }
@@ -352,10 +377,6 @@ fn redact_fields(given: &[String], ask: bool, prompt: Prompt) -> Result<Vec<Stri
     Ok(fields)
 }
 
-/// The mask key: the one secret that the server needs. The public key in
-/// reproit.toml is not secret, and the private key stays with developers.
-const REDACT_KEY: &str = "REPROIT_REDACT_KEY";
-
 const NO_START: &str = "reproit.toml has no start command: add start = \"<the command that \
                         starts your server>\" under [app]";
 
@@ -384,8 +405,8 @@ fn config_text(build: Option<&str>, start: Option<&str>, fields: &[String]) -> S
 /// The binary that `cargo build` makes: the single `[[bin]]`, or the package
 /// when it has `src/main.rs`. `None` when the manifest names no single binary.
 fn rust_start(dir: &Path, manifest: &str) -> Result<Option<String>, CliError> {
-    let table: toml::Table =
-        toml::from_str(manifest).map_err(|e| CliError::Usage(format!("Cargo.toml: {e}")))?;
+    let table: toml::Table = toml::from_str(manifest)
+        .map_err(|e| CliError::Usage(format!("Cargo.toml: {}", toml_error(manifest, &e))))?;
     let bins = table.get("bin").and_then(toml::Value::as_array);
     let name = match bins.map(Vec::as_slice) {
         Some([bin]) => bin.get("name"),
@@ -417,8 +438,14 @@ fn node_entry(dir: &Path, package: &Value, start: Option<&str>) -> Option<String
     entry.map(str::to_owned)
 }
 
-/// A new key file and the private key in it.
-type Saved = (PathBuf, String);
+/// New key files: the private key file, the private key in it, and the mask
+/// key file.
+#[derive(Debug, PartialEq, Eq)]
+struct Saved {
+    key_file: PathBuf,
+    private_key: String,
+    mask_key_file: PathBuf,
+}
 
 /// The start command, the files written, and notes for the user.
 type Init = (Option<String>, Vec<String>, Vec<&'static str>);
@@ -604,7 +631,8 @@ fn add_key(path: &Path, url: Option<&str>, keys: &Path) -> Result<Option<Saved>,
     let mut new = Vec::new();
     match (url, set("url")) {
         (Some(url), Some(set)) if set.as_str() != Some(url) => {
-            let why = format!("{FILE_NAME} sets [sink] url = {set} already: change it there");
+            let set = set.as_str().map_or_else(|| set.to_string(), shown_url);
+            let why = format!("{FILE_NAME} sets [sink] url = {set:?} already: change it there");
             return Err(CliError::Usage(why));
         }
         (Some(url), None) => new.push(sink_lines(url)?),
@@ -627,8 +655,18 @@ fn add_key(path: &Path, url: Option<&str>, keys: &Path) -> Result<Option<Saved>,
     let text = lines.concat();
     toml_table(&text)?;
     let dir = path.parent().unwrap_or(path);
-    let save = |(public, key): (String, String)| {
-        key_file::save(keys, dir, &public, &key).map(|file| (file, key))
+    let save = |(public, private_key): (String, String)| {
+        let key_file = key_file::save(keys, dir, &public, &private_key)?;
+        // The mask key goes with a new key pair, so a second run keeps the
+        // masks. No config names the new key file yet, so a failed mask key
+        // write removes it.
+        let mask_key = new_mask_key().and_then(|mask| key_file::save_mask_key(&key_file, &mask));
+        let mask_key_file = mask_key.inspect_err(|_| drop(std::fs::remove_file(&key_file)))?;
+        Ok::<_, CliError>(Saved {
+            key_file,
+            private_key,
+            mask_key_file,
+        })
     };
     let saved = pair.map(save).transpose()?;
     write(path, &text)?;
@@ -636,13 +674,13 @@ fn add_key(path: &Path, url: Option<&str>, keys: &Path) -> Result<Option<Saved>,
 }
 
 fn toml_table(text: &str) -> Result<toml::Table, CliError> {
-    toml::from_str(text).map_err(|e| CliError::Config(e.to_string()))
+    toml::from_str(text).map_err(|e| CliError::Config(toml_error(text, &e)))
 }
 
 /// The `url` line of a sink URL, checked as `[sink]` checks it.
 fn sink_lines(url: &str) -> Result<String, CliError> {
     let lines = format!("url = {}\n", toml::Value::from(url));
-    let sink: Sink = toml::from_str(&lines).map_err(|e| CliError::Usage(e.to_string()))?;
+    let sink: Sink = toml::from_str(&lines).map_err(|e| CliError::Usage(toml_error(&lines, &e)))?;
     sink.check().map_err(|e| CliError::Usage(e.to_string()))?;
     Ok(lines)
 }
@@ -664,7 +702,7 @@ fn sink_table(path: &Path) -> Result<Option<toml::Value>, String> {
         return Ok(None);
     };
     let table: Result<toml::Table, _> = toml::from_str(&text);
-    let mut table = table.map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut table = table.map_err(|e| format!("{}: {}", path.display(), toml_error(&text, &e)))?;
     Ok(table.remove("sink"))
 }
 
@@ -859,7 +897,11 @@ mod tests {
         let path = dir.path().join(FILE_NAME);
         let add_key = |path: &Path| add_key(path, None, keys.path());
         // The private key is in the key file, and nowhere else.
-        let open = |(file, private): (PathBuf, String)| {
+        let open = |saved: Saved| {
+            let (file, private) = (saved.key_file, saved.private_key);
+            let mask = std::fs::read_to_string(&saved.mask_key_file).unwrap();
+            assert!(mask.len() == 64 && mask.bytes().all(|b| b.is_ascii_hexdigit()));
+            assert_eq!(saved.mask_key_file, file.with_extension("redact-key"));
             reproit_engine::sink::seal::Opener::parse(Some(&private)).unwrap();
             assert_eq!(
                 std::fs::read_to_string(&file).unwrap(),
