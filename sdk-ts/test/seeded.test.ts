@@ -274,8 +274,8 @@ before(async () => {
   const env = { DATABASE_URL: databaseUrl, REDIS_URL: redisUrl };
   const { child, port } = await recordApp(storeDir, "store.ts", env, "/count");
   try {
-    for (const path of ["/todo/1", "/join", "/array"]) assert.equal((await request(port, path)).status, 200);
-    stored = await captures(storeDir, 4);
+    for (const path of ["/todo/1", "/join", "/array", "/pool"]) assert.equal((await request(port, path)).status, 200);
+    stored = await captures(storeDir, 5);
   } finally {
     child.kill();
   }
@@ -307,6 +307,22 @@ void test("pg results record the table and column of each field", { skip: SKIP, 
   // The catalog lookup is driver work, so it is not recorded.
   const all = JSON.stringify(stored);
   assert.ok(!all.includes("pg_catalog"), "the catalog query was recorded");
+});
+
+// Decision 251: a node-redis pool makes a client when its clients are busy,
+// which depends on other requests, and a new client draws random bytes for
+// its ID. Making a client is driver work, so replay matches.
+void test("a client that a redis pool makes is not the app's random draw", { skip: SKIP, timeout: TEST_MS }, async () => {
+  const capture = captureOf(stored, "GET /pool");
+  const kinds = capture.target.effects.map((e) => e.kind);
+  assert.equal(kinds.filter((kind) => kind === "cache").length, 2);
+  assert.ok(!kinds.includes("random"), kinds.join(" "));
+  const dir = tempDir("reproit-pool-");
+  symlinkSync(join(here, "..", "node_modules"), join(dir, "node_modules"), "junction");
+  const env = { DATABASE_URL: databaseUrl, REDIS_URL: redisUrl };
+  const replayed = await replay(dir, "store.ts", await opened(storeDir, dir, (found) => found.target.id === capture.target.id), "serial", env);
+  assert.equal(replayed.divergence, null);
+  assert.equal(replayed.outcomes.at(-1)?.status, 200);
 });
 
 void test("seeded replay runs database and cache calls live", { skip: SKIP || SOCKET_SKIP, timeout: TEST_MS }, async (t) => {

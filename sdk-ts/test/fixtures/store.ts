@@ -5,7 +5,7 @@ import * as reproit from "../../src/index.ts";
 import express from "express";
 import { Redis } from "ioredis";
 import pg from "pg";
-import { createClient } from "redis";
+import { createClient, createClientPool } from "redis";
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
 await pool.query(`CREATE TABLE IF NOT EXISTS todos (id int PRIMARY KEY, title text NOT NULL, done bool NOT NULL)`);
@@ -17,6 +17,9 @@ await pool.query(`INSERT INTO audit.notes VALUES (10, 1, 'first') ON CONFLICT DO
 const nodeRedis = createClient({ url: process.env.REDIS_URL });
 await nodeRedis.connect();
 const ioredis = new Redis(process.env.REDIS_URL ?? "");
+// A pool of one makes a client for a second command at the same time.
+const redisPool = createClientPool({ url: process.env.REDIS_URL }, { minimum: 1, maximum: 2 });
+await redisPool.connect();
 
 const app = express();
 app.use(reproit.express());
@@ -26,6 +29,9 @@ app.get("/todo/:id", async (req, res) => {
   await nodeRedis.set(`seen:${req.params.id}`, "node-redis");
   const cached = await ioredis.get(`seen:${req.params.id}`);
   res.json({ todo: rows[0] ?? null, cached });
+});
+app.get("/pool", async (_req, res) => {
+  res.json(await Promise.all([redisPool.get("seen:1"), redisPool.get("seen:2")]));
 });
 app.get("/count", async (_req, res) => {
   const { rows } = await pool.query("SELECT count(*) AS n, max(id) + 1 AS next FROM todos");
