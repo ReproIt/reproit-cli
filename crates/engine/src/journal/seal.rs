@@ -1,13 +1,12 @@
 //! Sealed journal records (decision 176). The journal key is made per
 //! process, or in tests read from the environment, and never written to
-//! disk. Each journal's record
-//! key is the HMAC of its random salt, so two journals never share one. Each
-//! record is AES-256-GCM with a counter nonce under the writer lock, so no
-//! nonce repeats. AES-256-GCM sealed a 221-byte record in 208 ns and
-//! ChaCha20-Poly1305 in 344 ns (M1 Ultra, aws-lc). The header also holds a
-//! check value, and the record key sealed to `[sink] public_key` for when the
-//! journal key is gone (`sealed_crash`). The clear frame is the associated
-//! data, so a changed frame does not open.
+//! disk. Each journal's record key is the HMAC of its random salt, so two
+//! journals never share one. Each record is AES-256-GCM with a counter nonce
+//! under the writer lock, so no nonce repeats. AES-256-GCM sealed a 221-byte
+//! record in 208 ns and ChaCha20-Poly1305 in 344 ns (M1 Ultra, aws-lc). The
+//! header also holds a check value, and the record key sealed to `[sink]
+//! public_key` for when the journal key is gone (`sealed_crash`). The clear
+//! frame is the associated data, so a changed frame does not open.
 
 use std::borrow::Cow;
 

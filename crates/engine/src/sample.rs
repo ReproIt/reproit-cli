@@ -16,7 +16,7 @@ use reproit_record::limits::{
     BOOSTED_ROUTES, FAILURE_INTERVAL, SAMPLE_BOOST, SUCCESS_BUDGET, SUCCESS_INTERVAL,
     SUCCESS_PATHS, TEXT_CHARS,
 };
-use reproit_record::{Body, CaptureId, ErrorIdentity, Input, Operation, OperationId, Outcome};
+use reproit_record::{Body, CaptureId, ErrorIdentity, Input, OperationId, Outcome};
 
 use crate::buffer::{Recorder, elapsed_us};
 
@@ -263,15 +263,9 @@ impl Recorder {
         if !self.allow_unsampled(&name, status, error.as_ref()) {
             return None;
         }
-        let target = Operation {
-            id: id.clone(),
-            name,
-            parent: None,
-            input,
-            effects: vec![],
-            outcome: Outcome::new(status, vec![], Body::Empty, error),
-            span: None,
-        };
+        let outcome = Outcome::new(status, vec![], Body::Empty, error);
+        let open = crate::journal::Open::new(name, None, Some(input));
+        let (target, _) = open.operation(id.clone(), outcome, None)?;
         let (_, startup) = self.startup();
         let reason = Some(NOT_SAMPLED.to_owned());
         self.submit(self.assemble(startup?, vec![], target, reason)?, false)
