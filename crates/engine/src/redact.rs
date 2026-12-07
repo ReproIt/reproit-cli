@@ -73,9 +73,8 @@ struct Paths {
 
 impl Paths {
     fn new(paths: Vec<JsonPath>) -> Paths {
-        let names: Vec<String> = (paths.iter().filter_map(JsonPath::last_field))
-            .map(str::to_owned)
-            .collect();
+        let last = paths.iter().filter_map(JsonPath::last_field);
+        let names: Vec<String> = last.map(str::to_owned).collect();
         let path = |name: &String| JsonPath::try_from(format!("$..{name}")).ok();
         let any_depth = names.iter().filter_map(path).collect();
         Paths {
@@ -87,9 +86,8 @@ impl Paths {
 
     /// True when `column` is one of the names.
     fn names(&self, column: &str) -> bool {
-        self.names
-            .iter()
-            .any(|name| name.eq_ignore_ascii_case(column))
+        let same = |name: &String| name.eq_ignore_ascii_case(column);
+        self.names.iter().any(same)
     }
 }
 
@@ -292,11 +290,8 @@ impl Redactor {
                     // fields of a driver error: `$.name` masked each Postgres error
                     // name `error` (trial 14). The scrub still masks rule values.
                     let app = rows.get("error").is_none();
-                    let paths = if app {
-                        self.fields.any_depth.as_slice()
-                    } else {
-                        &[]
-                    };
+                    let all = self.fields.any_depth.as_slice();
+                    let paths = if app { all } else { &[] };
                     self.mask_json(rows, paths, people && app, secrets);
                 });
             }
@@ -336,7 +331,8 @@ impl Redactor {
     /// A MongoDB statement holds its values as one JSON command parameter.
     /// Secret names and field rules apply inside it at any depth, to each
     /// string and number, so `{"email": {"$in": [...]}}` keeps its shape and
-    /// a live value still matches the mask at its place.
+    /// a live value still matches the mask at its place. A log line gets
+    /// the same rules.
     fn mask_document(&self, param: &mut Value, secrets: &mut Secrets) {
         let mut named = |name: &str, found: &mut Value| self.mask_named(name, found, secrets);
         secret_strings(param, None, false, &mut named);
@@ -594,9 +590,9 @@ fn is_bare_mask(value: &Value) -> bool {
 
 /// `holds_card` for the `name=value` pairs of one query or form body.
 pub fn pairs_hold_card(pairs: &str, masked: bool) -> bool {
-    let pairs: Vec<(&str, Value)> = (pairs.split('&').filter_map(|pair| pair.split_once('=')))
-        .map(|(name, value)| (name, Value::String(pii::url_text(value))))
-        .collect();
+    let split = pairs.split('&').filter_map(|pair| pair.split_once('='));
+    let decoded = |(name, value)| (name, Value::String(pii::url_text(value)));
+    let pairs: Vec<(&str, Value)> = split.map(decoded).collect();
     holds_card(pairs.iter().map(|(name, value)| (*name, value)), masked)
 }
 
@@ -650,6 +646,15 @@ fn each_leaf(value: &mut Value, f: &mut dyn FnMut(&mut Value)) {
     }
 }
 
+/// Calls `f` with each string in `value`.
+fn each_text(value: &mut Value, f: &mut dyn FnMut(&mut String)) {
+    each_leaf(value, &mut |leaf| {
+        if let Value::String(text) = leaf {
+            f(text);
+        }
+    });
+}
+
 /// `each_leaf` for the card rule and the scrub: a typed value that holds no
 /// card (`pii::holds_no_card`) and the `\x` hex bytes of the Rust SDK are
 /// not visited, so they stay whole (decision 249).
@@ -669,15 +674,10 @@ fn each_card_leaf(value: &mut Value, f: &mut dyn FnMut(&mut Value)) {
 pub fn random_forms(capture: &Capture) -> BTreeSet<String> {
     let mut forms = BTreeSet::new();
     let effects = capture.operations().flat_map(|op| &op.effects);
-    for effect in effects.filter(|e| matches!(e.call, Call::Random { .. })) {
-        let Some(text) = effect.result.get("ok").and_then(Value::as_str) else {
-            continue;
-        };
-        if let Ok(bytes) = hex::decode(text)
-            && bytes.len() == 16
-        {
-            forms.insert(uuid_form(&bytes));
-        }
+    let randoms = effects.filter(|e| matches!(e.call, Call::Random { .. }));
+    for text in randoms.filter_map(|e| e.result.get("ok").and_then(Value::as_str)) {
+        let bytes = hex::decode(text).ok().filter(|bytes| bytes.len() == 16);
+        forms.extend(bytes.map(|bytes| uuid_form(&bytes)));
         forms.insert(text.to_owned());
     }
     forms
@@ -700,17 +700,13 @@ pub fn uuid_form(bytes: &[u8]) -> String {
 /// token characters with high entropy. So a tax rate replays as it was.
 fn is_secret_env(name: &str, value: &Value) -> bool {
     let word = |w: &str| SECRET_ENV_WORDS.iter().any(|s| s.eq_ignore_ascii_case(w));
-    let pair = |p: &str| {
-        p.split_once('=')
-            .is_some_and(|(k, v)| !v.is_empty() && is_secret_name(k))
-    };
-    let token =
-        |p: &str| p.len() >= 16 && TOKEN_PREFIXES.split_whitespace().any(|t| p.starts_with(t));
+    let secret = |(k, v): (&str, &str)| !v.is_empty() && is_secret_name(k);
+    let pair = |p: &str| p.split_once('=').is_some_and(secret);
     let shape = |text: &str| {
         let mut parts = text.split(|c: char| c.is_whitespace() || ";&?,".contains(c));
         url_password(text).is_some()
             || text.contains("PRIVATE KEY")
-            || parts.any(|p| pair(p) || token(p) || high_entropy(p))
+            || parts.any(|p| pair(p) || is_prefixed_token(p) || high_entropy(p))
     };
     is_secret_name(name)
         || name.split(['_', '-', '.']).any(word)
@@ -726,16 +722,24 @@ fn high_entropy(part: &str) -> bool {
         counts[usize::from(b & 127)] += 1;
     }
     let token = |b: u8| b.is_ascii_alphanumeric() || b"+/=_-".contains(&b);
-    let kinds = [b'a'..=b'z', b'A'..=b'Z', b'0'..=b'9']
-        .map(|r| r.into_iter().any(|b| counts[usize::from(b)] > 0));
     let len: f64 = counts.iter().map(|&n| f64::from(n)).sum();
     let bits_of = |p: f64| -p * p.log2();
     let used = counts.iter().filter(|&&n| n > 0);
     let bits: f64 = used.map(|&n| bits_of(f64::from(n) / len)).sum();
-    part.len() >= 20
-        && part.bytes().all(token)
-        && kinds.iter().filter(|&&k| k).count() >= 2
-        && bits >= 3.0
+    part.len() >= 20 && part.bytes().all(token) && char_kinds(part) >= 2 && bits >= 3.0
+}
+
+/// A word of 16 or more characters with a known token prefix.
+fn is_prefixed_token(word: &str) -> bool {
+    let prefixed = |prefix: &str| word.starts_with(prefix);
+    word.len() >= 16 && TOKEN_PREFIXES.split_whitespace().any(prefixed)
+}
+
+/// How many of lower case, upper case, and digits `text` holds. A token has
+/// two or more, a word of prose has one.
+fn char_kinds(text: &str) -> usize {
+    let holds = |kind: fn(&u8) -> bool| usize::from(text.bytes().any(|b| kind(&b)));
+    holds(u8::is_ascii_lowercase) + holds(u8::is_ascii_uppercase) + holds(u8::is_ascii_digit)
 }
 
 fn url_password(text: &str) -> Option<&str> {

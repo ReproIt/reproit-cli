@@ -19,15 +19,7 @@ const CARD_DIGITS: RangeInclusive<usize> = 13..=19;
 /// (decision 249): a date or a time (`$date_ms` of the pg and mysql2 hooks,
 /// MongoDB `$date` and `$timestamp`), bytes (`$bytes`, `$binary`), and an ID
 /// (`$oid`, `$uuid`). Their digits are no card, and a mask would not decode.
-const NO_CARD_TYPES: [&str; 7] = [
-    "$date_ms",
-    "$date",
-    "$timestamp",
-    "$bytes",
-    "$binary",
-    "$oid",
-    "$uuid",
-];
+const NO_CARD_TYPES: &str = "$date_ms $date $timestamp $bytes $binary $oid $uuid";
 /// The longest JSON number text that the journal prefilter reads: 19
 /// digits, a sign, a fraction, and an exponent fit.
 const NUMBER_BYTES: usize = 40;
@@ -92,6 +84,7 @@ pub(super) fn is_exponent(bytes: &[u8], start: usize) -> bool {
         && byte(3).is_some_and(|b| b.is_ascii_digit() || b == b'.')
 }
 
+#[derive(Default)]
 struct Run {
     end: usize,
     len: usize,
@@ -109,27 +102,24 @@ const GROUPS: usize = 6;
 /// A digit doubled by the Luhn check, with 9 taken off above 9.
 const DOUBLED: [u32; 10] = [0, 2, 4, 6, 8, 1, 3, 5, 7, 9];
 
+/// The Luhn sums (`Run::sums`) after one more digit.
+fn luhn((last, doubled): (u32, u32), digit: u8) -> (u32, u32) {
+    let (value, index) = (u32::from(digit), usize::from(digit));
+    (doubled + value, last + DOUBLED[index])
+}
+
 impl Run {
     /// The run that starts at the digit at `start`. Callers go on after its
     /// end, so a long run costs linear work once.
     fn at(bytes: &[u8], start: usize) -> Run {
         let mut run = Run {
             end: start,
-            len: 0,
-            sums: (0, 0),
-            kinds: 0,
-            groups: [0; GROUPS],
-            count: 0,
+            ..Run::default()
         };
         loop {
             let first = run.len;
             while let Some(&byte) = bytes.get(run.end).filter(|b| b.is_ascii_digit()) {
-                let digit = byte - b'0';
-                let (last, doubled) = run.sums;
-                run.sums = (
-                    doubled + u32::from(digit),
-                    last + DOUBLED[usize::from(digit)],
-                );
+                run.sums = luhn(run.sums, byte - b'0');
                 run.len += 1;
                 run.end += 1;
             }
@@ -205,7 +195,7 @@ pub(super) fn has_card(bytes: &[u8]) -> bool {
     let digit = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_digit);
     let mut at = 0;
     while at < bytes.len() {
-        let digit = match NEAR[usize::from(bytes[at])] {
+        let digit = match near(bytes[at]) {
             1 => at,
             2 if digit(at + 1) => at + 1,
             2 if matches!(bytes.get(at + 1), Some(b'+' | b'-')) && digit(at + 2) => at + 2,
@@ -214,10 +204,8 @@ pub(super) fn has_card(bytes: &[u8]) -> bool {
                 continue;
             }
         };
-        let mut start = digit;
-        while start > 0 && run_byte(bytes[start - 1]) {
-            start -= 1;
-        }
+        let before = bytes[..digit].iter().rev();
+        let start = digit - before.take_while(|b| run_byte(**b)).count();
         let end = digit + bytes[digit..].iter().take_while(|b| run_byte(**b)).count();
         // Most runs (IDs, dates, prices) are shorter than a card: only the
         // bytes around them are read, for an exponent.
@@ -256,21 +244,13 @@ fn long_card(bytes: &[u8], start: usize, end: usize) -> bool {
 
 /// 1 for a digit, 2 for a byte that a digit can come after in a card or a
 /// JSON number.
-const NEAR: [u8; 256] = {
-    let mut table = [0; 256];
-    let mut byte = b'0';
-    while byte <= b'9' {
-        table[byte as usize] = 1;
-        byte += 1;
+fn near(byte: u8) -> u8 {
+    match byte {
+        b'0'..=b'9' => 1,
+        b' ' | b'.' | b'-' | b'/' | b'+' | b'e' | b'E' => 2,
+        _ => 0,
     }
-    let mut index = 0;
-    let next = b" .-/+eE";
-    while index < next.len() {
-        table[next[index] as usize] = 2;
-        index += 1;
-    }
-    table
-};
+}
 
 /// The card test of `find` on raw JSON, a superset of it: the byte before
 /// the run is not read, because a JSON escape can end there, and a decimal
@@ -336,10 +316,9 @@ fn number_card(bytes: &[u8], at: usize) -> bool {
 /// object with one key of `NO_CARD_TYPES`. A number wrapper (`$bigint`,
 /// `$numberLong`, `$numberDecimal`) can hold a card, so the card rule reads it.
 pub fn holds_no_card(value: &serde_json::Value) -> bool {
-    let typed = |map: &serde_json::Map<String, serde_json::Value>| {
-        map.len() == 1 && map.keys().all(|key| NO_CARD_TYPES.contains(&key.as_str()))
-    };
-    value.as_object().is_some_and(typed)
+    let no_card = |key: &String| NO_CARD_TYPES.split_whitespace().any(|t| key.as_str() == t);
+    let map = value.as_object();
+    map.is_some_and(|map| map.len() == 1 && map.keys().all(no_card))
 }
 
 /// The digits of a JSON number that is a card, which redaction masks and

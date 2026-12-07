@@ -158,18 +158,14 @@ fn has_any_finds_what_find_finds_in_json_and_url_forms() {
 /// The prefilter decodes without offsets, and gets the same bytes.
 #[test]
 fn the_prefilter_decodes_as_the_scan_decodes() {
-    for (text, plus_from) in [
-        ("/x?phone=%2B1+212+555+0199", 0),
-        ("/a+b?c=%41+%zz%4", 3),
-        ("2026-12-02T10:15:30+00:00", 0),
-        ("", 0),
+    for text in [
+        "/x?phone=%2B1+212+555+0199",
+        "/a+b?c=%41+%zz%4",
+        "2026-12-02T10:15:30+00:00",
+        "",
     ] {
-        let (decoded, starts) = super::url_decode(text.as_bytes(), plus_from);
-        assert_eq!(
-            super::url_decoded(text.as_bytes(), plus_from),
-            decoded,
-            "{text}"
-        );
+        let (decoded, starts) = super::url_decode(text.as_bytes());
+        assert_eq!(super::url_decoded(text.as_bytes()), decoded, "{text}");
         assert_eq!(starts.len(), decoded.len() + 1, "{text}");
         assert_eq!(starts.last(), Some(&text.len()), "{text}");
     }

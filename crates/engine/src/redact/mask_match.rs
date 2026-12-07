@@ -23,13 +23,11 @@ pub fn matches_mask(recorded: &Value, live: &Value, masker: Option<&Redactor>) -
     let Some(mask) = recorded.as_str().filter(|mask| is_masked(mask)) else {
         return false;
     };
-    let text = match live {
-        Value::String(text) => Cow::Borrowed(text.as_str()),
-        Value::Number(number) => match pii::card_number(number) {
-            Some(digits) => Cow::Owned(digits),
-            None => return false,
-        },
-        Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => return false,
+    let digits = live.as_number().and_then(pii::card_number);
+    let text = match (live, digits) {
+        (Value::String(text), _) => Cow::Borrowed(text.as_str()),
+        (_, Some(digits)) => Cow::Owned(digits),
+        _ => return false,
     };
     // A subject's mask is of its subject form (decision 221).
     let masks = |masker: &Redactor| [masker.mask(&text), masker.mask(&subject_form(&text))];
@@ -65,10 +63,9 @@ pub fn read_mask(recorded: &Value, live: &Value, masker: Option<&Redactor>) -> M
         _ => false,
     };
     if unread {
-        MaskRead::Unread
-    } else {
-        MaskRead::Differs
+        return MaskRead::Unread;
     }
+    MaskRead::Differs
 }
 
 /// `live` with the recorded value at each place where `recorded` holds a

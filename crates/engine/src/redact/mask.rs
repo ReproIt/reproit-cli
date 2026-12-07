@@ -67,21 +67,15 @@ fn file_key(path: &Path) -> Result<[u8; 32], String> {
     let name = format!("{REDACT_KEY_FILE} {}", path.display());
     let mut bytes = Vec::new();
     let file = std::fs::File::open(path);
-    let read = file.and_then(|f| {
-        f.take(REDACT_KEY_FILE_MAX_BYTES + 1)
-            .read_to_end(&mut bytes)
-    });
+    let limit = REDACT_KEY_FILE_MAX_BYTES + 1;
+    let read = file.and_then(|f| f.take(limit).read_to_end(&mut bytes));
     read.map_err(|e| format!("cannot read {name}: {e}"))?;
+    let large = || format!("{name} has more than {REDACT_KEY_FILE_MAX_BYTES} bytes");
     if bytes.len() as u64 > REDACT_KEY_FILE_MAX_BYTES {
-        return Err(format!(
-            "{name} has more than {REDACT_KEY_FILE_MAX_BYTES} bytes"
-        ));
+        return Err(large());
     }
-    let end = bytes
-        .iter()
-        .rposition(|b| !b"\r\n".contains(b))
-        .map_or(0, |at| at + 1);
-    checked(&name, &bytes[..end])
+    let last = bytes.iter().rposition(|b| !b"\r\n".contains(b));
+    checked(&name, &bytes[..last.map_or(0, |at| at + 1)])
 }
 
 /// The deployment key of record mode, which stays off without it (decision
