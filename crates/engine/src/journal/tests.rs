@@ -717,7 +717,7 @@ fn only_a_call_in_flight_at_the_tick_gets_a_pending_record() {
     assert_eq!(effects[1].call, query(2));
     assert!(effects[1].pending_ms.is_some());
     recorder.settled(slow);
-    assert!(recorder.in_flight.lock().unwrap().calls.is_empty());
+    assert!(recorder.in_flight.lock().unwrap().is_empty());
 }
 
 /// Trial 21: Fastify logs `request completed` after the response, and the

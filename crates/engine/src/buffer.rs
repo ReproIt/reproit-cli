@@ -134,9 +134,7 @@ impl Recorder {
             );
         }
         let (key, warning) = JournalKey::from_environment();
-        if let Some(warning) = warning {
-            eprintln!("{warning}");
-        }
+        warning.inspect(|warning| eprintln!("{warning}"));
         let key = key.map_err(|error| eprintln!("reproit: no crash journal: {error}"));
         let reporter = CrashReporter::new(journal::dir(), recorder, key.clone().ok());
         if reporter.recorder.uploader.seal().is_none() {
@@ -269,6 +267,13 @@ impl Recorder {
                 Some(Cow::Borrowed(json.as_bytes()))
             }
             _ => self.redactor.journal(json.as_bytes(), force),
+        }
+    }
+
+    /// Writes an effect or pending record, redacted as `redacted_effect` does.
+    pub(crate) fn write_effect(&self, journal: &Journal, json: Option<&str>, call: &Call) {
+        if let Some(json) = json.and_then(|j| self.redacted_effect(j, call)) {
+            journal.write_record(&json, &self.redactor.journal_subjects(&json));
         }
     }
 
@@ -509,8 +514,7 @@ impl Recorder {
             return allowed;
         }
         let path = path_digest(name, status, &shapes());
-        let mut sampler = self.sampler.lock();
-        (sampler.as_mut()).is_ok_and(|s| s.allow_success(name, status, path, now))
+        (self.sampler.lock()).is_ok_and(|mut s| s.allow_success(name, status, path, now))
     }
 
     /// Captures `target` with operations the SDK kept itself: the Node.js SDK
