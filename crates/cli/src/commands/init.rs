@@ -56,7 +56,7 @@ pub struct Args {
     pub sdk_path: Option<PathBuf>,
     /// Replace `[sink] public_key` with a new key pair. A new key file holds
     /// the new private key and the old ones, and replaces the old key file.
-    /// The mask key does not change.
+    /// The mask key does not change: its file moves beside the new key file.
     #[arg(long, conflicts_with_all = ["check", "sink", "redact"])]
     pub rotate_key: bool,
 }

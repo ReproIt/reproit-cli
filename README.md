@@ -435,7 +435,10 @@ X25519 recipient), so only the private key opens it. Without the key, a
 reader of the bucket sees only object names, sizes, and times. To rotate, run
 `reproit init --rotate-key`. It writes a new key file with the new key and the
 old keys, and removes the old file. Copy the new file into the CI secret
-again. Remove an old key from the file when its captures expire.
+again. Remove an old key from the file when its captures expire. The mask key
+does not change, so old masks still match. Its file moves beside the new key
+file: point `REPROIT_REDACT_KEY_FILE` or a mount at the new path that init
+prints.
 
 **Redaction** runs before anything is written or sent. Every string in
 requests, responses, dependency calls, and database rows gets a keyed mask,

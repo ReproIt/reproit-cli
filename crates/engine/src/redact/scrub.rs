@@ -13,6 +13,9 @@ use super::{Redactor, each_card_leaf, each_text, is_masked, pii, without_schema}
 /// `1` or `true` would match unrelated text.
 pub(super) const MIN_SCRUB_CHARS: usize = 4;
 
+/// The SDKs cut an error message to this many characters.
+const MESSAGE_CHARS: usize = 1_000;
+
 #[derive(Default)]
 pub(super) struct Secrets {
     /// Replaced everywhere in the capture.
@@ -129,12 +132,15 @@ impl Scrub {
             // A container's home is often `/`, which must stay as it is.
             let home = (["HOME", "USERPROFILE"].iter()).find_map(|k| std::env::var(k).ok());
             let home = home.filter(|h| h.len() > 1).map(|h| (h, "~".to_owned()));
-            // The SDK cuts a message at 1,000 characters, which can cut a
-            // secret or the home path in two: the start left at the end goes.
+            // The SDK cuts a message at 1,000 characters (UTF-16 units in
+            // Node), which can cut a secret or the home path in two: the start
+            // left at the end goes. Only in a cut message, so the `timeout` of
+            // `statement timeout` stays beside `timeout.x@corp.io` (trial 24).
+            let was_cut = error.message.encode_utf16().count() >= MESSAGE_CHARS;
             for (value, with) in self.everywhere.iter().chain(&home) {
                 let mut text = error.message.replace(value, with);
                 let cut = |n: &usize| value.is_char_boundary(*n) && text.ends_with(&value[..*n]);
-                if let Some(n) = (2..value.len()).rev().find(cut) {
+                if let Some(n) = (2..value.len()).rev().filter(|_| was_cut).find(cut) {
                     text.replace_range(text.len() - n.., with);
                 }
                 error.message = text;
@@ -330,10 +336,12 @@ mod tests {
             ("x tok-12".to_owned(), "x "),
         ] {
             let mut capture = with_token(token);
-            capture.expected.error = Some(error(tail));
+            // The SDK cut the message at its limit of 1,000 characters.
+            let pad = " ".repeat(MESSAGE_CHARS - tail.chars().count());
+            capture.expected.error = Some(error(format!("{pad}{tail}")));
             let message = redactor().redact(capture).expected.error.unwrap().message;
             assert!(
-                message.starts_with(kept) && !message.contains("tok-1"),
+                message[pad.len()..].starts_with(kept) && !message.contains("tok-1"),
                 "{message}"
             );
             assert!(
@@ -341,6 +349,20 @@ mod tests {
                 "{message}"
             );
         }
+    }
+
+    /// Regression (trial 24): a whole message kept the word `timeout`, though
+    /// the email `timeout.trial@example.test` of the request starts with it.
+    #[test]
+    fn a_whole_message_keeps_a_word_that_starts_a_secret() {
+        let body = json!({"email": "timeout.trial@example.test"});
+        let message = "canceling statement due to statement timeout".to_owned();
+        let mut capture = capture_with(http_input("POST", "/customers", body), vec![], Value::Null);
+        capture.expected.error = Some(error(message.clone()));
+        let redacted = redactor().redact(capture);
+        assert_eq!(redacted.expected.error.unwrap().message, message);
+        let body = serde_json::to_string(&redacted.target.input).unwrap();
+        assert!(!body.contains("timeout.trial"), "{body}");
     }
 
     #[test]

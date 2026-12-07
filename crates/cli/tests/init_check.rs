@@ -5,6 +5,8 @@
 use std::path::Path;
 use std::process::Command;
 
+use reproit_engine::redact;
+
 fn project(sink: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
@@ -298,9 +300,21 @@ fn rotate_key_moves_the_keys_to_a_new_key_file() {
     let (new_mask, new_mask_key) = mask_key_file(&report);
     assert_eq!(
         (new_mask_key, new_mask.clone()),
-        (mask_key, new_path.with_extension("redact-key"))
+        (mask_key.clone(), new_path.with_extension("redact-key"))
     );
     assert!(!old_mask.exists());
+    // Regression (trial 24): the mask of a subject from before the rotation is
+    // the mask after it, so `remove --subject` finds the old captures.
+    let subject = |key: &str| {
+        let key = redact::checked_key(key.as_bytes()).unwrap();
+        let redactor =
+            redact::Redactor::with_key(reproit_record::config::Redact::default(), Some(key));
+        redactor.mask(&redact::subject_form(" Alice@Corp.io "))
+    };
+    assert_eq!(
+        subject(&std::fs::read_to_string(&new_mask).unwrap()),
+        subject(&mask_key)
+    );
     let again = init(&dir, &["--sink", "store", "--json"], &[]);
     let again: serde_json::Value = serde_json::from_slice(&again.stdout).unwrap();
     assert_eq!(
