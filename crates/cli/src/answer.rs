@@ -375,7 +375,7 @@ mod tests {
             (added.seq, added.answered, &added.call_key),
             (1, true, &key)
         );
-        assert!(reproit_record::encode::validate(&capture).is_ok());
+        assert!(reproit_record::encode_capture(&capture).is_ok());
         assert_eq!(answered(&capture), ["POST payments.test/charge"]);
         // Used once: the same call again is not filled.
         assert!(!fill(&mut capture, &stop, &mut read).unwrap());

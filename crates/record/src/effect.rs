@@ -175,8 +175,7 @@ pub fn card_field(name: &str) -> Option<CardField> {
 }
 
 fn compact(name: &str) -> String {
-    let kept = name.chars().filter(|c| !matches!(c, '-' | '_' | '.'));
-    kept.map(|c| c.to_ascii_lowercase()).collect()
+    String::from_utf8(folded(name).collect()).unwrap_or_default()
 }
 
 /// `exp` or `expiry` as a word, which ends at a character that is not a letter
@@ -374,13 +373,9 @@ impl Call {
     /// True when seeded replay runs this call live: a call of a system with a
     /// seed part, which starts a temporary server and writes recorded state.
     pub fn runs_seeded(&self) -> bool {
-        matches!(
-            self.statement(),
-            Some((
-                System::Postgres | System::Mysql | System::Redis | System::Mongodb,
-                ..
-            ))
-        )
+        use System::{Mongodb, Mysql, Postgres, Redis};
+        let system = self.statement().map(|(system, ..)| system);
+        matches!(system, Some(Postgres | Mysql | Redis | Mongodb))
     }
 
     /// The parameters of a database or cache call, to change in place.
