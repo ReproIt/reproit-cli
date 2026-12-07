@@ -567,6 +567,8 @@ impl Recovered {
                 if let Some(open) = self.open.get_mut(&id) {
                     open.end_pending(&call);
                     open.push(call, result, None);
+                } else {
+                    self.push_late(&id, call, result);
                 }
             }
             Record::Incomplete { id, reason } => {
@@ -595,6 +597,21 @@ impl Recovered {
             Record::Pressure { id } => {
                 self.pressure.insert(id);
             }
+        }
+    }
+
+    /// An effect after the end record of its operation, such as the clock
+    /// read of a log line after the response (trial 21). The Node.js SDK
+    /// keeps it in the finished operation, so the journal keeps it too, and
+    /// replay of the prefix finds it (decision 255).
+    fn push_late(&mut self, id: &OperationId, call: Call, result: Value) {
+        let finished = self.finished.ops.iter_mut().rev().map(|(op, _)| op);
+        let mut ops = self.startup.iter_mut().chain(finished);
+        if let Some(op) = ops.find(|op| op.id == *id)
+            && op.effects.len() < EFFECTS_PER_OPERATION
+        {
+            let seq = u32::try_from(op.effects.len()).unwrap_or(u32::MAX);
+            op.effects.push(Effect::unkeyed(seq, call, result));
         }
     }
 

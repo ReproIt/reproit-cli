@@ -827,6 +827,9 @@ systemd or Docker.
 - A call with a pending record and no effect record becomes an effect with
   a null result and `pending_ms`: the time from its start to the last alive
   time of the process. Such a capture is not `incomplete` (decision 240).
+- An effect record after the end record of its operation stays in that
+  operation, as in a capture of the live process. Fastify and pino-http log
+  a line after the response, and the line reads the clock (decision 255).
 - This needs the journal directory to survive the restart: a VM, systemd, a
   Docker restart, or a Kubernetes `emptyDir` volume. The README says so.
 - The next start cannot open the old process's journal key. It uploads a
@@ -1090,6 +1093,9 @@ None needs privileges. If the sandbox cannot start, the command fails.
   timeout, is compared as usual. A new timer of the target fires when its
   delay is under the time to the crash that its earlier new timers have not
   spent, so a timeout fires and a retry loop ends.
+- A fix runs past the crash, where nothing was recorded. In the target of a
+  crash, a new clock read repeats the latest recorded value of that clock in
+  the target, else in the capture (decision 255).
 
 ## Compare and verdicts
 
@@ -1545,6 +1551,9 @@ All limits are explicit and tested at the boundary.
   false `fixed`.
 - A Node.js `pool.connect()` or `getConnection()` that waits for a client
   at the crash is not pending. Its statement is not known yet.
+- Fastify reads the clock and `Math.random` once for each route that it
+  adds at startup. A fix that adds a route diverges in the startup
+  (decision 255).
 - SigV4-signed calls recorded on one OS do not match on another, because the
   signed user agent names the OS.
 - `mongodb`: versions before 6.19 are not hooked (`init` says out of

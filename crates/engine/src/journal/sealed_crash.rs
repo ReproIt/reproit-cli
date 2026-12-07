@@ -56,6 +56,7 @@ struct Object {
 /// The records of one operation, each with its place in the journal.
 #[derive(Default)]
 struct Op<'a> {
+    token: &'a [u8],
     records: Vec<(usize, &'a [u8])>,
     bytes: usize,
     fatal: bool,
@@ -92,7 +93,10 @@ impl<'a> Walk<'a> {
             let token = frame.token;
             match frame.kind {
                 Kind::Begin => {
-                    let mut op = Op::default();
+                    let mut op = Op {
+                        token,
+                        ..Op::default()
+                    };
                     op.push(index, record);
                     if walk.open.insert(token, op).is_none() {
                         walk.order.push(token);
@@ -102,6 +106,8 @@ impl<'a> Walk<'a> {
                     if let Some(op) = walk.open.get_mut(token) {
                         op.push(index, record);
                         op.fatal |= frame.kind == Kind::Fatal;
+                    } else if frame.kind == Kind::Effect {
+                        walk.push_late(token, index, record);
                     }
                 }
                 Kind::Pressure => {
@@ -119,6 +125,19 @@ impl<'a> Walk<'a> {
             }
         }
         walk
+    }
+
+    /// An effect after the end record, as `Recovered::apply` keeps it.
+    fn push_late(&mut self, token: &[u8], index: usize, record: &'a [u8]) {
+        if token == b"startup" {
+            if let Some(op) = &mut self.startup {
+                op.push(index, record);
+            }
+        } else if let Some(op) = self.finished.iter_mut().rev().find(|op| op.token == token) {
+            let before = op.bytes;
+            op.push(index, record);
+            self.finished_bytes += op.bytes - before;
+        }
     }
 
     fn end(&mut self, token: &[u8], op: Op<'a>) {
@@ -356,6 +375,12 @@ mod tests {
         journal.end_startup();
         begin(&journal, "h1", &[]);
         end(&journal, "h1");
+        // A log line after the response reads the clock (trial 21).
+        let clock = r#""call":{"kind":"clock","call":{"source":"wall"}},"result":{"ok":5}}"#;
+        for id in ["h1", "startup"] {
+            let late = format!(r#"{{"t":"effect","id":"{id}",{clock}"#);
+            journal.write_json(late.as_bytes());
+        }
         begin(&journal, "h2", &[SUBJECT]);
         // The query that h2 waited on at the crash (decision 240).
         let pending = Record::Pending {
@@ -432,6 +457,9 @@ mod tests {
             assert_eq!(error.error_type, "crashed:unknown");
             assert_eq!(capture.startup.id.as_str(), "startup");
             assert_eq!(capture.prefix.len(), 1, "h1 ended before the crash");
+            // The effects after the end records (decision 255).
+            assert_eq!(capture.prefix[0].effects.len(), 1);
+            assert_eq!(capture.startup.effects.len(), 1);
             let encoded = reproit_record::encode_capture(&capture).unwrap();
             assert_eq!(decode_capture(&encoded).unwrap().id, capture.id);
             let target = capture.target.id.as_str().to_owned();
