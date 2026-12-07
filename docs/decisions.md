@@ -5464,3 +5464,35 @@ for each.
       skipped of 92. The 9 new tests are the seeded subtests. The Mac with no variables
       (Docker Desktop): lint, typecheck, 101 of 101 tests. After each run
       the shared servers held no test database, prefix, or Redis key.
+239. **Closing checks of the trial 19 fixes (decisions 234 to 238).** The
+    published build is commit `0c74d008413b`, version
+    `0.1.0-dev.20261206235435`, on npm (Verdaccio) and in the cargo
+    registry (Kellnr) on the DGX.
+    - Size (`node scripts/size.mjs`): core 20,964 of 21,000, Rust SDK 3,174
+      of 4,000.
+    - The Mac: fmt, clippy with warnings as errors, 556 Rust tests passed, 0
+      failed, 9 ignored. TS lint, typecheck, and 101 of 101 tests (Docker
+      Desktop).
+    - Linux (the DGX): fmt, clippy, 556 Rust tests passed, 0 failed, 9
+      ignored. TS lint, typecheck, and 101 of 101 tests.
+    - Windows (VM, line tables, 4 build jobs): fmt, clippy, 540 Rust tests
+      passed, 0 failed, 8 ignored. TS lint, typecheck, 87 passed, 0 failed,
+      14 skipped, each skip Unix-only (decision 238), with the four database
+      URLs of the servers on strix. The first run failed only because the VM
+      ran out of memory in a link and then out of disk. Old work folders
+      were removed and the run was repeated.
+    - Node.js CPU gate (the DGX, Node.js v24.11.1, 10 rounds of 4,000
+      requests, at `8d980c1`, the same source as the build but for test
+      files): 137, 130, and 133 us added per request, against 150.
+    - Rust p99 gate (strix, `todo-axum`, 30 rounds, loopback ports as in
+      decision 225): +2.6%, against 5%. Record CPU 490 us against 190 us
+      off. The first try stopped before it measured, because MinIO was not
+      ready when the bench made its bucket (the same race as in trial 18).
+    - `examples/install-test.sh` passed on strix, the DGX, the Windows VM,
+      and the Mac. The Mac test key file was removed after the run.
+    - Stranger check (a fresh `rust:1` container on the DGX, empty npm and
+      cargo caches): passed. `init` wrote `reproit =
+      "0.1.0-dev.20261206235435"`, cargo took the crate from the registry
+      through the `[patch.crates-io]` config, and `init` printed no private
+      key.
+    - Not run: the adoption trial, which is for the owner.
