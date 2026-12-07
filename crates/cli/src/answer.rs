@@ -133,9 +133,7 @@ pub fn repeated<'a>(
         parts.push("--answer".into());
         parts.extend(pair.iter().map(|part| quoted(part)));
     }
-    if replay.no_build {
-        parts.push("--no-build".into());
-    }
+    parts.extend(replay.no_build.then(|| "--no-build".to_owned()));
     parts.join(" ")
 }
 
@@ -191,8 +189,7 @@ fn read_json(file: &PathBuf) -> Result<Value, String> {
     let shown = file.display();
     let opened = std::fs::File::open(file).map_err(|e| format!("{shown}: {e}"))?;
     let mut bytes = Vec::new();
-    let limit = FRAME_BYTES as u64 + 1;
-    let read = opened.take(limit).read_to_end(&mut bytes);
+    let read = opened.take(FRAME_BYTES as u64 + 1).read_to_end(&mut bytes);
     read.map_err(|e| format!("{shown}: {e}"))?;
     if bytes.len() > FRAME_BYTES {
         return Err(format!("{shown} is above {FRAME_BYTES} bytes"));
@@ -288,9 +285,7 @@ fn label(call: &Call) -> String {
 /// or `fixed (seeded, 2 answered calls: ...)`.
 pub fn verdict_text(verdict: Verdict, seeded: bool, answered: &[String]) -> String {
     let mut notes = Vec::new();
-    if seeded {
-        notes.push("seeded".to_owned());
-    }
+    notes.extend(seeded.then(|| "seeded".to_owned()));
     if !answered.is_empty() {
         let (count, plural) = (answered.len(), if answered.len() == 1 { "" } else { "s" });
         let calls = answered.join(", ");

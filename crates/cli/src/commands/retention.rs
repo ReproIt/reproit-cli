@@ -30,8 +30,7 @@ pub fn set(dir: &Path, json: bool) -> Option<Value> {
             }
         }
     }
-    let set = set.unwrap_or(false);
-    Some(json!({ "rule": rule, "apply": apply, "set": set, "error": error }))
+    Some(json!({ "rule": rule, "apply": apply, "set": set.unwrap_or(false), "error": error }))
 }
 
 /// Prints the bucket rules of `lifecycle` and how to apply them.

@@ -61,7 +61,6 @@ pub fn refreshed(capture: &Capture, chosen: &[Draw]) -> Result<Capture, CliError
         for (at, effect) in operation.effects.iter_mut().enumerate() {
             if let Some(draw) = chosen.iter().find(|d| d.at == (index, at)) {
                 effect.result = json!({ "ok": hex::encode(&draw.new) });
-                effect.call_key = effect.call.key();
             }
         }
     }
