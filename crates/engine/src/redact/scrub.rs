@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use reproit_record::{Body, Call, EffectKind, Input, Operation, Outcome, digest};
+use reproit_record::{Body, Call, Capture, EffectKind, Input, Outcome, digest};
 use serde_json::Value;
 
 use super::mask::mask_spans;
@@ -96,14 +96,17 @@ pub(super) struct Scrub {
 }
 
 impl Scrub {
-    pub(super) fn operation(&self, operation: &mut Operation) {
-        operation.name = replace_all(&operation.name, &self.everywhere);
-        self.input(&mut operation.input);
-        self.outcome(&mut operation.outcome);
-        for effect in &mut operation.effects {
-            self.effect(&mut effect.call, &mut effect.result);
-            effect.call_key = effect.call.key();
+    pub(super) fn capture(&self, capture: &mut Capture) {
+        for operation in capture.operations_mut() {
+            operation.name = replace_all(&operation.name, &self.everywhere);
+            self.input(&mut operation.input);
+            self.outcome(&mut operation.outcome);
+            for effect in &mut operation.effects {
+                self.effect(&mut effect.call, &mut effect.result);
+                effect.call_key = effect.call.key();
+            }
         }
+        self.outcome(&mut capture.expected);
     }
 
     pub(super) fn input(&self, input: &mut Input) {

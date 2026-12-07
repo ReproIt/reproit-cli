@@ -12,9 +12,8 @@ impl Redactor {
     pub(in crate::redact) fn pii_capture(&self, capture: &mut Capture, secrets: &mut Secrets) {
         for operation in capture.operations_mut() {
             self.pii_text(&operation.name, secrets);
-            input_parts(&mut operation.input, &mut |part| {
-                self.pii_part(part, secrets);
-            });
+            let input = &mut operation.input;
+            input_parts(input, &mut |part| self.pii_part(part, secrets));
             self.pii_outcome(&mut operation.outcome, secrets);
             for effect in &mut operation.effects {
                 self.pii_effect(&mut effect.call, &effect.result, secrets);

@@ -199,11 +199,7 @@ impl Redactor {
         if self.key_id.is_some() {
             capture.subjects = std::mem::take(&mut secrets.subjects).into_iter().collect();
         }
-        let scrub = secrets.into_scrub(self);
-        for operation in capture.operations_mut() {
-            scrub.operation(operation);
-        }
-        scrub.outcome(&mut capture.expected);
+        secrets.into_scrub(self).capture(&mut capture);
         self.default_capture(&mut capture, &random);
         capture
     }
@@ -257,20 +253,19 @@ impl Redactor {
                 let signed = matches!(call, Call::Crypto { op, .. } if secret(op));
                 let people = matches!(call, Call::Database { system, sql, .. }
                     if sql::on_person_table(*system, sql));
-                match call {
-                    Call::Database {
-                        system: System::Mongodb,
-                        params,
-                        ..
-                    } => params
-                        .iter_mut()
-                        .for_each(|p| self.mask_document(p, secrets)),
-                    Call::Database {
-                        system,
-                        sql,
-                        params,
-                    } => self.mask_params(*system, sql, params, secrets),
-                    _ => {}
+                if let Call::Database {
+                    system,
+                    sql,
+                    params,
+                } = call
+                {
+                    if *system == System::Mongodb {
+                        for param in params {
+                            self.mask_document(param, secrets);
+                        }
+                    } else {
+                        self.mask_params(*system, sql, params, secrets);
+                    }
                 }
                 for param in call.params_mut().into_iter().flatten() {
                     self.mask_json_texts(param, secrets);
@@ -428,16 +423,14 @@ impl Redactor {
     }
 
     fn mask_http_result(&self, result: &mut Value, secrets: &mut Secrets) {
-        let Some(result) = result.get_mut("ok") else {
-            return;
-        };
-        let list = result.get_mut("headers").and_then(Value::as_array_mut);
-        for pair in list.into_iter().flatten().filter_map(Value::as_array_mut) {
+        let list = result.pointer_mut("/ok/headers");
+        let pairs = list.and_then(Value::as_array_mut).into_iter().flatten();
+        for pair in pairs.filter_map(Value::as_array_mut) {
             if let [Value::String(name), Value::String(value)] = pair.as_mut_slice() {
                 self.mask_header(name, value, secrets);
             }
         }
-        if let Some(body) = result.get_mut("body")
+        if let Some(body) = result.pointer_mut("/ok/body")
             && let Ok(mut parsed) = serde_json::from_value::<Body>(body.clone())
         {
             self.mask_body(&mut parsed, secrets);
@@ -563,12 +556,8 @@ pub fn is_secret(name: &str, card: bool) -> bool {
 /// already, so its name or its raw value counts before any member is
 /// masked. With `masked`, a mask under a name that is not secret counts as
 /// well: a card that is masked now looks like a phone number or SSN mask.
-pub fn holds_card<'a>(
-    members: impl IntoIterator<Item = (&'a str, &'a Value)>,
-    masked: bool,
-) -> bool {
-    let mut members = members.into_iter();
-    members.any(|(name, value)| match card_field(name) {
+pub fn holds_card<'a>(mut items: impl Iterator<Item = (&'a str, &'a Value)>, masked: bool) -> bool {
+    items.any(|(name, value)| match card_field(name) {
         Some(CardField::Cvc) => true,
         Some(CardField::Number) => !value.is_null(),
         _ => is_card_value(value) || (masked && !is_secret_name(name) && is_bare_mask(value)),

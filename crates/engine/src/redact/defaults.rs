@@ -12,7 +12,7 @@ use reproit_record::{Body, Call, Capture, Input, Outcome, System};
 use serde_json::Value;
 
 use super::json_text::default_spans;
-use super::scrub::{Scrub, Secrets};
+use super::scrub::Secrets;
 use super::{Paths, Redactor, is_masked, pii, scrub_value, sql, without_schema};
 
 /// The longest token that stays raw: an enum value, a code, or an ID.
@@ -22,9 +22,6 @@ const TOKEN_CHARS: usize = 32;
 const MIN_RANDOM_CHARS: usize = 16;
 /// The parts of a URL or a form body that get a mask one by one.
 const URL_DELIMITERS: [char; 5] = ['/', '?', '&', '=', '#'];
-
-/// The keys of binary JSON values, which stay whole.
-const BYTES: [&str; 2] = ["$binary", "$bytes"];
 
 /// HTTP protocol headers. Their values are media types, encodings, dates,
 /// and options that replay needs as they are, not personal data.
@@ -61,12 +58,6 @@ fn is_number(text: &str) -> bool {
     some_digits(whole) && some_digits(fraction)
 }
 
-/// `text` with each digit as `9`.
-fn shape(text: &str) -> String {
-    let nine = |c: char| if c.is_ascii_digit() { '9' } else { c };
-    text.chars().map(nine).collect()
-}
-
 /// `2026-12-07`, `10:30`, or `10:30:00.123`, or a date and a time with `T`
 /// or a space between them. A time alone can have a sign and three hour
 /// digits, as a MySQL `TIME` (`-838:59:58`).
@@ -76,7 +67,8 @@ fn is_iso_time(text: &str) -> bool {
     if text.len() > 40 || !date_or_time {
         return false;
     }
-    let shape = shape(text);
+    let nine = |c: char| if c.is_ascii_digit() { '9' } else { c };
+    let shape: String = text.chars().map(nine).collect();
     match shape.strip_prefix("9999-99-99") {
         Some("") => true,
         Some(time) => time.strip_prefix(['T', 't', ' ']).is_some_and(is_time),
@@ -158,7 +150,7 @@ impl Redactor {
         }
         pass.outcome(&mut capture.expected);
         // An error text keeps its words, but not a value masked elsewhere.
-        let scrub = pass.into_scrub();
+        let scrub = pass.masked.into_scrub(self);
         for operation in capture.operations_mut() {
             scrub.error(&mut operation.outcome);
             for effect in &mut operation.effects {
@@ -174,7 +166,7 @@ impl Redactor {
     pub(super) fn default_outcome(&self, outcome: &mut Outcome, random: &BTreeSet<String>) {
         let mut pass = self.pass(random);
         pass.outcome(outcome);
-        pass.into_scrub().error(outcome);
+        pass.masked.into_scrub(self).error(outcome);
     }
 
     fn pass<'a>(&'a self, random: &'a BTreeSet<String>) -> Pass<'a> {
@@ -191,10 +183,6 @@ impl<'a> Pass<'a> {
     /// The keep rules, borrowed from the redactor and not from the pass.
     fn keep(&self) -> &'a Paths {
         &self.redactor.keep
-    }
-
-    fn into_scrub(self) -> Scrub {
-        self.masked.into_scrub(self.redactor)
     }
 
     fn outcome(&mut self, outcome: &mut Outcome) {
@@ -250,10 +238,8 @@ impl<'a> Pass<'a> {
                 // A MongoDB command has no positional parameter.
                 let named = sql::param_names(*system, sql);
                 let kept = |at: usize| named.iter().any(|&(i, c)| i == at && keep.names(c));
-                for (at, param) in params.iter_mut().enumerate() {
-                    if !kept(at) {
-                        self.json(param, &keep.any_depth);
-                    }
+                for (_, param) in params.iter_mut().enumerate().filter(|(at, _)| !kept(*at)) {
+                    self.json(param, &keep.any_depth);
                 }
                 self.typed = *system == System::Mongodb;
             }
@@ -275,13 +261,11 @@ impl<'a> Pass<'a> {
     }
 
     fn http_result(&mut self, result: &mut Value) {
-        let Some(ok) = result.get_mut("ok") else {
-            return;
-        };
         // A client checks the body against a checksum header. Neither a
         // masked checksum nor one of the raw body holds for a masked body,
         // so the header goes, and the client checks nothing.
-        if let Some(list) = ok.get_mut("headers").and_then(Value::as_array_mut) {
+        let list = result.pointer_mut("/ok/headers");
+        if let Some(list) = list.and_then(Value::as_array_mut) {
             list.retain_mut(|pair| match pair.as_array_mut().map(Vec::as_mut_slice) {
                 Some([Value::String(name), Value::String(value)]) => {
                     self.header(name, value);
@@ -290,7 +274,7 @@ impl<'a> Pass<'a> {
                 _ => true,
             });
         }
-        if let Some(body) = ok.get_mut("body")
+        if let Some(body) = result.pointer_mut("/ok/body")
             && let Ok(mut parsed) = serde_json::from_value::<Body>(body.clone())
         {
             self.body(&mut parsed);
@@ -310,9 +294,8 @@ impl<'a> Pass<'a> {
         self.walk(value);
         for (path, taken) in keep.iter().zip(kept).rev() {
             let mut taken = taken.into_iter();
-            path.visit_mut(value, &mut |found| {
-                *found = taken.next().unwrap_or(Value::Null);
-            });
+            let mut put_back = |found: &mut Value| *found = taken.next().unwrap_or(Value::Null);
+            path.visit_mut(value, &mut put_back);
         }
     }
 
@@ -322,7 +305,7 @@ impl<'a> Pass<'a> {
             Value::Array(items) => items.iter_mut().for_each(|item| self.walk(item)),
             // Binary data stays, as a binary body does: a MongoDB `$binary`
             // and the `$bytes` of a TypeScript row. A mask would not decode.
-            Value::Object(map) if BYTES.iter().any(|key| map.contains_key(*key)) => {}
+            Value::Object(map) if map.contains_key("$binary") || map.contains_key("$bytes") => {}
             Value::Object(map) if self.typed && map.contains_key("$regularExpression") => {}
             // `$keys` holds the key order of a MongoDB document: names, not data.
             Value::Object(map) => (map.iter_mut())
@@ -338,15 +321,14 @@ impl<'a> Pass<'a> {
         if stays_raw(text) || self.made_from_random(text) {
             return;
         }
-        match default_spans(text, &self.keep().names) {
-            Some(spans) => {
-                for (span, value) in spans.into_iter().rev() {
-                    if !self.made_from_random(&value) {
-                        text.replace_range(span, &Value::String(self.mask(&value)).to_string());
-                    }
-                }
+        let Some(spans) = default_spans(text, &self.keep().names) else {
+            *text = self.mask(text);
+            return;
+        };
+        for (span, value) in spans.into_iter().rev() {
+            if !self.made_from_random(&value) {
+                text.replace_range(span, &Value::String(self.mask(&value)).to_string());
             }
-            None => *text = self.mask(text),
         }
     }
 

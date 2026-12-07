@@ -304,15 +304,11 @@ pub fn shown_url(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
         return url.to_owned();
     };
-    let (rest, query) = match rest.find(['?', '#']) {
-        Some(at) => (&rest[..at], "?***"),
-        None => (rest, ""),
-    };
+    let query_at = rest.find(['?', '#']);
+    let (rest, query) = query_at.map_or((rest, ""), |at| (&rest[..at], "?***"));
     let host_end = rest.find('/').unwrap_or(rest.len());
-    let rest = match rest[..host_end].rfind('@') {
-        Some(at) => format!("***{}", &rest[at..]),
-        None => rest.to_owned(),
-    };
+    let user_end = rest[..host_end].rfind('@');
+    let rest = user_end.map_or_else(|| rest.to_owned(), |at| format!("***{}", &rest[at..]));
     format!("{scheme}://{rest}{query}")
 }
 

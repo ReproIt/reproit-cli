@@ -55,17 +55,15 @@ pub fn read_mask(recorded: &Value, live: &Value, masker: Option<&Redactor>) -> M
     if recorded == live || (masker.is_some() && matches_mask(recorded, live, masker)) {
         return MaskRead::Same;
     }
-    let unread = match (live, masker) {
-        (Value::String(text), Some(_)) => !is_masked(text) && !mask_spans(text).is_empty(),
-        (Value::String(text), None) if is_masked(text) => false,
-        (live, None) if is_card_value(live) => true,
-        (Value::String(text), None) => !is_plain(text),
-        _ => false,
-    };
-    if unread {
-        return MaskRead::Unread;
+    match (live, masker) {
+        (Value::String(text), Some(_)) if !is_masked(text) && !mask_spans(text).is_empty() => {
+            MaskRead::Unread
+        }
+        (Value::String(text), None) if is_masked(text) => MaskRead::Differs,
+        (live, None) if is_card_value(live) => MaskRead::Unread,
+        (Value::String(text), None) if !is_plain(text) => MaskRead::Unread,
+        _ => MaskRead::Differs,
     }
-    MaskRead::Differs
 }
 
 /// `live` with the recorded value at each place where `recorded` holds a
