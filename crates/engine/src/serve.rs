@@ -251,8 +251,13 @@ impl Divergence {
     }
 
     /// A divergence at `call` of `operation`, which had no recording.
-    pub fn at(reason: String, op: &OperationId, call: &Call, unread: Option<Unread>) -> Self {
-        let (operation, call) = (op.clone(), call.clone());
+    pub fn at(
+        reason: String,
+        operation: &OperationId,
+        call: &Call,
+        unread: Option<Unread>,
+    ) -> Self {
+        let (operation, call) = (operation.clone(), call.clone());
         let unrecorded = Some(Unrecorded {
             operation,
             call,
