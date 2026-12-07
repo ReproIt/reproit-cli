@@ -15,7 +15,9 @@ import { killApp, projectWithApp } from "./project.ts";
 
 const WAIT_MS = 30_000;
 const REQUIRED = "[capture]\nrequired = true\n";
-const KEY_FIX = "Set it to a random secret of 32 or more bytes, for example from `openssl rand -hex 32`";
+const KEY_FIX =
+  "Set it to a random secret of 32 or more bytes, for example from `openssl rand -hex 32`, " +
+  "or set REPROIT_REDACT_KEY_FILE to the mask key file of `reproit init`";
 const stopped = (reason: string): string =>
   `reproit: [capture] required is set, so the app does not start with capture off: ${reason}. ` +
   "To run without capture, set REPROIT_MODE=off";

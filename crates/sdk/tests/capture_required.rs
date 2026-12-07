@@ -20,7 +20,8 @@ const DEADLINE: Duration = Duration::from_secs(30);
 const REDACT_KEY: &str = "test-redact-key-0123456789abcdef0123456789abcdef";
 const REQUIRED: &str = "[capture]\nrequired = true\n";
 const KEY_FIX: &str = "Set it to a random secret of 32 or more bytes, for example from \
-                       `openssl rand -hex 32`";
+                       `openssl rand -hex 32`, or set REPROIT_REDACT_KEY_FILE to the mask key \
+                       file of `reproit init`";
 
 #[test]
 #[ignore = "the app process of the capture required tests"]
