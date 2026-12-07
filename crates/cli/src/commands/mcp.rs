@@ -117,7 +117,7 @@ fn tools() -> Value {
     serde_json::from_str(&text).expect("TOOLS is valid JSON")
 }
 
-/// The arguments of `get`, `fix`, and `keep`. `keep` reads its port edits as `Edits`.
+/// The arguments of `get`, `fix`, and `keep`.
 #[derive(Deserialize)]
 struct Capture {
     id: String,
@@ -125,6 +125,8 @@ struct Capture {
     set: Vec<String>,
     #[serde(default)]
     no_replay: bool,
+    #[serde(default)]
+    routes: Vec<String>,
 }
 
 /// A tool's arguments, in the shape of the matching command's arguments.
@@ -181,7 +183,12 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
             json!(check::check_all(&replay, captures, args.seeded, |_| {}))
         }
         "keep" => {
-            let (capture, edits): (Capture, Edits) = (parse(arguments)?, parse(arguments)?);
+            let capture: Capture = parse(arguments)?;
+            let edits = Edits {
+                routes: capture.routes,
+                set: capture.set,
+                ..Edits::default()
+            };
             if edits.any() {
                 json!(port::port_one(&replay, &capture.id, &edits, &flags)?)
             } else {
