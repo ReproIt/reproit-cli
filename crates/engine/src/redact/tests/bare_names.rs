@@ -204,3 +204,36 @@ fn bare_names_in_the_journal() {
         assert!(matches!(out, Cow::Borrowed(_)), "parsed {record}");
     }
 }
+
+/// Regression (decision 243): the word search of decision 234 found `user`
+/// in the `user_id` column of each `todo-axum` query, so every database
+/// record with a `fields` schema was parsed. Only a table of people, as the
+/// parse reads it, makes the scan parse a record.
+#[test]
+fn a_user_id_column_keeps_the_journal_fast_path() {
+    let redactor = keyed();
+    let postgres = |sql: &str| Call::Database {
+        system: System::Postgres,
+        sql: sql.into(),
+        params: vec![json!(7)],
+    };
+    let todos = postgres("SELECT id, title, done FROM todos WHERE user_id = $1");
+    let result = json!({"ok": {"rows": [{"id": 1, "title": "milk", "done": false}],
+        "fields": [{"name": "id", "dataTypeID": 20}, {"name": "title", "dataTypeID": 25}]}});
+    let record = json!({"t": "effect", "id": "h1", "call": todos, "result": result}).to_string();
+    let out = redactor.journal(record.as_bytes(), false).unwrap();
+    assert!(matches!(out, Cow::Borrowed(_)), "parsed {record}");
+    // Quoted names are escaped in the record, and SQL that the reader cannot
+    // read counts when it holds a table word.
+    for sql in [
+        r#"SELECT "name" FROM "users" WHERE id = $1"#,
+        "SELECT name FROM t -- users",
+    ] {
+        let record = json!({"t": "effect", "id": "h1", "call": postgres(sql),
+            "result": rows(&json!([{"name": "Al Ng"}]))})
+        .to_string();
+        let out = redactor.journal(record.as_bytes(), false).unwrap();
+        let text = String::from_utf8_lossy(&out);
+        assert!(!text.contains("Al Ng"), "{sql}: {text}");
+    }
+}

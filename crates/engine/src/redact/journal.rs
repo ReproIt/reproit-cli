@@ -13,7 +13,7 @@ use reproit_record::effect::{
     PERSON_ENDS, PERSON_FIELDS, PERSON_TABLES, PERSON_WORDS, SECRET_HEADERS, SECRET_WORDS,
 };
 use reproit_record::limits::JOURNAL_SECRETS;
-use reproit_record::{Call, digest};
+use reproit_record::{Call, System, digest};
 use serde_json::Value;
 
 use super::mask::{MASK_HEX_CHARS, MASK_PREFIX};
@@ -262,8 +262,7 @@ impl Journaled {
             Found::Bare => bare |= Some(hit.0) != own,
             _ => hits.push(hit),
         });
-        let sql = || string_span(bytes, br#""sql":"#).map_or(&[][..], |(at, end)| &bytes[at..end]);
-        let near = || holds_word(sql(), PERSON_TABLES) || holds_word(bytes, &["email", "phone"]);
+        let near = || on_person_table(bytes) || holds_word(bytes, &["email", "phone"]);
         (hits, bare && near())
     }
 
@@ -413,6 +412,20 @@ fn person_words() -> impl Iterator<Item = String> {
     let words = PERSON_FIELDS.iter().map(|w| (*w).to_owned()).chain(names);
     let forms = words.flat_map(|w| ["_", "-", ".", ""].map(|by| w.replace('_', by)));
     forms.chain(PERSON_ENDS.iter().map(|word| (*word).to_owned()))
+}
+
+/// True when the SQL text in `bytes` names a table of people as the parse
+/// reads it, in either SQL reading (decision 243). Text that does not
+/// decode counts when it holds a table word.
+fn on_person_table(bytes: &[u8]) -> bool {
+    let Some((at, end)) = string_span(bytes, br#""sql":"#) else {
+        return false;
+    };
+    let Ok(sql) = serde_json::from_slice::<String>(&bytes[at - 1..=end]) else {
+        return holds_word(&bytes[at..end], PERSON_TABLES);
+    };
+    let reads = |system| super::sql::on_person_table(system, &sql);
+    reads(System::Postgres) || reads(System::Mysql)
 }
 
 /// True when `text` holds a word of `words` (lower case) in any case. Not a

@@ -1662,9 +1662,11 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 - `run_containers` in `crates/cli/src/seeded.rs` is 78 lines, over the aim
   of 70. The `seed mongodb` adapter is at 996 of 1,000 lines.
 - Node.js record cost: the CPU gate passes at 135 to 145 us against 150 us
-  (decisions 209 and 225), a small margin. The next steps are the fetch hook (about
-  37 us for two calls, most of it `Headers` iteration and the rebuilt
-  Response) and the Postgres and Redis hooks (about 18 us each).
+  (decisions 209 and 225), a small margin. The `pending` records of the work
+  at `a13b9ab` give 152 to 170 us, so the gate fails (decision 243). The
+  next steps are the fetch hook (about 37 us for two calls, most of it
+  `Headers` iteration and the rebuilt Response) and the Postgres and Redis
+  hooks (about 18 us each).
 - The forced parse of each crypto journal record (about 9.6 us per request).
 - Replay across platforms for SigV4-signed calls.
 - Express 4.
