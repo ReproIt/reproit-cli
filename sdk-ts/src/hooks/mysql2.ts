@@ -298,10 +298,10 @@ function hookedGetConnection(real: Method): Method {
  * wait (decision 240). The checks are those of `hookedCall`. */
 function hookedPoolCall(real: Method, execute: boolean): Method {
   return function call(this: { config?: { connectionConfig?: Connection["config"] } }, ...args: unknown[]): unknown {
-    const statement = (): Call | null => {
+    const statement = (): (() => Call) | null => {
       const found = statementOf(args, execute);
       if (!found?.callback || (execute && !bindable(found, { config: this.config?.connectionConfig }))) return null;
-      return statementCall(found);
+      return () => statementCall(found);
     };
     return waitForPool(statement, () => real.apply(this, args));
   };

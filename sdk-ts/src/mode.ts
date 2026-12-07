@@ -292,8 +292,9 @@ const EFFECTS_PER_OPERATION = 1024;
 /** Calls that can wait: a crash before the result leaves one pending (decision 240). */
 const WAITS = new Set(["database", "http", "cache", "timer"]);
 
-/** A call that started and has no result yet (decision 246). */
-export type Started = { context: OpContext; call: Call; atMs: number; written: boolean };
+/** A call that started and has no result yet (decision 246). A pool hook
+ * gives a builder: most calls end before a tick, and need no call built. */
+export type Started = { context: OpContext; call: Call | (() => Call); atMs: number; written: boolean };
 
 /** Calls in flight at most. A call beyond it gets no pending record. */
 const IN_FLIGHT_CALLS = 4096;
@@ -311,7 +312,11 @@ export function recordPending(context: OpContext, call: Call): Started | undefin
     handed = null;
     return started;
   }
-  if (!journalWriter || !WAITS.has(call.kind) || inFlight.size >= IN_FLIGHT_CALLS) return undefined;
+  return start(context, call.kind, call);
+}
+
+function start(context: OpContext, kind: string, call: Started["call"]): Started | undefined {
+  if (!journalWriter || !WAITS.has(kind) || inFlight.size >= IN_FLIGHT_CALLS) return undefined;
   if (!pendingTick) {
     pendingTick = real.setInterval(writePending, PENDING_TICK_MS);
     pendingTick.unref();
@@ -319,6 +324,10 @@ export function recordPending(context: OpContext, call: Call): Started | undefin
   const started = { context, call, atMs: real.dateNow(), written: false };
   inFlight.add(started);
   return started;
+}
+
+function callOf(started: Started): Call {
+  return typeof started.call === "function" ? started.call() : started.call;
 }
 
 /** The call has its result, or ended without one. True when a tick wrote
@@ -334,7 +343,7 @@ function writePending(): void {
   for (const started of inFlight) {
     if (started.written) continue;
     started.written = true;
-    journal({ t: "pending", id: started.context.id, call: started.call, at_ms: started.atMs });
+    guarded(() => journal({ t: "pending", id: started.context.id, call: callOf(started), at_ms: started.atMs }));
   }
 }
 
@@ -342,20 +351,21 @@ function writePending(): void {
 // of the wait (decision 240). The pool hook journals its pending record, and
 // when the client arrives the statement hook does not journal a second one.
 // Both steps are synchronous, so one slot of each is enough.
-type PoolStatement = { context: OpContext; call: Call; started: Started | undefined };
+type PoolStatement = { context: OpContext; started: Started | undefined };
 let poolStatement: PoolStatement | null = null;
 let handed: PoolStatement | null = null;
 
-/** Record mode: runs `start`, a pool call that waits for a client and then
- * runs the statement `call` on it, with the pending record of the statement
- * journaled first. `call` gives null for a statement the hook leaves live. */
-export function waitForPool<T>(call: () => Call | null, start: () => T): T {
+/** Record mode: runs `run`, a pool call that waits for a client and then
+ * runs a statement on it, which is in flight from the start. `builder` gives
+ * the builder of the statement's call, or null for a statement the hook
+ * leaves live. */
+export function waitForPool<T>(builder: () => (() => Call) | null, run: () => T): T {
   const path = pathOf();
-  const built = path.kind === "record" ? call() : null;
-  if (!built || path.kind !== "record") return start();
-  poolStatement = { context: path.context, call: built, started: recordPending(path.context, built) };
+  const call = path.kind === "record" ? builder() : null;
+  if (!call || path.kind !== "record") return run();
+  poolStatement = { context: path.context, started: start(path.context, "database", call) };
   try {
-    return start();
+    return run();
   } finally {
     poolStatement = null;
   }
@@ -373,8 +383,8 @@ export function poolCallback(args: unknown[]): unknown[] {
     return (error: unknown, ...rest: unknown[]): unknown => {
       // Only the journal gets the error: a capture of a finished operation is unchanged.
       if (!error) handed = statement;
-      else if (settled(statement.started)) {
-        journal({ t: "effect", id: statement.context.id, call: statement.call, result: { error: errorJson(error) } });
+      else if (statement.started && settled(statement.started)) {
+        journal({ t: "effect", id: statement.context.id, call: callOf(statement.started), result: { error: errorJson(error) } });
       }
       try {
         return (arg as (...a: unknown[]) => unknown)(error, ...rest);
@@ -390,7 +400,7 @@ export function poolCallback(args: unknown[]): unknown[] {
  * record: a capture of a finished operation keeps no cleared timer. */
 export function journalCleared(started: Started | undefined): void {
   if (!started || !settled(started)) return;
-  journal({ t: "effect", id: started.context.id, call: started.call, result: { ok: { fired: false } } });
+  journal({ t: "effect", id: started.context.id, call: callOf(started), result: { ok: { fired: false } } });
 }
 
 /** Record mode: adds one finished call to its operation. */
