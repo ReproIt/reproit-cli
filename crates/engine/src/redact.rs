@@ -556,8 +556,12 @@ pub fn is_secret(name: &str, card: bool) -> bool {
 /// already, so its name or its raw value counts before any member is
 /// masked. With `masked`, a mask under a name that is not secret counts as
 /// well: a card that is masked now looks like a phone number or SSN mask.
-pub fn holds_card<'a>(mut items: impl Iterator<Item = (&'a str, &'a Value)>, masked: bool) -> bool {
-    items.any(|(name, value)| match card_field(name) {
+pub fn holds_card<'a>(
+    members: impl IntoIterator<Item = (&'a str, &'a Value)>,
+    masked: bool,
+) -> bool {
+    let mut members = members.into_iter();
+    members.any(|(name, value)| match card_field(name) {
         Some(CardField::Cvc) => true,
         Some(CardField::Number) => !value.is_null(),
         _ => is_card_value(value) || (masked && !is_secret_name(name) && is_bare_mask(value)),

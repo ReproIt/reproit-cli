@@ -247,8 +247,12 @@ fn write_back(json: &str, before: &Value, after: &Value) -> String {
 
 /// Collects each changed string as `old -> new`. False when another kind of
 /// value changed, or one string got two masks.
-fn changes<'a>(old: &'a Value, new: &'a Value, changed: &mut HashMap<&'a str, &'a str>) -> bool {
-    match (old, new) {
+fn changes<'a>(
+    before: &'a Value,
+    after: &'a Value,
+    changed: &mut HashMap<&'a str, &'a str>,
+) -> bool {
+    match (before, after) {
         (Value::String(old), Value::String(new)) if old != new => {
             changed.insert(old, new).is_none_or(|other| other == new)
         }

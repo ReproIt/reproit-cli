@@ -80,7 +80,12 @@ fn has_room(run: &Run) -> bool {
     run.len >= *CARD_DIGITS.start() && run.count >= 2
 }
 
-fn with_groups(bytes: &[u8], start: usize, run: &Run, f: &mut dyn FnMut(&[Group]) -> bool) -> bool {
+fn with_groups(
+    bytes: &[u8],
+    start: usize,
+    run: &Run,
+    body: &mut dyn FnMut(&[Group]) -> bool,
+) -> bool {
     let mut stack = [Group::default(); STACK_GROUPS];
     let mut heap = Vec::new();
     let (mut at, mut kind, mut count) = (start, 0, 0);
@@ -113,7 +118,7 @@ fn with_groups(bytes: &[u8], start: usize, run: &Run, f: &mut dyn FnMut(&[Group]
         &mut heap[..]
     };
     mark_decimals(groups);
-    f(groups)
+    body(groups)
 }
 
 /// Marks each group of a decimal number: a chain of exactly two groups
