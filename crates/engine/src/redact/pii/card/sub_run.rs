@@ -72,10 +72,8 @@ pub(super) fn find(
 
 /// True when a sub-run is a card, in raw JSON.
 pub(super) fn any(bytes: &[u8], start: usize, run: &Run) -> bool {
-    has_room(run)
-        && !with_groups(bytes, start, run, &mut |groups| {
-            picks(bytes, groups, Pass::Raw, &[], &mut |_| false)
-        })
+    let mut raw = |groups: &[Group]| picks(bytes, groups, Pass::Raw, &[], &mut |_| false);
+    has_room(run) && !with_groups(bytes, start, run, &mut raw)
 }
 
 fn has_room(run: &Run) -> bool {

@@ -267,9 +267,7 @@ fn raw_card(bytes: &[u8], start: usize, run: &Run) -> bool {
     let Some(mut after) = escape_end(bytes, start) else {
         return false;
     };
-    if let Some((_, len)) = separator(bytes, after) {
-        after += len;
-    }
+    after += separator(bytes, after).map_or(0, |(_, len)| len);
     let digit = bytes.get(after).is_some_and(u8::is_ascii_digit);
     digit && after < run.end && {
         let rest = Run::at(bytes, after);
