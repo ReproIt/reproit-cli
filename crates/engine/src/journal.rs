@@ -142,17 +142,15 @@ pub enum Record {
 /// costs more than writing it.
 pub fn effect_json(id: &OperationId, call: &Call, result: &Value) -> Option<String> {
     let (id, call, result) = (to_json(id)?, to_json(call)?, to_json(result)?);
-    Some(format!(
-        r#"{{"t":"effect","id":{id},"call":{call},"result":{result}}}"#
-    ))
+    let json = format!(r#"{{"t":"effect","id":{id},"call":{call},"result":{result}}}"#);
+    Some(json)
 }
 
 /// A pending record from references, as `effect_json`.
 pub fn pending_json(id: &OperationId, call: &Call, at_ms: u64) -> Option<String> {
     let (id, call) = (to_json(id)?, to_json(call)?);
-    Some(format!(
-        r#"{{"t":"pending","id":{id},"call":{call},"at_ms":{at_ms}}}"#
-    ))
+    let json = format!(r#"{{"t":"pending","id":{id},"call":{call},"at_ms":{at_ms}}}"#);
+    Some(json)
 }
 
 fn to_json(value: &(impl Serialize + ?Sized)) -> Option<String> {
@@ -485,11 +483,8 @@ fn records<'a>(bytes: &'a [u8], key: &'a RecordKey) -> impl Iterator<Item = Vec<
 fn areas(bytes: &[u8]) -> impl Iterator<Item = impl Iterator<Item = &[u8]>> {
     let (active, half) = (get_u32(bytes, ACTIVE_AT).min(1), half_bytes(bytes.len()));
     let ring_half = |index: usize| (RING_AT + index * half, half);
-    let areas = [
-        (HEADER_BYTES, STARTUP_BYTES),
-        ring_half(1 - active),
-        ring_half(active),
-    ];
+    let startup = (HEADER_BYTES, STARTUP_BYTES);
+    let areas = [startup, ring_half(1 - active), ring_half(active)];
     areas.into_iter().map(move |(start, size)| {
         let mut at = start;
         std::iter::from_fn(move || {

@@ -151,10 +151,9 @@ pub fn write_frame<T: Serialize>(stream: &mut impl Write, message: &T) -> Result
 /// Reads one frame. `Ok(None)` means the peer closed the connection.
 pub fn read_frame<T: DeserializeOwned>(stream: &mut impl Read) -> Result<Option<T>, ServeError> {
     let mut header = [0_u8; 4];
-    match stream.read_exact(&mut header) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(error) => return Err(error.into()),
+    if let Err(error) = stream.read_exact(&mut header) {
+        let closed = error.kind() == io::ErrorKind::UnexpectedEof;
+        return if closed { Ok(None) } else { Err(error.into()) };
     }
     let length = u32::from_be_bytes(header) as usize;
     if length > FRAME_BYTES {

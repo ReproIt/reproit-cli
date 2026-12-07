@@ -237,9 +237,7 @@ impl Store {
     /// `cutoff_ms`, from their IDs (the app cannot open a capture), and removes empty subject
     /// folders. Buckets expire through their `init` rules.
     pub fn delete_expired(&self, cutoff_ms: u64, most: usize) -> usize {
-        let Store::Local(root) = self else {
-            return 0;
-        };
+        let Store::Local(root) = self else { return 0 };
         let captured_ms = |key: &str| key.rsplit('/').next()?.split('-').nth(1)?.parse().ok();
         let old = |key: &&String| captured_ms(key).is_some_and(|at: u64| at < cutoff_ms);
         let folders = std::fs::read_dir(root.join("subjects")).into_iter();

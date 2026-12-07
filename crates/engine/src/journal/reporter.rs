@@ -130,19 +130,14 @@ impl<R: Borrow<Recorder>> CrashReporter<R> {
         queued
     }
 
-    /// The captures that the crash limit admits. `limited` counts the others.
-    fn captures(
-        &self,
-        recovered: Recovered,
-        how: HowEnded<'_>,
-        limited: &mut usize,
-    ) -> Vec<Capture> {
+    /// The captures that the crash limit admits. `held` counts the others.
+    fn captures(&self, recovered: Recovered, how: HowEnded<'_>, held: &mut usize) -> Vec<Capture> {
         let assemble = |startup, earlier, target, incomplete| {
             (self.recorder.borrow()).assemble(startup, earlier, target, incomplete)
         };
         let mut admit = |error: &ErrorIdentity| {
             let admitted = self.admit(&error.key());
-            *limited += usize::from(!admitted);
+            *held += usize::from(!admitted);
             admitted
         };
         crash_captures_with(recovered, how, &assemble, &mut admit)

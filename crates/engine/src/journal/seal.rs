@@ -65,9 +65,8 @@ impl JournalKey {
             return (Ok(key), None);
         }
         let warning = "reproit: the test journal key is not 64 hex digits. The journal uses a \
-                       random key, so only this process can read it"
-            .to_owned();
-        (JournalKey::random(), Some(warning))
+                       random key, so only this process can read it";
+        (JournalKey::random(), Some(warning.to_owned()))
     }
 
     pub fn parse(hex_text: &str) -> Option<JournalKey> {
@@ -177,14 +176,9 @@ impl RecordKey {
         let (frame, rest) = record.split_at_mut(frame_len);
         rest[..SEQ_BYTES].copy_from_slice(&seq.to_le_bytes());
         let (body, tag_slot) = rest.split_at_mut(json_end - frame_len);
-        let sealed = self.aead.seal_in_place_separate_tag(
-            nonce(seq),
-            Aad::from(&*frame),
-            &mut body[SEQ_BYTES..],
-        );
-        let Ok(tag) = sealed else {
-            return false;
-        };
+        let (seq_nonce, aad) = (nonce(seq), Aad::from(&*frame));
+        let sealed = (self.aead).seal_in_place_separate_tag(seq_nonce, aad, &mut body[SEQ_BYTES..]);
+        let Ok(tag) = sealed else { return false };
         tag_slot.copy_from_slice(tag.as_ref());
         true
     }

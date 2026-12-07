@@ -30,9 +30,7 @@ impl Recorder {
     pub fn pending(&self, operation: &OperationId, call: &Call) -> Option<u64> {
         use EffectKind::{Cache, Database, Http, Timer};
         self.journal()?;
-        if !matches!(call.kind(), Database | Http | Cache | Timer) {
-            return None;
-        }
+        matches!(call.kind(), Database | Http | Cache | Timer).then_some(())?;
         let ticket = self.next_call.fetch_add(1, Ordering::Relaxed);
         let started = Started {
             operation: operation.clone(),
@@ -41,9 +39,7 @@ impl Recorder {
             written: false,
         };
         let mut in_flight = self.in_flight.lock().ok()?;
-        if in_flight.len() >= IN_FLIGHT_CALLS {
-            return None;
-        }
+        (in_flight.len() < IN_FLIGHT_CALLS).then_some(())?;
         in_flight.insert(ticket, started);
         Some(ticket)
     }

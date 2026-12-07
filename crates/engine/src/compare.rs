@@ -238,13 +238,12 @@ fn stale_reason(capture: &Capture, actual: &Outcome, handled: bool) -> Option<St
     let route_gone = !handled && matches!(actual.status, 404 | 405);
     let rejected =
         matches!(actual.status, 400 | 422) && capture.label == Label::Success && recorded < 400;
-    (route_gone || rejected).then(|| {
-        format!(
-            "input rejected with status {} (recorded {recorded}): port it with \
-             `reproit keep {} --route` or `--set`",
-            actual.status, capture.id
-        )
-    })
+    let why = format!(
+        "input rejected with status {} (recorded {recorded}): port it with \
+         `reproit keep {} --route` or `--set`",
+        actual.status, capture.id
+    );
+    (route_gone || rejected).then_some(why)
 }
 
 /// The redactor that makes the masks of `capture` again: the deployment
