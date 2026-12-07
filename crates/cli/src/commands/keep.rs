@@ -262,7 +262,7 @@ fn audit(capture: &mut Capture, redactor: &Redactor) {
 fn set_expected(capture: &mut Capture, outcome: &Outcome) {
     let same_key = compare::masker(capture).is_some();
     let redactor = buffer::rules_redactor();
-    let (masked, subjects) = redactor.redact_outcome(outcome.clone(), random_forms(capture));
+    let (masked, subjects) = redactor.redact_outcome(outcome.clone(), &random_forms(capture));
     let new_masks = masked.headers != outcome.headers || masked.body != outcome.body;
     if same_key {
         add_subjects(capture, subjects.into_iter().collect());
@@ -838,17 +838,24 @@ mod tests {
         Redactor::with_key(config.redact, None)
     }
 
-    /// Characterization: a check that record already masked does not
-    /// change when keep masks it again, so keep adds no replay for it.
+    /// The example checks are from before default masking (decision 244),
+    /// so keep masks them once. A check that keep masked does not change
+    /// when keep masks it again, so keep adds no replay for it.
     #[test]
-    fn redaction_of_a_kept_example_check_changes_nothing() {
+    fn redaction_of_a_kept_example_check_changes_it_once() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
         for app in ["todo-axum", "todo-express"] {
             let redactor = example_redactor(app);
             for entry in std::fs::read_dir(root.join(app).join("reproit/kept")).unwrap() {
                 let bytes = std::fs::read(entry.unwrap().path()).unwrap();
                 let kept = reproit_record::decode_capture(&bytes).unwrap();
-                assert_eq!(redact_stored(&kept, &redactor), None, "{app} {}", kept.id);
+                let masked = redact_stored(&kept, &redactor).unwrap_or(kept);
+                assert_eq!(
+                    redact_stored(&masked, &redactor),
+                    None,
+                    "{app} {}",
+                    masked.id
+                );
             }
         }
     }

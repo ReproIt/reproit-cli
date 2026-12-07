@@ -9,6 +9,7 @@
 use std::collections::BTreeSet;
 use std::sync::RwLock;
 
+use hmac::{Hmac, KeyInit};
 use reproit_record::config::{JsonPath, Redact};
 use reproit_record::effect::{
     CardField, beside_person, card_field, is_bare_name, is_person_field, is_person_key,
@@ -17,7 +18,10 @@ use reproit_record::effect::{
 use reproit_record::encode::to_canonical;
 use reproit_record::{Body, Call, Capture, EffectKind, Input, Outcome, System, digest};
 use serde_json::Value;
+use sha2::Sha256;
 
+pub use self::defaults::stays_raw;
+use self::defaults::{Keep, is_plain};
 use self::journal::Journaled;
 pub use self::mask::{
     checked_key, crypto_digest, deployment_key, is_masked, mask_hex, record_key, subject_form,
@@ -25,6 +29,7 @@ pub use self::mask::{
 use self::scrub::Secrets;
 pub use self::scrub::scrub_value;
 
+mod defaults;
 mod journal;
 pub mod json_text;
 mod mask;
@@ -41,7 +46,8 @@ const TOKEN_PREFIXES: &str = "AKIA ASIA ghp_ gho_ ghu_ ghs_ ghr_ github_pat_ glp
     sk_test_ rk_live_ sk- SG. AIza eyJ";
 
 pub struct Redactor {
-    key: [u8; 32],
+    /// The HMAC state after the key, so a mask hashes only its value.
+    mac: Hmac<Sha256>,
     /// Set for a deployment key: an ID that names the key, not the key.
     key_id: Option<String>,
     rules: Redact,
@@ -50,6 +56,7 @@ pub struct Redactor {
     names: Vec<String>,
     /// `$..name` for each of `names`, parsed once.
     any_depth: Vec<JsonPath>,
+    keep: Keep,
     journaled: RwLock<Journaled>,
 }
 
@@ -70,10 +77,12 @@ impl Redactor {
         let names: Vec<String> = last.map(str::to_owned).collect();
         let path = |name: &String| JsonPath::try_from(format!("$..{name}")).ok();
         let any_depth = names.iter().filter_map(path).collect();
+        let key = deployment.unwrap_or(key);
         let mut redactor = Redactor {
-            key: deployment.unwrap_or(key),
+            mac: <Hmac<Sha256> as KeyInit>::new_from_slice(&key).expect("HMAC takes any key"),
             key_id: None,
             journaled: RwLock::new(Journaled::new(&rules)),
+            keep: Keep::new(&rules.keep),
             rules,
             names,
             any_depth,
@@ -118,13 +127,21 @@ impl Redactor {
             journaled.mask_known(&mut value);
         }
         self.mask_pii(&mut value);
+        // Record holds a value where replay holds its default mask (decision
+        // 244), so each string that is not plain counts as one word.
+        each_leaf(&mut value, &mut |leaf| {
+            if leaf.as_str().is_some_and(|text| !is_plain(text)) {
+                hide(leaf);
+            }
+        });
         digest(to_canonical(&value).unwrap_or_default().as_bytes())
     }
 
     /// Returns the capture with every secret masked.
     pub fn redact(&self, mut capture: Capture) -> Capture {
+        let random = random_forms(&capture);
         let mut secrets = Secrets {
-            random: random_forms(&capture),
+            random: random.clone(),
             ..Secrets::default()
         };
         for operation in capture.operations_mut() {
@@ -151,6 +168,7 @@ impl Redactor {
             scrub.operation(operation);
         }
         scrub.outcome(&mut capture.expected);
+        self.default_capture(&mut capture, &random);
         capture
     }
 
@@ -161,16 +179,17 @@ impl Redactor {
     pub fn redact_outcome(
         &self,
         mut outcome: Outcome,
-        random: BTreeSet<String>,
+        random: &BTreeSet<String>,
     ) -> (Outcome, BTreeSet<String>) {
         let mut secrets = Secrets {
-            random,
+            random: random.clone(),
             ..Secrets::default()
         };
         self.mask_parts(&mut outcome.headers, &mut outcome.body, &mut secrets);
         self.pii_outcome(&mut outcome, &mut secrets);
         let subjects = std::mem::take(&mut secrets.subjects);
         secrets.into_scrub(self).outcome(&mut outcome);
+        self.default_outcome(&mut outcome, random);
         (outcome, subjects)
     }
 

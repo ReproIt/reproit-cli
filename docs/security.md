@@ -15,8 +15,25 @@ A capture is one request that failed, crashed, or took a new success path.
 | Prefix | At most 64 earlier operations of the same process, at most 4 MiB. |
 | Metadata | Revision, runtime, SDK version, request ID, the masked subjects, and the ID of the mask key. |
 
-Redaction runs in the engine before data is written to disk or sent. It
-replaces each of these values with a keyed mask:
+Redaction runs in the engine before data is written to disk or sent. By
+default it replaces every string in a request, a response, an outbound HTTP
+call, SQL parameters and rows, MongoDB commands and results, cache values,
+and job messages with a keyed mask (decision 244). These stay raw, because
+they are clearly not personal data: numbers, booleans, null, a token of at
+most 32 characters of `[A-Za-z0-9_.-]` (so no `@`), an ISO date or time, a
+UUID, and the random values of the capture. Binary data stays raw: a binary
+body, and bytes in an SQL value (`\x` and hex). Protocol headers, the URL
+scheme and host, SQL text, cache keys, environment values (their own rule),
+and the error type, frame, function, and route also stay. An error text
+keeps its words, but each value that is masked elsewhere is replaced in it.
+A text that the app made from a random value (`todos/7/<uuid>`, with only
+plain parts besides) stays raw too, and so does white space only.
+`[redact] keep` keeps more strings raw by JSON path, `table.column`, or the
+request body of a route (`POST /files`). A kept value still gets each rule
+below.
+
+The rules below run first and also apply to plain values. They replace each
+of these values with a keyed mask:
 
 - Credential headers (`authorization`, `cookie`, `set-cookie`, `x-api-key`,
   and others) and `[redact] headers`.
@@ -34,8 +51,16 @@ replaces each of these values with a keyed mask:
 - Emails, phone numbers, US Social Security numbers, and card numbers in any
   text, also URL-encoded.
 
-A mask keeps the shape of the value, so replay still matches it. Names and
-street addresses stay in clear unless a `[redact] fields` rule names them.
+A rule mask keeps the shape of the value, so replay still matches it. A
+default mask is `redacted-` and 32 hex digits, and replay matches it too.
+A name or a street address that is one plain token (`Ann`, `Main-St`) stays
+in clear unless a person field or a `[redact] fields` rule names it. A
+longer name or address gets a default mask.
+- **The journal** gets the rules but not default masking, because of its
+  CPU budget. It is sealed with a per-process key and deleted after a clean
+  exit. A crash capture made from it gets default masking when it is built.
+  The sealed crash object holds the journal text under the seal until it
+  expires.
 Never stored: the clear value of a masked field, the input and key of a
 crypto call (only their digests), the journal key (never written to disk), and
 the seal private key (the app never reads it, and `init` never prints it).

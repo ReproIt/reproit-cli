@@ -8,6 +8,7 @@ use std::borrow::Cow;
 use serde_json::Value;
 
 use super::json_text::masked_text_matches;
+use super::mask::mask_spans;
 use super::{Redactor, is_masked, pii, subject_form};
 
 /// Deeper values are not read for masks. It is the nesting limit of
@@ -31,7 +32,10 @@ pub fn matches_mask(recorded: &Value, live: &Value, masker: Option<&Redactor>) -
     };
     // A subject's mask is of its subject form (decision 221).
     let masks = |masker: &Redactor| [masker.mask(&text), masker.mask(&subject_form(&text))];
-    masker.is_none_or(|masker| masks(masker).iter().any(|made| made == mask))
+    // A value that holds a mask but is not one was made from masked data,
+    // so its mask cannot be made again (decision 244).
+    let made_from_masks = || !is_masked(&text) && !mask_spans(&text).is_empty();
+    masker.is_none_or(|masker| made_from_masks() || masks(masker).iter().any(|made| made == mask))
 }
 
 /// `live` with the recorded value at each place where `recorded` holds a

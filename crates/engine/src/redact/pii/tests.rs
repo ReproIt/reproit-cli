@@ -281,10 +281,9 @@ fn trial_9_personal_data_in_free_text_is_masked_in_the_capture() {
         panic!("http call expected");
     };
     assert_eq!(url, &format!("https://crm.test/find?phone={phone}"));
-    assert!(
-        text.contains(&format!("Call me on {phone}, SSN {ssn}")),
-        "{text}"
-    );
+    // The scrubbed text gets its default mask (decision 244).
+    let gift = format!("Happy birthday Carol Probe! Call me on {phone}, SSN {ssn}");
+    assert!(text.contains(&redactor.mask(&gift)), "{text}");
     // Masked identities feed the subject index.
     let mut subjects = [&email, &phone, &ssn].map(|m| mask_hex(m).unwrap().to_owned());
     subjects.sort();

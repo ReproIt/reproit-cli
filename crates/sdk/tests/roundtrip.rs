@@ -441,19 +441,30 @@ const CARDS_BODY: &str = r#"{"spaced":"4111 1111 1111 1111","dashed":"4111-1111-
 const ORDER_BODY: &str =
     r#"{"customer_name":"Jane  Doe","shipping_address":"1 Main St","product_name":"Blue Mug"}"#;
 
+/// The mask that the recording app gives `text`.
+fn masked(text: &str) -> String {
+    let key = reproit_engine::redact::checked_key(REDACT_KEY.as_bytes()).ok();
+    reproit_engine::redact::Redactor::with_key(reproit_record::config::Redact::default(), key)
+        .mask(text)
+}
+
 /// The name and the address of the order are masked with no `[redact]`
-/// rule, also where the answer echoes them, and the product name is raw.
+/// rule, also where the answer echoes them. The answer then gets its
+/// default mask (decision 244), made from the text with their masks.
 fn person_fields_masked(captures: &[Capture]) {
     let order = captures.iter().find(|c| c.target.name == "POST /order");
     let order = serde_json::to_string(order.unwrap()).unwrap();
-    for raw in ["Jane", "Main St"] {
+    for raw in ["Jane", "Main St", "Blue Mug"] {
         assert!(!order.contains(raw), "{raw} leaked: {order}");
     }
-    assert!(order.contains("order of Blue Mug for redacted-"), "{order}");
+    let (name, address) = (masked("jane doe"), masked("1 main st"));
+    let answer = masked(&format!("order of Blue Mug for {name} to {address}"));
+    assert!(order.contains(&answer), "{order}");
 }
 
-/// The rate and the decimal stay raw in the request and in the text body,
-/// so the replayed price is the same, and each card form is masked.
+/// The rate and the decimal stay raw in the request, so the replayed price
+/// is the same, and each card form is masked. The text body gets its
+/// default mask (decision 244).
 fn numbers_raw_and_cards_masked(captures: &[Capture]) {
     let route = |name: &str| {
         let capture = captures.iter().find(|c| c.target.name == name).unwrap();
@@ -470,7 +481,10 @@ fn numbers_raw_and_cards_masked(captures: &[Capture]) {
     ] {
         assert!(price.contains(raw), "{raw} changed: {price}");
     }
-    assert!(price.contains(&expected), "{expected} changed: {price}");
+    assert!(
+        price.contains(&masked(&expected)),
+        "{expected} changed: {price}"
+    );
     let cards = route("POST /cards");
     for card in [
         "4111 1111",

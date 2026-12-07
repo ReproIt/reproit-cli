@@ -14,6 +14,9 @@ use reproit_record::effect::{
 use reproit_record::limits::{JSON_TEXT_BYTES, JSON_TEXT_DEPTH};
 use serde_json::Value;
 
+use std::ops::Range;
+
+use super::defaults::stays_raw;
 use super::{Redactor, Secrets, each_leaf, is_card_value, is_masked, shape};
 
 impl Redactor {
@@ -66,6 +69,17 @@ impl Redactor {
         }
         true
     }
+}
+
+/// The span and text of each string value in JSON `text` that default
+/// masking masks (decision 244): not raw, and not under a name in `keep`.
+/// `None` when `text` is not JSON or is over a limit.
+pub(super) fn default_spans(text: &str, keep: &[String]) -> Option<Vec<(Range<usize>, String)>> {
+    let Read::Hidden(hidden) = read(text, &Mode::Defaults(keep)) else {
+        return None;
+    };
+    let text = |hidden: Hidden| Some((hidden.start..hidden.end, hidden.value.as_str()?.to_owned()));
+    Some(hidden.into_iter().filter_map(text).collect())
 }
 
 /// True when `live` is `recorded` with any JSON value where `recorded` holds
@@ -128,6 +142,8 @@ enum Mode<'a> {
     /// Any value under a field name, each string under a secret name.
     Rules(&'a [String]),
     Masks,
+    /// Each string that default masking masks, but none under a kept name.
+    Defaults(&'a [String]),
     /// Only the end of a value.
     Skip,
 }
@@ -144,7 +160,7 @@ fn read(text: &str, mode: &Mode) -> Read {
     }
     let quotes_a_field = || match mode {
         Mode::Rules(names) => names.iter().any(|n| text.contains(&format!("\"{n}\""))),
-        Mode::Masks | Mode::Skip => false,
+        Mode::Masks | Mode::Defaults(_) | Mode::Skip => false,
     };
     let mut scanner = Scanner::new(text.as_bytes(), *mode, 0);
     // The scan checks the structure and the depth: a full parse checks
@@ -203,8 +219,12 @@ impl<'a> Scanner<'a> {
                 let start = self.at;
                 self.string()?;
                 let mask = |value: Value| value.as_str().is_some_and(is_masked);
-                let masked =
-                    matches!(self.mode, Mode::Masks) && self.decoded(start).is_some_and(mask);
+                let plain = |value: Value| value.as_str().is_none_or(stays_raw);
+                let masked = match self.mode {
+                    Mode::Masks => self.decoded(start).is_some_and(mask),
+                    Mode::Defaults(_) => !self.decoded(start).is_none_or(plain),
+                    _ => false,
+                };
                 let secret = secret && matches!(self.mode, Mode::Rules(_));
                 if masked || secret {
                     self.hide(start, false)?;
@@ -241,7 +261,12 @@ impl<'a> Scanner<'a> {
             let rules = matches!(self.mode, Mode::Rules(_));
             let rule = matches!(self.mode, Mode::Rules(names) if names.iter().any(|n| n == key));
             let field = rule || (rules && is_person_field(key));
-            if field {
+            let kept = matches!(self.mode, Mode::Defaults(keep) if keep.iter().any(|n| n == key));
+            if kept {
+                let mut inner = Scanner::new(self.bytes, Mode::Skip, start);
+                inner.value(depth, false)?;
+                self.at = inner.at;
+            } else if field {
                 self.hide_whole(depth)?;
             } else {
                 self.value(depth, secret || (rules && is_secret_name(key)))?;
@@ -464,10 +489,12 @@ mod tests {
 
     /// Only the value bytes change: the spacing, the key order, and the
     /// escapes of every other value stay. An escaped value and a number get
-    /// the mask of the value, as in a row.
+    /// the mask of the value, as in a row. `\u0063af` is `caf`, which stays
+    /// raw by default (decision 244).
     #[test]
     fn only_the_hidden_value_bytes_change() {
-        let text = "{ \"b\" : \"caf\\u00e9\",\n  \"name\" : \"Tom \\\"Big\\\" \\u00e9\", \"price\": 1200 }";
+        let text =
+            "{ \"b\" : \"\\u0063af\",\n  \"name\" : \"Tom \\\"Big\\\" \\u00e9\", \"price\": 1200 }";
         let row = json!({"name": "Tom \"Big\" \u{e9}", "price": 1200});
         let select = Call::Database {
             system: System::Postgres,
@@ -483,13 +510,13 @@ mod tests {
         let row = &redacted.target.effects[0].result["ok"]["rows"][0];
         let (name, price) = (&row["name"], &row["price"]);
         let expected =
-            format!("{{ \"b\" : \"caf\\u00e9\",\n  \"name\" : {name}, \"price\": {price} }}");
+            format!("{{ \"b\" : \"\\u0063af\",\n  \"name\" : {name}, \"price\": {price} }}");
         assert_eq!(set_text(&redacted, 1), expected);
     }
 
     /// A secret name masks only strings inside JSON text. A body sent as
     /// text and a string in a JSON body are JSON text too. A text that is
-    /// not JSON does not change.
+    /// not JSON gets only its default mask (decision 244).
     #[test]
     fn secret_names_and_bodies_inside_json_text() {
         let session = r#"{"session_token":"tok-123456","token_count":3}"#;
@@ -514,7 +541,8 @@ mod tests {
         ];
         let message = json!({"payload": r#"{"name":"Bo"}"#});
         let capture = capture_with(http_input("POST", "/x", message), effects, Value::Null);
-        let redacted = redactor(&["$.name"]).redact(capture);
+        let redactor = redactor(&["$.name"]);
+        let redacted = redactor.redact(capture);
         let text = set_text(&redacted, 0);
         assert!(text.ends_with(r#"","token_count":3}"#), "{text}");
         assert!(!text.contains("tok-123456"), "{text}");
@@ -527,13 +555,14 @@ mod tests {
         };
         assert!(text.starts_with(r#"{"name":"redacted-"#), "{text}");
         assert!(text.ends_with(r#"","note":"hi"}"#), "{text}");
-        assert_eq!(set_text(&redacted, 2), "{name} is not JSON");
+        assert_eq!(set_text(&redacted, 2), redactor.mask("{name} is not JSON"));
         let all = encoded(&redacted);
         assert!(!all.contains("Ann") && !all.contains(r#"\"Bo\""#), "{all}");
     }
 
     /// Text over the size or depth limit, or not valid, is masked whole when
-    /// it names a rule's key (fail closed), and stays when it does not.
+    /// it names a rule's key (fail closed). When it does not, it gets its
+    /// default mask, which is of the whole text too (decision 244).
     #[test]
     fn json_text_limits_hold_at_and_beyond_their_bound() {
         let deep = |depth: usize, key: &str| {
@@ -559,7 +588,8 @@ mod tests {
         });
         let input = http_input("GET", "/x", Value::Null);
         let capture = capture_with(input, effects.collect(), Value::Null);
-        let redacted = redactor(&["$.name"]).redact(capture);
+        let redactor = redactor(&["$.name"]);
+        let redacted = redactor.redact(capture);
         let set = |i| set_text(&redacted, i);
         let whole = |text: String| text.starts_with("redacted-") && text.len() < 64;
         assert!(
@@ -567,13 +597,13 @@ mod tests {
             "read at the limit"
         );
         assert!(whole(set(1)), "masked whole");
-        assert_eq!(set(2), texts[2]);
-        assert!(
-            set(3).starts_with(r#"{"name":"redacted-"#),
-            "read at the limit"
-        );
+        assert_eq!(set(2), redactor.mask(&texts[2]));
+        // The rule reads the text at the limit. Its mask makes the text
+        // longer than the limit, so default masking masks it whole.
+        let ruled = texts[3].replacen("\"Mug\"", &format!("\"{}\"", redactor.mask("mug")), 1);
+        assert_eq!(set(3), redactor.mask(&ruled), "read at the limit");
         assert!(whole(set(4)), "masked whole");
-        assert_eq!(set(5), texts[5]);
+        assert_eq!(set(5), redactor.mask(&texts[5]));
         assert!(whole(set(6)), "not valid: masked whole");
     }
 

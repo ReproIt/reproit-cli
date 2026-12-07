@@ -10,6 +10,7 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 
 use crate::redact::Redactor;
+use crate::redact::json_text::masked_text_matches;
 use crate::redact::mask_match::matches_mask;
 use crate::serve::{Divergence, Unrecorded};
 
@@ -250,9 +251,13 @@ pub fn difference(
         pairs.cloned().collect()
     };
     let (before, after) = (headers(expected), headers(actual));
-    if before != after {
-        let mut both = before.iter().chain(&after);
-        let changed = both.find(|pair| !before.contains(pair) || !after.contains(pair));
+    let text = |value: &str| Value::String(value.to_owned());
+    let same = |(b, a): (&(String, String), &(String, String))| {
+        b.0 == a.0 && (b.1 == a.1 || matches_mask(&text(&b.1), &text(&a.1), masker))
+    };
+    let pairs = |at: usize| before.get(at).zip(after.get(at));
+    if let Some(at) = (0..before.len().max(after.len())).find(|at| !pairs(*at).is_some_and(same)) {
+        let changed = before.get(at).or(after.get(at));
         let name = changed.map_or("", |(name, _)| name.as_str());
         return Some(format!("header {name} changed"));
     }
@@ -267,8 +272,17 @@ pub fn difference(
             }
             let mut differences = Vec::new();
             json_differences("$", Some(&before), Some(&after), &mut differences);
+            // JSON text in a string can hold default masks (decision 244).
+            let text_matches = |before: &Value, after: &Value| {
+                before
+                    .as_str()
+                    .zip(after.as_str())
+                    .is_some_and(|(b, a)| masked_text_matches(b, a))
+            };
             differences.retain(|(_, left, right)| match (left, right) {
-                (Some(mask), Some(now)) => !matches_mask(mask, now, masker),
+                (Some(mask), Some(now)) => {
+                    !(matches_mask(mask, now, masker) || text_matches(mask, now))
+                }
                 _ => true,
             });
             let (path, left, right) = differences.into_iter().next()?;
@@ -277,6 +291,17 @@ pub fn difference(
                 (_, None) => format!("{path} was removed"),
                 _ => format!("{path}: {} became {}", shown(left, 80), shown(right, 80)),
             })
+        }
+        // A text body that default masking masked whole, or JSON text with
+        // masks in it (decision 244).
+        (Body::Text { text: before }, Body::Text { text: after })
+            if matches_mask(
+                &Value::String(before.clone()),
+                &Value::String(after.clone()),
+                masker,
+            ) || masked_text_matches(before, after) =>
+        {
+            None
         }
         (before, after) => (before.digest() != after.digest()).then(|| "body changed".to_owned()),
     }

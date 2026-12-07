@@ -43,12 +43,24 @@ pub(crate) fn param_names(system: System, sql: &str) -> Vec<(usize, &str)> {
 /// (decision 234), also as `schema.table`.
 pub(crate) fn on_person_table(system: System, sql: &str) -> bool {
     // SQL that this reader cannot read counts when it holds the word.
-    let Some(tokens) = tokens(sql, system) else {
-        return holds_word(sql.as_bytes(), PERSON_TABLES);
-    };
-    let names = |at: usize| ["from", "into", "update", "join"].map(|w| keyword(tokens.get(at), w));
-    let table = |at: usize| (table_name(&tokens[at + 1..]).pop()).is_some_and(is_person_table);
-    (0..tokens.len()).any(|at| names(at).contains(&true) && table(at))
+    match tables(system, sql) {
+        Some(tables) => tables.into_iter().any(is_person_table),
+        None => holds_word(sql.as_bytes(), PERSON_TABLES),
+    }
+}
+
+/// The tables that `FROM`, `INTO`, `UPDATE`, or `JOIN` names, without a
+/// schema, or `None` for SQL that this reader cannot read.
+pub(crate) fn tables(system: System, sql: &str) -> Option<Vec<&str>> {
+    let tokens = tokens(sql, system)?;
+    let before_table =
+        |at: usize| ["from", "into", "update", "join"].map(|w| keyword(tokens.get(at), w));
+    let named = (0..tokens.len()).filter(|at| before_table(*at).contains(&true));
+    Some(
+        named
+            .filter_map(|at| table_name(&tokens[at + 1..]).pop())
+            .collect(),
+    )
 }
 
 /// `None` for SQL that is too long or has text this reader does not know:
