@@ -64,9 +64,14 @@ fn app() {
             .route("/login", post(login))
             .route("/quit", get(move || async move { notify.notify_one() }))
             .layer(reproit::Layer::new());
-        let port: u16 = std::env::var("PRIVACY_PORT").unwrap().parse().unwrap();
+        // The app binds a free port itself and names it in a file. A port
+        // that the test picks and frees can be taken before the app binds it.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::fs::write("port.tmp", port.to_string()).unwrap();
+        std::fs::rename("port.tmp", "port").unwrap();
         let stop = async move { quit.notified().await };
-        reproit::serve(("127.0.0.1", port), router)
+        reproit::serve(listener, router)
             .with_graceful_shutdown(stop)
             .await
             .unwrap();
@@ -97,17 +102,11 @@ fn upstream() -> String {
     format!("http://{address}")
 }
 
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
-}
-
-fn spawn_app(dir: &Path, port: u16) -> Child {
+fn spawn_app(dir: &Path) -> Child {
     Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", "app", "--nocapture"])
         .current_dir(dir)
         .env("PRIVACY_APP", "1")
-        .env("PRIVACY_PORT", port.to_string())
         .env("PRIVACY_API_TOKEN", ENV_SECRET)
         .env("PRIVACY_UPSTREAM", upstream())
         .env("REPROIT_MODE", "record")
@@ -119,6 +118,22 @@ fn spawn_app(dir: &Path, port: u16) -> Child {
         .stderr(Stdio::null())
         .spawn()
         .unwrap()
+}
+
+/// The port that the app names when it listens.
+fn app_port(dir: &Path, app: &mut Child) -> u16 {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok(port) = std::fs::read_to_string(dir.join("port")) {
+            return port.parse().unwrap();
+        }
+        assert!(
+            app.try_wait().unwrap().is_none(),
+            "the app ended before it listened"
+        );
+        assert!(Instant::now() < deadline, "app did not listen");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Sends one request and returns the status.
@@ -149,16 +164,19 @@ fn login_request(fail: bool) -> String {
 }
 
 /// Runs the app with `config`, sends the requests, and ends it cleanly.
-/// Returns every file left in the journal directory.
-fn run(config: &str, requests: &[String]) -> Vec<PathBuf> {
-    run_in(tempfile::tempdir().unwrap().path(), config, requests)
+/// Returns the directory, which the files go with, and every file left in the
+/// journal directory.
+fn run(config: &str, requests: &[String]) -> (tempfile::TempDir, Vec<PathBuf>) {
+    let dir = tempfile::tempdir().unwrap();
+    let files = run_in(dir.path(), config, requests);
+    (dir, files)
 }
 
 /// `run` in `dir`, which keeps what the app wrote there.
 fn run_in(dir: &Path, config: &str, requests: &[String]) -> Vec<PathBuf> {
     std::fs::write(dir.join("reproit.toml"), config).unwrap();
-    let port = free_port();
-    let mut app = spawn_app(dir, port);
+    let mut app = spawn_app(dir);
+    let port = app_port(dir, &mut app);
     for request in requests {
         send(port, request);
     }
@@ -167,10 +185,14 @@ fn run_in(dir: &Path, config: &str, requests: &[String]) -> Vec<PathBuf> {
         "GET /quit HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n",
     );
     let deadline = Instant::now() + Duration::from_secs(30);
-    while app.try_wait().unwrap().is_none() {
+    let status = loop {
+        if let Some(status) = app.try_wait().unwrap() {
+            break status;
+        }
         assert!(Instant::now() < deadline, "the app did not end");
         std::thread::sleep(Duration::from_millis(50));
-    }
+    };
+    assert!(status.success(), "the app failed: {status}");
     let mut files = Vec::new();
     let mut dirs = vec![dir.join("journal")];
     while let Some(next) = dirs.pop() {
@@ -183,16 +205,7 @@ fn run_in(dir: &Path, config: &str, requests: &[String]) -> Vec<PathBuf> {
             }
         }
     }
-    // Keep the bytes: the directory goes when `dir` drops.
-    let kept = tempfile::tempdir().unwrap().keep();
     files
-        .into_iter()
-        .map(|path| {
-            let copy = kept.join(path.file_name().unwrap());
-            std::fs::copy(&path, &copy).unwrap();
-            copy
-        })
-        .collect()
 }
 
 const RULES: &str = "[redact]\nfields = [\"$.email\", \"$.password\"]\n";
@@ -231,7 +244,7 @@ fn the_journal_and_the_spool_hold_no_secret() {
         "[app]\nstart = \"x\"\n[sink]\nurl = \"reproit.toml\"\npublic_key = \"{}\"\n{RULES}",
         KEYS.0
     );
-    let files = run(&config, &[login_request(false), login_request(true)]);
+    let (_dir, files) = run(&config, &[login_request(false), login_request(true)]);
     let ext = |path: &PathBuf| path.extension().unwrap().to_string_lossy().into_owned();
     let kinds: Vec<String> = files.iter().map(ext).collect();
     assert!(
@@ -265,7 +278,7 @@ fn the_journal_and_the_spool_hold_no_secret() {
 #[test]
 fn a_clean_exit_with_nothing_left_deletes_the_journal() {
     let config = format!("[app]\nstart = \"x\"\n{RULES}");
-    let files = run(&config, &[login_request(false)]);
+    let (_dir, files) = run(&config, &[login_request(false)]);
     let journals = files.iter().filter(|p| p.extension().unwrap() == "journal");
     assert_eq!(journals.count(), 0, "{files:?}");
 }
