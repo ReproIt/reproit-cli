@@ -392,7 +392,39 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<Value, Value>>,
 {
-    run_effect(call, live, |value| value, |value| value, |value| value).await
+    let never = std::future::pending();
+    run_effect(
+        call,
+        live,
+        |value| value,
+        |value| value,
+        |value| value,
+        never,
+    )
+    .await
+}
+
+/// `effect` for a call that the client ends with a timer of its own. In
+/// replay a call pending at the crash ends with the error of `ended`, so the
+/// client's timer can end it as it does live (decision 265).
+pub(crate) async fn effect_until<F, Fut>(
+    call: impl FnOnce() -> Call,
+    live: F,
+    ended: impl Future<Output = HookError>,
+) -> Result<Value, HookError>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<Value, Value>>,
+{
+    run_effect(
+        call,
+        live,
+        |value| value,
+        |value| value,
+        |value| value,
+        ended,
+    )
+    .await
 }
 
 /// `effect` for a call whose live result for the app differs from what is
@@ -413,6 +445,7 @@ where
         |(value, _)| value,
         |(_, app)| app,
         from_recorded,
+        std::future::pending(),
     )
     .await
 }
@@ -425,6 +458,7 @@ async fn run_effect<R, T, F, Fut>(
     stored_part: impl Fn(&R) -> &Value,
     app: impl FnOnce(R) -> T,
     from_recorded: impl FnOnce(Value) -> T,
+    ended: impl Future<Output = HookError>,
 ) -> Result<T, HookError>
 where
     F: FnOnce() -> Fut,
@@ -436,7 +470,7 @@ where
             if !runs_live(seeded(), &call) {
                 // A call pending at the crash never answers (decision 240).
                 let Some(value) = replay(client, context, &call)? else {
-                    return std::future::pending().await;
+                    return Err(ended.await);
                 };
                 return Ok(from_recorded(value));
             }

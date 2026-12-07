@@ -4,6 +4,9 @@
 //! Each command records its name, its arguments, and its reply as JSON. In
 //! replay the client opens no connection. In a seeded replay each command
 //! runs live on the seeded Redis, and the SDK reports it to the CLI.
+//!
+//! In replay a command pending at the crash ends with the response timeout of
+//! its connection and the error of `redis`, as it does live (decision 265).
 
 use std::any::TypeId;
 use std::time::Duration;
@@ -90,6 +93,7 @@ impl Client {
     }
 
     async fn connect(&self, config: redis::AsyncConnectionConfig) -> Result<Connection, Error> {
+        let reply_timeout = response_timeout(&config);
         let call = || Call::Cache {
             command: "CONNECT".into(),
             args: Vec::new(),
@@ -107,13 +111,52 @@ impl Client {
         let inner = mode::effect_with(call, live, |_| None)
             .await
             .map_err(Error::from_hook)?;
-        Ok(Connection { inner })
+        Ok(Connection {
+            inner,
+            reply_timeout,
+        })
     }
+}
+
+/// The response timeout of `config`. `redis` has no getter, so this reads
+/// its `Debug` form. A form that does not parse gives no timer, so a pending
+/// command waits as before and a fix is never `fixed` by mistake.
+fn response_timeout(config: &redis::AsyncConnectionConfig) -> Option<Duration> {
+    let text = format!("{config:?}");
+    let (_, rest) = text.split_once("response_timeout: Some(")?;
+    parse_duration(rest.split_once(')')?.0)
+}
+
+/// A `Duration` in its `Debug` form, such as `500ms` or `1.5s`.
+fn parse_duration(text: &str) -> Option<Duration> {
+    let split = text.find(|c: char| !c.is_ascii_digit() && c != '.')?;
+    let (number, unit) = text.split_at(split);
+    let digits: u32 = match unit {
+        "s" => 9,
+        "ms" => 6,
+        "\u{b5}s" => 3,
+        "ns" => 0,
+        _ => return None,
+    };
+    let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+    let places = u32::try_from(fraction.len())
+        .ok()
+        .filter(|n| *n <= digits)?;
+    let fraction = if fraction.is_empty() {
+        0
+    } else {
+        fraction.parse::<u64>().ok()?
+    };
+    let fraction = fraction * 10u64.pow(digits - places);
+    let nanos = whole.parse::<u64>().ok()?.checked_mul(10u64.pow(digits))?;
+    Some(Duration::from_nanos(nanos.checked_add(fraction)?))
 }
 
 #[derive(Clone)]
 pub struct Connection {
     inner: Option<redis::aio::MultiplexedConnection>,
+    /// The response timeout of the connection, for replay.
+    reply_timeout: Option<Duration>,
 }
 
 /// One command, like `redis::cmd`.
@@ -173,6 +216,7 @@ impl Cmd {
             command: self.name.to_ascii_uppercase(),
             args: self.args.clone(),
         };
+        let reply_timeout = connection.reply_timeout;
         let connection = connection.inner.clone();
         let live = move || async move {
             let Some(mut inner) = connection else {
@@ -191,7 +235,18 @@ impl Cmd {
                 .map_err(|error| json!(error.to_string()))?;
             reply_json(reply)
         };
-        mode::effect(call, live).await.map_err(Error::from_hook)
+        // The timer hook asks the CLI whether the timeout ends before the crash.
+        let ended = async move {
+            let Some(limit) = reply_timeout else {
+                return std::future::pending().await;
+            };
+            crate::time::sleep(limit).await;
+            let timed_out = std::io::Error::from(std::io::ErrorKind::TimedOut);
+            HookError::Failed(json!(redis::RedisError::from(timed_out).to_string()))
+        };
+        mode::effect_until(call, live, ended)
+            .await
+            .map_err(Error::from_hook)
     }
 }
 
@@ -237,4 +292,47 @@ fn reply_json(reply: redis::Value) -> Result<Value, Value> {
         redis::Value::ServerError(error) => return Err(json!(format!("{error:?}"))),
         other => json!(format!("{other:?}")),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_response_timeout_of_a_config() {
+        let config = redis::AsyncConnectionConfig::new();
+        assert_eq!(response_timeout(&config), Some(Duration::from_millis(500)));
+        for limit in [
+            Duration::from_millis(250),
+            Duration::from_millis(1_500),
+            Duration::from_secs(30),
+            Duration::from_micros(10),
+            Duration::from_nanos(7),
+            Duration::from_nanos(1_000_000_001),
+            Duration::from_micros(1_250),
+        ] {
+            let config = config.clone().set_response_timeout(Some(limit));
+            assert_eq!(response_timeout(&config), Some(limit));
+        }
+        let config = config.set_response_timeout(None);
+        assert_eq!(response_timeout(&config), None);
+    }
+
+    #[test]
+    fn a_duration_that_does_not_parse_gives_no_timer() {
+        for text in [
+            "",
+            "ms",
+            "5",
+            "5 ms",
+            "5h",
+            "-1s",
+            "1..5s",
+            ".5s",
+            "1.5ns",
+            "1.0000000001s",
+        ] {
+            assert_eq!(parse_duration(text), None, "{text}");
+        }
+    }
 }
