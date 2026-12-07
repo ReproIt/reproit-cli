@@ -5496,3 +5496,98 @@ for each.
       through the `[patch.crates-io]` config, and `init` printed no private
       key.
     - Not run: the adoption trial, which is for the owner.
+243. **The journal scan finds a table of people as the parse does.** The
+    Rust p99 gate on strix gave a record CPU of 410 us per request at
+    `70cb003` (decision 233) and 490 us at `8d980c1` (decision 239), each
+    against 190 us off. The p99 gate passed both times, but 80 us more is
+    above the 25 us limit of design "Overhead".
+    - **Measure.** `examples/bench.sh todo-axum` on strix, 4,000 requests a
+      round at concurrency 8, with S3Mock and loopback ports as in decision
+      225. The CPU columns are medians in us per request. "Added" is the
+      median of the paired round differences: record CPU minus off CPU of
+      the same round.
+
+      | Source | Rounds | Off | Record | Added |
+      |---|---|---|---|---|
+      | `70cb003` | 15 | 195 | 417 | 217 |
+      | `52f7865` (before `e587176`) | 15 | 187 | 397 | 210 |
+      | `e587176` | 15 | 190 | 477 | 290 |
+      | `8d980c1` | 15 | 180 | 455 | 262 |
+      | `8d980c1` | 3 x 30 | 195 to 200 | 467 to 472 | 272, 273, 273 |
+      | `8d980c1` with the fix | 3 x 30 | 197 to 202 | 410 to 412 | 215, 215, 210 |
+      | `a13b9ab` | 15 | 182 | 472 | 295 |
+      | `a13b9ab` with the fix | 15, 2 x 20 | 192 to 197 | 422 to 432 | 240, 228, 230 |
+
+      Runs of 10 rounds on the merge commits gave 222 (`70cb003`), 225
+      (`451a3cb`), 223 (`2d5a510`), 295 (`8d980c1`), and 300 (`0c74d00`).
+      So the CPU came with `e587176` (decision 234), and no other commit
+      added a measurable amount. The three pairs of 30 rounds ran in turn,
+      with and without the fix.
+    - **Cause.** Decision 234 parses a journal record with a bare `name`
+      when its SQL text holds a table word. The scan searched the SQL text
+      for the word anywhere, in any case. Each query of the bench has the
+      column `user_id`, so the scan found `user` in each. The Rust `sqlx`
+      record of a query with rows has a `fields` schema with a `name` key
+      for each column, and that is a bare name hit. So each database
+      record of the bench took the full parse and rewrite, not the fast
+      path: `GET /todos` and `GET /stats` with 20 rows, and `PATCH
+      /todos/{id}` with 1 row. The parse then found no table of people
+      (`sql::on_person_table` is false for `todos`), so the output was the
+      same. So the CPU was a regression, not the cost of the rule.
+    - **Evidence.** A build with a counter in `Redactor::journal` ran one
+      round: 2,993 of the first 15,000 journal records took the parse for
+      a bare name before the fix, and 24 after. The 24 did not grow from
+      15,000 to 20,000 records, so they come from the first requests of
+      the run. A release build on strix ran `Redactor::journal` 20,000
+      times on each of the three database records, in the form that the
+      SDK writes them. Before the fix: 36.0, 18.1, and 7.1 us a record, all
+      parsed, 20.5 us for one request of each route. After: 3.9, 1.9, and
+      1.7 us, none parsed, 2.5 us. A perf profile of record mode
+      (`cpu-clock`, user space, 20,000 requests) did not unwind past the
+      allocator, so it gives self time only. Before the fix, three parse
+      functions are in its top 30, and they are not there after:
+      `<&str as Pattern>::is_contained_in` (0.98%),
+      `SliceRead::parse_str` (0.77%), and `ContentVisitor::visit_map`
+      (0.58%). The allocator takes about 25% of the samples in both. The
+      bench gap (58 us at 30 rounds) is larger than the gap of the
+      single-thread loop (18 us). Where the rest goes was not measured.
+    - **Fix.** The scan reads the SQL text as the parse does. It decodes
+      the JSON string and calls `sql::on_person_table`. The scan does not
+      know the system of the record, so it reads the text as Postgres and
+      as MySQL, and either reading counts. Text that does not decode counts
+      when it holds a table word, as SQL that the reader cannot read does.
+      So the scan skips the parse only when the parse finds no table of
+      people, and decision 234 masks the same values. The search of the
+      whole record for `email` and `phone` stays. The bench runs used a
+      first form of the fix with the same logic.
+    - **Test.** `a_user_id_column_keeps_the_journal_fast_path` in
+      `redact/tests/bare_names.rs`: the `todos` query with a `fields`
+      schema keeps the fast path. A row of `"users"` (quoted, so escaped
+      in the record) and SQL with a comment that names `users` are still
+      masked. Without the fix the first assertion fails.
+    - **After.** Record CPU with the fix is 410 to 412 us at 30 rounds,
+      the level of `70cb003`. The fix removes 58 us per request (paired
+      added 215 against 273, the medians of the three runs). The p99 gate
+      of these 30 rounds gave 4.23%, 7.34%, and 6.50% without the fix, and
+      6.57%, 4.63%, and 8.00% with it. strix also ran a game and a VM in
+      this time, so the p99 gate did not settle on either side.
+    - **Work in progress at `a13b9ab`** (a `pending` journal record per
+      database, HTTP, cache, and timer call, and an alive time write every
+      100 ms). Rust (strix, both with the fix, runs of 20 rounds in turn):
+      215 and 222 us added at `8d980c1`, 228 and 230 at `a13b9ab`. So
+      `a13b9ab` adds about 10 us per request. Node.js CPU gate (the DGX,
+      Node.js v24.11.1, 10 rounds of 4,000 requests, runs in turn): 140,
+      130, 142, 145, and 138 us at `8d980c1`, and 152, 157, 170, 158, 160,
+      and 153 us at `a13b9ab`. So `a13b9ab` adds about 18 us, and the gate
+      of 150 us fails in each of the six runs. One more `8d980c1` run
+      stopped because a compiler started on the DGX. The fix does not
+      change the Node.js gate: the `bench-fastify` query names no table
+      word.
+    - **Checks.** fmt, and clippy with warnings as errors on the workspace
+      at `8d980c1` with the fix. The engine tests pass there (288) and on
+      this branch (290). Clippy on this branch fails in the work in
+      progress of `a13b9ab` (`matcher.rs` and `journal.rs`), not in this
+      change.
+    - **Size.** Core +13 lines.
+    - **Where.** `crates/engine/src/redact/journal.rs` (`scan`,
+      `on_person_table`).
