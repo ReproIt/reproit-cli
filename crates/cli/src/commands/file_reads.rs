@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::commands::coverage;
+
 /// More files than a large service has outside its dependencies.
 const MAX_FILES: usize = 5_000;
 /// A source file larger than this is generated or bundled code.
@@ -57,9 +59,9 @@ pub fn scan(dir: &Path) -> Scan {
     let rust = dir.join("Cargo.toml").is_file();
     let language = if rust { Language::Rust } else { Language::Node };
     let mut scan = Scan::default();
-    let files = source_files(dir, language, &mut scan.truncated);
-    for path in files {
-        let Some(text) = read_small(&path) else {
+    for path in source_files(dir, language, &mut scan.truncated) {
+        // A larger file or one that is not UTF-8 is skipped.
+        let Ok(text) = coverage::read(&path, MAX_FILE_BYTES) else {
             continue;
         };
         let file = path.strip_prefix(dir).unwrap_or(&path);
@@ -124,16 +126,6 @@ fn is_app_source(name: &str, language: Language) -> bool {
             NODE_EXTENSIONS.split(' ').any(|e| e == extension) && !test
         }
     }
-}
-
-/// The text of a file up to `MAX_FILE_BYTES`. A larger file or one that is
-/// not UTF-8 is skipped.
-fn read_small(path: &Path) -> Option<String> {
-    let size = std::fs::metadata(path).ok()?.len();
-    if size > MAX_FILE_BYTES {
-        return None;
-    }
-    std::fs::read_to_string(path).ok()
 }
 
 /// Each line (from 1) with a file read, and the call it found. A Rust file
