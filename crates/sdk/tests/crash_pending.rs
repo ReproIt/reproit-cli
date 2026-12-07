@@ -15,6 +15,12 @@
 //! no capture, and no output of `bugs`, `fix`, `keep`, or `check`, also when
 //! a capture holds it raw and replay stops at a call that sends it.
 //!
+//! Trial 25 (decision 266): a transaction calls a partner, the journal of
+//! the killed process ends after the BEGIN, and replay ends there as the
+//! crash. An answer cannot fill in the call past that end. A fix that moves
+//! the partner call before the transaction gives `fixed (seeded)` with its
+//! answer, and `keep` and `check` pass.
+//!
 //! Trial 21 (decision 255): the app logs with `tracing` and reads the clock
 //! at startup and in GET /health, and a next start that cannot open the old
 //! journal key makes a sealed crash object, which fixes and keeps the same.
@@ -123,8 +129,33 @@ async fn count(axum::extract::State(pool): axum::extract::State<PgPool>) -> Stri
         .to_string()
 }
 
+/// The partner of `enrich`, read at startup.
+static PARTNER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Trial 25: adds a customer in a transaction that calls a partner. The fix
+/// in `moved` calls the partner before the transaction.
+async fn enrich(
+    axum::extract::State(pool): axum::extract::State<PgPool>,
+    Segment(email): Segment<String>,
+) -> (StatusCode, String) {
+    let partner = reproit::http::Client::new();
+    let call = || partner.get(PARTNER.get().unwrap()).send();
+    if Path::new("moved").exists() {
+        let _ = call().await;
+    }
+    let mut transaction = pool.begin().await.unwrap();
+    let insert = query("INSERT INTO customers VALUES (2, $1)").bind(email);
+    insert.execute(&mut *transaction).await.unwrap();
+    if !Path::new("moved").exists() {
+        let _ = call().await;
+    }
+    transaction.commit().await.unwrap();
+    (StatusCode::CREATED, "added".into())
+}
+
 async fn postgres_router() -> Router {
     let url = reproit::env::var("PG_URL").unwrap();
+    PARTNER.get_or_init(|| reproit::env::var("PARTNER_URL").unwrap_or_default());
     let pool = PgPoolOptions::new().max_connections(1);
     let pool = pool.connect(&url).await.unwrap();
     raw_sql(MIGRATION).execute(&pool).await.unwrap();
@@ -132,6 +163,7 @@ async fn postgres_router() -> Router {
     Router::new()
         .route("/customers/by-email/{email}", get(by_email))
         .route("/customers/count", get(count))
+        .route("/customers/enrich/{email}", get(enrich))
         .with_state(pool)
         .layer(tower_http::trace::TraceLayer::new_for_http())
 }
@@ -405,6 +437,10 @@ fn fetch(port: u16, path: &str) -> String {
 
 /// `database` is the variable of the database URL (`PG_URL` or `MYSQL_URL`) and its value.
 fn start_app(dir: &Path, database: (&str, &str), port: u16, journal_key: &str) -> Killed {
+    start_app_with(dir, &[database], port, journal_key)
+}
+
+fn start_app_with(dir: &Path, env: &[(&str, &str)], port: u16, journal_key: &str) -> Killed {
     let exe = std::env::current_exe().unwrap();
     let child = Command::new(&exe)
         .args(["--ignored", "--exact", "app", "--nocapture"])
@@ -415,7 +451,7 @@ fn start_app(dir: &Path, database: (&str, &str), port: u16, journal_key: &str) -
         .env("REPROIT_JOURNAL_KEY", journal_key)
         .env("REPROIT_JOURNAL_DIR", dir.join("journal"))
         .env("CRASH_APP_PORT", port.to_string())
-        .env(database.0, database.1)
+        .envs(env.iter().copied())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()
@@ -906,4 +942,185 @@ fn a_redis_command_pending_at_a_kill_ends_with_the_response_timeout_of_a_fix() {
     );
     // The 500 ms timeout of the fix ends before the crash: `fixed`.
     fix_keep_check(dir, &id);
+}
+
+/// Cuts the journal after the BEGIN of GET /customers/enrich, as a lost tail
+/// or a call too new for a pending record leaves it (decision 266).
+fn cut_after_begin(dir: &Path) {
+    use reproit_engine::journal::{ACTIVE_AT, HEADER_BYTES, RING_AT, STARTUP_BYTES, half_bytes};
+    let entries = std::fs::read_dir(dir.join("journal")).unwrap().flatten();
+    let path = entries
+        .map(|e| e.path())
+        .find(|p| p.extension() == Some("journal".as_ref()));
+    let path = path.expect("no journal");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let key = JournalKey::parse(JOURNAL_KEY).unwrap();
+    let texts = reproit_engine::journal::record_texts(&bytes, &key).unwrap();
+    let at = |bytes: &[u8], at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let (active, half) = (
+        at(&bytes, ACTIVE_AT).min(1) as usize,
+        half_bytes(bytes.len()),
+    );
+    let areas = [
+        (HEADER_BYTES, STARTUP_BYTES),
+        (RING_AT + (1 - active) * half, half),
+    ];
+    let mut starts = Vec::new();
+    for (start, size) in areas.into_iter().chain([(RING_AT + active * half, half)]) {
+        let mut next = start;
+        while let length @ 1.. = at(&bytes, next) as usize
+            && next + 4 + length <= start + size
+        {
+            starts.push(next);
+            next += 4 + length;
+        }
+    }
+    assert_eq!(
+        starts.len(),
+        texts.len(),
+        "the walk differs from the reader"
+    );
+    let id = texts
+        .iter()
+        .find(|t| t.contains(r#""t":"begin""#) && t.contains("enrich"));
+    let id: serde_json::Value = serde_json::from_str(id.expect("no begin of enrich")).unwrap();
+    let ours = |t: &&String| t.contains(&format!(r#""id":{}"#, id["id"]));
+    let begin = texts
+        .iter()
+        .position(|t| ours(&t) && t.contains(r#""sql":"BEGIN""#));
+    let cut = starts[begin.expect("no BEGIN record") + 1];
+    bytes[cut..cut + 4].fill(0);
+    std::fs::write(&path, bytes).unwrap();
+}
+
+/// A partner that takes each request and never answers it. It sends on `got`
+/// for each request.
+fn silent_partner(got: std::sync::mpsc::Sender<()>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/status/200", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = got.send(());
+            held.push(stream);
+        }
+    });
+    url
+}
+
+/// Trial 25: a crash capture of the request with the BEGIN only. `sealed`:
+/// the next start cannot open the journal and makes a sealed crash object.
+fn record_cut_crash(dir: &Path, url: &str, sealed: bool) -> String {
+    let (got, calls) = std::sync::mpsc::channel();
+    let env = [("PG_URL", url), ("PARTNER_URL", &silent_partner(got))];
+    let port = free_port();
+    let mut app = start_app_with(dir, &env, port, JOURNAL_KEY);
+    assert!(fetch(port, "/health").contains("ok"));
+    let _waiting = send(port, &format!("/customers/enrich/{EMAIL}"));
+    calls
+        .recv_timeout(DEADLINE)
+        .expect("the partner call never came");
+    std::thread::sleep(Duration::from_millis(1_500));
+    app.0.kill().unwrap();
+    app.0.wait().unwrap();
+    assert!(journal_text(dir).contains(r#""t":"pending""#));
+    cut_after_begin(dir);
+    assert!(!journal_text(dir).contains(r#""t":"pending""#));
+    let next_key = if sealed {
+        "3".repeat(64)
+    } else {
+        JOURNAL_KEY.to_owned()
+    };
+    let _next = start_app_with(dir, &env, free_port(), &next_key);
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let objects = stored(dir).into_iter();
+        let found = objects
+            .filter(|(_, b)| sealed == b.starts_with(SEALED))
+            .find(|(_, b)| sealed || decode_capture(b).is_ok_and(|c| c.crash.is_some()));
+        if let Some((id, bytes)) = found {
+            if !sealed {
+                let target = decode_capture(&bytes).unwrap().target;
+                let begin = target.effects.iter().map(|e| e.call.statement());
+                let begin: Vec<_> = begin.map(|s| s.map(|(_, sql, _)| sql.to_owned())).collect();
+                assert_eq!(begin, [Some("BEGIN".to_owned())], "{:?}", target.effects);
+            }
+            break id;
+        }
+        assert!(Instant::now() < deadline, "no crash capture");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_crash_recording_that_ends_after_begin_ends_there_and_a_moved_call_fixes_it() {
+    let Some((_server, url)) = Server::start() else {
+        eprintln!("skipped: no REPROIT_TEST_POSTGRES_URL and no Docker");
+        return;
+    };
+    // Seeded replay is Unix only (decision 97), and the INSERT needs it.
+    if cfg!(windows) {
+        return;
+    }
+    let project = project();
+    let dir = project.path();
+    let id = record_cut_crash(dir, &url, false);
+    let fix = |args: &[&str]| {
+        reproit(
+            dir,
+            &[&["--json", "fix", &id, "--no-sandbox"], args].concat(),
+        )
+    };
+    let json = |out: &str| -> serde_json::Value {
+        serde_json::from_str(&out[out.find('{').unwrap()..=out.rfind('}').unwrap()]).unwrap()
+    };
+    // The unchanged app runs the INSERT in seeded replay and ends at the
+    // partner call, past the end of the recording.
+    let unchanged = json(&fix(&[]).1);
+    assert_eq!(
+        (&unchanged["verdict"], &unchanged["seeded"]),
+        (&"still_fails".into(), &true.into())
+    );
+    let detail = unchanged["detail"].as_str().unwrap();
+    assert!(detail.contains("ends before http GET"), "{detail}");
+    // The fix calls the partner first, before the recorded BEGIN: a new call.
+    std::fs::write(dir.join("moved"), "").unwrap();
+    let moved = json(&fix(&[]).1);
+    assert_eq!(moved["verdict"], "diverged", "{moved}");
+    let key = moved["stopped_at"]["call_key"].as_str().unwrap().to_owned();
+    let answer = dir.join("partner.json");
+    let ok = r#"{"ok":{"status":200,"headers":[],"body":{"encoding":"empty"}}}"#;
+    std::fs::write(&answer, ok).unwrap();
+    let answer = ["--answer", &key, answer.to_str().unwrap()];
+    // The answer cannot fill in the partner call of the unchanged app.
+    std::fs::remove_file(dir.join("moved")).unwrap();
+    let (answered, out) = fix(&answer);
+    assert!(
+        !answered && out.contains("replay did not stop at this call"),
+        "{out}"
+    );
+    std::fs::write(dir.join("moved"), "").unwrap();
+    assert_eq!(
+        verdict(
+            dir,
+            &[&["--json", "fix", &id, "--no-sandbox"][..], &answer].concat()
+        ),
+        "fixed (seeded)"
+    );
+    let (kept, out) = reproit(dir, &[&["keep", &id, "--no-sandbox"][..], &answer].concat());
+    assert!(kept, "{out}");
+    for args in [
+        &["check", "--no-sandbox"][..],
+        &["--json", "check", "--no-sandbox"],
+    ] {
+        let (checked, out) = reproit(dir, args);
+        assert!(checked, "{out}");
+    }
+    // The same crash as a sealed crash object, as in trial 25.
+    let project = self::project();
+    let dir = project.path();
+    let id = record_cut_crash(dir, &url, true);
+    let fix = verdict(dir, &["--json", "fix", &id, "--no-sandbox"]);
+    assert_eq!(fix, "still_fails (seeded)");
 }

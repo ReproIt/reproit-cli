@@ -7079,3 +7079,88 @@ for each.
       killed. The app with no response timeout gives `still_fails`. A fix
       that sets a 500 ms response timeout gives `fixed`, and `keep` and
       `check` pass.
+266. **A crash target ends at the end of its recording (trials 25 and 26).**
+    The recording of a crash target can end before the crash. Replay of the
+    unchanged app then left the recording and gave `diverged`,
+    `incomplete`, or `different_failure`, never `still_fails`. Decision 259
+    needs a `still_fails` before a `fixed`, so `fix`, `keep`, and `check`
+    could never use such a capture.
+    - **Trial 25** (Axum, sqlx MySQL, Redis, `reproit::http::Client`, 96
+      MiB, 512 parallel POSTs). The crash capture was a sealed crash
+      object. Opened, its target POST /customers holds no effect: no BEGIN,
+      no INSERT, and no pending record. The object holds 9 records: the
+      startup, GET /health, and the begin of the target. So the request
+      made its BEGIN less than one alive tick (100 ms) before the process
+      ended, or not at all. Strict replay diverged at the BEGIN, and seeded
+      replay ran the BEGIN and the INSERT live, then stopped at the HTTP
+      call. An answer for that call gave `status 201`, and decision 259
+      made it `incomplete`.
+    - **Trial 26** (Express, MongoDB transactions, Redis, pino). Three
+      captures. Two (`crashed:unknown` and `memory_pressure`) hold only a
+      clock read and an ObjectId draw. The capture holds no MongoDB call,
+      so seeded replay started no MongoDB, and the hook threw
+      `DivergedError`: `different_failure`. A memory pressure capture holds
+      the request only up to the report. The third holds the insert, the
+      find, and the Redis SET, then ends. Its 64 earlier POST /customers
+      operations hold the same partner call. The app made the call once.
+      The stop said "the capture already holds this call, and the app made
+      it once more", because `answer::recorded_in` looks in each operation
+      of the capture. For the same reason `--answer` refuses that call.
+    - **The rule.** In a crash target with no pending call, after the last
+      recorded effect, the first call that replay cannot serve ends the
+      replay as the recorded crash, of the recorded kind. "After the last
+      recorded effect" means that each recorded effect of the target is
+      used. A seeded run uses an effect when it runs its call live. An
+      answered effect does not count. The matcher keeps the target and the
+      call (`Matcher::ended`). The server counts no divergence for it, the
+      app gets the diverged reply, and the CLI ends the target there in
+      strict and seeded replay. The detail says `the recording of the
+      target ends before <call>, where the crash came`.
+    - **What still diverges.** A new call before that point diverges, and
+      an answer fills it in. Strict replay leaves a database or cache call
+      after that point to seeded replay, because seeded replay can run it.
+      A target with a pending call keeps decision 240: the pending call
+      marks the crash, and the calls of a fix after its timeout run before
+      the crash.
+    - **Answers.** An answer never fills in a call after that point. In
+      the unchanged app that call is where production stopped. An answer
+      there made the unchanged app complete, a false `fixed`. Replay does
+      not stop there, so `--answer` for it is refused as unused. A kept
+      check with an answer does not fill in the call either, when a
+      regression moves it after the end again.
+    - **MongoDB.** In seeded replay, a MongoDB call of a capture with no
+      MongoDB call comes from the recording, as in strict replay, because
+      no MongoDB starts (`served` in `sdk-ts/src/mode.ts`). Before, the
+      hook threw `DivergedError` in the app.
+    - **Not chosen.** Each new call in a crash target as the crash: a fix
+      that adds a call before the end would hide its divergence. An
+      answer after the end: the unchanged app would give `fixed`. A call
+      after the end as pending, so that a timeout of a fix could end it: the
+      time from the call to the crash is not known, and for a call with no
+      pending record it is under one tick. So a timeout of a fix cannot
+      show `fixed` for such a call. A fix that makes the call before the
+      last recorded effect can, with an answer.
+    - **Trial 25 itself.** Its target recorded nothing, so the end is its
+      first call that seeded replay cannot run: the HTTP call. The
+      unchanged app gives `still_fails (seeded)`, and `keep` keeps it. Each
+      fix that still makes the HTTP call gives `still_fails`.
+    - **Found, not changed.** `answer::recorded_in` looks in each
+      operation, so the stop of trial 26 says "the app made it once more"
+      and `--answer` refuses a call that another operation recorded. The
+      matcher serves an operation only from its own recording. The seeded
+      hint "replay first left the recording at database BEGIN" of trial 25
+      names a call that the target never recorded, not a matched one. Both
+      texts belong to the hint work on branch `replay-hints`.
+    - **Tests.** `a_crash_target_ends_where_its_recording_ends` in
+      `crates/engine/src/matcher.rs`. `crates/sdk/tests/crash_pending.rs`
+      (trial 25): a transaction calls a partner that never answers, the
+      app is killed, and the test cuts the journal after the BEGIN. The
+      unchanged app gives `still_fails (seeded)`. An answer for the partner
+      call is refused as unused. A fix that calls the partner before the
+      transaction gives `diverged`, then `fixed (seeded)` with the answer,
+      and `keep` and `check` pass. The same cut journal as a sealed crash
+      object gives `still_fails (seeded)`. `sdk-ts/test/crash-pending.test.ts`
+      (trial 26): a crash target cut before a MongoDB insert, a memory
+      pressure capture before it, and a crash target cut before a partner
+      call that its prefix holds. Each gives `still_fails`, and `keep`
+      keeps it.

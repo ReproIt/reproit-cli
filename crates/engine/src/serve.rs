@@ -323,6 +323,11 @@ impl ReplayServer {
         (divergences.kept.len() == divergences.count).then(|| divergences.kept.clone())
     }
 
+    /// The call where the recording of the crash target ended (decision 266).
+    pub fn recording_end(&self) -> Option<String> {
+        Some(self.shared.matcher.lock().ok()?.ended.as_ref()?.1.clone())
+    }
+
     /// True when a database or cache call had no recording.
     pub fn diverged_at_state(&self) -> bool {
         self.shared.divergences.lock().is_ok_and(|d| d.at_state)
@@ -383,6 +388,9 @@ fn serve_effects(mut stream: UnixStream, shared: &Shared) {
                 CliMessage::Go
             }
             Ok(Some(SdkMessage::Seeded(call))) => {
+                if let Ok(mut matcher) = shared.matcher.lock() {
+                    matcher.ran_live(&call.operation_id, &call.call);
+                }
                 if let Ok(mut seeded) = shared.seeded.lock() {
                     let room = seeded.calls.len() < SEEDED_ROWS;
                     seeded.overflow |= !room;
@@ -398,14 +406,16 @@ fn serve_effects(mut stream: UnixStream, shared: &Shared) {
     }
 }
 
-/// The recorded result of a call, or its divergence, which is counted.
+/// The recorded result of a call, or its divergence, counted unless it is the crash (decision 266).
 fn answer(shared: &Shared, id: u64, operation: &OperationId, call: &Call) -> CliMessage {
-    let answer = shared.matcher.lock().map(|mut m| m.answer(operation, call));
-    let reason = match answer.unwrap_or_else(|_| Err("replay matcher failed".into())) {
+    let answer = (shared.matcher.lock()).map(|mut m| (m.answer(operation, call), m.ended.clone()));
+    let (answer, ended) = answer.unwrap_or_else(|_| (Err("replay matcher failed".into()), None));
+    let reason = match answer {
         Ok((seq, result)) => return CliMessage::Result { id, seq, result },
         Err(reason) => reason,
     };
-    if let Ok(mut divergences) = shared.divergences.lock() {
+    let ended = ended.is_some_and(|(id, _)| id == *operation);
+    if !ended && let Ok(mut divergences) = shared.divergences.lock() {
         divergences.count += 1;
         divergences.at_state |= call.statement().is_some();
         if divergences.kept.len() < KEPT_DIVERGENCES {

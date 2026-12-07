@@ -32,7 +32,7 @@ import { fits } from "../drift.ts";
 import type { Call } from "../engine.ts";
 import {
   current, currentMode, DivergedError, driverWork, effect, errorFromJson, errorJson, HookError,
-  markIncomplete, passThrough, quietly, seeded, seededMongodb,
+  markIncomplete, passThrough, quietly, seededMongodb,
 } from "../mode.ts";
 import { bytes } from "./rand.ts";
 
@@ -321,9 +321,6 @@ function hookedExecute(real: Execute): Execute {
     const args: [unknown, Operation, unknown?] = [client, operation, timeout];
     if (passThrough()) return real(...args);
     if (operation.commandName === "bulkWrite") return unrecorded(real, args, "client bulkWrite");
-    if (seeded() && !seededMongodb()) {
-      return Promise.reject(new DivergedError("seeded replay started no MongoDB, because the capture holds no MongoDB call"));
-    }
     let call: Call;
     try {
       call = statement(operation);

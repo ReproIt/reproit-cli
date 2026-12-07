@@ -28,6 +28,8 @@ pub struct Matcher {
     /// clock. A fix runs past the crash, where nothing was recorded, so a
     /// new clock read there repeats the latest value (decision 255).
     crash_clocks: Option<(OperationId, Vec<(Call, Value)>)>,
+    /// The crash target and the call where its recording ended (decision 266).
+    pub ended: Option<(OperationId, String)>,
     /// New startup reads that took a stand-in, seeded by the capture ID (decision 260).
     pub startup_new: u32,
     seed: String,
@@ -67,6 +69,7 @@ impl Matcher {
             seeded: false,
             pending: (capture.pending_wait_ms()).map(|ms| (capture.target.id.clone(), ms)),
             crash_clocks,
+            ended: None,
             startup_new: 0,
             seed: capture.id.to_string(),
         }
@@ -109,9 +112,11 @@ impl Matcher {
         let own = startup && matches!(kind, EffectKind::Random | EffectKind::Clock);
         let exact = kind == EffectKind::Timer || own;
         let same = |s: &Slot| !exact || s.effect.call == *call;
+        let ends = crash_target && self.pending.is_none();
+        let past = ends && slots.iter().all(|s| s.used || s.effect.answered);
         let free = |s: &&mut Slot| {
             let keyed = s.effect.call_key == key || masked_match(&s.effect, call);
-            !s.used && s.effect.kind() == kind && keyed && same(s)
+            !s.used && s.effect.kind() == kind && keyed && same(s) && !(past && s.effect.answered)
         };
         match slots.iter_mut().find(free) {
             // Recorded order decides a random draw, so the next recording
@@ -171,7 +176,29 @@ impl Matcher {
                 let value = self.env_elsewhere(&key);
                 value.map(|v| (u32::MAX, v)).ok_or_else(|| call.summary())
             }
-            None => Err(call.summary() + &nearest_difference(call, slots)),
+            // Past the last recorded effect of a crash target with no pending
+            // call, a call that replay cannot serve, also with an answer, is
+            // the crash (decision 266). Seeded replay runs a seeded call.
+            None => {
+                let seeds = !self.seeded && call.runs_seeded();
+                if ends && (self.ended.is_some() || (past && !seeds)) {
+                    (self.ended).get_or_insert_with(|| (operation.clone(), call.summary()));
+                }
+                Err(call.summary() + &nearest_difference(call, slots))
+            }
+        }
+    }
+
+    /// Seeded replay ran a call live: in the crash target it uses its
+    /// recording, so a later call can be past the end (decision 266).
+    pub fn ran_live(&mut self, operation: &OperationId, call: &Call) {
+        let target = (self.crash_clocks.as_ref()).is_some_and(|(id, _)| id == operation);
+        let slots = self.operations.get_mut(operation).filter(|_| target);
+        let key = call.key();
+        let same = |s: &&mut Slot| s.effect.call_key == key || masked_match(&s.effect, call);
+        let free = |s: &&mut Slot| !s.used && s.effect.kind() == call.kind() && same(s);
+        if let Some(slot) = slots.and_then(|slots| slots.iter_mut().find(free)) {
+            slot.used = true;
         }
     }
 }
@@ -869,5 +896,80 @@ mod tests {
         assert_eq!(matcher.answer(&target, &timer(1_000)).unwrap(), never);
         let other = OperationId::startup();
         assert_eq!(matcher.answer(&other, &timer(1_000)).unwrap(), never);
+    }
+
+    /// Decision 266: a crash target whose recording ends before the crash.
+    /// Past its last recorded effect, a call that replay cannot serve ends the
+    /// replay as the crash. Before it, a new call still diverges.
+    #[test]
+    fn a_crash_target_ends_where_its_recording_ends() {
+        let get = |url: &str| Call::Http {
+            method: "GET".into(),
+            url: url.into(),
+            headers: vec![],
+            body: Body::Empty,
+        };
+        let effects = vec![Effect::new(0, query(1), json!({"ok": {"rows": []}}))];
+        let mut capture = capture_with(http_input("POST", "/", Value::Null), effects, Value::Null);
+        let target = capture.target.id.clone();
+        let (partner, insert) = (get("http://partner.test/ok"), query(2));
+        let ended = |matcher: &Matcher| matcher.ended.is_some();
+        // Not a crash: every new call diverges, and nothing ends.
+        let mut matcher = Matcher::new(&capture);
+        assert!(matcher.answer(&target, &query(1)).is_ok());
+        assert!(matcher.answer(&target, &partner).is_err());
+        assert!(!ended(&matcher));
+        capture.crash = Some(reproit_record::Crash {
+            source: reproit_record::CrashSource::MemoryPressure,
+            kind: reproit_record::CrashKind::OutOfMemory,
+            memory_limit_bytes: Some(1 << 27),
+            peak_memory_bytes: None,
+        });
+        // A new call before the recorded end diverges.
+        let mut matcher = Matcher::new(&capture);
+        assert!(matcher.answer(&target, &partner).is_err());
+        assert!(!ended(&matcher));
+        assert!(matcher.answer(&target, &query(1)).is_ok());
+        // Strict replay leaves a seeded call to seeded replay.
+        assert!(matcher.answer(&target, &insert).is_err());
+        assert!(!ended(&matcher));
+        // Past the end, a call that replay cannot serve is the crash.
+        assert!(matcher.answer(&target, &partner).is_err());
+        assert!(ended(&matcher));
+        let at = matcher.ended.as_ref().map(|(id, at)| (id, at.as_str()));
+        assert_eq!(at, Some((&target, "http GET http://partner.test/ok")));
+        // Seeded replay runs the query live, which uses its recording.
+        let mut matcher = Matcher::new(&capture);
+        matcher.seeded = true;
+        matcher.ran_live(&target, &query(3));
+        assert!(matcher.answer(&target, &partner).is_err());
+        assert!(!ended(&matcher), "the recorded query is not used yet");
+        matcher.ran_live(&target, &query(1));
+        assert!(matcher.answer(&target, &partner).is_err());
+        assert!(ended(&matcher));
+        // An answer fills in a call before the end, never one past it.
+        let mut answered = Effect::new(1, partner.clone(), json!({"ok": {"status": 200}}));
+        answered.answered = true;
+        capture.target.effects.push(answered);
+        let mut matcher = Matcher::new(&capture);
+        assert!(matcher.answer(&target, &partner).is_ok());
+        assert!(matcher.answer(&target, &query(1)).is_ok());
+        let mut matcher = Matcher::new(&capture);
+        assert!(matcher.answer(&target, &query(1)).is_ok());
+        assert!(matcher.answer(&target, &partner).is_err());
+        assert!(ended(&matcher));
+        // A pending call marks the crash (decision 240), so nothing ends.
+        let mut pending = Effect::new(2, query(4), Value::Null);
+        pending.pending_ms = Some(500);
+        capture.target.effects.push(pending);
+        let mut matcher = Matcher::new(&capture);
+        assert!(matcher.answer(&target, &query(1)).is_ok());
+        assert!(matcher.answer(&target, &query(4)).is_ok());
+        assert!(
+            matcher
+                .answer(&target, &get("http://partner.test/new"))
+                .is_err()
+        );
+        assert!(!ended(&matcher));
     }
 }

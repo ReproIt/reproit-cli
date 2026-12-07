@@ -220,8 +220,8 @@ fn drive_strict(
             }
         }
     };
-    let diverged = server.divergence_since(before);
-    let end = Box::new(diverged.map_or(end, ReplayEnd::Diverged));
+    let diverged = server.divergence_since(before).map(ReplayEnd::Diverged);
+    let end = Box::new(recording_end(server, capture).or(diverged).unwrap_or(end));
     if prefix_divergence.is_empty() {
         return *end;
     }
@@ -232,8 +232,7 @@ fn drive_strict(
 /// A call pending at the crash never answers. Replay waits the recorded time
 /// to the crash, and a little for the app to reach the call (decision 240).
 fn pending_wait(capture: &Capture) -> Option<Duration> {
-    let wait = capture.pending_wait_ms().map(Duration::from_millis);
-    wait.map(|wait| wait + PENDING_GRACE)
+    (capture.pending_wait_ms()).map(|ms| Duration::from_millis(ms) + PENDING_GRACE)
 }
 
 /// After the wait, an app that still waits ends as the recorded crash.
@@ -241,6 +240,17 @@ fn still_waits(capture: &Capture) -> Option<ReplayEnd> {
     let (wait, crash) = (pending_wait(capture)?, capture.crash.as_ref()?);
     let detail = format!("after {wait:?} the app still waited for the call that was pending");
     let kind = crash.kind.clone();
+    Some(ReplayEnd::Exited { kind, detail })
+}
+
+/// Replay of a crash target went past the end of its recording, where the
+/// crash came (decision 266).
+fn recording_end(server: &ReplayServer, capture: &Capture) -> Option<ReplayEnd> {
+    let (at, kind) = (
+        server.recording_end()?,
+        capture.crash.as_ref()?.kind.clone(),
+    );
+    let detail = format!("the recording of the target ends before {at}, where the crash came");
     Some(ReplayEnd::Exited { kind, detail })
 }
 
@@ -295,6 +305,9 @@ fn drive_seeded(
         && (waits_until.is_some() && timed_out(error))
     {
         return end;
+    }
+    if let Some(end) = recording_end(server, capture) {
+        return seeded_end(server, capture, end);
     }
     // A call without a recording decides first, also over an outcome.
     match (result, target) {
