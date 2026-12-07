@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 
 import { binary } from "./platform.ts";
+import { captureRequired, configText, EXIT_CAPTURE_OFF, requiredFailure } from "./required.ts";
 
 interface Native {
   init(revision: string, version: string): string;
@@ -59,16 +60,23 @@ export const SDK_VERSION = "0.1.0";
 
 /** The addon, or why it did not load. A missing optional platform package
  * must not stop the app, as with any other hook failure: `init` then turns
- * recording off. The one error line is printed here, so that an import of
- * `@reproit/sdk` without `register` also shows it. Replay prints it as it
- * fails closed. Any call to the stand-in throws, so a path that `init`
- * missed fails loudly. */
+ * recording off. Only `[capture] required` in reproit.toml stops the start.
+ * The one error line is printed here, so that an import of `@reproit/sdk`
+ * without `register` also shows it. Replay prints it as it fails closed.
+ * Any call to the stand-in throws, so a path that `init` missed fails loudly. */
 function load(): { native: Native; addonError?: string } {
   try {
     return { native: createRequire(import.meta.url)(binary("addon")) as Native };
   } catch (error) {
     const addonError = (error as Error).message;
-    if (process.env.REPROIT_MODE !== "replay") {
+    const mode = process.env.REPROIT_MODE;
+    // Record mode cannot run. With `[capture] required` the start fails, as
+    // the engine makes it fail for any other reason (decision 267).
+    if (mode !== "replay" && mode !== "off" && captureRequired(configText())) {
+      console.error(requiredFailure(addonError.replace(/\.$/, "")));
+      process.exit(EXIT_CAPTURE_OFF);
+    }
+    if (mode !== "replay") {
       console.error(`reproit: error: ${addonError} The app runs, and nothing is recorded.`);
     }
     const fail = (): never => {

@@ -13,6 +13,7 @@ import { pathToFileURL } from "node:url";
 import { projectWithApp } from "./project.ts";
 
 import { missingPackage, platform } from "../src/platform.ts";
+import { captureRequired } from "../src/required.ts";
 
 const PACKAGE = `@reproit/sdk-${platform()}@0.1.0`;
 const MESSAGE =
@@ -125,4 +126,77 @@ void test("without the platform package `reproit init --check` fails with the me
   const ran = spawnSync(process.execPath, [join(dir, "bin", "reproit.js"), "init", "--check"], { cwd: dir, encoding: "utf8", timeout: 30_000 });
   assert.equal(ran.status, 1, ran.stderr);
   assert.equal(ran.stderr, `reproit: error: ${MESSAGE}\n`);
+});
+
+// Decision 267 (trial 26): `[capture] required = true` stops the start
+// without the addon too, with the line and exit code of the engine.
+const REQUIRED = `reproit: [capture] required is set, so the app does not start with capture off: ${MESSAGE.replace(/\.$/, "")}. To run without capture, set REPROIT_MODE=off`;
+
+for (const mode of [undefined, "record"]) {
+  void test(`without the addon capture required stops the start (REPROIT_MODE=${mode ?? "unset"})`, () => {
+    const dir = withoutAddon();
+    writeFileSync(join(dir, "reproit.toml"), '[app]\nstart = "node app.ts"\n\n[capture]\nrequired = true\n');
+    const app = join(dir, "test", "fixtures", "app.ts");
+    const ran = spawnSync(process.execPath, [app], { cwd: dir, env: env(mode), encoding: "utf8", timeout: 30_000 });
+    assert.equal(ran.status, 78, ran.stderr);
+    assert.equal(ran.stderr, `${REQUIRED}\n`);
+  });
+}
+
+void test("without the addon capture required reads REPROIT_CONFIG", () => {
+  const dir = withoutAddon();
+  const config = join(dir, "deploy.toml");
+  writeFileSync(config, "[capture]\nrequired = true\n");
+  const app = join(dir, "test", "fixtures", "app.ts");
+  const ran = spawnSync(process.execPath, [app], { cwd: dir, env: { ...env("record"), REPROIT_CONFIG: config }, encoding: "utf8", timeout: 30_000 });
+  assert.equal(ran.status, 78, ran.stderr);
+  assert.equal(ran.stderr, `${REQUIRED}\n`);
+});
+
+for (const [name, config, mode] of [
+  ["REPROIT_MODE=off", "[capture]\nrequired = true\n", "off"],
+  ["required = false", "[capture]\nrequired = false\n", "record"],
+] as const) {
+  void test(`without the addon and ${name} the app runs with the one error`, async () => {
+    const dir = withoutAddon();
+    writeFileSync(join(dir, "reproit.toml"), config);
+    const port = await freePort();
+    const app = join(dir, "test", "fixtures", "app.ts");
+    const child = spawn(process.execPath, [app], { cwd: dir, env: { ...env(mode), PORT: String(port) } });
+    let stderr = "";
+    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+    try {
+      assert.deepEqual(await answers(port, child), [200, 500], `exit ${child.exitCode}: ${stderr}`);
+    } finally {
+      const exited = new Promise((resolve) => child.once("exit", resolve));
+      if (child.exitCode === null && child.kill()) await exited;
+    }
+    assert.deepEqual(stderr.split("\n").filter((line) => line.startsWith("reproit:")), [ERROR]);
+  });
+}
+
+void test("the read of [capture] required follows the engine's raw rule", () => {
+  const asks = [
+    "[capture]\nrequired = true",
+    '[capture]\nrequired = "yes"',
+    "[capture]\nrequired = true\nunknown = 1",
+    "[capture] # the request\n  required=true # set by init",
+    '[ "capture" ]\r\nrequired = true\r\n',
+    "capture.required = true",
+    "capture = { error_logs = true, required = true }",
+    "[capture\nnot toml\n[capture]\nrequired = 1",
+  ];
+  const none = [
+    "",
+    "[capture]\nrequired = false",
+    "[capture]\nrequired = false # set by init",
+    "[capture]\nerror_logs = true",
+    "[sink]\nrequired = true",
+    "[capture]\n[sink]\nrequired = true",
+    "# [capture]\n# required = true",
+    "[[capture]]\nrequired = true",
+    "capture = { required = false }",
+  ];
+  for (const text of asks) assert.equal(captureRequired(text), true, text);
+  for (const text of none) assert.equal(captureRequired(text), false, text);
 });

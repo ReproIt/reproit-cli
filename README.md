@@ -216,10 +216,10 @@ its journal (`REPROIT_JOURNAL_DIR`, default `.reproit/journal/`):
   the requests in flight, before an out-of-memory kill.
 - **Capture required.** `reproit init` writes `[capture] required = true`
   in `reproit.toml`. Then the app does not start when it cannot capture: no
-  valid `REPROIT_REDACT_KEY`, no revision, no valid `[sink] public_key`, or
-  a config error. It prints one line that starts with `reproit: [capture]
-  required is set` and exits with code 78, so the deploy fails as on any
-  other config error. After the start, a full disk or a sink outage never
+  valid `REPROIT_REDACT_KEY`, no revision, no valid `[sink] public_key`, a
+  config error, or no Node.js platform package. It prints one line that
+  starts with `reproit: [capture] required is set` and exits with code 78,
+  so the deploy fails as on any other config error. After the start, a full disk or a sink outage never
   stops the app. Set `REPROIT_MODE=off` where the app must run without
   capture, for example in unit tests.
 - **Revision.** Each capture names its git commit. Without it the app runs
@@ -284,8 +284,10 @@ After the start the app runs on when it cannot capture, so check capture
 health apart from app health. `reproit::capturing()` in Rust and
 `reproit.capturing()` in Node.js return true only when the process makes
 captures now: record mode is on with a valid mask key and `[sink]
-public_key`, the journal is open, and the disk can be written. A sink outage keeps it true,
-because the spool keeps the captures. The call is cheap and never fails.
+public_key`, the journal is open, and the disk can be written. The SDK
+probes the disk every 30 seconds, so a full disk turns it false before a
+capture is lost. A sink outage keeps it true, because the spool keeps the
+captures. The call is cheap and never fails.
 Report it in a health route, but do not fail the app's health check on it:
 
 ```rust,no_run

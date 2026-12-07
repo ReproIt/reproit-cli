@@ -7079,3 +7079,62 @@ for each.
       killed. The app with no response timeout gives `still_fails`. A fix
       that sets a 500 ms response timeout gives `fixed`, and `keep` and
       `check` pass.
+267. **Capture health sees a full disk before a capture is lost, and a
+    missing platform package fails a required start (trial 26).** Trial 26
+    found two starts where capture was lost and the capture signal still
+    said it worked.
+    - **Full disk with the sink down.** The journal directory was a 72 MiB
+      tmpfs at 100%. The preallocated journal still worked and captures
+      uploaded, so `capturing()` was true. Nothing wrote the spool, so the
+      engine did not see the full disk. Then MinIO stopped. The upload of
+      a failure took about 13 s of retries, the spool write failed, and the
+      SDK logged `cannot write the spool ... (no space left on device)` and
+      `the spool cannot take captures: captures are dropped`. The trial
+      read `/health` 8 s after the request, before the drop, and got
+      `capturing:true`. `fix` then said the capture was not found.
+    - **Rule.** While writing runs, the disk thread probes the spool at the
+      disk retry interval (30 s). A probe that fails stops writing, as a
+      failed write does, with the same one warning. So `capturing()` is
+      false on a full disk before a failed upload needs the spool. It stays
+      false while captures are dropped for the disk, and is true again when
+      the probe and the journal work (decision 242). The probe file is
+      64 KiB, not one byte, so a disk with a few blocks left counts as
+      full. The app stays up (decision 222). Both SDKs use the engine, so
+      both get the rule. A drop for a full upload queue or a full spool
+      does not change `capturing()`: the next capture is kept.
+    - **Missing platform package with `[capture] required`.** The trial
+      removed the Linux platform package. The SDK logged its one error, the
+      app served, and health said `capturing:false`. Decision 256 listed
+      this as a limit: without the addon the SDK cannot read the request.
+      Now `engine.ts` reads it when the addon does not load:
+      `REPROIT_CONFIG`, or `reproit.toml` in the working directory, as the
+      engine finds it. The read uses the raw rule of
+      `config::capture_required`: any value but `false` asks, and a file
+      that the full parse refuses still asks. It is a line check, not a
+      TOML parser, so the SDK keeps no TOML dependency. It knows the
+      `[capture]` table, the dotted key `capture.required`, and an inline
+      table on one line. A key in a file that is not valid TOML still asks
+      here, where the engine sees no request: the check leans to a failed
+      start, which the team asked for. With the request, the SDK prints the
+      engine's line, `reproit: [capture] required is set, so the app does
+      not start with capture off: <the load error>. To run without capture,
+      set REPROIT_MODE=off`, and exits with code 78. `REPROIT_MODE=off` runs
+      the app with the one error line, and replay still fails closed with
+      code 70. Without the request, nothing changes. This removes the
+      second limit of decision 256.
+    - **Where.** `Uploader::check_spool` and `Recorder::retry_disk`
+      (`crates/engine/src/sink/upload.rs`, `crates/engine/src/disk.rs`),
+      the probe in `crates/engine/src/sink/upload/spool.rs`, and
+      `sdk-ts/src/required.ts` with its call in `sdk-ts/src/engine.ts`.
+    - **Tests.** `the_retry_probes_the_spool_while_writing_runs` in the
+      engine. `capturing_is_false_while_the_spool_cannot_be_written` in
+      `crates/sdk/tests/capturing.rs` and the test of the same name in
+      `sdk-ts/test/capturing.test.ts`: with the sink down, a regular file
+      where the spool directory should be makes `capturing()` false before
+      any capture, a failure is dropped and it stays false, and it is true
+      again when the file is removed. `sdk-ts/test/addon.test.ts`: without
+      the addon, the request stops the start with exit code 78 and the one
+      line, with `REPROIT_MODE` unset or `record`, and from
+      `REPROIT_CONFIG`. `REPROIT_MODE=off` with the request, and
+      `required = false`, run the app. A unit test checks the line rule
+      against the cases of `capture_required_reads_the_raw_request`.

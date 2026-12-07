@@ -107,10 +107,12 @@ impl Recorder {
     }
 
     /// While writing is stopped, tries the journal and the spool again, and
-    /// resumes when both can be written.
+    /// resumes when both can be written. Else it probes the spool, so a full
+    /// disk turns `capturing()` false before a capture is lost (trial 26).
     pub fn retry_disk(&self) {
         let disk = self.uploader().disk();
         if !disk.stopped() {
+            self.uploader().check_spool();
             return;
         }
         // A journal made while the startup operation runs would miss its begin record.
@@ -286,6 +288,25 @@ mod tests {
             .map(|u| &u.operation.id)
             .collect();
         assert_eq!(unfinished, [&id("r2")]);
+    }
+
+    /// Trial 26: a full disk stops writing before a failed upload needs the
+    /// spool, so `capturing()` is false before a capture is lost.
+    #[test]
+    fn the_retry_probes_the_spool_while_writing_runs() {
+        let (dir, blocked) = blocked();
+        let recorder = recorder(&dir.path().join("sink"), blocked.join("spool"));
+        let disk = recorder.uploader().disk();
+        recorder.retry_disk();
+        assert!(disk.stopped());
+        std::fs::remove_file(&blocked).unwrap();
+        recorder.retry_disk();
+        assert!(!disk.stopped());
+        recorder.retry_disk();
+        assert!(
+            !disk.stopped(),
+            "a spool that can be written keeps writing on"
+        );
     }
 
     #[test]

@@ -958,7 +958,9 @@ systemd or Docker.
 When the journal or the spool cannot be written, `record` mode stops writing
 to disk, logs one warning, and the app continues. Captures still upload
 straight to the sink, and a failed upload is dropped and counted. The SDK
-tries the disk again every 30 seconds.
+tries the disk again every 30 seconds. Also while it writes, it probes the
+spool every 30 seconds with a 64 KiB file, so a full disk stops writing
+before a failed upload needs the spool (decision 267).
 
 ### Capture health
 
@@ -969,7 +971,9 @@ true only when the process makes captures now:
 - record mode is on, so the mask key and the revision are valid,
 - `[sink] public_key` is set, so a capture can be sealed,
 - the journal is open, so a crash gives a capture,
-- and the disk is not stopped (see "Disk full").
+- and the disk is not stopped (see "Disk full"): the last probe or write
+  of the journal and the spool worked, and no capture was dropped for the
+  disk since then.
 
 A sink outage keeps it true, because the spool keeps each capture until
 the sink returns. A full spool drops the oldest capture and logs it. The
@@ -1002,6 +1006,11 @@ request, and `init` writes it.
   before.
 - The SDK reads the request from the raw TOML of the file, so a file that
   the full parse refuses still states it. Any value but `false` asks.
+- When the Node.js addon does not load (no platform package), record mode
+  cannot run. The SDK reads the request from `REPROIT_CONFIG` or
+  `reproit.toml` in the working directory with a line check of that rule, prints
+  the required line with the load error as its reason, and exits with code
+  78. `REPROIT_MODE=off` and `replay` keep their rules (decision 267).
 
 ### Sinks and credentials
 
@@ -1568,6 +1577,10 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
   fails. The fix is `npm install --save-optional <package>@<version>`, a
   commit of `package.json` and `package-lock.json`, and an install without
   `--omit=optional`. The launcher prints the same error and exits 1.
+- With `[capture] required` in `reproit.toml`, a start without the platform
+  package fails instead: the SDK prints the line of a required capture with
+  the error as its reason, and exits with code 78 (decision 267).
+  `REPROIT_MODE=off` still runs the app.
 - Every publish has a new version, `0.1.0-dev.<UTC YYYYMMDDHHMMSS>`, chosen
   once per build. A version is never published twice: `registry.sh publish`
   stops before any upload when one of the npm or cargo versions exists. `reproit
@@ -1715,9 +1728,12 @@ All limits are explicit and tested at the boundary.
 
 - `[capture] required` needs `reproit.toml` to state it. A deploy without
   the file, or with a file that is not valid TOML, has no request, and
-  `record` mode stays off with its one line. A Node.js SDK that cannot load
-  its platform package cannot read the file, so it keeps its one error line
-  and the app runs.
+  `record` mode stays off with its one line.
+- A Node.js SDK that cannot load its platform package reads the request
+  with a line check, not a TOML parser (decision 267). It finds the
+  `[capture]` table, the dotted key, and an inline table. A request in a
+  form that it does not know, such as a multi-line inline table, is missed,
+  and the app runs with the one error line.
 - A crash is lost when the restart gets a new filesystem, or the process
   never starts again. Keep a restart policy and a journal directory that
   survives.
