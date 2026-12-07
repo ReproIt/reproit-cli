@@ -318,6 +318,13 @@ impl ReplayServer {
         Some(found.unwrap_or_else(|| Divergence::text("a call had no recording")))
     }
 
+    /// Every call without a recording, in order, or `None` when there were
+    /// too many to keep.
+    pub fn divergences(&self) -> Option<Vec<Divergence>> {
+        let divergences = self.shared.divergences.lock().ok()?;
+        (divergences.kept.len() == divergences.count).then(|| divergences.kept.clone())
+    }
+
     /// True when a database or cache call had no recording.
     pub fn diverged_at_state(&self) -> bool {
         self.shared.divergences.lock().is_ok_and(|d| d.at_state)

@@ -1080,8 +1080,11 @@ Environment variables:
    the call kind, the target, and the `call_key`, and prints the
    `--answer` command for it. The live system is never used. An env read
    is the exception of "Answers".
-8. A divergence in the prefix ends only that operation. Then only
-   `still_fails` and `same` stand, and any other result becomes `diverged`.
+8. A divergence in the prefix ends only that operation, in strict and in
+   seeded replay. Then only `still_fails`, `same`, and the kept outcome of a
+   kept fixed check stand. `fixed` stands when the same replay gave
+   `still_fails` first (see "Baselines"). Any other result becomes
+   `diverged`.
 9. A child operation is replayed with its parent when the capture holds it.
 
 ### Answers
@@ -1201,6 +1204,25 @@ Windows) says nothing about the fix.
 - A check passes only when its failures stay `fixed` and its successes stay
   `same`.
 
+### Baselines
+
+A prefix operation can diverge with or without a fix: a masked input takes
+another branch (a person name that the app compares with a word), or the
+code of its route changed. The ended operation can leave state that
+decides the target, so `fixed` alone proves nothing (decision 254).
+
+- A replay that ended prefix operations and gives `still_fails` saves a
+  baseline: an empty file in `.reproit/baselines/`, named by the digest of
+  the capture (without the answers of new target calls), the replay kind
+  (strict or seeded), and the call where each ended operation diverged.
+- A later replay with the same digest whose target gives `fixed` is
+  `fixed`. Only the code changed between the two replays, so the change
+  fixed the bug in this replay. The detail names the ended operations.
+- Without a baseline the result stays `diverged`, and the detail says to
+  replay the capture on the code before the fix.
+- A kept fixed check needs no baseline. Its kept outcome came from a proven
+  fix, and the same outcome again stands as `same` does.
+
 ### Stale checks
 
 After an API rework, some kept checks no longer apply.
@@ -1312,6 +1334,9 @@ temporary database that holds the recorded state.
   order of the recorded replies. Each later run corrects the order from the
   live results. A capture with overlap runs 20 times. The result is `fixed`
   only when every run passes.
+- **Prefix:** a call without a recording in a prefix operation ends that
+  operation, as in strict replay (see "Replay" and "Baselines"). Each
+  seeded run is read on its own.
 - **Errors:** a run whose server or connection fails is an error, not a
   verdict. Each check reports its own error, and the other checks still run.
 
@@ -1628,6 +1653,9 @@ All limits are explicit and tested at the boundary.
 - Prefix operations that ran at the same time replay one after another. A
   bug that needs that overlap can give `different_failure`.
 - A fix that adds a migration and reads a new column diverges.
+- A prefix request whose masked input takes another branch ends at its first
+  call without a recording. A fix of the target needs a baseline replay on
+  the code before the fix (decision 254).
 - A fix by a server timeout in the connection settings (a
   `statement_timeout` in the URL) makes no call, so replay of a pending call
   still gives `still_fails`.

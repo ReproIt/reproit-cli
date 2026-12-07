@@ -6300,6 +6300,75 @@ for each.
       lint, typecheck, and 114 of 114 tests. Size: core 22,110 (+37),
       `hooks/mongodb.ts` 470 (+10), `hooks/redis.ts` 169 (+4), `seed
       mongodb` 996 (no change).
+254. **A fix after an ended prefix operation is proven against a baseline
+    (trial 22).** Adoption trial 22 (Axum, sqlx MySQL, Redis, a webhook)
+    planted a query bug: `GET /customers/by-email/{email}` read `WHERE
+    address = ?`. The fix read `WHERE email = ?`. `reproit fix` on the
+    failing capture gave `diverged (seeded)` before and after the fix, at
+    `h10 (POST /customers)`, an earlier request in its prefix.
+    - **Root cause.** `h10` was the planted log bug: `POST /customers` with
+      `{"name": "log-bug", ...}`, which the app answers early when `name ==
+      "log-bug"`. A bare `name` next to `email` is a person field (decision
+      234), so the capture holds `redacted-<hex>` and replay sends it. The
+      app then skips the early return, opens a transaction, writes a row,
+      and calls the health URL that the capture holds only for the earlier
+      request `h9`. Strict replay met the unrecorded `BEGIN` and went to
+      seeded replay. Seeded replay ran the writes and met the unrecorded
+      HTTP call. Two rules then hid the target: seeded replay gave
+      `diverged` for a divergence in any operation, also in the prefix, and
+      in strict replay decision 89 turned `fixed` after a prefix divergence
+      into `diverged`. The fix and the call keys of the prefix did not
+      matter: the prefix diverged with either code. Any branch on a masked
+      value does this, for example a length check or a compare with a word.
+      Replay cannot send the raw value, because the capture does not hold
+      it.
+    - **Seeded replay ends prefix operations as strict replay does.** A
+      call without a recording in a prefix operation (or in its child)
+      ends that operation, and the target runs. The result keeps the first
+      divergence of each ended operation. A divergence in the target, or
+      more than 16 divergences, is `diverged` as before.
+    - **The baseline.** The ended operation can leave state that decides
+      the target, so `fixed` alone still proves nothing. But a replay that
+      gives `still_fails` with the same ended operations reproduces the
+      bug, and replay is deterministic. So `still_fails` after ended
+      prefix operations saves an empty file in `.reproit/baselines/`. Its
+      name is the digest of the capture (without the answers of new target
+      calls, which a fix can need), the replay kind, and the operation and
+      call key where each ended operation diverged. A later replay with the
+      same digest whose target gives `fixed` is `fixed`, because only the
+      code changed between the two. Each seeded run is read on its own, so
+      a capture with overlap still needs all 20 runs. Without a baseline
+      the result stays `diverged`, and the detail says to replay the
+      capture on the code before the fix. `fix`, `keep`, and `check` all
+      read and save baselines.
+    - **Kept checks.** A kept fixed check holds the outcome of a proven
+      fix. The same outcome after ended prefix operations stands as `fixed`,
+      as `same` does for a success (decision 89). `keep` stores the outcome
+      of the target also after ended prefix operations.
+    - **Not chosen.** Skipping the diverged operation: decision 186 found
+      that a skipped request can change memory state that the target reads.
+      Building the capture's revision for an automatic baseline: it needs a
+      second checkout, its dependencies, and a full build. Keeping `name`
+      raw: it is personal data.
+    - **Known limit.** The trial table had no unique key on `email`. Then
+      seeded replay gives `incomplete` for the new query, because it can
+      read a row that the capture never read. With `email` unique the fix is
+      `fixed (seeded)`. A Postgres insert with no `RETURNING` gives seeded
+      replay no row that it made, so the same read is `incomplete` there
+      too. The `pg` test inserts with `RETURNING id`. That gap is for a
+      later decision.
+    - **Tests.** `crates/sdk/tests/prefix_divergence.rs` records the trial
+      shape against MySQL 8 and replays it with the real CLI. The query fix
+      gives `diverged (seeded)` with no baseline, then `still_fails
+      (seeded)` on the old code, then `fixed (seeded)`. `keep` and `check`
+      pass. A strict variant, whose ended operation diverges at its webhook
+      call, gives `still_fails`, then `fixed (recorded)` for a code fix, and
+      `keep` and `check` pass. Before the change the first replay gave
+      `diverged (seeded)` at `h1 (POST /customers)`, as in the trial.
+      `baseline::tests` and `compare` cover the rules. In the TypeScript
+      SDK, `test/prefix.test.ts` now expects `fixed` after its
+      `still_fails`, and `test/prefix-masked.test.ts` shows the same with
+      `pg`, `mysql2`, and `fetch`.
 256. **A start with capture off fails when the project asks for capture
     (trial 21).** Trial 21 deployed a container with an invalid
     `REPROIT_REDACT_KEY`. The app stayed healthy, reported
