@@ -393,13 +393,16 @@ fn scan_with(value: &Value, random: &BTreeSet<String>) -> Vec<String> {
     let mut findings = Vec::new();
     walk(value, "", JSON_POINTER, &mut |pointer, leaf| {
         // A card number can also be a JSON number, as an integer or an f64.
+        // A typed date, time, bytes, or ID holds none (decision 249).
+        let typed = typed_no_card(value, pointer);
         if let Value::Number(number) = leaf
+            && !typed
             && pii::card_number(number).is_some()
         {
             findings.push(format!("  {pointer}: card number"));
         }
         let Some(text) = leaf.as_str() else { return };
-        if pii::find(text).iter().any(|f| f.kind == pii::Kind::Card) {
+        if !typed && pii::find(text).iter().any(|f| f.kind == pii::Kind::Card) {
             findings.push(format!("  {pointer}: card number"));
         }
         for (name, pattern) in DETECTORS.iter() {
@@ -412,6 +415,15 @@ fn scan_with(value: &Value, random: &BTreeSet<String>) -> Vec<String> {
         }
     });
     findings
+}
+
+/// True when a typed value that holds no card (`pii::holds_no_card`) holds
+/// the leaf at `pointer`, as redaction reads it.
+fn typed_no_card(root: &Value, pointer: &str) -> bool {
+    let above = pointer.match_indices('/').map(|(at, _)| &pointer[..at]);
+    above
+        .filter_map(|path| root.pointer(path))
+        .any(pii::holds_no_card)
 }
 
 /// The secret name of `text` at `pointer` when `text` is not masked: a query
@@ -618,6 +630,19 @@ mod tests {
         let number = serde_json::json!({"pan": 5_555_555_555_554_444_u64});
         assert_eq!(scan(&number), ["  /pan: card number"]);
         assert_eq!(findings_in("order 1796286916351234"), Vec::<String>::new());
+    }
+
+    /// Regression (decision 249): a typed date whose milliseconds pass the
+    /// Luhn check is no card, and the same number in a plain field is one.
+    #[test]
+    fn a_typed_date_is_no_card_and_a_plain_number_is_one() {
+        let value = serde_json::json!({"row": {"at": {"$date_ms": 1_796_652_430_127_u64},
+            "big": {"$date": {"$numberLong": "253402300800002"}}},
+            "ms": 1_796_652_430_127_u64, "long": {"$numberLong": "4111111111111111"}});
+        assert_eq!(
+            scan(&value),
+            ["  /long/$numberLong: card number", "  /ms: card number"]
+        );
     }
 
     /// Regression (trial 11): keep accepted a dotted card, a Maestro card,

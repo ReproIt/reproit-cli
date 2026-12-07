@@ -62,7 +62,9 @@ export function decodeValue(value: unknown): unknown {
     // Captures made before dates were stored as milliseconds.
     if (typeof tagged.$date === "string") return new Date(tagged.$date);
     if (typeof tagged.$bytes === "string") return Buffer.from(tagged.$bytes, "base64");
-    if (typeof tagged.$bigint === "string") return BigInt(tagged.$bigint);
+    // The card rule masks a big integer of 13 to 19 digits that passes the
+    // Luhn check. It comes back as its mask, as a masked column does.
+    if (typeof tagged.$bigint === "string") return /^-?\d+$/.test(tagged.$bigint) ? BigInt(tagged.$bigint) : tagged.$bigint;
     return Object.fromEntries(Object.entries(tagged).map(([key, item]) => [key, decodeValue(item)]));
   }
   return value;

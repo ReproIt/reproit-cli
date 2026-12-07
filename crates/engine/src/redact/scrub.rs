@@ -7,7 +7,7 @@ use reproit_record::{Body, Call, EffectKind, Input, Operation, Outcome, digest};
 use serde_json::Value;
 
 use super::mask::mask_spans;
-use super::{Redactor, each_leaf, is_masked, pii, without_schema};
+use super::{Redactor, each_card_leaf, each_leaf, is_masked, pii, without_schema};
 
 /// Shorter values are not replaced inside other text: a short value such as
 /// `1` or `true` would match unrelated text.
@@ -242,10 +242,22 @@ pub(super) fn replace_all(text: &str, pairs: &[(String, String)]) -> String {
     })
 }
 
+/// Replaces each `(old, new)` text pair in every string of `value`, also in a
+/// typed value: `keep` gives each random value a fresh one, and an `ObjectId`
+/// holds random bytes.
+pub fn replace_texts(value: &mut Value, pairs: &[(String, String)]) {
+    each_leaf(value, &mut |leaf| {
+        if let Value::String(text) = leaf {
+            *text = replace_all(text, pairs);
+        }
+    });
+}
+
 /// Replaces each `(old, new)` text pair in every string of `value`, and a
 /// card number that is a JSON number with the mask of its digits (a string).
+/// A typed date, time, bytes, or ID stays whole (decision 249).
 pub fn scrub_value(value: &mut Value, pairs: &[(String, String)]) {
-    each_leaf(value, &mut |leaf| match leaf {
+    each_card_leaf(value, &mut |leaf| match leaf {
         Value::String(text) => *text = replace_all(text, pairs),
         Value::Number(number) => {
             let text = pii::card_number(number);
@@ -410,5 +422,17 @@ mod tests {
                 assert_eq!(out, format!("S {mask} {mask}"), "{secret}");
             }
         }
+    }
+
+    /// Regression (decision 249): `keep` replaces a random value inside an
+    /// `ObjectId`, which the redaction scrub leaves whole.
+    #[test]
+    fn keep_replaces_inside_a_typed_value_and_the_scrub_does_not() {
+        let pairs = [("0123456789".to_owned(), "abcdefabcd".to_owned())];
+        let mut value = json!({"_id": {"$oid": "65a1b2c30123456789d0e1f2"}});
+        scrub_value(&mut value, &pairs);
+        assert_eq!(value["_id"]["$oid"], json!("65a1b2c30123456789d0e1f2"));
+        replace_texts(&mut value, &pairs);
+        assert_eq!(value["_id"]["$oid"], json!("65a1b2c3abcdefabcdd0e1f2"));
     }
 }

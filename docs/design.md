@@ -609,7 +609,13 @@ code.
   `4111111111111111.5` stay raw, and a dotted card does not count. A `,` is
   no decimal mark, so the CSV row `4111111111111111,123` holds a card.
   An exponent is the digits after `e+` or `e-` that follow a digit
-  (`1.5e-17`). A JSON number is a card only when it is a whole number. A
+  (`1.5e-17`). A JSON number is a card only when it is a whole number.
+  A typed value of a type that holds no card is no card, and the scrub
+  leaves it whole (decision 249): an object with one key of `$date_ms`,
+  `$date`, `$timestamp`, `$bytes`, `$binary`, `$oid`, or `$uuid`, and `\x`
+  hex bytes of the Rust SDK. So a row date in milliseconds stays a date. A
+  number wrapper (`$bigint`, `$numberLong`, `$numberDecimal`) can hold a
+  card, so the card rule reads it. A
   `cvc`, `cvv`, or `cvv2` name is always secret. A card expiry name (the word `exp` or
   `expiry`, as in `exp_month`, `cardExpiry`, or `card[exp]`) hides its
   value only when the same JSON object also holds a card number (a value
@@ -1526,7 +1532,8 @@ All limits are explicit and tested at the boundary.
 - If every private key for a capture is lost, only bucket tools delete it.
 - A MongoDB value that a field rule or the card rule masks comes back as
   the mask string, as in Postgres. A masked cursor ID comes back as a Long
-  made from the mask, so `getMore` still runs.
+  made from the mask, so `getMore` still runs. A masked `$bigint` of the
+  pg hook comes back as the mask string too.
 
 ### Replay
 

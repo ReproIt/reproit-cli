@@ -27,7 +27,7 @@ pub use self::mask::{
     checked_key, crypto_digest, deployment_key, is_masked, mask_hex, record_key, subject_form,
 };
 use self::scrub::Secrets;
-pub use self::scrub::scrub_value;
+pub use self::scrub::{replace_texts, scrub_value};
 
 mod defaults;
 mod journal;
@@ -643,6 +643,20 @@ fn each_leaf(value: &mut Value, f: &mut dyn FnMut(&mut Value)) {
     match value {
         Value::Array(items) => items.iter_mut().for_each(|item| each_leaf(item, f)),
         Value::Object(map) => map.values_mut().for_each(|item| each_leaf(item, f)),
+        Value::Null | Value::Bool(_) => {}
+        Value::String(_) | Value::Number(_) => f(value),
+    }
+}
+
+/// `each_leaf` for the card rule and the scrub: a typed value that holds no
+/// card (`pii::holds_no_card`) and the `\x` hex bytes of the Rust SDK are
+/// not visited, so they stay whole (decision 249).
+fn each_card_leaf(value: &mut Value, f: &mut dyn FnMut(&mut Value)) {
+    match value {
+        Value::Object(_) if pii::holds_no_card(value) => {}
+        Value::String(text) if defaults::is_hex_bytes(text) => {}
+        Value::Array(items) => items.iter_mut().for_each(|item| each_card_leaf(item, f)),
+        Value::Object(map) => map.values_mut().for_each(|item| each_card_leaf(item, f)),
         Value::Null | Value::Bool(_) => {}
         Value::String(_) | Value::Number(_) => f(value),
     }
