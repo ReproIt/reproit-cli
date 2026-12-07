@@ -66,7 +66,7 @@ pub struct Recorder {
     /// A thread ends a capture's wait by time (`watch_captures`).
     waits: AtomicBool,
     /// Calls that started and have no result yet (decision 246).
-    pub(crate) in_flight: Mutex<crate::in_flight::InFlight>,
+    pub(crate) in_flight: Mutex<HashMap<u64, crate::in_flight::Started>>,
     pub(crate) next_call: AtomicU64,
 }
 
@@ -648,12 +648,9 @@ fn stream_reason(target: &Operation) -> Option<String> {
 pub(crate) fn mark_oversized(capture: &mut Capture) {
     let large = |e: &&Effect| to_canonical(e).map_or(true, |t| t.len() > FRAME_BYTES / 2);
     let oversized = capture.operations().flat_map(|op| &op.effects).find(large);
-    if let Some(effect) = oversized
-        && capture.replayability == Replayability::Complete
-    {
-        capture.replayability = Replayability::Incomplete {
-            reason: format!("effect {} is above the replay frame limit", effect.seq),
-        };
+    let reason = oversized.map(|e| format!("effect {} is above the replay frame limit", e.seq));
+    if let Some(reason) = reason.filter(|_| capture.replayability == Replayability::Complete) {
+        capture.replayability = Replayability::Incomplete { reason };
     }
 }
 

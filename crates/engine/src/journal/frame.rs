@@ -84,8 +84,7 @@ pub(crate) fn split(record: &[u8]) -> Option<(Frame<'_>, usize)> {
     let kind = Kind::of_byte(*record.first()?);
     let token_end = 2 + usize::from(*record.get(1)?);
     let token = record.get(2..token_end)?;
-    let count = usize::from(*record.get(token_end)?);
-    let end = token_end + 1 + count * SUBJECT_BYTES;
+    let end = token_end + 1 + usize::from(*record.get(token_end)?) * SUBJECT_BYTES;
     let subjects = record.get(token_end + 1..end)?;
     let frame = Frame {
         kind,

@@ -296,8 +296,7 @@ impl Writer {
             Some(id) if frame::generated_id(id) => id,
             Some(id) => {
                 if self.last_digest.0 != id {
-                    let token = self.record_key.token(id).into_owned();
-                    self.last_digest = (id.to_owned(), token);
+                    self.last_digest = (id.to_owned(), self.record_key.token(id).into_owned());
                 }
                 &self.last_digest.1
             }
