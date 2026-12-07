@@ -157,8 +157,7 @@ impl Store {
         let Some(current) = store.remote.lifecycle(None) else {
             return Ok(false);
         };
-        let none =
-            |body: &[u8]| error_code(body).is_some_and(|c| c == "NoSuchLifecycleConfiguration");
+        let none = |b: &[u8]| error_code(b).as_deref() == Some("NoSuchLifecycleConfiguration");
         let current = match current {
             Ok((StatusCode::NOT_FOUND, body)) if none(&body) => Vec::new(),
             current => store.checked("GET lifecycle", "", current)?,

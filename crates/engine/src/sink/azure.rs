@@ -100,10 +100,9 @@ impl AzureStore {
                     "{verb}\n\n\n{length}\n\n{content_type}\n\n\n\n\n\n\n{blob_type}\
                      x-ms-date:{date}\nx-ms-version:{API_VERSION}\n{resource}"
                 );
-                let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(key)
-                    .map_err(|_| "the account key is not valid".to_owned())?;
-                mac.update(to_sign.as_bytes());
-                let signature = STANDARD.encode(mac.finalize().into_bytes());
+                let mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(key);
+                let mac = mac.map_err(|_| "the account key is not valid".to_owned())?;
+                let signature = STANDARD.encode(mac.chain_update(to_sign).finalize().into_bytes());
                 format!("SharedKey {}:{signature}", self.account)
             }
         };
@@ -147,9 +146,8 @@ fn azure_auth(env: &Env) -> Fetched<Auth> {
     }
     let client_id = http::param("client_id", env("AZURE_CLIENT_ID").as_deref());
     let query = format!("resource={RESOURCE}{client_id}");
-    let request = if let (Some(endpoint), Some(header)) =
-        (env("IDENTITY_ENDPOINT"), env("IDENTITY_HEADER"))
-    {
+    let identity = (env("IDENTITY_ENDPOINT"), env("IDENTITY_HEADER"));
+    let request = if let (Some(endpoint), Some(header)) = identity {
         // Container Apps and App Service.
         let endpoint = http_url("IDENTITY_ENDPOINT", &endpoint)?;
         let url = format!("{endpoint}?api-version=2019-08-01&{query}");

@@ -154,11 +154,10 @@ impl Recorded {
             // A one-row insert also gives the columns of its parameters, so a
             // later read by one of them (an email) finds the row.
             if let [(_, columns)] = made.as_mut_slice() {
-                for (index, column) in crate::redact::sql::param_names(System::Postgres, sql) {
-                    if let Some(value) = params.get(index) {
-                        let entry = columns.entry(column.to_owned());
-                        entry.or_insert_with(|| seed_value(value));
-                    }
+                let named = crate::redact::sql::param_names(System::Postgres, sql).into_iter();
+                for (column, value) in named.filter_map(|(i, c)| Some((c, params.get(i)?))) {
+                    let entry = columns.entry(column.to_owned());
+                    entry.or_insert_with(|| seed_value(value));
                 }
             }
             self.created.extend(made);
@@ -206,10 +205,8 @@ impl Recorded {
         };
         for (index, key) in texts.iter().take(keys).enumerate() {
             // A key that a recorded write made first is made again by replay.
-            if !self.touched.insert(key.clone()) || !CACHE_READS.contains(&command.as_str()) {
-                continue;
-            }
-            if let Some((verb, values)) = write(index) {
+            let first = self.touched.insert(key.clone()) && CACHE_READS.contains(&command.as_str());
+            if let Some((verb, values)) = first.then(|| write(index)).flatten() {
                 let words = [verb.to_owned(), key.clone()].into_iter().chain(values);
                 let quoted: Vec<String> = words.map(|word| redis_quote(&word)).collect();
                 self.writes.push(quoted.join(" ") + "\n");
@@ -260,15 +257,12 @@ fn result_rows(result: &Value) -> impl Iterator<Item = (String, Map<String, Valu
 }
 
 /// The values of one result row by the table and column each came from, in the form Postgres reads.
-fn row_columns(origins: &[Value], row: &Value) -> BTreeMap<String, Map<String, Value>> {
+fn row_columns<'a>(origins: &'a [Value], row: &Value) -> BTreeMap<String, Map<String, Value>> {
     let names = origins.iter().map(|o| o["name"].as_str().unwrap_or(""));
     let names: Vec<&str> = names.collect();
     let mut by_table: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
-    for (index, origin) in origins.iter().enumerate() {
-        let (Some(table), Some(column)) = (origin["table"].as_str(), origin["column"].as_str())
-        else {
-            continue;
-        };
+    let place = |(i, o): (usize, &'a Value)| Some((i, o["table"].as_str()?, o["column"].as_str()?));
+    for (index, table, column) in origins.iter().enumerate().filter_map(place) {
         // An object row keeps one value per name, so a name that two columns
         // share has no reliable value.
         let value = match row {

@@ -103,15 +103,13 @@ impl Remote for GcsStore {
     /// A GCS rule has no name, so a rule is ours when it matches the same
     /// prefixes as one of `rules`. A body that does not parse is foreign.
     fn foreign_rules(&self, current: &[u8], rules: &Value) -> bool {
-        let Ok(current) = serde_json::from_slice::<Value>(current) else {
-            return true;
-        };
+        let current = serde_json::from_slice::<Value>(current).ok();
         let prefixes = |rules: &Value| -> Vec<Value> {
             let rules = rules["rule"].as_array().into_iter().flatten();
             (rules.map(|rule| rule["condition"]["matchesPrefix"].clone())).collect()
         };
-        let (ours, theirs) = (prefixes(rules), prefixes(&current["lifecycle"]));
-        theirs.iter().any(|prefix| !ours.contains(prefix))
+        let (ours, theirs) = (prefixes(rules), current.map(|c| prefixes(&c["lifecycle"])));
+        theirs.is_none_or(|theirs| theirs.iter().any(|prefix| !ours.contains(prefix)))
     }
 }
 

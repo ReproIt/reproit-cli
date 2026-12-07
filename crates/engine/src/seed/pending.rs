@@ -70,8 +70,7 @@ impl Holds {
         let of = |wanted: System| {
             let calls = pending.iter().filter_map(|c| c.statement());
             let calls = calls.filter(move |(s, ..)| *s == wanted);
-            let pairs = calls.map(|(_, statement, params)| (statement, params));
-            pairs.collect::<Vec<_>>()
+            calls.map(|(_, s, p)| (s, p)).collect::<Vec<_>>()
         };
         let mongodb: Vec<&str> = of(System::Mongodb).into_iter().map(|(s, _)| s).collect();
         Ok(Holds {
@@ -114,11 +113,10 @@ fn sql_hold(schema: &Schema, system: System, texts: &[String]) -> Result<Option<
     } else {
         let locks = [("ACCESS EXCLUSIVE", true), ("EXCLUSIVE", false)].map(|(mode, read)| {
             let tables = reads.iter().filter(move |(_, r)| **r == read);
-            let quoted = tables.map(|(t, _)| format!("\"{}\"", t.replace('.', "\".\"")));
-            let quoted = quoted.collect::<Vec<_>>();
-            let none = quoted.is_empty();
-            let lock = format!("LOCK TABLE {} IN {mode} MODE;\n", quoted.join(", "));
-            if none { String::new() } else { lock }
+            let list = tables.map(|(t, _)| format!("\"{}\"", t.replace('.', "\".\"")));
+            let list = list.collect::<Vec<_>>();
+            let lock = format!("LOCK TABLE {} IN {mode} MODE;\n", list.join(", "));
+            if list.is_empty() { String::new() } else { lock }
         });
         format!("BEGIN;\n{}SELECT pg_advisory_lock(253);\n", locks.concat())
     };

@@ -157,10 +157,9 @@ fn insert(table: &Table, recorded: &Map<String, Value>) -> Result<String, String
     let names: Vec<String> = values.keys().map(|n| ident(n)).collect();
     let key = table.primary_key.as_deref().unwrap_or_default();
     // A typed zero only fills a new row: it never replaces a value the startup wrote.
-    let updates: Vec<String> = (values.keys())
-        .filter(|name| !key.contains(name) && recorded.contains_key(*name))
-        .map(|name| format!("{0} = EXCLUDED.{0}", ident(name)))
-        .collect();
+    let replaced = |name: &&String| !key.contains(name) && recorded.contains_key(*name);
+    let assign = |name: &String| format!("{0} = EXCLUDED.{0}", ident(name));
+    let updates: Vec<String> = values.keys().filter(replaced).map(assign).collect();
     let conflict = match updates.join(", ") {
         set if set.is_empty() => "DO NOTHING".to_owned(),
         set => format!("DO UPDATE SET {set}"),
