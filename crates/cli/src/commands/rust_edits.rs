@@ -195,10 +195,9 @@ fn setup(
     edit("build.rs", build)?;
     let mut notes = Vec::new();
     let main = read_source(&copy.join("src/main.rs")).ok();
-    match main.as_deref().map(with_init) {
-        Some(Some(text)) => edit("src/main.rs", Some(text))?,
-        Some(None) => {}
-        None => notes.push("note: add reproit::init!() as the first statement of main".into()),
+    edit("src/main.rs", main.as_deref().and_then(with_init))?;
+    if main.is_none() {
+        notes.push("note: add reproit::init!() as the first statement of main".into());
     }
     let tracing = has_dependency(manifest, "tracing-subscriber");
     if tracing && !log_layer::add(copy, manifest, &mut edit)? {
@@ -377,12 +376,8 @@ fn file_edits(text: &str, spans: &[Leaf<'_>]) -> Vec<Edit> {
     });
     let mut edits: Vec<Edit> = paths.into_iter().chain(items).collect();
     edits.sort_by_key(|edit| (edit.start, std::cmp::Reverse(edit.end)));
-    let mut last_end = 0;
-    edits.retain(|edit| {
-        (edit.start >= last_end)
-            .then(|| last_end = edit.end)
-            .is_some()
-    });
+    // An edit that starts inside the last one kept goes.
+    edits.dedup_by(|edit, kept| edit.start < kept.end);
     edits
 }
 
@@ -491,10 +486,8 @@ fn leaf_name(leaf: &str) -> &str {
     let (path, alias) = leaf.split_once(" as ").unwrap_or((leaf, ""));
     let alias = alias.trim().trim_end_matches(';').trim();
     let last = path.trim().trim_end_matches(';').rsplit("::").next();
-    match alias {
-        "" => last.unwrap_or(""),
-        alias => alias,
-    }
+    let alias = Some(alias).filter(|alias| !alias.is_empty());
+    alias.or(last).unwrap_or("")
 }
 
 fn apply(text: &str, mut edits: Vec<Edit>) -> String {
