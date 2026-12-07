@@ -4,9 +4,9 @@
 // before the app binds it. Then the app cannot listen, or the test talks to
 // the other listener.
 import type { ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { readFileSync, rmSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, connect, createServer as createNetServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -65,33 +65,64 @@ async function waitForPort(file: string, child: ChildProcess): Promise<number> {
   }
 }
 
-export interface DownServer {
+export interface RefusedPort {
   port: number;
-  /** From now on the server answers each request with an empty 200. */
-  up: () => void;
+  /** Ends the refusal and listens with `server` on the port. */
+  listen: (server: Server) => Promise<void>;
+  /** Ends the refusal and frees the port. */
   close: () => Promise<void>;
 }
 
-/** A loopback HTTP server that is down: it ends each connection at once,
- * until `up`. It stays bound, so no other process takes its port while the
- * test needs it down. Close it in a `finally`. */
-export async function downServer(): Promise<DownServer> {
-  let down = true;
-  const server = createServer((_request, response) => response.end());
-  server.on("connection", (socket) => {
-    if (down) socket.destroy();
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
+/** How long a release of the held port may take. */
+const RELEASE_LIMIT_MS = 5_000;
+
+/** A loopback port that refuses each connection, as a sink that is down.
+ * A connected client socket holds the port, so no other process can listen
+ * on it, but nothing listens there. A freed port that the test picks can be
+ * taken by another process, and a listener that ends each connection gives
+ * the engine another error than a refusal. Close it in a `finally`. */
+export async function refusedPort(): Promise<RefusedPort> {
+  const holder = createNetServer();
+  await new Promise<void>((resolve) => holder.listen(0, "127.0.0.1", resolve));
+  const accepted = once(holder, "connection") as Promise<[Socket]>;
+  const client = connect((holder.address() as AddressInfo).port, "127.0.0.1");
+  client.on("error", () => undefined);
+  await once(client, "connect");
+  const [socket] = await accepted;
+  socket.on("error", () => undefined);
+  // No new connection reaches the holder. The two sockets stay open.
+  holder.close();
+  const port = client.localPort;
+  if (port === undefined) throw new Error("the holding socket has no port");
+  let released: Promise<void> | undefined;
+  // The accepted side closes first, so its TIME_WAIT is on the port of the
+  // holder and not on `port`.
+  const release = (): Promise<void> =>
+    (released ??= (async () => {
+      const closed = once(client, "close");
+      socket.destroy();
+      let timer: NodeJS.Timeout | undefined;
+      const limit = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error("the held port was not released")), RELEASE_LIMIT_MS);
+      });
+      try {
+        await Promise.race([closed, limit]);
+      } finally {
+        clearTimeout(timer);
+      }
+    })());
   return {
     port,
-    up: () => {
-      down = false;
+    listen: async (server) => {
+      await release();
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(port, "127.0.0.1", () => {
+          server.off("error", reject);
+          resolve();
+        });
+      });
     },
-    close: () =>
-      new Promise<void>((resolve) => {
-        server.closeAllConnections();
-        server.close(() => resolve());
-      }),
+    close: release,
   };
 }

@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { redactKey, sinkKey } from "./keys.ts";
-import { appPort, downServer } from "./port.ts";
+import { appPort, refusedPort } from "./port.ts";
 import { killApp, projectWithApp } from "./project.ts";
 
 const WAIT_MS = 30_000;
@@ -147,7 +147,7 @@ void test("capture required starts and captures with a valid config", async () =
 void test("capture required never stops the app after the start", async () => {
   // A full disk (a file where the journal directory should be) and a sink
   // that does not answer.
-  const closed = await downServer();
+  const closed = await refusedPort();
   const sink = `url = "s3://caps/p"\nendpoint = "http://127.0.0.1:${closed.port}"\n${sinkKey}`;
   const down = start({ sink, blocked: true });
   // An engine panic at the end of each request.

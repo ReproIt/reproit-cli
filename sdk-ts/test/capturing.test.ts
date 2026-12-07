@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { localConfig, redactKey, sinkKey } from "./keys.ts";
-import { appPort, downServer } from "./port.ts";
+import { appPort, refusedPort } from "./port.ts";
 import { killApp, projectWithApp } from "./project.ts";
 
 const WAIT_MS = 30_000;
@@ -101,7 +101,7 @@ async function until(port: number, want: boolean): Promise<void> {
 // capture needs the spool. It stays false while a failed upload is dropped,
 // and it is true again when the directory can be written.
 void test("capturing() is false while the spool cannot be written and the sink is down", async () => {
-  const closed = await downServer();
+  const closed = await refusedPort();
   const sink = `[sink]\nurl = "s3://caps/p"\nendpoint = "http://127.0.0.1:${closed.port}"\n${sinkKey}`;
   const config = `[app]\nstart = "node app.ts"\n${sink}`;
   try {
@@ -113,7 +113,7 @@ void test("capturing() is false while the spool cannot be written and the sink i
       writeFileSync(spool, "");
       await until(port, false);
       assert.equal((await fetch(`http://127.0.0.1:${port}/boom`)).status, 500);
-      // Four failed attempts and their pauses take about 1.4 s (2 s each on Windows).
+      // Four refused attempts and their pauses take about 1.4 s (2 s each on Windows).
       await new Promise((resolve) => setTimeout(resolve, 10_000));
       assert.equal(await capturing(port), false);
       assert.equal(readFileSync(spool, "utf8"), "", "the capture was dropped, not written");

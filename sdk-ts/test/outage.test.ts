@@ -6,13 +6,14 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { sinkKey } from "./keys.ts";
-import { appPort, downServer } from "./port.ts";
+import { appPort, refusedPort } from "./port.ts";
 import { killApp } from "./project.ts";
 
 const app = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "app.ts");
@@ -28,8 +29,9 @@ async function until(what: string, done: () => boolean | Promise<boolean>, limit
 void test("a sink outage after startup logs one warning and one line when it ends", async () => {
   const dir = mkdtempSync(join(tmpdir(), "reproit-outage-"));
   // The sink is down from the start, and up again later on the same port.
-  const sink = await downServer();
-  const sinkPort = sink.port;
+  const down = await refusedPort();
+  const sinkPort = down.port;
+  const sink = createServer((_request, response) => response.end());
   writeFileSync(
     join(dir, "reproit.toml"),
     `[app]\nstart = "node app.ts"\n\n[sink]\nurl = "s3://captures/test"\nendpoint = "http://127.0.0.1:${sinkPort}"\n${sinkKey}`,
@@ -70,7 +72,7 @@ void test("a sink outage after startup logs one warning and one line when it end
       failing[0]!,
       new RegExp(`^reproit: uploads to the sink fail, captures wait in the spool: S3 PUT http://127\\.0\\.0\\.1:${sinkPort}/captures/test/captures/.+\\.json: .+\\. .+`),
     );
-    sink.up();
+    await down.listen(sink);
     // A new success path uploads, and the sink takes the spool after it.
     assert.equal(await get("/work"), 200);
     await until("the end of the outage", () => lines().length > 1);
@@ -78,7 +80,8 @@ void test("a sink outage after startup logs one warning and one line when it end
     console.log(lines().join("\n"));
   } finally {
     await killApp(child);
-    await sink.close();
+    await down.close();
+    sink.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

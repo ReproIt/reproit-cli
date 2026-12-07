@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { localConfig, sinkKey } from "./keys.ts";
-import { appPort, downServer } from "./port.ts";
+import { appPort, refusedPort } from "./port.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -90,8 +90,8 @@ const cleanExit = process.platform === "win32";
 
 void test("SIGTERM (Windows: a clean exit) with a stopped sink spools the queue, and the next start uploads it", async () => {
   const dir = mkdtempSync(join(tmpdir(), "reproit-shutdown-"));
-  // The sink ends each connection, so each upload fails at once.
-  const sink = await downServer();
+  // Nothing listens on the sink port, so each upload fails at once.
+  const sink = await refusedPort();
   try {
     const sinkPort = sink.port;
     writeFileSync(
