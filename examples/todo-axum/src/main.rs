@@ -110,9 +110,12 @@ fn router(state: AppState, crash_routes: bool) -> Router {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     reproit::init!();
-    // Error-level logs of a request are failures too.
+    // Error-level logs of a request are failures too, and the log lines are
+    // masked as the captures are.
     tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer())
+        .with(
+            tracing_subscriber::fmt::layer().with_writer(|| reproit::log::Mask(std::io::stdout())),
+        )
         .with(reproit::log::Layer)
         .init();
     let cfg = Config::from_env()?;

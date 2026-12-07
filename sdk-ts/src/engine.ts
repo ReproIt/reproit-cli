@@ -18,6 +18,10 @@ interface Native {
    * it is, its route records every request in full from now on. */
   allowUnsampled(name: string, status: number, errorJson: string | null): boolean;
   errorLogs(): boolean;
+  /** `[redact] app_logs`: whether the log hooks mask the app's log lines. */
+  masksAppLogs(): boolean;
+  /** The line with personal data and secrets masked, or null for no change. */
+  maskLog(line: string): string | null;
   recordCapture(captureJson: string): void;
   limits(): string;
   replayEffect(operation: string, seq: number, callJson: string): string;

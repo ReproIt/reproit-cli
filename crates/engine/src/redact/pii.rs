@@ -22,7 +22,7 @@ const TEXT_BYTES: usize = BODY_BYTES;
 const RECORD_BYTES: usize = 4 * BODY_BYTES;
 /// A text with more matches keeps the rest. A value found once is masked in
 /// all its places.
-const MATCHES_PER_TEXT: usize = 256;
+pub(super) const MATCHES_PER_TEXT: usize = 256;
 const LOCAL_BYTES: usize = 64;
 const DOMAIN_BYTES: usize = 253;
 /// The last label of a file name, which `icon@2x.png` has.

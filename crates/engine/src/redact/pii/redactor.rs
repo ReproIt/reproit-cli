@@ -108,14 +108,7 @@ impl Redactor {
     pub(in crate::redact) fn mask_pii(&self, value: &mut Value) {
         each_leaf(value, &mut |leaf| match leaf {
             Value::String(text) => {
-                for found in find(text).iter().rev() {
-                    let raw = &text[found.span.clone()];
-                    let mask = match found.kind {
-                        Kind::EncodedEmail => self.mask(&url_text(raw)).replace('@', "%40"),
-                        Kind::Email | Kind::Phone | Kind::Ssn | Kind::Card => self.mask(raw),
-                    };
-                    text.replace_range(found.span.clone(), &mask);
-                }
+                self.mask_pii_text(text);
             }
             Value::Number(number) => {
                 if let Some(text) = card_number(number) {
@@ -124,5 +117,19 @@ impl Redactor {
             }
             _ => {}
         });
+    }
+
+    /// `mask_pii` for one text. Returns the number of matches it masked.
+    pub(in crate::redact) fn mask_pii_text(&self, text: &mut String) -> usize {
+        let found = find(text);
+        for found in found.iter().rev() {
+            let raw = &text[found.span.clone()];
+            let mask = match found.kind {
+                Kind::EncodedEmail => self.mask(&url_text(raw)).replace('@', "%40"),
+                Kind::Email | Kind::Phone | Kind::Ssn | Kind::Card => self.mask(raw),
+            };
+            text.replace_range(found.span.clone(), &mask);
+        }
+        found.len()
     }
 }

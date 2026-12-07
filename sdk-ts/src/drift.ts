@@ -31,15 +31,15 @@ function versionOf(require: NodeJS.Require, library: string): string {
 }
 
 /** True when every value in `needed` is a function. Otherwise warns once for
- * the library, and `io` marks the captures incomplete. The keys name the
- * missing parts, for example `Client.prototype.query`. */
-export function fits(require: NodeJS.Require, library: string, needed: Record<string, unknown>, io = true): boolean {
+ * the library. With no `effect` the library does I/O, and the warning marks
+ * the captures incomplete. The keys name the missing parts, for example
+ * `Client.prototype.query`. */
+export function fits(require: NodeJS.Require, library: string, needed: Record<string, unknown>, effect?: string): boolean {
   const missing = Object.keys(needed).filter((name) => typeof needed[name] !== "function");
   if (missing.length === 0) return true;
   const reason = `${library} ${versionOf(require, library)} is not hooked: it has no ${missing.join(", ")}`;
-  const effect = io ? "Captures are incomplete" : "Its errors are not noted";
-  process.stderr.write(`reproit: warning: ${reason}. ${effect}.\n`);
-  if (io) noteDrift(reason);
+  process.stderr.write(`reproit: warning: ${reason}. ${effect ?? "Captures are incomplete"}.\n`);
+  if (effect === undefined) noteDrift(reason);
   return false;
 }
 

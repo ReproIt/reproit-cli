@@ -32,6 +32,7 @@ pub use self::scrub::scrub_value;
 mod defaults;
 mod journal;
 pub mod json_text;
+mod log;
 mod mask;
 pub mod mask_match;
 pub mod pii;

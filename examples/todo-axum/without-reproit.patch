@@ -430,7 +430,7 @@ diff --color -ruN a/src/main.rs b/src/main.rs
              port: env_var("PORT")
                  .ok()
                  .and_then(|port| port.parse().ok())
-@@ -102,28 +101,34 @@
+@@ -102,31 +101,34 @@
          )
          // A panic in a handler becomes a 500 instead of a dropped connection.
          .layer(CatchPanicLayer::new())
@@ -450,10 +450,14 @@ diff --color -ruN a/src/main.rs b/src/main.rs
  #[tokio::main]
  async fn main() -> Result<(), Box<dyn Error>> {
 -    reproit::init!();
--    // Error-level logs of a request are failures too.
+-    // Error-level logs of a request are failures too, and the log lines are
+-    // masked as the captures are.
      tracing_subscriber::registry()
-         .with(tracing_subscriber::fmt::layer())
+-        .with(
+-            tracing_subscriber::fmt::layer().with_writer(|| reproit::log::Mask(std::io::stdout())),
+-        )
 -        .with(reproit::log::Layer)
++        .with(tracing_subscriber::fmt::layer())
          .init();
      let cfg = Config::from_env()?;
      let crash_routes = env_var("EXAMPLE_CRASH_ROUTES").is_ok();
@@ -473,7 +477,7 @@ diff --color -ruN a/src/main.rs b/src/main.rs
      let storage = Storage::new(
          &cfg.s3_endpoint,
          &cfg.s3_bucket,
-@@ -133,10 +138,11 @@
+@@ -136,10 +138,11 @@
      )?;
      storage.create_bucket().await?;
      let mailer = Mailer::new(cfg.mail_url)?;
