@@ -833,20 +833,16 @@ mod relay {
         let _ = pipe.spawn(move || {
             let mut buffer = vec![0_u8; 64 * 1024];
             loop {
-                let read = match from.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(read) => read,
-                    Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-                    Err(error) => {
+                match from.read(&mut buffer) {
+                    Ok(read) if read == 0 || to.write_all(&buffer[..read]).is_err() => break,
+                    Err(error) if error.kind() != ErrorKind::Interrupted => {
                         if let Some((fault, name)) = &server {
                             let text = format!("the seeded {name} broke a connection: {error}");
                             record(fault, text);
                         }
                         break;
                     }
-                };
-                if to.write_all(&buffer[..read]).is_err() {
-                    break;
+                    _ => {}
                 }
             }
             let _ = to.shutdown(Shutdown::Write);

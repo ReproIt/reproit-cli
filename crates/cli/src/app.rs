@@ -3,7 +3,7 @@
 //! target over the control channel.
 
 use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::ErrorKind::{TimedOut, WouldBlock};
 use std::path::Path;
@@ -148,10 +148,9 @@ impl Replay<'_> {
         argv.splice(0..0, self.launcher.iter().cloned());
         let sandboxed = sandbox::command(&argv, dir, &self.project.root, self.sandbox)?;
         // The debugger runs outside the sandbox and starts the sandboxed app.
-        let mut wrapped: Vec<&OsStr> = self.wrapper.iter().map(OsStr::new).collect();
-        wrapped.push(sandboxed.get_program());
-        wrapped.extend(sandboxed.get_args());
-        let mut command = Command::new(wrapped[0]);
+        let mut wrapped: Vec<OsString> = self.wrapper.iter().map(OsString::from).collect();
+        wrapped.extend(sandboxed);
+        let mut command = Command::new(&wrapped[0]);
         command.args(&wrapped[1..]).current_dir(&self.project.root);
         // The app sees only what it needs to start. A hooked read returns the
         // recorded mask, and an unhooked read finds no real secret.
@@ -217,10 +216,15 @@ fn drive_strict(
         }
     };
     let diverged = server.divergence_since(before).map(ReplayEnd::Diverged);
-    let end = Box::new(recording_end(server, capture).or(diverged).unwrap_or(end));
+    let end = recording_end(server, capture).or(diverged).unwrap_or(end);
+    after_prefix(prefix, end)
+}
+
+fn after_prefix(prefix: Vec<Divergence>, end: ReplayEnd) -> ReplayEnd {
     if prefix.is_empty() {
-        return *end;
+        return end;
     }
+    let end = Box::new(end);
     ReplayEnd::AfterPrefixDivergence { prefix, end }
 }
 
@@ -232,9 +236,8 @@ fn pending_wait(capture: &Capture) -> Option<Duration> {
 
 /// After the wait, an app that still waits ends as the recorded crash.
 fn still_waits(capture: &Capture) -> Option<ReplayEnd> {
-    let (wait, crash) = (pending_wait(capture)?, capture.crash.as_ref()?);
+    let (wait, kind) = (pending_wait(capture)?, capture.crash.as_ref()?.kind.clone());
     let detail = format!("after {wait:?} the app still waited for the call that was pending");
-    let kind = crash.kind.clone();
     Some(ReplayEnd::Exited { kind, detail })
 }
 
@@ -299,14 +302,11 @@ fn drive_seeded(
     {
         return end;
     }
-    if let Some(end) = recording_end(server, capture) {
-        return seeded_end(server, capture, end);
-    }
     // A call without a recording decides first, also over an outcome.
-    match (result, target) {
-        (Ok(()), Some(end)) => seeded_end(server, capture, end),
-        (Err(error), _) => crashed(server, 0, &format!("seeded replay: {error}"), log),
-        (Ok(()), None) => crashed(server, 0, "seeded replay: the target gave no outcome", log),
+    match (recording_end(server, capture), result, target) {
+        (Some(end), ..) | (None, Ok(()), Some(end)) => seeded_end(server, capture, end),
+        (None, Err(error), _) => crashed(server, 0, &format!("seeded replay: {error}"), log),
+        _ => crashed(server, 0, "seeded replay: the target gave no outcome", log),
     }
 }
 
@@ -335,11 +335,7 @@ fn seeded_end(server: &ReplayServer, capture: &Capture, end: ReplayEnd) -> Repla
             prefix.push(divergence);
         }
     }
-    if prefix.is_empty() {
-        return end;
-    }
-    let end = Box::new(end);
-    ReplayEnd::AfterPrefixDivergence { prefix, end }
+    after_prefix(prefix, end)
 }
 
 fn outcome(ran: Ran) -> ReplayEnd {
