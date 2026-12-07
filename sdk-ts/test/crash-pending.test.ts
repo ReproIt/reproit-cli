@@ -2,7 +2,9 @@
 // on a locked table, and the process is killed. The next start makes a
 // crash capture in which the query is pending, not missing. `fix` gives
 // `still_fails` for the app that still waits, and `fixed` for the fix that
-// adds pg's `query_timeout`. `keep` and `check` pass. The email in the path
+// adds pg's `query_timeout`. `keep` and `check` pass. Trial 21 (decision
+// 255): the same with Fastify and pino, where a log line reads the clock
+// after each response, also from a sealed crash object. The email in the path
 // and in the query parameter is in no journal record, no capture, and no
 // output of `bugs`, `fix`, `keep`, or `check`. Also: a next start that
 // cannot open the old journal key makes a sealed crash object that replays
@@ -157,9 +159,11 @@ function send(port: number, path: string, requests: AbortController): void {
  * the text of each journal record of the killed process. */
 async function recordCrash(app: App, waiting: (port: number, requests: AbortController) => Promise<void>, release: () => Promise<void>, nextKey = journalKey): Promise<string[]> {
   const requests = new AbortController();
-  let { child, port } = await startApp(app, journalKey);
+  let child: ChildProcess | undefined;
+  let port = 0;
   try {
     try {
+      ({ child, port } = await startApp(app, journalKey));
       await waiting(port, requests);
       await pause(WAITED_MS);
       await killApp(child, "SIGKILL");
@@ -183,7 +187,7 @@ async function recordCrash(app: App, waiting: (port: number, requests: AbortCont
     return records;
   } finally {
     requests.abort();
-    await killApp(child, "SIGKILL");
+    if (child) await killApp(child, "SIGKILL");
   }
 }
 
@@ -196,6 +200,7 @@ interface Capture {
   id: string;
   crash?: unknown;
   replayability: unknown;
+  prefix: { name: string; effects: Effect[] }[];
   target: { name: string; effects: Effect[] };
 }
 
@@ -304,6 +309,29 @@ function assertFixed(dir: string, id: string): void {
   assert.equal(verdict, "fixed", detail);
 }
 
+/** The whole fix: the crash replays, the fix fixes it, and `keep` and
+ * `check` pass. A divergence in the prefix leaves `still_fails` standing, so
+ * only `fixed` shows that the prefix replays. */
+function assertFixKeepCheck(dir: string, id: string): void {
+  assertStillWaits(dir, id);
+  reproit(dir, "fix", id, "--no-sandbox");
+  assertFixed(dir, id);
+  reproit(dir, "fix", id, "--no-sandbox");
+  const kept = reproit(dir, "keep", id, "--no-sandbox");
+  assert.equal(kept.status, 0, kept.out);
+  for (const args of [["check", "--no-sandbox"], ["check", "--no-sandbox", "--json"]]) {
+    const checked = reproit(dir, ...args);
+    assert.equal(checked.status, 0, checked.out);
+  }
+}
+
+/** Trial 21: GET /ready read the clock only for the log line after its
+ * response, and the crash capture keeps that read (decision 255). */
+function assertLateClock(capture: Capture): void {
+  const ready = capture.prefix.find((op) => op.name === "GET /ready");
+  assert.ok(ready?.effects.some((effect) => effect.kind === "clock"), JSON.stringify(capture.prefix));
+}
+
 const BY_EMAIL = "SELECT id FROM customers WHERE email";
 
 /** An exclusive lock on the customers table of Postgres. */
@@ -326,8 +354,11 @@ async function pgLock(): Promise<{ waits: () => Promise<void>; release: () => Pr
   };
 }
 
-function pgApp(): App {
-  return { dir: project("customers.ts", ["pg"]), fixture: "customers.ts", env: { DATABASE_URL: postgres?.url ?? "" } };
+/** Express (trial 20) and Fastify (trial 21), both with pino. */
+const PG_FIXTURES = ["customers.ts", "customers-fastify.ts"];
+
+function pgApp(fixture = "customers.ts"): App {
+  return { dir: project(fixture, ["pg", "pino"]), fixture, env: { DATABASE_URL: postgres?.url ?? "" } };
 }
 
 /** Records the crash of GET /customers/by-email/:email on a locked table. */
@@ -342,44 +373,38 @@ async function pgCrash(app: App, nextKey = journalKey): Promise<string[]> {
 
 const isQuery = (sql: string) => (effect: Effect): boolean => effect.call.sql?.startsWith(sql) ?? false;
 
-void test("a query pending at a kill replays as the crash, and a query timeout fixes it", { skip: PG_SKIP, timeout: TEST_MS }, async () => {
-  const app = pgApp();
-  const records = await pgCrash(app);
-  assert.ok(records.some((json) => json.includes('"t":"pending"') && json.includes(BY_EMAIL)), records.join("\n"));
-  // The request never ended, so Express never named its route: the name is the masked path.
-  const capture = await pendingCapture(app.dir, "GET /customers/by-email/", isQuery(BY_EMAIL));
-  for (const args of [["bugs", "--captures"], ["bugs", "--captures", "--json"]]) {
-    const listed = reproit(app.dir, ...args);
-    assert.equal(listed.status, 0, listed.out);
-    assert.ok(listed.out.includes(capture.id), listed.out);
-  }
-  assertStillWaits(app.dir, capture.id);
-  reproit(app.dir, "fix", capture.id, "--no-sandbox");
-  assertFixed(app.dir, capture.id);
-  reproit(app.dir, "fix", capture.id, "--no-sandbox");
-  const kept = reproit(app.dir, "keep", capture.id, "--no-sandbox");
-  assert.equal(kept.status, 0, kept.out);
-  for (const args of [["check", "--no-sandbox"], ["check", "--no-sandbox", "--json"]]) {
-    const checked = reproit(app.dir, ...args);
-    assert.equal(checked.status, 0, checked.out);
-  }
-});
+for (const fixture of PG_FIXTURES) {
+  void test(`${fixture}: a query pending at a kill replays as the crash, and a query timeout fixes it`, { skip: PG_SKIP, timeout: TEST_MS }, async () => {
+    const app = pgApp(fixture);
+    const records = await pgCrash(app);
+    assert.ok(records.some((json) => json.includes('"t":"pending"') && json.includes(BY_EMAIL)), records.join("\n"));
+    // The request never ended, so Express never named its route: the name is the masked path.
+    const capture = await pendingCapture(app.dir, "GET /customers/by-email/", isQuery(BY_EMAIL));
+    assertLateClock(capture);
+    for (const args of [["bugs", "--captures"], ["bugs", "--captures", "--json"]]) {
+      const listed = reproit(app.dir, ...args);
+      assert.equal(listed.status, 0, listed.out);
+      assert.ok(listed.out.includes(capture.id), listed.out);
+    }
+    assertFixKeepCheck(app.dir, capture.id);
+  });
 
-void test("a sealed crash object keeps the pending query", { skip: PG_SKIP, timeout: TEST_MS }, async () => {
-  const app = pgApp();
-  // A next start with a new journal key cannot open the old journal, so it
-  // stores a sealed crash object that only the CLI opens (decision 176).
-  await pgCrash(app, randomBytes(32).toString("hex"));
-  const folder = join(app.dir, ".reproit", "captures");
-  let id: string | undefined;
-  for (const file of readdirSync(folder).filter((f) => f.endsWith(".json"))) {
-    if ((await readCapture(join(folder, file))).startsWith('{"sealed_crash":')) id = file.slice(0, -5);
-  }
-  assert.ok(id, "no sealed crash object");
-  const listed = reproit(app.dir, "bugs", "--captures", "--json");
-  assert.ok(listed.out.includes(id), listed.out);
-  assertStillWaits(app.dir, id);
-});
+  void test(`${fixture}: a sealed crash object keeps the pending query`, { skip: PG_SKIP, timeout: TEST_MS }, async () => {
+    const app = pgApp(fixture);
+    // A next start with a new journal key cannot open the old journal, so it
+    // stores a sealed crash object that only the CLI opens (decision 176).
+    await pgCrash(app, randomBytes(32).toString("hex"));
+    const folder = join(app.dir, ".reproit", "captures");
+    let id: string | undefined;
+    for (const file of readdirSync(folder).filter((f) => f.endsWith(".json"))) {
+      if ((await readCapture(join(folder, file))).startsWith('{"sealed_crash":')) id = file.slice(0, -5);
+    }
+    assert.ok(id, "no sealed crash object");
+    const listed = reproit(app.dir, "bugs", "--captures", "--json");
+    assert.ok(listed.out.includes(id), listed.out);
+    assertFixKeepCheck(app.dir, id);
+  });
+}
 
 void test("a statement that waits for a pool client is pending", { skip: PG_SKIP, timeout: TEST_MS }, async () => {
   const app = pgApp();

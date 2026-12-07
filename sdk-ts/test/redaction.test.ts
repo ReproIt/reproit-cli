@@ -32,6 +32,8 @@ const SESSION = "sess_SECRET_777";
 const JWT_SECRET = "jwt-key-SECRET-5150";
 const RULES = '[redact]\nfields = ["$.email"]\n';
 const SKIP = serversMissing("postgres");
+/** A time in milliseconds that passes the Luhn check, as 1 in 10 do. */
+const LUHN_MS = 1_796_652_430_127;
 let server: TestServer | undefined;
 let databaseUrl = "";
 
@@ -60,7 +62,9 @@ before(async () => {
   databaseUrl = server.url;
   const sql = `CREATE TABLE users (id int PRIMARY KEY, email text, password_hash text, reset_token text);
     INSERT INTO users VALUES (1, '${EMAIL}', '${PASSWORD_HASH}', '${RESET_TOKEN}');
-    CREATE TABLE accounts (id serial PRIMARY KEY, email text, password_hash text, reset_code text);`;
+    CREATE TABLE accounts (id serial PRIMARY KEY, email text, password_hash text, reset_code text);
+    CREATE TABLE events (id int PRIMARY KEY, at timestamptz);
+    INSERT INTO events VALUES (1, '${new Date(LUHN_MS).toISOString()}');`;
   await pgQuery(databaseUrl, sql);
 }, { timeout: 900_000 });
 
@@ -229,4 +233,59 @@ void test("a bcrypt hash and a positional reset code are masked, and replay give
     for (const secret of all) assert.ok(!text.includes(secret), `${secret} in ${name}`);
     if (name.endsWith(".journal")) assert.ok(text.includes("bcrypt_hash") && text.includes("INSERT INTO accounts"), "the requests are journaled");
   }
+});
+
+/** Runs the dated app in record mode, reads `/event`, then ends the app with
+ * code 0. Returns the answer. */
+async function recordDated(dir: string): Promise<unknown> {
+  const app = join(dir, "test", "fixtures", "dated.ts").replaceAll("\\", "/");
+  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${localSink}`);
+  const port = await freePort();
+  const env = { ...process.env, PORT: String(port), DATABASE_URL: databaseUrl, REPROIT_REVISION: "abcdef0",
+    REPROIT_MODE: "record", REPROIT_CONFIG: join(dir, "reproit.toml") };
+  const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: "inherit" });
+  const exited = new Promise<number | null>((resolve) => child.on("exit", resolve));
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await fetch(`${base}/quit-not`);
+        break;
+      } catch (error) {
+        if (attempt > 300 || child.exitCode !== null) throw error;
+        await pause(100);
+      }
+    }
+    const answer: unknown = await (await fetch(`${base}/event`)).json();
+    for (let attempt = 0; attempt < 200 && (await captures(dir)).size < 1; attempt += 1) await pause(50);
+    await fetch(`${base}/quit`);
+    assert.equal(await exited, 0);
+    return answer;
+  } finally {
+    child.kill();
+  }
+}
+
+// Regression (decision 249): the card rule masked a row date of the pg hook
+// (`$date_ms`) whose milliseconds pass the Luhn check, and replay gave the
+// app a string, so `toISOString` threw.
+void test("a row date that passes the Luhn check stays a date, and replay gives same", { skip: SKIP }, async () => {
+  const dir = projectWithApp(["pg"]);
+  const answer = await recordDated(dir);
+  assert.deepEqual(answer, { at: new Date(LUHN_MS).toISOString(), ms: LUHN_MS });
+  type Dated = { target: { name: string; effects: { result: { ok?: { rows?: unknown[] } } }[];
+    outcome: { body: { value?: { ms?: unknown } } } } };
+  const paths = files(join(dir, ".reproit", "captures")).filter((f) => f.endsWith(".json"));
+  const all = await Promise.all(paths.map(async (path) => JSON.parse(await readCapture(path)) as Dated));
+  const capture = all.find((each) => each.target.name === "GET /event");
+  assert.ok(capture, "a capture of GET /event");
+  const rows = capture.target.effects.flatMap((effect) => effect.result.ok?.rows ?? []);
+  assert.deepEqual(rows, [{ id: 1, at: { $date_ms: LUHN_MS } }], "the typed date stays raw");
+  const ms = capture.target.outcome.body.value?.ms;
+  assert.ok(typeof ms === "string" && ms.startsWith("redacted-"), `a plain number that passes the Luhn check is masked: ${String(ms)}`);
+  const id = (await captures(dir)).get("GET /event") ?? "no capture of GET /event";
+  const result = spawnSync(cli, ["check", "--json", id], { cwd: dir, encoding: "utf8" });
+  const verdicts = JSON.parse(result.stdout) as { route: string; verdict: string; detail: string }[];
+  assert.equal(verdicts.length, 1, result.stderr);
+  assert.equal(verdicts[0]?.verdict, "same", verdicts[0]?.detail);
 });

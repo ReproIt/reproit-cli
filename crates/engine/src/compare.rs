@@ -41,10 +41,11 @@ pub enum ReplayEnd {
     Diverged(Divergence),
     /// The app stopped or timed out before it gave an outcome.
     Crashed(String),
-    /// A prefix operation diverged and was ended, and replay went on. `end`
-    /// is what the target then did.
+    /// Prefix operations diverged and were ended, and replay went on. `prefix`
+    /// holds the first divergence of each, in order. `end` is what the target
+    /// then did.
     AfterPrefixDivergence {
-        prefix: Divergence,
+        prefix: Vec<Divergence>,
         end: Box<ReplayEnd>,
     },
 }
@@ -56,9 +57,18 @@ impl ReplayEnd {
         match self {
             ReplayEnd::Diverged(divergence) => divergence.unrecorded.as_ref(),
             ReplayEnd::AfterPrefixDivergence { prefix, end } => {
-                prefix.unrecorded.as_ref().or_else(|| end.unrecorded())
+                let mut prefix = prefix.iter().filter_map(|d| d.unrecorded.as_ref());
+                prefix.next().or_else(|| end.unrecorded())
             }
             _ => None,
+        }
+    }
+
+    /// What the target did, also after ended prefix operations.
+    pub fn target(&self) -> &ReplayEnd {
+        match self {
+            ReplayEnd::AfterPrefixDivergence { end, .. } => end.target(),
+            end => end,
         }
     }
 }
@@ -86,7 +96,9 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
     }
     let (actual, handled) = match end {
         ReplayEnd::AfterPrefixDivergence { prefix, end } => {
-            return after_prefix_divergence(compare(capture, end, ignore), &prefix.reason);
+            let reasons: Vec<&str> = prefix.iter().map(|d| d.reason.as_str()).collect();
+            let comparison = compare(capture, end, ignore);
+            return after_prefix_divergence(capture, comparison, &reasons.join("\n"));
         }
         ReplayEnd::Diverged(divergence) => {
             return Comparison::new(Verdict::Diverged, &divergence.reason);
@@ -128,16 +140,30 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
 }
 
 /// A prefix operation that diverged leaves state that can differ from the
-/// recording. Only the verdicts it cannot fake (the same failure, the same
-/// success) stand. Any other verdict becomes `diverged`.
-fn after_prefix_divergence(comparison: Comparison, reason: &str) -> Comparison {
-    let note = format!("a prefix operation diverged and was ended: {reason}");
+/// recording. Only the verdicts it cannot fake stand: the recorded failure,
+/// the recorded success, and the outcome that a kept fixed check holds. Any
+/// other verdict becomes `diverged`. The CLI turns `fixed` back when the same
+/// replay gave `still_fails` before the change (decision 254).
+fn after_prefix_divergence(capture: &Capture, comparison: Comparison, reason: &str) -> Comparison {
+    let note = format!("{PREFIX_NOTE}{reason}");
+    let kept_fixed = !capture.expected.is_failure();
     match comparison.verdict {
         Verdict::StillFails | Verdict::Same => {
             Comparison::new(comparison.verdict, format!("{}\n{note}", comparison.detail))
         }
+        Verdict::Fixed if kept_fixed => {
+            Comparison::new(comparison.verdict, format!("{}\n{note}", comparison.detail))
+        }
         Verdict::Diverged | Verdict::Stale | Verdict::Incomplete | Verdict::Unsupported => {
             comparison
+        }
+        Verdict::Fixed => {
+            let detail = format!(
+                "{note}\nthe target gave fixed, which that state can decide. Replay this \
+                 capture on the code before the fix: when it gives still_fails with the same \
+                 ended operations, the fix is proven"
+            );
+            Comparison::new(Verdict::Diverged, detail)
         }
         other => {
             let gave = other.as_str();
@@ -146,6 +172,9 @@ fn after_prefix_divergence(comparison: Comparison, reason: &str) -> Comparison {
         }
     }
 }
+
+/// How a verdict detail names the prefix operations that replay ended.
+pub const PREFIX_NOTE: &str = "a prefix operation diverged and was ended: ";
 
 /// A crash still fails when the replayed app ends the same way. A crash
 /// seen only at the next start (`unknown`) still fails on any crash.
@@ -359,7 +388,9 @@ pub(crate) fn json_differences<'a>(
 /// A value as a diff or a divergence shows it, with personal data masked.
 /// A number stays: it is a time or a count more often than a card.
 pub(crate) fn shown(value: Option<&Value>, chars: usize) -> String {
-    let mut value = value.cloned().unwrap_or(Value::Null);
+    let Some(mut value) = value.cloned() else {
+        return "absent".into();
+    };
     crate::buffer::rules_redactor().mask_output(&mut value);
     value.to_string().chars().take(chars).collect()
 }
@@ -542,7 +573,7 @@ mod tests {
         };
         let target = ReplayEnd::Diverged(at("h1", "TARGET"));
         let prefix = ReplayEnd::AfterPrefixDivergence {
-            prefix: at("h0", "PREFIX"),
+            prefix: vec![Divergence::text("no call"), at("h0", "PREFIX")],
             end: Box::new(target.clone()),
         };
         let name = |end: &ReplayEnd| end.unrecorded().map(|u| u.call.summary());
@@ -563,7 +594,7 @@ mod tests {
     #[test]
     fn a_prefix_divergence_keeps_only_verdicts_it_cannot_fake() {
         let after = |end: ReplayEnd| ReplayEnd::AfterPrefixDivergence {
-            prefix: Divergence::text("h3 (POST /orders): database update"),
+            prefix: vec![Divergence::text("h3 (POST /orders): database update")],
             end: Box::new(end),
         };
         let failing = failure(500, Some("src/a.rs:1"));
@@ -597,6 +628,20 @@ mod tests {
         assert_eq!(
             compare(&success, &target_diverged, &[]).detail,
             "cache GET k"
+        );
+        // A kept fixed check holds the outcome of the proven fix: the same
+        // outcome stands as `same` does (decision 254). Another does not.
+        let mut kept = failing.clone();
+        kept.expected = outcome(200, json!({"n": 1}));
+        let held = compare(&kept, &after(replayed(outcome(200, json!({"n": 1})))), &[]);
+        assert_eq!(held.verdict, Verdict::Fixed, "{}", held.detail);
+        assert!(held.detail.contains("POST /orders"), "{}", held.detail);
+        let other = compare(&kept, &after(replayed(outcome(200, json!({"n": 2})))), &[]);
+        assert_eq!(other.verdict, Verdict::Diverged);
+        assert!(
+            fixed.detail.contains("on the code before the fix"),
+            "{}",
+            fixed.detail
         );
     }
 

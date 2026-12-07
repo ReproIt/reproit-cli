@@ -103,6 +103,11 @@ and give them to the engine.
 The SDK never changes app behavior in `record` mode. This includes return
 types: a wrapper returns the same types as the library it wraps.
 
+`[capture] required = true` in `reproit.toml` asks for capture. Then a start
+where `record` mode cannot run fails, so a deploy with capture off fails
+like any other config error (decision 256). This is a check at start only.
+After the start, a fault never stops the app.
+
 `REPROIT_FAULT=begin|effect|end|sink` makes the engine panic at that point in
 `record` mode. Tests use it to prove fail-open.
 
@@ -330,6 +335,10 @@ A new database or queue is a small adapter, not a change across the engine.
   --seeded`.
 - Each adapter has one `compat.json` entry, tested at its oldest and newest
   supported version.
+- A driver's own pool is driver work: opening a connection, making a
+  client, and taking a session. When it does so depends on what other
+  requests did, which a replay of the prefix does not make again. So its
+  clock reads and random draws are not the app's (decision 251).
 - An adapter with no seed part needs no edit outside its own file, its
   `system` value, and its `compat.json` entry. A seed part also needs
   `Call::runs_seeded` and the server table in the CLI `seeded.rs`. A seed
@@ -367,8 +376,11 @@ A new database or queue is a small adapter, not a change across the engine.
   (a JSON integer), a double with a fraction (a JSON number), and a date
   from 1970 to 9999 (`{"$date": "<ISO>"}`). An object whose keys are not
   sorted keeps its order in `$keys`. Replay writes the same BSON bytes
-  again. `ObjectId` draws its 8 random bytes as a random effect. Its seed
-  part (decision 228) is in "Seeded replay".
+  again. `ObjectId` draws its 8 random bytes as a random effect. A session
+  takes a server session from the driver's pool, or makes one with a
+  random ID when the pool is empty. The pool holds what earlier requests
+  left, so taking one is driver work (decision 251). Its seed part
+  (decision 228) is in "Seeded replay".
 
 ## Operations
 
@@ -609,7 +621,13 @@ code.
   `4111111111111111.5` stay raw, and a dotted card does not count. A `,` is
   no decimal mark, so the CSV row `4111111111111111,123` holds a card.
   An exponent is the digits after `e+` or `e-` that follow a digit
-  (`1.5e-17`). A JSON number is a card only when it is a whole number. A
+  (`1.5e-17`). A JSON number is a card only when it is a whole number.
+  A typed value of a type that holds no card is no card, and the scrub
+  leaves it whole (decision 249): an object with one key of `$date_ms`,
+  `$date`, `$timestamp`, `$bytes`, `$binary`, `$oid`, or `$uuid`, and `\x`
+  hex bytes of the Rust SDK. So a row date in milliseconds stays a date. A
+  number wrapper (`$bigint`, `$numberLong`, `$numberDecimal`) can hold a
+  card, so the card rule reads it. A
   `cvc`, `cvv`, or `cvv2` name is always secret. A card expiry name (the word `exp` or
   `expiry`, as in `exp_month`, `cardExpiry`, or `card[exp]`) hides its
   value only when the same JSON object also holds a card number (a value
@@ -656,12 +674,14 @@ keep_bodies = ["POST /files"]
 
 - A mask keeps the shape of its value (`redacted-<hex>`, an email form, a
   URL form), so the app still parses it in replay.
-- A mask is HMAC-SHA256 with a key derived from `REPROIT_REDACT_KEY`. The
+- A mask is HMAC-SHA256 with a key derived from `REPROIT_REDACT_KEY`, or
+  from the file that `REPROIT_REDACT_KEY_FILE` names (decision 250). The
   same value gives the same mask in every process of a deployment, so
   matching and person deletion work. An email is trimmed and lowercased
   first. With no key, an empty key, or one under 32 bytes, `record` mode
   stays off: the SDK logs one error that says how to make a key, and the
-  app runs as usual (decision 222). The capture stores which key made its
+  app runs as usual (decision 222). With `[capture] required`, the start
+  fails instead (see "Capture required"). The capture stores which key made its
   masks (`mask_key`).
 - In replay, a masked value in a call matches the recorded mask in SQL
   parameters, cache arguments, JSON bodies, header values, and text
@@ -721,7 +741,27 @@ keep_bodies = ["POST /files"]
   changes `reproit.toml`, and then removes the old file. The old keys come
   from the old key file, or from `REPROIT_PRIVATE_KEY` for a project from
   before key files. Remove an old key when its captures expire. Rotation
-  does not change `REPROIT_REDACT_KEY`.
+  does not change the mask key. Its file moves to the name of the new key
+  file.
+- Mask key custody (decision 250): `init` never prints the mask key. It
+  writes it beside the private key file, as `<same name>.redact-key`, with
+  the same folder and file rules and no line end. `init` prints the path,
+  the commands that copy the file into a secret store (`gh secret set`,
+  `kubectl create secret generic --from-file`, `docker secret create`), and
+  last the line `REPROIT_REDACT_KEY_FILE=<path>`, which a script can
+  export. A second run finds the file through `[sink] public_key` and
+  prints the line again. `--json` gives the path as `redact_key_file`.
+- The engine reads `REPROIT_REDACT_KEY`, or the file that
+  `REPROIT_REDACT_KEY_FILE` names, such as a mounted Docker or Kubernetes
+  secret. Line ends at the end of the file are not part of the key. The file
+  has the checks of the variable (32 or more bytes) and at most 4,096 bytes.
+  Both variables set is an error, because two keys can differ. Each error
+  is one line that names the variable or the path, never the key. The CLI
+  does not look for the mask key file by itself: `remove --subject` must use
+  the key that the app records with.
+- Output never shows a credential that a user puts in `reproit.toml` or a
+  manifest by mistake. A sink URL is shown with no user info and no query,
+  and a TOML error names the line number and its bare key, never the line.
 - The journal is sealed at rest with a key for each process. Each record
   keeps only its kind, its operation token, and its subject masks in clear.
   The header also holds the journal key sealed to `public_key`, so a crash
@@ -827,6 +867,9 @@ systemd or Docker.
 - A call with a pending record and no effect record becomes an effect with
   a null result and `pending_ms`: the time from its start to the last alive
   time of the process. Such a capture is not `incomplete` (decision 240).
+- An effect record after the end record of its operation stays in that
+  operation, as in a capture of the live process. Fastify and pino-http log
+  a line after the response, and the line reads the clock (decision 255).
 - This needs the journal directory to survive the restart: a VM, systemd, a
   Docker restart, or a Kubernetes `emptyDir` volume. The README says so.
 - The next start cannot open the old process's journal key. It uploads a
@@ -873,7 +916,7 @@ The app runs on when it cannot capture, so a health endpoint needs its own
 signal (decision 242). `reproit::capturing()` and `reproit.capturing()` are
 true only when the process makes captures now:
 
-- record mode is on, so `REPROIT_REDACT_KEY` and the revision are valid,
+- record mode is on, so the mask key and the revision are valid,
 - `[sink] public_key` is set, so a capture can be sealed,
 - the journal is open, so a crash gives a capture,
 - and the disk is not stopped (see "Disk full").
@@ -882,6 +925,33 @@ A sink outage keeps it true, because the spool keeps each capture until
 the sink returns. A full spool drops the oldest capture and logs it. The
 Node.js SDK also needs its own journal writer. The call reads a mutex and
 two fields, and catches every panic or error. It never fails the app.
+
+### Capture required
+
+`capturing()` shows capture off only to a check that reads it. A deploy
+must fail at once when the team asked for capture and the config turns it
+off (decision 256). `[capture] required = true` in `reproit.toml` is that
+request, and `init` writes it.
+
+- At start, with the request, each reason that keeps `record` mode off
+  stops the process: `REPROIT_REDACT_KEY` not set, empty, or short, no
+  revision, a `reproit.toml` that is not valid, a sink URL that is not
+  valid, no `[sink] public_key` or one that is not valid, and a
+  `REPROIT_MODE` that is not `record`, `replay`, or `off`. The SDK prints
+  one line and exits with code 78 (`EX_CONFIG`):
+  `reproit: [capture] required is set, so the app does not start with
+  capture off: <reason>. To run without capture, set REPROIT_MODE=off`.
+  The reason is the same text as the `record mode is off` line.
+- `REPROIT_MODE=off` runs the app without capture, for example in unit
+  tests.
+- A fault after the start never stops the app: a full disk, a sink
+  outage, a journal that cannot be made, and an engine panic keep their
+  fail-open rules. A journal that cannot be made at start is a disk fault,
+  not a config error, so it does not stop the start either.
+- Without the request, `record` mode stays off with its one line, as
+  before.
+- The SDK reads the request from the raw TOML of the file, so a file that
+  the full parse refuses still states it. Any value but `false` asks.
 
 ### Sinks and credentials
 
@@ -952,6 +1022,9 @@ public_key = "age1pq1..."
 
 [redact]
 fields = ["$.email", "$.password", "$.token"]
+
+[capture]
+required = true
 ```
 
 Other keys:
@@ -960,7 +1033,7 @@ Other keys:
 |---|---|
 | `[sink]` | `endpoint`, `region`, `retention_days` |
 | `[record]` | `sample` |
-| `[capture]` | `error_logs`, `journal_mib` |
+| `[capture]` | `error_logs`, `journal_mib`, `required` |
 | `[redact]` | `headers`, `keep_env`, `keep`, `keep_bodies` |
 | `[compare]` | `ignore` |
 | `[check]` | `block` |
@@ -974,9 +1047,10 @@ Environment variables:
 | Variable | Where | Use |
 |---|---|---|
 | `REPROIT_REDACT_KEY` | Server | Stable masks for a deployment |
+| `REPROIT_REDACT_KEY_FILE` | Server, developer | A file that holds the mask key, in place of `REPROIT_REDACT_KEY` |
 | `REPROIT_PRIVATE_KEY` | CI, developer | Opens sealed captures. Without it, the CLI reads the key file |
 | `REPROIT_REVISION` | Build or server | The revision, when the build does not embed it |
-| `REPROIT_MODE` | Server | `off` turns the SDK off |
+| `REPROIT_MODE` | Server | `off` turns the SDK off, also with `[capture] required` |
 | `REPROIT_JOURNAL_DIR` | Server | Journal and spool directory |
 | `REPROIT_CONFIG` | Any | Path of `reproit.toml` |
 | `REPROIT_DEBUGGER` | Developer | Debugger command for `fix --debugger` |
@@ -1007,9 +1081,13 @@ Environment variables:
 6. Migrations at startup are no-ops, because the database is replayed.
 7. A call with no recording stops replay with `diverged`. The output names
    the call kind, the target, and the `call_key`, and prints the
-   `--answer` command for it. The live system is never used.
-8. A divergence in the prefix ends only that operation. Then only
-   `still_fails` and `same` stand, and any other result becomes `diverged`.
+   `--answer` command for it. The live system is never used. An env read
+   is the exception of "Answers".
+8. A divergence in the prefix ends only that operation, in strict and in
+   seeded replay. Then only `still_fails`, `same`, and the kept outcome of a
+   kept fixed check stand. `fixed` stands when the same replay gave
+   `still_fails` first (see "Baselines"). Any other result becomes
+   `diverged`.
 9. A child operation is replayed with its parent when the capture holds it.
 
 ### Answers
@@ -1026,7 +1104,16 @@ result.
   call. An invalid, duplicate, or unrequested answer is refused.
 - A write, a cache read, and a new crypto, clock, random, timer, or spawn
   call take no answer.
+- The environment belongs to the process (decision 251). An env read that
+  its operation did not record takes the value that the capture recorded
+  for the same name in another operation, or in an earlier read of the
+  same operation. This holds in strict and seeded replay. When the
+  recorded reads of the name give different values, or there is none, the
+  read diverges and takes an answer. An answer for a name that the capture
+  recorded is refused, as for any recorded call.
 - Every verdict lists the answered calls.
+- An answer never hides the recorded failure. A `fixed` with answers needs
+  the proof of "Compare and verdicts" too (decision 252).
 
 ### Transport
 
@@ -1051,7 +1138,10 @@ result.
 | Env | Variable name |
 | Clock, Random, Timer, Spawn | Kind only. Recorded order decides |
 
-A masked value enters the key as its mask.
+A masked value enters the key as its mask. A random draw takes the next
+recording in order, and the two must have the same length. Another length
+means that the code drew in another order, so replay stops with
+`diverged` (decision 251).
 
 ### Isolation
 
@@ -1095,6 +1185,9 @@ None needs privileges. If the sandbox cannot start, the command fails.
   `commandTimeout`, the node-redis command `timeout`, a `fetch` signal, and
   the `http.request` timeout. A fix that changes the call runs seeded
   replay.
+- A fix runs past the crash, where nothing was recorded. In the target of a
+  crash, a new clock read repeats the latest recorded value of that clock in
+  the target, else in the capture (decision 255).
 
 ## Compare and verdicts
 
@@ -1123,6 +1216,36 @@ Windows) says nothing about the fix.
   success that was always wrong needs an assertion.
 - A check passes only when its failures stay `fixed` and its successes stay
   `same`.
+- A failure is `fixed` only after a replay of the same capture gave
+  `still_fails` (decision 252). Replay gives the app masked inputs, seeded
+  state, and answered calls. So a changed result can come from replay and
+  not from a fix. `fix`, `keep`, and `check` write the proof of a
+  `still_fails` to `.reproit/reproduced/<capture id>`, one proof for each
+  set of `--set` and `--route` values. Without a proof, `fixed` becomes
+  `incomplete`, and the detail tells the user to replay the code that has
+  the bug first. This applies to each failure kind: a status, a panic or
+  exception, an error log, and a crash. A kept check of a failure needs no
+  proof, because `keep` stored it only when its replay still failed. A kept
+  fixed check compares with its kept outcome, so it needs none either.
+
+### Baselines
+
+A prefix operation can diverge with or without a fix: a masked input takes
+another branch (a person name that the app compares with a word), or the
+code of its route changed. The ended operation can leave state that
+decides the target, so `fixed` alone proves nothing (decision 254).
+
+- A replay that ended prefix operations and gives `still_fails` saves a
+  baseline: an empty file in `.reproit/baselines/`, named by the digest of
+  the capture (without the answers of new target calls), the replay kind
+  (strict or seeded), and the call where each ended operation diverged.
+- A later replay with the same digest whose target gives `fixed` is
+  `fixed`. Only the code changed between the two replays, so the change
+  fixed the bug in this replay. The detail names the ended operations.
+- Without a baseline the result stays `diverged`, and the detail says to
+  replay the capture on the code before the fix.
+- A kept fixed check needs no baseline. Its kept outcome came from a proven
+  fix, and the same outcome again stands as `same` does.
 
 ### Stale checks
 
@@ -1220,7 +1343,8 @@ temporary database that holds the recorded state.
   recorded value, with no TTL.
 - **Other calls:** HTTP, the clock, randomness, the environment, and crypto
   still come from the recording. An extra clock read gets the latest
-  recorded value.
+  recorded value. A new env read gets the value that the capture recorded
+  for its name ("Answers").
 - **Pending calls** (decisions 240 and 253): when the target starts, the
   CLI holds each call of the target that was pending at the crash. The call
   then waits as in production, and a timeout of a fix ends it. After the
@@ -1257,6 +1381,9 @@ temporary database that holds the recorded state.
   order of the recorded replies. Each later run corrects the order from the
   live results. A capture with overlap runs 20 times. The result is `fixed`
   only when every run passes.
+- **Prefix:** a call without a recording in a prefix operation ends that
+  operation, as in strict replay (see "Replay" and "Baselines"). Each
+  seeded run is read on its own.
 - **Errors:** a run whose server or connection fails is an error, not a
   verdict. Each check reports its own error, and the other checks still run.
 
@@ -1333,10 +1460,14 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
   prints the line to add.
 - **Keys:** `init` makes the seal key pair and writes the public key. It
   writes the private key to a new key file and prints its path, never the
-  key, and prints a new `REPROIT_REDACT_KEY` once. `--json` gives the path
-  as `key_file`. Run again, it changes no key and no file, exits 0, and says
+  key, and writes a new mask key to the mask key file and prints its path,
+  never the key. `--json` gives the paths as `key_file` and
+  `redact_key_file`. Run again, it changes no key and no file, exits 0, and says
   that the key file of the first run holds the private key, and that
   `--rotate-key` makes a new pair.
+- **Capture required:** `init` writes `[capture] required = true` in a new
+  `reproit.toml`, so a deploy with capture off fails at start (decision
+  256). It does not change an existing file.
 - **Sink test:** `init` takes the sink from `--sink`, or asks on a terminal.
   It writes, reads, lists, and deletes one sealed test object, opens it, and
   prints the result of each step. When `init` makes the key pair, it opens
@@ -1351,7 +1482,8 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
   versions (a warning), or not hooked. It lists up to 50 file reads in the
   app source, which replay does not record. It exits 1 when a dependency that
   does I/O is not hooked or a sink step fails. `--check` also exits 1 when
-  `REPROIT_REDACT_KEY` in its environment is not valid, with the reason of
+  the mask key in its environment (`REPROIT_REDACT_KEY` or
+  `REPROIT_REDACT_KEY_FILE`) is missing or not valid, with the reason of
   the SDK log. It exits 2 when it cannot read the lockfile (pnpm, yarn,
   bun, and npm v1 lockfiles).
 
@@ -1461,6 +1593,7 @@ All limits are explicit and tested at the boundary.
 | Subjects per capture | 4,096 |
 | Captures one `remove --subject` deletes | 100,000 |
 | `REPROIT_REDACT_KEY` length | 32 bytes or more |
+| `REPROIT_REDACT_KEY_FILE` size | 4,096 bytes |
 | Keys in `REPROIT_PRIVATE_KEY` | 16 |
 | Capture retention, also for `subjects/` | 30 days default, 365 at most |
 | Expired captures and index objects deleted from a `dir` sink at one start | 10,000 |
@@ -1487,6 +1620,11 @@ All limits are explicit and tested at the boundary.
 
 ### Capture
 
+- `[capture] required` needs `reproit.toml` to state it. A deploy without
+  the file, or with a file that is not valid TOML, has no request, and
+  `record` mode stays off with its one line. A Node.js SDK that cannot load
+  its platform package cannot read the file, so it keeps its one error line
+  and the app runs.
 - A crash is lost when the restart gets a new filesystem, or the process
   never starts again. Keep a restart policy and a journal directory that
   survives.
@@ -1554,13 +1692,22 @@ All limits are explicit and tested at the boundary.
 - If every private key for a capture is lost, only bucket tools delete it.
 - A MongoDB value that a field rule or the card rule masks comes back as
   the mask string, as in Postgres. A masked cursor ID comes back as a Long
-  made from the mask, so `getMore` still runs.
+  made from the mask, so `getMore` still runs. A masked `$bigint` of the
+  pg hook comes back as the mask string too.
 
 ### Replay
 
 - Prefix operations that ran at the same time replay one after another. A
   bug that needs that overlap can give `different_failure`.
 - A fix that adds a migration and reads a new column diverges.
+- A prefix request whose masked input takes another branch ends at its first
+  call without a recording. A fix of the target needs a baseline replay on
+  the code before the fix (decision 254).
+- A failure that only one exact input value causes (a name that the app
+  compares with a constant) does not replay when the capture masks that
+  value. Replay takes another path, so `fix` never gives `still_fails`, and
+  a `fixed` is `incomplete` (decision 252). Add a `[redact] keep` rule for
+  the field and capture the bug again.
 - A fix by a server timeout in the connection settings (a
   `statement_timeout` in the URL) makes no call, so replay of a pending call
   still gives `still_fails`.
@@ -1573,8 +1720,13 @@ All limits are explicit and tested at the boundary.
   false `fixed`.
 - A Node.js `pool.connect()` or `getConnection()` that waits for a client
   at the crash is not pending. Its statement is not known yet.
+- Fastify reads the clock and `Math.random` once for each route that it
+  adds at startup. A fix that adds a route diverges in the startup
+  (decision 255).
 - SigV4-signed calls recorded on one OS do not match on another, because the
   signed user agent names the OS.
+- An app that changes `process.env` or `std::env` while it runs can give a
+  new env read the value that the capture recorded before the change.
 - `mongodb`: versions before 6.19 are not hooked (`init` says out of
   range). The client `bulkWrite` (MongoDB 8) is not recorded and marks the
   capture `incomplete`. Replay gives the client a stand-in topology with

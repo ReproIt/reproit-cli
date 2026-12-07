@@ -61,7 +61,8 @@ fn init(dir: &tempfile::TempDir, args: &[&str], env: &[(&str, &str)]) -> std::pr
     command
         .env_remove("AWS_ENDPOINT_URL")
         .env_remove("REPROIT_PRIVATE_KEY")
-        .env_remove("REPROIT_REDACT_KEY");
+        .env_remove("REPROIT_REDACT_KEY")
+        .env_remove("REPROIT_REDACT_KEY_FILE");
     // The user config folder of each OS, so a test writes no key file of
     // the person who runs it.
     let home = dir.path().join("home");
@@ -78,11 +79,18 @@ fn key_file(report: &serde_json::Value) -> (std::path::PathBuf, String) {
     (path, text)
 }
 
+/// The mask key file that init names in its JSON report, and its text.
+fn mask_key_file(report: &serde_json::Value) -> (std::path::PathBuf, String) {
+    let path = std::path::PathBuf::from(report["redact_key_file"].as_str().unwrap());
+    let text = std::fs::read_to_string(&path).unwrap();
+    (path, text)
+}
+
 /// `init --sink --yes` asks nothing. It writes the sink and the public key,
-/// runs the check, and ends with the one server secret. No secret is saved
-/// in the project.
+/// runs the check, and names the file of the one server secret. No secret is
+/// saved in the project or printed (trial 23).
 #[test]
-fn init_writes_the_sink_and_keys_and_prints_one_server_secret() {
+fn init_writes_the_sink_and_keys_and_names_the_server_secret_file() {
     let dir = fresh();
     let output = init(&dir, &["--sink", "store", "--json"], &[]);
     assert!(output.status.success(), "{output:?}");
@@ -104,8 +112,9 @@ fn init_writes_the_sink_and_keys_and_prints_one_server_secret() {
         names, all,
         "init opens the test object with its new key: {report}"
     );
-    assert_eq!(report["server_secret"]["name"], "REPROIT_REDACT_KEY");
-    let mask_key = report["server_secret"]["value"].as_str().unwrap();
+    assert!(report.get("server_secret").is_none(), "{report}");
+    let (mask_path, mask_key) = mask_key_file(&report);
+    let mask_key = mask_key.as_str();
     assert!(mask_key.len() == 64 && mask_key.bytes().all(|b| b.is_ascii_hexdigit()));
     // Trial 19: init printed the private key. It is only in the key file.
     let (path, private_key) = key_file(&report);
@@ -116,7 +125,11 @@ fn init_writes_the_sink_and_keys_and_prints_one_server_secret() {
     );
     assert!(report.get("private_key").is_none(), "{report}");
     let stdout = String::from_utf8(output.stdout.clone()).unwrap();
-    assert!(!stdout.contains("AGE-SECRET-KEY"), "{stdout}");
+    assert!(
+        !stdout.contains("AGE-SECRET-KEY") && !stdout.contains(mask_key),
+        "{stdout}"
+    );
+    assert_eq!(mask_path, path.with_extension("redact-key"));
     assert!(
         path.starts_with(dir.path().join("home")),
         "{}",
@@ -131,13 +144,21 @@ fn init_writes_the_sink_and_keys_and_prints_one_server_secret() {
         use std::os::unix::fs::PermissionsExt as _;
         let mode = |path: &std::path::Path| path.metadata().unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&mask_path), 0o600);
         assert_eq!(mode(path.parent().unwrap()), 0o700);
     }
 
-    // A second run keeps the keys, so it prints no new secret.
+    // A second run keeps the keys, so it makes no new secret. It names the
+    // mask key file again, so a script that reads its output finds it.
     let again = init(&dir, &["--sink", "store"], &[]);
     let text = String::from_utf8(again.stdout).unwrap();
-    assert!(!text.contains("REPROIT_REDACT_KEY="), "{text}");
+    assert!(
+        !text.contains("REPROIT_REDACT_KEY=") && !text.contains(mask_key),
+        "{text}"
+    );
+    let line = format!("REPROIT_REDACT_KEY_FILE={}", mask_path.display());
+    assert_eq!(text.lines().last(), Some(line.as_str()), "{text}");
+    assert_eq!(std::fs::read_to_string(&mask_path).unwrap(), mask_key);
     let other = init(&dir, &["--sink", "elsewhere"], &[]);
     assert!(!other.status.success(), "a second sink URL is refused");
 }
@@ -164,10 +185,11 @@ fn a_new_init_tests_its_new_key_and_not_the_key_of_another_project() {
     assert!(!check.status.success(), "{check:?}");
 }
 
-/// In text mode the last line is the server secret. A lifecycle rule that
-/// cannot be set is printed with the error, and init goes on.
+/// In text mode the last line names the server secret file, never the
+/// secret. A lifecycle rule that cannot be set is printed with the error, and
+/// init goes on.
 #[test]
-fn init_prints_the_rule_it_cannot_set_and_ends_with_the_secret() {
+fn init_prints_the_rule_it_cannot_set_and_ends_with_the_secret_file() {
     let dir = fresh();
     let env = [
         ("AWS_ENDPOINT_URL_S3", "http://127.0.0.1:9"),
@@ -187,15 +209,23 @@ fn init_prints_the_rule_it_cannot_set_and_ends_with_the_secret() {
         "{text}"
     );
     let last = text.lines().last().unwrap_or_default();
+    let mask_file = last
+        .strip_prefix("REPROIT_REDACT_KEY_FILE=")
+        .unwrap_or_default();
+    let mask_key = std::fs::read_to_string(mask_file).unwrap();
     assert!(
-        last.starts_with("REPROIT_REDACT_KEY=") && last.len() == 19 + 64,
+        !text.contains("REPROIT_REDACT_KEY=") && !text.contains(&mask_key),
         "{text}"
     );
-    assert_eq!(text.matches("REPROIT_REDACT_KEY=").count(), 1, "{text}");
+    let set = format!("gh secret set REPROIT_REDACT_KEY < '{mask_file}'");
+    assert!(text.contains(&set), "{text}");
     // The text names the key file and the CI step, never the key.
     assert!(!text.contains("AGE-SECRET-KEY"), "{text}");
     let home = dir.path().join("home");
-    let file = text.lines().find(|line| Path::new(line).starts_with(&home));
+    let file = text.lines().find(|line| {
+        Path::new(line).starts_with(&home)
+            && Path::new(line).extension().is_some_and(|ext| ext == "key")
+    });
     let file = file.unwrap_or_else(|| panic!("no key file path: {text}"));
     assert!(Path::new(file).is_file(), "{text}");
     assert!(
@@ -253,7 +283,8 @@ fn a_second_init_changes_nothing_and_names_rotate_key() {
 fn rotate_key_moves_the_keys_to_a_new_key_file() {
     let dir = fresh();
     let first = init(&dir, &["--sink", "store", "--json"], &[]);
-    let (old_path, old_keys) = key_file(&serde_json::from_slice(&first.stdout).unwrap());
+    let first: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    let ((old_path, old_keys), (old_mask, mask_key)) = (key_file(&first), mask_key_file(&first));
     let rotate = init(&dir, &["--rotate-key", "--json"], &[]);
     assert!(rotate.status.success(), "{rotate:?}");
     let report: serde_json::Value = serde_json::from_slice(&rotate.stdout).unwrap();
@@ -263,6 +294,20 @@ fn rotate_key_moves_the_keys_to_a_new_key_file() {
     let keys: Vec<&str> = new_keys.split_whitespace().collect();
     assert_eq!((keys.len(), keys[1]), (2, old_keys.trim()), "{new_keys}");
     assert!(!String::from_utf8_lossy(&rotate.stdout).contains("AGE-SECRET-KEY"));
+    // The mask key stays, and its file moves beside the new key file.
+    let (new_mask, new_mask_key) = mask_key_file(&report);
+    assert_eq!(
+        (new_mask_key, new_mask.clone()),
+        (mask_key, new_path.with_extension("redact-key"))
+    );
+    assert!(!old_mask.exists());
+    let again = init(&dir, &["--sink", "store", "--json"], &[]);
+    let again: serde_json::Value = serde_json::from_slice(&again.stdout).unwrap();
+    assert_eq!(
+        again["redact_key_file"].as_str(),
+        new_mask.to_str(),
+        "{again}"
+    );
     // The name is the project folder and 12 hex digits of the public key.
     let name = new_path.file_name().unwrap().to_str().unwrap();
     let folder = dir.path().canonicalize().unwrap();
@@ -284,8 +329,14 @@ fn init_check_fails_without_a_valid_mask_key() {
     let dir = fresh();
     assert!(init(&dir, &["--sink", "store"], &[]).status.success());
     let fix = "Set it to a random secret of 32 or more bytes, for example from \
-               `openssl rand -hex 32`";
+               `openssl rand -hex 32`, or set REPROIT_REDACT_KEY_FILE to the mask key file \
+               of `reproit init`";
     let short = "k".repeat(31);
+    let short_file = dir.path().join("short-key");
+    std::fs::write(&short_file, &short).unwrap();
+    let short_file = short_file.to_str().unwrap();
+    let short_problem = format!("REPROIT_REDACT_KEY_FILE {short_file} has 31 bytes, below 32");
+    let both = "REPROIT_REDACT_KEY and REPROIT_REDACT_KEY_FILE are both set";
     let cases = [
         (None, "REPROIT_REDACT_KEY is not set"),
         (Some(""), "REPROIT_REDACT_KEY is empty"),
@@ -294,11 +345,28 @@ fn init_check_fails_without_a_valid_mask_key() {
             "REPROIT_REDACT_KEY has 31 bytes, below 32",
         ),
     ];
-    for (key, problem) in cases {
+    let file_cases = [
+        (
+            vec![("REPROIT_REDACT_KEY_FILE", short_file)],
+            short_problem.as_str(),
+        ),
+        (
+            vec![
+                ("REPROIT_REDACT_KEY_FILE", short_file),
+                ("REPROIT_REDACT_KEY", ""),
+            ],
+            both,
+        ),
+    ];
+    let cases = cases.into_iter().map(|(key, problem)| {
         let env: Vec<_> = key
             .map(|key| ("REPROIT_REDACT_KEY", key))
             .into_iter()
             .collect();
+        (env, problem)
+    });
+    for (env, problem) in cases.chain(file_cases) {
+        let key = &env;
         let output = init(&dir, &["--check"], &env);
         let text = String::from_utf8(output.stdout).unwrap();
         assert_eq!(output.status.code(), Some(1), "{key:?}: {text}");
@@ -316,12 +384,90 @@ fn init_check_fails_without_a_valid_mask_key() {
             "{report}"
         );
     }
-    let valid = [("REPROIT_REDACT_KEY", "0123456789abcdef0123456789abcdef")];
-    let output = init(&dir, &["--check", "--json"], &valid);
-    assert!(output.status.success(), "{output:?}");
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(
-        report["mask_key"]["error"].is_null() && report["ok"] == true,
-        "{report}"
-    );
+    // The key in the environment, and the mask key file that init wrote.
+    let again = init(&dir, &["--json"], &[]);
+    let again: serde_json::Value = serde_json::from_slice(&again.stdout).unwrap();
+    let file = again["redact_key_file"].as_str().unwrap();
+    let valid = [
+        ("REPROIT_REDACT_KEY", "0123456789abcdef0123456789abcdef"),
+        ("REPROIT_REDACT_KEY_FILE", file),
+    ];
+    for valid in valid {
+        let output = init(&dir, &["--check", "--json"], &[valid]);
+        assert!(output.status.success(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            report["mask_key"]["error"].is_null() && report["ok"] == true,
+            "{report}"
+        );
+    }
+}
+
+/// Trial 23: `init` printed the mask key, and the README kept it in a log.
+/// No init command prints a private key or the mask key, in text or JSON.
+#[test]
+fn no_init_command_prints_a_secret() {
+    let dir = fresh();
+    let mut outputs = vec![init(&dir, &["--sink", "store", "--json"], &[])];
+    let report: serde_json::Value = serde_json::from_slice(&outputs[0].stdout).unwrap();
+    let (mask_file, mask_key) = mask_key_file(&report);
+    let mut secrets = vec![mask_key, key_file(&report).1.trim().to_owned()];
+    let env = [("REPROIT_REDACT_KEY_FILE", mask_file.to_str().unwrap())];
+    for args in [
+        &[][..],
+        &["--json"],
+        &["--check"],
+        &["--check", "--json"],
+        &["--rotate-key"],
+    ] {
+        outputs.push(init(&dir, args, &env));
+    }
+    let rotate = init(&dir, &["--rotate-key", "--json"], &env);
+    let report: serde_json::Value = serde_json::from_slice(&rotate.stdout).unwrap();
+    secrets.extend(key_file(&report).1.split_whitespace().map(str::to_owned));
+    outputs.push(rotate);
+    assert_eq!(secrets.len(), 5, "the mask key and four private keys");
+    for output in &outputs {
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        for secret in &secrets {
+            assert!(!text.contains(secret.as_str()), "{text}");
+        }
+        assert!(!text.contains("AGE-SECRET-KEY") && !text.contains("REPROIT_REDACT_KEY="));
+    }
+}
+
+/// A credential that a user puts in `reproit.toml` by mistake, in a sink URL
+/// or in an unknown field, never shows in an error: errors go to CI logs.
+#[test]
+fn config_errors_never_show_a_credential() {
+    let secret = "s3cr3t-Value-9";
+    let configs = [
+        format!("[sink]\nurl = \"s3://AKIAEXAMPLE:{secret}@caps/app\"\n"),
+        format!("[sink]\nurl = \"azure://acct/caps?sv=1&sig={secret}\"\n"),
+        format!("[sink]\nurl = \"s3://caps/app\"\nsecret_access_key = \"{secret}\"\n"),
+        format!("[sink]\nurl = \"s3://caps/app\"\npassword = \"{secret}\n"),
+    ];
+    for config in configs {
+        let dir = project(&config);
+        let check = init(&dir, &["--check"], &[]);
+        let sink = init(&dir, &["--sink", "s3://other/app"], &[]);
+        let bugs = Command::new(env!("CARGO_BIN_EXE_reproit"))
+            .arg("bugs")
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        for output in [check, sink, bugs] {
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(!output.status.success(), "{config}: {text}");
+            assert!(!text.contains(secret), "{config}: {text}");
+        }
+    }
 }

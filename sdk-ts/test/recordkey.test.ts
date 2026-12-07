@@ -1,4 +1,5 @@
-// Record mode needs REPROIT_REDACT_KEY (decision 222). Without a valid key
+// Record mode needs REPROIT_REDACT_KEY (decision 222), or the file that
+// REPROIT_REDACT_KEY_FILE names (decision 250). Without a valid key
 // the app runs, one line says why record mode is off, and nothing is
 // recorded or journaled. With the key the same run records, so the empty
 // folders are not a test that sees too little. Needs `npm run build:native`.
@@ -12,7 +13,9 @@ import { test } from "node:test";
 import { identity as privateKey, localConfig, redactKey } from "./keys.ts";
 import { killApp, projectWithApp } from "./project.ts";
 
-const HOW = "Set it to a random secret of 32 or more bytes, for example from `openssl rand -hex 32`";
+const HOW =
+  "Set it to a random secret of 32 or more bytes, for example from `openssl rand -hex 32`, " +
+  "or set REPROIT_REDACT_KEY_FILE to the mask key file of `reproit init`";
 const off = (problem: string): string => `reproit: record mode is off: REPROIT_REDACT_KEY ${problem}. ${HOW}`;
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -45,11 +48,13 @@ async function answers(port: number, child: { exitCode: number | null }): Promis
 const names = (folder: string): string[] => (existsSync(folder) ? readdirSync(folder) : []);
 
 /** Runs the fixture app in record mode with `key` (undefined: not set) and
- * sends a success and a failure. Returns the project and the app's stderr. */
+ * sends a success and a failure. `keyFile` is the text of a file that
+ * REPROIT_REDACT_KEY_FILE names. Returns the project and the app's stderr. */
 async function run(
   key: string | undefined,
   recorded: (dir: string) => boolean,
   privateKey?: string,
+  keyFile?: string,
 ): Promise<{ dir: string; stderr: string }> {
   const dir = projectWithApp();
   writeFileSync(join(dir, "reproit.toml"), localConfig);
@@ -57,6 +62,11 @@ async function run(
   const env: NodeJS.ProcessEnv = { ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0",
     REPROIT_MODE: "record", REPROIT_JOURNAL_DIR: join(dir, "journal"), REPROIT_REDACT_KEY: key };
   if (key === undefined) delete env.REPROIT_REDACT_KEY;
+  delete env.REPROIT_REDACT_KEY_FILE;
+  if (keyFile !== undefined) {
+    env.REPROIT_REDACT_KEY_FILE = join(dir, "redact-key");
+    writeFileSync(env.REPROIT_REDACT_KEY_FILE, keyFile);
+  }
   delete env.REPROIT_PRIVATE_KEY;
   if (privateKey !== undefined) env.REPROIT_PRIVATE_KEY = privateKey;
   const app = join(dir, "test", "fixtures", "app.ts");
@@ -80,6 +90,14 @@ void test("with REPROIT_REDACT_KEY the fixture app records and journals", async 
   assert.ok(names(join(dir, "journal")).length > 0, "no journal file");
   assert.ok(!stderr.includes("REPROIT_REDACT_KEY"), stderr);
   assert.ok(!stderr.includes("REPROIT_PRIVATE_KEY"), stderr);
+});
+
+// Decision 250: a mounted secret file gives the key, with no key in the environment.
+void test("with REPROIT_REDACT_KEY_FILE the fixture app records", async () => {
+  const captured = (dir: string): boolean => names(join(dir, ".reproit", "captures")).length > 0;
+  const { dir, stderr } = await run(undefined, captured, undefined, `${redactKey}\n`);
+  assert.ok(captured(dir), `no capture: ${stderr}`);
+  assert.ok(!stderr.includes("REPROIT_REDACT_KEY"), stderr);
 });
 
 // Decision 231: the private key opens every capture, so an app that holds it

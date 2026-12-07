@@ -862,3 +862,113 @@ fn space_dash_and_quoted_cards_are_masked_in_a_capture_and_in_the_journal() {
         assert!(!out.contains("4111") && out.contains(&mask), "{out}");
     }
 }
+
+/// A time in milliseconds that passes the Luhn check, as 1 in 10 do.
+const LUHN_MS: u64 = 1_796_652_430_127;
+
+/// A row with each typed value of the SDKs that holds no card (decision
+/// 249), with digits that pass the Luhn check where the type allows them:
+/// the pg and mysql2 hooks (`$date_ms`, `$date`, `$bytes`), MongoDB Extended
+/// JSON, and the text forms of the Rust SDK (ISO time, `\x` hex bytes).
+fn typed_row() -> Value {
+    json!({"at": {"$date_ms": LUHN_MS}, "param_at": {"$date": "2026-12-07T14:07:10.127Z"},
+        "data": {"$bytes": "AAE+4111111111111111="},
+        "far": {"$date": {"$numberLong": "253402300800002"}},
+        "op": {"$timestamp": {"t": 1_796_652_430, "i": 1}},
+        "_id": {"$oid": "650000000000000000000017"},
+        "blob": {"$binary": {"base64": "AAE+4111111111111111=", "subType": "00"}},
+        "uid": {"$uuid": "00000000-0000-4000-8000-004111111111"},
+        "rust_at": "2026-12-07T14:07:10.127+00:00", "rust_bytes": "\\x4111111111111111"})
+}
+
+/// The same digits outside a typed value, which stay cards.
+fn plain_cards() -> Value {
+    json!({"ms": LUHN_MS, "ms_text": LUHN_MS.to_string(),
+        "long": {"$numberLong": "4111111111111111"}, "big": {"$bigint": "5555555555554444"}})
+}
+
+#[test]
+fn a_typed_date_bytes_or_id_is_no_card_and_a_plain_number_is_one() {
+    let (typed, plain) = (typed_row(), plain_cards());
+    let mut row = typed.as_object().unwrap().clone();
+    row.extend(plain.as_object().unwrap().clone());
+    let rows = json!({"ok": {"rows": [row]}});
+    let call = Call::Database {
+        system: System::Postgres,
+        sql: "SELECT * FROM events".into(),
+        params: vec![],
+    };
+    let input = http_input("POST", "/events", plain.clone());
+    let capture = capture_with(input, vec![Effect::new(0, call, rows.clone())], Value::Null);
+    let redactor = keyed();
+    let redacted = redactor.redact(capture);
+    let out = &redacted.target.effects[0].result["ok"]["rows"][0];
+    for (key, value) in typed.as_object().unwrap() {
+        assert_eq!(&out[key], value, "{key} stays raw and decodable");
+    }
+    let card = |digits: &str| json!(redactor.mask(digits));
+    assert_eq!(
+        out["ms"],
+        card(&LUHN_MS.to_string()),
+        "a plain number is a card"
+    );
+    assert_eq!(
+        out["ms_text"],
+        card(&LUHN_MS.to_string()),
+        "a plain string is a card"
+    );
+    assert_eq!(
+        out["long"],
+        json!({"$numberLong": redactor.mask("4111111111111111")})
+    );
+    assert_eq!(
+        out["big"],
+        json!({"$bigint": redactor.mask("5555555555554444")})
+    );
+    let Input::Http {
+        body: Body::Json { value },
+        ..
+    } = &redacted.target.input
+    else {
+        panic!("{:?}", redacted.target.input);
+    };
+    assert_eq!(value["ms"], card(&LUHN_MS.to_string()));
+    // The journal parses the record, as a known digit secret forces.
+    let record = effect(
+        "database",
+        json!({"sql": "SELECT * FROM events", "params": []}),
+        rows,
+    );
+    for parse in [false, true] {
+        let out = redactor.journal(record.as_bytes(), parse).unwrap();
+        let out: Value = serde_json::from_slice(&out).unwrap();
+        let row = &out["result"]["ok"]["rows"][0];
+        for (key, value) in typed.as_object().unwrap() {
+            assert_eq!(&row[key], value, "{key} stays raw in the journal");
+        }
+        assert_eq!(row["ms"], card(&LUHN_MS.to_string()), "{out}");
+    }
+    // The CLI output guard and the crypto digest read values the same way.
+    let mut both = json!([typed, LUHN_MS]);
+    redactor.mask_pii(&mut both);
+    assert_eq!(both, json!([typed, redactor.mask(&LUHN_MS.to_string())]));
+}
+
+#[test]
+fn only_a_typed_value_with_one_key_holds_no_card() {
+    use crate::redact::pii::holds_no_card;
+    assert!(holds_no_card(&json!({"$date_ms": LUHN_MS})));
+    assert!(holds_no_card(
+        &json!({"$date": {"$numberLong": "253402300800002"}})
+    ));
+    for value in [
+        json!({"$date_ms": LUHN_MS, "pan": LUHN_MS}),
+        json!({"$numberLong": "4111111111111111"}),
+        json!({"$bigint": "4111111111111111"}),
+        json!({"date_ms": LUHN_MS}),
+        json!(LUHN_MS),
+        json!([{"$date_ms": LUHN_MS}]),
+    ] {
+        assert!(!holds_no_card(&value), "{value}");
+    }
+}

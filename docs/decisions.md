@@ -5945,7 +5945,6 @@ for each.
       and error texts (personal data in a driver error). No rule became redundant: a plain value
       (`Ann`, a card number) still needs the person, bare name, and card
       rules, and their masks are subjects.
-
 245. **A size pass after the trial 20 fixes (core still over).** The merge
     of decisions 240 to 243 put core at 21,410 lines of 21,000. Four
     parallel passes, one for each part of the CLI and the engine, looked
@@ -6058,6 +6057,304 @@ for each.
       "danger-full-access"` and `approval_policy = "never"`, and the user
       Codex config trusts the trial folders. The command and the prompt
       are as the loop requires.
+249. **A typed date, time, bytes, or ID is no card.** The pg and mysql2
+    hooks store a row date as a JSON number in a typed value:
+    `{"$date_ms": 1796652430127}`. The card rule took a whole JSON number of
+    13 to 19 digits that passes the Luhn check as a card (decision 179), and
+    masked it into a string. About 1 in 10 millisecond times pass the Luhn
+    check. The hook does not decode a mask, so in replay the app got a
+    plain object, and `createdAt.toISOString()` threw. So about 1 capture
+    in 10 of a Postgres row with a date replayed wrong. `todo-express`
+    showed it from time to time.
+    - **The rule.** A typed value of a type that holds no card is no card:
+      an object with one key of `$date_ms`, `$date`, `$timestamp`,
+      `$bytes`, `$binary`, `$oid`, or `$uuid`. The card rule does not read
+      it, the scrub leaves it whole, and `keep` does not refuse it. The
+      scrub also leaves the `\x` hex bytes of the Rust SDK whole (a blob, or
+      a Postgres `time` or `interval`). Before, a card found in another
+      place was replaced in their digits, and the bytes did not decode.
+      `pii::holds_no_card` is the one test, and `each_card_leaf` is the one
+      walk of the card rule and the scrub. `keep` gave fresh random values
+      with the scrub, and an ObjectId holds random bytes. So `keep` now uses
+      its own replace (`replace_texts`), which also reads typed values.
+      Without it the MongoDB `keep` test refused its capture.
+    - **The wrappers.** `$date_ms`: pg and mysql2 rows (TypeScript).
+      `$date`: pg and mysql2 parameters (ISO text) and MongoDB dates (ISO
+      text, or `$numberLong` text out of the ISO range). `$timestamp`,
+      `$oid`, `$uuid`, and `$binary`: MongoDB. `$bytes`: pg, mysql2, and
+      redis Buffers. The Rust SDK writes a date or a time as ISO text and
+      bytes as `\x` hex. The card rule finds no card in them: ISO text has
+      no 13 digits with one separator kind, and a letter touches each digit
+      run in hex. Only the scrub changed hex bytes.
+    - **Not changed.** A number wrapper can hold a card, because an app can
+      keep a card in a `BIGINT` column. So the card rule still reads
+      `$bigint`, `$numberLong`, `$numberDecimal`, and `$numberDouble`, and
+      a plain number or string. The MongoDB hook gives a masked number
+      wrapper as its mask (decision 179). The pg hook threw on a masked
+      `$bigint` (`BigInt` of a mask), and now gives the mask too. Default
+      masking (decision 244) does not change: it masks only strings, and
+      each typed string above stays raw (an ISO date, a decimal number, a
+      token, a UUID, or bytes).
+    - **Known limit.** A JSON body of the app with an object of one such
+      key, such as `{"$date": 4111111111111111}`, is no card either. The
+      SDKs write these keys, and an app rarely does.
+    - **Tests.** `a_typed_date_bytes_or_id_is_no_card_and_a_plain_number_is_one`
+      in `card/tests.rs` holds each wrapper with digits that pass the Luhn
+      check where the type allows them (`1796652430127` ms, the MongoDB
+      date `253402300800002`, base64 with a card run, an all-digit `$oid`)
+      and the Rust ISO and hex forms raw, in a capture and in the journal,
+      while the same digits as a plain number and string, a `$numberLong`,
+      and a `$bigint` get the card mask.
+      `only_a_typed_value_with_one_key_holds_no_card` holds the bounds of
+      the test. `a_typed_date_is_no_card_and_a_plain_number_is_one` in
+      `keep.rs` does the same for the `keep` scan. In
+      `sdk-ts/test/redaction.test.ts`, Postgres holds the time
+      `1796652430127` ms, and the app answers it as ISO text and as a
+      number. The capture holds `$date_ms` raw and the number masked, and
+      `check` gives `same`. Before the fix the capture held a masked
+      `$date_ms`. `codec.test.ts` decodes a masked `$bigint`.
+      `keep_replaces_inside_a_typed_value_and_the_scrub_does_not` in
+      `scrub.rs` holds the `keep` replace. Rust has no
+      millisecond form, so it needs no end to end test of its own.
+250. **`init` writes the mask key to a file and never prints it (trial 23).**
+    In trial 23 `reproit init` printed `REPROIT_REDACT_KEY=<value>`, and the
+    README quickstart kept it in `init.log`. A shell or CI log then holds
+    the server secret. The trial counted it as a blocker. The mask key now
+    has the custody of the seal private key (decision 236).
+    - **Rule.** No `init` command prints the mask key, in text or in
+      `--json`. `--json` has no `server_secret` now. It gives the path as
+      `redact_key_file`.
+    - **File.** `init` writes the key beside the new private key file, with
+      the same name and the extension `.redact-key`. So the folder, the mode
+      0600 and 0700 on Unix, the protected DACL on Windows, `create_new`,
+      and the removal after a failed write are the ones of decision 236. The
+      file holds the 64 hex digits with no line end, so `gh secret set` and
+      a mounted secret get the same bytes. When the mask key write fails,
+      `init` removes the new private key file too, before `reproit.toml`
+      names its public key. The name never ends in `-<hash>.key`, so the
+      private key search never takes it.
+    - **Output.** `init` prints the path, the commands that copy the file
+      into a secret store (`gh secret set REPROIT_REDACT_KEY < '<path>'`,
+      `kubectl create secret generic reproit --from-file=redact-key='<path>'`,
+      `docker secret create reproit_redact_key '<path>'`), and last the line
+      `REPROIT_REDACT_KEY_FILE=<path>`. A script exports that line in place
+      of the old `REPROIT_REDACT_KEY=` line. A second run finds the file
+      through `[sink] public_key` and prints the same line, so the README
+      uses `tee init.log` and no longer `tee -a`.
+    - **Rotation.** `--rotate-key` does not change the mask key. It moves the
+      mask key file to the name of the new key file before it removes the
+      old key file, and prints the new path. `--json` gives it as
+      `redact_key_file`.
+    - **`REPROIT_REDACT_KEY_FILE`.** The engine, so both SDKs and the CLI,
+      reads the key from this file when `REPROIT_REDACT_KEY` is not set.
+      Docker and Kubernetes mount secrets as files, and a file keeps the key
+      out of the environment of the process and of `docker inspect`. Line
+      ends at the end of the file are not part of the key, so a file made
+      with `echo` gives the key of the same bytes in the variable. The file
+      has the checks of the variable: empty and fewer than 32 bytes fail,
+      and record mode stays off. It may hold at most 4,096 bytes. A file
+      that cannot be read fails. Both variables set fails, because two keys
+      can differ, and masks of a wrong key are never found by `remove
+      --subject`. Each error is one line that names the variable or the
+      path, never the key.
+    - **No search by the CLI.** `remove --subject` and `init --check` read
+      only the two variables. They do not look in the key folder: the key
+      must be the one the app records with, and `init --check` checks the
+      environment of the server. `init --check` still fails when neither
+      variable is set.
+    - **Other secret output.** An audit of the CLI output found no other
+      place that prints a key, the journal key, or a sink credential. The
+      `keep` list of stored fields shows only values that passed the
+      secret scan, and environment values with a secret name or a URL
+      password are masked at record time. It found three echoes of text
+      that a user writes in `reproit.toml`: a TOML error quotes the line
+      (also for `Cargo.toml` and `Cargo.lock` in `init --check`), a sink URL
+      that is not valid is quoted, and `init --sink` quotes the URL that the
+      file sets. A user can put a credential there by mistake
+      (`s3://KEY:SECRET@bucket`, an Azure SAS query, `secret_access_key =`).
+      A TOML error now names the line number, the key of the line when it
+      is a bare key, and the message, never the line. A sink URL is shown
+      with `***` for the user info and the query.
+    - **Known limits.** The tail of the app log in a replay error, and the
+      error output of `[seeded] migrate`, are the app's own output. They
+      get the personal data mask of decision 241 and no credential mask. A
+      serde type error can quote a value of the wrong type.
+    - **Tests.** The engine test reads keys from files with and without line
+      ends, and checks each error. The CLI tests check that no `init`,
+      `init --check`, or `init --rotate-key` run, in text or JSON, prints a
+      private key or the mask key, and that a credential in `reproit.toml`
+      shows in no error of `init --check`, `init --sink`, or `bugs`. The
+      subject test records with `REPROIT_REDACT_KEY_FILE` and removes with
+      `REPROIT_REDACT_KEY`, so both give the same masks. A TypeScript test
+      records with the file.
+251. **Replay of a long-running MongoDB app and a new env read on a fixed
+    path (trial 23).** Adoption trial 23 (Express, the `mongodb` driver 7.10,
+    `bson` 7.3, Redis, and an enrichment call) found two replay faults.
+    Two failure captures gave `different_failure (recorded)` with
+    `random length differs`, so replay of the unchanged app did not give
+    the recorded failure. A fix that changed a MongoDB read from a wrong
+    `address` filter to an `_id` filter gave `diverged (seeded): env
+    ENRICH_URL`, so a common fix had no usable verdict.
+    - **Cause of `random length differs`.** The app called
+      `startSession()` in each request. The `ClientSession` constructor
+      takes a server session from the driver's pool, in the app's
+      operation and outside any hooked call. With an empty pool the driver
+      makes one with a random ID (`crypto.getRandomValues`, 16 bytes) and
+      a clock read. In a long-running process the pool held the session of
+      an earlier request, so the failed request drew nothing. Replay starts
+      a new process, and the prefix holds at most 64 operations, so no
+      replayed request filled the pool. The replayed request drew 16 bytes,
+      and recorded order gave it the 8 bytes of the next `ObjectId`. The
+      SDK then threw a plain `Error`, which the app caught and answered
+      with a 500. The CLI did not count it as a divergence, so the verdict
+      was `different_failure`, and `still_fails` when the recorded failure
+      was an error in the same function (the first run of the new test).
+    - **Ruled out.** Default masking (decision 244) keeps random values
+      raw. `keep` gives each random value new bytes of the same length
+      (decision 167). The 5 process bytes of a `bson` 7 `ObjectId` are
+      drawn inside the 8-byte draw, which runs quietly, so they are not
+      recorded apart.
+    - **Cause of `diverged (seeded)`.** The failed request was the first
+      request of its process (`h0`). The fixed read found the document, so
+      the request went on to read `ENRICH_URL` and call the enrichment
+      service, which the capture never did. A new env read diverged even
+      when the capture had read the same name elsewhere, because the
+      matcher looked only in the operation's own recordings. The fixed
+      MongoDB read itself was proven: it reads by the `_id` of a document
+      that the run made (decision 228). The output named it as the first
+      call that left the recording, and showed the filter field that the
+      recording does not have as `recorded null`, which read as an
+      `ObjectId` fault.
+    - **The rules.**
+      - A driver's own pool is driver work: opening a connection, making a
+        client, and taking a session. Its clock reads and random draws are
+        not the app's, because when they happen depends on other requests.
+        `ServerSessionPool.prototype.acquire` of `mongodb` now runs
+        quietly. `RedisClient.factory` of node-redis now makes each client
+        quietly in all modes, because `createClientPool` makes a client
+        when its clients are busy and each client draws 4 random bytes
+        for its ID. The `pg` pool and the `mysql2` pool already open
+        connections as driver work, and `ioredis` has no pool. `fetch`
+        connects inside its hooked call. In the Rust SDK only the app
+        draws random values and reads the clock through the SDK, and a
+        `CONNECT` is the app's call, so no driver draws there.
+      - A random draw takes the next recording in order, which must have
+        its length. Another length stops replay with `diverged`: `random
+        16 bytes from crypto.getRandomValues, but the next recording is
+        random 8 bytes from ObjectId`. The engine checks this for both
+        SDKs in strict and seeded replay, so it never reaches the app as
+        an app error. The SDK checks stay as a second guard.
+      - The environment belongs to the process. An env read that its
+        operation did not record takes the value that the capture recorded
+        for the same name in another operation (startup, the prefix, a
+        child) or in an earlier read of the same operation, in strict and
+        seeded replay. When those reads give different values, or there
+        is none, the read diverges and takes an answer as before. The
+        answer prompt gives the file form, and `fix` takes one `--answer`
+        for each new call: the trial's fix needs one for `ENRICH_URL` and
+        one for the enrichment call, and then gives `fixed (seeded, 2
+        answered calls)`.
+      - A difference in a divergence shows a missing field as `absent`.
+    - **Not chosen.** A value from another capture, such as a success of
+      the same route: another process can run with another environment.
+      Recording the whole environment at startup: it would store values
+      that the app never reads (decision 208 records only reads). Answering
+      an unrecorded read with `not_present`: trial 9 showed that it gives a
+      `different_failure` that does not name the read. The byte count in
+      the random call key: it changes the stored keys of every kept check,
+      and a draw of another length would take a later recording instead of
+      stopping.
+    - **Limits.** An app that changes its environment while it runs can
+      give a new read the value that the capture recorded before the
+      change. A fix that reaches several new calls needs one replay for
+      each answer prompt, because each answer lets replay reach the next
+      call.
+    - **Where.** `crates/engine/src/matcher.rs` (`env_elsewhere`,
+      `same_length`), `shown` in `crates/engine/src/compare.rs`,
+      `hookConnections` in `sdk-ts/src/hooks/mongodb.ts`, and
+      `hookFactory` in `sdk-ts/src/hooks/redis.ts`. Design "Replay",
+      "Answers", "Call key", "Driver adapters", "Seeded replay", and
+      "Known limits" say so.
+    - **Tests.** In `crates/engine/src/matcher.rs`:
+      `a_new_env_read_takes_the_value_recorded_elsewhere_in_the_process`,
+      `a_random_draw_of_another_length_diverges`, and
+      `divergence_names_the_nearest_difference` (now with `absent`).
+      `sdk-ts/test/mongodb.test.ts`: `mongodb: a session pool and a new
+      env read on the fixed path` records the trial's app
+      (`test/fixtures/customers-mongo.ts`) twice. A process with 70
+      requests before the failure: with the old hooks and the old engine,
+      `check` gave a false `still_fails` with the detail `random length
+      differs`. With the old hooks and the new engine, it gave `diverged`
+      with the random message above. Now it gives `still_fails`, `check --seeded` gives `still_fails (seeded)`,
+      and the fix gives `fixed (seeded, 1 answered call: POST
+      127.0.0.1:<port>/enrich)`, with `ENRICH_URL` from the earlier
+      requests. A process whose first request fails: the fix gives
+      `diverged (seeded): env ENRICH_URL` with the answer form and
+      `filter._id: recorded absent`, then the http call, and with both
+      answers `fixed (seeded, 2 answered calls)`. `sdk-ts/test/seeded.test.ts`:
+      `a client that a redis pool makes is not the app's random draw`.
+      Before the fix the capture of `GET /pool` held a random draw. Now it
+      holds none, and replay ends with no divergence and status 200.
+    - **Checks** (Linux, the DGX, Node.js v24.11.1): fmt, clippy with
+      warnings as errors, 585 Rust tests passed, 0 failed, 12 ignored. TS
+      lint, typecheck, and 114 of 114 tests. Size: core 22,110 (+37),
+      `hooks/mongodb.ts` 470 (+10), `hooks/redis.ts` 169 (+4), `seed
+      mongodb` 996 (no change).
+252. **A failure is `fixed` only after its replay still failed (trial 22).**
+    The trial app logged `tracing::error!` and answered 200 when the
+    customer name was `log-bug`. That path made no call. The capture
+    masked the name, because a bare `name` beside an email is a person
+    field (decision 234). So replay sent the mask, and the unchanged app
+    took the other path: an insert, a cache write, and a webhook call. Seeded
+    replay ran the database and cache calls, and the user answered the two
+    webhook calls. The replayed app logged no error, so `fix` and `keep`
+    gave `fixed (seeded, 2 answered calls)`, and `check` passed with the bug
+    still in the code. The error log was not lost: the `error_log` event in
+    the kept check was the recorded target, not the replay. The compare of
+    an error log by identity was correct. The cause was that `fixed` proved
+    only half of a fix: the new code does not fail. It never proved that
+    replay of the old code fails. Masked inputs, seeded state, and answers
+    can each change the path, also with no answer, so the class is wider
+    than answers and wider than error logs.
+    - **The rule.** A failure capture whose expected outcome is the
+      recorded failure gives `fixed` only when a replay of the same
+      capture gave `still_fails` before. Otherwise the verdict is
+      `incomplete`, which always fails `check` and which `keep` refuses.
+      The detail says to replay the code that has the bug first, and names
+      masked inputs and missing state as the causes when that replay does
+      not fail. The rule is the same for each failure kind (a status, a
+      panic or exception, an error log, a crash), in strict and seeded
+      replay, with and without answers, and for both SDKs, because the CLI
+      applies it (`crates/cli/src/proof.rs`).
+    - **The proof.** `fix`, `keep`, and `check` write each `still_fails` of
+      a capture from the sink to `.reproit/reproduced/<capture id>`: the
+      SHA-256 of the capture as replay starts it, after `--set` and
+      `--route` and before the answers. So a proof holds only for the same
+      edits. The file keeps the newest 32 proofs and is written atomically.
+      A kept check needs no proof: `keep` stored a failure only when its
+      replay gave `still_fails`, and a kept fixed check compares with its
+      kept outcome.
+    - **Rejected.** Replay of the capture's revision in a git worktree
+      would prove the old code without the user. It needs a second build
+      and install of each app, the revision in the local repository, and a
+      way to start the app from another folder, so it is not done. The
+      documented flow already replays the bug before the fix (README
+      quickstart, "Seeded replay").
+    - **Kept checks from before.** A kept fixed check made from an answered
+      or masked path, as in trial 22, still passes. It holds no record of
+      the replay that made it, so `check` cannot tell it from a real one.
+      Remove it and keep the capture again.
+    - **Tests.** `crates/sdk/tests/fixed_proof.rs` records the trial 22 bug
+      and gets `incomplete` and a refused `keep` with the answers. A fix
+      made before any replay of the bug is `incomplete`, and `fixed` after
+      the replay that still fails. A 500, a panic, and an error log each
+      give `still_fails` with an answer for an unrelated changed call,
+      then `fixed` for the fix, and `keep` and `check` pass.
+      `sdk-ts/test/proof.test.ts` does the same for an Express app with
+      `console.error`, a 500, and an exception. The test moves the SDK to
+      `sdk/` in the project, because the SDK counts each file under the
+      parent of its `src` as its own, and an error log there is not app
+      code. Unit tests in `proof.rs` cover the crash kind.
 253. **Seeded replay holds a pending MySQL, Redis, or MongoDB call
     (trial 22).** In trial 22 an insert waited for a MySQL table metadata
     lock (`LOCK TABLES customers WRITE` in another session), and the app was
@@ -6155,3 +6452,190 @@ for each.
       gives `fixed` and `fixed (seeded)`. A MongoDB insert to such a server
       gives `still_fails (seeded)` on the collection lock, and `maxTimeMS`
       gives `fixed (seeded)`. Engine unit tests cover each hold rule.
+254. **A fix after an ended prefix operation is proven against a baseline
+    (trial 22).** Adoption trial 22 (Axum, sqlx MySQL, Redis, a webhook)
+    planted a query bug: `GET /customers/by-email/{email}` read `WHERE
+    address = ?`. The fix read `WHERE email = ?`. `reproit fix` on the
+    failing capture gave `diverged (seeded)` before and after the fix, at
+    `h10 (POST /customers)`, an earlier request in its prefix.
+    - **Root cause.** `h10` was the planted log bug: `POST /customers` with
+      `{"name": "log-bug", ...}`, which the app answers early when `name ==
+      "log-bug"`. A bare `name` next to `email` is a person field (decision
+      234), so the capture holds `redacted-<hex>` and replay sends it. The
+      app then skips the early return, opens a transaction, writes a row,
+      and calls the health URL that the capture holds only for the earlier
+      request `h9`. Strict replay met the unrecorded `BEGIN` and went to
+      seeded replay. Seeded replay ran the writes and met the unrecorded
+      HTTP call. Two rules then hid the target: seeded replay gave
+      `diverged` for a divergence in any operation, also in the prefix, and
+      in strict replay decision 89 turned `fixed` after a prefix divergence
+      into `diverged`. The fix and the call keys of the prefix did not
+      matter: the prefix diverged with either code. Any branch on a masked
+      value does this, for example a length check or a compare with a word.
+      Replay cannot send the raw value, because the capture does not hold
+      it.
+    - **Seeded replay ends prefix operations as strict replay does.** A
+      call without a recording in a prefix operation (or in its child)
+      ends that operation, and the target runs. The result keeps the first
+      divergence of each ended operation. A divergence in the target, or
+      more than 16 divergences, is `diverged` as before.
+    - **The baseline.** The ended operation can leave state that decides
+      the target, so `fixed` alone still proves nothing. But a replay that
+      gives `still_fails` with the same ended operations reproduces the
+      bug, and replay is deterministic. So `still_fails` after ended
+      prefix operations saves an empty file in `.reproit/baselines/`. Its
+      name is the digest of the capture (without the answers of new target
+      calls, which a fix can need), the replay kind, and the operation and
+      call key where each ended operation diverged. A later replay with the
+      same digest whose target gives `fixed` is `fixed`, because only the
+      code changed between the two. Each seeded run is read on its own, so
+      a capture with overlap still needs all 20 runs. Without a baseline
+      the result stays `diverged`, and the detail says to replay the
+      capture on the code before the fix. `fix`, `keep`, and `check` all
+      read and save baselines.
+    - **Kept checks.** A kept fixed check holds the outcome of a proven
+      fix. The same outcome after ended prefix operations stands as `fixed`,
+      as `same` does for a success (decision 89). `keep` stores the outcome
+      of the target also after ended prefix operations.
+    - **Not chosen.** Skipping the diverged operation: decision 186 found
+      that a skipped request can change memory state that the target reads.
+      Building the capture's revision for an automatic baseline: it needs a
+      second checkout, its dependencies, and a full build. Keeping `name`
+      raw: it is personal data.
+    - **Known limit.** The trial table had no unique key on `email`. Then
+      seeded replay gives `incomplete` for the new query, because it can
+      read a row that the capture never read. With `email` unique the fix is
+      `fixed (seeded)`. A Postgres insert with no `RETURNING` gives seeded
+      replay no row that it made, so the same read is `incomplete` there
+      too. The `pg` test inserts with `RETURNING id`. That gap is for a
+      later decision.
+    - **Tests.** `crates/sdk/tests/prefix_divergence.rs` records the trial
+      shape against MySQL 8 and replays it with the real CLI. The query fix
+      gives `diverged (seeded)` with no baseline, then `still_fails
+      (seeded)` on the old code, then `fixed (seeded)`. `keep` and `check`
+      pass. A strict variant, whose ended operation diverges at its webhook
+      call, gives `still_fails`, then `fixed (recorded)` for a code fix, and
+      `keep` and `check` pass. Before the change the first replay gave
+      `diverged (seeded)` at `h1 (POST /customers)`, as in the trial.
+      `baseline::tests` and `compare` cover the rules. In the TypeScript
+      SDK, `test/prefix.test.ts` now expects `fixed` after its
+      `still_fails`, and `test/prefix-masked.test.ts` shows the same with
+      `pg`, `mysql2`, and `fetch`.
+255. **A crash capture keeps the effects after the end of an operation,
+    and a fixed crash target can read the clock (trial 21).** In trial 21 (Fastify, Postgres, Redis, pino) a request
+    waited on a locked table, and the app container was killed with
+    SIGKILL. The next start uploaded a `crashed:unknown` capture. `fix` and
+    `keep` on it gave `diverged` at `h0 (GET /health): clock wall`, also at
+    the captured source revision.
+    - **Root cause.** Fastify logs `request completed` after the onResponse
+      hooks, so after the SDK ended the operation. pino stamps the line with
+      `Date.now()`, which the operation still records. The Node.js SDK keeps
+      such an effect in the finished operation, because the buffer holds
+      the operation's effects until a capture encodes them. So every
+      capture of the live process had the clock read. The journal has the
+      effect record too, after the end record, but the reader dropped each
+      effect of an operation that was not open. Each health check in the
+      prefix of the crash capture then had one clock read less than replay
+      asked for. Express with pino-http, or any `finish` listener that logs,
+      does the same. The Rust SDK ends the operation after the response
+      body, and its engine drops a later effect in both paths, so its
+      captures and crash captures agree.
+    - **Fix of the prefix.** The journal reader puts an effect record that
+      comes after the end record into its finished operation: the startup,
+      or one in the prefix ring. The walk that makes sealed crash objects
+      keeps the record with its operation in the same way. So a crash
+      capture holds what a capture of the live process holds. A pending
+      record after the end stays ignored. An effect of an operation that
+      left the ring, or that the journal never began, is dropped.
+    - **The fixed target.** The tests found a second divergence. The
+      target of a crash ended at the crash, so its recording has no clock
+      read after that point. A fix that answers, for example with a query
+      timeout, runs on: Fastify reads `performance.now()` for the response
+      time, and pino stamps the log line. Each new read diverged, with
+      Express and with Fastify. Seeded replay already repeats the latest
+      clock value for a new read. Now the target of a crash does the same:
+      a new clock read repeats the latest recorded value of that clock in
+      the target, else the latest in the capture. So the clock stands still
+      after the crash. New timers keep the rule of decision 240. Other
+      operations, and captures that are not crashes, still diverge on a
+      new clock read.
+    - **Tests.** `sdk-ts/test/crash-pending.test.ts` runs the trial 20 test
+      with Express and with a new Fastify fixture. Both log with pino at
+      startup and after each response, and both run `fix`, `keep`, and
+      `check` from a crash capture and from a sealed crash object. The
+      Rust test `crates/sdk/tests/crash_pending.rs` adds `tracing`, a
+      `TraceLayer`, clock reads at startup and in GET /health, and a sealed
+      crash object. Engine unit tests cover the reader, the sealed walk,
+      and the matcher. Before the fix, the Express test failed at the
+      missing clock read of GET /ready and at `fixed` (`diverged`, `clock
+      wall`). The Fastify test gave `diverged` (`clock monotonic`).
+    - **Not done.** Fastify reads the clock and `Math.random` once for each
+      route that it adds at startup (avvio times each plugin). In trial 21
+      the kept checks diverged at `startup: clock wall` while two test
+      routes were in the source, and passed when they were removed. A fix
+      that adds a route still diverges in the startup. Strict replay keeps
+      a new clock or random read as a divergence.
+256. **A start with capture off fails when the project asks for capture
+    (trial 21).** Trial 21 deployed a container with an invalid
+    `REPROIT_REDACT_KEY`. The app stayed healthy, reported
+    `capturing=false`, served requests, and captured nothing. Trial 20
+    found the same. `capturing()` (decision 242) shows the state only to a
+    check that someone adds and reads, so a deploy with capture off went
+    out without notice.
+    - **Rule.** `[capture] required = true` in `reproit.toml` asks for
+      capture. With it, each reason that keeps `record` mode off at start
+      stops the process with one line and exit code 78 (`EX_CONFIG`):
+      `reproit: [capture] required is set, so the app does not start with
+      capture off: <reason>. To run without capture, set REPROIT_MODE=off`.
+      The reasons are the ones of the `record mode is off` line (the
+      redact key, the revision, a config or sink URL that is not valid, a
+      public key that is not valid), and also no `[sink] public_key` and
+      a `REPROIT_MODE` that is not known. `REPROIT_MODE=off` still turns
+      the SDK off. Without the request, nothing changes (decision 222).
+    - **Init.** A new `reproit.toml` from `init` has `[capture] required
+      = true`, with a comment that names `REPROIT_MODE=off`. So the
+      default path of a new project is the safe one. `init` does not
+      change an existing file.
+    - **Only at start.** A full disk, a journal that cannot be made, a
+      sink outage, and an engine panic keep their fail-open rules, also
+      with the request. They are faults of the run, not of the config,
+      and Repro It never takes the app down at runtime. A journal that
+      cannot be made at start is a disk fault too.
+    - **Why a setting in the file, not `REPROIT_MODE=record`.** Many tests,
+      scripts, and decision 222 itself use `REPROIT_MODE=record` with a
+      config that keeps record mode off, and expect the app to run. A new
+      meaning for that value would break them, and `init` cannot set an
+      environment variable of a deploy. The file is what `init` writes,
+      and it goes into the image with the app.
+    - **Why not a check command or a readiness snippet.** Both need a step
+      that the team adds to each deploy, and the trial team did not add
+      one. A start that fails needs no step: the platform sees a process
+      that exits, as with any other config error.
+    - **Read.** The engine reads the request from the raw TOML of the
+      file (`config::capture_required`), so a file that the full parse
+      refuses still states it. Any value but `false` asks. A file that is
+      missing or is not valid TOML has no request. One engine function,
+      `required_failure`, makes the line. The Rust SDK prints it and
+      exits. The addon throws it, and `register` prints it and exits with
+      78.
+    - **Limits.** A deploy without `reproit.toml` cannot ask. A Node.js SDK
+      that cannot load its platform package cannot read the file, so it
+      keeps its one error line and runs.
+    - **Where.** `capture_required` and `CaptureRules::required` in
+      `crates/record/src/config.rs`, `required_failure` and the public
+      key check in `Recorder::from_environment`
+      (`crates/engine/src/buffer.rs`), `stay_off` in
+      `crates/sdk/src/mode.rs` and `sdk-ts/native/src/lib.rs`, the exit in
+      `sdk-ts/src/register.ts`, and `config_text` in
+      `crates/cli/src/commands/init.rs`.
+    - **Tests.** `crates/sdk/tests/capture_required.rs` and
+      `sdk-ts/test/required.test.ts`. With the request, each invalid config
+      fails the start with exit code 78 and exactly one line: the redact
+      key not set, empty, and 31 bytes, no public key, an unknown
+      `REPROIT_MODE`, a public key that is not valid, and no revision. A
+      valid config starts and captures. A full disk with a sink that does
+      not answer, and an engine panic at the end of each request
+      (`REPROIT_FAULT=end`), keep the app serving. `REPROIT_MODE=off`
+      runs. Without the request and with no key, the app runs with its one
+      line. `capture_required_reads_the_raw_request` covers the read, and
+      the `init` test checks that a new file asks.

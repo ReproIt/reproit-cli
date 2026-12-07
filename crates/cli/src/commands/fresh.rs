@@ -4,7 +4,7 @@
 //! and UUID forms, and stores them only when replay gives the same verdict.
 
 use reproit_engine::minimize::ddmin;
-use reproit_engine::redact::{Redactor, random_forms, scrub_value, uuid_form};
+use reproit_engine::redact::{Redactor, random_forms, replace_texts, uuid_form};
 use reproit_record::config::Redact;
 use reproit_record::{Capture, EffectKind, Verdict};
 use serde_json::{Value, json};
@@ -71,7 +71,7 @@ pub fn refreshed(capture: &Capture, chosen: &[Draw]) -> Result<Capture, CliError
 /// `capture` with each `(old, new)` text of `pairs` replaced everywhere.
 fn replaced(capture: &Capture, pairs: &[(String, String)]) -> Result<Capture, CliError> {
     let mut value = serde_json::to_value(capture).unwrap_or(Value::Null);
-    scrub_value(&mut value, pairs);
+    replace_texts(&mut value, pairs);
     let mut out: Capture = serde_json::from_value(value)
         .map_err(|e| CliError::capture(&capture.id, format!("new random values: {e}")))?;
     rekey(&mut out);

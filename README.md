@@ -43,13 +43,13 @@ This loop needs no cloud: `examples/quickstart`, Postgres in Docker, and a
 cd examples/quickstart
 docker compose up -d --wait          # Postgres on a free local port
 export DATABASE_URL="postgres://postgres:quickstart@$(docker compose port db 5432)/postgres"
-# Writes the sink and a public key in reproit.toml, and the private key to a
-# key file that only you can read. reproit reads that file, and it prints only
-# the path. It prints REPROIT_REDACT_KEY once. The app records only with
-# REPROIT_REDACT_KEY set. `tee -a` keeps it in the git-ignored init.log, so a
-# second run finds it.
-reproit init --yes --sink "dir://$PWD/captures" | tee -a init.log
-export "$(grep '^REPROIT_REDACT_KEY=' init.log)"
+# Writes the sink and a public key in reproit.toml. Writes the private key
+# and the mask key to files that only you can read, and prints only their
+# paths, never a key. reproit reads the private key file. The app records
+# only with the mask key: the line REPROIT_REDACT_KEY_FILE=<path> names its
+# file, also in a second run.
+reproit init --yes --sink "dir://$PWD/captures" | tee init.log
+export "$(grep '^REPROIT_REDACT_KEY_FILE=' init.log)"
 cargo build -q -p quickstart
 ../../target/debug/quickstart &
 # Waits up to 30 s until the app listens. No request reaches it before then.
@@ -90,21 +90,29 @@ docker compose down
 ## Add the SDK
 
 In your own app, `reproit init` shows these edits and makes them when you
-confirm. Set the `REPROIT_REDACT_KEY` that it prints on the server. `init`
-never prints the private key. It writes it to a key file in your user config
-folder, which only you can read, and prints the path. `reproit` reads
-`REPROIT_PRIVATE_KEY` first, then that file. For CI, copy the file into a CI
-secret. Never give the key to the server: the SDK warns when the app has it.
+confirm. `init` never prints a key. It writes the private key and the mask
+key to files in your user config folder, which only you can read, and prints
+their paths. `reproit` reads `REPROIT_PRIVATE_KEY` first, then the private
+key file. For CI, copy that file into a CI secret. Never give the private key
+to the server: the SDK warns when the app has it.
+
+The mask key is the one secret of the server. Copy its file into the server's
+secret store, with no copy in a log. The app reads `REPROIT_REDACT_KEY`, or
+the file that `REPROIT_REDACT_KEY_FILE` names, such as a mounted secret.
+Set only one of the two.
 
 ```sh
-gh secret set REPROIT_PRIVATE_KEY < "$HOME/.config/reproit/keys/<project>-<hash>.key"
+keys="$HOME/.config/reproit/keys"
+gh secret set REPROIT_PRIVATE_KEY < "$keys/<project>-<hash>.key"
+gh secret set REPROIT_REDACT_KEY < "$keys/<project>-<hash>.redact-key"
+kubectl create secret generic reproit --from-file=redact-key="$keys/<project>-<hash>.redact-key"
 ```
 
 The folder is `~/.config/reproit/keys` on Linux (or `$XDG_CONFIG_HOME`),
 `~/Library/Application Support/reproit/keys` on macOS, and
 `%APPDATA%\reproit\keys` on Windows. Recording stays off without a valid
-`REPROIT_REDACT_KEY` of 32 or more bytes. `reproit init --check` fails on
-unhooked I/O and when that key is not valid.
+mask key of 32 or more bytes. `reproit init --check` fails on unhooked I/O
+and when the mask key in its environment is not valid.
 
 **Node.js.** Import the SDK first in your entry file, and add the middleware
 right after you create the app, before any body parser:
@@ -199,6 +207,14 @@ its journal (`REPROIT_JOURNAL_DIR`, default `.reproit/journal/`):
   Kubernetes `emptyDir`), and use a restart policy.
 - **Memory.** On Linux, at 90% of the cgroup memory limit, the SDK uploads
   the requests in flight, before an out-of-memory kill.
+- **Capture required.** `reproit init` writes `[capture] required = true`
+  in `reproit.toml`. Then the app does not start when it cannot capture: no
+  valid `REPROIT_REDACT_KEY`, no revision, no valid `[sink] public_key`, or
+  a config error. It prints one line that starts with `reproit: [capture]
+  required is set` and exits with code 78, so the deploy fails as on any
+  other config error. After the start, a full disk or a sink outage never
+  stops the app. Set `REPROIT_MODE=off` where the app must run without
+  capture, for example in unit tests.
 - **Revision.** Each capture names its git commit. Without it the app runs
   and records nothing. Without `.git`, pass it at build time:
   `docker build --build-arg REPROIT_REVISION=$(git rev-parse HEAD) .`
@@ -242,20 +258,26 @@ its journal (`REPROIT_JOURNAL_DIR`, default `.reproit/journal/`):
   ```
 
   Run it with a memory limit, so the SDK sizes its journal and reports
-  memory pressure, and with the journal on a volume:
+  memory pressure, and with the journal on a volume. Mount the mask key file
+  read only, so the key is in no environment and no log. `/srv/shop/redact-key`
+  is a copy of the file that init wrote, readable only by the app user. In
+  Docker Compose or Kubernetes, mount the secret as a file in the same way.
 
   ```sh
   docker build -t shop --build-arg REPROIT_REVISION=$(git rev-parse HEAD) .
-  docker run --memory 512m -v shop-journal:/app/.reproit -e REPROIT_REDACT_KEY shop
+  docker run --memory 512m -v shop-journal:/app/.reproit \
+    -v /srv/shop/redact-key:/run/secrets/redact-key:ro \
+    -e REPROIT_REDACT_KEY_FILE=/run/secrets/redact-key shop
   ```
 
 ## Monitoring
 
-The app runs on when it cannot capture, so check capture health apart
-from app health. `reproit::capturing()` in Rust and `reproit.capturing()`
-in Node.js return true only when the process makes captures now: record
-mode is on with a valid `REPROIT_REDACT_KEY` and `[sink] public_key`, the
-journal is open, and the disk can be written. A sink outage keeps it true,
+With `[capture] required` (see "Deploy"), a start with capture off fails.
+After the start the app runs on when it cannot capture, so check capture
+health apart from app health. `reproit::capturing()` in Rust and
+`reproit.capturing()` in Node.js return true only when the process makes
+captures now: record mode is on with a valid mask key and `[sink]
+public_key`, the journal is open, and the disk can be written. A sink outage keeps it true,
 because the spool keeps the captures. The call is cheap and never fails.
 Report it in a health route, but do not fail the app's health check on it:
 
@@ -280,7 +302,8 @@ lines in the app log:
 
 | Line starts with | Meaning |
 |---|---|
-| `reproit: record mode is off:` | No valid `REPROIT_REDACT_KEY` or revision. Nothing is recorded. |
+| `reproit: [capture] required is set` | The start failed with capture off. The line gives the reason. |
+| `reproit: record mode is off:` | No valid `REPROIT_REDACT_KEY` or `REPROIT_REDACT_KEY_FILE`, or no revision. Nothing is recorded. |
 | `reproit: [sink] public_key is not set` | No `reproit.toml` or no key in it. Nothing is captured. |
 | `reproit: cannot write the journal` or `the spool` | Disk full. It ends with `can be written again`. |
 | `reproit: uploads to the sink fail` | Sink outage. Captures wait in the spool until `uploads to the sink work again`. |
@@ -324,6 +347,8 @@ keep = ["$.title"]                  # left raw; also the column `title`
 ignore = ["$.updated_at", "header:x-request-id"]   # not compared in replay
 [record]
 sample = 1.0                        # the part of requests to record
+[capture]
+required = true                     # no start with capture off (init)
 ```
 
 Each sink uses the standard credentials of its platform: the AWS chain,
@@ -439,7 +464,7 @@ earlier request of another capture, and without `--dry-run` deletes them.
 The value can be a `[redact] fields` value, a person field value in any
 case, an email, or a phone number in any format, such as
 `+1 212 555 0199` or `(212) 555-0199`.
-It needs the server's `REPROIT_REDACT_KEY`.
+It needs the server's mask key: set `REPROIT_REDACT_KEY_FILE` to its file.
 
 ## Limits
 

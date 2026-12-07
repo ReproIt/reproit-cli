@@ -23,6 +23,10 @@ pub struct Matcher {
     /// The target of a crash capture, and the time to the crash that its new
     /// timers have not spent yet: at first the longest wait of a pending call.
     pending: Option<(OperationId, u64)>,
+    /// The target of a crash capture, and the latest recorded value of each
+    /// clock. A fix runs past the crash, where nothing was recorded, so a
+    /// new clock read there repeats the latest value (decision 255).
+    crash_clocks: Option<(OperationId, Vec<(Call, Value)>)>,
 }
 
 struct Slot {
@@ -46,11 +50,19 @@ impl Matcher {
         let operations = capture.operations().map(slots).collect();
         let others = capture.operations().filter(|op| op.id != capture.target.id);
         let names = others.map(|op| (op.id.clone(), op.name.clone())).collect();
+        let mut clocks: Vec<(Call, Value)> = Vec::new();
+        let effects = capture.operations().flat_map(|op| &op.effects);
+        for effect in effects.filter(|e| e.kind() == EffectKind::Clock) {
+            clocks.retain(|(call, _)| *call != effect.call);
+            clocks.push((effect.call.clone(), effect.result.clone()));
+        }
+        let crash_clocks = (capture.crash.is_some()).then(|| (capture.target.id.clone(), clocks));
         Matcher {
             operations,
             names,
             seeded: false,
             pending: (capture.pending_wait_ms()).map(|ms| (capture.target.id.clone(), ms)),
+            crash_clocks,
         }
     }
 
@@ -66,12 +78,25 @@ impl Matcher {
         })
     }
 
+    /// The one result that the capture recorded for an env read with `key`
+    /// in any operation, or `None` when it has none or more than one.
+    fn env_elsewhere(&self, key: &str) -> Option<Value> {
+        let all = self.operations.values().flatten();
+        let mut reads =
+            all.filter(|s| s.effect.kind() == EffectKind::Env && s.effect.call_key == key);
+        let first = &reads.next()?.effect.result;
+        reads
+            .all(|s| s.effect.result == *first)
+            .then(|| first.clone())
+    }
+
     fn find(&mut self, operation: &OperationId, call: &Call) -> Result<(u32, Value), String> {
         let slots = self.operations.get_mut(operation).ok_or_else(|| {
             let summary = call.summary();
             format!("{summary} in operation {operation}, which the capture does not contain")
         })?;
         let (kind, key) = (call.kind(), call.key());
+        let crash_target = (self.crash_clocks.as_ref()).is_some_and(|(id, _)| id == operation);
         // A timer's key is its kind only, so it also needs the same delay: a
         // driver's idle timer (pg's pool) must not take the app's timer.
         let same = |s: &Slot| kind != EffectKind::Timer || s.effect.call == *call;
@@ -80,6 +105,16 @@ impl Matcher {
             !s.used && s.effect.kind() == kind && keyed && same(s)
         };
         match slots.iter_mut().find(free) {
+            // Recorded order decides a random draw, so the next recording
+            // must have its length. Another length means that the code drew
+            // in another order (trial 23), so replay stops (decision 251).
+            Some(slot) if !same_length(&slot.effect.call, call) => {
+                let recorded = slot.effect.call.summary();
+                Err(format!(
+                    "{}, but the next recording is {recorded}",
+                    call.summary()
+                ))
+            }
             Some(slot) => {
                 slot.used = true;
                 // A call pending at the crash never answers (decision 240).
@@ -109,16 +144,36 @@ impl Matcher {
                 };
                 Ok((u32::MAX, result))
             }
-            None if kind == EffectKind::Clock && self.seeded => {
+            None if kind == EffectKind::Clock && (self.seeded || crash_target) => {
                 let same = slots.iter().filter(|s| s.effect.call == *call);
                 let latest = same.clone().rfind(|s| s.used).or(same.clone().next());
-                let latest = latest.ok_or_else(|| call.summary())?;
-                Ok((u32::MAX, latest.effect.result.clone()))
+                let in_capture = || {
+                    let clocks = self.crash_clocks.iter().flat_map(|(_, clocks)| clocks);
+                    clocks
+                        .filter(|(c, _)| c == call)
+                        .map(|(_, value)| value)
+                        .next()
+                };
+                let latest = latest.map(|s| &s.effect.result).or_else(in_capture);
+                Ok((u32::MAX, latest.ok_or_else(|| call.summary())?.clone()))
             }
-            // An env read is known by its name only, so the name of another variable is no help.
-            None if kind == EffectKind::Env => Err(call.summary()),
+            // The environment belongs to the process: a read that its
+            // operation did not record takes the value that the capture
+            // recorded for the name elsewhere, when all agree (decision 251).
+            // The name of another variable is no help.
+            None if kind == EffectKind::Env => {
+                let value = self.env_elsewhere(&key);
+                value.map(|v| (u32::MAX, v)).ok_or_else(|| call.summary())
+            }
             None => Err(call.summary() + &nearest_difference(call, slots)),
         }
+    }
+}
+
+fn same_length(recorded: &Call, live: &Call) -> bool {
+    match (recorded, live) {
+        (Call::Random { bytes: was, .. }, Call::Random { bytes: now, .. }) => was == now,
+        _ => true,
     }
 }
 
@@ -352,6 +407,46 @@ mod tests {
         assert!(seeded.answer(&target, &env("DATABASE_URL")).is_ok());
     }
 
+    /// Trial 21: a fix of a crash runs past the crash, and Fastify and pino
+    /// read the clock when the response ends. The target repeats its latest
+    /// clock value, or the latest of the capture. Others still diverge.
+    #[test]
+    fn a_crash_target_repeats_the_latest_clock_value() {
+        let clock = |source: &str| Call::Clock {
+            source: source.into(),
+        };
+        let effects = vec![Effect::new(0, clock("monotonic"), json!({"ok": 1}))];
+        let mut capture = capture_with(http_input("GET", "/", Value::Null), effects, Value::Null);
+        let wall = Effect::new(0, clock("wall"), json!({"ok": 7}));
+        capture.startup.effects.push(wall);
+        let target = capture.target.id.clone();
+        let startup = capture.startup.id.clone();
+        let extra = |capture: &Capture| {
+            let mut matcher = Matcher::new(capture);
+            let first = matcher.answer(&target, &clock("monotonic")).map(|a| a.1);
+            assert_eq!(first, Ok(json!({"ok": 1})));
+            let more = matcher.answer(&target, &clock("monotonic")).map(|a| a.1);
+            let wall = matcher.answer(&target, &clock("wall")).map(|a| a.1);
+            let _ = matcher.answer(&startup, &clock("wall"));
+            (
+                more,
+                wall,
+                matcher.answer(&startup, &clock("wall")).is_err(),
+            )
+        };
+        let (more, wall, _) = extra(&capture);
+        assert!(more.is_err() && wall.is_err(), "not a crash: strict");
+        capture.crash = Some(reproit_record::Crash {
+            source: reproit_record::CrashSource::Crashed,
+            kind: reproit_record::CrashKind::Unknown,
+            memory_limit_bytes: None,
+            peak_memory_bytes: None,
+        });
+        let (more, wall, startup_diverges) = extra(&capture);
+        assert_eq!((more, wall), (Ok(json!({"ok": 1})), Ok(json!({"ok": 7}))));
+        assert!(startup_diverges, "only the target");
+    }
+
     #[test]
     fn seeded_replay_repeats_the_latest_clock_value() {
         let clock = || Call::Clock {
@@ -414,6 +509,65 @@ mod tests {
         }
     }
 
+    /// Regression (trial 23): a fixed MongoDB query reached a read of
+    /// `ENRICH_URL` that the failed request never made. The environment
+    /// belongs to the process, so the value that the capture recorded in
+    /// another operation answers it, in strict and seeded replay. Two
+    /// different values answer nothing (decision 251).
+    #[test]
+    fn a_new_env_read_takes_the_value_recorded_elsewhere_in_the_process() {
+        let env = |name: &str| Call::Env { name: name.into() };
+        let url = json!({ "ok": { "value": "http://enrich" } });
+        let mut capture = capture_with(http_input("POST", "/", Value::Null), vec![], Value::Null);
+        let mut earlier = capture.target.clone();
+        earlier.id = OperationId::try_from("h90".to_owned()).unwrap();
+        earlier.effects = vec![Effect::new(0, env("ENRICH_URL"), url.clone())];
+        capture.prefix.push(earlier.clone());
+        let target = capture.target.id.clone();
+        for seeded in [false, true] {
+            let mut matcher = Matcher::new(&capture);
+            matcher.seeded = seeded;
+            let read = matcher.answer(&target, &env("ENRICH_URL")).unwrap();
+            assert_eq!(read, (u32::MAX, url.clone()));
+            let again = matcher.answer(&target, &env("ENRICH_URL")).unwrap();
+            assert_eq!(again.1, url, "a second read takes it too");
+            let other = matcher.answer(&target, &env("OTHER_URL")).unwrap_err();
+            assert_eq!(other, "env OTHER_URL");
+        }
+        earlier.id = OperationId::try_from("h91".to_owned()).unwrap();
+        let changed = json!({ "ok": { "value": "http://other" } });
+        earlier.effects = vec![Effect::new(0, env("ENRICH_URL"), changed)];
+        capture.prefix.push(earlier);
+        let mut matcher = Matcher::new(&capture);
+        let error = matcher.answer(&target, &env("ENRICH_URL")).unwrap_err();
+        assert_eq!(error, "env ENRICH_URL", "two values: no answer");
+    }
+
+    /// Regression (trial 23): in replay the driver drew a 16-byte session ID
+    /// that the recorded request had not drawn, and took the recorded 8
+    /// bytes of an `ObjectId`. The SDK threw an app error, which gave
+    /// `different_failure`, or `still_fails` when the recorded failure was
+    /// an error in the same function. Now replay stops (decision 251).
+    #[test]
+    fn a_random_draw_of_another_length_diverges() {
+        let random = |bytes, api: &str| Call::Random {
+            bytes,
+            api: Some(api.into()),
+        };
+        let effects = vec![Effect::new(0, random(8, "ObjectId"), json!({"ok": "00"}))];
+        let capture = capture_with(http_input("POST", "/", Value::Null), effects, Value::Null);
+        let target = capture.target.id.clone();
+        for seeded in [false, true] {
+            let mut matcher = Matcher::new(&capture);
+            matcher.seeded = seeded;
+            let error = matcher.answer(&target, &random(16, "crypto.getRandomValues"));
+            let want = "random 16 bytes from crypto.getRandomValues, \
+                        but the next recording is random 8 bytes from ObjectId";
+            assert_eq!(error.unwrap_err(), want);
+            assert_eq!(matcher.answer(&target, &random(8, "other")).unwrap().0, 0);
+        }
+    }
+
     #[test]
     fn divergence_names_the_nearest_difference() {
         let effects = vec![Effect::new(0, query(1), json!("x"))];
@@ -421,6 +575,22 @@ mod tests {
         let mut matcher = Matcher::new(&capture);
         let error = matcher.answer(&capture.target.id, &query(2)).unwrap_err();
         assert!(error.contains("params[0]: recorded 1, now 2"), "{error}");
+        // Trial 23: a field that the recording does not have is absent, not null.
+        let filter = |filter: Value| Call::Database {
+            system: System::Mongodb,
+            sql: "{\"op\":\"find\"}".into(),
+            params: vec![json!({ "filter": filter })],
+        };
+        let effects = vec![Effect::new(0, filter(json!({"address": "x"})), json!("x"))];
+        let capture = capture_with(http_input("GET", "/", Value::Null), effects, Value::Null);
+        let mut matcher = Matcher::new(&capture);
+        let error = matcher
+            .answer(&capture.target.id, &filter(json!({"_id": 7})))
+            .unwrap_err();
+        assert!(
+            error.contains("filter._id: recorded absent, now 7"),
+            "{error}"
+        );
     }
 
     /// A positional parameter masked by its column name holds a value the

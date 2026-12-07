@@ -15,6 +15,7 @@ use crate::app::{Replay, ReplayFlags};
 use crate::commands::keep::{self, Shrink};
 use crate::commands::{fix, fresh, review};
 use crate::error::CliError;
+use crate::proof;
 use crate::sink::{self, Source};
 
 /// The edits of a port. `keep` ports a check when any of them is given.
@@ -86,7 +87,11 @@ pub fn port_one(
     if changes_of(&before, &ported).is_empty() && answers.is_empty() {
         return Err(CliError::Usage("the port changes nothing".into()));
     }
-    let decided = fix::replay_answered(replay, &mut ported, &mut answers)?;
+    let unedited = edits.routes.is_empty() && edits.set.is_empty();
+    let replayed = proof::Replayed::new(&ported, matches!(source, Source::Kept(_)) && unedited)?;
+    let (end, comparison, seeded) = fix::replay_answered(replay, &mut ported, &mut answers)?;
+    let comparison = proof::proven(replay.project, &ported, &replayed, comparison)?;
+    let decided = (end, comparison, seeded);
     // The changes come before `expect` sets a new expected outcome, which
     // the review list shows.
     let changes = changes_of(&before, &ported);

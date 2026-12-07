@@ -17,7 +17,8 @@ use crate::commands::check::{self, Decided};
 use crate::commands::{port, print};
 use crate::config::Project;
 use crate::error::CliError;
-use crate::sink;
+use crate::proof;
+use crate::sink::{self, Source};
 
 #[derive(clap::Args, Debug, Default)]
 pub struct Args {
@@ -89,13 +90,16 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
 
 pub fn fix_one(replay: &mut Replay, args: &Args) -> Result<FixReport, CliError> {
     let id = CaptureId::try_from(args.id.clone()).map_err(CliError::Usage)?;
-    let (capture, _) = sink::load(replay.project, id.as_str())?;
+    let (capture, source) = sink::load(replay.project, id.as_str())?;
     let mut capture = port::with_set(capture, &args.set)?;
+    let kept = matches!(source, Source::Kept(_)) && args.set.is_empty();
+    let replayed = proof::Replayed::new(&capture, kept)?;
     attach_debugger(replay, args)?;
     let mut answers = answer::read(&args.answers, &capture)?;
-    let (end, Comparison { verdict, detail }, seeded) =
-        replay_answered(replay, &mut capture, &mut answers)?;
+    let (end, comparison, seeded) = replay_answered(replay, &mut capture, &mut answers)?;
     answer::refuse_unused(&answers)?;
+    let comparison = proof::proven(replay.project, &capture, &replayed, comparison)?;
+    let Comparison { verdict, detail } = comparison;
     let set = args.set.iter().map(|value| ("--set", value));
     let command = answer::repeated("fix", &args.id, &args.replay, set, &args.answers);
     // A missing diff does not stop fix.

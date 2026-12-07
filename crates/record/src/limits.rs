@@ -49,6 +49,8 @@ pub const SUBJECTS_PER_CAPTURE: usize = 4_096;
 pub const SUBJECT_CAPTURES: usize = 100_000;
 /// The shortest `REPROIT_REDACT_KEY`.
 pub const REDACT_KEY_MIN_BYTES: usize = 32;
+/// The largest file that `REPROIT_REDACT_KEY_FILE` names.
+pub const REDACT_KEY_FILE_MAX_BYTES: u64 = 4_096;
 /// Success paths a process remembers as uploaded. When full, it forgets them
 /// all, which can only allow an extra upload.
 pub const SUCCESS_PATHS: usize = 4_096;

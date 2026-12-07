@@ -13,7 +13,7 @@ use reproit_record::limits::BODY_BYTES;
 mod card;
 mod redactor;
 
-pub use card::card_number;
+pub use card::{card_number, holds_no_card};
 
 /// Longer texts are not scanned, so a hostile body cannot cost unbounded
 /// work. A larger captured body keeps only its digest.

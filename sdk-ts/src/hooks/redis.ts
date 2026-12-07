@@ -45,17 +45,19 @@ function seededOptions(options: unknown, path: string): Record<string, unknown> 
   return { ...app, socket: { path } };
 }
 
-/** Seeded replay: node-redis keeps its options in private fields, so the
- * options are rewritten where every client is made. `createClient`,
- * `RedisClient.create`, and the client pool all call the static
- * `RedisClient.factory` at call time. */
-function seedNodeRedis(proto: Record<string, unknown>, path: string): void {
+/** `createClient`, `RedisClient.create`, and the client pool all make a
+ * client through the static `RedisClient.factory` at call time. A new
+ * client draws random bytes for its ID, and a pool makes one when its
+ * clients are busy, which depends on other requests. So making a client is
+ * quiet (decision 251). Seeded replay also rewrites the options there,
+ * because node-redis keeps them in private fields. */
+function hookFactory(proto: Record<string, unknown>, path: string | undefined): void {
   type Factory = (config: unknown) => (options: unknown) => unknown;
   const RedisClient = proto.constructor as { factory?: Factory };
   const realFactory = RedisClient.factory as Factory;
   RedisClient.factory = function factory(this: unknown, config: unknown) {
     const make = realFactory.call(this, config);
-    return (options: unknown) => make(seededOptions(options, path));
+    return (options: unknown) => quietly(() => make(path ? seededOptions(options, path) : options));
   };
 }
 
@@ -74,10 +76,12 @@ function installNodeRedis(require: NodeJS.Require): void {
   const proto = client ? owner(client, "sendCommand") : undefined;
   const connectOwner = client ? owner(client, "connect") : undefined;
   const target = seeded();
-  const factory = target ? { "RedisClient.factory": (proto?.constructor as { factory?: unknown } | undefined)?.factory } : {};
-  const shape = { createClient, "RedisClient.prototype.sendCommand": proto?.sendCommand, "RedisClient.prototype.connect": connectOwner?.connect };
+  const shape = {
+    createClient, "RedisClient.factory": (proto?.constructor as { factory?: unknown } | undefined)?.factory,
+    "RedisClient.prototype.sendCommand": proto?.sendCommand, "RedisClient.prototype.connect": connectOwner?.connect,
+  };
   // The checks after `fits` only narrow the types: it fails when any is missing.
-  if (!fits(require, "redis", { ...shape, ...factory }) || !client || !proto || !connectOwner) return;
+  if (!fits(require, "redis", shape) || !client || !proto || !connectOwner) return;
   const realSend = proto.sendCommand as Method;
   proto.sendCommand = function sendCommand(this: unknown, args: unknown[], options?: unknown): Promise<unknown> {
     if (passThrough() || !Array.isArray(args)) return realSend.call(this, args, options) as Promise<unknown>;
@@ -93,7 +97,7 @@ function installNodeRedis(require: NodeJS.Require): void {
       timedOut((options as { timeout?: unknown } | undefined)?.timeout, () => (TimeoutError ? new TimeoutError() : new Error("Timeout"))),
     ).catch(rethrow);
   };
-  if (target) seedNodeRedis(proto, target.redisPath);
+  hookFactory(proto, target?.redisPath);
   if (currentMode() === "record" || target) {
     // The handshake (HELLO, CLIENT SETINFO, timers) is driver work.
     const realConnect = connectOwner.connect as Method;

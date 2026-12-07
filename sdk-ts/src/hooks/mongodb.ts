@@ -386,7 +386,7 @@ function useSeeded(client: { options?: Doc }, socket: string): void {
  * the client connects nowhere and gets the stand-in topology, which bulk
  * writes read for their batch limits. In seeded replay it connects to the
  * seeded server. */
-function hookConnections(client: Doc, execute: Doc, session: Doc): void {
+function hookConnections(client: Doc, execute: Doc, session: Doc, pool: Doc): void {
   const socket = seededMongodb();
   const replay = currentMode() === "replay" && !socket;
   const { connect, close } = client as Record<string, Method>;
@@ -409,6 +409,14 @@ function hookConnections(client: Doc, execute: Doc, session: Doc): void {
   // happens is the driver's doing.
   session.endSession = function (this: object, ...args: unknown[]) {
     return driverWork(() => realEnd.apply(this, args));
+  };
+  // A session takes a server session from the pool, or makes one with a
+  // random ID and a clock read when the pool is empty. The pool holds what
+  // earlier requests left, which a replay of the prefix does not make again
+  // (decision 251), so this is driver work too.
+  const realAcquire = pool.acquire as Method;
+  pool.acquire = function (this: object, ...args: unknown[]) {
+    return quietly(() => realAcquire.apply(this, args));
   };
 }
 
@@ -433,6 +441,7 @@ export function install(require: NodeJS.Require): void {
   const command = (part("./operations/command.js").CommandOperation as { prototype?: Doc } | undefined)?.prototype ?? {};
   const client = (mongo.MongoClient as { prototype?: Doc } | undefined)?.prototype ?? {};
   const session = (mongo.ClientSession as { prototype?: Doc } | undefined)?.prototype ?? {};
+  const pool = (part("./sessions.js").ServerSessionPool as { prototype?: Doc } | undefined)?.prototype ?? {};
   bson = mongo.BSON as Bson;
   const objectId = bson?.ObjectId ?? ({} as ObjectIdClass);
   const sequence = part("./cmap/commands.js").DocumentSequence;
@@ -448,6 +457,7 @@ export function install(require: NodeJS.Require): void {
     "MongoClient.prototype.connect": client.connect,
     "MongoClient.prototype.close": client.close,
     "ClientSession.prototype.endSession": session.endSession,
+    "ServerSessionPool.prototype.acquire": pool.acquire,
     "BSON.serialize": bson?.serialize,
     "BSON.ObjectId.getInc": objectId.getInc,
   };
@@ -455,6 +465,6 @@ export function install(require: NodeJS.Require): void {
   Sequence = sequence as typeof Sequence;
   HostAddress = hostAddress as typeof HostAddress;
   execute.executeOperation = hookedExecute(execute.executeOperation as Execute);
-  hookConnections(client, execute, session);
+  hookConnections(client, execute, session, pool);
   hookObjectId(objectId);
 }

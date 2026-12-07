@@ -48,9 +48,11 @@ function start(): void {
   try {
     mode = init(revision());
   } catch (error) {
-    // Replay fails closed: without the CLI nothing may run.
+    // Replay fails closed: without the CLI nothing may run. Elsewhere
+    // `[capture] required` stopped a start with capture off (decision 256):
+    // 78 is EX_CONFIG, the code of the Rust SDK.
     console.error(`reproit: ${(error as Error).message}`);
-    process.exit(70);
+    process.exit(process.env.REPROIT_MODE === "replay" ? 70 : 78);
   }
   if (mode === "off") return;
   const require = createRequire(join(process.cwd(), "package.json"));

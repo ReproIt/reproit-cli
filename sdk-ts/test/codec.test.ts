@@ -26,6 +26,13 @@ void test("result dates are stored as milliseconds, parameter dates keep their f
   assert.equal(legacy.getTime(), at.getTime());
 });
 
+// Regression (decision 249): `BigInt` threw on a masked `$bigint`.
+void test("a masked big integer comes back as its mask", () => {
+  const mask = "redacted-0123456789abcdef0123456789abcdef";
+  assert.equal(decodeValue({ $bigint: mask }), mask);
+  assert.equal(decodeValue({ $bigint: "-4111111111111111" }), -4111111111111111n);
+});
+
 void test("the app frame skips dependencies and runtime frames", () => {
   // Absolute paths of this platform. On Windows a stack holds C:\ paths and
   // file:///C:/ URLs, and Node.js rejects a POSIX file URL there.
