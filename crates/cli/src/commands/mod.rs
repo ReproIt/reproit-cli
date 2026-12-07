@@ -31,3 +31,9 @@ pub fn print<T: serde::Serialize>(json: bool, value: &T, text: impl FnOnce(&T)) 
     }
     ExitCode::SUCCESS
 }
+
+/// Text from a replay or a capture with its personal data masked, for
+/// output: the guard after redaction at the source (decision 241).
+pub fn masked(text: &str) -> String {
+    reproit_engine::buffer::rules_redactor().masked_text(text)
+}

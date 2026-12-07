@@ -41,6 +41,9 @@ struct Object {
     captured_at_ms: u64,
     meta: Meta,
     lossy: bool,
+    /// When the process last ran (`ALIVE_AT`). Objects before decision 240 have none.
+    #[serde(default)]
+    alive_ms: u64,
     /// The frame token of the target operation.
     target: String,
     /// Base64 of the record key sealed to `[sink] public_key`.
@@ -164,6 +167,7 @@ pub(crate) fn objects(bytes: &[u8], recorder: &Recorder) -> Option<Vec<(String, 
             captured_at_ms: now_ms(),
             meta: meta.clone(),
             lossy,
+            alive_ms: super::alive_ms(bytes),
             target: String::from_utf8_lossy(token).into_owned(),
             record_key: STANDARD.encode(wrapped),
             records: records.iter().map(|r| STANDARD.encode(r)).collect(),
@@ -233,6 +237,7 @@ pub fn open(plain: &[u8], private: &PrivateKey) -> Result<Option<Capture>, Strin
     let mut recovered = Recovered {
         meta: object.meta.clone(),
         lossy: object.lossy,
+        alive_ms: object.alive_ms,
         ..Recovered::default()
     };
     let mut target = None;

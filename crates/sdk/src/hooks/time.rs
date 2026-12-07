@@ -85,8 +85,10 @@ pub async fn sleep(duration: Duration) {
         match found {
             // A sleep that never ended when recorded (its future was dropped)
             // does not end in replay either.
-            Ok((_, value)) if value["fired"] == json!(false) => std::future::pending().await,
-            Ok((position, _)) => fire_in_order(position).await,
+            // A sleep pending at the crash never ends either (decision 240).
+            Ok(None) => std::future::pending().await,
+            Ok(Some((_, value))) if value["fired"] == json!(false) => std::future::pending().await,
+            Ok(Some((position, _))) => fire_in_order(position).await,
             Err(error) => fatal(&error),
         }
         return;
@@ -113,7 +115,8 @@ pub async fn timeout<F: Future>(duration: Duration, future: F) -> Result<F::Outp
         && let Some(found) = mode::replay_lookup(&call())
     {
         return match found {
-            Ok((_, result)) if result["elapsed"] == json!(true) => Err(Elapsed),
+            Ok(Some((_, result))) if result["elapsed"] == json!(true) => Err(Elapsed),
+            // Pending at the crash (decision 240): the future decides, as it waited.
             Ok(_) => Ok(future.await),
             Err(error) => fatal(&error),
         };

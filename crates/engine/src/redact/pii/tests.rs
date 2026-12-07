@@ -34,6 +34,11 @@ fn emails_phones_and_ssns_are_found_in_free_text() {
             Kind::Email,
         ),
         ("/users/carol@corp.io/orders", "carol@corp.io", Kind::Email),
+        // Regression (trial 20): a test domain address in a request path
+        // stayed in clear in a crash capture.
+        ("/by-email/ann@example.com", "ann@example.com", Kind::Email),
+        ("todo@example.test", "todo@example.test", Kind::Email),
+        ("Ann@Example.ORG", "Ann@Example.ORG", Kind::Email),
         ("mailto:carol@corp.io", "carol@corp.io", Kind::Email),
         (
             "?email=carol%40corp.io&x=1",
@@ -88,11 +93,6 @@ fn timestamps_ids_prices_versions_and_masks_are_not_found() {
         "pkg@1.2.3",
         "@types/node",
         "user@localhost",
-        // Regression (step 13 acceptance): the app's own sender address was
-        // masked in its outbound mail, so replay of a success diverged.
-        "todo@example.test",
-        "ops@mail.example.com",
-        "Ann@Example.ORG",
         "a@b.c",
         "carol@corp.io_x",
         "postgres://app:pw@db.corp.io/x",

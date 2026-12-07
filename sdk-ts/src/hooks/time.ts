@@ -18,6 +18,7 @@ import {
   outsideOperationInReplay,
   real,
   recordEffect,
+  recordPending,
   replayLookup,
 } from "../mode.ts";
 
@@ -114,6 +115,8 @@ function timerCall(delay: number): { kind: "timer"; call: { delay_ms: number } }
 function replayFired(context: OpContext, delay: number): number | null {
   try {
     const found = replayLookup(context, timerCall(delay));
+    // A timer pending at the crash never fires either (decision 240).
+    if (found.pending === true) return null;
     return (found.value as { fired?: boolean } | null)?.fired === false ? null : found.position;
   } catch (error) {
     if (error instanceof DivergedError) return null;
@@ -141,7 +144,10 @@ function timerContext(callback: unknown): OpContext | undefined {
 function hookedSetTimeout(callback: Callback, delay = 0, ...args: unknown[]): unknown {
   const context = timerContext(callback);
   if (!context) return real.setTimeout(callback, delay, ...args);
-  if (currentMode() === "record") return real.setTimeout(recorded(context, delay, () => callback(...args)), delay);
+  if (currentMode() === "record") {
+    recordPending(context, timerCall(delay));
+    return real.setTimeout(recorded(context, delay, () => callback(...args)), delay);
+  }
   const timer = new VirtualTimer();
   const position = replayFired(context, delay);
   if (position !== null) schedule(position, () => !timer.cancelled && callback(...args));

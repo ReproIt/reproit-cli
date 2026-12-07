@@ -16,6 +16,8 @@ use crate::journal::{self, Journal, Record};
 /// A shorter retry interval, for tests. Values outside 100 ms to `DISK_RETRY` are ignored.
 pub const ENV_RETRY: &str = "REPROIT_DISK_RETRY_MS";
 const SHORTEST_RETRY: Duration = Duration::from_millis(100);
+/// How often the journal gets the time of now: the error of a crash time.
+const ALIVE_EVERY: Duration = Duration::from_millis(100);
 
 pub fn retry_interval(setting: Option<&str>) -> Duration {
     let valid = |every: &Duration| (SHORTEST_RETRY..=DISK_RETRY).contains(every);
@@ -65,13 +67,20 @@ impl Disk {
 }
 
 impl Recorder {
-    /// Starts the thread that runs `retry_disk` at the retry interval.
+    /// Starts the thread that writes the time of now to the journal every
+    /// `ALIVE_EVERY` and runs `retry_disk` at the retry interval.
     pub fn watch_disk(&'static self) {
         let every = retry_interval(std::env::var(ENV_RETRY).ok().as_deref());
+        let mut since = Duration::ZERO;
         let watch = move || loop {
-            std::thread::sleep(every);
-            // A fault here must never end the app.
-            let _ = std::panic::catch_unwind(AssertUnwindSafe(|| self.retry_disk()));
+            std::thread::sleep(ALIVE_EVERY);
+            self.journal().inspect(|journal| journal.touch());
+            since += ALIVE_EVERY;
+            if since >= every {
+                since = Duration::ZERO;
+                // A fault here must never end the app.
+                let _ = std::panic::catch_unwind(AssertUnwindSafe(|| self.retry_disk()));
+            }
         };
         let thread = std::thread::Builder::new().name("reproit-disk".into());
         if thread.spawn(watch).is_err() {

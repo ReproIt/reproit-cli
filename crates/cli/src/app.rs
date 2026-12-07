@@ -25,6 +25,8 @@ use crate::seeded::Run;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
 const EXIT_GRACE: Duration = Duration::from_secs(5);
+/// Time for the replayed app to reach a pending call, after its recorded wait.
+const PENDING_GRACE: Duration = Duration::from_secs(1);
 const LOG_TAIL_LINES: usize = 20;
 /// The environment a process needs to start and find its tools, no secrets.
 const KEPT_ENV: &str = "PATH HOME USER LANG TMPDIR TEMP TMP SystemRoot SystemDrive USERPROFILE \
@@ -188,8 +190,24 @@ fn drive_strict(
         }
     }
     let before = server.divergence_count();
-    let end = match control.run(&capture.target, limit) {
+    // A call pending at the crash never answers. When the recorded wait has
+    // passed and the app still waits, replay ends as the crash (decision 240).
+    let pending = capture
+        .pending_wait_ms()
+        .map(|ms| Duration::from_millis(ms) + PENDING_GRACE);
+    let end = match control.run(&capture.target, pending.map_or(limit, |p| p.min(limit))) {
         Ok(ran) => outcome(ran),
+        Err(_)
+            if let (Some(wait), Some(crash)) = (pending, &capture.crash)
+                && matches!(child.try_wait(), Ok(None)) =>
+        {
+            let detail =
+                format!("after {wait:?} the app still waited for the call that was pending");
+            ReplayEnd::Exited {
+                kind: crash.kind.clone(),
+                detail,
+            }
+        }
         Err(error) => {
             let reason = format!("target {}: {error}", capture.target.id);
             let status = wait_up_to(child, EXIT_GRACE);

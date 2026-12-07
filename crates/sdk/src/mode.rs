@@ -416,7 +416,11 @@ where
         (Some(Runtime::Replay(client)), context) => {
             let call = call();
             if !runs_live(seeded(), &call) {
-                return replay(client, context, &call).map(from_recorded);
+                // A call pending at the crash never answers (decision 240).
+                let Some(value) = replay(client, context, &call)? else {
+                    return std::future::pending().await;
+                };
+                return Ok(from_recorded(value));
             }
             wait_turn(client, context.as_deref(), &call).await?;
             let result = live().await;
@@ -426,6 +430,8 @@ where
         }
         (Some(Runtime::Record(recorder)), Some(context)) if context.sampled => {
             let call = call();
+            // A crash before the result leaves the call pending (decision 240).
+            guarded(|| recorder.pending(&context.id, &call));
             let result = live().await;
             record(recorder, &context, call, result.as_ref().map(&stored_part));
             result
@@ -456,7 +462,8 @@ pub(crate) fn effect_sync(
         (Some(Runtime::Replay(client)), context) => {
             let call = call();
             if !runs_live(seeded(), &call) {
-                return replay(client, context, &call);
+                let pending = || HookError::Diverged(format!("{}: pending", call.summary()));
+                return replay(client, context, &call)?.ok_or_else(pending);
             }
             let context = context.as_deref();
             if let Some(context) = context.filter(|_| is_ordered_state_call(&call)) {
@@ -536,16 +543,17 @@ fn replay(
     client: &ReplayClient,
     context: Option<Arc<OpContext>>,
     call: &Call,
-) -> Result<Value, HookError> {
+) -> Result<Option<Value>, HookError> {
     let outside = || HookError::Diverged(format!("{} outside any operation", call.summary()));
     let context = context.ok_or_else(outside)?;
-    ask(client, &context, call).map(|(_, value)| value)
+    Ok(ask(client, &context, call)?.map(|(_, value)| value))
 }
 
 /// In replay, the recorded position and result of `call`. `None` in other
 /// modes. Hooks that must not run their live part in replay use it, and
-/// virtual timers use the position to fire in recorded order.
-pub(crate) fn replay_lookup(call: &Call) -> Option<Result<(u32, Value), HookError>> {
+/// virtual timers use the position to fire in recorded order. `Ok(None)`: the
+/// call was pending at the crash, so it never ends.
+pub(crate) fn replay_lookup(call: &Call) -> Option<Result<Option<(u32, Value)>, HookError>> {
     let Some(Runtime::Replay(client)) = RUNTIME.get() else {
         return None;
     };
@@ -553,7 +561,11 @@ pub(crate) fn replay_lookup(call: &Call) -> Option<Result<(u32, Value), HookErro
     Some(ask(client, &context, call))
 }
 
-fn ask(client: &ReplayClient, context: &OpContext, call: &Call) -> Result<(u32, Value), HookError> {
+fn ask(
+    client: &ReplayClient,
+    context: &OpContext,
+    call: &Call,
+) -> Result<Option<(u32, Value)>, HookError> {
     let seq = context.next_seq.fetch_add(1, Ordering::Relaxed);
     let (position, wire) = client
         .effect(&context.id, seq, call)
@@ -566,8 +578,9 @@ fn ask(client: &ReplayClient, context: &OpContext, call: &Call) -> Result<(u32, 
         return Err(bad());
     };
     match (wire.remove("ok"), wire.remove("error")) {
-        (Some(value), _) => Ok((position, value)),
+        (Some(value), _) => Ok(Some((position, value))),
         (None, Some(error)) => Err(HookError::Failed(error)),
+        (None, None) if wire.contains_key("pending") => Ok(None),
         (None, None) => Err(bad()),
     }
 }

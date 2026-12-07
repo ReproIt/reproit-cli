@@ -59,13 +59,13 @@ impl Stop {
         };
         Some(Stop {
             kind,
-            target: target.to_owned(),
+            target: crate::commands::masked(target),
             command: answerable.then(|| format!("{command} --answer {call_key} <file>")),
             call_key,
             operation: named.map_or(operation.to_string(), |op| {
                 format!("{} ({})", op.id, op.name)
             }),
-            answer,
+            answer: crate::commands::masked(&answer),
         })
     }
 

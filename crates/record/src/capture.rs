@@ -202,6 +202,16 @@ impl Capture {
         let head = once(&mut self.startup).chain(&mut self.prefix);
         head.chain(once(&mut self.target)).chain(&mut self.children)
     }
+
+    /// The longest time that a call of the target had waited for its result
+    /// when the process crashed. Replay ends as the crash after it (decision 240).
+    pub fn pending_wait_ms(&self) -> Option<u64> {
+        self.target
+            .effects
+            .iter()
+            .filter_map(|e| e.pending_ms)
+            .max()
+    }
 }
 
 #[cfg(test)]

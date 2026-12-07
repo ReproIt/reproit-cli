@@ -129,11 +129,11 @@ fn check_one(
     Ok(CheckResult {
         id: capture.id.to_string(),
         label: capture.label,
-        route: capture.target.name.clone(),
+        route: super::masked(&capture.target.name),
         blocks: blocks(replay.project, comparison.verdict, source),
         stopped_at: Stop::of(end.as_ref(), comparison.verdict, capture, &command),
         verdict: comparison.verdict,
-        detail: comparison.detail,
+        detail: super::masked(&comparison.detail),
         sandboxed: replay.sandbox,
         seeded,
         answered: answer::answered(capture),

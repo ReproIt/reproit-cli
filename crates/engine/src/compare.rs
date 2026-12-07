@@ -152,6 +152,8 @@ fn crash_verdict(crash: Option<&Crash>, kind: &CrashKind, detail: &str) -> Compa
     let killed = matches!(kind, CrashKind::Signal { name } if name == "SIGKILL");
     let same = match crash.map(|crash| &crash.kind) {
         Some(CrashKind::Unknown) => true,
+        // Replay ended as the recorded crash: a call was still pending.
+        Some(recorded) if recorded == kind => true,
         Some(CrashKind::OutOfMemory) => killed,
         other => other == Some(kind),
     };
@@ -305,8 +307,10 @@ pub(crate) fn json_differences<'a>(
     }
 }
 
+/// A value as a diff or a divergence shows it, with personal data masked.
 pub(crate) fn shown(value: Option<&Value>, chars: usize) -> String {
     let text = value.unwrap_or(&Value::Null).to_string();
+    let text = crate::buffer::rules_redactor().masked_text(&text);
     text.chars().take(chars).collect()
 }
 

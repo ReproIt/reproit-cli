@@ -88,6 +88,14 @@ impl Redactor {
         self.key_id.as_deref()
     }
 
+    /// `text` with each email, phone number, SSN, and card masked: the guard
+    /// of the CLI output that shows capture values (decision 241).
+    pub fn masked_text(&self, text: &str) -> String {
+        let mut value = Value::String(text.to_owned());
+        self.mask_pii(&mut value);
+        value.as_str().unwrap_or_default().to_owned()
+    }
+
     /// The input digest of a crypto call over JSON (JWT claims), taken after
     /// redaction, so record (real values) and replay (masks) agree. A value
     /// under a rule name becomes `redacted`, not a mask: masks differ between

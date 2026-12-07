@@ -278,6 +278,14 @@ export function finishStartup(): void {
 const EFFECTS_PER_OPERATION = 1024;
 
 /** Record mode: adds one finished call to its operation. */
+/** Calls that can wait: a crash before the result leaves one pending (decision 240). */
+const WAITS = new Set(["database", "http", "cache", "timer"]);
+
+/** Journals a call that started, so a crash before its effect record leaves it pending. */
+export function recordPending(context: OpContext, call: Call): void {
+  if (WAITS.has(call.kind)) journal({ t: "pending", id: context.id, call, at_ms: real.dateNow() });
+}
+
 export function recordEffect(context: OpContext, call: Call, result: unknown): void {
   if (context.effects.length >= EFFECTS_PER_OPERATION) {
     markIncomplete(context, `more than ${EFFECTS_PER_OPERATION} effects`);
@@ -487,18 +495,22 @@ export function outsideOperationInReplay(): boolean {
 
 /** The recorded position and result of a call in replay. Throws
  * DivergedError when there is no recording, or HookError for a recorded
- * failure. */
-export function replayLookup(context: OpContext | undefined, call: Call): { position: number; value: unknown } {
+ * failure. `pending`: the call was pending at the crash, so it never ends. */
+export function replayLookup(
+  context: OpContext | undefined,
+  call: Call,
+): { position: number; value: unknown; pending?: boolean } {
   if (!context) throw new DivergedError(`${summary(call)} outside any operation`);
   const seq = context.seq;
   context.seq += 1;
-  let answer: { position: number; result: { ok?: unknown; error?: unknown } };
+  let answer: { position: number; result: { ok?: unknown; error?: unknown; pending?: boolean } };
   try {
     answer = JSON.parse(native.replayEffect(context.id, seq, JSON.stringify(call))) as typeof answer;
   } catch (error) {
     throw new DivergedError(String((error as Error).message).replace(/^diverged: /, ""));
   }
   if ("ok" in answer.result) return { position: answer.position, value: answer.result.ok };
+  if (answer.result.pending === true) return { position: answer.position, value: null, pending: true };
   throw new HookError(answer.result.error);
 }
 
@@ -531,10 +543,14 @@ export async function effect<T>(
     if (seededTargets && served(built) && native.runsSeeded(JSON.stringify(built))) {
       return seededCall(path.context, built, live, errorOf);
     }
-    return fromRecorded(replayLookup(path.context, built).value);
+    const found = replayLookup(path.context, built);
+    // A call pending at the crash never answers (decision 240).
+    if (found.pending === true) return new Promise<T>(() => undefined);
+    return fromRecorded(found.value);
   }
   if (path.kind === "live") return (await live()).value;
   const built = call();
+  recordPending(path.context, built);
   try {
     const result = await suppressed(path.context, live);
     recordEffect(path.context, built, { ok: result.recorded });

@@ -105,7 +105,7 @@ pub fn fix_one(replay: &mut Replay, args: &Args) -> Result<FixReport, CliError> 
     Ok(FixReport {
         id: capture.id.to_string(),
         verdict,
-        detail,
+        detail: super::masked(&detail),
         sandboxed: replay.sandbox,
         seeded,
         answered: answer::answered(&capture),

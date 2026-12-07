@@ -347,6 +347,31 @@ impl Recorder {
         open.push(call, result, Some(elapsed_us()));
     }
 
+    /// A database, HTTP, cache, or timer call started. A crash before its
+    /// effect record leaves it pending (decision 240).
+    pub fn pending(&self, operation: &OperationId, call: &Call) {
+        use EffectKind::{Cache, Database, Http, Timer};
+        let Some(journal) = self.journal() else {
+            return;
+        };
+        if !matches!(call.kind(), Database | Http | Cache | Timer) {
+            return;
+        }
+        let json = journal::pending_json(operation, call, now_ms());
+        if let Some(json) = json
+            .as_deref()
+            .and_then(|json| self.redacted_effect(json, call))
+        {
+            journal.write_record(&json, &self.redactor.journal_subjects(&json));
+        }
+    }
+
+    /// Whether this process can make crash captures: the journal is open
+    /// and the disk can be written (decision 242).
+    pub fn capturing(&self) -> bool {
+        self.journal().is_some() && !self.uploader.disk().stopped()
+    }
+
     /// Keeps the operation in the ring, and captures it when it fails or is
     /// sampled. A capture that waits for overlapping operations (`Pending`)
     /// returns no ID.

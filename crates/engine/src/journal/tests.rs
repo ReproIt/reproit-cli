@@ -621,3 +621,57 @@ fn a_kill_after_the_pressure_mark_still_reports_the_operation() {
         "memory_pressure"
     );
 }
+
+/// Trial 20: a query that waited on a locked table when the process was
+/// killed. Its pending record makes it a pending effect with the time from
+/// its start to the last alive time, and a call that ended is not pending.
+#[test]
+fn a_call_with_no_result_at_the_crash_is_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = sample(dir.path());
+    let query = Call::Database {
+        system: reproit_record::System::Postgres,
+        sql: "SELECT id FROM customers WHERE email = $1".into(),
+        params: vec![json!("redacted-1@redacted.invalid")],
+    };
+    let pending = |call: &Call, at_ms: u64| {
+        let id = id("h1");
+        write(
+            &journal,
+            &Record::Pending {
+                id,
+                call: call.clone(),
+                at_ms,
+            },
+        );
+    };
+    let ended = Call::Clock {
+        source: "wall".into(),
+    };
+    pending(&ended, 1);
+    write(
+        &journal,
+        &Record::Effect {
+            id: id("h1"),
+            call: ended,
+            result: json!({"ok": 6}),
+        },
+    );
+    pending(&query, crate::buffer::now_ms() - 2_000);
+    journal.touch();
+    let bytes = contents(&only_file(dir.path()));
+    let recovered = read(&bytes, Some(&key())).unwrap();
+    let recorder = recorder(&dir.path().join("r"));
+    let captures = crash_captures(recovered, CrashSource::Crashed, None, None, &recorder);
+    let effects = &captures[0].target.effects;
+    assert_eq!(effects.len(), 3, "{effects:?}");
+    assert_eq!(effects[1].pending_ms, None);
+    assert_eq!(
+        (&effects[2].call, &effects[2].result),
+        (&query, &Value::Null)
+    );
+    let waited = effects[2].pending_ms.unwrap();
+    assert!((2_000..2_500).contains(&waited), "{waited}");
+    assert_eq!(captures[0].pending_wait_ms(), Some(waited));
+    assert!(incomplete(&captures[0]).is_none());
+}

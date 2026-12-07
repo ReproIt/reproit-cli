@@ -85,8 +85,8 @@ pub fn groups(project: &Project) -> Result<Vec<Group>, CliError> {
     let mut groups: Vec<Group> = found
         .into_iter()
         .map(|(identity, (error, captures))| Group {
-            error: error.describe(),
-            route: error.route.clone(),
+            error: super::masked(&error.describe()),
+            route: super::masked(&error.route),
             count: captures.len(),
             latest: captures[0].id.to_string(),
             latest_at_ms: captures[0].captured_at_ms,
@@ -108,9 +108,9 @@ fn row(capture: &Capture) -> Row {
     Row {
         id: capture.id.to_string(),
         label: capture.label,
-        route: capture.target.name.clone(),
+        route: super::masked(&capture.target.name),
         status: capture.target.outcome.status,
-        error: error.map(ErrorIdentity::describe),
+        error: error.map(|e| super::masked(&e.describe())),
         identity: error.map(ErrorIdentity::key),
         captured_at_ms: capture.captured_at_ms,
         prefix: capture.prefix.len(),

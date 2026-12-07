@@ -133,7 +133,7 @@ pub fn expect(
             let stop = Stop::of(Some(end), verdict, capture, command);
             let stop =
                 stop.map_or_else(String::new, |stop| format!("\n{}", stop.lines().join("\n")));
-            let detail = &comparison.detail;
+            let detail = super::masked(&comparison.detail);
             let verdict = answer::verdict_text(verdict, *seeded, &answer::answered(capture));
             let reason = format!("not {verb}: replay gives {verdict}: {detail}{stop}");
             Err(CliError::capture(&capture.id, reason))

@@ -20,6 +20,7 @@ import {
   markIncomplete,
   passThrough,
   recordEffect,
+  recordPending,
   replayLookup,
   suppressed,
 } from "../mode.ts";
@@ -126,12 +127,16 @@ async function hookedFetch(input: string | URL | Request, init?: RequestInit): P
   const context = current();
   if (mode === "replay" && !context?.suppressed) {
     try {
-      return responseOf(replayLookup(context, call).value as Recorded);
+      const found = replayLookup(context, call);
+      // A request pending at the crash never answers (decision 240).
+      if (found.pending === true) return await new Promise<Response>(() => undefined);
+      return responseOf(found.value as Recorded);
     } catch (error) {
       throw appError(error);
     }
   }
   if (!context || context.suppressed) return send();
+  recordPending(context, call);
   try {
     const response = await suppressed(context, send);
     const buffer = await response.arrayBuffer();
@@ -202,6 +207,7 @@ function recordedRequest(real: RequestFunction, defaultProtocol: string, args: u
   }) as typeof request.write;
   request.end = ((chunk?: unknown, encoding?: unknown, cb?: unknown) => {
     if (chunk && typeof chunk !== "function") sent.push(chunkBytes(chunk, encoding));
+    recordPending(context, callOf());
     return end(chunk, encoding, cb);
   }) as typeof request.end;
   const callOf = (): Call =>
@@ -278,7 +284,9 @@ class ReplayRequest extends Writable {
     const call = httpCall(this.method, requestUrl(this.options, this.defaultProtocol), sortedHeaders(this.headers), Buffer.concat(this.sent));
     let recorded: Recorded;
     try {
-      recorded = replayLookup(current(), call).value as Recorded;
+      const found = replayLookup(current(), call);
+      if (found.pending === true) return;
+      recorded = found.value as Recorded;
     } catch (error) {
       const thrown = appError(error);
       process.nextTick(() => this.emit("error", thrown));

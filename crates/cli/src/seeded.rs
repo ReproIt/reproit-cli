@@ -54,6 +54,12 @@ pub fn check(
         let detail = "seeded replay does not run on Windows (decision 97)";
         return Ok((None, Comparison::new(Verdict::Unsupported, detail)));
     }
+    // A live server answers the call that waited for a lock in production,
+    // so a pass would prove nothing (decision 240).
+    if capture.pending_wait_ms().is_some() {
+        let detail = "seeded replay cannot hold a call that was pending at the crash";
+        return Ok((None, Comparison::new(Verdict::Unsupported, detail)));
+    }
     let recorded = Recorded::of(capture);
     let machine = [ENV_POSTGRES_BIN, ENV_MYSQL_BIN, ENV_REDIS_SERVER].map(std::env::var_os);
     // A machine that names its binaries means them, also where Docker runs

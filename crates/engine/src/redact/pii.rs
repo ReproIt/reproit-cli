@@ -296,8 +296,9 @@ fn email(bytes: &[u8], at: usize, kind: Kind, mode: Mode) -> Option<Found> {
     accepted.then_some(Found { span, kind })
 }
 
-/// Domains reserved for tests and examples (RFC 2606 and RFC 6761). An
-/// address there cannot belong to a person, so it stays in clear.
+/// Domains reserved for tests and examples (RFC 2606 and RFC 6761). The
+/// `keep` scan accepts an address there as test data. Redaction masks it,
+/// because tests and staging give such addresses to people (trial 20).
 pub const RESERVED_DOMAINS: &[&str] = &[
     ".test",
     ".example",
@@ -314,9 +315,6 @@ pub fn is_reserved_domain(domain: &str) -> bool {
 }
 
 fn valid_domain(domain: &str) -> bool {
-    if is_reserved_domain(domain) {
-        return false;
-    }
     let Some((_, last)) = domain.rsplit_once('.') else {
         return false;
     };

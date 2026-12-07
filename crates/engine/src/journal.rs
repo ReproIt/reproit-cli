@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use memmap2::MmapMut;
-use reproit_record::limits::{BODY_BYTES, JOURNAL_MIB_MAX, JOURNAL_MIN_BYTES, UPLOAD_CAPTURES};
+use reproit_record::limits::{
+    BODY_BYTES, EFFECTS_PER_OPERATION, JOURNAL_MIB_MAX, JOURNAL_MIN_BYTES, UPLOAD_CAPTURES,
+};
 use reproit_record::{
     Body, Call, Capture, Crash, CrashKind, CrashSource, Effect, ErrorIdentity, Input, Operation,
     OperationId, OperationKind, Outcome, Revision,
@@ -38,6 +40,9 @@ pub const STATE_AT: usize = 8;
 pub const ACTIVE_AT: usize = 12;
 pub const LOSSY_AT: usize = 16;
 const SALT_AT: usize = 20;
+/// The wall clock in ms, which the disk thread writes every `ALIVE_EVERY`, so
+/// a reader knows when a killed process last ran (decision 240).
+pub const ALIVE_AT: usize = 56;
 const CHECK_AT: usize = SALT_AT + seal::SALT_BYTES;
 const META_AT: usize = 64;
 /// The record key sealed to `[sink] public_key`: its length, then its bytes.
@@ -106,6 +111,12 @@ pub enum Record {
         call: Call,
         result: Value,
     },
+    /// A database, HTTP, cache, or timer call started. Its effect record ends it.
+    Pending {
+        id: OperationId,
+        call: Call,
+        at_ms: u64,
+    },
     Incomplete {
         id: OperationId,
         reason: String,
@@ -133,6 +144,14 @@ pub fn effect_json(id: &OperationId, call: &Call, result: &Value) -> Option<Stri
     let (id, call, result) = (to_json(id)?, to_json(call)?, to_json(result)?);
     Some(format!(
         r#"{{"t":"effect","id":{id},"call":{call},"result":{result}}}"#
+    ))
+}
+
+/// A pending record from references, as `effect_json`.
+pub fn pending_json(id: &OperationId, call: &Call, at_ms: u64) -> Option<String> {
+    let (id, call) = (to_json(id)?, to_json(call)?);
+    Some(format!(
+        r#"{{"t":"pending","id":{id},"call":{call},"at_ms":{at_ms}}}"#
     ))
 }
 
@@ -200,6 +219,7 @@ impl Journal {
         }
         map[SALT_AT..SALT_AT + new.salt.len()].copy_from_slice(&new.salt);
         map[CHECK_AT..CHECK_AT + new.check.len()].copy_from_slice(&new.check);
+        map[ALIVE_AT..ALIVE_AT + 8].copy_from_slice(&crate::buffer::now_ms().to_le_bytes());
         map[..MAGIC.len()].copy_from_slice(MAGIC);
         let area = (HEADER_BYTES, HEADER_BYTES + STARTUP_BYTES);
         let writer = Writer {
@@ -257,6 +277,15 @@ impl Journal {
         if let Ok(mut writer) = self.writer.lock() {
             put_u32(&mut writer.map, STATE_AT, CLEAN);
             let _ = writer.map.flush_async();
+        }
+    }
+
+    /// Writes the time of now, so a reader of a killed process knows when it
+    /// last ran.
+    pub fn touch(&self) {
+        if let Ok(mut writer) = self.writer.lock() {
+            let now = crate::buffer::now_ms().to_le_bytes();
+            writer.map[ALIVE_AT..ALIVE_AT + 8].copy_from_slice(&now);
         }
     }
 }
@@ -328,6 +357,13 @@ fn get_u32(bytes: &[u8], at: usize) -> usize {
     raw.map_or(0, |raw| u32::from_le_bytes(raw) as usize)
 }
 
+pub(crate) fn alive_ms(bytes: &[u8]) -> u64 {
+    let raw = bytes
+        .get(ALIVE_AT..ALIVE_AT + 8)
+        .and_then(|s| s.try_into().ok());
+    raw.map_or(0, u64::from_le_bytes)
+}
+
 /// A new file that only the app user can read: mode 0600 in a 0700
 /// directory on Unix, an owner-only ACL on Windows.
 pub(crate) fn create_private(path: &Path) -> std::io::Result<File> {
@@ -359,6 +395,8 @@ pub struct Recovered {
     pub meta: Meta,
     pub clean: bool,
     pub lossy: bool,
+    /// When the process last ran, in wall clock ms (`ALIVE_AT`).
+    pub alive_ms: u64,
     pub startup: Option<Operation>,
     /// The last finished operations within the prefix limits, so a full
     /// journal is read in bounded memory.
@@ -392,6 +430,7 @@ pub fn read(bytes: &[u8], key: Option<&JournalKey>) -> Result<Recovered, Unreada
         meta,
         clean: get_u32(bytes, STATE_AT) == CLEAN,
         lossy: get_u32(bytes, LOSSY_AT) != 0,
+        alive_ms: alive_ms(bytes),
         ..Recovered::default()
     };
     if !state.clean {
@@ -476,6 +515,8 @@ pub(crate) struct Open {
     pub parent: Option<OperationId>,
     pub input: Option<Input>,
     pub effects: Vec<Effect>,
+    /// Calls with a pending record and no effect record yet, and when each started.
+    pub pending: Vec<(Call, u64)>,
     pub incomplete: Option<String>,
     pub started_us: Option<u64>,
     /// Not sampled: only a crash during it is captured.
@@ -517,8 +558,16 @@ impl Recovered {
                     (open.name, open.input) = (name, input);
                 }
             }
+            Record::Pending { id, call, at_ms } => {
+                if let Some(open) = self.open.get_mut(&id) {
+                    if open.pending.len() < EFFECTS_PER_OPERATION {
+                        open.pending.push((call, at_ms));
+                    }
+                }
+            }
             Record::Effect { id, call, result } => {
                 if let Some(open) = self.open.get_mut(&id) {
+                    open.end_pending(&call);
                     open.push(call, result, None);
                 }
             }
@@ -556,7 +605,12 @@ impl Recovered {
         self.unfinished = (self.order.iter())
             .filter(|id| !self.pressure.contains(*id))
             .filter_map(|id| {
-                let open = self.open.remove(id)?;
+                let mut open = self.open.remove(id)?;
+                for (call, at_ms) in std::mem::take(&mut open.pending) {
+                    open.push(call, Value::Null, None);
+                    let waited_ms = self.alive_ms.saturating_sub(at_ms);
+                    open.effects.last_mut()?.pending_ms = Some(waited_ms);
+                }
                 let (operation, incomplete) = open.operation(id.clone(), pending.clone(), None)?;
                 let fatal = self.fatal.get(&Some(id.clone())).cloned();
                 Some(Unfinished {
@@ -585,6 +639,17 @@ impl Open {
         let mut effect = Effect::unkeyed(seq, call, result);
         effect.at_us = at_us;
         self.effects.push(effect);
+    }
+
+    /// The call has a result: its pending record ends. Two calls of one kind
+    /// can end in another order, and redaction can mask a call apart from its
+    /// result, so an equal call goes first, then the first of the kind.
+    fn end_pending(&mut self, call: &Call) {
+        let kind = |(c, _): &(Call, u64)| c.kind() == call.kind();
+        let equal = self.pending.iter().position(|(c, _)| c == call);
+        if let Some(at) = equal.or_else(|| self.pending.iter().position(kind)) {
+            self.pending.remove(at);
+        }
     }
 
     /// The finished operation, and why replay cannot reproduce it in full.

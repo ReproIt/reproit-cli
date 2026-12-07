@@ -430,6 +430,10 @@ pub struct Effect {
     /// never made the call in production, so a verdict names it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub answered: bool,
+    /// The call had no result when the process ended, this many ms after it
+    /// started. Its result is null, and replay never answers it (decision 240).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_ms: Option<u64>,
 }
 
 impl Effect {
@@ -449,6 +453,7 @@ impl Effect {
             result,
             at_us: None,
             answered: false,
+            pending_ms: None,
         }
     }
 

@@ -18,6 +18,8 @@ pub struct Matcher {
     /// Seeded replay: drivers read the clock a different number of times, so
     /// an extra clock read repeats the latest recorded value in the operation.
     pub seeded: bool,
+    /// The target of a crash capture and the longest wait of its pending calls.
+    pending: Option<(OperationId, u64)>,
 }
 
 struct Slot {
@@ -45,6 +47,7 @@ impl Matcher {
             operations,
             names,
             seeded: false,
+            pending: (capture.pending_wait_ms()).map(|ms| (capture.target.id.clone(), ms)),
         }
     }
 
@@ -76,12 +79,30 @@ impl Matcher {
         match slots.iter_mut().find(free) {
             Some(slot) => {
                 slot.used = true;
-                Ok((slot.effect.seq, slot.effect.result.clone()))
+                // A call pending at the crash never answers (decision 240).
+                let pending = slot.effect.pending_ms.map(|_| json!({"pending": true}));
+                Ok((
+                    slot.effect.seq,
+                    pending.unwrap_or_else(|| slot.effect.result.clone()),
+                ))
             }
             // A timer is recorded when it fires. A timer with no recording was
-            // cleared before it fired, so in replay it never fires.
+            // cleared before it fired, so in replay it never fires. In the
+            // target of a crash, a new timer that ends before the crash fires.
             None if kind == EffectKind::Timer => {
-                Ok((u32::MAX, json!({ "ok": { "fired": false } })))
+                let fires = match (call, &self.pending) {
+                    (Call::Timer { delay_ms }, Some((id, wait_ms))) => {
+                        id == operation && delay_ms < wait_ms
+                    }
+                    _ => false,
+                };
+                let fired = json!({ "ok": { "fired": true, "elapsed": true } });
+                Ok((
+                    u32::MAX,
+                    fires
+                        .then_some(fired)
+                        .unwrap_or(json!({ "ok": { "fired": false } })),
+                ))
             }
             None if kind == EffectKind::Clock && self.seeded => {
                 let same = slots.iter().filter(|s| s.effect.call == *call);
@@ -524,5 +545,29 @@ mod tests {
         assert!(matcher.answer(&target, &find(live.clone(), 2)).is_err());
         let answer = matcher.answer(&target, &find(live, 1)).unwrap();
         assert_eq!(answer, (0, json!({"ok": {"reply": {}}})));
+    }
+
+    /// Decision 240: a call pending at the crash gets no result, and a new
+    /// timer of the target fires only when it ends before the crash.
+    #[test]
+    fn a_pending_call_never_answers_and_a_shorter_new_timer_fires() {
+        let mut pending = Effect::new(0, query(3), Value::Null);
+        pending.pending_ms = Some(5_000);
+        let capture = capture_with(
+            http_input("GET", "/", Value::Null),
+            vec![pending],
+            Value::Null,
+        );
+        let target = capture.target.id.clone();
+        let mut matcher = Matcher::new(&capture);
+        let answer = matcher.answer(&target, &query(3)).unwrap();
+        assert_eq!(answer, (0, json!({"pending": true})));
+        let timer = |delay_ms| Call::Timer { delay_ms };
+        let fired = (u32::MAX, json!({"ok": {"fired": true, "elapsed": true}}));
+        let never = (u32::MAX, json!({"ok": {"fired": false}}));
+        assert_eq!(matcher.answer(&target, &timer(1_000)).unwrap(), fired);
+        assert_eq!(matcher.answer(&target, &timer(5_000)).unwrap(), never);
+        let other = OperationId::startup();
+        assert_eq!(matcher.answer(&other, &timer(1_000)).unwrap(), never);
     }
 }
