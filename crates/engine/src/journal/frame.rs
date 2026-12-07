@@ -44,16 +44,11 @@ impl Kind {
     }
 
     fn of_byte(byte: u8) -> Kind {
-        match byte {
-            1 => Kind::Begin,
-            2 => Kind::Input,
-            3 => Kind::Effect,
-            4 => Kind::Incomplete,
-            5 => Kind::End,
-            6 => Kind::Fatal,
-            7 => Kind::Pressure,
-            _ => Kind::Other,
-        }
+        use Kind::{Begin, Effect, End, Fatal, Incomplete, Input, Other, Pressure};
+        let by_byte = [
+            Other, Begin, Input, Effect, Incomplete, End, Fatal, Pressure,
+        ];
+        by_byte.get(usize::from(byte)).copied().unwrap_or(Other)
     }
 }
 
