@@ -230,18 +230,11 @@ impl Redactor {
     }
 
     fn mask_input(&self, input: &mut Input, secrets: &mut Secrets) {
-        match input {
-            Input::Http {
-                path,
-                headers,
-                body,
-                ..
-            } => {
-                self.mask_url(path, secrets);
-                self.mask_parts(headers, body, secrets);
-            }
-            Input::Job { message } => self.mask_json(message, &self.rules.fields, false, secrets),
-            _ => {}
+        if let Some((path, headers, body)) = input.http_mut() {
+            self.mask_url(path, secrets);
+            self.mask_parts(headers, body, secrets);
+        } else if let Input::Job { message } = input {
+            self.mask_json(message, &self.rules.fields, false, secrets);
         }
     }
 

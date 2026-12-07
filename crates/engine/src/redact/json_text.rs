@@ -266,12 +266,8 @@ impl<'a> Scanner<'a> {
             let rule = matches!(self.mode, Mode::Rules(names) if names.iter().any(|n| n == key));
             let field = rule || (rules && is_person_field(key));
             let kept = matches!(self.mode, Mode::Defaults(keep) if keep.iter().any(|n| n == key));
-            if kept {
-                let mut inner = Scanner::new(self.bytes, Mode::Skip, start);
-                inner.value(depth, false)?;
-                self.at = inner.at;
-            } else if field {
-                self.hide_whole(depth)?;
+            if kept || field {
+                self.hide_whole(depth, !kept)?;
             } else {
                 self.value(depth, secret || (rules && is_secret_name(key)))?;
             }
@@ -299,14 +295,15 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// Hides the value here as a field's whole value, unless it is null.
-    fn hide_whole(&mut self, depth: usize) -> Result<(), Stop> {
+    /// Reads the value here, and hides it as a field's whole value when
+    /// `hide`, unless it is null. A kept value is read only.
+    fn hide_whole(&mut self, depth: usize, hide: bool) -> Result<(), Stop> {
         self.space();
         let start = self.at;
         let mut inner = Scanner::new(self.bytes, Mode::Skip, start);
         inner.value(depth, false)?;
         self.at = inner.at;
-        if self.bytes.get(start..self.at) != Some(b"null") {
+        if hide && self.bytes.get(start..self.at) != Some(b"null") {
             self.hide(start, true)?;
         }
         Ok(())
@@ -324,7 +321,7 @@ impl<'a> Scanner<'a> {
         for (start, bare) in object.again.into_iter().filter(|(_, bare)| again(bare)) {
             let mut inner = Scanner::new(self.bytes, self.mode, start);
             if bare {
-                inner.hide_whole(depth)?;
+                inner.hide_whole(depth, true)?;
             } else {
                 inner.value(depth, true)?;
             }

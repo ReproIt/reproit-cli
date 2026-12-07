@@ -145,9 +145,20 @@ fn insert_names<'a>(tokens: &[Token<'a>]) -> Option<Vec<(usize, &'a str)>> {
 /// Words that make `filter` give up: a row could pass the filter without the
 /// equality, or come from another table. `BETWEEN` and `CASE` hold an `AND` or
 /// a `WHEN` that joins no terms.
-const NOT_CONJUNCTIVE: &str = "or join union intersect except using between case";
+const NOT_CONJUNCTIVE: &[&str] = &[
+    "or",
+    "join",
+    "union",
+    "intersect",
+    "except",
+    "using",
+    "between",
+    "case",
+];
 /// Words that end a `WHERE` condition.
-const CONDITION_END: &str = "group having window order limit offset fetch for";
+const CONDITION_END: &[&str] = &[
+    "group", "having", "window", "order", "limit", "offset", "fetch", "for",
+];
 
 /// The filter of a one-table `SELECT`: its table as written (`users` or
 /// `public.users`), and the `column = $n` terms that every returned row
@@ -171,10 +182,9 @@ pub(crate) struct Filter<'a> {
 pub(crate) fn filter(sql: &str) -> Option<Filter<'_>> {
     let tokens = tokens(sql, System::Postgres)?;
     let (from, start) = one_table_where(&tokens)?;
-    let mut end = start + 1;
-    let mut depth = 0_usize;
+    let (mut end, mut depth) = (start + 1, 0_usize);
     let is = |at: usize, word: &str| keyword(tokens.get(at), word);
-    let ends = |at: usize| CONDITION_END.split_whitespace().any(|w| is(at, w));
+    let ends = |at: usize| CONDITION_END.iter().any(|w| is(at, w));
     while end < tokens.len() && !(depth == 0 && ends(end)) {
         match tokens[end] {
             Token::Punct(b'(') => depth += 1,
@@ -201,7 +211,7 @@ fn one_table_where(tokens: &[Token]) -> Option<(usize, usize)> {
     let is = |at: usize, word: &str| keyword(tokens.get(at), word);
     let count = |word: &str| (0..tokens.len()).filter(|&at| is(at, word)).count();
     (is(0, "select") && count("select") == 1 && count("where") == 1).then_some(())?;
-    let refused = |at: usize| NOT_CONJUNCTIVE.split_whitespace().any(|w| is(at, w));
+    let refused = |at: usize| NOT_CONJUNCTIVE.iter().any(|w| is(at, w));
     // `IS NOT NULL` is a plain term. Any other `NOT` can wrap a binding.
     let negates = |at: usize| is(at, "not") && !(at > 0 && is(at - 1, "is"));
     if (0..tokens.len()).any(|at| refused(at) || negates(at)) {

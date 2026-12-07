@@ -172,18 +172,11 @@ pub(super) enum Part<'a> {
 }
 
 pub(super) fn input_parts(input: &mut Input, each: &mut dyn FnMut(Part)) {
-    match input {
-        Input::Http {
-            path,
-            headers,
-            body,
-            ..
-        } => {
-            each(Part::Text(path));
-            message_parts(headers, body, each);
-        }
-        Input::Job { message } => each(Part::Json(message)),
-        Input::Startup {} | Input::Task {} | Input::Cron { .. } => {}
+    if let Some((path, headers, body)) = input.http_mut() {
+        each(Part::Text(path));
+        message_parts(headers, body, each);
+    } else if let Input::Job { message } = input {
+        each(Part::Json(message));
     }
 }
 

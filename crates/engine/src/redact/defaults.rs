@@ -142,21 +142,14 @@ impl Redactor {
     pub(super) fn default_capture(&self, capture: &mut Capture, random: &BTreeSet<String>) {
         let mut pass = self.pass(random);
         for operation in capture.operations_mut() {
-            match &mut operation.input {
-                Input::Http {
-                    path,
-                    headers,
-                    body,
-                    ..
-                } => {
-                    pass.url(path);
-                    pass.headers(headers);
-                    if !self.rules.keep_bodies.contains(&operation.name) {
-                        pass.body(body);
-                    }
+            if let Some((path, headers, body)) = operation.input.http_mut() {
+                pass.url(path);
+                pass.headers(headers);
+                if !self.rules.keep_bodies.contains(&operation.name) {
+                    pass.body(body);
                 }
-                Input::Job { message } => pass.json(message, &self.keep.roots),
-                Input::Startup {} | Input::Task {} | Input::Cron { .. } => {}
+            } else if let Input::Job { message } = &mut operation.input {
+                pass.json(message, &self.keep.roots);
             }
             pass.outcome(&mut operation.outcome);
             for effect in &mut operation.effects {

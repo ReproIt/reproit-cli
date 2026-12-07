@@ -19,7 +19,15 @@ const CARD_DIGITS: RangeInclusive<usize> = 13..=19;
 /// (decision 249): a date or a time (`$date_ms` of the pg and mysql2 hooks,
 /// MongoDB `$date` and `$timestamp`), bytes (`$bytes`, `$binary`), and an ID
 /// (`$oid`, `$uuid`). Their digits are no card, and a mask would not decode.
-const NO_CARD_TYPES: &str = "$date_ms $date $timestamp $bytes $binary $oid $uuid";
+const NO_CARD_TYPES: [&str; 7] = [
+    "$date_ms",
+    "$date",
+    "$timestamp",
+    "$bytes",
+    "$binary",
+    "$oid",
+    "$uuid",
+];
 /// The longest JSON number text that the journal prefilter reads: 19
 /// digits, a sign, a fraction, and an exponent fit.
 const NUMBER_BYTES: usize = 40;
@@ -158,7 +166,7 @@ fn dotted(groups: &[u8]) -> bool {
 
 /// Calls `each` with each card in `text` until it returns false.
 pub(super) fn find(bytes: &[u8], each: &mut dyn FnMut(Found) -> bool) {
-    let mut at = 0;
+    let (mut at, kind) = (0, Kind::Card);
     while let Some(skip) = bytes[at..].iter().position(u8::is_ascii_digit) {
         // Each digit after the end of a run starts a run.
         let start = at + skip;
@@ -166,12 +174,7 @@ pub(super) fn find(bytes: &[u8], each: &mut dyn FnMut(Found) -> bool) {
         let alone = !is_word(start.checked_sub(1).map(|i| &bytes[i]))
             && !is_word(bytes.get(run.end))
             && !is_exponent(bytes, start);
-        let mut emit = |span: Range<usize>| {
-            each(Found {
-                span,
-                kind: Kind::Card,
-            })
-        };
+        let mut emit = |span: Range<usize>| each(Found { span, kind });
         let more = if run.card() && alone {
             emit(start..run.end)
         } else {
@@ -278,10 +281,9 @@ fn raw_card(bytes: &[u8], start: usize, run: &Run) -> bool {
 /// ends after it.
 fn escape_end(bytes: &[u8], start: usize) -> Option<usize> {
     let hex = |range: Range<usize>| bytes[range].iter().all(u8::is_ascii_hexdigit);
-    (start.saturating_sub(5)..start.saturating_sub(1))
-        .find(|&p| bytes[p] == b'\\' && bytes[p + 1] == b'u' && hex(p + 2..start))
-        .map(|p| p + 6)
-        .filter(|&end| end <= bytes.len())
+    let escape = |&p: &usize| bytes[p] == b'\\' && bytes[p + 1] == b'u' && hex(p + 2..start);
+    let at = (start.saturating_sub(5)..start.saturating_sub(1)).find(escape)?;
+    Some(at + 6).filter(|&end| end <= bytes.len())
 }
 
 /// True when an `e` of a JSON number exponent stands after the run, or
@@ -316,7 +318,7 @@ fn number_card(bytes: &[u8], at: usize) -> bool {
 /// object with one key of `NO_CARD_TYPES`. A number wrapper (`$bigint`,
 /// `$numberLong`, `$numberDecimal`) can hold a card, so the card rule reads it.
 pub fn holds_no_card(value: &serde_json::Value) -> bool {
-    let no_card = |key: &String| NO_CARD_TYPES.split_whitespace().any(|t| key.as_str() == t);
+    let no_card = |key: &String| NO_CARD_TYPES.contains(&key.as_str());
     let map = value.as_object();
     map.is_some_and(|map| map.len() == 1 && map.keys().all(no_card))
 }

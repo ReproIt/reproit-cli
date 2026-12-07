@@ -466,9 +466,8 @@ fn sorted_query(url: &str) -> String {
     let Some((base, query)) = url.split_once('?') else {
         return url.to_owned();
     };
-    let kept = |pair: &&str| {
-        !pair.is_empty() && !is_secret_name(&pair[..pair.find('=').unwrap_or(pair.len())])
-    };
+    let kept =
+        |pair: &&str| !pair.is_empty() && !is_secret_name(pair.split('=').next().unwrap_or(""));
     let mut pairs: Vec<&str> = query.split('&').filter(kept).collect();
     pairs.sort_unstable();
     format!("{base}?{}", pairs.join("&"))
@@ -479,11 +478,10 @@ fn sorted_query(url: &str) -> String {
 const UNKEYED_HEADERS: &[&str] = &["host", "user-agent"];
 
 fn key_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
-    let mut kept: Vec<(String, String)> = headers
-        .iter()
-        .filter(|(name, _)| !is_secret_header(name) && !listed(UNKEYED_HEADERS, name))
-        .map(|(name, value)| (name.to_ascii_lowercase(), value.clone()))
-        .collect();
+    let keyed = |name: &str| !is_secret_header(name) && !listed(UNKEYED_HEADERS, name);
+    let lower = |(name, value): &(String, String)| (name.to_ascii_lowercase(), value.clone());
+    let kept = headers.iter().filter(|(name, _)| keyed(name));
+    let mut kept: Vec<_> = kept.map(lower).collect();
     kept.sort();
     kept
 }
