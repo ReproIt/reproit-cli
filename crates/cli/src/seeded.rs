@@ -22,7 +22,7 @@ use reproit_engine::serve::{
 };
 use reproit_engine::turns::Turns;
 use reproit_record::limits::{SEEDED_RUNS, SEEDED_TIME};
-use reproit_record::{Capture, OperationId, System, Verdict, config};
+use reproit_record::{Capture, Effect, OperationId, System, Verdict, config};
 use tempfile::TempDir;
 
 use crate::answer;
@@ -56,16 +56,8 @@ pub fn check(
     }
     // A live server would answer a call that waited in production. Only a
     // Postgres statement can wait again, on a table lock (decision 240).
-    let pending = capture
-        .target
-        .effects
-        .iter()
-        .filter(|e| e.pending_ms.is_some());
-    let statements = pending.filter_map(|e| e.call.statement());
-    if let Some((system, ..)) = statements
-        .into_iter()
-        .find(|(s, ..)| *s != System::Postgres)
-    {
+    let mut statements = pending(capture).filter_map(|e| e.call.statement());
+    if let Some((system, ..)) = statements.find(|(s, ..)| *s != System::Postgres) {
         let detail = format!("seeded replay cannot hold a {system} call pending at the crash");
         return Ok((None, Comparison::new(Verdict::Unsupported, detail)));
     }
@@ -145,6 +137,12 @@ fn with_machine_paths(
     })
 }
 
+/// The target's calls that were pending at the crash.
+fn pending(capture: &Capture) -> impl Iterator<Item = &Effect> {
+    let effects = &capture.target.effects;
+    effects.iter().filter(|e| e.pending_ms.is_some())
+}
+
 /// True when two operations that replay runs overlapped in the recording.
 fn overlaps(capture: &Capture) -> bool {
     let all = app::driven(capture).chain([&capture.target]);
@@ -204,9 +202,8 @@ fn one_run(
     let v = &comparison.verdict;
     let decided = matches!(v, Verdict::Diverged | Verdict::Unsupported);
     // A pass after a stalled turn proves nothing (decision 126).
-    let stalled = calls
-        .stalled
-        .filter(|_| matches!(v, Verdict::Fixed | Verdict::Same));
+    let passed = matches!(v, Verdict::Fixed | Verdict::Same);
+    let stalled = calls.stalled.filter(|_| passed);
     let (end, comparison) = match (incomplete.filter(|_| !decided), stalled) {
         // The end names the read where seeded replay stopped, so the output
         // can print the `--answer` command for it.
@@ -366,12 +363,8 @@ impl Run<'_> {
         let Some(Ok((schema, _))) = &self.seeded else {
             return;
         };
-        let pending = capture
-            .target
-            .effects
-            .iter()
-            .filter(|e| e.pending_ms.is_some());
-        let mut scripts = pending.filter_map(|e| schema.pending_lock(e.call.statement()?.1));
+        let mut scripts =
+            pending(capture).filter_map(|e| schema.pending_lock(e.call.statement()?.1));
         if let Some(script) = scripts.next() {
             match self.servers.hold(&self.database, &script) {
                 Ok(child) => self.held = Some(child),
@@ -471,19 +464,14 @@ impl Servers {
     /// once Postgres has granted them.
     fn hold(&self, database: &str, script: &str) -> Result<Child, CliError> {
         let mut command = Command::new(&self.sql_command[0]);
-        command
-            .args(&self.sql_command[1..])
-            .args(["-U", "reproit", "-d", database, "-X", "-q"]);
+        command.args(&self.sql_command[1..]);
+        command.args(["-U", "reproit", "-d", database, "-X", "-q"]);
         let io = |e: std::io::Error| CliError::io("psql", &e);
-        let mut child = (command.stdin(Stdio::piped()).stdout(Stdio::null()))
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(io)?;
+        command.stdin(Stdio::piped()).stdout(Stdio::null());
+        let mut child = command.stderr(Stdio::null()).spawn().map_err(io)?;
         // The open stdin keeps the session and its transaction.
-        let written = child
-            .stdin
-            .as_mut()
-            .map(|stdin| stdin.write_all(script.as_bytes()));
+        let stdin = child.stdin.as_mut();
+        let written = stdin.map(|stdin| stdin.write_all(script.as_bytes()));
         let granted = "SELECT count(*) FROM pg_locks WHERE locktype = 'relation' AND granted \
                        AND mode IN ('ExclusiveLock', 'AccessExclusiveLock') AND pid <> pg_backend_pid();";
         let started = Instant::now();
@@ -495,9 +483,8 @@ impl Servers {
         }
         let _ = child.kill();
         let _ = child.wait();
-        Err(CliError::Replay(
-            "the lock of the pending call was not granted".into(),
-        ))
+        let reason = "the lock of the pending call was not granted";
+        Err(CliError::Replay(reason.into()))
     }
 
     fn redis(&self, script: &str) -> Result<(), CliError> {
@@ -685,9 +672,8 @@ fn local(bin: &Path, redis_server: &Path, dir: TempDir) -> Result<Servers, CliEr
     let mut processes = vec![postgres.map_err(|e| CliError::Replay(format!("postgres: {e}")))?];
     let redis = redis.spawn().map(|redis| processes.push(redis));
     let mut stop_command = Command::new(bin.join("pg_ctl"));
-    stop_command
-        .args(["stop", "-m", "fast", "-w", "-D"])
-        .arg(&data);
+    stop_command.args(["stop", "-m", "fast", "-w", "-D"]);
+    stop_command.arg(&data);
     let psql = bin.join("psql");
     let servers = Servers {
         system: System::Postgres,
@@ -899,10 +885,9 @@ mod relay {
 
 /// The product name of a seeded SQL system, as a message names it.
 fn product(system: System) -> &'static str {
-    if system == System::Mysql {
-        "MySQL"
-    } else {
-        "Postgres"
+    match system {
+        System::Mysql => "MySQL",
+        _ => "Postgres",
     }
 }
 
