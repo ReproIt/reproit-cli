@@ -13,9 +13,7 @@
 
 use std::ops::Range;
 
-use super::{
-    CARD_DIGITS, DOT, DOUBLED, GROUPS, Run, SHAPED, dotted, is_exponent, is_word, separator,
-};
+use super::{CARD_DIGITS, DOT, GROUPS, Run, SHAPED, dotted, is_exponent, is_word, luhn, separator};
 
 /// Groups that most runs hold with no heap memory.
 const STACK_GROUPS: usize = 32;
@@ -29,7 +27,7 @@ struct Group {
     /// The digits, at most 255.
     len: u8,
     /// The Luhn sum when the last digit stays, and when it is doubled.
-    sums: [u32; 2],
+    sums: (u32, u32),
     /// Part of a decimal number, which only text refuses.
     decimal: bool,
 }
@@ -67,9 +65,8 @@ pub(super) fn find(
             true
         });
         cards.sort_by_key(|found| found.start);
-        cards
-            .into_iter()
-            .all(|found| each(groups[found.start].start..groups[found.end - 1].end))
+        let span = |found: Range<usize>| groups[found.start].start..groups[found.end - 1].end;
+        cards.into_iter().all(|found| each(span(found)))
     })
 }
 
@@ -100,17 +97,12 @@ fn with_groups(
             kind,
             ..Group::default()
         };
-        let mut sums = (0_u32, 0_u32);
         while let Some(&byte) = bytes.get(at).filter(|b| b.is_ascii_digit()) {
-            let digit = byte - b'0';
-            sums = (
-                sums.1 + u32::from(digit),
-                sums.0 + DOUBLED[usize::from(digit)],
-            );
+            group.sums = luhn(group.sums, byte - b'0');
             group.len = group.len.saturating_add(1);
             at += 1;
         }
-        (group.end, group.sums) = (at, [sums.0, sums.1]);
+        group.end = at;
         match stack.get_mut(count) {
             Some(slot) => *slot = group,
             None => heap.push(group),
@@ -195,7 +187,7 @@ fn window(bytes: &[u8], groups: &[Group], pass: Pass) -> Option<usize> {
         }
         // The earlier digits' places from the right move by this length.
         let flip = usize::from(group.len % 2);
-        sums = [sums[flip] + group.sums[0], sums[1 - flip] + group.sums[1]];
+        sums = [sums[flip] + group.sums.0, sums[1 - flip] + group.sums.1];
         if let Some(len) = lens.get_mut(index) {
             *len = group.len;
         }

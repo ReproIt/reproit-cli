@@ -26,9 +26,7 @@ pub(super) const MATCHES_PER_TEXT: usize = 256;
 const LOCAL_BYTES: usize = 64;
 const DOMAIN_BYTES: usize = 253;
 /// The last label of a file name, which `icon@2x.png` has.
-const FILE_EXTENSIONS: &[&str] = &[
-    "png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "js", "mjs", "css", "map", "json", "html",
-];
+const FILE_EXTENSIONS: &str = "png jpg jpeg gif svg webp ico js mjs css map json html";
 /// The domain of an email mask. `.invalid` is reserved, so no person has it.
 const MASK_DOMAIN: &str = "redacted.invalid";
 
@@ -59,7 +57,7 @@ pub fn find(text: &str) -> Vec<Found> {
     }
     let mut found = find_plain(bytes);
     if url_coded(bytes) {
-        let (decoded, starts) = url_decode(bytes, 0);
+        let (decoded, starts) = url_decode(bytes);
         for hit in find_plain(&decoded) {
             let span = starts[hit.span.start]..starts[hit.span.end];
             // A `+` decodes to a space, which hides the sign of an exponent.
@@ -106,27 +104,15 @@ fn disjoint(mut found: Vec<Found>) -> Vec<Found> {
 
 /// The decoded text of a URL-encoded value, with `+` as a space.
 pub fn url_text(raw: &str) -> String {
-    String::from_utf8_lossy(&url_decoded(raw.as_bytes(), 0)).into_owned()
+    String::from_utf8_lossy(&url_decoded(raw.as_bytes())).into_owned()
 }
 
 /// True when a journal record (JSON bytes) can hold what `find` finds in its
 /// strings, also after a JSON escape such as `\n` and URL-encoded. A false
 /// hit only costs a parse.
 pub fn has_any(bytes: &[u8]) -> bool {
-    if bytes.len() > RECORD_BYTES {
-        return true;
-    }
-    let any = |bytes: &[u8]| {
-        let mut any = card::has_card(bytes);
-        if !any {
-            scan(bytes, Mode::Loose, &mut |_| {
-                any = true;
-                false
-            });
-        }
-        any
-    };
-    any(bytes) || (url_coded(bytes) && any(&url_decoded(bytes, 0)))
+    let any = |bytes: &[u8]| card::has_card(bytes) || !scan(bytes, Mode::Loose, &mut |_| false);
+    bytes.len() > RECORD_BYTES || any(bytes) || (url_coded(bytes) && any(&url_decoded(bytes)))
 }
 
 /// The one form of a phone number (`+` and digits, a North American number
@@ -157,10 +143,11 @@ enum Mode {
     Loose,
 }
 
-/// Calls `each` with each match until it returns false.
-fn scan(bytes: &[u8], mode: Mode, each: &mut dyn FnMut(Found) -> bool) {
+/// Calls `each` with each match until it returns false. Returns false when
+/// `each` did.
+fn scan(bytes: &[u8], mode: Mode, each: &mut dyn FnMut(Found) -> bool) -> bool {
     if !may_match(bytes) {
-        return;
+        return true;
     }
     let (mut from, mut last_end) = (0, 0);
     while let Some(at) = candidate(bytes, from, mode) {
@@ -176,12 +163,13 @@ fn scan(bytes: &[u8], mode: Mode, each: &mut dyn FnMut(Found) -> bool) {
             Some(hit) => {
                 (from, last_end) = (hit.span.end, hit.span.end);
                 if !each(hit) {
-                    return;
+                    return false;
                 }
             }
             None => from = at + 1,
         }
     }
+    true
 }
 
 /// A condition that each match meets, found with vector search, so most
@@ -299,26 +287,21 @@ fn email(bytes: &[u8], at: usize, kind: Kind, mode: Mode) -> Option<Found> {
 /// Domains reserved for tests and examples (RFC 2606 and RFC 6761). The
 /// `keep` scan accepts an address there as test data. Redaction masks it,
 /// because tests and staging give such addresses to people (trial 20).
-pub const RESERVED_DOMAINS: &[&str] = &[
-    ".test",
-    ".example",
-    ".invalid",
-    ".localhost",
-    ".example.com",
-    ".example.net",
-    ".example.org",
-];
+const RESERVED_DOMAINS: &str = ".test .example .invalid .localhost .example.com .example.net \
+    .example.org";
 
 pub fn is_reserved_domain(domain: &str) -> bool {
     let domain = format!(".{}", domain.to_ascii_lowercase());
-    RESERVED_DOMAINS.iter().any(|end| domain.ends_with(end))
+    let reserved = |end: &str| domain.ends_with(end);
+    RESERVED_DOMAINS.split_whitespace().any(reserved)
 }
 
 fn valid_domain(domain: &str) -> bool {
     let Some((_, last)) = domain.rsplit_once('.') else {
         return false;
     };
-    let file = FILE_EXTENSIONS.iter().any(|e| e.eq_ignore_ascii_case(last));
+    let extension = |e: &str| e.eq_ignore_ascii_case(last);
+    let file = FILE_EXTENSIONS.split_whitespace().any(extension);
     let alphabetic = last.len() >= 2 && last.bytes().all(|b| b.is_ascii_alphabetic());
     alphabetic && !file && domain.split('.').all(|label| !label.is_empty())
 }
@@ -437,22 +420,22 @@ pub(crate) fn url_coded(bytes: &[u8]) -> bool {
 
 /// `raw` decoded, and for each decoded byte and the end, the offset in `raw`
 /// where its raw form starts.
-fn url_decode(raw: &[u8], plus_from: usize) -> (Vec<u8>, Vec<usize>) {
+fn url_decode(raw: &[u8]) -> (Vec<u8>, Vec<usize>) {
     let mut starts = Vec::with_capacity(raw.len() + 1);
-    let out = decode_each(raw, plus_from, |at| starts.push(at));
+    let out = decode_each(raw, |at| starts.push(at));
     starts.push(raw.len());
     (out, starts)
 }
 
 /// `raw` decoded without the offsets: the journal prefilter decodes most
 /// records with a database time (`+00:00`).
-fn url_decoded(raw: &[u8], plus_from: usize) -> Vec<u8> {
-    decode_each(raw, plus_from, |_| {})
+fn url_decoded(raw: &[u8]) -> Vec<u8> {
+    decode_each(raw, |_| {})
 }
 
-/// `raw` with percent escapes decoded and, from `plus_from` on, `+` as a
-/// space. Calls `start` with the offset in `raw` of each decoded byte.
-fn decode_each(raw: &[u8], plus_from: usize, mut start: impl FnMut(usize)) -> Vec<u8> {
+/// `raw` with percent escapes decoded and `+` as a space. Calls `start` with
+/// the offset in `raw` of each decoded byte.
+fn decode_each(raw: &[u8], mut start: impl FnMut(usize)) -> Vec<u8> {
     let hex = |b: u8| char::from(b).to_digit(16);
     let mut out = Vec::with_capacity(raw.len());
     let mut at = 0;
@@ -462,7 +445,7 @@ fn decode_each(raw: &[u8], plus_from: usize, mut start: impl FnMut(usize)) -> Ve
         let value = escape.and_then(|pair| Some(hex(pair[0])? * 16 + hex(pair[1])?));
         let (byte, len) = match (raw[at], value) {
             (_, Some(value)) => (u8::try_from(value).unwrap_or(b'%'), 3),
-            (b'+', None) if at >= plus_from => (b' ', 1),
+            (b'+', None) => (b' ', 1),
             (byte, None) => (byte, 1),
         };
         out.push(byte);

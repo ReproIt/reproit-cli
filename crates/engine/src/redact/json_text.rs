@@ -17,15 +17,13 @@ use serde_json::Value;
 use std::ops::Range;
 
 use super::defaults::stays_raw;
-use super::{Redactor, Secrets, each_leaf, is_card_value, is_masked, shape};
+use super::{Redactor, Secrets, each_text, is_card_value, is_masked, shape};
 
 impl Redactor {
     /// Applies the rules inside each string of `value` that is JSON text.
     pub(super) fn mask_json_texts(&self, value: &mut Value, secrets: &mut Secrets) {
-        each_leaf(value, &mut |leaf| {
-            if let Value::String(text) = leaf {
-                self.mask_json_text(text, secrets);
-            }
+        each_text(value, &mut |text| {
+            self.mask_json_text(text, secrets);
         });
     }
 
@@ -99,23 +97,18 @@ pub fn masked_text_matches(
     };
     let (recorded, live) = (recorded.as_bytes(), live.as_bytes());
     let (mut from, mut at) = (0, 0);
-    for Hidden {
-        start, end, value, ..
-    } in &masks
-    {
-        let same = &recorded[from..*start];
+    for hidden in &masks {
+        let same = &recorded[from..hidden.start];
         if !live.get(at..).is_some_and(|rest| rest.starts_with(same)) {
             return false;
         }
         let mut scanner = Scanner::new(live, Mode::Skip, at + same.len());
-        if scanner.value(0, false).is_err() {
+        let read = scanner.value(0, false).is_ok();
+        let now = || serde_json::from_slice::<Value>(&live[at + same.len()..scanner.at]);
+        if !read || !now().is_ok_and(|now| accept(&hidden.value, &now)) {
             return false;
         }
-        let now = serde_json::from_slice(&live[at + same.len()..scanner.at]);
-        if !now.is_ok_and(|now| accept(value, &now)) {
-            return false;
-        }
-        (from, at) = (*end, scanner.at);
+        (from, at) = (hidden.end, scanner.at);
     }
     !masks.is_empty() && live.get(at..) == Some(&recorded[from..])
 }
@@ -232,8 +225,8 @@ impl<'a> Scanner<'a> {
                 let mask = |value: Value| value.as_str().is_some_and(is_masked);
                 let plain = |value: Value| value.as_str().is_none_or(stays_raw);
                 let masked = match self.mode {
-                    Mode::Masks => self.decoded(start).is_some_and(mask),
-                    Mode::Defaults(_) => !self.decoded(start).is_none_or(plain),
+                    Mode::Masks => self.decoded(start..self.at).is_some_and(mask),
+                    Mode::Defaults(_) => !self.decoded(start..self.at).is_none_or(plain),
                     _ => false,
                 };
                 let secret = secret && matches!(self.mode, Mode::Rules(_));
@@ -261,7 +254,7 @@ impl<'a> Scanner<'a> {
             let key_start = self.at;
             (self.peek() == Some(b'"')).then_some(()).ok_or(Stop)?;
             self.string()?;
-            let key = self.decoded(key_start).ok_or(Stop)?;
+            let key = self.decoded(key_start..self.at).ok_or(Stop)?;
             let key = key.as_str().unwrap_or_default();
             self.space();
             self.eat(b':').then_some(()).ok_or(Stop)?;
@@ -323,10 +316,7 @@ impl<'a> Scanner<'a> {
     /// object holds a card (`holds_card`), and each bare name as a field
     /// when it holds a person. That read replaces what the first one hid.
     fn finish(&mut self, depth: usize, object: ObjectCard) -> Result<(), Stop> {
-        let value = |span: &std::ops::Range<usize>| {
-            let text = std::str::from_utf8(self.bytes.get(span.clone())?).ok()?;
-            serde_json::from_str::<Value>(text).ok()
-        };
+        let value = |span: &Range<usize>| self.decoded(span.clone());
         let scalars = || object.scalars.iter().filter_map(value);
         let expiry = object.again.iter().any(|(_, bare)| !bare);
         let card = expiry && (object.named || scalars().any(|v| is_card_value(&v)));
@@ -375,14 +365,14 @@ impl<'a> Scanner<'a> {
         if length == 0 { Err(Stop) } else { Ok(()) }
     }
 
-    /// The value that starts at `start` and ends here.
-    fn decoded(&self, start: usize) -> Option<Value> {
-        let text = std::str::from_utf8(self.bytes.get(start..self.at)?).ok()?;
+    /// The value at `span`.
+    fn decoded(&self, span: Range<usize>) -> Option<Value> {
+        let text = std::str::from_utf8(self.bytes.get(span)?).ok()?;
         serde_json::from_str(text).ok()
     }
 
     fn hide(&mut self, start: usize, field: bool) -> Result<(), Stop> {
-        let value = self.decoded(start).ok_or(Stop)?;
+        let value = self.decoded(start..self.at).ok_or(Stop)?;
         let end = self.at;
         self.hidden.push(Hidden {
             start,

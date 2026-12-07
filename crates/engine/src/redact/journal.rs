@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use super::mask::{MASK_HEX_CHARS, MASK_PREFIX};
 use super::scrub::{MIN_SCRUB_CHARS, input_parts, replace_all};
-use super::{Redactor, Secrets, each_leaf, header_secrets, is_masked, pii, scrub_value, shape};
+use super::{Redactor, Secrets, each_text, header_secrets, is_masked, pii, scrub_value, shape};
 use crate::journal::SUBJECT_BYTES;
 use crate::journal::{Record, input_of};
 
@@ -144,6 +144,7 @@ struct Known {
 /// `JOURNAL_SECRETS`. When full, the oldest secret from a request is
 /// forgotten first. Secrets from the environment go last, because the app
 /// reads them once and uses them for its whole life.
+#[derive(Default)]
 pub(super) struct Journaled {
     patterns: Patterns,
     secrets: HashMap<String, Known>,
@@ -185,9 +186,8 @@ impl Journaled {
         // `is_secret_name` reads it. `session` and `sid` alone are secret only
         // as a whole name, so `session:<id>` cache keys do not make every
         // request parse.
-        let forms = SECRET_WORDS
-            .iter()
-            .flat_map(|w| ["_", "-", ".", ""].map(|by| w.replace('_', by)));
+        let forms_of = |w: &&str| ["_", "-", ".", ""].map(|by| w.replace('_', by));
+        let forms = SECRET_WORDS.iter().flat_map(forms_of);
         for word in forms.chain(["\"session\"", "session=", "\"sid\"", "sid="].map(String::from)) {
             if word.len() >= 4 {
                 patterns.insert(word, Found::Name);
@@ -218,19 +218,14 @@ impl Journaled {
         }
         Journaled {
             patterns,
-            secrets: HashMap::new(),
-            order: VecDeque::new(),
             blind_fields: rules.fields.iter().any(|path| path.last_field().is_none()),
-            subjects: HashSet::new(),
-            subject_order: VecDeque::new(),
+            ..Journaled::default()
         }
     }
 
     pub(super) fn mask_known(&self, value: &mut Value) {
-        each_leaf(value, &mut |leaf| {
-            if let Value::String(text) = leaf
-                && let Some(known) = self.secrets.get(text.as_str())
-            {
+        each_text(value, &mut |text| {
+            if let Some(known) = self.secrets.get(text.as_str()) {
                 text.clone_from(&known.mask);
             }
         });
@@ -339,11 +334,7 @@ impl Journaled {
         let rules_hit = hits.iter().any(|hit| !matches!(hit.2, Found::Secret(_)));
         let recorder = rules_hit.then(|| shape::recorder_parts(json, database));
         let parts = recorder.unwrap_or_default();
-        let held = |at, len| {
-            parts
-                .iter()
-                .any(|part| part.contains(&at) && at + len <= part.end)
-        };
+        let held = |at, len| parts.iter().any(|p| p.contains(&at) && at + len <= p.end);
         let mut spans = Vec::new();
         for &(at, pattern, found) in hits {
             let rest = &json[at + pattern.len()..];

@@ -18,8 +18,8 @@ use serde_json::Value;
 
 use super::scrub::{Secrets, replace_all};
 use super::{
-    Redactor, TOKEN_PREFIXES, each_leaf, is_masked, is_secret, pii, secret_strings, shape,
-    url_password,
+    Redactor, char_kinds, each_leaf, each_text, is_masked, is_prefixed_token, is_secret, pii,
+    shape, url_password,
 };
 
 /// A longer line is replaced with a notice of its size: its scan would cost
@@ -27,8 +27,6 @@ use super::{
 const LINE_BYTES: usize = 4 * BODY_BYTES;
 /// A text with more than `MATCHES_PER_TEXT` matches gets more rounds.
 const PII_ROUNDS: usize = 16;
-/// The shortest token that a known prefix marks, as for environment values.
-const TOKEN_CHARS: usize = 16;
 /// The shortest token after `Bearer` or `Basic`.
 const SCHEME_TOKEN_CHARS: usize = 8;
 
@@ -49,10 +47,8 @@ impl Redactor {
                 "reproit: a log line of {bytes} bytes is over the mask limit\n"
             ));
         }
-        let journaled = self
-            .journaled
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lock = self.journaled.read();
+        let journaled = lock.unwrap_or_else(std::sync::PoisonError::into_inner);
         let (rule, known) = journaled.log_scan(line.as_bytes());
         drop(journaled);
         let words = !secret_words(line).is_empty();
@@ -62,17 +58,15 @@ impl Redactor {
         let body = line.trim_end_matches(['\r', '\n']);
         let plain = body.contains('\x1b').then(|| strip_ansi(body));
         let body = plain.as_deref().unwrap_or(body);
-        let object = serde_json::from_str::<Value>(body)
-            .ok()
-            .filter(Value::is_object);
-        let masked = if let Some(before) = object {
-            let mut after = before.clone();
-            self.mask_log_value(&mut after, known);
-            write_back(body, &before, &after)
-        } else {
-            let mut value = Value::String(body.to_owned());
-            self.mask_log_value(&mut value, known);
-            value.as_str().unwrap_or_default().to_owned()
+        // A line that is not a JSON object is one string, and stays one.
+        let parsed = serde_json::from_str::<Value>(body).ok();
+        let text = || Value::String(body.to_owned());
+        let before = parsed.filter(Value::is_object).unwrap_or_else(text);
+        let mut after = before.clone();
+        self.mask_log_value(&mut after, known);
+        let masked = match after.as_str() {
+            Some(text) => text.to_owned(),
+            None => write_back(body, &before, &after),
         };
         let end = &line[line.trim_end_matches(['\r', '\n']).len()..];
         (masked != body).then(|| format!("{masked}{end}"))
@@ -80,19 +74,8 @@ impl Redactor {
 
     fn mask_log_value(&self, value: &mut Value, known: Vec<(String, String)>) {
         let mut secrets = Secrets::default();
-        let mut named = |name: &str, found: &mut Value| self.mask_named(name, found, &mut secrets);
-        secret_strings(value, None, false, &mut named);
-        let mut subject = |found: &mut Value| {
-            each_leaf(found, &mut |leaf| self.mask_subject(leaf, &mut secrets));
-        };
-        for path in &self.fields.any_depth {
-            path.visit_mut(value, &mut subject);
-        }
-        each_leaf(value, &mut |leaf| {
-            if let Value::String(text) = leaf {
-                self.mask_log_text(text, &mut secrets);
-            }
-        });
+        self.mask_document(value, &mut secrets);
+        each_text(value, &mut |text| self.mask_log_text(text, &mut secrets));
         let mut pairs = secrets.into_scrub(self).everywhere;
         pairs.extend(known);
         pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
@@ -125,9 +108,7 @@ impl Redactor {
                 }
                 child => self.mask_card_numbers(child),
             }),
-            Value::Array(items) => items
-                .iter_mut()
-                .for_each(|item| self.mask_card_numbers(item)),
+            Value::Array(items) => items.iter_mut().for_each(|i| self.mask_card_numbers(i)),
             _ => {}
         }
     }
@@ -178,23 +159,17 @@ fn log_pairs(text: &str) -> Vec<(Range<usize>, Range<usize>)> {
     for at in memchr::memchr2_iter(b'=', b':', bytes) {
         let quoted = at > 0 && bytes[at - 1] == b'"';
         let name_end = at - usize::from(quoted);
-        let mut start = name_end;
-        while start > 0 && name_byte(bytes[start - 1]) {
-            start -= 1;
-        }
-        let mut from = at + 1;
-        while bytes[at] == b':' && bytes.get(from) == Some(&b' ') {
-            from += 1;
-        }
+        let before = bytes[..name_end].iter().rev();
+        let start = name_end - before.take_while(|b| name_byte(**b)).count();
+        let colon = bytes[at] == b':';
+        let spaces = bytes[at + 1..].iter().take_while(|&&b| colon && b == b' ');
+        let from = at + 1 + spaces.count();
         let value = if bytes.get(from) == Some(&b'"') {
             shape::string_end(bytes, from).map(|end| from + 1..end - 1)
         } else {
             let stop = |b: &u8| b.is_ascii_whitespace() || b",;&)}]\"".contains(b);
-            let len = bytes[from..]
-                .iter()
-                .position(stop)
-                .unwrap_or(bytes.len() - from);
-            Some(from..from + len)
+            let len = bytes[from..].iter().position(stop);
+            Some(from..len.map_or(bytes.len(), |len| from + len))
         };
         if let Some(value) = value.filter(|_| start < name_end) {
             pairs.push((start..name_end, value));
@@ -210,31 +185,11 @@ fn secret_words(text: &str) -> Vec<Range<usize>> {
     let mut found = Vec::new();
     let mut scheme = false;
     let token_char = |c: char| c.is_ascii_alphanumeric() || "_-.+/".contains(c);
-    // A token, not a word of prose (`basic settings`): two of lower case,
-    // upper case, and digits.
-    let mixed = |word: &str| {
-        let kinds = [
-            u8::is_ascii_lowercase,
-            u8::is_ascii_uppercase,
-            u8::is_ascii_digit,
-        ];
-        kinds
-            .iter()
-            .filter(|kind| word.bytes().any(|b| kind(&b)))
-            .count()
-            >= 2
-    };
-    for word in text
-        .split(|c: char| !token_char(c))
-        .filter(|w| !w.is_empty())
-    {
-        let long = word.len() >= TOKEN_CHARS;
-        let prefix = || {
-            TOKEN_PREFIXES
-                .split_whitespace()
-                .any(|t| word.starts_with(t))
-        };
-        if (scheme && word.len() >= SCHEME_TOKEN_CHARS && mixed(word)) || (long && prefix()) {
+    // A token, not a word of prose (`basic settings`).
+    let mixed = |word: &str| char_kinds(word) >= 2;
+    let words = text.split(|c: char| !token_char(c));
+    for word in words.filter(|w| !w.is_empty()) {
+        if (scheme && word.len() >= SCHEME_TOKEN_CHARS && mixed(word)) || is_prefixed_token(word) {
             found.push(at(word)..at(word) + word.len());
         }
         scheme = word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic");
@@ -306,10 +261,8 @@ fn strip_ansi(text: &str) -> String {
     while let Some(at) = rest.find("\x1b[") {
         out.push_str(&rest[..at]);
         let code = &rest[at + 2..];
-        let end = code
-            .find(|c: char| ('@'..='~').contains(&c))
-            .map_or(code.len(), |i| i + 1);
-        rest = &code[end..];
+        let end = code.find(|c: char| ('@'..='~').contains(&c));
+        rest = &code[end.map_or(code.len(), |i| i + 1)..];
     }
     out.push_str(rest);
     out

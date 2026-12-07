@@ -28,13 +28,12 @@ pub(crate) fn param_names(system: System, sql: &str) -> Vec<(usize, &str)> {
     let Some(tokens) = tokens(sql, system) else {
         return Vec::new();
     };
-    let mut names: Vec<(usize, &str)> = tokens
-        .windows(3)
-        .filter_map(|w| match w {
-            [Token::Word(name), Token::Punct(b'='), Token::Param(index)] => Some((*index, *name)),
-            _ => None,
-        })
-        .collect();
+    let mut names = Vec::new();
+    for window in tokens.windows(3) {
+        if let [Token::Word(name), Token::Punct(b'='), Token::Param(index)] = window {
+            names.push((*index, *name));
+        }
+    }
     names.extend(insert_names(&tokens).unwrap_or_default());
     names
 }
@@ -146,20 +145,9 @@ fn insert_names<'a>(tokens: &[Token<'a>]) -> Option<Vec<(usize, &'a str)>> {
 /// Words that make `filter` give up: a row could pass the filter without the
 /// equality, or come from another table. `BETWEEN` and `CASE` hold an `AND` or
 /// a `WHEN` that joins no terms.
-const NOT_CONJUNCTIVE: &[&str] = &[
-    "or",
-    "join",
-    "union",
-    "intersect",
-    "except",
-    "using",
-    "between",
-    "case",
-];
+const NOT_CONJUNCTIVE: &str = "or join union intersect except using between case";
 /// Words that end a `WHERE` condition.
-const CONDITION_END: &[&str] = &[
-    "group", "having", "window", "order", "limit", "offset", "fetch", "for",
-];
+const CONDITION_END: &str = "group having window order limit offset fetch for";
 
 /// The filter of a one-table `SELECT`: its table as written (`users` or
 /// `public.users`), and the `column = $n` terms that every returned row
@@ -186,7 +174,8 @@ pub(crate) fn filter(sql: &str) -> Option<Filter<'_>> {
     let mut end = start + 1;
     let mut depth = 0_usize;
     let is = |at: usize, word: &str| keyword(tokens.get(at), word);
-    while end < tokens.len() && !(depth == 0 && CONDITION_END.iter().any(|w| is(end, w))) {
+    let ends = |at: usize| CONDITION_END.split_whitespace().any(|w| is(at, w));
+    while end < tokens.len() && !(depth == 0 && ends(end)) {
         match tokens[end] {
             Token::Punct(b'(') => depth += 1,
             Token::Punct(b')') => depth = depth.checked_sub(1)?,
@@ -212,7 +201,7 @@ fn one_table_where(tokens: &[Token]) -> Option<(usize, usize)> {
     let is = |at: usize, word: &str| keyword(tokens.get(at), word);
     let count = |word: &str| (0..tokens.len()).filter(|&at| is(at, word)).count();
     (is(0, "select") && count("select") == 1 && count("where") == 1).then_some(())?;
-    let refused = |at: usize| NOT_CONJUNCTIVE.iter().any(|w| is(at, w));
+    let refused = |at: usize| NOT_CONJUNCTIVE.split_whitespace().any(|w| is(at, w));
     // `IS NOT NULL` is a plain term. Any other `NOT` can wrap a binding.
     let negates = |at: usize| is(at, "not") && !(at > 0 && is(at - 1, "is"));
     if (0..tokens.len()).any(|at| refused(at) || negates(at)) {
@@ -221,9 +210,8 @@ fn one_table_where(tokens: &[Token]) -> Option<(usize, usize)> {
     let from = (0..tokens.len()).find(|&at| is(at, "from"))?;
     let start = (from..tokens.len()).find(|&at| is(at, "where"))?;
     // One table, maybe with an alias: no comma, no subquery.
-    let one_table = tokens[from + 1..start]
-        .iter()
-        .all(|t| matches!(t, Token::Word(_) | Token::Punct(b'.')));
+    let part = |t: &Token| matches!(t, Token::Word(_) | Token::Punct(b'.'));
+    let one_table = tokens[from + 1..start].iter().all(part);
     (one_table && start > from + 1).then_some((from, start))
 }
 
