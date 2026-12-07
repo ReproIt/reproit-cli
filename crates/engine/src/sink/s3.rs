@@ -427,4 +427,37 @@ mod tests {
         );
         assert_eq!(theirs.requests("put "), Vec::<String>::new());
     }
+
+    /// Decision 242: a bucket with the rules of an older init, where the
+    /// subject index expired after 365 days, gets the new rules.
+    #[test]
+    fn the_rules_of_an_older_init_are_replaced() {
+        let rule = |dir: &str, days: u32| {
+            serde_json::json!({ "ID": format!("reproit-{dir}"), "Status": "Enabled",
+                "Filter": { "Prefix": format!("prefix/{dir}/") }, "Expiration": { "Days": days } })
+        };
+        let old = lifecycle_xml(
+            &serde_json::json!({ "Rules": [rule("captures", 30), rule("subjects", 365)] }),
+        );
+        let new = serde_json::json!({ "Rules": [rule("captures", 30), rule("subjects", 30)] });
+        let env = [
+            ("AWS_ACCESS_KEY_ID", "ENVKEY"),
+            ("AWS_SECRET_ACCESS_KEY", "s"),
+        ];
+        let bucket = stub::serve(move |line| {
+            (
+                200,
+                if line.starts_with("GET") {
+                    old.clone()
+                } else {
+                    String::new()
+                },
+            )
+        });
+        assert!(store(&bucket, &env).set_lifecycle(&new).unwrap());
+        let put = &bucket.requests("put /bucket?lifecycle")[0];
+        let subjects = "<id>reproit-subjects</id><filter><prefix>prefix/subjects/</prefix></filter>\
+                        <status>enabled</status><expiration><days>30</days>";
+        assert!(put.contains(subjects), "{put}");
+    }
 }

@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use reproit_record::config::{Sink, SinkLocation};
+use reproit_record::limits::INDEX_FOLDERS;
 use reqwest::{Method, StatusCode};
 use serde_json::Value;
 
@@ -233,19 +234,31 @@ impl Store {
         Ok(keys)
     }
 
-    /// Deletes at most `most` captures of a local store that were captured
-    /// before `cutoff_ms`, and returns how many. The app cannot open a sealed
-    /// capture, so the time comes from its ID (`Recorder::capture_id`). The
-    /// other kinds expire through their bucket rules (`reproit init`).
+    /// Deletes at most `most` captures and `subjects/` index objects of a local store from before
+    /// `cutoff_ms`, from their IDs (the app cannot open a capture), and removes empty subject
+    /// folders. Buckets expire through their `init` rules.
     pub fn delete_expired(&self, cutoff_ms: u64, most: usize) -> usize {
-        if !matches!(self, Store::Local(_)) {
+        let Store::Local(root) = self else {
             return 0;
+        };
+        let captured_ms = |key: &str| key.rsplit('/').next()?.split('-').nth(1)?.parse().ok();
+        let old = |key: &&String| captured_ms(key).is_some_and(|at: u64| at < cutoff_ms);
+        let folders = std::fs::read_dir(root.join("subjects")).into_iter();
+        let names = folders.flatten().flatten().take(INDEX_FOLDERS);
+        let subjects = names.filter_map(|e| Some(format!("subjects/{}/", e.file_name().to_str()?)));
+        let mut deleted = 0;
+        for dir in std::iter::once("captures/".to_owned()).chain(subjects) {
+            let keys = self.list(&dir).unwrap_or_default();
+            let expired = keys.iter().filter(old).take(most - deleted);
+            deleted += expired.filter(|key| self.delete(key).is_ok()).count();
+            if dir.starts_with("subjects/") {
+                let _ = std::fs::remove_dir(local_path(root, &dir));
+            }
+            if deleted == most {
+                break;
+            }
         }
-        let captured_ms = |key: &str| key.split('-').nth(1)?.parse::<u64>().ok();
-        let keys = self.list("captures/").unwrap_or_default();
-        let old = |key: &&String| captured_ms(key).is_some_and(|at| at < cutoff_ms);
-        let expired = keys.iter().filter(old).take(most);
-        expired.filter(|key| self.delete(key).is_ok()).count()
+        deleted
     }
 }
 
@@ -407,6 +420,37 @@ mod tests {
             store.list("captures/").unwrap(),
             [left[0], left[1], "captures/s-2000-3d.json"]
         );
+    }
+
+    /// Decision 242: the subject index of a `dir` sink expires with the
+    /// captures, and a subject folder with no index object left is removed.
+    #[test]
+    fn expired_subject_index_objects_go_with_the_captures() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::Local(dir.path().to_path_buf());
+        for key in [
+            "subjects/aa/f-999-0a",
+            "subjects/aa/f-2000-1b",
+            "subjects/bb/s-500-2c",
+        ] {
+            store.put(&format!("{key}.json"), b"").unwrap();
+        }
+        assert_eq!(store.delete_expired(1000, 10), 2);
+        assert_eq!(
+            store.list("subjects/aa/").unwrap(),
+            ["subjects/aa/f-2000-1b.json"]
+        );
+        assert!(
+            !dir.path().join("subjects/bb").exists(),
+            "an empty subject folder stays"
+        );
+        assert!(dir.path().join("subjects/aa").exists());
+        // The bound counts the captures and the index objects together.
+        store.put("captures/f-1-0a.json", b"{}").unwrap();
+        store.put("subjects/cc/f-1-0a.json", b"").unwrap();
+        assert_eq!(store.delete_expired(1000, 1), 1);
+        assert_eq!(store.delete_expired(1000, 1), 1);
+        assert_eq!(store.delete_expired(1000, 1), 0);
     }
 
     #[test]

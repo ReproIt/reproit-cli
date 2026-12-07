@@ -36,9 +36,11 @@ pub const JOURNAL_SECRETS: usize = 4_096;
 /// that it could not write (a full disk).
 pub const DISK_RETRY: Duration = Duration::from_secs(30);
 pub const RETENTION_DAYS: u32 = 30;
-/// Expired captures that the app deletes from a `dir` sink at one start.
+/// Expired captures and index objects that the app deletes from a `dir` sink at one start.
 pub const EXPIRED_CAPTURES: usize = 10_000;
-/// The largest `[sink] retention_days`. The subject index expires at this age.
+/// Subject folders of a `dir` sink that the app reads at one start.
+pub const INDEX_FOLDERS: usize = 100_000;
+/// The largest `[sink] retention_days`.
 pub const RETENTION_DAYS_MAX: u32 = 365;
 /// Subjects (masked identity values) of one capture. A capture with more is
 /// dropped, because `remove --subject` could not find it.
