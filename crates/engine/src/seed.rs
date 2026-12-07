@@ -30,6 +30,16 @@ pub use pending::{Holds, MYSQL_HELD, POSTGRES_HELD};
 pub use schema::{Column, SCHEMA_QUERY, Schema, Sequence, Table};
 use schema::{addresses, same_key, unique_keys};
 
+/// What an answer gives for a read where seeded replay stopped (decisions
+/// 178 and 268).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Unread {
+    /// Rows of a table.
+    Rows(Table),
+    /// Documents of a MongoDB collection, by database and collection.
+    Documents(String, String),
+}
+
 /// The state a capture read, in recorded order.
 #[derive(Clone, Debug, Default)]
 pub struct Recorded {

@@ -303,3 +303,55 @@ fn a_changed_join_is_incomplete() {
         "{reason}"
     );
 }
+
+/// Decision 268 (trial 26): a fix changed a read from a wrong field to
+/// `email`, and the capture read no document. The new read stops at the
+/// collection and takes documents as an answer. The answered documents are
+/// seeded, and the read is complete only when its result holds them.
+#[test]
+fn a_changed_read_takes_documents_as_an_answer() {
+    let mask = "redacted-0123456789abcdef0123456789abcdef@redacted.invalid";
+    let missed = find(json!({"emailAddress": mask}));
+    let ann = json!({"_id": {"$oid": "65a1b2c3d4e5f6a7b8c9d0e1"}, "email": mask});
+    let read = json!({"_id": 9, "email": "bob"});
+    let mut recorded = capture(vec![
+        (missed.clone(), batch(true, json!([]), 0)),
+        (find(json!({"_id": 9})), batch(true, json!([read]), 0)),
+    ]);
+    let fixed = find(json!({"email": mask}));
+    let found = |documents: Value| live(fixed.clone(), batch(true, documents, 0));
+    let stop = Documents::of(&recorded).incomplete(&[found(json!([ann]))], 0);
+    let stop = stop.unwrap().unrecorded.unwrap();
+    let unread = Some(Unread::Documents("shop".into(), "orders".into()));
+    assert_eq!((&stop.call, &stop.unread), (&fixed, &unread));
+    // A recorded read that changed takes no answer.
+    let again =
+        Documents::of(&recorded).incomplete(&[live(missed, batch(true, json!([ann]), 0))], 0);
+    assert!(again.unwrap().unrecorded.is_none());
+    // An answer never hides a recorded document, and names each `_id` once.
+    let answer = |documents: Value| json!({"ok": {"documents": documents}});
+    let hidden = answer_documents(&recorded, &fixed, &answer(json!([read])));
+    assert!(hidden.unwrap_err().contains("An answer never hides"));
+    assert!(answer_documents(&recorded, &fixed, &answer(json!([ann, ann]))).is_err());
+    let stored = answer_documents(&recorded, &fixed, &answer(json!([ann]))).unwrap();
+    let mut effect = Effect::new(2, fixed.clone(), stored);
+    effect.answered = true;
+    recorded.target.effects.push(effect);
+    let documents = Documents::of(&recorded);
+    let seeded =
+        format!(r#"{{\"_id\":{{\"$oid\":\"65a1b2c3d4e5f6a7b8c9d0e1\"}},\"email\":\"{mask}\"}}"#);
+    assert!(
+        documents.script().contains(&seeded),
+        "{}",
+        documents.script()
+    );
+    assert!(documents.incomplete(&[found(json!([ann]))], 0).is_none());
+    // A result without the answered document: the answer does not match the filter.
+    let missing = documents.incomplete(&[found(json!([]))], 0).unwrap();
+    assert!(
+        missing.reason.contains("lacks a document of its answer"),
+        "{}",
+        missing.reason
+    );
+    assert!(missing.unrecorded.is_none());
+}

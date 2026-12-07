@@ -7079,3 +7079,69 @@ for each.
       killed. The app with no response timeout gives `still_fails`. A fix
       that sets a 500 ms response timeout gives `fixed`, and `keep` and
       `check` pass.
+268. **A changed MongoDB read takes documents as an answer (trial 26).**
+    Adoption trial 26 (Express, a MongoDB replica set, Redis) planted a
+    query bug: the lookup by email filtered by `emailAddress`, so it missed.
+    The fix filtered by `email`. `reproit fix` gave `incomplete (seeded)`:
+    the captured miss read no document to seed, and the new filter is not
+    by `_id`. The output showed no way forward, and `keep` refused. In
+    trial 25 (Axum, MySQL) the same kind of changed SQL read printed the
+    `--answer` command, and the user got `fixed (seeded, 2 answered calls)`.
+    - **Root cause.** The SQL seed part stops at such a read with
+      `Divergence::at`, which carries the call and its table, so `Stop::of`
+      prints `answer it: reproit fix <id> --answer <call_key> <file>`. The
+      MongoDB seed part (`Documents::call_incomplete`) stopped with
+      `Divergence::text`, which carries no call. The answer model was SQL
+      only too: `Unrecorded` held a SQL `Table`, the answer check took only
+      `rows`, `Documents::of` skipped answered effects, and `fill` made
+      only seed rows. So the stop that the CLI printed came from the first
+      call that left the recording, with no table, and it said that a
+      database call takes rows only where seeded replay stops at a read.
+    - **The rule.** A new MongoDB `find`, or a new `aggregate` with only
+      `$match`, `$sort`, `$limit`, and `$skip`, that seeded replay cannot
+      prove stops at its collection and takes an answer, as a SQL read
+      does. The answer file is `{"ok": {"documents": [...]}}`: one or more
+      documents that the read returns, each with an `_id`, in the form that
+      the capture shows. A masked value stays masked, so the user copies
+      the masked filter value from the output. Seeded replay upserts the
+      documents by `_id` as read documents (a projected `find` gives
+      partial documents). The read is then proven only when its live
+      result holds each answered document: the seeded server, not the CLI,
+      checks that the answer matches the filter. Otherwise the read is
+      `incomplete`, and the detail says that the answer does not match the
+      filter.
+    - **Kept safety.** An answered `_id` of a document that the capture
+      read, made, or answered is refused, so an answer never hides a
+      recorded document. A recorded read that changed its result, a
+      `count`, a `distinct`, and a write take no answer, as before. An
+      answer is never served in strict replay (`Matcher::new`) and is not
+      in the proof input (decision 259), so the old code must still give
+      `still_fails` first. `keep` masks the answer as it masks the rest of
+      the check, so a raw value that a rule masks and that the response
+      shows is refused there, as for any answer.
+    - **Design.** `serve::Unrecorded` now holds `seed::Unread`: the rows of
+      a SQL table or the documents of a MongoDB collection. The answer
+      check of `reproit-record` takes `documents` for a MongoDB call, and
+      `seed::mongodb::answer_documents` checks the `_id` values.
+    - **Not chosen.** A check of the filter in the CLI: it needs a MongoDB
+      query engine, and the seeded server already is one. Answers for
+      `count` and `distinct`: their result is not documents.
+    - **Size.** Core 22,992 of 23,000 (+49). `seed mongodb` 996 of 1,000
+      (no change): the new code is paid for by shorter forms of the same
+      code in `seed/mongodb.rs` and `seeded/mongodb.rs`, with no change in
+      behavior or masking.
+    - **Tests.** `seed::mongodb::tests::a_changed_read_takes_documents_as_an_answer`
+      and `answer::tests::a_mongodb_answer_is_documents_with_an_id`.
+      `sdk-ts/test/mongodb.test.ts`: `mongodb: a changed read takes
+      documents as an answer` records the trial's miss with
+      `test/fixtures/lookup-mongo.ts`. The old code gives `still_fails`.
+      The fix gives `incomplete (seeded)` with the answer prompt. With the
+      answer it gives `fixed (seeded, 1 answered call)`, and `keep` and
+      `check` pass.
+    - **Checks** (Linux, the DGX, Node.js v24.11.1): fmt, clippy with
+      warnings as errors, 533 Rust tests of the record, engine, and CLI
+      crates passed, 0 failed. TS lint, typecheck, and the mongodb, seeded,
+      and proof tests: 29 of 29. The new test passed 6 of 7 runs. In one
+      early run the answered `fix` said that replay did not stop at the
+      call, right after two runs that stopped there. It did not come back in
+      6 runs and 8 more answered fixes, so its cause is not known.

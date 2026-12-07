@@ -248,7 +248,7 @@ mod tests {
         let unrecorded = Unrecorded {
             operation: OperationId::startup(),
             call,
-            table: None,
+            unread: None,
         };
         let (reason, unrecorded) = ("changed".into(), Some(unrecorded));
         ReplayEnd::Diverged(Divergence { reason, unrecorded })

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value};
 
 use super::{
-    Plan, Schema, Table, addresses, items, key_text, keys, ok_of, origin_tables, reach,
+    Plan, Schema, Table, Unread, addresses, items, key_text, keys, ok_of, origin_tables, reach,
     result_rows, sql_of, unique_keys, words,
 };
 use crate::serve::{Divergence, SeededCall};
@@ -87,7 +87,7 @@ impl Plan {
                  (no parameter is the key of a seeded row)"
             );
             let (operation, call) = (&seeded.operation_id, &seeded.call);
-            let table = Some(definition.clone());
+            let table = Some(Unread::Rows(definition.clone()));
             return Some(Divergence::at(reason, operation, call, table));
         }
         self.defaulted(schema, seeded, &summary)

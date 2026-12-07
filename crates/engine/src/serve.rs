@@ -25,7 +25,7 @@ pub use std::os::unix::net::{UnixListener, UnixStream};
 pub use uds_windows::{UnixListener, UnixStream};
 
 use crate::matcher::Matcher;
-use crate::seed::Table;
+use crate::seed::Unread;
 
 pub const ENV_MODE: &str = "REPROIT_MODE";
 pub const ENV_SOCKET: &str = "REPROIT_REPLAY_SOCKET";
@@ -228,9 +228,9 @@ pub struct SeededCalls {
 pub struct Unrecorded {
     pub operation: OperationId,
     pub call: Call,
-    /// Seeded replay: the table whose rows the read can address and the
-    /// capture never read. An answer gives rows of it (decision 178).
-    pub table: Option<Table>,
+    /// Seeded replay: the table or collection that the read can address
+    /// where the capture never read. An answer gives its rows or documents.
+    pub unread: Option<Unread>,
 }
 
 /// Why replay stopped. `unrecorded` is the call when one had no recording,
@@ -251,12 +251,17 @@ impl Divergence {
     }
 
     /// A divergence at `call` of `operation`, which had no recording.
-    pub fn at(reason: String, operation: &OperationId, call: &Call, table: Option<Table>) -> Self {
+    pub fn at(
+        reason: String,
+        operation: &OperationId,
+        call: &Call,
+        unread: Option<Unread>,
+    ) -> Self {
         let (operation, call) = (operation.clone(), call.clone());
         let unrecorded = Some(Unrecorded {
             operation,
             call,
-            table,
+            unread,
         });
         Divergence { reason, unrecorded }
     }

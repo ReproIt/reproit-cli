@@ -547,7 +547,7 @@ mod tests {
             unrecorded: Some(Unrecorded {
                 operation: reproit_record::OperationId::try_from(id.to_owned()).unwrap(),
                 call: reproit_record::Call::Env { name: name.into() },
-                table: None,
+                unread: None,
             }),
         };
         let target = ReplayEnd::Diverged(at("h1", "TARGET"));
