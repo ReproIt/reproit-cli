@@ -35,11 +35,8 @@ pub fn draws(
             if let (EffectKind::Random, Some(Ok(old))) = (recorded.kind(), ok.map(hex::decode)) {
                 let mut new = vec![0; old.len()];
                 fill(&mut new)?;
-                draws.push(Draw {
-                    at: (operation, effect),
-                    old,
-                    new,
-                });
+                let at = (operation, effect);
+                draws.push(Draw { at, old, new });
             }
         }
     }
@@ -137,9 +134,7 @@ pub fn fresh(
             }
         },
     );
-    if let Some(error) = failure {
-        return Err(error);
-    }
+    failure.map_or(Ok(()), Err)?;
     let operations: Vec<_> = capture.operations().collect();
     let lines = matter.iter().map(|Draw { at: (op, at), .. }| {
         let (name, effect) = (&operations[*op].name, &operations[*op].effects[*at]);

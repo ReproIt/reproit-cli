@@ -354,9 +354,7 @@ fn findings(capture: &Capture) -> Result<Vec<String>, CliError> {
 fn app_data(mut capture: Value) -> Value {
     fn strip(value: &mut Value, keys: &[&str]) {
         if let Some(map) = value.as_object_mut() {
-            for key in keys {
-                map.remove(*key);
-            }
+            map.retain(|key, _| !keys.contains(&key.as_str()));
         }
     }
     let recorder_keys = ["id", "captured_at_ms", "subjects", "mask_key", "crash"];

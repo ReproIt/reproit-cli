@@ -218,10 +218,8 @@ fn in_range(version: &str, tested: &Tested) -> bool {
         [0, minor, _] => [0, minor, 0],
         [major, ..] => [major, 0, 0],
     };
-    match (parse(version), parse(&tested.oldest), parse(&tested.newest)) {
-        (Some(v), Some(oldest), Some(newest)) => oldest <= v && line(v) <= line(newest),
-        _ => false,
-    }
+    let parsed = (parse(version), parse(&tested.oldest), parse(&tested.newest));
+    matches!(parsed, (Some(v), Some(old), Some(new)) if old <= v && line(v) <= line(new))
 }
 
 /// Runs the four sink steps against `[sink]`, or the local store when there
