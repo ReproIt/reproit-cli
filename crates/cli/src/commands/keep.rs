@@ -199,17 +199,16 @@ fn redacted(
     let Some(masked) = redact_stored(capture, redactor) else {
         return Ok(capture.clone());
     };
-    match verdict_of(&masked)? {
-        verdict if verdict == holds => Ok(masked),
-        verdict => Err(CliError::capture(
-            &capture.id,
-            format!(
-                "not kept: with the [redact] rules of reproit.toml, replay gives {verdict}, \
-                 not {holds}. A value that the rules mask now changes the verdict, and a kept \
-                 check must not hold it in clear. Record the request again under these rules"
-            ),
-        )),
+    let verdict = verdict_of(&masked)?;
+    if verdict == holds {
+        return Ok(masked);
     }
+    let reason = format!(
+        "not kept: with the [redact] rules of reproit.toml, replay gives {verdict}, not {holds}. \
+         A value that the rules mask now changes the verdict, and a kept check must not hold \
+         it in clear. Record the request again under these rules"
+    );
+    Err(CliError::capture(&capture.id, reason))
 }
 
 /// `capture` as `redactor` masks it, or `None` when nothing changes. The key

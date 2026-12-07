@@ -277,10 +277,8 @@ fn rotate_key(dir: &Path, keys: &Path, json: bool) -> Result<ExitCode, CliError>
             key_file::note(&file)
         );
         if let Some(mask) = &mask {
-            println!(
-                "The mask key does not change. Its file moved to:\n{}",
-                mask.display()
-            );
+            let mask = mask.display();
+            println!("The mask key does not change. Its file moved to:\n{mask}");
         }
     }))
 }
