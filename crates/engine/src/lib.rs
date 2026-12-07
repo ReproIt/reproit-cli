@@ -120,9 +120,7 @@ pub(crate) mod test_support {
         recorder: &crate::buffer::Recorder,
     ) -> Vec<Capture> {
         let how = (source, peak_bytes, reported);
-        let assemble = |startup, earlier, target, incomplete| {
-            recorder.assemble(startup, earlier, target, incomplete)
-        };
-        crate::journal::crash_captures_with(recovered, how, &assemble, &mut |_| true)
+        let id = |label| recorder.capture_id(label);
+        crate::journal::crash_captures_with(recovered, how, &id, &mut |_| true)
     }
 }

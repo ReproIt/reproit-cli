@@ -327,7 +327,7 @@ fn capture_of(json: &str) -> Result<()> {
         .map(|finished| operation_of(finished, &[], &[]))
         .collect::<Result<Vec<_>>>()?;
     let target = operation_of(captured.target, &[], &[])?;
-    recorder.capture(startup, earlier, target, incomplete);
+    recorder.capture((startup, earlier, target, incomplete));
     Ok(())
 }
 
@@ -570,7 +570,7 @@ pub fn stats() -> String {
     match recorder() {
         Some(recorder) => json!({
             "captures": recorder.captures(),
-            "uploaded": recorder.uploaded(),
+            "uploaded": recorder.uploader().uploaded(),
             "dropped": recorder.dropped(),
             "spooled": recorder.uploader().spooled(),
         })

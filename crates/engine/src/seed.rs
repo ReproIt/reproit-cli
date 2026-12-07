@@ -235,9 +235,8 @@ fn sql_of(call: &Call, system: System) -> Option<(Cow<'_, str>, &[Value])> {
 fn ok_of<'a>(call: &Call, result: &'a Value) -> Cow<'a, Value> {
     let ok = result.get("ok").unwrap_or(&Value::Null);
     let mysql = call.statement().filter(|s| s.0 == System::Mysql);
-    mysql.map_or(Cow::Borrowed(ok), |(_, sql, _)| {
-        mysql::with_origins(sql, ok)
-    })
+    let borrowed = Cow::Borrowed(ok);
+    mysql.map_or(borrowed, |(_, sql, _)| mysql::with_origins(sql, ok))
 }
 
 fn items(value: &Value) -> &[Value] {

@@ -132,15 +132,13 @@ impl<R: Borrow<Recorder>> CrashReporter<R> {
 
     /// The captures that the crash limit admits. `held` counts the others.
     fn captures(&self, recovered: Recovered, how: HowEnded<'_>, held: &mut usize) -> Vec<Capture> {
-        let assemble = |startup, earlier, target, incomplete| {
-            (self.recorder.borrow()).assemble(startup, earlier, target, incomplete)
-        };
+        let id = |label| self.recorder.borrow().capture_id(label);
         let mut admit = |error: &ErrorIdentity| {
             let admitted = self.admit(&error.key());
             *held += usize::from(!admitted);
             admitted
         };
-        crash_captures_with(recovered, how, &assemble, &mut admit)
+        crash_captures_with(recovered, how, &id, &mut admit)
     }
 
     fn admit(&self, group: &str) -> bool {
@@ -186,8 +184,7 @@ impl Recorder {
             .ok()
         };
         let thread = std::thread::Builder::new().name("reproit-memory".into());
-        (thread.spawn(watch))
-            .map_err(|_| eprintln!("reproit: memory pressure reports are off: no thread"))
-            .ok()
+        let no_thread = |_| eprintln!("reproit: memory pressure reports are off: no thread");
+        thread.spawn(watch).map_err(no_thread).ok()
     }
 }
