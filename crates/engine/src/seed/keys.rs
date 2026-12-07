@@ -46,9 +46,7 @@ pub(super) fn bound(sql: &str, params: &[Value]) -> Row {
 /// an equal key is the same value. Postgres folds an unquoted name to
 /// lowercase, so a bound name also matches its lowercase form.
 pub(super) fn with_bound(table: Option<&Table>, mut row: Row, bound: &Row) -> Row {
-    let Some(table) = table else {
-        return row;
-    };
+    let Some(table) = table else { return row };
     let keys = unique_keys(table);
     let columns: Vec<&String> = keys.iter().flat_map(|key| key.iter()).collect();
     for (name, value) in bound {
