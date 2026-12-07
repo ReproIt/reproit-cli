@@ -345,9 +345,8 @@ impl Call {
                 });
                 let (origin, path) = url.split_at(host_end);
                 let digit = |part: &str| part.bytes().any(|b| b.is_ascii_digit());
-                let parts: Vec<&str> = (path.split('/'))
-                    .map(|part| if digit(part) { "*" } else { part })
-                    .collect();
+                let masked = |part| if digit(part) { "*" } else { part };
+                let parts: Vec<&str> = path.split('/').map(masked).collect();
                 let method = method.to_ascii_uppercase();
                 format!("http {method} {origin}{}", parts.join("/"))
             }

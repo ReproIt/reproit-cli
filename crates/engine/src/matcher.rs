@@ -82,10 +82,8 @@ impl Matcher {
                 slot.used = true;
                 // A call pending at the crash never answers (decision 240).
                 let pending = slot.effect.pending_ms.map(|_| json!({"pending": true}));
-                Ok((
-                    slot.effect.seq,
-                    pending.unwrap_or_else(|| slot.effect.result.clone()),
-                ))
+                let result = pending.unwrap_or_else(|| slot.effect.result.clone());
+                Ok((slot.effect.seq, result))
             }
             // A timer is recorded when it fires. A timer with no recording was
             // cleared before it fired, so in replay it never fires. In the
@@ -157,8 +155,7 @@ fn masked_match(recorded: &Effect, live: &Call) -> bool {
         let adopted: Vec<Option<Value>> = pairs.map(|(m, v)| with_recorded_masks(m, v)).collect();
         adopted.iter().any(Option::is_some).then(|| {
             let each = adopted.into_iter().zip(values);
-            each.map(|(a, v)| a.unwrap_or_else(|| v.clone()))
-                .collect::<Vec<_>>()
+            each.map(|(a, v)| a.unwrap_or_else(|| v.clone())).collect()
         })
     };
     let mut rebuilt = live.clone();
@@ -174,9 +171,8 @@ fn masked_match(recorded: &Effect, live: &Call) -> bool {
             let values = live.statement().map(|(_, _, values)| values);
             let params = masks.zip(values).and_then(|(m, v)| list(m, v));
             let sql = adopt_sql(stored, rebuilt);
-            (params.zip(rebuilt.params_mut()))
-                .map(|(params, old)| *old = params)
-                .or(sql)
+            let params = params.zip(rebuilt.params_mut()).map(|(p, old)| *old = p);
+            params.or(sql)
         }
     };
     adopted.is_some() && rebuilt.key() == recorded.call_key

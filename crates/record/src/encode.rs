@@ -39,10 +39,8 @@ pub fn canonical_json(value: &Value) -> String {
         Value::Object(map) => {
             let mut entries: Vec<(&String, &Value)> = map.iter().collect();
             entries.sort_by(|left, right| left.0.cmp(right.0));
-            let fields: Vec<String> = entries
-                .into_iter()
-                .map(|(key, item)| format!("{}:{}", scalar_json(key), canonical_json(item)))
-                .collect();
+            let field = |(key, item)| format!("{}:{}", scalar_json(key), canonical_json(item));
+            let fields: Vec<String> = entries.into_iter().map(field).collect();
             format!("{{{}}}", fields.join(","))
         }
         Value::Array(items) => {
@@ -299,7 +297,7 @@ pub(crate) mod tests {
         let bytes = encode_capture(&sample_capture()).unwrap();
         let value: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(value["format"], json!(1));
-        assert_eq!(decode_capture(&bytes).unwrap().format.get(), FORMAT);
+        assert_eq!(u32::from(decode_capture(&bytes).unwrap().format), FORMAT);
     }
 
     #[test]

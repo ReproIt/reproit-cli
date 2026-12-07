@@ -42,10 +42,6 @@ pub struct Format(u32);
 
 impl Format {
     pub const CURRENT: Format = Format(FORMAT);
-
-    pub fn get(self) -> u32 {
-        self.0
-    }
 }
 
 impl TryFrom<u32> for Format {
@@ -206,11 +202,8 @@ impl Capture {
     /// The longest time that a call of the target had waited for its result
     /// when the process crashed. Replay ends as the crash after it (decision 240).
     pub fn pending_wait_ms(&self) -> Option<u64> {
-        self.target
-            .effects
-            .iter()
-            .filter_map(|e| e.pending_ms)
-            .max()
+        let pending = self.target.effects.iter().filter_map(|e| e.pending_ms);
+        pending.max()
     }
 }
 
