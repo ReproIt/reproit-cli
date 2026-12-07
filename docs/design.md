@@ -1242,8 +1242,9 @@ None needs privileges. If the sandbox cannot start, the command fails.
   spent, so a timeout fires and a retry loop ends.
 - A hook ends a pending call with the client's own timeout and error, as
   the driver does: `pg` `query_timeout`, `mysql2` `timeout`, ioredis
-  `commandTimeout`, the node-redis command `timeout`, a `fetch` signal, and
-  the `http.request` timeout. A fix that changes the call runs seeded
+  `commandTimeout`, the node-redis command `timeout`, the Rust `redis`
+  response timeout (decision 265), a `fetch` signal, and the `http.request`
+  timeout. A fix that changes the call runs seeded
   replay.
 - A fix runs past the crash, where nothing was recorded. In the target of a
   crash, a new clock read repeats the latest recorded value of that clock in

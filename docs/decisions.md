@@ -6419,9 +6419,8 @@ for each.
       never ended. The TypeScript hooks now end a pending command with the
       client's own timer and error, as `pg` and `mysql2` do: ioredis
       `commandTimeout` (`Command timed out`) and the node-redis command
-      `timeout` (`TimeoutError`). The Rust `redis` hook has no such timer
-      yet, so a Rust fix that adds only a client timeout to a pending
-      Redis call gives `still_fails`.
+      `timeout` (`TimeoutError`). The Rust `redis` hook does the same with
+      the response timeout of its connection (decision 265).
     - **A read that a MySQL timeout ended.** As for `55P03` and `57014` in
       Postgres, a changed read that ended with MySQL error 1205 (lock wait
       timeout) or 3024 (`max_execution_time`) read no row, so it is not
@@ -7048,3 +7047,35 @@ for each.
       key (decision 250).
     - Adoption trials 24 to 26 run on this build with `codex exec`, as in
       decision 248.
+265. **The Rust `redis` hook ends a pending command with its response
+    timeout.** Decision 253 gave the TypeScript Redis hooks the client's own
+    timer in strict replay. The Rust hook had none, so a Rust fix that
+    added only a client timeout to a Redis command pending at the crash
+    gave `still_fails`, not `fixed`.
+    - **The rule.** Each hooked connection keeps the response timeout of
+      the `redis::AsyncConnectionConfig` that made it:
+      `get_multiplexed_async_connection_with_config`,
+      `connection_with_timeout`, or the `redis` default of 500 ms for
+      `connection` and `get_multiplexed_async_connection`. In strict
+      replay a command pending at the crash starts the hooked timer with
+      that delay. The CLI fires it when it ends before the crash (decision
+      240), and the command then fails with the error of `redis` for a
+      response timeout (`timed out`). Else it never fires, and the command
+      waits as before. A connection with no response timeout starts no
+      timer. Seeded replay runs the command live, and the `redis` client
+      ends it with its own timer.
+    - **The timeout.** `redis` keeps the field private and has no getter,
+      so the hook reads it from the `Debug` form of the config. A form that
+      does not parse gives no timer, so a changed form gives `still_fails`
+      and never a false `fixed`. A unit test reads each unit of
+      `Duration` from a real config, so a change in `redis` fails it.
+    - **The SDK core.** `mode::effect_until` is `effect` with a future that
+      ends a pending call in strict replay. `effect` passes a future that
+      never ends, so the other hooks do not change.
+    - **Not hooked.** The hook does not wrap `ConnectionManager`, so
+      `ConnectionManagerConfig::set_response_timeout` needs no change here.
+    - **Test.** `crates/sdk/tests/crash_pending.rs`: a Redis server that
+      answers each command but a `GET`, so the `GET` waits, and the app is
+      killed. The app with no response timeout gives `still_fails`. A fix
+      that sets a 500 ms response timeout gives `fixed`, and `keep` and
+      `check` pass.

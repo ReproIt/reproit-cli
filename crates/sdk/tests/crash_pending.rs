@@ -8,6 +8,9 @@
 //! process is killed. Seeded replay holds the insert on a lock of its own, so
 //! `fix --seeded` gives `still_fails (seeded)` for the app that still waits,
 //! and a fix that sets `lock_wait_timeout` gives `fixed (seeded)`.
+//! Decision 265: a Redis `GET` waits for a server that never answers it, and
+//! the process is killed. `fix` gives `still_fails` for the app with no
+//! response timeout, and `fixed` for a fix that sets one.
 //! The email in the path and in the query parameter is in no journal record,
 //! no capture, and no output of `bugs`, `fix`, `keep`, or `check`, also when
 //! a capture holds it raw and replay stops at a call that sends it.
@@ -25,7 +28,7 @@
 //! Docker (`mysql:8.4`).
 
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -161,6 +164,35 @@ async fn mysql_router(url: &str) -> Router {
         .with_state(pool)
 }
 
+/// Reads a key. The fix in `fixed` sets a response timeout on the
+/// connection, so a Redis that never answers gives 423.
+async fn cached(
+    axum::extract::State(mut redis): axum::extract::State<reproit::redis::Connection>,
+    Segment(key): Segment<String>,
+) -> (StatusCode, String) {
+    let mut get = reproit::redis::cmd("GET");
+    match get.arg(key).query::<Option<String>>(&mut redis).await {
+        Ok(value) => (StatusCode::OK, value.unwrap_or_default()),
+        Err(error) => (BUSY.0, error.to_string()),
+    }
+}
+
+async fn redis_router(url: &str) -> Router {
+    let client = reproit::redis::Client::open(url).unwrap();
+    let connection = if Path::new("fixed").exists() {
+        let config = redis::AsyncConnectionConfig::new();
+        let config = config.set_response_timeout(Some(Duration::from_millis(500)));
+        client
+            .get_multiplexed_async_connection_with_config(&config)
+            .await
+    } else {
+        client.connection_with_timeout(None).await
+    };
+    Router::new()
+        .route("/cache/{key}", get(cached))
+        .with_state(connection.unwrap())
+}
+
 #[test]
 #[ignore = "the app process of the crash test"]
 fn app() {
@@ -177,9 +209,13 @@ fn app() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let router = match reproit::env::var("MYSQL_URL") {
-            Ok(url) => mysql_router(&url).await,
-            Err(_) => postgres_router().await,
+        let router = match (
+            reproit::env::var("MYSQL_URL"),
+            reproit::env::var("REDIS_URL"),
+        ) {
+            (Ok(url), _) => mysql_router(&url).await,
+            (_, Ok(url)) => redis_router(&url).await,
+            _ => postgres_router().await,
         };
         let router = router
             .route("/health", get(health))
@@ -783,4 +819,91 @@ fn a_mysql_insert_pending_at_a_kill_is_held_in_seeded_replay_and_a_lock_timeout_
         let (checked, out) = reproit(dir, args);
         assert!(checked, "{out}");
     }
+}
+
+/// A Redis server that answers each command with `+OK` but never answers a
+/// `GET`, as a Redis that stops answering does. It sends on `got` for each
+/// `GET`.
+fn silent_redis(got: std::sync::mpsc::Sender<()>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("redis://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let got = got.clone();
+            std::thread::spawn(move || serve_silent(stream, &got));
+        }
+    });
+    url
+}
+
+fn serve_silent(stream: TcpStream, got: &std::sync::mpsc::Sender<()>) {
+    let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+    let mut writer = stream;
+    while let Some(name) = read_command(&mut reader) {
+        if name.eq_ignore_ascii_case("GET") {
+            let _ = got.send(());
+        } else if writer.write_all(b"+OK\r\n").is_err() {
+            return;
+        }
+    }
+}
+
+/// The name of the next RESP command: `*n`, then n bulk strings.
+fn read_command(reader: &mut impl BufRead) -> Option<String> {
+    let mut line = String::new();
+    reader.read_line(&mut line).ok().filter(|read| *read > 0)?;
+    let count: usize = line.trim().strip_prefix('*')?.parse().ok()?;
+    let mut name = None;
+    for _ in 0..count {
+        line.clear();
+        reader.read_line(&mut line).ok()?;
+        let length: usize = line.trim().strip_prefix('$')?.parse().ok()?;
+        let mut data = vec![0; length.checked_add(2)?];
+        reader.read_exact(&mut data).ok()?;
+        name.get_or_insert_with(|| String::from_utf8_lossy(&data[..length]).into_owned());
+    }
+    name
+}
+
+#[test]
+fn a_redis_command_pending_at_a_kill_ends_with_the_response_timeout_of_a_fix() {
+    let (got, gets) = std::sync::mpsc::channel();
+    let url = silent_redis(got);
+    let project = project();
+    let dir = project.path();
+    let port = free_port();
+    let mut app = start_app(dir, ("REDIS_URL", &url), port, JOURNAL_KEY);
+    assert!(fetch(port, "/health").contains("ok"));
+    let _waiting = send(port, "/cache/greeting");
+    gets.recv_timeout(DEADLINE)
+        .expect("the GET never reached Redis");
+    std::thread::sleep(Duration::from_millis(1_500));
+    app.0.kill().unwrap();
+    app.0.wait().unwrap();
+    let journal = journal_text(dir);
+    assert!(journal.contains(r#""t":"pending""#), "{journal}");
+    let _next = start_app(dir, ("REDIS_URL", &url), free_port(), JOURNAL_KEY);
+    let deadline = Instant::now() + DEADLINE;
+    let crash = loop {
+        if let Some(crash) = captures(dir).into_iter().find(|c| c.crash.is_some()) {
+            break crash;
+        }
+        assert!(Instant::now() < deadline, "no crash capture");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let (call, waited) = pending(&crash);
+    assert!(waited >= 1_000, "pending for {waited} ms: {call:?}");
+    let get = reproit_record::Call::Cache {
+        command: "GET".into(),
+        args: vec![serde_json::json!("greeting")],
+    };
+    assert_eq!(call, &get);
+    let id = crash.id.to_string();
+    // With no response timeout the GET waits until the crash.
+    assert_eq!(
+        verdict(dir, &["--json", "fix", &id, "--no-sandbox"]),
+        "still_fails"
+    );
+    // The 500 ms timeout of the fix ends before the crash: `fixed`.
+    fix_keep_check(dir, &id);
 }
