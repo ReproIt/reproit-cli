@@ -57,18 +57,16 @@ impl Opener {
 
     /// Opens `sealed` with the first key that matches it.
     pub fn open(&self, sealed: &[u8]) -> Result<Vec<u8>, SinkError> {
-        let mut opened = Err(age::DecryptError::NoMatchingKeys);
+        let mut error = age::DecryptError::NoMatchingKeys;
         for key in &self.0 {
-            opened = age::decrypt(key, sealed);
-            if opened.is_ok() {
-                break;
+            match age::decrypt(key, sealed) {
+                Ok(plain) => return Ok(plain),
+                Err(last) => error = last,
             }
         }
-        opened.map_err(|error| {
-            SinkError::Failed(format!(
-                "cannot open it with {PRIVATE_KEY} ({error}). The key must match {PUBLIC_KEY}"
-            ))
-        })
+        Err(SinkError::Failed(format!(
+            "cannot open it with {PRIVATE_KEY} ({error}). The key must match {PUBLIC_KEY}"
+        )))
     }
 }
 
