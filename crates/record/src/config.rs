@@ -2,7 +2,9 @@
 //! compare, redaction, and check rules. The CLI and the SDKs read the same
 //! file through this one parser.
 
-use serde::{Deserialize, Serialize};
+use std::io;
+
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::limits::{
@@ -12,7 +14,7 @@ use crate::outcome::Verdict;
 
 pub const FILE_NAME: &str = "reproit.toml";
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub app: App,
@@ -31,7 +33,7 @@ pub struct Config {
     pub record: RecordRules,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RecordRules {
     pub sample: SampleRate,
@@ -39,8 +41,8 @@ pub struct RecordRules {
 
 /// The part (0.0 to 1.0) of inbound requests that record in full. A request
 /// outside it runs as in `off` mode, but a failure in it is still captured.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(try_from = "f64", into = "f64")]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "f64")]
 pub struct SampleRate(f64);
 
 impl SampleRate {
@@ -81,15 +83,9 @@ impl TryFrom<f64> for SampleRate {
     }
 }
 
-impl From<SampleRate> for f64 {
-    fn from(value: SampleRate) -> f64 {
-        value.0
-    }
-}
-
 /// `[seeded]`: the local servers for seeded replay when there is no Docker
 /// or Podman, and a schema command for apps that do not migrate at startup.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Seeded {
     /// The directory with the Postgres `initdb`, `postgres`, and `psql`.
@@ -107,7 +103,7 @@ pub struct Seeded {
 
 /// `[capture]`: which operations count as failures, and whether the app
 /// may start with capture off.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CaptureRules {
     /// An error-level log inside an operation is a failure.
@@ -139,7 +135,7 @@ impl Default for CaptureRules {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct App {
     /// A shell command. `check` runs it before replay.
@@ -162,7 +158,7 @@ impl App {
 }
 
 /// `[sink]`. The scheme of `url` selects the sink.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(try_from = "SinkKeys")]
 pub struct Sink {
     /// `s3://bucket/prefix`, `gs://bucket/prefix`, `azure://account/container/prefix`,
@@ -242,11 +238,9 @@ impl Sink {
     /// The checks of `[sink]`. `init` runs them before `[app]` is complete.
     pub fn check(&self) -> Result<(), ConfigError> {
         self.location()?;
-        if !(1..=RETENTION_DAYS_MAX).contains(&self.retention_days()) {
-            let reason = format!("[sink] retention_days must be 1 to {RETENTION_DAYS_MAX}");
-            return Err(ConfigError::Invalid(reason));
-        }
-        Ok(())
+        let reason = format!("[sink] retention_days must be 1 to {RETENTION_DAYS_MAX}");
+        let valid = (1..=RETENTION_DAYS_MAX).contains(&self.retention_days());
+        valid.then_some(()).ok_or(ConfigError::Invalid(reason))
     }
 
     pub fn location(&self) -> Result<SinkLocation, ConfigError> {
@@ -332,10 +326,8 @@ pub fn toml_error(text: &str, error: &toml::de::Error) -> String {
     };
     let before = text.as_bytes().get(..start).unwrap_or_default();
     let line = before.split(|&b| b == b'\n').count();
-    let line_start = before
-        .iter()
-        .rposition(|&b| b == b'\n')
-        .map_or(0, |at| at + 1);
+    let newline = before.iter().rposition(|&b| b == b'\n');
+    let line_start = newline.map_or(0, |at| at + 1);
     let content = text.get(line_start..).and_then(|rest| rest.lines().next());
     let key = content.and_then(|content| Some(content.split_once('=')?.0.trim()));
     // Only a bare key: text before an `=` in a value can be a URL with a password.
@@ -353,13 +345,13 @@ fn valid_name(name: &str) -> bool {
     !matches!(name, "" | "." | "..") && name.bytes().all(valid)
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Compare {
     pub ignore: Vec<IgnoreRule>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Redact {
     /// JSON paths in request and response bodies. The last name also applies
@@ -382,7 +374,7 @@ pub struct Redact {
 
 /// `[redact] app_logs`: `mask` (the default) masks personal data and secrets
 /// in the lines that the app's loggers write. `raw` writes them as they are.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AppLogs {
     #[default]
@@ -390,7 +382,7 @@ pub enum AppLogs {
     Raw,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Check {
     pub block: Vec<Verdict>,
@@ -405,8 +397,8 @@ impl Default for Check {
 }
 
 /// One `[compare] ignore` entry: a JSON path in the response body, or `header:<name>`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
 pub enum IgnoreRule {
     Body(JsonPath),
     Header(String),
@@ -424,20 +416,10 @@ impl TryFrom<String> for IgnoreRule {
     }
 }
 
-impl From<IgnoreRule> for String {
-    fn from(value: IgnoreRule) -> String {
-        match value {
-            IgnoreRule::Body(path) => path.text,
-            IgnoreRule::Header(name) => format!("header:{name}"),
-        }
-    }
-}
-
 /// A JSON path subset: `$`, then `.name`, `..name` (any depth), `[n]`, or `[*]`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
 pub struct JsonPath {
-    text: String,
     segments: Vec<Segment>,
 }
 
@@ -450,14 +432,6 @@ pub enum Segment {
 }
 
 impl JsonPath {
-    pub fn segments(&self) -> &[Segment] {
-        &self.segments
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.text
-    }
-
     pub fn last_field(&self) -> Option<&str> {
         match self.segments.last() {
             Some(Segment::Field(name) | Segment::AnyDepth(name)) => Some(name),
@@ -541,13 +515,7 @@ impl TryFrom<String> for JsonPath {
     fn try_from(text: String) -> Result<Self, Self::Error> {
         let segments =
             parse_path(&text).map_err(|reason| format!("JSON path {text:?}: {reason}"))?;
-        Ok(JsonPath { text, segments })
-    }
-}
-
-impl From<JsonPath> for String {
-    fn from(value: JsonPath) -> String {
-        value.text
+        Ok(JsonPath { segments })
     }
 }
 
@@ -591,10 +559,7 @@ fn take_name(text: &str, segment: fn(String) -> Segment) -> Result<(Segment, &st
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("cannot read {path}: {source}")]
-    Read {
-        path: String,
-        source: std::io::Error,
-    },
+    Read { path: String, source: io::Error },
     #[error("{path} is not valid: {reason}")]
     Parse { path: String, reason: String },
     #[error("{0}")]
@@ -608,11 +573,10 @@ impl Config {
             reason: toml_error(text, &error),
         })?;
         config.app.start_argv()?;
-        if !(JOURNAL_MIB_MIN..=JOURNAL_MIB_MAX).contains(&config.capture.journal_mib) {
-            let reason =
-                format!("[capture] journal_mib must be {JOURNAL_MIB_MIN} to {JOURNAL_MIB_MAX}");
-            return Err(ConfigError::Invalid(reason));
-        }
+        let journal = (JOURNAL_MIB_MIN..=JOURNAL_MIB_MAX).contains(&config.capture.journal_mib);
+        let reason =
+            format!("[capture] journal_mib must be {JOURNAL_MIB_MIN} to {JOURNAL_MIB_MAX}");
+        journal.then_some(()).ok_or(ConfigError::Invalid(reason))?;
         config.sink.as_ref().map_or(Ok(()), Sink::check)?;
         Ok(config)
     }
@@ -691,7 +655,7 @@ fields = ["$.email", "$.password"]
         assert_eq!(config.compare.ignore.len(), 2);
         assert_eq!(config.check.block, Verdict::DEFAULT_BLOCK.to_vec());
         assert_eq!(
-            config.redact.fields[0].segments(),
+            config.redact.fields[0].segments,
             [Segment::Field("email".into())]
         );
     }
@@ -800,7 +764,7 @@ fields = ["$.email", "$.password"]
     fn record_sample_holds_at_and_beyond_its_bounds() {
         let parse = |value: &str| {
             let text = format!("[app]\nstart = \"x\"\n[record]\nsample = {value}\n");
-            Config::parse(&text, "t").map(|config| f64::from(config.record.sample))
+            Config::parse(&text, "t").map(|config| config.record.sample.0)
         };
         let default = Config::parse("[app]\nstart = \"x\"\n", "t").unwrap();
         assert_eq!(default.record.sample, SampleRate::ALL);
@@ -902,7 +866,7 @@ fields = ["$.email", "$.password"]
     fn json_paths_parse() {
         let path = JsonPath::try_from("$.items[*].owner..email".to_owned()).unwrap();
         assert_eq!(
-            path.segments(),
+            path.segments,
             [
                 Segment::Field("items".into()),
                 Segment::AllItems,
