@@ -710,8 +710,9 @@ systemd or Docker.
 - The engine redacts each record before it writes it. A record is scanned
   once for known secrets, their digests, rule keys, secret header names, and
   secret words, in any case, and is parsed only on a hit or with personal
-  data. Only environment and crypto records are always parsed (decision
-  209). The Node.js SDK journals the request headers once, in the begin
+  data. Personal data that is all known secrets, outside SQL text, is
+  replaced in the bytes with no parse (decision 246). Only environment and
+  crypto records are always parsed (decision 209). The Node.js SDK journals the request headers once, in the begin
   record. The body record has none, and the reader keeps those of the begin.
 - A fatal error that the process still sees (a Node.js uncaught exception, a
   Rust panic) writes its error identity to the journal before exit.
