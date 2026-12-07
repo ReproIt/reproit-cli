@@ -94,18 +94,16 @@ impl Recorder {
         let Some((dir, meta, bytes, key)) = &self.journal_spec else {
             return;
         };
-        match Journal::create(dir, meta, *bytes, key, self.uploader().seal()) {
-            Ok(journal) => {
-                if let Some(startup) = startup {
-                    self.journal_operation(&journal, startup);
-                    journal.end_startup();
-                }
-                let _ = self.journal.set(journal);
-            }
-            Err(error) => {
-                self.uploader().disk().stop("journal", dir, &error);
-            }
+        let created = Journal::create(dir, meta, *bytes, key, self.uploader().seal());
+        let stop = |error| self.uploader().disk().stop("journal", dir, &error);
+        let Ok(journal) = created.map_err(stop) else {
+            return;
+        };
+        if let Some(startup) = startup {
+            self.journal_operation(&journal, startup);
+            journal.end_startup();
         }
+        let _ = self.journal.set(journal);
     }
 
     /// While writing is stopped, tries the journal and the spool again, and

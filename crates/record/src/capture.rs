@@ -37,7 +37,7 @@ pub const FORMAT: u32 = 1;
 
 /// A capture format version from 1 to [`FORMAT`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "u32", into = "u32")]
+#[serde(try_from = "u32")]
 pub struct Format(u32);
 
 impl Format {
@@ -52,12 +52,6 @@ impl TryFrom<u32> for Format {
             return Err(format!("format {value} is not between 1 and {FORMAT}"));
         }
         Ok(Format(value))
-    }
-}
-
-impl From<Format> for u32 {
-    fn from(format: Format) -> u32 {
-        format.0
     }
 }
 

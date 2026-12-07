@@ -159,10 +159,8 @@ fn mongodb_hold(statements: &[&str], hold_ms: u64) -> Result<Option<String>, Str
             Some(ns) if MONGODB_WRITES.contains(&op) => targets.push(Some(ns)),
             _ if MONGODB_READS.contains(&op) || MONGODB_WRITES.contains(&op) => targets.push(None),
             _ => {
-                return Err(format!(
-                    "seeded replay cannot hold the MongoDB {op} command that was pending at \
-                     the crash"
-                ));
+                let why = "command that was pending at the crash";
+                return Err(format!("seeded replay cannot hold the MongoDB {op} {why}"));
             }
         }
     }

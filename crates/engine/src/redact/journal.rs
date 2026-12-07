@@ -57,19 +57,16 @@ impl Redactor {
     /// frame (decision 176): only masks this redaction made for a subject,
     /// and only with a deployment key, as in `redact`.
     pub fn journal_subjects(&self, redacted: &[u8]) -> Vec<[u8; SUBJECT_BYTES]> {
-        let mut found = Vec::new();
         let masks = memchr::memmem::find_iter(redacted, MASK_PREFIX.as_bytes()).filter_map(|at| {
             let start = at + MASK_PREFIX.len();
             subject_bytes(redacted.get(start..start + MASK_HEX_CHARS)?)
         });
         // Most records hold no mask, and those need no lock.
         let mut masks = masks.filter(|_| self.key_id.is_some()).peekable();
-        if masks.peek().is_none() {
-            return found;
-        }
-        let Ok(journaled) = self.journaled.read() else {
-            return found;
+        let Some(journaled) = masks.peek().and_then(|_| self.journaled.read().ok()) else {
+            return Vec::new();
         };
+        let mut found = Vec::new();
         for mask in masks {
             if journaled.subjects.contains(&mask) && !found.contains(&mask) {
                 found.push(mask);
@@ -100,7 +97,8 @@ impl Redactor {
             }
             _ => {
                 let value: Value = serde_json::from_slice(json).ok()?;
-                for (_, text) in app_fields(&value) {
+                let fields = value.as_object().into_iter().flatten();
+                for (_, text) in fields.filter(|(key, _)| !is_recorder_key(key)) {
                     self.pii_json(text, &mut secrets);
                 }
                 other = Some(value);
@@ -392,10 +390,9 @@ impl Journaled {
         let keyed = redactor.key_id.is_some();
         let subjects = secrets.subjects.iter().filter(|_| keyed);
         for subject in subjects.filter_map(|hex| subject_bytes(hex.as_bytes())) {
-            if !self.subjects.insert(subject) {
-                continue;
+            if self.subjects.insert(subject) {
+                self.subject_order.push_back(subject);
             }
-            self.subject_order.push_back(subject);
             if self.subject_order.len() > JOURNAL_SECRETS
                 && let Some(old) = self.subject_order.pop_front()
             {
@@ -487,11 +484,6 @@ fn own_name_at(json: &[u8]) -> Option<usize> {
 /// error, the reason, and any field this list does not know) is read.
 fn is_recorder_key(key: &str) -> bool {
     matches!(key, "t" | "id" | "status" | "at_us")
-}
-
-fn app_fields(record: &Value) -> impl Iterator<Item = (&String, &Value)> {
-    let map = record.as_object().into_iter().flatten();
-    map.filter(|(key, _)| !is_recorder_key(key))
 }
 
 /// A subject mask's hex is lowercase.
