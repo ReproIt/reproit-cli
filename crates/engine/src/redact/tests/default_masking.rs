@@ -640,7 +640,7 @@ fn replay_matches_and_compares_default_masks() {
     };
     let expected = &redacted.expected;
     let difference =
-        |actual: &Outcome, masker| crate::compare::difference(expected, actual, &[], masker);
+        |actual: &Outcome, masker| crate::compare::compared(expected, actual, &[], masker).err();
     // Without the key, text that is not raw by default cannot be read.
     assert_eq!(difference(&live("all ok", "other text"), None), None);
     assert_eq!(
@@ -725,17 +725,19 @@ fn compare_reads_masks_in_json_text_of_a_json_body() {
     let capture = capture_with(http_input("GET", "/", Value::Null), vec![], response);
     let redacted = redactor.redact(capture);
     let live = |value: Value| Outcome::new(200, vec![], Body::Json { value }, None);
-    let difference =
-        |value| crate::compare::difference(&redacted.expected, &live(value), &[], Some(&redactor));
+    let difference = |value| {
+        crate::compare::compared(&redacted.expected, &live(value), &[], Some(&redactor)).err()
+    };
     assert_eq!(difference(printed("Rows matched: 0")), None);
     let changed = difference(printed("Rows matched: 1"));
     assert!(changed.is_some(), "the key reads the value under a mask");
-    let unkeyed = crate::compare::difference(
+    let unkeyed = crate::compare::compared(
         &redacted.expected,
         &live(printed("Rows matched: 1")),
         &[],
         None,
-    );
+    )
+    .err();
     assert_eq!(unkeyed, None, "without the key it cannot be read");
     let other = json!({"json": r#"{"info":"Rows matched: 0","rows":1}"#});
     assert!(difference(other).is_some(), "a raw value changed");
@@ -782,7 +784,7 @@ fn an_old_capture_with_raw_strings_replays_as_before() {
         None,
     );
     assert_eq!(
-        crate::compare::difference(&old.expected, &actual, &[], None),
+        crate::compare::compared(&old.expected, &actual, &[], None).err(),
         None
     );
     let other = Outcome::new(
@@ -793,7 +795,7 @@ fn an_old_capture_with_raw_strings_replays_as_before() {
         },
         None,
     );
-    assert!(crate::compare::difference(&old.expected, &other, &[], None).is_some());
+    assert!(crate::compare::compared(&old.expected, &other, &[], None).is_err());
 }
 
 /// The cost of default masking: the raw test and the mask of one string, in
