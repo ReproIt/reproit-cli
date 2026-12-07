@@ -299,7 +299,7 @@ pub(crate) mod tests {
         let bytes = encode_capture(&sample_capture()).unwrap();
         let value: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(value["format"], json!(1));
-        assert_eq!(decode_capture(&bytes).unwrap().format.get(), FORMAT);
+        assert_eq!(u32::from(decode_capture(&bytes).unwrap().format), FORMAT);
     }
 
     #[test]

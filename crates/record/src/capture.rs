@@ -42,10 +42,6 @@ pub struct Format(u32);
 
 impl Format {
     pub const CURRENT: Format = Format(FORMAT);
-
-    pub fn get(self) -> u32 {
-        self.0
-    }
 }
 
 impl TryFrom<u32> for Format {
