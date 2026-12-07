@@ -1027,6 +1027,8 @@ result.
 - A write, a cache read, and a new crypto, clock, random, timer, or spawn
   call take no answer.
 - Every verdict lists the answered calls.
+- An answer never hides the recorded failure. A `fixed` with answers needs
+  the proof of "Compare and verdicts" too (decision 252).
 
 ### Transport
 
@@ -1118,6 +1120,17 @@ Windows) says nothing about the fix.
   success that was always wrong needs an assertion.
 - A check passes only when its failures stay `fixed` and its successes stay
   `same`.
+- A failure is `fixed` only after a replay of the same capture gave
+  `still_fails` (decision 252). Replay gives the app masked inputs, seeded
+  state, and answered calls. So a changed result can come from replay and
+  not from a fix. `fix`, `keep`, and `check` write the proof of a
+  `still_fails` to `.reproit/reproduced/<capture id>`, one proof for each
+  set of `--set` and `--route` values. Without a proof, `fixed` becomes
+  `incomplete`, and the detail tells the user to replay the code that has
+  the bug first. This applies to each failure kind: a status, a panic or
+  exception, an error log, and a crash. A kept check of a failure needs no
+  proof, because `keep` stored it only when its replay still failed. A kept
+  fixed check compares with its kept outcome, so it needs none either.
 
 ### Stale checks
 
@@ -1533,6 +1546,11 @@ All limits are explicit and tested at the boundary.
 - Prefix operations that ran at the same time replay one after another. A
   bug that needs that overlap can give `different_failure`.
 - A fix that adds a migration and reads a new column diverges.
+- A failure that only one exact input value causes (a name that the app
+  compares with a constant) does not replay when the capture masks that
+  value. Replay takes another path, so `fix` never gives `still_fails`, and
+  a `fixed` is `incomplete` (decision 252). Add a `[redact] keep` rule for
+  the field and capture the bug again.
 - A fix by a server timeout in the connection settings (a
   `statement_timeout` in the URL) makes no call, so replay of a pending call
   still gives `still_fails`.
