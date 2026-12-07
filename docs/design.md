@@ -1229,7 +1229,9 @@ None needs privileges. If the sandbox cannot start, the command fails.
   start, or out of memory for memory pressure, with the limit and the peak.
 - Replay gives `still_fails` when the operation ends with a crash of that
   kind (any crash for `unknown`), and `fixed` when it completes. Any other
-  end is `different_failure`.
+  end is `different_failure`. A fix that answers with a deliberate error,
+  such as a 503 after a lock timeout, is kept with `keep --expect-failure`
+  (see "Compare and verdicts").
 - Out of memory: replay measures the peak memory of the operation and fails
   it at the recorded limit. This needs no cgroup, so it works on all three
   systems.
@@ -1273,6 +1275,16 @@ Windows) says nothing about the fix.
 - `keep` on a `changed` success accepts the new outcome. `keep` on a `fixed`
   failure stores the new outcome too, so a later wrong success is
   `changed`.
+- `keep --expect-failure` on a `different_failure` that ends in a response
+  stores that failure as expected (decision 269). The check pins it: replay
+  gives `fixed` only while the outcome has the same status and the same
+  error identity, or none. The recorded failure gives `still_fails` first,
+  so a pin never passes the bug. Another failure is `different_failure`, a
+  success is `changed`. The verdict reads `fixed (expected failure: status
+  503, recorded)`, and `check --json` has `expected_failure`. `keep` refuses
+  the flag for any other verdict, and before a `still_fails` proof of the
+  same input. `fix` prints the command on a `different_failure` with that
+  proof.
 - A success baseline records current behavior, not correct behavior. A
   success that was always wrong needs an assertion.
 - A check passes only when its failures stay `fixed` and its successes stay
@@ -1316,6 +1328,10 @@ of the same capture gave `still_fails` (decision 259, which joins decisions
   After ended prefix operations it needs the proof as any capture does. A
   kept fixed check compares with its kept outcome, so it needs no proof,
   and the same outcome after ended prefix operations stands as `same` does.
+  A pinned failure check is the same.
+- **Pinned failures.** `keep --expect-failure` needs a proof of the same
+  input, from any replay kind, also for a kept check. The flag never skips
+  the proof.
 
 ### Stale checks
 
@@ -1501,6 +1517,8 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
 - Uses the same strict-then-seeded rule as `check`.
 - Refuses a success whose route, status, and call kinds match a kept
   success, and names that check.
+- `--expect-failure` keeps a proven `different_failure` response as the
+  expected outcome (see "Compare and verdicts").
 - Applies the rules in "Kept checks".
 
 ### Check

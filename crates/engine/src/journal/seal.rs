@@ -70,8 +70,7 @@ impl JournalKey {
     }
 
     pub fn parse(hex_text: &str) -> Option<JournalKey> {
-        let bytes = hex::decode(hex_text).ok()?;
-        Some(JournalKey(bytes.try_into().ok()?))
+        Some(JournalKey(hex::decode(hex_text).ok()?.try_into().ok()?))
     }
 
     pub fn to_hex(&self) -> String {
@@ -91,8 +90,7 @@ impl JournalKey {
         getrandom::fill(&mut salt).map_err(io_error)?;
         let (key, check) =
             (self.derive(&salt)).ok_or_else(|| io_error("the journal key is not usable"))?;
-        let wrapped = seal.map(|seal| seal.seal(&key.raw)).transpose();
-        let wrapped = wrapped.map_err(io_error)?;
+        let wrapped = (seal.map(|seal| seal.seal(&key.raw)).transpose()).map_err(io_error)?;
         Ok(NewJournal {
             salt,
             check,

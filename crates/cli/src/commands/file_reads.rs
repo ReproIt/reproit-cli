@@ -81,8 +81,7 @@ pub fn scan(dir: &Path) -> Scan {
 /// The source files of `language` under `dir`, sorted, without symlinks,
 /// hidden directories, and the directories in `SKIPPED_DIRS`.
 fn source_files(dir: &Path, language: Language, truncated: &mut bool) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let mut stack = vec![(dir.to_path_buf(), 0)];
+    let (mut files, mut stack) = (Vec::new(), vec![(dir.to_path_buf(), 0)]);
     'walk: while let Some((current, depth)) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&current) else {
             continue;

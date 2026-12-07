@@ -41,6 +41,11 @@ pub struct Args {
     /// Keep the capture without shrinking it.
     #[arg(long)]
     pub no_minimize: bool,
+    /// Keep a `different_failure` as the expected outcome, for a fix that
+    /// answers with a deliberate error such as a 503. Replay of the same
+    /// capture on the code with the bug must have given `still_fails`.
+    #[arg(long)]
+    pub expect_failure: bool,
     #[command(flatten)]
     pub edits: Edits,
 }
@@ -55,6 +60,7 @@ pub struct KeepReport {
     pub prefix_before: usize,
     pub prefix_after: usize,
     pub answered: Vec<String>,
+    pub expected_failure: Option<String>,
 }
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
@@ -65,7 +71,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
             let usage = "--route, --set, and --answer port one capture ID";
             return Err(CliError::Usage(usage.into()));
         };
-        let report = port::port_one(&replay, id, &args.edits, &args.replay)?;
+        let report = port::port_one(&replay, id, &args.edits, &args.replay, args.expect_failure)?;
         return Ok(print(json, &report, port::print_report));
     }
     // Text shows each report as soon as it is ready, JSON all at the end.
@@ -75,12 +81,17 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     } else {
         Shrink::Yes
     };
-    let keep = |id: &String| keep_one(&replay, id, shrink).inspect(show);
+    let keep = |id: &String| keep_one(&replay, id, shrink, args.expect_failure).inspect(show);
     let reports = args.ids.iter().map(keep).collect::<Result<Vec<_>, _>>()?;
     Ok(print(json, &reports, |_| {}))
 }
 
-pub fn keep_one(replay: &Replay, id: &str, shrink: Shrink) -> Result<KeepReport, CliError> {
+pub fn keep_one(
+    replay: &Replay,
+    id: &str,
+    shrink: Shrink,
+    pin: bool,
+) -> Result<KeepReport, CliError> {
     let (mut capture, source) = sink::load(replay.project, id)?;
     let is_new = !matches!(source, Source::Kept(_));
     if is_new && let Some(twin) = corpus_twin(&sink::kept(replay.project)?, &capture) {
@@ -90,17 +101,19 @@ pub fn keep_one(replay: &Replay, id: &str, shrink: Shrink) -> Result<KeepReport,
     let decided = proof::proven(replay.project, &capture, !is_new, decided)?;
     let prefix_before = capture.prefix.len();
     let command = answer::command("keep", capture.id.as_str(), replay.sandbox);
-    let holds = expect(&mut capture, &decided, "kept", &command)?;
+    let verb = ("kept", command.as_str());
+    let holds = expect(replay.project, &mut capture, &decided, verb, pin)?;
     let (capture, path) = finish(replay, &capture, holds, decided.2, shrink, is_new)?;
     Ok(KeepReport {
         id: capture.id.to_string(),
-        verdict: decided.1.verdict,
+        verdict: if pin { holds } else { decided.1.verdict },
         seeded: decided.2,
         path: path.display().to_string(),
         fields: review::stored_fields(&capture),
         prefix_before,
         prefix_after: capture.prefix.len(),
         answered: answer::answered(&capture),
+        expected_failure: compare::pinned_failure(&capture).map(compare::failure_text),
     })
 }
 
@@ -110,34 +123,49 @@ pub enum Shrink {
     No,
 }
 
+/// How `--expect-failure` refuses (decision 269).
+const PIN_RULE: &str = ". --expect-failure keeps only a different_failure response, and only \
+    after a replay of this capture on the code with the bug gave still_fails: run `reproit fix` \
+    with this ID on that code first";
+
 /// The verdict that the kept check holds from now on. A `changed` success or
-/// a `fixed` failure stores the replayed outcome as expected. Any other
-/// verdict that does not hold is refused as `not <verb>`, with the stop.
+/// a `fixed` failure stores the replayed outcome as expected. With `pin`, a
+/// proven `different_failure` response is stored and held as `fixed`. Any
+/// other verdict that does not hold is refused as `not <verb>`, with the stop.
 pub fn expect(
+    project: &Project,
     capture: &mut Capture,
     decided: &check::Decided,
-    verb: &str,
-    command: &str,
+    (verb, command): (&str, &str),
+    pin: bool,
 ) -> Result<Verdict, CliError> {
     let (end, comparison, seeded) = decided;
+    let proven = pin && proof::reproduced(project, capture)?;
     let end = end.clone().unwrap_or(ReplayEnd::Crashed(String::new()));
-    match (capture.label, comparison.verdict, end.target()) {
-        (Label::Success, Verdict::Same, _) => Ok(Verdict::Same),
-        (Label::Failure, Verdict::StillFails, _) => Ok(Verdict::StillFails),
-        (label, Verdict::Changed | Verdict::Fixed, ReplayEnd::Outcome { outcome, .. }) => {
+    match (capture.label, comparison.verdict, end.target(), pin) {
+        (Label::Success, Verdict::Same, _, false) => Ok(Verdict::Same),
+        (Label::Failure, Verdict::StillFails, _, false) => Ok(Verdict::StillFails),
+        (label, Verdict::Changed | Verdict::Fixed, ReplayEnd::Outcome { outcome, .. }, false) => {
             set_expected(capture, outcome);
             Ok(match label {
                 Label::Failure => Verdict::Fixed,
                 Label::Success => Verdict::Same,
             })
         }
-        (_, verdict, end) => {
+        (Label::Failure, Verdict::DifferentFailure, ReplayEnd::Outcome { outcome, .. }, true)
+            if proven =>
+        {
+            set_expected(capture, outcome);
+            Ok(Verdict::Fixed)
+        }
+        (_, verdict, end, _) => {
             let stop = Stop::of(Some(end), verdict, capture, command);
             let stop =
                 stop.map_or_else(String::new, |stop| format!("\n{}", stop.lines().join("\n")));
             let detail = super::masked(&comparison.detail);
-            let verdict = answer::verdict_text(verdict, *seeded, &answer::answered(capture));
-            let reason = format!("not {verb}: replay gives {verdict}: {detail}{stop}");
+            let verdict = answer::verdict_text(verdict, *seeded, &answer::answered(capture), None);
+            let only = if pin { PIN_RULE } else { "" };
+            let reason = format!("not {verb}: replay gives {verdict}: {detail}{only}{stop}");
             Err(CliError::capture(&capture.id, reason))
         }
     }
@@ -273,7 +301,8 @@ fn set_expected(capture: &mut Capture, outcome: &Outcome) {
 }
 
 fn print_report(report: &KeepReport) {
-    let verdict = answer::verdict_text(report.verdict, report.seeded, &report.answered);
+    let pin = report.expected_failure.as_deref();
+    let verdict = answer::verdict_text(report.verdict, report.seeded, &report.answered, pin);
     println!("kept {}: {verdict} -> {}", report.id, report.path);
     let (before, after) = (report.prefix_before, report.prefix_after);
     if after != before {

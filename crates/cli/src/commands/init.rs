@@ -342,8 +342,7 @@ impl Prompt {
             let _ = std::io::stdout().flush();
             let mut line = String::new();
             let read = std::io::stdin().lock().read_line(&mut line);
-            read.map_err(|e| CliError::io("stdin", &e))?;
-            Ok(line)
+            read.map(|_| line).map_err(|e| CliError::io("stdin", &e))
         })
     }
 }
@@ -594,8 +593,7 @@ fn with_middleware(source: &str, framework: &Framework) -> Option<String> {
 /// `export const app = ...`, when the line calls one of `makers`.
 fn app_name(line: &str, makers: &[&str]) -> Option<String> {
     let (declared, value) = line.split_once('=')?;
-    let value = value.trim_start();
-    if !makers.iter().any(|maker| value.starts_with(maker)) {
+    if !makers.iter().any(|m| value.trim_start().starts_with(m)) {
         return None;
     }
     let declared = declared.trim().trim_start_matches("export ");
@@ -668,8 +666,7 @@ fn add_key(path: &Path, url: Option<&str>, keys: &Path) -> Result<Option<Saved>,
         })
     };
     let saved = pair.map(save).transpose()?;
-    write(path, &text)?;
-    Ok(saved)
+    write(path, &text).map(|()| saved)
 }
 
 fn toml_table(text: &str) -> Result<toml::Table, CliError> {

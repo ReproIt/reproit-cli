@@ -61,6 +61,8 @@ pub struct FixReport {
     pub diff: Option<Diff>,
     /// Why there is no diff, for example no stored success of the route.
     pub no_diff: Option<String>,
+    /// The `keep --expect-failure` command for a proven `different_failure`.
+    pub hint: Option<String>,
 }
 
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
@@ -71,11 +73,14 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let mut replay = args.replay.prepare(&project)?;
     let report = fix_one(&mut replay, args)?;
     Ok(print(json, &report, |report| {
-        let verdict = answer::verdict_text(report.verdict, report.seeded, &report.answered);
+        let verdict = answer::verdict_text(report.verdict, report.seeded, &report.answered, None);
         let label = check::sandbox_label(report.sandboxed);
         println!("{} {verdict}{label}: {}", report.id, report.detail);
         for line in report.stopped_at.iter().flat_map(Stop::lines) {
             println!("  {line}");
+        }
+        if let Some(keep) = &report.hint {
+            println!("the code with the bug gave still_fails. To keep this failure: {keep}");
         }
         if args.rr {
             println!("debug the recording with `rr replay`");
@@ -100,7 +105,11 @@ pub fn fix_one(replay: &mut Replay, args: &Args) -> Result<FixReport, CliError> 
     let (end, comparison, seeded) = proof::proven(replay.project, &capture, kept, decided)?;
     let Comparison { verdict, detail } = comparison;
     let set = args.set.iter().map(|value| ("--set", value));
-    let command = answer::repeated("fix", &args.id, &args.replay, set, &args.answers);
+    let command = answer::repeated("fix", &args.id, &args.replay, set.clone(), &args.answers);
+    // A fix that ends in a deliberate error can pin it (decision 269).
+    let pin = verdict == Verdict::DifferentFailure && proof::reproduced(replay.project, &capture)?;
+    let keep = answer::repeated("keep", &args.id, &args.replay, set, &args.answers);
+    let hint = pin.then(|| format!("{keep} --expect-failure"));
     // A missing diff does not stop fix.
     let stored = sink::stored(replay.project).map_err(|e| e.to_string());
     let clues =
@@ -114,6 +123,7 @@ pub fn fix_one(replay: &mut Replay, args: &Args) -> Result<FixReport, CliError> 
         answered: answer::answered(&capture),
         stopped_at: Stop::of(end.as_ref(), verdict, &capture, &command),
         no_diff: clues.as_ref().err().cloned(),
+        hint,
         diff: clues.ok(),
     })
 }

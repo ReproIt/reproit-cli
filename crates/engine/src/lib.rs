@@ -3,24 +3,21 @@
 //! `minimize`, and for seeded replay `seed` and `turns`. Root cause: `diff`.
 
 pub mod buffer;
+pub mod compare;
 mod crash_limit;
+pub mod diff;
 pub mod disk;
 mod in_flight;
 pub mod journal;
+pub mod matcher;
 pub mod memory;
+pub mod minimize;
 pub mod redact;
 pub mod sample;
-pub mod sink;
-
-pub mod serve;
-
-pub mod matcher;
-pub mod timers;
-
-pub mod compare;
-pub mod diff;
-pub mod minimize;
 pub mod seed;
+pub mod serve;
+pub mod sink;
+pub mod timers;
 pub mod turns;
 
 #[cfg(test)]

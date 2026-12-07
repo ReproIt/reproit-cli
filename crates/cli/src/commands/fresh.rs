@@ -35,11 +35,8 @@ pub fn draws(
             if let (EffectKind::Random, Some(Ok(old))) = (recorded.kind(), ok.map(hex::decode)) {
                 let mut new = vec![0; old.len()];
                 fill(&mut new)?;
-                draws.push(Draw {
-                    at: (operation, effect),
-                    old,
-                    new,
-                });
+                let at = (operation, effect);
+                draws.push(Draw { at, old, new });
             }
         }
     }

@@ -466,8 +466,7 @@ fn sorted_query(url: &str) -> String {
     let Some((base, query)) = url.split_once('?') else {
         return url.to_owned();
     };
-    let kept =
-        |pair: &&str| !pair.is_empty() && !is_secret_name(pair.split('=').next().unwrap_or(""));
+    let kept = |p: &&str| !p.is_empty() && !is_secret_name(p.split('=').next().unwrap_or(""));
     let mut pairs: Vec<&str> = query.split('&').filter(kept).collect();
     pairs.sort_unstable();
     format!("{base}?{}", pairs.join("&"))
