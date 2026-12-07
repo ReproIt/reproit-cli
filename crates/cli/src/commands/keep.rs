@@ -28,6 +28,7 @@ use crate::commands::port::{self, Edits};
 use crate::commands::{check, fresh, minimize, print, review};
 use crate::config::Project;
 use crate::error::CliError;
+use crate::proof;
 use crate::sink::{self, Source};
 
 #[derive(clap::Args, Debug)]
@@ -85,7 +86,10 @@ pub fn keep_one(replay: &Replay, id: &str, shrink: Shrink) -> Result<KeepReport,
     if is_new && let Some(twin) = corpus_twin(&sink::kept(replay.project)?, &capture) {
         return Err(CliError::capture(&capture.id, covered(twin)));
     }
-    let decided = check::decide(replay, &capture, false)?;
+    let replayed = proof::Replayed::new(&capture, !is_new)?;
+    let (end, comparison, seeded) = check::decide(replay, &capture, false)?;
+    let comparison = proof::proven(replay.project, &capture, &replayed, comparison)?;
+    let decided = (end, comparison, seeded);
     let prefix_before = capture.prefix.len();
     let command = answer::command("keep", capture.id.as_str(), replay.sandbox);
     let holds = expect(&mut capture, &decided, "kept", &command)?;

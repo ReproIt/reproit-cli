@@ -9,6 +9,7 @@ mod config;
 mod crash;
 mod error;
 mod key_file;
+mod proof;
 mod sandbox;
 mod seeded;
 mod sink;

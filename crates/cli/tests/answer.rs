@@ -263,6 +263,18 @@ fn text(output: &Output) -> String {
     )
 }
 
+/// Replays the bug, which must still fail, and then makes the fix. A failure
+/// is `fixed` only after such a replay (decision 252).
+fn apply_fix(dir: &Path, id: &str) {
+    let replayed = reproit(dir, &["fix", id, "--no-sandbox"]);
+    assert!(
+        text(&replayed).contains(" still_fails "),
+        "{}",
+        text(&replayed)
+    );
+    std::fs::write(dir.join("fixed"), "").unwrap();
+}
+
 fn write(dir: &Path, name: &str, value: &Value) -> String {
     let path = dir.join(name);
     std::fs::write(&path, value.to_string()).unwrap();
@@ -273,7 +285,7 @@ fn write(dir: &Path, name: &str, value: &Value) -> String {
 fn an_unrecorded_call_fails_check_until_it_is_answered() {
     let (project, id) = recorded_failure("/orders", "");
     let dir = project.path();
-    std::fs::write(dir.join("fixed"), "").unwrap();
+    apply_fix(dir, &id);
 
     // No answer: `diverged`, and check fails although `[check] block` has
     // its default list, which does not name `diverged`.
@@ -343,7 +355,7 @@ fn an_unrecorded_call_fails_check_until_it_is_answered() {
 fn fix_names_the_stop_and_replays_with_the_answer() {
     let (project, id) = recorded_failure("/orders", "");
     let dir = project.path();
-    std::fs::write(dir.join("fixed"), "").unwrap();
+    apply_fix(dir, &id);
     let stopped = reproit(dir, &["fix", &id, "--no-sandbox", "--json"]);
     assert!(stopped.status.success(), "{}", text(&stopped));
     let report: Value = serde_json::from_slice(&stopped.stdout).unwrap();
@@ -412,7 +424,7 @@ fn fix_set_changes_a_recorded_result() {
 fn a_port_masks_card_numbers_refuses_keys_and_lists_the_stored_fields() {
     let (project, id) = recorded_failure("/orders", "");
     let dir = project.path();
-    std::fs::write(dir.join("fixed"), "").unwrap();
+    apply_fix(dir, &id);
     let json = reproit(dir, &["check", &id, "--no-sandbox", "--json"]);
     let result: Value = serde_json::from_slice(&json.stdout).unwrap();
     let call_key = result[0]["stopped_at"]["call_key"].as_str().unwrap();
@@ -541,7 +553,7 @@ fn a_port_gives_random_values_fresh_bytes() {
     });
     let old_hex = random.expect("a random call in the capture");
     let old_uuid = uuid_of(&old_hex);
-    std::fs::write(dir.join("fixed"), "").unwrap();
+    apply_fix(dir, &id);
     let json = reproit(dir, &["check", &id, "--no-sandbox", "--json"]);
     let result: Value = serde_json::from_slice(&json.stdout).unwrap();
     let call_key = result[0]["stopped_at"]["call_key"].as_str().unwrap();
@@ -684,7 +696,7 @@ fn a_new_read_takes_rows_that_become_seed_rows() {
     );
     let (project, id) = recorded_failure("/ship", &seeded);
     let dir = project.path();
-    std::fs::write(dir.join("fixed"), "").unwrap();
+    apply_fix(dir, &id);
 
     // No answer: seeded replay is `incomplete` at the read, and check fails.
     let check = reproit(dir, &["check", &id, "--no-sandbox", "--json"]);

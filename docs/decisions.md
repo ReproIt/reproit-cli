@@ -6300,6 +6300,61 @@ for each.
       lint, typecheck, and 114 of 114 tests. Size: core 22,110 (+37),
       `hooks/mongodb.ts` 470 (+10), `hooks/redis.ts` 169 (+4), `seed
       mongodb` 996 (no change).
+252. **A failure is `fixed` only after its replay still failed (trial 22).**
+    The trial app logged `tracing::error!` and answered 200 when the
+    customer name was `log-bug`. That path made no call. The capture
+    masked the name, because a bare `name` beside an email is a person
+    field (decision 234). So replay sent the mask, and the unchanged app
+    took the other path: an insert, a cache write, and a webhook call. Seeded
+    replay ran the database and cache calls, and the user answered the two
+    webhook calls. The replayed app logged no error, so `fix` and `keep`
+    gave `fixed (seeded, 2 answered calls)`, and `check` passed with the bug
+    still in the code. The error log was not lost: the `error_log` event in
+    the kept check was the recorded target, not the replay. The compare of
+    an error log by identity was correct. The cause was that `fixed` proved
+    only half of a fix: the new code does not fail. It never proved that
+    replay of the old code fails. Masked inputs, seeded state, and answers
+    can each change the path, also with no answer, so the class is wider
+    than answers and wider than error logs.
+    - **The rule.** A failure capture whose expected outcome is the
+      recorded failure gives `fixed` only when a replay of the same
+      capture gave `still_fails` before. Otherwise the verdict is
+      `incomplete`, which always fails `check` and which `keep` refuses.
+      The detail says to replay the code that has the bug first, and names
+      masked inputs and missing state as the causes when that replay does
+      not fail. The rule is the same for each failure kind (a status, a
+      panic or exception, an error log, a crash), in strict and seeded
+      replay, with and without answers, and for both SDKs, because the CLI
+      applies it (`crates/cli/src/proof.rs`).
+    - **The proof.** `fix`, `keep`, and `check` write each `still_fails` of
+      a capture from the sink to `.reproit/reproduced/<capture id>`: the
+      SHA-256 of the capture as replay starts it, after `--set` and
+      `--route` and before the answers. So a proof holds only for the same
+      edits. The file keeps the newest 32 proofs and is written atomically.
+      A kept check needs no proof: `keep` stored a failure only when its
+      replay gave `still_fails`, and a kept fixed check compares with its
+      kept outcome.
+    - **Rejected.** Replay of the capture's revision in a git worktree
+      would prove the old code without the user. It needs a second build
+      and install of each app, the revision in the local repository, and a
+      way to start the app from another folder, so it is not done. The
+      documented flow already replays the bug before the fix (README
+      quickstart, "Seeded replay").
+    - **Kept checks from before.** A kept fixed check made from an answered
+      or masked path, as in trial 22, still passes. It holds no record of
+      the replay that made it, so `check` cannot tell it from a real one.
+      Remove it and keep the capture again.
+    - **Tests.** `crates/sdk/tests/fixed_proof.rs` records the trial 22 bug
+      and gets `incomplete` and a refused `keep` with the answers. A fix
+      made before any replay of the bug is `incomplete`, and `fixed` after
+      the replay that still fails. A 500, a panic, and an error log each
+      give `still_fails` with an answer for an unrelated changed call,
+      then `fixed` for the fix, and `keep` and `check` pass.
+      `sdk-ts/test/proof.test.ts` does the same for an Express app with
+      `console.error`, a 500, and an exception. The test moves the SDK to
+      `sdk/` in the project, because the SDK counts each file under the
+      parent of its `src` as its own, and an error log there is not app
+      code. Unit tests in `proof.rs` cover the crash kind.
 254. **A fix after an ended prefix operation is proven against a baseline
     (trial 22).** Adoption trial 22 (Axum, sqlx MySQL, Redis, a webhook)
     planted a query bug: `GET /customers/by-email/{email}` read `WHERE
