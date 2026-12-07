@@ -178,9 +178,8 @@ pub fn read(pairs: &[String], capture: &Capture) -> Result<Vec<Answer>, CliError
         refuse_recorded(capture, call_key)?;
         let file = PathBuf::from(file);
         let result = read_json(&file).map_err(usage)?;
-        let call_key = call_key.clone();
         answers.push(Answer {
-            call_key,
+            call_key: call_key.clone(),
             file,
             result,
             used: false,
