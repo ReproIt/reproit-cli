@@ -3,6 +3,7 @@
 
 mod answer;
 mod app;
+mod baseline;
 mod commands;
 mod config;
 mod crash;

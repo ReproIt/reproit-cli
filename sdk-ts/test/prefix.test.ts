@@ -89,13 +89,18 @@ void test("prefix replay: a long history, and a prefix operation whose code chan
   assert.equal(plain.verdict, "still_fails", plain.detail);
   assert.equal(check(dir, id, { fixed: true }).verdict, "fixed");
 
-  // Each /step now draws one more random value, which has no
-  // recording. The target still runs after the prefix.
-  const changed = check(dir, id, { extra: true });
-  assert.equal(changed.verdict, "still_fails", changed.detail);
-  assert.match(changed.detail, /a prefix operation diverged and was ended: .*GET \/step/);
-  // A fix is not proven while the prefix diverged: its state can decide it.
+  // Each /step now draws one more random value, which has no recording.
+  // The target still runs after the prefix. A fix is not proven while the
+  // prefix diverged: its state can decide it.
   const unproven = check(dir, id, { extra: true, fixed: true });
   assert.equal(unproven.verdict, "diverged", unproven.detail);
   assert.match(unproven.detail, /the target gave fixed/);
+  const changed = check(dir, id, { extra: true });
+  assert.equal(changed.verdict, "still_fails", changed.detail);
+  assert.match(changed.detail, /a prefix operation diverged and was ended: .*GET \/step/);
+  // The same replay gave still_fails, so now only the code change decides
+  // (decision 254).
+  const proven = check(dir, id, { extra: true, fixed: true });
+  assert.equal(proven.verdict, "fixed", proven.detail);
+  assert.match(proven.detail, /the same replay gave still_fails before the change/);
 });

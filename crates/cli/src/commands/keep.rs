@@ -119,7 +119,7 @@ pub fn expect(
 ) -> Result<Verdict, CliError> {
     let (end, comparison, seeded) = decided;
     let end = end.clone().unwrap_or(ReplayEnd::Crashed(String::new()));
-    match (capture.label, comparison.verdict, &end) {
+    match (capture.label, comparison.verdict, end.target()) {
         (Label::Success, Verdict::Same, _) => Ok(Verdict::Same),
         (Label::Failure, Verdict::StillFails, _) => Ok(Verdict::StillFails),
         (label, Verdict::Changed | Verdict::Fixed, ReplayEnd::Outcome { outcome, .. }) => {

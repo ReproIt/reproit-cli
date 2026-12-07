@@ -2,6 +2,7 @@
 //! the engine serves its startup effects, then the CLI runs the prefix and the
 //! target over the control channel.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::ErrorKind::{TimedOut, WouldBlock};
@@ -12,11 +13,12 @@ use std::time::{Duration, Instant};
 use reproit_engine::compare::{Comparison, ReplayEnd, compare};
 use reproit_engine::matcher::Matcher;
 use reproit_engine::serve::{
-    ControlChannel, ENV_MODE, ENV_SOCKET, ENV_TOKEN, Ran, ReplayServer, ServeError,
+    ControlChannel, Divergence, ENV_MODE, ENV_SOCKET, ENV_TOKEN, Ran, ReplayServer, ServeError,
 };
 use reproit_record::OperationKind::{Cron, Http, Job};
-use reproit_record::{Capture, Operation};
+use reproit_record::{Capture, Operation, OperationId};
 
+use crate::baseline;
 use crate::config::Project;
 use crate::crash;
 use crate::error::CliError;
@@ -129,10 +131,13 @@ impl Replay<'_> {
             let _ = child.kill();
             let _ = child.wait();
         }
-        if let Some(seeding) = seeding {
+        if let Some(seeding) = &mut seeding {
             seeding.finish(server.seeded_calls());
         }
         let comparison = compare(capture, &end, &self.project.config.compare.ignore);
+        // Each seeded run is read on its own, as each must pass.
+        let seeded = seeding.is_some();
+        let comparison = baseline::apply(self.project, capture, &end, seeded, comparison);
         Ok((end, comparison, server.diverged_at_state()))
     }
 
@@ -177,7 +182,7 @@ fn drive_strict(
     // A prefix operation that diverges ends with the error its call got, and
     // replay goes on, so a change in an earlier route does not hide the
     // target. `compare` then keeps only the verdicts that this cannot fake.
-    let mut prefix_divergence = None;
+    let mut prefix_divergence = Vec::new();
     for operation in driven(capture) {
         let before = server.divergence_count();
         let named = format!("{} ({})", operation.id, operation.name);
@@ -187,7 +192,7 @@ fn drive_strict(
         }
         // The reason names its operation (see `Matcher::answer`).
         if let Some(divergence) = server.divergence_since(before) {
-            prefix_divergence.get_or_insert(divergence);
+            prefix_divergence.push(divergence);
         }
     }
     let before = server.divergence_count();
@@ -213,10 +218,11 @@ fn drive_strict(
     };
     let diverged = server.divergence_since(before);
     let end = Box::new(diverged.map_or(end, ReplayEnd::Diverged));
-    match prefix_divergence {
-        Some(prefix) => ReplayEnd::AfterPrefixDivergence { prefix, end },
-        None => *end,
+    if prefix_divergence.is_empty() {
+        return *end;
     }
+    let prefix = prefix_divergence;
+    ReplayEnd::AfterPrefixDivergence { prefix, end }
 }
 
 /// A call pending at the crash never answers. Replay waits the recorded time
@@ -288,10 +294,40 @@ fn drive_seeded(
     }
     // A call without a recording decides first, also over an outcome.
     match (result, target) {
-        (Ok(()), Some(end)) => server.divergence_since(0).map_or(end, ReplayEnd::Diverged),
+        (Ok(()), Some(end)) => seeded_end(server, capture, end),
         (Err(error), _) => crashed(server, 0, &format!("seeded replay: {error}"), log),
         (Ok(()), None) => crashed(server, 0, "seeded replay: the target gave no outcome", log),
     }
+}
+
+/// A divergence in the target decides. Divergences only in prefix operations
+/// end those operations, as in strict replay (decisions 89 and 254).
+fn seeded_end(server: &ReplayServer, capture: &Capture, end: ReplayEnd) -> ReplayEnd {
+    let Some(first) = server.divergence_since(0) else {
+        return end;
+    };
+    let in_prefix = |id: &OperationId| capture.prefix.iter().any(|op| &op.id == id);
+    let ended = |divergence: &Divergence| {
+        let operation = divergence.unrecorded.as_ref()?.operation.clone();
+        let child = capture.children.iter().find(|op| op.id == operation);
+        let parent = child.and_then(|op| op.parent.as_ref());
+        (in_prefix(&operation) || parent.is_some_and(in_prefix)).then_some(operation)
+    };
+    let Some(all) = server.divergences() else {
+        return ReplayEnd::Diverged(first);
+    };
+    let mut seen = HashSet::new();
+    let mut prefix = Vec::new();
+    for divergence in all {
+        let Some(operation) = ended(&divergence) else {
+            return ReplayEnd::Diverged(first);
+        };
+        if seen.insert(operation) {
+            prefix.push(divergence);
+        }
+    }
+    let end = Box::new(end);
+    ReplayEnd::AfterPrefixDivergence { prefix, end }
 }
 
 fn outcome(ran: Ran) -> ReplayEnd {
