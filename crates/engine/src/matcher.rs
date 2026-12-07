@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use reproit_record::{Body, Call, Capture, Effect, EffectKind, Operation, OperationId};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::compare::{json_differences, shown};
 use crate::redact::is_masked;
@@ -27,6 +28,9 @@ pub struct Matcher {
     /// clock. A fix runs past the crash, where nothing was recorded, so a
     /// new clock read there repeats the latest value (decision 255).
     crash_clocks: Option<(OperationId, Vec<(Call, Value)>)>,
+    /// New startup reads that took a stand-in, seeded by the capture ID (decision 260).
+    pub startup_new: u32,
+    seed: String,
 }
 
 struct Slot {
@@ -63,6 +67,8 @@ impl Matcher {
             seeded: false,
             pending: (capture.pending_wait_ms()).map(|ms| (capture.target.id.clone(), ms)),
             crash_clocks,
+            startup_new: 0,
+            seed: capture.id.to_string(),
         }
     }
 
@@ -97,9 +103,13 @@ impl Matcher {
         })?;
         let (kind, key) = (call.kind(), call.key());
         let crash_target = (self.crash_clocks.as_ref()).is_some_and(|(id, _)| id == operation);
+        let startup = operation.as_str() == OperationId::STARTUP;
         // A timer's key is its kind only, so it also needs the same delay: a
-        // driver's idle timer (pg's pool) must not take the app's timer.
-        let same = |s: &Slot| kind != EffectKind::Timer || s.effect.call == *call;
+        // driver's idle timer (pg's pool) must not take the app's timer. A new
+        // route reads amid the startup, so a read there takes its own source's.
+        let own = startup && matches!(kind, EffectKind::Random | EffectKind::Clock);
+        let exact = kind == EffectKind::Timer || own;
+        let same = |s: &Slot| !exact || s.effect.call == *call;
         let free = |s: &&mut Slot| {
             let keyed = s.effect.call_key == key || masked_match(&s.effect, call);
             !s.used && s.effect.kind() == kind && keyed && same(s)
@@ -144,18 +154,28 @@ impl Matcher {
                 };
                 Ok((u32::MAX, result))
             }
-            None if kind == EffectKind::Clock && (self.seeded || crash_target) => {
+            // A new startup draw (a route, a log field) gets seeded bytes.
+            None if startup && kind == EffectKind::Random => {
+                let hex = seeded_bytes(&self.seed, self.startup_new, call);
+                self.startup_new += 1;
+                hex.map(|hex| (u32::MAX, json!({ "ok": hex })))
+                    .ok_or_else(|| call.summary())
+            }
+            None if kind == EffectKind::Clock && (self.seeded || crash_target || startup) => {
                 let same = slots.iter().filter(|s| s.effect.call == *call);
                 let latest = same.clone().rfind(|s| s.used).or(same.clone().next());
                 let in_capture = || {
-                    let clocks = self.crash_clocks.iter().flat_map(|(_, clocks)| clocks);
+                    let crash = self.crash_clocks.iter().filter(|_| crash_target);
+                    let clocks = crash.flat_map(|(_, clocks)| clocks);
                     clocks
                         .filter(|(c, _)| c == call)
                         .map(|(_, value)| value)
                         .next()
                 };
                 let latest = latest.map(|s| &s.effect.result).or_else(in_capture);
-                Ok((u32::MAX, latest.ok_or_else(|| call.summary())?.clone()))
+                let latest = latest.ok_or_else(|| call.summary())?.clone();
+                self.startup_new += u32::from(startup);
+                Ok((u32::MAX, latest))
             }
             // The environment belongs to the process: a read that its
             // operation did not record takes the value that the capture
@@ -168,6 +188,18 @@ impl Matcher {
             None => Err(call.summary() + &nearest_difference(call, slots)),
         }
     }
+}
+
+/// The `draw`-th new startup draw: the same bytes in each replay of one
+/// capture, new bytes for each draw, and at most the 64 KiB of `getRandomValues`.
+fn seeded_bytes(seed: &str, draw: u32, call: &Call) -> Option<String> {
+    let &Call::Random { bytes, .. } = call else {
+        return None;
+    };
+    let block = |n: u32| Sha256::digest(format!("{seed}/{draw}/{n}"));
+    let blocks = (bytes <= 65_536).then(|| (0..bytes.div_ceil(32)).flat_map(block))?;
+    let taken: Vec<u8> = blocks.take(bytes as usize).collect();
+    Some(hex::encode(taken))
 }
 
 fn same_length(recorded: &Call, live: &Call) -> bool {
@@ -428,11 +460,9 @@ mod tests {
             let more = matcher.answer(&target, &clock("monotonic")).map(|a| a.1);
             let wall = matcher.answer(&target, &clock("wall")).map(|a| a.1);
             let _ = matcher.answer(&startup, &clock("wall"));
-            (
-                more,
-                wall,
-                matcher.answer(&startup, &clock("wall")).is_err(),
-            )
+            // The startup recorded no monotonic read (decision 260).
+            let other = matcher.answer(&startup, &clock("monotonic")).is_err();
+            (more, wall, other)
         };
         let (more, wall, _) = extra(&capture);
         assert!(more.is_err() && wall.is_err(), "not a crash: strict");
@@ -444,7 +474,77 @@ mod tests {
         });
         let (more, wall, startup_diverges) = extra(&capture);
         assert_eq!((more, wall), (Ok(json!({"ok": 1})), Ok(json!({"ok": 7}))));
-        assert!(startup_diverges, "only the target");
+        assert!(
+            startup_diverges,
+            "only the target takes a value of the capture"
+        );
+    }
+
+    /// Trial 21 (decision 260): Fastify reads the clock and `Math.random` for
+    /// each route that it adds, so a fix that adds a route reads more in the
+    /// startup. Each draw takes its own API's recording, and a new read takes
+    /// the latest clock value or seeded bytes. The target still diverges.
+    #[test]
+    fn a_new_startup_read_takes_a_stand_in() {
+        let random = |bytes, api: &str| Call::Random {
+            bytes,
+            api: Some(api.into()),
+        };
+        let wall = Call::Clock {
+            source: "wall".into(),
+        };
+        let mut capture = capture_with(http_input("GET", "/", Value::Null), vec![], Value::Null);
+        capture.startup.effects = vec![
+            Effect::new(0, wall.clone(), json!({"ok": 5})),
+            Effect::new(
+                1,
+                random(8, "Math.random"),
+                json!({"ok": "0101010101010101"}),
+            ),
+        ];
+        let (startup, target) = (capture.startup.id.clone(), capture.target.id.clone());
+        let replay = |capture: &Capture| {
+            let mut matcher = Matcher::new(capture);
+            let mut answer = |op: &OperationId, call: &Call| matcher.answer(op, call);
+            let token = answer(&startup, &random(12, "crypto.getRandomValues")).unwrap();
+            let recorded = answer(&startup, &random(8, "Math.random")).unwrap();
+            assert_eq!(recorded, (1, json!({"ok": "0101010101010101"})));
+            let new = answer(&startup, &random(8, "Math.random")).unwrap();
+            let monotonic = Call::Clock {
+                source: "monotonic".into(),
+            };
+            assert!(answer(&startup, &monotonic).is_err(), "not the wall value");
+            let clocks = [answer(&startup, &wall), answer(&startup, &wall)];
+            assert_eq!(
+                clocks.map(|c| c.unwrap()),
+                [(0, json!({"ok": 5})), (u32::MAX, json!({"ok": 5}))]
+            );
+            assert!(answer(&startup, &random(65_537, "crypto.randomBytes")).is_err());
+            assert_eq!(
+                answer(&target, &random(8, "Math.random")).unwrap_err(),
+                "random 8 bytes from Math.random"
+            );
+            assert_eq!(answer(&target, &wall).unwrap_err(), "clock wall");
+            assert_eq!(
+                matcher.startup_new, 4,
+                "the failed draw counts, not the target"
+            );
+            (token.1, new.1)
+        };
+        let (token, new) = replay(&capture);
+        assert_eq!(token["ok"].as_str().map(str::len), Some(24));
+        assert_eq!(new["ok"].as_str().map(str::len), Some(16));
+        assert_eq!(
+            replay(&capture),
+            (token.clone(), new),
+            "the same in each replay"
+        );
+        capture.id = reproit_record::CaptureId::try_from("other".to_owned()).unwrap();
+        assert_ne!(
+            replay(&capture).0,
+            token,
+            "another capture draws other bytes"
+        );
     }
 
     #[test]

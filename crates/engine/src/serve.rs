@@ -305,6 +305,10 @@ impl ReplayServer {
         Ok(ControlChannel(stream))
     }
 
+    pub fn startup_new(&self) -> u32 {
+        self.shared.matcher.lock().map_or(0, |m| m.startup_new)
+    }
+
     pub fn divergence_count(&self) -> usize {
         self.shared.divergences.lock().map_or(0, |d| d.count)
     }

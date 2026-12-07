@@ -6542,3 +6542,91 @@ for each.
       runs. Without the request and with no key, the app runs with its one
       line. `capture_required_reads_the_raw_request` covers the read, and
       the `init` test checks that a new file asks.
+260. **New clock and random reads in the startup (trial 21).** Decision 255
+    left one gap. Fastify reads the clock and `Math.random` for each route
+    that it adds at startup, and pino stamps each line. So a fix that adds a
+    route diverged in the startup, before any request ran. Trial 21's kept
+    checks failed at `startup: clock wall` while two test routes were in
+    the source. Express, Nest, loggers, ID pools, and connection pools do
+    such work at startup too, and a fix often adds a route, a middleware,
+    or a log field.
+    - **The rule.** In the startup operation, in strict and seeded replay,
+      for both SDKs:
+      - A clock read takes only a recording of its source (`wall` or
+        `monotonic`). A random draw takes only a recording of its API and
+        length. A new route reads in the middle of the startup, so the
+        reads after it shift. Before, the Fastify test stopped with `random
+        12 bytes from crypto.getRandomValues, but the next recording is
+        random 8 bytes from Math.random`. The call key of a clock is its
+        kind only, so a shifted `performance.now` could also take a wall
+        time.
+      - A clock read with no recording left repeats the latest recorded
+        value of that clock in the startup. A clock that the startup never
+        read still diverges.
+      - A random draw with no recording left gets bytes from a fixed seed:
+        SHA-256 of the capture ID, the place of the read, and a block
+        number. Each replay of a capture gives the same bytes, so a check
+        gives the same result each run. Each draw gets other bytes, because
+        libraries make IDs from them. A draw over 64 KiB (the limit of
+        `getRandomValues`) still diverges.
+      - The verdict detail counts these reads: `new startup clock or
+        random reads: 11`.
+    - **Only the startup.** A new clock or random read in a prefix or
+      target operation still diverges, except in a crash target (decision
+      255) and for a clock read in seeded replay (decision 101). A request
+      result can depend on its clock and random values: an expiry, a
+      timeout, a rate limit, a token in the response. A fix that adds such
+      a read changes what the request does, and replay must show it. A
+      startup read stamps setup work that the result of a request does not
+      read: route timing, log lines, pool and instance IDs. The hooks cover
+      `Math.random`, `crypto.randomUUID`, `crypto.getRandomValues`, and
+      `crypto.randomBytes` in Node.js, and `reproit::rand`,
+      `reproit::uuid::new_v4`, and `reproit::time` in Rust. Axum reads
+      nothing when it adds a route, so in Rust only a read that the app
+      adds itself, such as a startup line with `reproit::time::now`,
+      meets the rule.
+    - **Also fixed.** In a crash capture, seeded replay gave a new clock
+      read of any operation the latest clock value of the whole capture.
+      Decision 255 meant that only for the crash target. Now only the
+      target takes it.
+    - **Not chosen.** Zeros or one repeated value for a new draw: two IDs
+      would be equal. Real randomness: a check would not give the same
+      result each run. The same rule in each operation: it would hide a
+      new expiry check or token in the target. An answer file for a
+      startup read: a clock or random call takes no answer, and the user
+      cannot know the values that a framework needs.
+    - **Limits.** A middleware that reads the clock in each request still
+      diverges in each operation. A value that the startup draws and a
+      request sends back, such as an instance ID, is seeded in replay, not
+      the recorded value.
+    - **Where.** `find` and `seeded_bytes` in
+      `crates/engine/src/matcher.rs`, `startup_new` in
+      `crates/engine/src/serve.rs`, and the note in `Replay::run`
+      (`crates/cli/src/app.rs`). Design "Replay", "Call key", and "Known
+      limits" say so.
+    - **Tests.** `a_new_startup_read_takes_a_stand_in` in `matcher.rs`:
+      draws of two APIs in another order, a new draw, a new clock read, a
+      clock that the startup never read, a draw over 64 KiB, the same bytes
+      in a second replay and other bytes for another capture, and a target
+      that still diverges. `sdk-ts/test/startup.test.ts` records a 500 from
+      a Fastify app with pino (`fixtures/routes-fastify.ts`) and from an
+      Express app with pino (`fixtures/routes-express.ts`). The fix adds a
+      route, and for Express a header middleware, a `randomUUID` log field,
+      and one more log line. For Fastify it also draws a token with
+      `getRandomValues`. Each gives `still_fails`, then `fixed` with 11 and
+      2 new startup reads, and `keep` and `check` pass. Before the change
+      the fix gave `diverged` at the `getRandomValues` draw (Fastify) and at
+      `startup: random 16 bytes from crypto.randomUUID` (Express).
+      `crates/sdk/tests/fixed_proof.rs` now logs the clock at startup, and
+      its fix adds a route, a `new_v4` ID, and a second clock read. Its
+      fixes give `fixed` with `new startup clock or random reads: 2`,
+      and `keep` and `check` pass. Before the change two of its three
+      tests failed.
+    - **Checks** (Linux, the DGX, Node.js v24.11.1): fmt, clippy with
+      warnings as errors, 608 Rust tests passed, 2 failed, 15 ignored. TS
+      lint, typecheck, and 127 of 131 tests. The failures are the same on
+      the code before this change: the two `capture_required` tests in Rust
+      and TS expect the redact key line before decision 250 added
+      `REPROIT_REDACT_KEY_FILE`, and the MongoDB test of decision 251 gives
+      `incomplete` because it has no `still_fails` proof (decision 252).
+      Size: core 22,799 (+40), the SDKs no change.
