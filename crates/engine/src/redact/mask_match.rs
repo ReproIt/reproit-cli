@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::defaults::is_plain;
 use super::json_text::masked_text_matches;
-use super::mask::mask_spans;
+use super::mask::{MASK_HEX_CHARS, MASK_PREFIX, mask_spans};
 use super::{Redactor, is_card_value, is_masked, pii, subject_form};
 
 /// Deeper values are not read for masks. It is the nesting limit of
@@ -89,23 +89,17 @@ pub fn with_recorded_masks(recorded: &Value, live: &Value) -> Option<Value> {
 /// as an email in the SQL text of a startup migration (decision 241).
 pub fn masked_free_text_matches(recorded: &str, live: &str, rules: &Redactor) -> bool {
     let shape = |text: &str| {
-        let mut parts = text.split(super::mask::MASK_PREFIX);
+        let mut parts = text.split(MASK_PREFIX);
         let head = parts.next().unwrap_or_default().to_owned();
         parts.fold(head, |shaped, part| {
-            let hex = part.len()
-                - part
-                    .trim_start_matches(|c: char| c.is_ascii_hexdigit())
-                    .len();
-            let rest = if hex == super::mask::MASK_HEX_CHARS {
-                &part[hex..]
-            } else {
-                part
-            };
-            format!("{shaped}{}{rest}", super::mask::MASK_PREFIX)
+            let after = part.trim_start_matches(|c: char| c.is_ascii_hexdigit());
+            let mask = part.len() - after.len() == MASK_HEX_CHARS;
+            let rest = if mask { after } else { part };
+            format!("{shaped}{MASK_PREFIX}{rest}")
         })
     };
     recorded != live
-        && recorded.contains(super::mask::MASK_PREFIX)
+        && recorded.contains(MASK_PREFIX)
         && shape(recorded) == shape(&rules.masked_text(live))
 }
 

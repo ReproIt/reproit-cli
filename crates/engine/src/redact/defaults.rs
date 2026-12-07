@@ -228,10 +228,9 @@ impl<'a> Pass<'a> {
     /// A credential header keeps its rule: its scheme and cookie names stay.
     fn header(&mut self, name: &str, value: &mut String) {
         let lower = name.to_ascii_lowercase();
+        let prefixed = |prefix: &&str| lower.starts_with(prefix);
         let protocol = PROTOCOL_HEADERS.split_whitespace().any(|h| h == lower)
-            || ["access-control-", "sec-", "if-"]
-                .iter()
-                .any(|p| lower.starts_with(p));
+            || ["access-control-", "sec-", "if-"].iter().any(prefixed);
         if !protocol && !self.redactor.secret_header(name) {
             self.text(value);
         }
