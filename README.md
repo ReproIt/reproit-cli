@@ -22,7 +22,16 @@ npm install -g @reproit/sdk   # Rust app (Axum) or the quickstart: `reproit`
 npm ships the `reproit` command for Linux, macOS, and Windows, with no Rust
 toolchain. `reproit --version` names the build. Until the first release is on
 npm, add `--registry <url>` with your team's registry. A Rust app gets the
-`reproit` crate from git: `reproit init` adds it to `Cargo.toml`.
+`reproit` crate at the version of the CLI: `reproit init` adds it to
+`Cargo.toml`. Until it is on crates.io, add your team's cargo registry to
+`.cargo/config.toml` in the app, and commit the file:
+
+```toml
+[registries.reproit]
+index = "sparse+https://<registry>/api/v1/crates/"
+[patch.crates-io]
+reproit = { version = "<version>", registry = "reproit" }
+```
 
 ## Quickstart
 
@@ -210,6 +219,78 @@ its journal (`REPROIT_JOURNAL_DIR`, default `.reproit/journal/`):
   CMD ["node", "server.js"]
   ```
 
+- **Docker, Rust.** The build stage gets the crate through
+  `.cargo/config.toml` (see "Install"), and the build embeds the revision.
+  Copy `reproit.toml` into the runtime image: without it the app logs that
+  `[sink] public_key` is not set, and captures nothing. Put `target`,
+  `.reproit`, `.env`, and `init.log` in `.dockerignore`. `shop` is the
+  package name.
+
+  ```dockerfile
+  FROM rust:1-bookworm AS build
+  WORKDIR /app
+  COPY . .
+  ARG REPROIT_REVISION
+  ENV REPROIT_REVISION=$REPROIT_REVISION
+  RUN cargo build --release --locked && cp target/release/shop /shop
+
+  FROM debian:bookworm-slim
+  WORKDIR /app
+  COPY --from=build /shop /usr/local/bin/shop
+  COPY reproit.toml ./
+  CMD ["shop"]
+  ```
+
+  Run it with a memory limit, so the SDK sizes its journal and reports
+  memory pressure, and with the journal on a volume:
+
+  ```sh
+  docker build -t shop --build-arg REPROIT_REVISION=$(git rev-parse HEAD) .
+  docker run --memory 512m -v shop-journal:/app/.reproit -e REPROIT_REDACT_KEY shop
+  ```
+
+## Monitoring
+
+The app runs on when it cannot capture, so check capture health apart
+from app health. `reproit::capturing()` in Rust and `reproit.capturing()`
+in Node.js return true only when the process makes captures now: record
+mode is on with a valid `REPROIT_REDACT_KEY` and `[sink] public_key`, the
+journal is open, and the disk can be written. A sink outage keeps it true,
+because the spool keeps the captures. The call is cheap and never fails.
+Report it in a health route, but do not fail the app's health check on it:
+
+```rust,no_run
+use axum::{Json, Router, routing::get};
+
+async fn health() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "ok": true, "capturing": reproit::capturing() }))
+}
+let app: Router = Router::new().route("/health", get(health));
+```
+
+```ts
+app.get("/health", (_req, res) => {        // Express
+  res.json({ ok: true, capturing: reproit.capturing() });
+});
+app.get("/health", () => ({ ok: true, capturing: reproit.capturing() }));   // Fastify
+```
+
+Alert when `capturing` is false for more than a minute, and on these SDK
+lines in the app log:
+
+| Line starts with | Meaning |
+|---|---|
+| `reproit: record mode is off:` | No valid `REPROIT_REDACT_KEY` or revision. Nothing is recorded. |
+| `reproit: [sink] public_key is not set` | No `reproit.toml` or no key in it. Nothing is captured. |
+| `reproit: cannot write the journal` or `the spool` | Disk full. It ends with `can be written again`. |
+| `reproit: uploads to the sink fail` | Sink outage. Captures wait in the spool until `uploads to the sink work again`. |
+| `reproit: the spool in` ... `is full` | The outage is long: the oldest spooled captures are dropped. |
+| `reproit: error:` | The Node.js SDK cannot load its platform package. Nothing is recorded. |
+
+The spool holds at most 64 MiB per journal directory. A capture, and its
+`subjects/` index for `remove --subject`, expire after
+`[sink] retention_days`.
+
 ## What is captured
 
 - A 5xx response, a thrown error, a panic, or a crash.
@@ -341,7 +422,8 @@ field for your review.
 **Retention and deletion.** A capture expires after `retention_days`. For
 `s3` and `gcs`, `init` sets the bucket lifecycle rule. For `azure` it prints
 the rule and the `az` command. For a `dir` sink, the app deletes expired
-captures at startup. Keys and sink access: [docs/security.md](docs/security.md).
+captures at startup. The `subjects/` index expires with the captures. Keys and
+sink access: [docs/security.md](docs/security.md).
 `reproit remove <id>` deletes one capture, and
 `reproit remove <id> --reason <text>` deletes a kept check.
 `reproit remove --subject alice@corp.io --dry-run` lists every capture and
@@ -366,7 +448,7 @@ It needs the server's `REPROIT_REDACT_KEY`.
 | Journal per process | 256 MiB, 16 MiB to 16 GiB, at most 1/8 of the memory limit |
 | Drain of uploads at `SIGTERM` | 5 seconds |
 | Capture retention | 30 days, at most 365 |
-| Expired captures a `dir` sink deletes at one start | 10,000 |
+| Expired captures and index objects a `dir` sink deletes at one start | 10,000 |
 | Routes that record in full after an unsampled failure | 64, for 10 minutes |
 | Seeded replay | 10,000 rows, 20 runs, 120 seconds |
 | A `stale` check fails after | 50 commits |

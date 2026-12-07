@@ -5496,3 +5496,91 @@ for each.
       through the `[patch.crates-io]` config, and `init` printed no private
       key.
     - Not run: the adoption trial, which is for the owner.
+242. **Capture health for a health endpoint, the subject index expires with
+    the captures, and a Rust Dockerfile (trial 20).** Trial 20 found that a
+    full disk and a missing `REPROIT_REDACT_KEY` stop capture while the app
+    stays healthy, so only the SDK log showed the loss. It also found that
+    the `subjects/` index outlived the captures by up to 335 days, and that
+    `reproit.toml` had to be copied into a Rust image by trial and error.
+    - **`capturing()`.** `reproit::capturing()` in Rust and
+      `reproit.capturing()` from `@reproit/sdk` return true only when the
+      process makes captures now: record mode is on (a valid
+      `REPROIT_REDACT_KEY` and revision), `[sink] public_key` is set, the
+      journal is open, and the disk is not stopped. Without a public key
+      record mode runs but writes no capture, so it is false. Without a
+      journal a crash gives no capture, so it is false. The Node.js SDK
+      also needs its own journal writer, which it takes up to a second
+      after the engine makes the journal. One engine function,
+      `Recorder::capturing`, holds the rule, and the native addon exports
+      it. The call reads a mutex and two fields. The Rust call runs in
+      `guarded` and the addon call in `catch_unwind`, and the TypeScript
+      call catches a missing addon, so it never panics or throws.
+    - **Sink outage.** It stays true. The spool keeps each capture until
+      the sink returns, so nothing is lost yet. A health check that went
+      false on each sink outage would page for a state that heals itself.
+      A long outage that fills the spool logs `the spool in ... is full`,
+      and the README lists that line as an alert.
+    - **README "Monitoring".** What `capturing()` means, Axum, Express,
+      and Fastify health routes that report it in the body but never fail
+      the app's own health, the SDK log lines to alert on, the spool, and
+      retention. The Rust route compiles as a README doctest (decision
+      230). The Express route is the `/health` route of the test fixture.
+    - **Subject index.** `subjects/` expires after `[sink] retention_days`,
+      as the captures do, not after 365 days. An index object that
+      outlives its capture names a person's mask with no data to delete,
+      and kept the mask in the bucket for a year. `init` writes the
+      `reproit-subjects` S3 rule and the GCS `subjects/` rule with the
+      retention days, and prints the Azure rule the same way. A bucket
+      with the rules of an older `init` gets the new rules: S3 knows its
+      rules by the `reproit-` ID, and GCS by the same prefixes, so they are
+      Repro It rules and are replaced. A bucket with a rule that Repro It
+      did not write is still refused. A `dir` sink deletes expired index
+      objects at start with the captures, within the same 10,000
+      deletions, and removes each empty subject folder. It reads at most
+      100,000 subject folders at one start (`INDEX_FOLDERS`).
+    - **Rust Dockerfile.** The README "Deploy" section has a multi-stage
+      Dockerfile next to the Node.js one: `cargo build --release --locked`
+      in `rust:1-bookworm`, the binary and `reproit.toml` in
+      `debian:bookworm-slim`, and a `docker run --memory 512m` with the
+      journal on a volume. The crate comes through `.cargo/config.toml` in
+      the app with the registry and `[patch.crates-io]` of decision 237.
+      The README "Install" text said the crate came from git. It now gives
+      that config.
+    - **Proof of the Dockerfile.** On strix (linux/amd64), a new Axum app
+      `shop` with the README server start, the published crate
+      `0.1.0-dev.20261206235435`, and `reproit init` with a `dir` sink.
+      `docker build --no-cache --pull` with the Dockerfile exactly as in
+      the README passed in 61 s, and cargo downloaded the five reproit
+      crates from the registry. The container ran with `--memory 512m`:
+      the sink check passed, a panic gave a failure capture within 1 s,
+      and the journal was 64 MiB, an eighth of the limit. The same image
+      without `reproit.toml` logged `[sink] public_key is not set` and
+      captured nothing, which is the line the README names. A panic in
+      Axum with no catch-panic layer closes the connection, because the
+      SDK raises the panic again after it records it.
+    - **Tests.** `crates/sdk/tests/capturing.rs` and
+      `sdk-ts/test/capturing.test.ts` run the app for each state: on,
+      no `REPROIT_REDACT_KEY`, no public key, a journal directory that
+      cannot be made (false), and the same directory once it can be made
+      (true). The Rust test also points the sink at a closed port: a failure goes to the
+      spool and `capturing()` stays true. `retention.rs` checks the
+      subject rule days for S3, GCS, and Azure. `s3.rs` and `gcs.rs` check
+      that the rules of an older `init` are replaced.
+      `expired_subject_index_objects_go_with_the_captures` checks the
+      `dir` sink and the shared bound. `examples/retention-test.sh` puts
+      the older rules on MinIO, runs `init`, and reads 30 days back.
+    - Size: core +15 (21,150 to 21,165, still over 21,000 from before),
+      Rust SDK +7 (3,197), TypeScript SDK +13 (3,135). The native addon is
+      not counted.
+    - **Checks.** Linux (the DGX): fmt, clippy with warnings as errors on
+      the workspace, 562 Rust tests passed, 11 ignored, and TS lint,
+      typecheck, and 104 of 105 tests (Node.js v24.11.1). The Mac: the new
+      Rust and TS tests, the README doctests, and
+      `examples/retention-test.sh` on the local emulators. Four tests fail
+      the same way at the base commit `a13b9ab`, the work in progress of
+      decisions 240 and 241: `crash_pending.rs` (it also leaves its app
+      process running), `sqlx_mysql.rs`, `keep.rs`
+      `redaction_of_a_kept_example_check_changes_nothing`, and the TS
+      `stamp.test.ts` masked time test. Clippy also fails there on
+      `matcher.rs` (`similar_names`) and `journal.rs` (`collapsible_if`).
+      This change does not touch those files.

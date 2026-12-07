@@ -750,6 +750,22 @@ to disk, logs one warning, and the app continues. Captures still upload
 straight to the sink, and a failed upload is dropped and counted. The SDK
 tries the disk again every 30 seconds.
 
+### Capture health
+
+The app runs on when it cannot capture, so a health endpoint needs its own
+signal (decision 242). `reproit::capturing()` and `reproit.capturing()` are
+true only when the process makes captures now:
+
+- record mode is on, so `REPROIT_REDACT_KEY` and the revision are valid,
+- `[sink] public_key` is set, so a capture can be sealed,
+- the journal is open, so a crash gives a capture,
+- and the disk is not stopped (see "Disk full").
+
+A sink outage keeps it true, because the spool keeps each capture until
+the sink returns. A full spool drops the oldest capture and logs it. The
+Node.js SDK also needs its own journal writer. The call reads a mutex and
+two fields, and catches every panic or error. It never fails the app.
+
 ### Sinks and credentials
 
 The scheme of `[sink] url` selects the sink. Each one uses the standard
@@ -790,14 +806,18 @@ platform gives an identity.
   when no sink is set.
 - A capture expires after `[sink] retention_days`, default 30, at most 365.
   The sink deletes it, not a command:
-  - `s3` and `gcs`: `init` sets a bucket lifecycle rule for `captures/`,
-    and 365 days for `subjects/`. It does not replace a rule that Repro It did
-    not write. It prints the rule to merge instead.
+  - The `subjects/` index expires with the captures, so no index object
+    outlives its capture (decision 242).
+  - `s3` and `gcs`: `init` sets a bucket lifecycle rule for `captures/` and
+    one for `subjects/`. It replaces the rules of an older `init`, also
+    the rule that kept `subjects/` for 365 days. It does not replace a rule
+    that Repro It did not write. It prints the rule to merge instead.
   - `azure`: `init` prints the rule and the `az storage account
     management-policy create` command, because a lifecycle policy needs
     Azure Resource Manager access.
-  - `dir` and `.reproit/captures/`: the SDK deletes expired captures at each
-    start, on its own thread. It reads the capture time from the capture ID.
+  - `dir` and `.reproit/captures/`: the SDK deletes expired captures and
+    index objects at each start, on its own thread, and removes empty subject
+    folders. It reads the capture time from the capture ID.
 - A kept check in `reproit/kept/<id>.json` stays until it is removed.
 
 ## Configuration
@@ -1193,6 +1213,10 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
 - A Node.js image runs `npm ci` from the lockfile, with the host
   `node_modules` out of the build context. The README gives the Dockerfile,
   which builds from empty caches on Linux x64 and arm64 (decision 224).
+- A Rust image builds in `rust:1-bookworm`, gets the crate through the
+  app's `.cargo/config.toml`, and runs in `debian:bookworm-slim` with
+  `reproit.toml` copied in. The README gives the Dockerfile, which builds
+  from empty caches on Linux x64 and runs with a memory limit (decision 242).
 - npm is the one way to get the CLI: `npx reproit` in a Node.js app, and
   `npm install -g @reproit/sdk` for a Rust app. A Rust app gets the
   `reproit` crate from a cargo registry. `init` adds `reproit = "<version>"`
@@ -1277,8 +1301,9 @@ All limits are explicit and tested at the boundary.
 | Captures one `remove --subject` deletes | 100,000 |
 | `REPROIT_REDACT_KEY` length | 32 bytes or more |
 | Keys in `REPROIT_PRIVATE_KEY` | 16 |
-| Capture retention | 30 days default, 365 at most, 365 for `subjects/` |
-| Expired captures deleted from a `dir` sink at one start | 10,000 |
+| Capture retention, also for `subjects/` | 30 days default, 365 at most |
+| Expired captures and index objects deleted from a `dir` sink at one start | 10,000 |
+| Subject folders a `dir` sink reads at one start (`INDEX_FOLDERS`) | 100,000 |
 | Function names kept per process (Rust SDK) | 1,024 |
 | ID and short text fields | 128 and 1,024 characters |
 | Replay frame and MCP request | 1 MiB |
