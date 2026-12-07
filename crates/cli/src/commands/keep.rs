@@ -183,7 +183,16 @@ pub fn finish(
             "this repository already has {KEPT_CHECKS} kept checks: remove some first"
         )));
     }
-    let path = write(replay.project, &capture)?;
+    // The scan runs on the check as stored, after fresh random values.
+    let findings = findings(&capture)?;
+    if !findings.is_empty() {
+        let reason = format!(
+            "not kept: it holds data that looks secret. Add [redact] rules and record again:\n{}",
+            findings.join("\n")
+        );
+        return Err(CliError::capture(&capture.id, reason));
+    }
+    let path = sink::write_kept(replay.project, &capture)?;
     Ok((capture, path))
 }
 
@@ -324,20 +333,6 @@ static DETECTORS: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
     .collect()
 });
 
-/// Writes a kept check, or refuses one that holds data that looks secret.
-/// Only `finish` calls it, after it gave each random value fresh bytes.
-fn write(project: &Project, capture: &Capture) -> Result<PathBuf, CliError> {
-    let findings = findings(capture)?;
-    if !findings.is_empty() {
-        let reason = format!(
-            "not kept: it holds data that looks secret. Add [redact] rules and record again:\n{}",
-            findings.join("\n")
-        );
-        return Err(CliError::capture(&capture.id, reason));
-    }
-    sink::write_kept(project, capture)
-}
-
 /// The data in `capture` that looks secret, as `pointer: kind`.
 fn findings(capture: &Capture) -> Result<Vec<String>, CliError> {
     // The scan must see it all, so a capture that cannot be read is not kept.
@@ -392,17 +387,18 @@ fn scan_with(value: &Value, random: &BTreeSet<String>) -> Vec<String> {
     walk(value, "", JSON_POINTER, &mut |pointer, leaf| {
         // A card number can also be a JSON number, as an integer or an f64.
         // A typed date, time, bytes, or ID holds none (decision 249).
-        let typed = typed_no_card(value, pointer);
-        if let Value::Number(number) = leaf
-            && !typed
-            && pii::card_number(number).is_some()
-        {
+        let card = match leaf {
+            Value::Number(number) => pii::card_number(number).is_some(),
+            Value::String(text) => pii::find(text).iter().any(|f| f.kind == pii::Kind::Card),
+            _ => false,
+        };
+        // The values above the leaf, as redaction reads them.
+        let above = pointer.match_indices('/').map(|(at, _)| &pointer[..at]);
+        let mut typed = above.filter_map(|path| value.pointer(path));
+        if card && !typed.any(pii::holds_no_card) {
             findings.push(format!("  {pointer}: card number"));
         }
         let Some(text) = leaf.as_str() else { return };
-        if !typed && pii::find(text).iter().any(|f| f.kind == pii::Kind::Card) {
-            findings.push(format!("  {pointer}: card number"));
-        }
         for (name, pattern) in DETECTORS.iter() {
             if pattern.find_iter(text).any(|m| !allowed(name, m.as_str())) {
                 findings.push(format!("  {pointer}: {name}"));
@@ -413,14 +409,6 @@ fn scan_with(value: &Value, random: &BTreeSet<String>) -> Vec<String> {
         }
     });
     findings
-}
-
-/// True when a typed value that holds no card (`pii::holds_no_card`) holds
-/// the leaf at `pointer`, as redaction reads it.
-fn typed_no_card(root: &Value, pointer: &str) -> bool {
-    let above = pointer.match_indices('/').map(|(at, _)| &pointer[..at]);
-    let mut values = above.filter_map(|path| root.pointer(path));
-    values.any(pii::holds_no_card)
 }
 
 /// The secret name of `text` at `pointer` when `text` is not masked: a query

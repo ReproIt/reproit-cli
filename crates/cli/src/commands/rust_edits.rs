@@ -216,8 +216,7 @@ fn with_dependency(manifest: &str, sdk_path: Option<&Path>) -> Option<String> {
     if dependencies.is_some_and(|d| d.get("reproit").is_some()) {
         return None;
     }
-    let quoted = sdk_path.map(|path| toml::Value::from(path.to_string_lossy().as_ref()));
-    let line = match quoted {
+    let line = match sdk_path.map(|path| toml::Value::from(path.to_string_lossy().as_ref())) {
         Some(path) => format!("reproit = {{ path = {path} }}"),
         None => SDK_DEPENDENCY.to_owned(),
     };
@@ -234,8 +233,7 @@ fn with_init(main: &str) -> Option<String> {
         return None;
     }
     let regex = Regex::new(r"\bfn\s+main\s*\(\s*\)[^{]*\{").ok()?;
-    let found = regex.find(main)?;
-    let (head, tail) = main.split_at(found.end());
+    let (head, tail) = main.split_at(regex.find(main)?.end());
     Some(format!("{head}\n    reproit::init!();{tail}"))
 }
 
@@ -391,8 +389,7 @@ fn method_name(text: &str, start: usize, found: &str) -> bool {
 
 /// The byte ranges of the `use` items, from `use` or `pub` to `;`.
 fn use_items(text: &str) -> Vec<(usize, usize)> {
-    let pattern = r"(?m)^[ \t]*((?:pub(?:\([^)]*\))?\s+)?use\s[^;]*;)";
-    let Ok(regex) = Regex::new(pattern) else {
+    let Ok(regex) = Regex::new(r"(?m)^[ \t]*((?:pub(?:\([^)]*\))?\s+)?use\s[^;]*;)") else {
         return Vec::new();
     };
     let found = regex.captures_iter(text).filter_map(|c| c.get(1));
@@ -412,14 +409,12 @@ const POOLS: [(&str, &str); 4] = [
 /// keeps the pool type that the app wrote.
 fn same_pool(found: &str, replacement: &str) -> String {
     let path = found.split('<').next().unwrap_or(found);
-    let path = path.trim_end_matches(':');
-    let mut segments = path.rsplit("::").map(str::trim);
+    let mut segments = path.trim_end_matches(':').rsplit("::").map(str::trim);
     let (Some(method), Some(written)) = (segments.next(), segments.next()) else {
         return replacement.to_owned();
     };
     let is_pool_method = |(_, pool): &&(&str, &str)| replacement == format!("{pool}::{method}");
-    let written = POOLS.iter().find(|(name, _)| *name == written);
-    match written {
+    match POOLS.iter().find(|(name, _)| *name == written) {
         Some((_, pool)) if POOLS.iter().any(|p| is_pool_method(&p)) => format!("{pool}::{method}"),
         _ => replacement.to_owned(),
     }
@@ -617,8 +612,7 @@ fn diff(dir: &Path, work: &Path, prefix: &Path, changed: &[&PathBuf]) -> String 
         let new_arg = Path::new("project").join(prefix).join(rel);
         let mut git = Command::new("git");
         git.args(["diff", "--no-index", "--no-color", "--"]);
-        let run = git.args([&old_arg, &new_arg]).current_dir(work).output();
-        match run {
+        match git.args([&old_arg, &new_arg]).current_dir(work).output() {
             Ok(output) if output.status.code() == Some(1) => {
                 let text = String::from_utf8_lossy(&output.stdout);
                 let copy = Path::new("project").join(prefix).join("");

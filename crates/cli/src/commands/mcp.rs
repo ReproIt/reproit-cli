@@ -165,15 +165,14 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
         }
         "fix" => {
             let capture: Capture = parse(arguments)?;
-            let args = fix::Args {
-                id: capture.id,
-                set: capture.set,
-                no_replay: capture.no_replay,
-                ..fix::Args::default()
-            };
-            if args.no_replay || fix::is_identity(&args.id) {
-                json!(fix::diff(project, &args.id)?)
+            if capture.no_replay || fix::is_identity(&capture.id) {
+                json!(fix::diff(project, &capture.id)?)
             } else {
+                let args = fix::Args {
+                    id: capture.id,
+                    set: capture.set,
+                    ..fix::Args::default()
+                };
                 json!(fix::fix_one(&mut replay, &args)?)
             }
         }
