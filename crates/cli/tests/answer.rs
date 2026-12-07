@@ -9,7 +9,7 @@
 //! passes no other variable.
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -20,6 +20,8 @@ use axum::http::header::{CONTENT_TYPE, HeaderName};
 use axum::routing::post;
 use reproit_record::{Capture, Label, decode_capture};
 use serde_json::{Value, json};
+
+mod common;
 
 const DEADLINE: Duration = Duration::from_secs(30);
 /// The `REPROIT_REDACT_KEY` of the recording app: record mode needs one
@@ -127,19 +129,15 @@ fn app() {
             .route("/users", post(user))
             .route("/greet", post(greet))
             .layer(reproit::Layer::new());
-        let port: u16 = std::env::var("ANSWER_PORT").map_or(0, |port| port.parse().unwrap());
-        reproit::serve(("127.0.0.1", port), router).await.unwrap();
+        reproit::serve(common::listen().await, router)
+            .await
+            .unwrap();
     });
 }
 
 /// A key pair made at run time, so no private key is committed.
 static SEAL: std::sync::LazyLock<(String, String)> =
     std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
-
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
-}
 
 /// A POST with `body` as JSON, or with no body when it is empty.
 fn send_post(port: u16, path: &str, body: &str) {
@@ -209,18 +207,17 @@ fn recorded_posts(posts: &[(&str, &str)], config: &str) -> (tempfile::TempDir, V
         SEAL.0
     );
     std::fs::write(dir.join("reproit.toml"), config).unwrap();
-    let port = free_port();
     let mut app = Command::new(&exe)
         .args(["--ignored", "--exact", "app", "--nocapture"])
         .current_dir(dir)
         .env("REPROIT_MODE", "record")
         .env("REPROIT_CONFIG", dir.join("reproit.toml"))
-        .env("ANSWER_PORT", port.to_string())
         .env("REPROIT_REDACT_KEY", REDACT_KEY)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
+    let port = common::app_port(dir, &mut app);
     for (path, body) in posts {
         send_post(port, path, body);
     }

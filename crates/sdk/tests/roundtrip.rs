@@ -16,6 +16,8 @@ use reproit_engine::serve::{ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayServer};
 use reproit_record::{Body, Capture, Label, OperationKind, Replayability, Verdict, decode_capture};
 use serde_json::{Value, json};
 
+mod common;
+
 /// A key pair made at run time, so no private key is committed.
 static KEYS: std::sync::LazyLock<(String, String)> =
     std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
@@ -211,11 +213,13 @@ fn app() {
             .route("/order", post(order))
             .layer(tower_http::catch_panic::CatchPanicLayer::new())
             .layer(reproit::Layer::new());
-        let port: u16 = std::env::var("ROUNDTRIP_PORT").map_or(0, |port| port.parse().unwrap());
         // A listener that the app binds itself, as with `axum::serve`. In replay
         // it gets no request: the requests come over the replay socket.
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await;
-        reproit::serve(listener.unwrap(), router).await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        if reproit::mode() != reproit::Mode::Replay {
+            common::announce(listener.local_addr().unwrap().port());
+        }
+        reproit::serve(listener, router).await.unwrap();
     });
 }
 
@@ -263,14 +267,6 @@ fn request_status(port: u16, request: &str) -> u16 {
         assert!(Instant::now() < deadline, "app did not listen");
         std::thread::sleep(Duration::from_millis(50));
     }
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 fn wait_for_captures(dir: &Path, count: usize) -> Vec<Capture> {
@@ -337,14 +333,8 @@ fn record_then_replay() {
     let dir = tempfile::tempdir().unwrap();
     let config = "[app]\nstart = \"x\"\n[redact]\nfields = [\"$.email\"]\n";
     write_config(dir.path(), config);
-    let port = free_port();
-    let mut app = spawn_app(
-        dir.path(),
-        &[
-            (ENV_MODE, "record".into()),
-            ("ROUNDTRIP_PORT", port.to_string()),
-        ],
-    );
+    let mut app = spawn_app(dir.path(), &[(ENV_MODE, "record".into())]);
+    let port = common::app_port(dir.path(), &mut app);
     assert_eq!(get_status(port, "/work"), 200);
     assert_eq!(get_status(port, "/boom"), 500);
     assert_eq!(get_status(port, "/check"), 200);
@@ -512,12 +502,8 @@ fn error_logs_off_gives_no_failure() {
     let dir = tempfile::tempdir().unwrap();
     let config = "[app]\nstart = \"x\"\n[capture]\nerror_logs = false\n";
     write_config(dir.path(), config);
-    let port = free_port();
-    let record = [
-        (ENV_MODE, "record".into()),
-        ("ROUNDTRIP_PORT", port.to_string()),
-    ];
-    let mut app = spawn_app(dir.path(), &record);
+    let mut app = spawn_app(dir.path(), &[(ENV_MODE, "record".into())]);
+    let port = common::app_port(dir.path(), &mut app);
     assert_eq!(get_status(port, "/logged"), 200);
     assert_eq!(get_status(port, "/check"), 200);
     let captures = wait_for_captures(dir.path(), 2);
@@ -539,15 +525,12 @@ fn an_error_log_fails_with_the_log_layer_and_warns_without_it() {
     for layer in [true, false] {
         let dir = tempfile::tempdir().unwrap();
         write_config(dir.path(), "[app]\nstart = \"x\"\n");
-        let port = free_port();
-        let mut mode = vec![
-            (ENV_MODE, "record".into()),
-            ("ROUNDTRIP_PORT", port.to_string()),
-        ];
+        let mut mode = vec![(ENV_MODE, "record".into())];
         if !layer {
             mode.push(("ROUNDTRIP_NO_LOG_LAYER", "1".into()));
         }
         let mut app = spawn_app(dir.path(), &mode);
+        let port = common::app_port(dir.path(), &mut app);
         assert_eq!(get_status(port, "/logged"), 200);
         let captures = wait_for_captures(dir.path(), 1);
         let _ = app.kill();
@@ -579,12 +562,8 @@ fn an_error_log_fails_with_the_log_layer_and_warns_without_it() {
 fn an_event_stream_is_passed_on_and_unsupported() {
     let dir = tempfile::tempdir().unwrap();
     write_config(dir.path(), "[app]\nstart = \"x\"\n");
-    let port = free_port();
-    let record = [
-        (ENV_MODE, "record".into()),
-        ("ROUNDTRIP_PORT", port.to_string()),
-    ];
-    let mut app = spawn_app(dir.path(), &record);
+    let mut app = spawn_app(dir.path(), &[(ENV_MODE, "record".into())]);
+    let port = common::app_port(dir.path(), &mut app);
     assert_eq!(get_status(port, "/check"), 200);
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream

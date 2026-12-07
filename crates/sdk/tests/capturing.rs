@@ -4,7 +4,7 @@
 //! set.
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::get;
+
+mod common;
 
 const DEADLINE: Duration = Duration::from_secs(30);
 const REDACT_KEY: &str = "test-redact-key-0123456789abcdef0123456789abcdef";
@@ -39,9 +41,9 @@ fn app() {
             .route("/boom", get(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
             .route("/quit", get(move || async move { notify.notify_one() }))
             .layer(reproit::Layer::new());
-        let port: u16 = std::env::var("HEALTH_PORT").unwrap().parse().unwrap();
+        let listener = common::listen().await;
         let stop = async move { quit.notified().await };
-        reproit::serve(("127.0.0.1", port), router)
+        reproit::serve(listener, router)
             .with_graceful_shutdown(stop)
             .await
             .unwrap();
@@ -66,23 +68,16 @@ fn get_path(port: u16, path: &str) -> (u16, String) {
     }
 }
 
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
-}
-
 /// Starts the app in `dir` with `sink` lines in its `[sink]` table and the
 /// journal in `journal`. `key`: `REPROIT_REDACT_KEY`, or none.
 fn start(dir: &Path, sink: &str, journal: &Path, key: Option<&str>) -> (Child, u16) {
     let config = format!("[app]\nstart = \"x\"\n\n[sink]\n{sink}");
     std::fs::write(dir.join("reproit.toml"), config).unwrap();
-    let port = free_port();
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args(["--ignored", "--exact", "app", "--nocapture"])
         .current_dir(dir)
         .env("HEALTH_APP", "1")
-        .env("HEALTH_PORT", port.to_string())
         .env("REPROIT_MODE", "record")
         .env("REPROIT_CONFIG", dir.join("reproit.toml"))
         .env("REPROIT_JOURNAL_DIR", journal)
@@ -97,7 +92,9 @@ fn start(dir: &Path, sink: &str, journal: &Path, key: Option<&str>) -> (Child, u
     if let Some(key) = key {
         command.env("REPROIT_REDACT_KEY", key);
     }
-    (command.spawn().unwrap(), port)
+    let mut app = command.spawn().unwrap();
+    let port = common::app_port(dir, &mut app);
+    (app, port)
 }
 
 fn capturing(port: u16) -> String {
@@ -118,13 +115,18 @@ fn wait_for(port: u16, want: &str) {
 fn stop(mut app: Child, port: u16) {
     get_path(port, "/quit");
     let deadline = Instant::now() + DEADLINE;
-    while app.try_wait().unwrap().is_none() {
+    let status = loop {
+        if let Some(status) = app.try_wait().unwrap() {
+            break status;
+        }
         if Instant::now() > deadline {
             let _ = app.kill();
+            let _ = app.wait();
             panic!("the app did not stop");
         }
         std::thread::sleep(Duration::from_millis(50));
-    }
+    };
+    assert!(status.success(), "the app failed: {status}");
 }
 
 fn public_key() -> String {
@@ -171,7 +173,7 @@ fn capturing_is_false_while_the_disk_is_full_and_true_after() {
 #[test]
 fn capturing_stays_true_while_the_sink_is_down() {
     let project = tempfile::tempdir().unwrap();
-    let closed = free_port();
+    let closed = common::down_port();
     let sink = format!(
         "url = \"s3://caps/p\"\nendpoint = \"http://127.0.0.1:{closed}\"\n{}",
         public_key()
@@ -195,7 +197,7 @@ fn capturing_stays_true_while_the_sink_is_down() {
 #[test]
 fn capturing_is_false_while_the_spool_cannot_be_written() {
     let project = tempfile::tempdir().unwrap();
-    let closed = free_port();
+    let closed = common::down_port();
     let sink = format!(
         "url = \"s3://caps/p\"\nendpoint = \"http://127.0.0.1:{closed}\"\n{}",
         public_key()

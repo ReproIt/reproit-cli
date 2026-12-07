@@ -6,7 +6,7 @@
 //! app: `app` is an ignored test that runs only when `REQUIRED_APP` is set.
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::Arc;
@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::get;
+
+mod common;
 
 const DEADLINE: Duration = Duration::from_secs(30);
 const REDACT_KEY: &str = "test-redact-key-0123456789abcdef0123456789abcdef";
@@ -47,9 +49,9 @@ fn app() {
             )
             .route("/quit", get(move || async move { notify.notify_one() }))
             .layer(reproit::Layer::new());
-        let port: u16 = std::env::var("REQUIRED_PORT").unwrap().parse().unwrap();
+        let listener = common::listen().await;
         let stop = async move { quit.notified().await };
-        reproit::serve(("127.0.0.1", port), router)
+        reproit::serve(listener, router)
             .with_graceful_shutdown(stop)
             .await
             .unwrap();
@@ -72,11 +74,6 @@ fn get_path(port: u16, path: &str) -> (u16, String) {
         assert!(Instant::now() < deadline, "the app did not listen");
         std::thread::sleep(Duration::from_millis(50));
     }
-}
-
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
 }
 
 fn public_key() -> String {
@@ -103,19 +100,25 @@ impl Start<'_> {
         }
     }
 
-    fn spawn(&self, dir: &Path, journal: &Path) -> (Child, u16) {
+    /// Starts the app and waits until it listens.
+    fn start(&self, dir: &Path, journal: &Path) -> (Child, u16) {
+        let mut app = self.spawn(dir, journal);
+        let port = common::app_port(dir, &mut app);
+        (app, port)
+    }
+
+    /// Starts the app, which may end before it listens.
+    fn spawn(&self, dir: &Path, journal: &Path) -> Child {
         let config = format!(
             "[app]\nstart = \"x\"\n\n[sink]\n{}\n{}",
             self.sink, self.tail
         );
         std::fs::write(dir.join("reproit.toml"), config).unwrap();
-        let port = free_port();
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
             .args(["--ignored", "--exact", "app", "--nocapture"])
             .current_dir(dir)
             .env("REQUIRED_APP", "1")
-            .env("REQUIRED_PORT", port.to_string())
             .env("REPROIT_CONFIG", dir.join("reproit.toml"))
             .env("REPROIT_JOURNAL_DIR", journal)
             .env("REPROIT_DISK_RETRY_MS", "200")
@@ -135,7 +138,7 @@ impl Start<'_> {
                 None => command.env_remove(name),
             };
         }
-        (command.spawn().unwrap(), port)
+        command.spawn().unwrap()
     }
 }
 
@@ -163,7 +166,7 @@ fn stop(app: Child, port: u16) -> String {
 /// Starts the app, which must fail at start with exactly `line`.
 fn fails_with(start: &Start, line: &str) {
     let project = tempfile::tempdir().unwrap();
-    let (app, _) = start.spawn(project.path(), &project.path().join("journal"));
+    let app = start.spawn(project.path(), &project.path().join("journal"));
     let output = wait(app);
     assert_eq!(output.status.code(), Some(78), "{line}: {output:?}");
     let stderr = String::from_utf8(output.stderr).unwrap();
@@ -214,7 +217,7 @@ fn capture_required_fails_the_start_of_each_invalid_config() {
     no_revision.env.push(("REPROIT_REVISION", None));
     for start in [bad_key, no_revision] {
         let project = tempfile::tempdir().unwrap();
-        let (app, _) = start.spawn(project.path(), &project.path().join("journal"));
+        let app = start.spawn(project.path(), &project.path().join("journal"));
         let output = wait(app);
         assert_eq!(output.status.code(), Some(78), "{output:?}");
         let stderr = String::from_utf8(output.stderr).unwrap();
@@ -232,7 +235,7 @@ fn capture_required_allows_an_explicit_off() {
     let mut start = Start::required();
     start.env.push(("REPROIT_REDACT_KEY", None));
     start.env.push(("REPROIT_MODE", Some("off".into())));
-    let (app, port) = start.spawn(project.path(), &project.path().join("journal"));
+    let (app, port) = start.start(project.path(), &project.path().join("journal"));
     assert_eq!(get_path(port, "/ok"), (200, "ok".into()));
     assert_eq!(stop(app, port), "");
 }
@@ -240,7 +243,7 @@ fn capture_required_allows_an_explicit_off() {
 #[test]
 fn capture_required_starts_and_captures_with_a_valid_config() {
     let project = tempfile::tempdir().unwrap();
-    let (app, port) = Start::required().spawn(project.path(), &project.path().join("journal"));
+    let (app, port) = Start::required().start(project.path(), &project.path().join("journal"));
     assert_eq!(get_path(port, "/capturing"), (200, "true".into()));
     assert_eq!(get_path(port, "/boom").0, 500);
     let captures = project.path().join(".reproit").join("captures");
@@ -260,13 +263,13 @@ fn capture_required_never_stops_the_app_after_the_start() {
     // A regular file where the journal directory should be: writes fail.
     let blocked = project.path().join("blocked");
     std::fs::write(&blocked, "").unwrap();
-    let closed = free_port();
+    let closed = common::down_port();
     let mut start = Start::required();
     start.sink = format!(
         "url = \"s3://caps/p\"\nendpoint = \"http://127.0.0.1:{closed}\"\n{}",
         public_key()
     );
-    let (app, port) = start.spawn(project.path(), &blocked.join("journal"));
+    let (app, port) = start.start(project.path(), &blocked.join("journal"));
     assert_eq!(get_path(port, "/capturing"), (200, "false".into()));
     for _ in 0..3 {
         assert_eq!(get_path(port, "/ok"), (200, "ok".into()));
@@ -277,7 +280,7 @@ fn capture_required_never_stops_the_app_after_the_start() {
     let project = tempfile::tempdir().unwrap();
     let mut start = Start::required();
     start.env.push(("REPROIT_FAULT", Some("end".into())));
-    let (app, port) = start.spawn(project.path(), &project.path().join("journal"));
+    let (app, port) = start.start(project.path(), &project.path().join("journal"));
     for _ in 0..3 {
         assert_eq!(get_path(port, "/ok"), (200, "ok".into()));
         assert_eq!(get_path(port, "/boom").0, 500);
@@ -293,7 +296,7 @@ fn without_the_request_capture_off_still_runs() {
     let mut start = Start::required();
     start.tail = "";
     start.env.push(("REPROIT_REDACT_KEY", None));
-    let (app, port) = start.spawn(project.path(), &project.path().join("journal"));
+    let (app, port) = start.start(project.path(), &project.path().join("journal"));
     assert_eq!(get_path(port, "/ok"), (200, "ok".into()));
     assert_eq!(get_path(port, "/capturing"), (200, "false".into()));
     let line = format!("reproit: record mode is off: REPROIT_REDACT_KEY is not set. {KEY_FIX}");

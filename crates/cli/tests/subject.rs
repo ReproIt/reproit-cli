@@ -5,7 +5,7 @@
 //! `SUBJECT_APP` is set.
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
@@ -15,6 +15,8 @@ use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use reproit_record::{Body, Capture, Input, decode_capture};
+
+mod common;
 
 const KEY: &str = "redact-key-of-the-deployment-0123456789";
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -45,9 +47,9 @@ fn app() {
             .route("/login", post(login))
             .route("/quit", get(move || async move { notify.notify_one() }))
             .layer(reproit::Layer::new());
-        let port: u16 = std::env::var("SUBJECT_PORT").unwrap().parse().unwrap();
+        let listener = common::listen().await;
         let stop = async move { quit.notified().await };
-        reproit::serve(("127.0.0.1", port), router)
+        reproit::serve(listener, router)
             .with_graceful_shutdown(stop)
             .await
             .unwrap();
@@ -87,17 +89,11 @@ fn record(dir: &Path, logins: &[(&str, &str, bool)]) {
     // Outside `dir`, which the test searches for the key.
     let key_file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(key_file.path(), format!("{KEY}\n")).unwrap();
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args(["--ignored", "--exact", "app", "--nocapture"])
         .current_dir(dir)
         .env("SUBJECT_APP", "1")
-        .env("SUBJECT_PORT", port.to_string())
         .env("REPROIT_MODE", "record")
         .env("REPROIT_CONFIG", dir.join("reproit.toml"))
         .env("REPROIT_JOURNAL_DIR", dir.join("journal"))
@@ -105,6 +101,7 @@ fn record(dir: &Path, logins: &[(&str, &str, bool)]) {
         .env("REPROIT_REDACT_KEY_FILE", key_file.path())
         .stdout(Stdio::null());
     let mut app = command.spawn().unwrap();
+    let port = common::app_port(dir, &mut app);
     for (field, value, fail) in logins {
         let count = stored(dir).len();
         send(port, &login_request(field, value, *fail));
@@ -119,10 +116,14 @@ fn record(dir: &Path, logins: &[(&str, &str, bool)]) {
         "GET /quit HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n",
     );
     let deadline = Instant::now() + DEADLINE;
-    while app.try_wait().unwrap().is_none() {
+    let status = loop {
+        if let Some(status) = app.try_wait().unwrap() {
+            break status;
+        }
         assert!(Instant::now() < deadline, "the app did not end");
         std::thread::sleep(Duration::from_millis(50));
-    }
+    };
+    assert!(status.success(), "the app failed: {status}");
 }
 
 /// A key pair made at run time, so no private key is committed.

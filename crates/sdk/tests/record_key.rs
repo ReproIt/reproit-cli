@@ -5,7 +5,7 @@
 //! 231 adds the warning for `REPROIT_PRIVATE_KEY` in the app.
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::get;
+
+mod common;
 
 const DEADLINE: Duration = Duration::from_secs(30);
 /// A valid key: 32 bytes or more.
@@ -41,9 +43,9 @@ fn app() {
             )
             .route("/quit", get(move || async move { notify.notify_one() }))
             .layer(reproit::Layer::new());
-        let port: u16 = std::env::var("KEY_PORT").unwrap().parse().unwrap();
+        let listener = common::listen().await;
         let stop = async move { quit.notified().await };
-        reproit::serve(("127.0.0.1", port), router)
+        reproit::serve(listener, router)
             .with_graceful_shutdown(stop)
             .await
             .unwrap();
@@ -95,17 +97,11 @@ fn run(key: Option<&str>, private_key: Option<&str>) -> (String, Vec<PathBuf>) {
     let public_key = reproit_engine::sink::seal::generate().0;
     let config = format!("[app]\nstart = \"x\"\n\n[sink]\npublic_key = \"{public_key}\"\n");
     std::fs::write(dir.join("reproit.toml"), config).unwrap();
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args(["--ignored", "--exact", "app", "--nocapture"])
         .current_dir(dir)
         .env("KEY_APP", "1")
-        .env("KEY_PORT", port.to_string())
         .env("REPROIT_MODE", "record")
         .env("REPROIT_CONFIG", dir.join("reproit.toml"))
         .env("REPROIT_JOURNAL_DIR", dir.join("journal"))
@@ -120,7 +116,8 @@ fn run(key: Option<&str>, private_key: Option<&str>) -> (String, Vec<PathBuf>) {
     if let Some(private_key) = private_key {
         command.env("REPROIT_PRIVATE_KEY", private_key);
     }
-    let app = command.spawn().unwrap();
+    let mut app = command.spawn().unwrap();
+    let port = common::app_port(dir, &mut app);
     assert_eq!(get_path(port, "/ok"), (200, "ok".into()));
     assert_eq!(get_path(port, "/boom"), (500, "boom".into()));
     let captured = Instant::now() + DEADLINE;
