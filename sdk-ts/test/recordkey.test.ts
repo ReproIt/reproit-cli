@@ -6,11 +6,11 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, readdirSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { identity as privateKey, localConfig, redactKey } from "./keys.ts";
+import { appPort } from "./port.ts";
 import { killApp, projectWithApp } from "./project.ts";
 
 const HOW =
@@ -19,15 +19,6 @@ const HOW =
 const off = (problem: string): string => `reproit: record mode is off: REPROIT_REDACT_KEY ${problem}. ${HOW}`;
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
 
 /** The statuses of `/work` and `/boom`, when the app answers in 30 s. */
 async function answers(port: number, child: { exitCode: number | null }): Promise<number[]> {
@@ -58,8 +49,8 @@ async function run(
 ): Promise<{ dir: string; stderr: string }> {
   const dir = projectWithApp();
   writeFileSync(join(dir, "reproit.toml"), localConfig);
-  const port = await freePort();
-  const env: NodeJS.ProcessEnv = { ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0",
+  const listen = appPort(dir);
+  const env: NodeJS.ProcessEnv = { ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0",
     REPROIT_MODE: "record", REPROIT_JOURNAL_DIR: join(dir, "journal"), REPROIT_REDACT_KEY: key };
   if (key === undefined) delete env.REPROIT_REDACT_KEY;
   delete env.REPROIT_REDACT_KEY_FILE;
@@ -74,6 +65,7 @@ async function run(
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
   try {
+    const port = await listen.port(child);
     assert.deepEqual(await answers(port, child), [200, 500], `exit ${child.exitCode}: ${stderr}`);
     // A capture is written after the answer. Wait for it, up to 5 s.
     for (let attempt = 0; attempt < 50 && !recorded(dir); attempt += 1) await pause(100);

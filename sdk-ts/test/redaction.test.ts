@@ -12,12 +12,12 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { localSink, readCapture, readJournal, readSpooled, sinkKey } from "./keys.ts";
+import { appPort } from "./port.ts";
 import { projectWithApp } from "./project.ts";
 import { pgQuery, serversMissing, startServer, type TestServer } from "./servers.ts";
 
@@ -38,15 +38,6 @@ let server: TestServer | undefined;
 let databaseUrl = "";
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
 
 function files(dir: string): string[] {
   if (!existsSync(dir)) return [];
@@ -88,12 +79,13 @@ async function captures(dir: string): Promise<Map<string, string>> {
 async function record(dir: string, sink: string): Promise<string> {
   const app = join(dir, "test", "fixtures", "login.ts").replaceAll("\\", "/");
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${sink}${RULES}`);
-  const port = await freePort();
-  const env = { ...process.env, PORT: String(port), DATABASE_URL: databaseUrl, LOGIN_JWT_SECRET: JWT_SECRET,
+  const listen = appPort(dir);
+  const env = { ...process.env, ...listen.env, DATABASE_URL: databaseUrl, LOGIN_JWT_SECRET: JWT_SECRET,
     REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record", REPROIT_CONFIG: join(dir, "reproit.toml") };
   const child = spawn(process.execPath, [join(dir, "test", "fixtures", "login.ts")], { cwd: dir, env, stdio: "inherit" });
   const exited = new Promise<number | null>((resolve) => child.on("exit", resolve));
   try {
+    const port = await listen.port(child);
     const base = `http://127.0.0.1:${port}`;
     for (let attempt = 0; ; attempt += 1) {
       try {
@@ -167,12 +159,13 @@ async function recordSignup(dir: string, sink: string): Promise<void> {
   const app = join(dir, "test", "fixtures", "signup.ts").replaceAll("\\", "/");
   const rules = '[redact]\nfields = ["$.email", "$.password", "$.token", "$.reset_code"]\n';
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${sink}${rules}`);
-  const port = await freePort();
-  const env = { ...process.env, PORT: String(port), DATABASE_URL: databaseUrl, REPROIT_REVISION: "abcdef0",
+  const listen = appPort(dir);
+  const env = { ...process.env, ...listen.env, DATABASE_URL: databaseUrl, REPROIT_REVISION: "abcdef0",
     REPROIT_MODE: "record", REPROIT_CONFIG: join(dir, "reproit.toml") };
   const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: "inherit" });
   const exited = new Promise<number | null>((resolve) => child.on("exit", resolve));
   try {
+    const port = await listen.port(child);
     const base = `http://127.0.0.1:${port}`;
     for (let attempt = 0; ; attempt += 1) {
       try {
@@ -240,12 +233,13 @@ void test("a bcrypt hash and a positional reset code are masked, and replay give
 async function recordDated(dir: string): Promise<unknown> {
   const app = join(dir, "test", "fixtures", "dated.ts").replaceAll("\\", "/");
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${localSink}`);
-  const port = await freePort();
-  const env = { ...process.env, PORT: String(port), DATABASE_URL: databaseUrl, REPROIT_REVISION: "abcdef0",
+  const listen = appPort(dir);
+  const env = { ...process.env, ...listen.env, DATABASE_URL: databaseUrl, REPROIT_REVISION: "abcdef0",
     REPROIT_MODE: "record", REPROIT_CONFIG: join(dir, "reproit.toml") };
   const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: "inherit" });
   const exited = new Promise<number | null>((resolve) => child.on("exit", resolve));
   try {
+    const port = await listen.port(child);
     const base = `http://127.0.0.1:${port}`;
     for (let attempt = 0; ; attempt += 1) {
       try {

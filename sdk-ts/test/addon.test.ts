@@ -5,11 +5,11 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 
+import { appPort } from "./port.ts";
 import { projectWithApp } from "./project.ts";
 
 import { missingPackage, platform } from "../src/platform.ts";
@@ -38,15 +38,6 @@ function env(mode: string | undefined): NodeJS.ProcessEnv {
   return mode === undefined ? vars : { ...vars, REPROIT_MODE: mode };
 }
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
-
 async function answers(port: number, child: { exitCode: number | null }): Promise<number[]> {
   const deadline = performance.now() + 30_000;
   while (performance.now() < deadline && child.exitCode === null) {
@@ -64,12 +55,13 @@ async function answers(port: number, child: { exitCode: number | null }): Promis
 for (const mode of [undefined, "record", "off"]) {
   void test(`without the addon the app runs and prints one error (REPROIT_MODE=${mode ?? "unset"})`, async () => {
     const dir = withoutAddon();
-    const port = await freePort();
+    const listen = appPort(dir);
     const app = join(dir, "test", "fixtures", "app.ts");
-    const child = spawn(process.execPath, [app], { cwd: dir, env: { ...env(mode), PORT: String(port) } });
+    const child = spawn(process.execPath, [app], { cwd: dir, env: { ...env(mode), ...listen.env } });
     let stderr = "";
     child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
     try {
+      const port = await listen.port(child);
       assert.deepEqual(await answers(port, child), [200, 500], `exit ${child.exitCode}: ${stderr}`);
     } finally {
       const exited = new Promise((resolve) => child.once("exit", resolve));
@@ -160,12 +152,13 @@ for (const [name, config, mode] of [
   void test(`without the addon and ${name} the app runs with the one error`, async () => {
     const dir = withoutAddon();
     writeFileSync(join(dir, "reproit.toml"), config);
-    const port = await freePort();
+    const listen = appPort(dir);
     const app = join(dir, "test", "fixtures", "app.ts");
-    const child = spawn(process.execPath, [app], { cwd: dir, env: { ...env(mode), PORT: String(port) } });
+    const child = spawn(process.execPath, [app], { cwd: dir, env: { ...env(mode), ...listen.env } });
     let stderr = "";
     child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
     try {
+      const port = await listen.port(child);
       assert.deepEqual(await answers(port, child), [200, 500], `exit ${child.exitCode}: ${stderr}`);
     } finally {
       const exited = new Promise((resolve) => child.once("exit", resolve));

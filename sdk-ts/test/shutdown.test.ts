@@ -4,13 +4,13 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { localConfig, sinkKey } from "./keys.ts";
+import { appPort, downServer } from "./port.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -78,30 +78,6 @@ void test("an app SIGTERM listener behaves the same as in off mode", async () =>
   console.log(`app listener: off ${off.elapsed.toFixed(0)} ms, record ${record.elapsed.toFixed(0)} ms`);
 });
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
-
-async function listening(port: number): Promise<void> {
-  for (let attempt = 0; attempt < 200; attempt += 1) {
-    const open = await new Promise<boolean>((resolve) => {
-      const socket = connect(port, "127.0.0.1", () => {
-        socket.end();
-        resolve(true);
-      });
-      socket.on("error", () => resolve(false));
-    });
-    if (open) return;
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  throw new Error(`nothing listens on ${port}`);
-}
-
 function spooled(dir: string): string[] {
   const spool = join(dir, "journal", "spool");
   return existsSync(spool) ? readdirSync(spool).filter((name) => name.endsWith(".capture")) : [];
@@ -114,17 +90,18 @@ const cleanExit = process.platform === "win32";
 
 void test("SIGTERM (Windows: a clean exit) with a stopped sink spools the queue, and the next start uploads it", async () => {
   const dir = mkdtempSync(join(tmpdir(), "reproit-shutdown-"));
+  // The sink ends each connection, so each upload fails at once.
+  const sink = await downServer();
   try {
-    // Nothing listens on the sink port, so each upload fails at once.
-    const sinkPort = await freePort();
+    const sinkPort = sink.port;
     writeFileSync(
       join(dir, "reproit.toml"),
       `[app]\nstart = "node app.ts"\n\n[sink]\nurl = "s3://captures/test"\nendpoint = "http://127.0.0.1:${sinkPort}"\n${sinkKey}`,
     );
-    const port = await freePort();
-    const env = { REPROIT_MODE: "record", PORT: String(port), FIXTURE_SECRET: "fixture-secret-value", AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "test" };
-    const { child, output } = start("app.ts", ["express"], dir, env);
-    await listening(port);
+    const listen = appPort(dir);
+    const env = { REPROIT_MODE: "record", FIXTURE_SECRET: "fixture-secret-value", AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "test" };
+    const { child, output } = start("app.ts", ["express"], dir, { ...env, ...listen.env });
+    const port = await listen.port(child);
     for (const path of ["/work", "/boom", "/check"]) await fetch(`http://127.0.0.1:${port}${path}`);
     // The captures reach the uploader over a few event-loop turns.
     await new Promise((resolve) => setTimeout(resolve, 200));
@@ -136,9 +113,9 @@ void test("SIGTERM (Windows: a clean exit) with a stopped sink spools the queue,
 
     // The sink works again: the local store, with only the key in [sink].
     writeFileSync(join(dir, "reproit.toml"), localConfig);
-    const nextPort = await freePort();
-    const next = start("app.ts", ["express"], dir, { ...env, PORT: String(nextPort) });
-    await listening(nextPort);
+    const nextListen = appPort(dir);
+    const next = start("app.ts", ["express"], dir, { ...env, ...nextListen.env });
+    await nextListen.port(next.child);
     for (let attempt = 0; attempt < 100 && spooled(dir).length > 0; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
@@ -146,6 +123,7 @@ void test("SIGTERM (Windows: a clean exit) with a stopped sink spools the queue,
     assert.equal(spooled(dir).length, 0);
     assert.equal(readdirSync(join(dir, ".reproit", "captures")).length, 3);
   } finally {
+    await sink.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -157,9 +135,9 @@ void test("SIGTERM right after a failure still stores its capture", { skip: clea
   const dir = mkdtempSync(join(tmpdir(), "reproit-shutdown-"));
   try {
     writeFileSync(join(dir, "reproit.toml"), localConfig);
-    const port = await freePort();
-    const { child, output } = start("app.ts", ["express"], dir, { REPROIT_MODE: "record", PORT: String(port) });
-    await listening(port);
+    const listen = appPort(dir);
+    const { child, output } = start("app.ts", ["express"], dir, { REPROIT_MODE: "record", ...listen.env });
+    const port = await listen.port(child);
     for (let index = 0; index < 40; index += 1) await (await fetch(`http://127.0.0.1:${port}/pid`)).text();
     assert.equal((await fetch(`http://127.0.0.1:${port}/boom`)).status, 500);
     const ended = await terminate(child, output);

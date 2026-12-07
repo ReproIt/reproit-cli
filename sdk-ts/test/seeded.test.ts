@@ -15,6 +15,7 @@ import { after, before, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { localConfig, localSink, readCapture, readJournal } from "./keys.ts";
+import { appPort } from "./port.ts";
 import { projectWithApp, tempDir } from "./project.ts";
 import { CLI_SEEDED_SKIP, pgQuery, serversMissing, SOCKET_SKIP, startServer, type TestServer } from "./servers.ts";
 
@@ -51,15 +52,6 @@ interface Capture {
   startup: Operation;
   prefix: Operation[];
   target: Operation;
-}
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const listener = createServer().listen(0, "127.0.0.1", () => {
-      const address = listener.address();
-      listener.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
 }
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -100,9 +92,16 @@ function appDir(name: string): string {
 
 /** Starts a fixture in record mode and waits until `probe` answers. */
 async function recordApp(dir: string, fixture: string, env: Record<string, string>, probe: string): Promise<{ child: ChildProcess; port: number }> {
-  const port = await freePort();
-  const fullEnv = { ...process.env, ...env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
+  const listen = appPort(dir);
+  const fullEnv = { ...process.env, ...env, ...listen.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
   const child = spawn(process.execPath, [join(here, "fixtures", fixture)], { cwd: dir, env: fullEnv, stdio: "inherit" });
+  let port: number;
+  try {
+    port = await listen.port(child);
+  } catch (error) {
+    child.kill("SIGKILL");
+    throw error;
+  }
   for (let attempt = 0; attempt < START_ATTEMPTS; attempt += 1) {
     try {
       await request(port, probe);
@@ -365,14 +364,15 @@ void test("replayed pg rows keep their column order", { skip: SKIP, timeout: TES
   const dir = projectWithApp(["pg", "redis"]);
   const app = join(dir, "test", "fixtures", "products.ts");
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n${localSink}`);
-  const port = await freePort();
+  const listen = appPort(dir);
   const env = {
-    ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record",
+    ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record",
     DATABASE_URL: databaseUrl, REDIS_URL: redisUrl,
   };
   const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
   let ids: string[] = [];
   try {
+    const port = await listen.port(child);
     let statuses: number[] = [];
     for (let attempt = 0; attempt < START_ATTEMPTS && statuses.length === 0; attempt += 1) {
       try {
@@ -452,14 +452,15 @@ void test("seeded replay of a recorded race still fails", { skip: SKIP, timeout:
   const dir = projectWithApp(["pg", "redis"]);
   const app = join(dir, "test", "fixtures", "race.ts");
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n${localSink}`);
-  const port = await freePort();
+  const listen = appPort(dir);
   const env = {
-    ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record",
+    ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record",
     DATABASE_URL: databaseUrl, REDIS_URL: redisUrl,
   };
   const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
   let failure = "";
   try {
+    const port = await listen.port(child);
     for (let attempt = 0; attempt < START_ATTEMPTS; attempt += 1) {
       try {
         await request(port, "/ready");
@@ -508,15 +509,16 @@ void test("a field rule masks a value inside cached JSON text, and replay stays 
   const app = join(dir, "test", "fixtures", "cached.ts");
   const config = `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n[redact]\nfields = ["$.name"]\n${localSink}`;
   writeFileSync(join(dir, "reproit.toml"), config);
-  const port = await freePort();
+  const listen = appPort(dir);
   const env = {
-    ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record",
+    ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record",
     DATABASE_URL: databaseUrl, REDIS_URL: redisUrl,
   };
   const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
   const folder = join(dir, ".reproit", "captures");
   let failure = "";
   try {
+    const port = await listen.port(child);
     let statuses: number[] = [];
     for (let attempt = 0; attempt < START_ATTEMPTS && statuses.length === 0; attempt += 1) {
       try {
@@ -578,15 +580,16 @@ void test("a read by a key that it does not select is seeded, and the fix is pro
   const dir = projectWithApp(["pg"]);
   const app = join(dir, "test", "fixtures", "pricing.ts");
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n${localSink}`);
-  const port = await freePort();
+  const listen = appPort(dir);
   const env = {
-    ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record",
+    ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record",
     DATABASE_URL: databaseUrl,
   };
   const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
   const folder = join(dir, ".reproit", "captures");
   let failure = "";
   try {
+    const port = await listen.port(child);
     for (let attempt = 0; attempt < START_ATTEMPTS; attempt += 1) {
       try {
         await request(port, "/ready");
@@ -650,15 +653,16 @@ void test("a prefix read by a null key does not make seeded replay incomplete", 
   const dir = projectWithApp(["pg"]);
   const app = join(dir, "test", "fixtures", "members.ts");
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n${localSink}`);
-  const port = await freePort();
+  const listen = appPort(dir);
   const env = {
-    ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record",
+    ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record",
     DATABASE_URL: databaseUrl,
   };
   const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
   const folder = join(dir, ".reproit", "captures");
   let failure = "";
   try {
+    const port = await listen.port(child);
     for (let attempt = 0; attempt < START_ATTEMPTS; attempt += 1) {
       try {
         await request(port, "/ready");

@@ -5,26 +5,17 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { identity, openSealed, sinkKey } from "./keys.ts";
-import { projectWithApp } from "./project.ts";
+import { appPort } from "./port.ts";
+import { killApp, projectWithApp } from "./project.ts";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
 const target = process.env.CARGO_TARGET_DIR ?? join(sdk, "..", "target");
 const cli = join(target, "debug", process.platform === "win32" ? "reproit.exe" : "reproit");
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -44,13 +35,19 @@ async function stop(child: ChildProcess): Promise<void> {
 /** Starts the fixture app in record mode in `dir` and sends `paths` in order.
  * Returns the statuses and the app's stderr. */
 async function record(dir: string, framework: string, paths: string[]): Promise<{ statuses: number[]; stderr: string; child: ChildProcess }> {
-  const port = await freePort();
-  const env = { ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record", REPROIT_JOURNAL_DIR: join(dir, "journal") };
+  const listen = appPort(dir);
+  const env = { ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record", REPROIT_JOURNAL_DIR: join(dir, "journal") };
   const app = join(dir, "test", "fixtures", "app.ts");
   const child = spawn(process.execPath, [app, framework], { cwd: dir, env, stdio: ["ignore", "ignore", "pipe"] });
   let stderr = "";
   child.stderr?.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
-  // A fresh copy starts in up to 16 s on the Windows VM (decision 102).
+  let port: number;
+  try {
+    port = await listen.port(child);
+  } catch (error) {
+    await killApp(child);
+    throw error;
+  }
   for (let attempt = 0; attempt < 600 && child.exitCode === null; attempt += 1) {
     try {
       await fetch(`http://127.0.0.1:${port}/missing`);

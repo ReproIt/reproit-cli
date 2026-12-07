@@ -6,11 +6,11 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readdirSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { redactKey, sinkKey } from "./keys.ts";
+import { appPort, downServer } from "./port.ts";
 import { killApp, projectWithApp } from "./project.ts";
 
 const WAIT_MS = 30_000;
@@ -24,15 +24,6 @@ const stopped = (reason: string): string =>
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
-
 interface Start {
   sink?: string;
   tail?: string;
@@ -45,20 +36,21 @@ interface Start {
 
 interface App {
   child: ChildProcess;
-  port: number;
+  /** The port, once the app listens. A start that fails never listens. */
+  port: () => Promise<number>;
   dir: string;
   stderr: () => string;
 }
 
 /** Starts the fixture app with `[sink]` lines `sink` and then `tail` in its
  * reproit.toml. The default is a valid start that asks for capture. */
-async function start({ sink = sinkKey, tail = REQUIRED, env = {}, blocked = false }: Start): Promise<App> {
+function start({ sink = sinkKey, tail = REQUIRED, env = {}, blocked = false }: Start): App {
   const dir = projectWithApp();
   if (blocked) writeFileSync(join(dir, "blocked"), "");
   const journal = blocked ? join("blocked", "journal") : "journal";
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node app.ts"\n\n[sink]\n${sink}\n${tail}`);
-  const port = await freePort();
-  const all: NodeJS.ProcessEnv = { ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0",
+  const listen = appPort(dir);
+  const all: NodeJS.ProcessEnv = { ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0",
     REPROIT_REDACT_KEY: redactKey, REPROIT_JOURNAL_DIR: join(dir, journal), REPROIT_DISK_RETRY_MS: "200",
     AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "test", AWS_REGION: "us-east-1" };
   for (const name of ["REPROIT_MODE", "REPROIT_FAULT", "REPROIT_PRIVATE_KEY", "REPROIT_CONFIG"]) delete all[name];
@@ -70,7 +62,8 @@ async function start({ sink = sinkKey, tail = REQUIRED, env = {}, blocked = fals
   const child = spawn(process.execPath, [app], { cwd: dir, env: all, stdio: ["ignore", "ignore", "pipe"] });
   let stderr = "";
   child.stderr?.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
-  return { child, port, dir, stderr: () => stderr };
+  let port: Promise<number> | undefined;
+  return { child, port: () => (port ??= listen.port(child)), dir, stderr: () => stderr };
 }
 
 /** The exit code, when the app ends within WAIT_MS. */
@@ -85,9 +78,12 @@ async function exitCode(app: App): Promise<number | null> {
 
 /** The status of a GET and its body, once the app answers. */
 async function get(app: App, path: string): Promise<[number, string]> {
+  const port = await app.port().catch((error: unknown) => {
+    throw new Error(`${String(error)}: ${app.stderr()}`);
+  });
   const deadline = performance.now() + WAIT_MS;
   for (;;) {
-    const response = await fetch(`http://127.0.0.1:${app.port}${path}`).catch(() => null);
+    const response = await fetch(`http://127.0.0.1:${port}${path}`).catch(() => null);
     if (response) return [response.status, await response.text()];
     if (performance.now() > deadline || app.child.exitCode !== null) {
       throw new Error(`the app did not answer: ${app.stderr()}`);
@@ -101,7 +97,7 @@ async function capturing(app: App): Promise<boolean> {
 }
 
 async function failsWith(options: Start, line: string | RegExp): Promise<void> {
-  const app = await start(options);
+  const app = start(options);
   assert.equal(await exitCode(app), 78, app.stderr());
   const lines = app.stderr().trimEnd().split("\n");
   assert.equal(lines.length, 1, app.stderr());
@@ -123,7 +119,7 @@ void test("capture required fails the start of each invalid config with one line
 });
 
 void test("capture required allows an explicit REPROIT_MODE=off", async () => {
-  const app = await start({ env: { REPROIT_MODE: "off", REPROIT_REDACT_KEY: undefined } });
+  const app = start({ env: { REPROIT_MODE: "off", REPROIT_REDACT_KEY: undefined } });
   try {
     assert.equal((await get(app, "/work"))[0], 200);
   } finally {
@@ -133,7 +129,7 @@ void test("capture required allows an explicit REPROIT_MODE=off", async () => {
 });
 
 void test("capture required starts and captures with a valid config", async () => {
-  const app = await start({});
+  const app = start({});
   try {
     assert.equal(await capturing(app), true);
     assert.equal((await get(app, "/boom"))[0], 500);
@@ -151,11 +147,11 @@ void test("capture required starts and captures with a valid config", async () =
 void test("capture required never stops the app after the start", async () => {
   // A full disk (a file where the journal directory should be) and a sink
   // that does not answer.
-  const closed = await freePort();
-  const sink = `url = "s3://caps/p"\nendpoint = "http://127.0.0.1:${closed}"\n${sinkKey}`;
-  const down = await start({ sink, blocked: true });
+  const closed = await downServer();
+  const sink = `url = "s3://caps/p"\nendpoint = "http://127.0.0.1:${closed.port}"\n${sinkKey}`;
+  const down = start({ sink, blocked: true });
   // An engine panic at the end of each request.
-  const fault = await start({ env: { REPROIT_FAULT: "end" } });
+  const fault = start({ env: { REPROIT_FAULT: "end" } });
   try {
     for (const app of [down, fault]) {
       for (let round = 0; round < 3; round += 1) {
@@ -167,11 +163,12 @@ void test("capture required never stops the app after the start", async () => {
   } finally {
     await killApp(down.child);
     await killApp(fault.child);
+    await closed.close();
   }
 });
 
 void test("without the request capture off still runs, with one line", async () => {
-  const app = await start({ tail: "", env: { REPROIT_REDACT_KEY: undefined } });
+  const app = start({ tail: "", env: { REPROIT_REDACT_KEY: undefined } });
   try {
     assert.equal(await capturing(app), false);
     assert.equal((await get(app, "/work"))[0], 200);
