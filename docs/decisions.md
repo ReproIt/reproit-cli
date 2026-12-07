@@ -7138,3 +7138,28 @@ for each.
       `REPROIT_CONFIG`. `REPROIT_MODE=off` with the request, and
       `required = false`, run the app. A unit test checks the line rule
       against the cases of `capture_required_reads_the_raw_request`.
+270. **Only a cut error message loses the start of a secret at its end
+    (trial 24).** A pg error `canceling statement due to statement timeout`
+    showed as `... statement redacted-<hex>@redacted.invalid`. The request
+    held the email `timeout.trial@example.test`. The scrub of error
+    messages (`Scrub::error`) replaced a tail of the message that is the
+    start of a secret with its mask, for a secret that the SDK cut at its
+    limit of 1,000 characters. It did so in every message, so the last word
+    `timeout`, the start of the email, became the email's mask.
+    - **The rule.** The tail rule runs only when the message has 1,000 or
+      more UTF-16 units: the Node SDK cuts at 1,000 UTF-16 units and the
+      Rust SDK at 1,000 characters, which are at least as many units. A
+      whole message keeps its words. Each secret in it is still replaced
+      whole, and the home path still becomes `~`. Default masking, the
+      secret names and shapes, and app log masking (decision 257) do not
+      change.
+    - **Rotation (no change).** Trial 24 also saw a new hash of the mask key
+      file after `init --rotate-key`. Rotation renames the file to the name
+      of the new key file and keeps its bytes (decision 250). The trial
+      script hashed the old path, which no longer existed, so the hash was
+      empty. The README and `--help` now say that the file moves, and
+      `rotate_key_moves_the_keys_to_a_new_key_file` checks that a subject
+      mask from before the rotation is the mask after it.
+    - **Tests.** `a_whole_message_keeps_a_word_that_starts_a_secret`, and
+      `a_message_cut_inside_a_home_path_or_secret_loses_the_start` now cuts
+      its messages at 1,000 characters.

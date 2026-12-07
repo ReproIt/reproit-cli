@@ -648,7 +648,9 @@ code.
 - **Crypto:** `*_sign` output is masked. `*_hash` output gets a mask with the
   shape of a hash. JWT claims are masked after redaction.
 - **Error messages:** known secrets are removed, and the home directory
-  becomes `~`.
+  becomes `~`. In a message that the SDK cut at 1,000 characters, the start
+  of a secret or of the home path at its end goes too. A whole message keeps
+  its last word, also when a secret starts with it (decision 270).
 - **Not masked:** clock and random results. A reserved test domain
   (`example.com` and others) is no subject, but default masking masks it.
 
