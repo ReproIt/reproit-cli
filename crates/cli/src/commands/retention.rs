@@ -6,7 +6,6 @@ use std::path::Path;
 
 use reproit_engine::sink::Store;
 use reproit_record::config::{FILE_NAME, Sink, SinkLocation};
-use reproit_record::limits::RETENTION_DAYS_MAX;
 use serde_json::{Value, json};
 
 use crate::commands::init::sink_of;
@@ -45,12 +44,11 @@ pub fn print_lifecycle(rule: &Value, apply: &str) {
     );
 }
 
-/// The bucket rules, and the command that applies them: `captures/`
-/// expires after the retention days, and the `subjects/` index after the
-/// most days. `None` for `dir`: the SDK
-/// deletes expired captures at start.
+/// The bucket rules, and the command that applies them: `captures/` and the
+/// `subjects/` index expire after the retention days (decision 242). `None`
+/// for `dir`: the SDK deletes them at start.
 pub fn lifecycle(sink: &Sink) -> Option<(Value, String)> {
-    let (days, most) = (sink.retention_days(), RETENTION_DAYS_MAX);
+    let days = sink.retention_days();
     let under = |p: &str, dir: &str| format!("{p}/{dir}").trim_start_matches('/').to_owned();
     let subjects = "subjects/";
     let file = "reproit-lifecycle.json";
@@ -60,7 +58,7 @@ pub fn lifecycle(sink: &Sink) -> Option<(Value, String)> {
                 json!({ "ID": format!("reproit-{}", dir.trim_end_matches('/')), "Status": "Enabled",
                     "Filter": { "Prefix": under(&prefix, dir) }, "Expiration": { "Days": days } })
             };
-            let rules = [rule("captures/", days), rule(subjects, most)];
+            let rules = [rule("captures/", days), rule(subjects, days)];
             let apply = format!(
                 "aws s3api put-bucket-lifecycle-configuration --bucket {bucket} \
                  --lifecycle-configuration file://{file}"
@@ -73,7 +71,7 @@ pub fn lifecycle(sink: &Sink) -> Option<(Value, String)> {
                 json!({ "action": { "type": "Delete" },
                     "condition": { "age": days, "matchesPrefix": dirs } })
             };
-            let rules = json!({ "rule": [rule(&["captures/"], days), rule(&[subjects], most)] });
+            let rules = json!({ "rule": [rule(&["captures/"], days), rule(&[subjects], days)] });
             let apply =
                 format!("gcloud storage buckets update gs://{bucket} --lifecycle-file={file}");
             Some((rules, apply))
@@ -94,7 +92,7 @@ pub fn lifecycle(sink: &Sink) -> Option<(Value, String)> {
             };
             let rules = [
                 rule("reproit-captures", &["captures/"], days),
-                rule("reproit-subjects", &[subjects], most),
+                rule("reproit-subjects", &[subjects], days),
             ];
             let apply = format!(
                 "az storage account management-policy create --account-name {account} \
@@ -112,7 +110,7 @@ mod tests {
     use reproit_record::config::Config;
 
     #[test]
-    fn lifecycle_rules_expire_only_captures_after_the_retention_days() {
+    fn lifecycle_rules_expire_captures_and_the_subject_index_after_the_retention_days() {
         let sink = |text: &str| -> Sink {
             let config = Config::parse(&format!("[app]\nstart = \"x\"\n[sink]\n{text}"), "t");
             config.unwrap().sink.unwrap()
@@ -131,13 +129,15 @@ mod tests {
         let filters = &azure["rules"][0]["definition"]["filters"];
         assert_eq!(filters["prefixMatch"], json!(["caps/p/captures/"]));
         assert!(lifecycle(&sink("url = \"caps\"")).is_none());
-        // The subject index expires after the most days.
+        // The subject index expires with the captures (decision 242).
         assert_eq!(s3["Rules"][1]["Filter"]["Prefix"], "todo/subjects/");
-        assert_eq!(s3["Rules"][1]["Expiration"]["Days"], RETENTION_DAYS_MAX);
+        assert_eq!(s3["Rules"][1]["Expiration"]["Days"], 30);
         assert_eq!(s3["Rules"].as_array().unwrap().len(), 2);
-        let held = json!({"age": RETENTION_DAYS_MAX, "matchesPrefix": ["subjects/"]});
+        let held = json!({"age": 7, "matchesPrefix": ["subjects/"]});
         assert_eq!(gcs["rule"][1]["condition"], held);
         let filters = &azure["rules"][1]["definition"]["filters"];
         assert_eq!(filters["prefixMatch"], json!(["caps/p/subjects/"]));
+        let delete = &azure["rules"][1]["definition"]["actions"]["baseBlob"]["delete"];
+        assert_eq!(delete["daysAfterModificationGreaterThan"], 30);
     }
 }

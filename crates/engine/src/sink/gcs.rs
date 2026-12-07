@@ -301,6 +301,33 @@ mod tests {
         let ours =
             r#"{"lifecycle":{"rule":[{"condition":{"matchesPrefix":["prefix/captures/"]}}]}}"#;
         assert!(emulator(&current(ours)).set_lifecycle(&rules).unwrap());
+        // Decision 242: the rules of an older init, with the subject index
+        // at 365 days, are ours, so the new rules replace them.
+        let subjects = |age| {
+            serde_json::json!({ "action": { "type": "Delete" },
+                "condition": { "age": age, "matchesPrefix": ["prefix/subjects/"] } })
+        };
+        let mut new = rules.clone();
+        new["rule"].as_array_mut().unwrap().push(subjects(30));
+        let mut old = new.clone();
+        old["rule"][1] = subjects(365);
+        let old = serde_json::json!({ "lifecycle": old }).to_string();
+        let older = stub::serve(move |line| {
+            (
+                200,
+                if line.starts_with("GET") {
+                    old.clone()
+                } else {
+                    String::new()
+                },
+            )
+        });
+        assert!(emulator(&older).set_lifecycle(&new).unwrap());
+        let patch = &older.requests("patch ")[0];
+        assert!(
+            patch.contains(r#""age":30,"matchesprefix":["prefix/subjects/"]"#),
+            "{patch}"
+        );
         let theirs = r#"{"lifecycle":{"rule":[{"condition":{"age":9}}]}}"#;
         let theirs = current(theirs);
         let error = emulator(&theirs)

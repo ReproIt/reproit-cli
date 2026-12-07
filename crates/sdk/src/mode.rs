@@ -314,6 +314,13 @@ pub(crate) fn recorder() -> Option<&'static Recorder> {
     }
 }
 
+/// Whether this process makes captures now, for a health endpoint: record
+/// mode is on with a public key, the journal is open, and the disk can be
+/// written. It never panics (decision 242).
+pub fn capturing() -> bool {
+    recorder().is_some_and(|recorder| guarded(|| recorder.capturing()) == Some(true))
+}
+
 /// Uploads the queued captures for at most 5 seconds and writes the rest to
 /// the spool. `serve` calls it before it returns. Call it yourself when the
 /// app ends another way. It does nothing outside record mode.

@@ -46,6 +46,18 @@ jq -e --arg p "$PREFIX_S3" '.Rules[] | select(.Filter.Prefix == $p and .Expirati
 aws s3api delete-bucket-lifecycle --bucket captures
 pass "s3: the AWS CLI applied the init rule to MinIO, which expires $PREFIX_S3 after 30 days"
 
+# Decision 242: a bucket with the rules of an older init, which kept
+# subjects/ for 365 days, gets the new rules from init.
+jq '.Rules[1].Expiration.Days = 365' "$WORK/s3.json" > "$WORK/old.json"
+aws s3api put-bucket-lifecycle-configuration --bucket captures \
+  --lifecycle-configuration "file://$WORK/old.json"
+rule s3 "s3://captures/${PREFIX_S3%/captures/}" "$S3_ENDPOINT" > /dev/null
+applied="$(aws s3api get-bucket-lifecycle-configuration --bucket captures)"
+jq -e '[.Rules[].Expiration.Days] == [30, 30]' <<<"$applied" >/dev/null \
+  || fail "init did not replace the rules of an older init: $applied"
+aws s3api delete-bucket-lifecycle --bucket captures
+pass "s3: init replaced the rules of an older init, so subjects/ expires after 30 days"
+
 # fake-gcs-server answers a bucket PATCH but keeps no lifecycle, so the rule
 # is compared with the one the official client library sends.
 rule gcs "gs://captures/lifecycle" "$GCS" > "$WORK/gcs.json"
@@ -58,11 +70,11 @@ from google.cloud.storage.bucket import LifecycleRuleDelete
 given = json.load(open(sys.argv[1]))
 held = ["lifecycle/subjects/"]
 expected = {"rule": [dict(LifecycleRuleDelete(age=30, matches_prefix=["lifecycle/captures/"])),
-                     dict(LifecycleRuleDelete(age=365, matches_prefix=held))]}
+                     dict(LifecycleRuleDelete(age=30, matches_prefix=held))]}
 if given != expected:
     sys.exit(f"the GCS rule {given} is not the client's {expected}")
 PY
-pass "gcs: the init rules are the rules google-cloud-storage sends (captures/ 30 days, subjects/ 365)"
+pass "gcs: the init rules are the rules google-cloud-storage sends (captures/ and subjects/ 30 days)"
 
 rule azure "azure://devstoreaccount1/captures/lifecycle" "" > "$WORK/azure.json"
 uv run --quiet --no-project --with azure-mgmt-storage python - "$WORK/azure.json" <<'PY'
@@ -86,7 +98,7 @@ def rule(name, days, prefixes):
 
 held = ["captures/lifecycle/subjects/"]
 rules = [rule("reproit-captures", 30, ["captures/lifecycle/captures/"]),
-         rule("reproit-subjects", 365, held)]
+         rule("reproit-subjects", 30, held)]
 expected = m.ManagementPolicySchema(rules=rules).as_dict()
 if given != expected:
     sys.exit(f"the Azure rule {given} is not the model's {expected}")

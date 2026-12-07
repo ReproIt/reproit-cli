@@ -32,6 +32,8 @@ interface Native {
   cryptoDigest(bytes: Buffer): string;
   cryptoJsonDigest(json: string): string;
   journalReady(): boolean;
+  /** Whether this process makes captures now (decision 242). */
+  capturing(): boolean;
   seededTurn(operation: string): Promise<void>;
   closeControl(): void;
   journalEndStartup(): void;

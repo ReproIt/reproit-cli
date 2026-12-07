@@ -551,6 +551,13 @@ pub fn stats() -> String {
     }
 }
 
+/// Whether this process makes captures now (decision 242). It never panics.
+#[napi]
+pub fn capturing() -> bool {
+    let capturing = || recorder().is_some_and(Recorder::capturing);
+    std::panic::catch_unwind(capturing).unwrap_or(false)
+}
+
 /// True when the crash journal exists. When the engine makes the journal
 /// later (a full disk at start), the SDK asks again.
 #[napi]

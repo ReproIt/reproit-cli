@@ -115,13 +115,13 @@ list, and delete in `captures/`, `subjects/`, and `check/`.
 | `s3` | `s3:PutObject` on `captures/*`, `subjects/*`. For the start check: `s3:GetObject`, `s3:DeleteObject` on `check/*`, `s3:ListBucket` with prefix `check/`. | `s3:GetObject`, `s3:ListBucket`, `s3:DeleteObject`. For `init`: `s3:GetLifecycleConfiguration`, `s3:PutLifecycleConfiguration`. |
 | `gcs` | `storage.objects.create`. For the start check: `storage.objects.get`, `storage.objects.list`, `storage.objects.delete`. | `storage.objects.get`, `list`, `delete`. For `init`: `storage.buckets.get`, `storage.buckets.update`. |
 | `azure` | SAS or role with create and write. For the start check: read, list, delete. | Read, list, delete. The lifecycle policy needs Azure Resource Manager access. |
-| `dir` | Write to the directory, list and delete in `captures/`. | Read, list, delete. |
+| `dir` | Write to the directory, list and delete in `captures/` and `subjects/`. | Read, list, delete. |
 
 `init` sets the lifecycle rule for `s3` and `gcs`. It refuses to replace a
 bucket rule that Repro It did not write, and prints the rule to merge. For
 `azure`, it prints the rule and the `az storage account management-policy
-create` command. The rule deletes `captures/` after `retention_days`, and
-`subjects/` after 365 days.
+create` command. The rule deletes `captures/` and the `subjects/` index after
+`retention_days`.
 
 ## Upload failure policy
 
@@ -144,10 +144,11 @@ again. These bounds apply to each process:
 ## Deletion
 
 - **Retention.** A capture expires after `[sink] retention_days`: default 30,
-  at most 365. The bucket lifecycle rule deletes it for `s3`, `gcs`, and
+  at most 365. Its `subjects/` index objects expire with it. The bucket
+  lifecycle rule deletes them for `s3`, `gcs`, and
   `azure`. For a `dir` sink, and for `.reproit/captures/` with no sink, the
-  app deletes expired captures at each start, on its own thread, at most
-  10,000 each time.
+  app deletes expired captures and index objects at each start, on its own
+  thread, at most 10,000 each time.
 - **One capture.** `reproit remove <id>` deletes the capture and its subject
   index objects. For a kept check, it needs `--reason <text>`.
 - **One person.** `reproit remove --subject <value> --dry-run` lists every

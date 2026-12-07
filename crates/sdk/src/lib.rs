@@ -29,7 +29,7 @@ pub use hooks::sqlx;
 pub use hooks::task::spawn;
 pub use hooks::{crypto, env, http, log, rand, redis, time};
 pub use layer::{Layer, Listen, Serve, Service, serve};
-pub use mode::{Mode, fail, init_with_revision, mode, shutdown};
+pub use mode::{Mode, capturing, fail, init_with_revision, mode, shutdown};
 
 /// Jobs: one queue message per operation.
 pub mod job {
