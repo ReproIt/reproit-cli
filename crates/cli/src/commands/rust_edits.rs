@@ -84,10 +84,9 @@ pub fn run(
     if formatted && !cargo(&copy, work.path(), &["fmt", "--all"])? {
         return Err(cargo_error(work.path(), "cargo fmt"));
     }
-    let changed: Vec<&PathBuf> = touched
-        .iter()
-        .filter(|rel| std::fs::read(dir.join(rel)).ok() != std::fs::read(copy.join(rel)).ok())
-        .collect();
+    let differs =
+        |rel: &&PathBuf| std::fs::read(dir.join(rel)).ok() != std::fs::read(copy.join(rel)).ok();
+    let changed: Vec<&PathBuf> = touched.iter().filter(differs).collect();
     let out = |text: &str| {
         if json {
             eprintln!("{text}");
@@ -203,11 +202,9 @@ fn setup(
     }
     let tracing = has_dependency(manifest, "tracing-subscriber");
     if tracing && !log_layer::add(copy, manifest, &mut edit)? {
-        notes.push(
-            "note: add .with(reproit::log::Layer) to your tracing subscriber, \
-             and write its fmt output through reproit::log::Mask"
-                .into(),
-        );
+        let note = "note: add .with(reproit::log::Layer) to your tracing subscriber, \
+                    and write its fmt output through reproit::log::Mask";
+        notes.push(note.into());
     }
     Ok(notes)
 }
@@ -629,11 +626,9 @@ fn diff(dir: &Path, work: &Path, prefix: &Path, changed: &[&PathBuf]) -> String 
         let copied = std::fs::copy(dir.join(rel), &old).is_ok();
         let old_arg = if copied { old_arg } else { "/dev/null".into() };
         let new_arg = Path::new("project").join(prefix).join(rel);
-        let run = Command::new("git")
-            .args(["diff", "--no-index", "--no-color", "--"])
-            .args([&old_arg, &new_arg])
-            .current_dir(work)
-            .output();
+        let mut git = Command::new("git");
+        git.args(["diff", "--no-index", "--no-color", "--"]);
+        let run = git.args([&old_arg, &new_arg]).current_dir(work).output();
         match run {
             Ok(output) if output.status.code() == Some(1) => {
                 let text = String::from_utf8_lossy(&output.stdout);

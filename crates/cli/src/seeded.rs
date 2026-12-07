@@ -40,6 +40,7 @@ const REDIS_ARGS: [&str; 4] = ["--save", "", "--appendonly", "no"];
 /// The database that `[seeded] migrate` fills once and each run copies.
 const TEMPLATE: &str = "seed_template";
 const STALLED: &str = "seeded replay could not keep the recorded order of the overlapping requests";
+const OVERFLOW: &str = "the replay made more live calls than the seeded limit";
 /// The `[seeded]` binaries of this machine take the place of the values in
 /// the committed `reproit.toml` (decision 186).
 pub const ENV_POSTGRES_BIN: &str = "REPROIT_SEEDED_POSTGRES_BIN";
@@ -132,8 +133,7 @@ fn with_machine_paths(
         postgres: postgres.or_else(|| file.postgres.clone()),
         mysql: mysql.or_else(|| file.mysql.clone()),
         redis: redis.or_else(|| file.redis.clone()),
-        mongodb: file.mongodb.clone(),
-        migrate: file.migrate.clone(),
+        ..file.clone()
     })
 }
 
@@ -190,9 +190,7 @@ fn one_run(
     turns.learn(&calls.calls);
     let incomplete = match run.seeded {
         Some(Err(reason)) => return Err(CliError::Replay(format!("seeded replay: {reason}"))),
-        _ if calls.overflow => Some(Divergence::text(
-            "the replay made more live calls than the seeded limit",
-        )),
+        _ if calls.overflow => Some(Divergence::text(OVERFLOW)),
         Some(Ok((schema, plan))) => plan.incomplete(&schema, &calls.calls).or_else(|| {
             let mongo = servers.mongodb.as_ref()?;
             mongo.incomplete(&calls.calls, plan.rows())
@@ -650,9 +648,8 @@ fn local(bin: &Path, redis_server: &Path, dir: TempDir) -> Result<Servers, CliEr
     let path = dir.path().to_owned();
     let data = path.join("data");
     // Without `pg_ctl` Postgres could only be killed, which leaks its memory.
-    let missing = ["initdb", "postgres", "pg_ctl", "psql"]
-        .into_iter()
-        .find(|p| !bin.join(p).is_file());
+    let programs = ["initdb", "postgres", "pg_ctl", "psql"];
+    let missing = programs.into_iter().find(|p| !bin.join(p).is_file());
     if let Some(program) = missing {
         let reason = format!("[seeded] postgres has no {program} in {}", bin.display());
         return Err(CliError::Replay(reason));

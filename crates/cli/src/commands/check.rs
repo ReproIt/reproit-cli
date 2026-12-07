@@ -126,15 +126,8 @@ fn check_one(
     force_seeded: bool,
 ) -> Result<CheckResult, CliError> {
     let kept = matches!(source, Source::Kept(_));
-    let (end, comparison, seeded) = decide(replay, capture, force_seeded)?;
-    let comparison = proof::proven(
-        replay.project,
-        capture,
-        kept,
-        end.as_ref(),
-        seeded,
-        comparison,
-    )?;
+    let decided = decide(replay, capture, force_seeded)?;
+    let (end, comparison, seeded) = proof::proven(replay.project, capture, kept, decided)?;
     let command = answer::command("keep", capture.id.as_str(), replay.sandbox);
     Ok(CheckResult {
         id: capture.id.to_string(),

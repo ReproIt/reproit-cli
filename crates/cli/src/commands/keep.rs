@@ -86,16 +86,8 @@ pub fn keep_one(replay: &Replay, id: &str, shrink: Shrink) -> Result<KeepReport,
     if is_new && let Some(twin) = corpus_twin(&sink::kept(replay.project)?, &capture) {
         return Err(CliError::capture(&capture.id, covered(twin)));
     }
-    let (end, comparison, seeded) = check::decide(replay, &capture, false)?;
-    let comparison = proof::proven(
-        replay.project,
-        &capture,
-        !is_new,
-        end.as_ref(),
-        seeded,
-        comparison,
-    )?;
-    let decided = (end, comparison, seeded);
+    let decided = check::decide(replay, &capture, false)?;
+    let decided = proof::proven(replay.project, &capture, !is_new, decided)?;
     let prefix_before = capture.prefix.len();
     let command = answer::command("keep", capture.id.as_str(), replay.sandbox);
     let holds = expect(&mut capture, &decided, "kept", &command)?;
@@ -164,12 +156,11 @@ pub fn finish(
     let mut budget = MINIMIZER_REPLAYS;
     // A strict check must stay strict: seeded replay proves less.
     let mut verdict_of = |c: &Capture| {
-        let compared = if seeded {
-            check::decide(replay, c, true).map(|decided| decided.1)
+        if seeded {
+            check::decide(replay, c, true).map(|decided| decided.1.verdict)
         } else {
-            replay.run(c, None).map(|ran| ran.1)
-        };
-        compared.map(|comparison| comparison.verdict)
+            replay.run(c, None).map(|ran| ran.1.verdict)
+        }
     };
     // The rules of the project that `Project::find` read, so a run from a
     // subdirectory masks the same.
@@ -431,9 +422,8 @@ fn scan_with(value: &Value, random: &BTreeSet<String>) -> Vec<String> {
 /// the leaf at `pointer`, as redaction reads it.
 fn typed_no_card(root: &Value, pointer: &str) -> bool {
     let above = pointer.match_indices('/').map(|(at, _)| &pointer[..at]);
-    above
-        .filter_map(|path| root.pointer(path))
-        .any(pii::holds_no_card)
+    let mut values = above.filter_map(|path| root.pointer(path));
+    values.any(pii::holds_no_card)
 }
 
 /// The secret name of `text` at `pointer` when `text` is not masked: a query
@@ -448,9 +438,8 @@ fn unmasked_name<'a>(root: &'a Value, pointer: &'a str, text: &'a str) -> Option
         return Some(name);
     }
     // A header is a `[name, value]` pair.
-    let pair = pointer
-        .strip_suffix("/1")
-        .and_then(|p| root.pointer(&format!("{p}/0")));
+    let name_of = |p: &str| root.pointer(&format!("{p}/0"));
+    let pair = pointer.strip_suffix("/1").and_then(name_of);
     let header = pair.and_then(Value::as_str).filter(|n| is_secret_header(n));
     let key = || secret_key(root, pointer);
     header.or_else(key).filter(|_| unmasked(text))

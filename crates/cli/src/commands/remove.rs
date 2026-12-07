@@ -52,12 +52,10 @@ pub struct RemoveReport {
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
     if let Some(subject) = &args.subject {
-        let key = deployment_key().map_err(|problem| {
-            let how = "set REPROIT_REDACT_KEY_FILE to the mask key file of the app";
-            CliError::Usage(format!(
-                "{problem}: {how}, or REPROIT_REDACT_KEY to the key"
-            ))
-        })?;
+        let how = "set REPROIT_REDACT_KEY_FILE to the mask key file of the app, or \
+                   REPROIT_REDACT_KEY to the key";
+        let key =
+            deployment_key().map_err(|problem| CliError::Usage(format!("{problem}: {how}")))?;
         let redactor = Redactor::with_key(project.config.redact.clone(), Some(key));
         let (dry_run, limit, keys) = (args.dry_run, SUBJECT_CAPTURES, &mut Keys::of(&project));
         let report = remove_subject(&project, &redactor, subject, dry_run, limit, keys)?;
@@ -94,9 +92,8 @@ pub fn remove_one(project: &Project, args: &Args) -> Result<RemoveReport, CliErr
     let kept_path = project.kept_path(id);
     let kept = kept_path.is_file();
     if kept && reason.is_none_or(|r| r.trim().is_empty()) {
-        return Err(CliError::Usage(format!(
-            "{id} is a kept check: give --reason"
-        )));
+        let reason = format!("{id} is a kept check: give --reason");
+        return Err(CliError::Usage(reason));
     }
     let store = project.store()?;
     let stored = sink::stored_key(&store, id)?;

@@ -89,16 +89,8 @@ pub fn port_one(
     }
     let unedited = edits.routes.is_empty() && edits.set.is_empty();
     let kept = matches!(source, Source::Kept(_)) && unedited;
-    let (end, comparison, seeded) = fix::replay_answered(replay, &mut ported, &mut answers)?;
-    let comparison = proof::proven(
-        replay.project,
-        &ported,
-        kept,
-        end.as_ref(),
-        seeded,
-        comparison,
-    )?;
-    let decided = (end, comparison, seeded);
+    let decided = fix::replay_answered(replay, &mut ported, &mut answers)?;
+    let decided = proof::proven(replay.project, &ported, kept, decided)?;
     // The changes come before `expect` sets a new expected outcome, which
     // the review list shows.
     let changes = changes_of(&before, &ported);
@@ -184,10 +176,9 @@ fn rebuild(value: &Value, id: &str) -> Result<Capture, CliError> {
 
 /// `OLD=NEW` on the path of every recorded request, at a segment boundary.
 fn rename_route(capture: &mut Value, rename: &str) -> Result<(), CliError> {
-    let (old, new) = rename
-        .split_once('=')
-        .filter(|(old, new)| old.starts_with('/') && new.starts_with('/'))
-        .ok_or_else(|| CliError::Usage(format!("--route {rename:?}: expected /old=/new")))?;
+    let paths = |(old, new): &(&str, &str)| old.starts_with('/') && new.starts_with('/');
+    let usage = || CliError::Usage(format!("--route {rename:?}: expected /old=/new"));
+    let (old, new) = rename.split_once('=').filter(paths).ok_or_else(usage)?;
     let rename = |operation: &mut Value| {
         if operation["kind"] == "http"
             && let Some(Value::String(path)) = operation.pointer_mut("/input/path")
@@ -220,9 +211,8 @@ fn diff_at(pointer: &str, before: &Value, after: &Value, out: &mut Vec<PortChang
         (Value::Object(left), Value::Object(right)) => {
             let keys = left.keys().chain(right.keys()).collect::<BTreeSet<_>>();
             let escaped = |key: &str| key.replace('~', "~0").replace('/', "~1");
-            keys.into_iter()
-                .map(|k| (escaped(k), left.get(k), right.get(k)))
-                .collect()
+            let child = |k: &String| (escaped(k), left.get(k), right.get(k));
+            keys.into_iter().map(child).collect()
         }
         (Value::Array(left), Value::Array(right)) => (0..left.len().max(right.len()))
             .map(|index| (index.to_string(), left.get(index), right.get(index)))

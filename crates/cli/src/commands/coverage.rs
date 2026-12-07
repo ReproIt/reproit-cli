@@ -84,10 +84,8 @@ pub fn run(dir: &Path, json: bool, mask_key: Result<(), String>) -> Result<ExitC
     report["ok"] = json!(!failed && mask_key.is_none());
     let sink = init::sink_of(&dir.join(FILE_NAME)).ok().flatten();
     let rule = sink.and_then(|sink| retention::lifecycle(&sink));
-    let lifecycle = rule
-        .as_ref()
-        .map(|(rule, apply)| json!({ "rule": rule, "apply": apply }));
-    report["lifecycle"] = lifecycle.unwrap_or_default();
+    let shown = |(rule, apply): &(Value, String)| json!({ "rule": rule, "apply": apply });
+    report["lifecycle"] = rule.as_ref().map(shown).unwrap_or_default();
     let _ = print(json, &report, |_| {
         if let Some((rule, apply)) = &rule {
             retention::print_lifecycle(rule, apply);

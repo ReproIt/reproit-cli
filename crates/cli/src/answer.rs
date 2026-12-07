@@ -11,7 +11,7 @@ use reproit_engine::seed::{Table, answer_rows, answerable_read};
 use reproit_engine::serve::Unrecorded;
 use reproit_record::answer::{ANSWERED_KINDS, check, expected};
 use reproit_record::limits::FRAME_BYTES;
-use reproit_record::{Call, Capture, Effect, EffectKind, Verdict};
+use reproit_record::{Call, Capture, Effect, EffectKind, Operation, Verdict};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -51,6 +51,7 @@ impl Stop {
         let target = summary.strip_prefix(&prefix).unwrap_or(&summary);
         let held = recorded_in(capture, &call_key).is_some();
         let named = capture.operations().find(|op| op.id == *operation);
+        let shown = |op: &Operation| format!("{} ({})", op.id, crate::commands::masked(&op.name));
         let no = |why: &str| (false, why.to_owned());
         let (answerable, answer) = match (held, named.is_some()) {
             (true, _) => no("the capture already holds this call, and the app made it once more"),
@@ -62,9 +63,7 @@ impl Stop {
             target: crate::commands::masked(target),
             command: answerable.then(|| format!("{command} --answer {call_key} <file>")),
             call_key,
-            operation: named.map_or(operation.to_string(), |op| {
-                format!("{} ({})", op.id, crate::commands::masked(&op.name))
-            }),
+            operation: named.map_or(operation.to_string(), shown),
             answer: crate::commands::masked(&answer),
         })
     }
@@ -90,11 +89,11 @@ impl Stop {
 /// it takes none.
 fn advice(call: &Call, table: Option<&Table>) -> (bool, String) {
     let kind = call.kind();
+    let no = |why: &str| (false, why.to_owned());
     match (kind, table) {
-        (EffectKind::Database, Some(_)) if !answerable_read(call) => (
-            false,
-            "a write takes no answer: seeded replay runs it against the seeded rows".into(),
-        ),
+        (EffectKind::Database, Some(_)) if !answerable_read(call) => {
+            no("a write takes no answer: seeded replay runs it against the seeded rows")
+        }
         (EffectKind::Database, Some(table)) => {
             let columns = table.columns.iter().filter(|c| !c.generated);
             let columns: Vec<&str> = columns.map(|c| c.name.as_str()).collect();
@@ -103,10 +102,9 @@ fn advice(call: &Call, table: Option<&Table>) -> (bool, String) {
             let rows = format!("Table {name} has columns {columns}, and primary key {key}");
             (true, format!("{}. {rows}", expected(kind)))
         }
-        (EffectKind::Database, None) => (
-            false,
-            "a database call takes rows only where seeded replay stops at a read".into(),
-        ),
+        (EffectKind::Database, None) => {
+            no("a database call takes rows only where seeded replay stops at a read")
+        }
         _ => (ANSWERED_KINDS.contains(&kind), expected(kind)),
     }
 }
@@ -263,17 +261,15 @@ fn refuse_recorded(capture: &Capture, call_key: &str) -> Result<(), CliError> {
 
 pub fn recorded_in(capture: &Capture, call_key: &str) -> Option<String> {
     let mut operations = capture.operations();
-    let holds = |op: &&reproit_record::Operation| op.effects.iter().any(|e| e.call_key == call_key);
+    let holds = |op: &&Operation| op.effects.iter().any(|e| e.call_key == call_key);
     operations.find(holds).map(|op| op.id.to_string())
 }
 
 /// The answered calls of a capture, for example `POST payments.test/charge`.
 pub fn answered(capture: &Capture) -> Vec<String> {
     let effects = capture.operations().flat_map(|op| &op.effects);
-    effects
-        .filter(|e| e.answered)
-        .map(|e| crate::commands::masked(&label(&e.call)))
-        .collect()
+    let masked = |e: &Effect| crate::commands::masked(&label(&e.call));
+    effects.filter(|e| e.answered).map(masked).collect()
 }
 
 fn label(call: &Call) -> String {
