@@ -110,6 +110,7 @@ fn run(key: Option<&str>, private_key: Option<&str>) -> (String, Vec<PathBuf>) {
         .env("REPROIT_CONFIG", dir.join("reproit.toml"))
         .env("REPROIT_JOURNAL_DIR", dir.join("journal"))
         .env_remove("REPROIT_REDACT_KEY")
+        .env_remove("REPROIT_REDACT_KEY_FILE")
         .env_remove("REPROIT_PRIVATE_KEY")
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -147,7 +148,8 @@ fn is_capture(path: &Path) -> bool {
 #[test]
 fn record_mode_stays_off_without_a_valid_redact_key() {
     let fix = "Set it to a random secret of 32 or more bytes, for example from \
-               `openssl rand -hex 32`";
+               `openssl rand -hex 32`, or set REPROIT_REDACT_KEY_FILE to the mask key file \
+               of `reproit init`";
     let short = "k".repeat(31);
     let cases = [
         (None, "REPROIT_REDACT_KEY is not set"),

@@ -285,7 +285,49 @@ impl Sink {
     }
 
     fn invalid(&self, why: &str) -> ConfigError {
-        ConfigError::Invalid(format!("[sink] url {:?}: {why}", self.url))
+        ConfigError::Invalid(format!("[sink] url {:?}: {why}", shown_url(&self.url)))
+    }
+}
+
+/// A sink URL for output, with no user info and no query: they can hold a
+/// credential, and output goes to logs (decision 250).
+pub fn shown_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let (rest, query) = match rest.find(['?', '#']) {
+        Some(at) => (&rest[..at], "?***"),
+        None => (rest, ""),
+    };
+    let host_end = rest.find('/').unwrap_or(rest.len());
+    let rest = match rest[..host_end].rfind('@') {
+        Some(at) => format!("***{}", &rest[at..]),
+        None => rest.to_owned(),
+    };
+    format!("{scheme}://{rest}{query}")
+}
+
+/// A TOML error with its line number and the key of that line, but without
+/// the value that toml quotes with the line: it can hold a secret, such as a
+/// password in a URL.
+pub fn toml_error(text: &str, error: &toml::de::Error) -> String {
+    let message = error.message().trim_end();
+    let Some(start) = error.span().map(|span| span.start.min(text.len())) else {
+        return message.to_owned();
+    };
+    let before = text.as_bytes().get(..start).unwrap_or_default();
+    let line = before.split(|&b| b == b'\n').count();
+    let line_start = before
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |at| at + 1);
+    let content = text.get(line_start..).and_then(|rest| rest.lines().next());
+    let key = content.and_then(|content| Some(content.split_once('=')?.0.trim()));
+    // Only a bare key: text before an `=` in a value can be a URL with a password.
+    let bare = |c: char| c.is_ascii_alphanumeric() || "_-. ".contains(c);
+    match key.filter(|key| !key.is_empty() && key.len() <= 64 && key.chars().all(bare)) {
+        Some(key) => format!("line {line}, {key}: {message}"),
+        None => format!("line {line}: {message}"),
     }
 }
 
@@ -526,20 +568,17 @@ pub enum ConfigError {
         path: String,
         source: std::io::Error,
     },
-    #[error("{path} is not valid: {source}")]
-    Parse {
-        path: String,
-        source: toml::de::Error,
-    },
+    #[error("{path} is not valid: {reason}")]
+    Parse { path: String, reason: String },
     #[error("{0}")]
     Invalid(String),
 }
 
 impl Config {
     pub fn parse(text: &str, path: &str) -> Result<Config, ConfigError> {
-        let config: Config = toml::from_str(text).map_err(|source| ConfigError::Parse {
+        let config: Config = toml::from_str(text).map_err(|error| ConfigError::Parse {
             path: path.to_owned(),
-            source,
+            reason: toml_error(text, &error),
         })?;
         config.app.start_argv()?;
         if !(JOURNAL_MIB_MIN..=JOURNAL_MIB_MAX).contains(&config.capture.journal_mib) {
@@ -655,6 +694,34 @@ fields = ["$.email", "$.password"]
         assert!(parse(&format!("retention_days = {}", RETENTION_DAYS_MAX + 1)).is_err());
         let off = Config::parse("[app]\nstart = \"x\"\n[capture]\nerror_logs = false\n", "t");
         assert!(!off.unwrap().capture.error_logs);
+    }
+
+    /// Decision 250: output never shows a credential in a URL or a TOML line.
+    #[test]
+    fn errors_leave_out_credentials() {
+        let shown = [
+            ("s3://KEY:pw@caps/app", "s3://***@caps/app"),
+            ("azure://acct/caps?sv=1&sig=x", "azure://acct/caps?***"),
+            ("s3://caps/a@b", "s3://caps/a@b"),
+            ("/home/a@b?/x", "/home/a@b?/x"),
+        ];
+        for (url, want) in shown {
+            assert_eq!(shown_url(url), want);
+        }
+        let text = "[app]\nstart = \"x\"\n[sink]\npassword = \"pw-1\"\n";
+        let error = Config::parse(text, "reproit.toml").unwrap_err().to_string();
+        assert!(
+            error.starts_with("reproit.toml is not valid: line 4, password: unknown field"),
+            "{error}"
+        );
+        assert!(!error.contains("pw-1"), "{error}");
+        let text = "[app]\nstart = \"x\"\nbuild = [\n  postgres://u:pw-2@h/d?ssl=on\n]\n";
+        let error = Config::parse(text, "reproit.toml").unwrap_err().to_string();
+        assert!(
+            error.starts_with("reproit.toml is not valid: line 4: "),
+            "{error}"
+        );
+        assert!(!error.contains("pw-2"), "{error}");
     }
 
     #[test]

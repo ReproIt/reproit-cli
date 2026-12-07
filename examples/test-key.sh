@@ -6,9 +6,10 @@
 #
 # new_key            exports REPROIT_PRIVATE_KEY (from the key file that init
 #                    writes) and PUBLIC_KEY. It also exports
-#                    REPROIT_REDACT_KEY from the init report, as a user sets it on
-#                    the server: without it the SDK does not record. A valid key
-#                    (32 or more bytes) that the caller set stays.
+#                    REPROIT_REDACT_KEY from the mask key file that the init
+#                    report names, as a user sets it on the server: without it
+#                    the SDK does not record. A valid key (32 or more bytes)
+#                    that the caller set stays.
 # seal_config FILE   adds the public key under [sink] in FILE and moves an s3
 #                    sink to a prefix of this run: captures of an earlier run
 #                    are sealed to another key, and the CLI cannot open them.
@@ -28,8 +29,9 @@ new_key() {
   # Init writes the private key to a key file, never to its output. A run
   # key goes in the environment, as in CI, and its file is removed, so the
   # user config folder keeps no key of a test run.
-  local key_file
+  local key_file mask_file
   key_file="$(jq -r '.key_file // empty' <<<"$report")"
+  mask_file="$(jq -r '.redact_key_file // empty' <<<"$report")"
   if [ -n "$key_file" ] && [ -f "$key_file" ]; then
     REPROIT_PRIVATE_KEY="$(cat "$key_file")"
     rm -f -- "${key_file:?}"
@@ -38,9 +40,10 @@ new_key() {
   fi
   PUBLIC_KEY="$(sed -n 's/^public_key = "\(age1pq1[0-9a-z]*\)"$/\1/p' "$project/reproit.toml")"
   REPROIT_REDACT_KEY="${REPROIT_REDACT_KEY:-}"
-  if [ "${#REPROIT_REDACT_KEY}" -lt 32 ]; then
-    REPROIT_REDACT_KEY="$(jq -r '.server_secret.value // empty' <<<"$report")"
+  if [ "${#REPROIT_REDACT_KEY}" -lt 32 ] && [ -n "$mask_file" ] && [ -f "$mask_file" ]; then
+    REPROIT_REDACT_KEY="$(cat "$mask_file")"
   fi
+  if [ -n "$mask_file" ]; then rm -f -- "${mask_file:?}"; fi
   if [ -z "$REPROIT_PRIVATE_KEY" ] || [ -z "$PUBLIC_KEY" ] || [ "${#REPROIT_REDACT_KEY}" -lt 32 ]
   then
     echo "FAIL reproit init made no key pair or redact key: $report" >&2

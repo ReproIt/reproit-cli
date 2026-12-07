@@ -1,6 +1,7 @@
-//! Key custody (decision 236). `init` never prints a seal private key. It
-//! writes the keys to a file in the user config folder that only the user can
-//! read. The CLI reads `REPROIT_PRIVATE_KEY` first, then that file.
+//! Key custody (decisions 236 and 250). `init` never prints a seal private
+//! key or the mask key. It writes them to files in the user config folder
+//! that only the user can read. The CLI reads `REPROIT_PRIVATE_KEY` first,
+//! then the private key file.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read as _, Write as _};
@@ -39,6 +40,23 @@ pub fn note(file: &Path) -> String {
         "The private keys that open the captures are in a file that only you can read:\n{file}\n\
          reproit reads them there. For CI, copy the file into the secret {PRIVATE_KEY}:\n\
          gh secret set {PRIVATE_KEY} < '{file}'\nNever commit it or give it to the server."
+    )
+}
+
+/// Where the mask key is, and how the server gets it. Never the key. The last
+/// line is `REPROIT_REDACT_KEY_FILE=<path>`, which a script can export.
+pub fn mask_note(file: &Path) -> String {
+    let file = file.display();
+    format!(
+        "The mask key REPROIT_REDACT_KEY is in a file that only you can read. The app records \
+         only with it, and `reproit remove --subject` needs it. Copy the file into the server's \
+         secret store, and never print it. For example:\n\
+         gh secret set REPROIT_REDACT_KEY < '{file}'\n\
+         kubectl create secret generic reproit --from-file=redact-key='{file}'\n\
+         docker secret create reproit_redact_key '{file}'\n\
+         The app reads REPROIT_REDACT_KEY, or the file that REPROIT_REDACT_KEY_FILE names, such \
+         as a mounted secret. Never commit it. On this machine, set:\n\
+         REPROIT_REDACT_KEY_FILE={file}"
     )
 }
 
@@ -92,22 +110,50 @@ pub fn save(folder: &Path, dir: &Path, public_key: &str, keys: &str) -> Result<P
     let name = name.replace(other, "-");
     let name: String = name.trim_matches(['-', '.']).chars().take(64).collect();
     let path = folder.join(format!("{name}{}", suffix(public_key)));
-    let io = |path: &Path, e: std::io::Error| CliError::io(path.display(), &e);
-    private_folder(folder).map_err(|e| io(folder, e))?;
+    private_folder(folder).map_err(|e| CliError::io(folder.display(), &e))?;
+    write_private(&path, format!("{}\n", keys.trim()).as_bytes())?;
+    Ok(path)
+}
+
+/// The mask key file beside the private key file `key_file`. Its name never
+/// ends in `-<hash>.key`, so `find` never takes it for a private key file.
+pub fn mask_key_path(key_file: &Path) -> PathBuf {
+    key_file.with_extension("redact-key")
+}
+
+/// The mask key file of `public_key` in `folder`, when it exists.
+pub fn find_mask_key(folder: &Path, public_key: &str) -> Option<PathBuf> {
+    let path = mask_key_path(&find(folder, public_key)?);
+    path.is_file().then_some(path)
+}
+
+/// Writes the mask key to a new file beside `key_file`, with no line end,
+/// so `gh secret set` and a mounted secret get the same bytes. The folder is
+/// private already: `save` made `key_file` in it.
+pub fn save_mask_key(key_file: &Path, key: &str) -> Result<PathBuf, CliError> {
+    let path = mask_key_path(key_file);
+    write_private(&path, key.as_bytes())?;
+    Ok(path)
+}
+
+/// Writes `bytes` to a new file at `path` that only the user can read, from
+/// its creation on. It never replaces a file. When the write fails, the file
+/// is removed.
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
+    let io = |e: std::io::Error| CliError::io(path.display(), &e);
     let mut options = OpenOptions::new();
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.write(true).create_new(true);
-    let mut file = options.open(&path).map_err(|e| io(&path, e))?;
-    let text = format!("{}\n", keys.trim());
-    let written = user_only(&path, "F").and_then(|()| file.write_all(text.as_bytes()));
+    let mut file = options.open(path).map_err(io)?;
+    let written = user_only(path, "F").and_then(|()| file.write_all(bytes));
     if let Err(error) = written.and_then(|()| file.sync_all()) {
         drop(file);
         // The write error is the one to report. No config names this key yet.
-        let _ = std::fs::remove_file(&path);
-        return Err(io(&path, error));
+        let _ = std::fs::remove_file(path);
+        return Err(io(error));
     }
-    Ok(path)
+    Ok(())
 }
 
 #[cfg(unix)]

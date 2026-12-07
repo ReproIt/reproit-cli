@@ -139,7 +139,7 @@ const [initialized, report] = npm("npx", ["--no-install", "reproit", "init", "--
 if (initialized !== 0) throw new Error(`npx reproit init exited with ${initialized}`);
 // Init never prints the private key (trial 19). It writes it to a key file
 // that only this user can read, and the CLI reads the file.
-const { key_file: keyFile, server_secret: serverSecret } = JSON.parse(report);
+const { key_file: keyFile, redact_key_file: redactKeyFile } = JSON.parse(report);
 if (report.includes("AGE-SECRET-KEY")) throw new Error("reproit init printed a private key");
 if (!readFileSync(keyFile ?? "", "utf8").startsWith("AGE-SECRET-KEY-PQ-1")) {
   throw new Error(`reproit init wrote no key file: ${report}`);
@@ -147,18 +147,22 @@ if (!readFileSync(keyFile ?? "", "utf8").startsWith("AGE-SECRET-KEY-PQ-1")) {
 if (!readFileSync(join(app, "reproit.toml"), "utf8").includes("public_key = \"age1pq1")) {
   throw new Error("reproit init wrote no public key");
 }
-// The secret that init tells the user to set on the server. Without it the SDK does not record.
-const redactKey = serverSecret?.name === "REPROIT_REDACT_KEY" ? serverSecret.value : undefined;
-if (!/^[0-9a-f]{64}$/.test(redactKey ?? "")) throw new Error("reproit init printed no REPROIT_REDACT_KEY");
-step(`npx reproit init wrote [sink] public_key and ${keyFile}, and printed REPROIT_REDACT_KEY`);
+// The server secret: init writes it to a file and never prints it (trial 23).
+// Without it the SDK does not record.
+const redactKey = readFileSync(redactKeyFile ?? "", "utf8");
+if (!/^[0-9a-f]{64}$/.test(redactKey)) throw new Error(`reproit init wrote no mask key file: ${report}`);
+if (report.includes(redactKey)) throw new Error("reproit init printed the mask key");
+step(`npx reproit init wrote [sink] public_key, ${keyFile}, and ${redactKeyFile}`);
 
 const env = {
   ...process.env,
   PORT: String(port),
   REPROIT_MODE: "record",
-  REPROIT_REDACT_KEY: redactKey,
+  REPROIT_REDACT_KEY_FILE: redactKeyFile,
   REPROIT_REVISION: "0123456789abcdef0123456789abcdef01234567",
 };
+// The app reads one of the two. Both set is an error.
+delete env.REPROIT_REDACT_KEY;
 // Express prints the stack of the planted error. It is shown only on a failure.
 const server = spawn(process.execPath, ["server.js"], { cwd: app, env, stdio: ["ignore", "inherit", "pipe"] });
 let serverErrors = "";
@@ -198,6 +202,7 @@ delete process.env.REPROIT_PRIVATE_KEY;
 const [code, output] = npm("npx", ["--no-install", "reproit", "check", id, "--json"]);
 // The key of this test app only. It is in the user config folder.
 rmSync(keyFile, { force: true });
+rmSync(redactKeyFile, { force: true });
 const [result] = JSON.parse(output);
 step(`npx reproit check ${id}: ${result.verdict}, sandboxed ${result.sandboxed}, exit ${code} (${result.detail})`);
 if (code !== 1) throw new Error(`exit code ${code}, want 1`);

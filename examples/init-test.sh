@@ -8,8 +8,8 @@
 # 2. `reproit init --dry-run` prints the edits and changes no file.
 # 3. `reproit init --yes` makes them. Clippy with the written ban list then
 #    reports nothing.
-#    It writes a public key in reproit.toml and the private key to a key
-#    file in the user config folder, and prints REPROIT_REDACT_KEY once.
+#    It writes a public key in reproit.toml, and the private key and the
+#    mask key to files in the user config folder. It prints no key.
 # 4. The app records a planted bug against the example services, and
 #    `reproit check` gives still_fails with the key file
 #    that init wrote. The coupon query decodes a tuple, and its argument
@@ -39,6 +39,7 @@ cleanup() {
   fi
   # The key of this test copy only. It is in the user config folder.
   if [ -n "${KEY_FILE:-}" ]; then rm -f -- "${KEY_FILE:?}"; fi
+  if [ -n "${REPROIT_REDACT_KEY_FILE:-}" ]; then rm -f -- "${REPROIT_REDACT_KEY_FILE:?}"; fi
   rm -rf "${WORK:?}"
 }
 trap cleanup EXIT
@@ -88,11 +89,57 @@ grep -q AGE-SECRET-KEY "$WORK/init.out" && fail "init printed a private key"
 KEY_FILE="$(sed -n "s/^gh secret set REPROIT_PRIVATE_KEY < '\(.*\)'$/\1/p" "$WORK/init.out")"
 [ -f "$KEY_FILE" ] || fail "init named no key file: $(cat "$WORK/init.out")"
 unset REPROIT_PRIVATE_KEY
-# The secret that init tells the user to set on the server. Without it the
-# app does not record.
-redact_line="$(grep -E '^REPROIT_REDACT_KEY=[0-9a-f]{64}$' "$WORK/init.out" || true)"
-[ -n "$redact_line" ] || fail "init printed no REPROIT_REDACT_KEY: $(cat "$WORK/init.out")"
+# The mask key, the server secret: init names its file and never prints it
+# (trial 23). Without it the app does not record.
+unset REPROIT_REDACT_KEY
+redact_line="$(grep '^REPROIT_REDACT_KEY_FILE=' "$WORK/init.out" || true)"
+[ -n "$redact_line" ] || fail "init named no mask key file: $(cat "$WORK/init.out")"
 export "$redact_line"
+grep -Eq '^[0-9a-f]{64}
+cargo clippy -q --all-targets -- -D warnings 2> "$WORK/clippy.out" \
+  || fail "clippy after init: $(cat "$WORK/clippy.out")"
+grep -q disallowed "$WORK/clippy.out" && fail "clippy reports a bypass"
+git add -A
+git -c user.name=init-test -c user.email=init-test@example.test commit -qm "reproit init"
+cargo build -q
+pass "init edited $(git diff --name-only HEAD~1 | wc -l | tr -d ' ') files; clippy -D warnings is clean"
+
+# --- 4. Record a planted bug and check it ----------------------------------------
+"$EXAMPLES/services/dev" >/dev/null 2>&1
+eval "$("$EXAMPLES/services/dev" env)"
+REPROIT_MODE=record PORT="$PORT" ./target/debug/todo-axum >> "$WORK/app.log" 2>&1 &
+APP_PID=$!
+for _ in $(seq 1 100); do
+  curl -s -o /dev/null "http://127.0.0.1:$PORT/health" && break
+  sleep 0.1
+done
+# Bug D: the LEGACY coupon has no discount, and the route panics.
+status="$(curl -s -o /dev/null -w "%{http_code}" -H 'Content-Type: application/json' \
+  --data '{"code":"LEGACY","amount":100}' "http://127.0.0.1:$PORT/coupons/apply")"
+[ "$status" = 500 ] || fail "bug D answered $status: $(tail -5 "$WORK/app.log")"
+status="$(curl -s -o /dev/null -w "%{http_code}" -H 'Content-Type: application/json' \
+  --data '{"code":"SAVE10","amount":100}' "http://127.0.0.1:$PORT/coupons/apply")"
+[ "$status" = 200 ] || fail "SAVE10 answered $status: $(tail -5 "$WORK/app.log")"
+sleep 2
+# Ctrl-C is the app's own shutdown signal: serve then drains the captures.
+kill -INT "$APP_PID"
+wait "$APP_PID" || true
+APP_PID=""
+"$REPROIT" bugs --captures
+id="$("$REPROIT" bugs --captures --json | jq -r \
+  '[.[] | select(.route == "POST /coupons/apply" and .label == "failure")][0].id // empty')"
+[ -n "$id" ] || fail "no capture of bug D: $(grep '^reproit' "$WORK/app.log")"
+verdict="$("$REPROIT" --json check "$id" | jq -r '.[0].verdict')" || true
+[ "$verdict" = still_fails ] || fail "reproit check $id gave $verdict"
+pass "recorded bug D as $id, and reproit check gives still_fails"
+ok="$("$REPROIT" bugs --captures --json | jq -r \
+  '[.[] | select(.route == "POST /coupons/apply" and .label == "success")][0].id // empty')"
+[ -n "$ok" ] || fail "no success capture of POST /coupons/apply"
+verdict="$("$REPROIT" --json check "$ok" | jq -r '.[0].verdict')" || true
+[ "$verdict" = same ] || fail "reproit check $ok gave $verdict"
+pass "the coupon success $ok replays its tuple row: reproit check gives same"
+ "$REPROIT_REDACT_KEY_FILE" || fail "the mask key file holds no key"
+grep -qF "$(cat "$REPROIT_REDACT_KEY_FILE")" "$WORK/init.out" && fail "init printed the mask key"
 cargo clippy -q --all-targets -- -D warnings 2> "$WORK/clippy.out" \
   || fail "clippy after init: $(cat "$WORK/clippy.out")"
 grep -q disallowed "$WORK/clippy.out" && fail "clippy reports a bypass"

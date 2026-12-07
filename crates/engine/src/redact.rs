@@ -24,7 +24,8 @@ use self::defaults::is_plain;
 pub use self::defaults::stays_raw;
 use self::journal::Journaled;
 pub use self::mask::{
-    checked_key, crypto_digest, deployment_key, is_masked, mask_hex, record_key, subject_form,
+    REDACT_KEY, REDACT_KEY_FILE, checked_key, crypto_digest, deployment_key, is_masked, mask_hex,
+    record_key, subject_form,
 };
 use self::scrub::Secrets;
 pub use self::scrub::scrub_value;

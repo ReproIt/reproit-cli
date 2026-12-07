@@ -91,13 +91,18 @@ names under `subjects/` hold masks, not clear values.
 |---|---|---|---|
 | Seal public key | age public key | `[sink] public_key` in `reproit.toml` | The repository and the app |
 | Seal private key | age private key | The key file `reproit/keys/<project>-<hash>.key` in the user config folder (mode 0600, or a user-only ACL on Windows), and the CI secret `REPROIT_PRIVATE_KEY` | Developers and CI. Never the server. |
-| Mask key | 32 or more random bytes | `REPROIT_REDACT_KEY` | The server, and the secret store for `remove --subject` |
+| Mask key | 32 or more random bytes | The mask key file `reproit/keys/<project>-<hash>.redact-key` beside the private key file, and the server secret `REPROIT_REDACT_KEY` or `REPROIT_REDACT_KEY_FILE` | The server, and the people who run `remove --subject` |
 
 `reproit init` makes the seal key pair and the mask key. It writes the private
 key to the key file and prints only its path, never the key (decision 236).
 Copy the file into the CI secret, for example with
-`gh secret set REPROIT_PRIVATE_KEY < <path>`. It prints the mask key one time.
-The mask key is the one secret of the server. Never commit a secret.
+`gh secret set REPROIT_PRIVATE_KEY < <path>`. It writes the mask key to a
+file beside the key file in the same way, and prints only its path (decision
+250). The mask key is the one secret of the server. Copy its file into the
+server's secret store, for example with
+`gh secret set REPROIT_REDACT_KEY < <path>`, or mount it as a file and set
+`REPROIT_REDACT_KEY_FILE`. Never commit a secret, and never print one into a
+log.
 
 **Seal key rotation.** `reproit init --rotate-key` makes a new key pair. It
 writes the new public key to `[sink] public_key`, so the SDK seals only with
@@ -116,7 +121,8 @@ value then gets a different mask. The effects are:
   key ID is the key of the replay. Otherwise any value matches a mask.
 - `remove --subject` finds only data masked with the key it is given. To
   erase a person from older captures and kept checks, run it again with the
-  old key in `REPROIT_REDACT_KEY`. Keep the old key while that data exists.
+  old key in `REPROIT_REDACT_KEY_FILE` or `REPROIT_REDACT_KEY`. Keep the old
+  key while that data exists.
 
 Without a valid mask key (not set, empty, or below 32 bytes), the SDK does
 not record. It logs one error that says how to make a key, and the app runs
@@ -183,7 +189,7 @@ again. These bounds apply to each process:
 - **One person.** `reproit remove --subject <value> --dry-run` lists every
   capture and kept check that holds the mask of the value. Without
   `--dry-run`, it deletes them and their index objects. It needs the
-  `REPROIT_REDACT_KEY` that the app recorded with. It refuses more than
+  mask key that the app recorded with. It refuses more than
   100,000 captures before it deletes anything. Commit the removed kept checks.
 - The SDK drops a capture with more than 4,096 subjects, because
   `remove --subject` could not find all of them.
