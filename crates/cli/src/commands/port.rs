@@ -143,9 +143,8 @@ pub fn with_set(capture: Capture, set: &[String]) -> Result<Capture, CliError> {
 fn set_values(capture: &mut Value, set: &[String]) -> Result<(), CliError> {
     for setting in set {
         let error = |why: String| CliError::Usage(format!("--set {setting:?}: {why}"));
-        let (pointer, json) = setting
-            .split_once('=')
-            .ok_or_else(|| error("expected <json pointer>=<json>".into()))?;
+        let form = || error("expected <json pointer>=<json>".into());
+        let (pointer, json) = setting.split_once('=').ok_or_else(form)?;
         let value = serde_json::from_str(json);
         let value = value.map_err(|e| error(format!("the value is not JSON: {e}")))?;
         let slot = capture.pointer_mut(pointer);

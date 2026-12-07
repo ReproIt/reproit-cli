@@ -107,10 +107,8 @@ impl Replay<'_> {
         matcher.seeded = seeding.is_some();
         let server = ReplayServer::bind(&dir.path().join("r.sock"), token.clone(), matcher)
             .map_err(|e| CliError::Replay(e.to_string()))?;
-        let seeded_env = match &mut seeding {
-            Some(seeding) => seeding.prepare(dir.path()).map_err(CliError::Replay)?,
-            None => Vec::new(),
-        };
+        let seeded_env = seeding.as_mut().map(|seeding| seeding.prepare(dir.path()));
+        let seeded_env = seeded_env.unwrap_or(Ok(vec![])).map_err(CliError::Replay)?;
         let mut child = self.start(dir.path(), &token, &seeded_env)?;
         let log = &dir.path().join("app.log");
         let day = Duration::from_hours(24);
@@ -128,8 +126,7 @@ impl Replay<'_> {
             }
         };
         if wait_up_to(&mut child, EXIT_GRACE).is_none() {
-            let _ = child.kill();
-            let _ = child.wait();
+            let _ = (child.kill(), child.wait());
         }
         if let Some(seeding) = &mut seeding {
             seeding.finish(server.seeded_calls());
@@ -186,7 +183,7 @@ fn drive_strict(
     // A prefix operation that diverges ends with the error its call got, and
     // replay goes on, so a change in an earlier route does not hide the
     // target. `compare` then keeps only the verdicts that this cannot fake.
-    let mut prefix_divergence = Vec::new();
+    let mut prefix = Vec::new();
     for operation in driven(capture) {
         let before = server.divergence_count();
         let named = format!("{} ({})", operation.id, operation.name);
@@ -196,7 +193,7 @@ fn drive_strict(
         }
         // The reason names its operation (see `Matcher::answer`).
         if let Some(divergence) = server.divergence_since(before) {
-            prefix_divergence.push(divergence);
+            prefix.push(divergence);
         }
     }
     let before = server.divergence_count();
@@ -211,8 +208,7 @@ fn drive_strict(
         }
         Err(error) => {
             let reason = format!("target {}: {error}", capture.target.id);
-            let status = wait_up_to(child, EXIT_GRACE);
-            let kind = status.and_then(crash::kind_of);
+            let kind = wait_up_to(child, EXIT_GRACE).and_then(crash::kind_of);
             let detail = with_log(&reason, log);
             match kind.filter(|_| server.divergence_since(before).is_none()) {
                 Some(kind) => ReplayEnd::Exited { kind, detail },
@@ -222,10 +218,9 @@ fn drive_strict(
     };
     let diverged = server.divergence_since(before).map(ReplayEnd::Diverged);
     let end = Box::new(recording_end(server, capture).or(diverged).unwrap_or(end));
-    if prefix_divergence.is_empty() {
+    if prefix.is_empty() {
         return *end;
     }
-    let prefix = prefix_divergence;
     ReplayEnd::AfterPrefixDivergence { prefix, end }
 }
 
@@ -246,10 +241,8 @@ fn still_waits(capture: &Capture) -> Option<ReplayEnd> {
 /// Replay of a crash target went past the end of its recording, where the
 /// crash came (decision 266).
 fn recording_end(server: &ReplayServer, capture: &Capture) -> Option<ReplayEnd> {
-    let (at, kind) = (
-        server.recording_end()?,
-        capture.crash.as_ref()?.kind.clone(),
-    );
+    let at = server.recording_end()?;
+    let kind = capture.crash.as_ref()?.kind.clone();
     let detail = format!("the recording of the target ends before {at}, where the crash came");
     Some(ReplayEnd::Exited { kind, detail })
 }
