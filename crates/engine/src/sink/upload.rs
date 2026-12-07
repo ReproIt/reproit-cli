@@ -195,11 +195,10 @@ impl Uploader {
     /// The worker checks the sink once and logs one line with the result.
     /// The app never waits for it.
     pub fn check_sink(&self) {
-        if self.0.seal.is_none() {
-            return;
+        if self.0.seal.is_some() {
+            self.0.check.store(true, Relaxed);
+            self.0.changed.notify_all();
         }
-        self.0.check.store(true, Relaxed);
-        self.0.changed.notify_all();
     }
 
     /// No capture waits in the spool directory, from any process.
