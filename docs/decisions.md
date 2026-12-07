@@ -5946,6 +5946,26 @@ for each.
       (`Ann`, a card number) still needs the person, bare name, and card
       rules, and their masks are subjects.
 
+245. **A size pass after the trial 20 fixes (core still over).** The merge
+    of decisions 240 to 243 put core at 21,410 lines of 21,000. Four
+    parallel passes, one for each part of the CLI and the engine, looked
+    for cuts with no change in behavior. They did not touch the redaction
+    code, which decision 244 changed at the same time.
+    - **Cut.** 105 lines: `Format::get`, which only a test called, one
+      pending call filter in seeded replay for two copies, one table for
+      the frame kinds, one read of the capture ID of a sink key, a bounded
+      read that `init --check` already had, an iterator for nested I/O
+      errors, parameter key texts in place of two equal predicates, and
+      chains that rustfmt had expanded, written with a `let` or a named
+      closure.
+    - **Not cut.** Changes that would change behavior (a plan that carries
+      Redis text past its limit, a quote rule for table names), helpers that
+      save no line, doc comments of public items, and packed code.
+    - **Result.** Core went from 21,410 to 21,305 lines. Decision 244 then
+      added 669 lines, and decision 246 99, so core is 22,073 of 21,000. The
+      budget needs a decision of the owner (a higher limit, or less default
+      masking code). fmt, clippy, and the record, engine, and CLI tests
+      pass.
 246. **A pending record is written only for a call that still waits at the
     alive tick.** Decision 240 journaled a pending record, redacted, before
     each database, HTTP, cache, and timer call. That doubled the journal
