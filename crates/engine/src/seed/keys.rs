@@ -36,8 +36,7 @@ impl Read {
 pub(super) fn bound(sql: &str, params: &[Value]) -> Row {
     let filter = crate::redact::sql::filter(sql);
     let pairs = filter.into_iter().flat_map(|filter| filter.terms);
-    let value =
-        |(index, column): (usize, &str)| Some((column.to_owned(), seed_value(params.get(index)?)));
+    let value = |(i, c): (usize, &str)| Some((c.to_owned(), seed_value(params.get(i)?)));
     pairs.filter_map(value).collect()
 }
 
@@ -60,12 +59,13 @@ pub(super) fn with_bound(table: Option<&Table>, mut row: Row, bound: &Row) -> Ro
     row
 }
 
-/// The unique keys that a row holds in full, as (columns, values).
-fn held(table: &Table, row: &Row) -> Vec<(Vec<String>, Vec<String>)> {
+/// The unique keys of `table` that a row holds in full, as (columns, values).
+fn held(schema: &Schema, table: &str, row: &Row) -> Vec<(Vec<String>, Vec<String>)> {
     let values = |key: &[String]| -> Option<Vec<String>> {
         key.iter().map(|c| key_text(row.get(c)?)).collect()
     };
-    let keys = unique_keys(table).into_iter().filter(|key| !key.is_empty());
+    let keys = schema.tables.get(table).into_iter().flat_map(unique_keys);
+    let keys = keys.filter(|key| !key.is_empty());
     keys.filter_map(|key| Some((key.to_vec(), values(key)?)))
         .collect()
 }
@@ -80,11 +80,8 @@ pub(super) struct KeyIndex(BTreeMap<UniqueKey, Option<Vec<String>>>);
 
 impl KeyIndex {
     pub fn add(&mut self, schema: &Schema, table: &str, row: &Row) {
-        let Some(definition) = schema.tables.get(table) else {
-            return;
-        };
         let primary = schema.row_key(table, row);
-        for (columns, values) in held(definition, row) {
+        for (columns, values) in held(schema, table, row) {
             let entry = self.0.entry((table.to_owned(), columns, values));
             let entry = entry.or_default();
             *entry = entry.take().or_else(|| primary.clone());
@@ -93,10 +90,7 @@ impl KeyIndex {
 
     /// True when a row with a unique key of `row` was added.
     pub fn holds(&self, schema: &Schema, table: &str, row: &Row) -> bool {
-        let Some(definition) = schema.tables.get(table) else {
-            return false;
-        };
-        let mut keys = held(definition, row).into_iter();
+        let mut keys = held(schema, table, row).into_iter();
         keys.any(|(columns, values)| self.0.contains_key(&(table.to_owned(), columns, values)))
     }
 
@@ -105,8 +99,7 @@ impl KeyIndex {
         if let Some(own) = schema.row_key(table, row) {
             return Some(own);
         }
-        let definition = schema.tables.get(table)?;
-        let mut held = held(definition, row).into_iter();
+        let mut held = held(schema, table, row).into_iter();
         held.find_map(|(columns, values)| self.0.get(&(table.to_owned(), columns, values))?.clone())
     }
 }

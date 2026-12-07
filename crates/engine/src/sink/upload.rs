@@ -195,9 +195,7 @@ impl Uploader {
     /// Stops writing when the spool cannot be written, also before a capture needs it.
     pub(crate) fn check_spool(&self) {
         let shared = &self.0;
-        if shared.seal.is_some()
-            && let Err(error) = shared.spool.probe()
-        {
+        if let Some(Err(error)) = shared.seal.as_ref().map(|_| shared.spool.probe()) {
             shared.disk.stop("spool", shared.spool.dir(), &error);
         }
     }
@@ -425,8 +423,7 @@ fn put_capture(store: &Store, line: &str, bytes: &[u8]) -> Result<(), SinkError>
     let mut words = line.split(' ');
     let key = words.next().unwrap_or_default();
     let name = key.strip_prefix("captures/");
-    let id = name.and_then(|name| name.strip_suffix(".json"));
-    if let Some(id) = id {
+    if let Some(id) = name.and_then(|name| name.strip_suffix(".json")) {
         for subject in words {
             store.put(&subject_key(subject, id), b"")?;
         }

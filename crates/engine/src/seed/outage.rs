@@ -53,11 +53,8 @@ fn broken(error: &Value) -> bool {
 }
 
 fn text(error: &Value) -> String {
-    match (error, error.get("message").and_then(Value::as_str)) {
-        (Value::String(text), _) => text.clone(),
-        (_, Some(message)) => message.to_owned(),
-        _ => error.to_string(),
-    }
+    let message = error.as_str().or_else(|| error["message"].as_str());
+    message.map_or_else(|| error.to_string(), str::to_owned)
 }
 
 #[cfg(test)]

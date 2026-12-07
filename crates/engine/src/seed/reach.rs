@@ -4,6 +4,7 @@
 //! binds a null parameter, binds a parameter the column type refuses, or binds
 //! a full unique key that a recorded read found absent before any write.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use reproit_record::{Capture, Effect, Operation, OperationId, System};
@@ -73,13 +74,11 @@ pub(super) fn matches_no_row(schema: &Schema, sql: &str, params: &[Value], syste
     };
     let table = table_of(schema, &filter);
     filter.terms.iter().any(|&(index, name)| {
-        let Some(param) = params.get(index) else {
-            return false;
-        };
         let column = table.and_then(|table| column(table, name));
         // MySQL compares a refused value as a number, so only null stands there.
         let postgres = system == System::Postgres;
-        param.is_null() || (postgres && column.is_some_and(|c| refused(&c.type_name, param)))
+        let refuses = |p: &Value| postgres && column.is_some_and(|c| refused(&c.type_name, p));
+        params.get(index).is_some_and(|p| p.is_null() || refuses(p))
     })
 }
 
@@ -147,14 +146,12 @@ pub(super) fn empty_reads(capture: &Capture, system: System) -> Vec<(String, Vec
         let at = effect.at_us;
         at.is_some_and(|at| first_write.is_none_or(|write| at < write))
     };
-    let found_nothing = |e: &Effect| e.result["ok"]["rows"].as_array().is_some_and(Vec::is_empty);
-    let effects = driven().flat_map(|op| &op.effects);
-    let empty =
-        effects.filter(|e| is_select(e, system) == Some(true) && !e.answered && found_nothing(e));
+    let found_nothing = |e: &&Effect| e.result["ok"]["rows"].as_array().is_some_and(Vec::is_empty);
+    let effects = driven().flat_map(|op| &op.effects).filter(found_nothing);
+    let empty = effects.filter(|e| is_select(e, system) == Some(true) && !e.answered);
     let reads = empty.filter(before).filter_map(|e| sql_of(&e.call, system));
-    reads
-        .map(|(sql, params)| (sql.into_owned(), params.to_vec()))
-        .collect()
+    let owned = |(sql, params): (Cow<str>, &[Value])| (sql.into_owned(), params.to_vec());
+    reads.map(owned).collect()
 }
 
 /// The unique keys that the empty reads bind in full: no row has them.
