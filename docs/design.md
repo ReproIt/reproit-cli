@@ -302,6 +302,11 @@ Journal records (decision 232):
   and writes it to the journal. Plain JSON stays in the anonymous buffer and
   never reaches a file. The SDK drains with one addon call per event loop
   turn. A record that does not fit in an empty buffer goes in its own call.
+- The drain of a turn only copies the frames to a queue of at most 8 MiB.
+  The journal thread redacts, seals, and writes them, on the fastest cores
+  of the machine (decision 258). A full queue is written on the event loop.
+  A fatal record, the exit, the end of startup, a fatal signal, a memory
+  pressure report, and the `SIGTERM` drain write the queue at once, in order.
 - On Unix, the addon handles `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`, and
   `SIGABRT`. The handler wakes a drain thread made at start, waits for the
   drain at most 1 s, then calls the handler that was there before (Node.js
@@ -795,7 +800,8 @@ systemd or Docker.
   once when the buffer is full, before a fatal error, at exit, before a
   memory pressure report, and on a fatal signal (decision 232, "TypeScript
   SDK"). A `SIGKILL` or an out-of-memory kill loses the records of the
-  current turn.
+  current turn and those that the journal thread has not written yet
+  (decision 258).
   A finished operation is marked done. An operation with no done mark after the process
   ended is a crash.
 - The engine redacts each record before it writes it. A record is scanned
@@ -1392,6 +1398,12 @@ tools. Every command also has `--json`.
   1.0. `record` may add at most 150 us of CPU per request over `off`: the
   median of the paired round differences, after 5,000 warmup requests,
   where both modes reach their steady state (decision 209).
+- **Throughput at saturation:** `examples/bench.sh` also loads each warm app
+  at concurrency 24 and prints the median requests per second of both
+  modes. It is reported, not gated (decision 258). A Node.js app has one
+  event loop, so work that record mode does on it lowers the peak more
+  than the CPU per request shows. Redaction and the seal of the crash
+  journal run on the journal thread, not on the event loop.
 - **CPU per request:** each change reports the CPU per request that `record`
   adds over `off`, in both SDKs. A change may add at most 25 us unless a
   decision gives the reason and the owner accepts it.
@@ -1427,6 +1439,8 @@ All limits are explicit and tested at the boundary.
 | Upload drain on `SIGTERM` | 5 s |
 | Memory pressure | 90% of the cgroup limit, polled every 50 ms |
 | Node.js journal staging buffer | 4 MiB |
+| Node.js journal queue | 8 MiB |
+| Pause of the journal thread after it writes | 2 ms |
 | Wait for the journal drain on a fatal signal | 1 s |
 | JSON text that redaction reads | 256 KiB, 64 levels |
 | SQL text read for parameter names | 16 KiB |

@@ -41,9 +41,10 @@ interface Native {
   spoolQueued(): void;
   /** The staging buffer of the journal, once, or null (decision 232). */
   journalBuffer(): ArrayBuffer | null;
-  /** Redacts, seals, and appends each staged record, in order, then empties
-   * the buffer. */
-  journalDrain(): void;
+  /** Empties the staging buffer. The journal thread then redacts, seals, and
+   * appends each record, in order. With `now` they are in the journal when it
+   * returns (decision 258). */
+  journalDrain(now: boolean): void;
   /** Redacts, seals, and appends one record that does not fit in the buffer.
    * `how`: 0 as it is, 1 redacted on a scan hit, 2 always redacted. */
   journalRecord(json: string, how: number): void;

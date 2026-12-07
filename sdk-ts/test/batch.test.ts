@@ -13,17 +13,19 @@ import { readJournal } from "./keys.ts";
 const here = dirname(fileURLToPath(import.meta.url));
 
 /** A writer over a test buffer of `bytes`. Each drain reads the published
- * frames as the engine does (native/src/staging.rs) into `drains`, and each
- * direct record goes to `direct`. */
-function stubbed(bytes = 1 << 12): { writer: JournalWriter; drains: string[][]; direct: string[]; restore: () => void } {
+ * frames as the engine does (native/src/staging.rs) into `drains`, and its
+ * `now` into `nows`. Each direct record goes to `direct`. */
+function stubbed(bytes = 1 << 12): { writer: JournalWriter; drains: string[][]; nows: boolean[]; direct: string[]; restore: () => void } {
   const buffer = new ArrayBuffer(bytes);
   const end = new Int32Array(buffer, 0, 1);
   Atomics.store(end, 0, 8);
   const view = Buffer.from(buffer);
   const drains: string[][] = [];
+  const nows: boolean[] = [];
   const direct: string[] = [];
   const real = ["journalDrain", "journalRecord"].map((name) => [name, Object.getOwnPropertyDescriptor(native, name)] as const);
-  native.journalDrain = () => {
+  native.journalDrain = (now: boolean) => {
+    nows.push(now);
     const records: string[] = [];
     for (let at = 8; at < Atomics.load(end, 0); ) {
       const length = view.readUInt32LE(at + 1);
@@ -37,13 +39,13 @@ function stubbed(bytes = 1 << 12): { writer: JournalWriter; drains: string[][]; 
   const restore = (): void => {
     for (const [name, descriptor] of real) if (descriptor) Object.defineProperty(native, name, descriptor);
   };
-  return { writer: new JournalWriter(buffer), drains, direct, restore };
+  return { writer: new JournalWriter(buffer), drains, nows, direct, restore };
 }
 
 const turn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
 void test("the records of one turn are drained in one call, in order, with their redaction", async () => {
-  const { writer, drains, restore } = stubbed();
+  const { writer, drains, nows, restore } = stubbed();
   try {
     writer.append({ t: "begin" }, '{"t":"begin","name":"caf\u00e9 é"}');
     writer.append({ t: "effect", call: { kind: "env" } }, '{"t":"effect"}');
@@ -55,17 +57,22 @@ void test("the records of one turn are drained in one call, in order, with their
     writer.appendPlain("x");
     await turn();
     assert.deepEqual(drains[1], ["0:x"]);
+    // A turn hands the records to the journal thread: the event loop does not
+    // wait for their redaction and seal (decision 258).
+    assert.deepEqual(nows, [false, false]);
   } finally {
     restore();
   }
 });
 
 void test("a fatal record is drained at once, after the records staged before it", () => {
-  const { writer, drains, restore } = stubbed();
+  const { writer, drains, nows, restore } = stubbed();
   try {
     writer.append({ t: "begin" }, "1");
     writer.append({ t: "fatal" }, "2");
     assert.deepEqual(drains, [["1:1", "1:2"]]);
+    // The process may end next: the records are in the journal on return.
+    assert.deepEqual(nows, [true]);
   } finally {
     restore();
   }

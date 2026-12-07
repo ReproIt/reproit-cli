@@ -18,8 +18,11 @@
 # BENCH_ROUTE=/health (an env variable) loads one GET route only.
 # SAMPLES (for example SAMPLES="0.1 0.01") adds one record-mode run with
 # `[record] sample` at each value to every round. Each mode also prints its
-# median throughput. At a high CONCURRENCY (32) the closed-loop load
-# saturates the app, so that throughput is the peak.
+# median throughput at CONCURRENCY.
+# Throughput at saturation is reported, not gated (decision 258): after each
+# measured load, the same warm app gets REQUESTS more in a closed loop at
+# SAT_CONCURRENCY (default 24, 0 turns it off). The CPU gate at a moderate
+# load did not show that record mode halved the peak of a Node.js app.
 # Record mode seals and uploads its captures, with a key pair made for the
 # run. It also prints the median process CPU per request of each mode,
 # which is steadier than p99 (see "Overhead" in docs/design.md). The CPU
@@ -37,6 +40,8 @@ ROUNDS="${2:-10}"
 REQUESTS="${3:-4000}"
 CONCURRENCY="${4:-8}"
 RATE="${5:-0}"
+SAT_CONCURRENCY="${SAT_CONCURRENCY:-24}"
+[[ "$SAT_CONCURRENCY" =~ ^[0-9]+$ ]] || { echo "FAIL SAT_CONCURRENCY must be a whole number" >&2; exit 1; }
 # The targets from docs/design.md (decision 47): 5% for Rust, 10% for
 # Node.js, at concurrency 8.
 case "$APP" in
@@ -132,8 +137,14 @@ for round in $(seq 1 "$ROUNDS"); do
     before="$(cpu_ms "$APP_PID")"
     node "$LOAD" "http://127.0.0.1:$PORT" "$REQUESTS" "$CONCURRENCY" "$RATE" > "$WORK/$mode-$round.load"
     used="$(( $(cpu_ms "$APP_PID") - before ))"
+    sat="{}"
+    if (( SAT_CONCURRENCY > 0 )); then
+      sat="$(node "$LOAD" "http://127.0.0.1:$PORT" "$REQUESTS" "$SAT_CONCURRENCY" 0 |
+        jq -c "{sat_rps: .rps, sat_p99: .p99}")"
+    fi
     stop_app
-    jq -c --argjson cpu "$(( used * 1000 / REQUESTS ))" '. + {cpu_us: $cpu}' "$WORK/$mode-$round.load" \
+    jq -c --argjson cpu "$(( used * 1000 / REQUESTS ))" --argjson sat "$sat" \
+      '. + {cpu_us: $cpu} + $sat' "$WORK/$mode-$round.load" \
       > "$WORK/$mode-$round.json"
     echo "round $round $mode $(cat "$WORK/$mode-$round.json")"
   done
@@ -153,6 +164,14 @@ echo "median CPU per request: off $(median off cpu_us) us, record $(median recor
 for mode in "${MODES[@]}"; do
   echo "median $mode: $(median "$mode" rps) requests/s, CPU $(median "$mode" cpu_us) us, p99 $(median "$mode" p99) ms"
 done
+if (( SAT_CONCURRENCY > 0 )); then
+  SAT_OFF="$(median off sat_rps)"
+  SAT_RECORD="$(median record sat_rps)"
+  SAT_LOST="$(jq -n --argjson off "$SAT_OFF" --argjson record "$SAT_RECORD" \
+    '(($off - $record) / $off * 1000 | round) / 10')"
+  echo "median throughput at concurrency $SAT_CONCURRENCY: off $SAT_OFF, record $SAT_RECORD" \
+    "requests/s, $SAT_LOST% lower (reported, not gated)"
+fi
 if [ -n "${CPU_GATE_US:-}" ]; then
   # The median of the paired differences of each round: a machine that
   # drifts during the run moves both modes of a round alike.
