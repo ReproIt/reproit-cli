@@ -8,6 +8,8 @@ use reproit_record::{Body, Call, Capture, Effect, EffectKind, Operation, Operati
 use serde_json::{Value, json};
 
 use crate::compare::{json_differences, shown};
+use crate::redact::is_masked;
+use crate::redact::json_text::masked_text_matches;
 use crate::redact::mask_match::{masked_free_text_matches, with_recorded_masks};
 use crate::serve::{Divergence, SeededCall, is_ordered_state_call};
 
@@ -160,12 +162,37 @@ fn masked_match(recorded: &Effect, live: &Call) -> bool {
     };
     let mut rebuilt = live.clone();
     let adopted = match (&recorded.call, &mut rebuilt) {
-        (Call::Http { body: stored, .. }, Call::Http { body, .. }) => match (stored, body) {
-            (Body::Json { value: masks }, Body::Json { value }) => {
-                with_recorded_masks(masks, value).map(|adopted| *value = adopted)
+        (
+            Call::Http {
+                headers: masks,
+                body: stored,
+                ..
+            },
+            Call::Http { headers, body, .. },
+        ) => {
+            // A header or a text body that default masking masked whole (a
+            // body digest, decision 244) takes its recorded mask.
+            let mut taken = false;
+            for (name, value) in headers.iter_mut() {
+                let masked = |(n, m): &&(String, String)| n == name && is_masked(m) && m != value;
+                if let Some((_, mask)) = masks.iter().find(masked) {
+                    value.clone_from(mask);
+                    taken = true;
+                }
             }
-            _ => None,
-        },
+            let body = match (stored, body) {
+                (Body::Json { value: masks }, Body::Json { value }) => {
+                    with_recorded_masks(masks, value).map(|adopted| *value = adopted)
+                }
+                (Body::Text { text: masks }, Body::Text { text }) => {
+                    let any = |_: &Value, _: &Value| true;
+                    let whole = is_masked(masks) || masked_text_matches(masks, text, &any);
+                    whole.then(|| text.clone_from(masks))
+                }
+                _ => None,
+            };
+            (taken || body.is_some()).then_some(())
+        }
         (stored, rebuilt) => {
             let masks = stored.statement().map(|(_, _, masks)| masks);
             let values = live.statement().map(|(_, _, values)| values);

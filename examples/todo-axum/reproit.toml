@@ -15,3 +15,11 @@ ignore = []
 fields = ["$.email", "$.password", "$.token"]
 # No secret: the AWS SDK sends a different request for another region.
 keep_env = ["S3_REGION"]
+# Left raw by default masking (decision 244). A todo title holds no personal
+# data here. acceptance.sh changes the titles to upper case and wants
+# `changed`: a title made from a mask cannot be compared, a raw one can. The
+# keep rule also keeps the column `title`.
+keep = ["$..title", "$.titles"]
+# The app stores the size of an uploaded attachment, and a mask has another
+# length. The test uploads no personal data.
+keep_bodies = ["POST /todos/{id}/attachments"]

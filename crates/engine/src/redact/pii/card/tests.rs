@@ -3,9 +3,9 @@ use std::borrow::Cow;
 use reproit_record::{Body, Call, Effect, Input, System};
 use serde_json::{Value, json};
 
-use crate::redact::Redactor;
 use crate::redact::pii::tests::{begin, effect, found, keyed, text_of};
 use crate::redact::pii::{Kind, find, has_any, normal_form};
+use crate::redact::{Redactor, is_masked};
 use crate::test_support::{capture_with, http_input};
 
 /// Regression (trial 10): a Luhn-valid card number went to the sink and to a
@@ -236,12 +236,17 @@ fn sub_run_body() -> Value {
         "version": "1.2.3.4.5.6.7.8.9.1.2.3.3"})
 }
 
-fn assert_sub_runs_masked(redactor: &Redactor, value: &Value) {
+/// A capture also gets default masks (`defaults`), and the journal does not.
+fn assert_sub_runs_masked(redactor: &Redactor, value: &Value, defaults: bool) {
     let mask = redactor.mask("4111111111111111");
-    assert_eq!(value["printed"], json!(format!("{mask} 12/25")));
-    assert_eq!(value["path"], json!(format!("/cards/{mask}/2")));
-    assert_eq!(value["long"], json!(format!("2024/01/15 1.2.3.4 {mask}")));
-    assert_eq!(value["date"], json!("2024/01/15/2025/02/13"));
+    let shown = |text: String| {
+        let defaulted = defaults.then(|| crate::test_support::defaulted(redactor, &text));
+        json!(defaulted.unwrap_or(text))
+    };
+    assert_eq!(value["printed"], shown(format!("{mask} 12/25")));
+    assert_eq!(value["path"], shown(format!("/cards/{mask}/2")));
+    assert_eq!(value["long"], shown(format!("2024/01/15 1.2.3.4 {mask}")));
+    assert_eq!(value["date"], shown("2024/01/15/2025/02/13".into()));
     assert_eq!(value["version"], json!("1.2.3.4.5.6.7.8.9.1.2.3.3"));
 }
 
@@ -257,7 +262,7 @@ fn a_card_inside_a_longer_run_is_masked_in_the_capture() {
     else {
         panic!("http input expected");
     };
-    assert_sub_runs_masked(&redactor, value);
+    assert_sub_runs_masked(&redactor, value, true);
 }
 
 #[test]
@@ -269,7 +274,7 @@ fn a_card_inside_a_longer_run_is_masked_in_the_journal() {
     let value = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
     assert_eq!(value(&out), value(&parsed));
     let out = value(&out);
-    assert_sub_runs_masked(&redactor, &out["input"]["input"]["body"]["value"]);
+    assert_sub_runs_masked(&redactor, &out["input"]["input"]["body"]["value"], false);
 }
 
 /// A JSON escape before a card in raw JSON: its hex digits can join the run
@@ -513,9 +518,6 @@ fn the_luhn_rule_masks_cards_in_the_capture() {
     for value in LUHN_MASKED {
         assert!(!text.contains(value), "{value} leaked: {text}");
     }
-    for value in LUHN_RAW {
-        assert!(text.contains(value), "{value} masked: {text}");
-    }
     let Input::Http {
         body: Body::Json { value },
         ..
@@ -523,6 +525,14 @@ fn the_luhn_rule_masks_cards_in_the_capture() {
     else {
         panic!("{text}");
     };
+    // The Luhn rule leaves these, so they get only default masks (decision 244).
+    for key in [
+        "wrong", "short", "long", "mixed", "date", "version", "columns",
+    ] {
+        let raw = luhn_rule_body()[key].as_str().unwrap().to_owned();
+        let defaulted = crate::test_support::defaulted(&redactor, &raw);
+        assert_eq!(value[key], json!(defaulted), "{key}");
+    }
     let pan = redactor.mask("4111111111111111");
     assert_eq!(
         (&value["pan"], &value["dotted"]),
@@ -617,10 +627,8 @@ fn trial_11_card_forms_are_masked_in_the_capture() {
         panic!("{text}");
     };
     assert_eq!(value["pan"], json!(redactor.mask("4111111111111111")));
-    assert_eq!(
-        value["note"],
-        json!(format!("or {}", redactor.mask("5555555555554444")))
-    );
+    let note = format!("or {}", redactor.mask("5555555555554444"));
+    assert_eq!(value["note"], json!(redactor.mask(&note)));
     assert_eq!(
         (value["qty"].clone(), value["id"].clone()),
         (json!(3), json!(1_796_286_916_351_234_u64))
@@ -774,9 +782,19 @@ fn decimal_numbers_stay_raw_in_a_capture_and_in_the_journal() {
         "exp": "1.5e17"});
     let text = format!("ratio 0.24285714285714285 big 4111111111111111.5\n{values}");
     let capture = capture_of(&values, DECIMAL_SQL, text);
-    let redacted = keyed().redact(capture.clone());
-    assert_eq!(redacted.target, capture.target, "{}", text_of(&redacted));
-    assert_eq!(redacted.expected, capture.expected);
+    let redactor = keyed();
+    let redacted = redactor.redact(capture.clone());
+    // The decimal texts stay raw by default. The text body is masked whole
+    // by default (decision 244), with no card mask in it.
+    let target = (&redacted.target.input, &redacted.target.effects);
+    assert_eq!(target, (&capture.target.input, &capture.target.effects));
+    let Body::Text { text: raw } = &capture.expected.body else {
+        panic!("a text body");
+    };
+    let masked = Body::Text {
+        text: redactor.mask(raw),
+    };
+    assert_eq!(redacted.expected.body, masked);
     let records = [
         begin("POST /prices", "/prices", &values),
         effect(
@@ -826,7 +844,8 @@ fn space_dash_and_quoted_cards_are_masked_in_a_capture_and_in_the_journal() {
     ];
     for place in &places {
         assert!(!place.contains("4111"), "{place}");
-        assert!(place.contains(&mask), "{place}");
+        // A text body is masked whole by default (decision 244).
+        assert!(place.contains(&mask) || is_masked(place), "{place}");
     }
     assert_eq!(value["pan"], json!(mask));
     let records = [

@@ -493,6 +493,54 @@ code.
 
 ### What is masked
 
+- **Default masking (decision 244):** every string in a request, a
+  response, an outbound HTTP call, SQL parameters and rows (Postgres and
+  MySQL), MongoDB commands and results, cache values, and job messages
+  gets a mask. These strings stay raw by default, because they are clearly
+  not personal data: a token of at most 32 characters of `[A-Za-z0-9_.-]`
+  (so no `@`), white space only, a decimal number of any length, an ISO
+  date, time, or date
+  and time with an optional zone (a time alone can have a sign and three
+  hour digits, as a MySQL `TIME`), a UUID (`8-4-4-4-12` hex, also in braces
+  or after `urn:uuid:`), and a mask. Bytes in an SQL parameter or row
+  (`\x` and hex) stay too: their column type sets their form, so a mask
+  would not decode in replay. Such bytes stay raw wherever they are.
+  Numbers, booleans, and null stay raw. The rules below run first, so a
+  value that a rule masks keeps that mask. `[redact] keep` keeps more strings
+  raw (see "Keep rules").
+  - JSON text in a string keeps its form, and only its string values get
+    masks. Other text is masked whole. Each part of a URL path, query, and
+    fragment, and of a form body, between `/`, `?`, `&`, `=`, and `#` gets
+    a mask of its decoded text. A query name before `=` stays, and so do
+    the scheme and the host of a URL.
+  - Header values get masks, but protocol headers (`content-type`, `accept`,
+    `cache-control`, `user-agent`, `access-control-*`, `sec-*`, `if-*`, and
+    others in `PROTOCOL_HEADERS`) stay, because replay needs them. A
+    credential header keeps its own rule.
+  - A cache key and a hash field stay, so seeded replay writes the keys
+    that the app reads. Column metadata (`origins`, `fields`, `types`) and
+    the key order of a MongoDB document (`$keys`) stay. Binary data stays,
+    as a binary body does: a MongoDB `$binary` and the `$bytes` of a
+    TypeScript row. In a MongoDB result, a `$regularExpression` stays,
+    because the driver reads a mask in it as a string. In a MongoDB command
+    it gets masks, because replay only matches it.
+  - These stay as they are: SQL text (code, and seeded replay runs it), an
+    environment value (its own rule), a binary body, the operation and
+    route name, and the error type, frame, function, and route (they group
+    bugs). An error text and the error result of a call keep their words,
+    but each value that default masking masked elsewhere is replaced in
+    them.
+  - The random values of the capture stay raw, as replay needs them. So
+    does a key or a path that the app made from one (`todos/7/<uuid>`):
+    with the random values taken out, its parts between `/` and `:` are
+    plain. `keep` gives each random value a fresh one, which must replace
+    it there too.
+  - A checksum header of an outbound HTTP result (`x-amz-checksum-*`,
+    `content-md5`, `x-goog-hash`, `x-ms-content-crc64`) whose value gets a
+    mask is removed. A client checks the body against it, and no checksum
+    holds for a masked body. Without the header the client checks nothing.
+  - A string of a typed SQL value that is not a time or a number (a
+    Postgres `point` or `cidr` in its text form) gets a mask like any text.
 - **Headers:** a denylist (`authorization`, `cookie`, `set-cookie`, and
   others), plus `[redact] headers`.
 - **Secret names:** a default list of names (such as `password`, `token`,
@@ -575,7 +623,34 @@ code.
   shape of a hash. JWT claims are masked after redaction.
 - **Error messages:** known secrets are removed, and the home directory
   becomes `~`.
-- **Not masked:** clock and random results.
+- **Not masked:** clock and random results. A reserved test domain
+  (`example.com` and others) is no subject, but default masking masks it.
+
+### Keep rules
+
+`[redact] keep` and `[redact] keep_bodies` list what default masking
+leaves raw (decision 244):
+
+```toml
+[redact]
+keep = ["$.title", "$.items[*].sku"]
+keep_bodies = ["POST /files"]
+```
+
+- A `keep` entry is a JSON path, read as in `[redact] fields` (one matcher
+  serves both). It applies from the root of a request or response body
+  (inbound and outbound) and of a job message. Its last name applies at
+  any depth in an SQL row, a MongoDB document, a cache value, and JSON
+  text, and it keeps a positional SQL parameter whose column the SQL text
+  names. So `$.title` keeps the column `title` in any table, in any case.
+- A `keep_bodies` entry is a route as the capture names the operation
+  (`POST /files`). It keeps the request body of that route whole, also a
+  text body, which has no JSON path. Its path and headers still get masks.
+- A kept value still gets the secret, field, person, shape, and card rules,
+  because they run first, so `keep` never unmasks a secret, an email, a
+  phone number, a card, or a person field.
+- `init` writes no keep rule: only the team knows that a field holds no
+  personal data.
 
 ### Masks
 
@@ -589,16 +664,30 @@ code.
   app runs as usual (decision 222). The capture stores which key made its
   masks (`mask_key`).
 - In replay, a masked value in a call matches the recorded mask in SQL
-  parameters, cache arguments, and JSON bodies. In SQL text, a mask
-  matches the live text when the replay rules mask that text to a mask in
-  the same place: a constant such as a seed email in a migration (decision
-  241).
+  parameters, cache arguments, JSON bodies, header values, and text
+  bodies. In SQL text, a mask matches the live text when the replay rules
+  mask that text to a mask in the same place: a constant such as a seed
+  email in a migration (decision 241).
 - CLI output masks emails, phone numbers, SSNs, and cards in each value
   that it shows from a capture or a replay: verdict details, divergences,
   stops, answered calls, diffs, `bugs` rows, error messages, and MCP `get`.
   Numbers, and bare digits in text such as a capture ID, are not taken as
-  cards, because a millisecond time can pass the card check. The `keep` list of stored fields shows the kept file as it
-  is, for review (decision 241).
+  cards, because a millisecond time can pass the card check. The `keep`
+  list of stored fields shows the kept file as it is, for review
+  (decision 241).
+- Compare reads a recorded mask against the replayed value by one rule
+  (`read_mask`), in JSON values, header values, text bodies, and JSON text
+  in a string. With the key that made the mask, the replayed value must
+  have the same mask. Without it (a kept check, decision 158), the same
+  mask is the same, and another mask or a value that redaction leaves raw
+  (a number, a boolean, null, a date or time, a UUID, a token) is a
+  difference. Only other text, which the app made from masks, matches, and
+  the verdict detail says `a masked value could not be compared`. A card
+  number also matches (decision 179).
+- A default mask is the same HMAC. The HMAC state after the key is made
+  once per redactor, so a mask hashes only its value. A mask stays raw by
+  default, so it is never masked again. A default mask is no subject, so
+  `remove --subject` and the 4,096 limit see only the rule masks.
 
 ### Sealing
 
@@ -648,7 +737,9 @@ them:
   stores the fresh values only when the verdict does not change. Otherwise
   it refuses and names the value that matters.
 - It masks the whole check again with the current rules, including answers
-  and `--set` values.
+  and `--set` values. A check from before decision 244 gets its default
+  masks once. Its verdict stays the same, because replay matches a default
+  mask, and the second pass changes nothing.
 - It refuses to write unmasked emails, tokens, keys, card numbers, or values
   under secret names.
 - It prints every stored field whole, escaped, for review.
@@ -870,7 +961,7 @@ Other keys:
 | `[sink]` | `endpoint`, `region`, `retention_days` |
 | `[record]` | `sample` |
 | `[capture]` | `error_logs`, `journal_mib` |
-| `[redact]` | `headers`, `keep_env` |
+| `[redact]` | `headers`, `keep_env`, `keep`, `keep_bodies` |
 | `[compare]` | `ignore` |
 | `[check]` | `block` |
 | `[seeded]` | `migrate`, `postgres`, `redis`, `mongodb` |
@@ -1381,6 +1472,21 @@ All limits are explicit and tested at the boundary.
 - A Node.js capture that is still being encoded when the process exits is
   lost, unless the SDK drains on `SIGTERM`.
 - A file read is not recorded. Replay reads the file on the replay machine.
+- Default masking (decision 244) masks a value that the app makes from a
+  random value and text that is not plain (`note for <uuid>`). The mask
+  changes when `keep` gives the random value a fresh one, so `keep` can
+  refuse the check. Add a `[redact] keep` rule for such a value.
+- A kept check holds no mask key (decision 158). A change in a string that
+  the app makes from masked data (`Dear <mask>`) is not seen: compare says
+  that a masked value could not be compared. Add a `[redact] keep` rule for
+  each such field whose changes a check must see.
+- A mask has another length than its value. An app that stores or checks
+  the length of a masked value (the size of an upload, a length limit)
+  can diverge or take another path in replay. Add a `[redact] keep` or
+  `keep_bodies` rule.
+- A JWT claim that is not plain (a name or an email) counts as `redacted`
+  in the crypto JSON digest. Two tokens that differ only in such a claim
+  give the same digest.
 - A raw call that bypasses the hooks is not recorded. The result is
   `diverged` or a wrong compare.
 - A library that reads an environment variable once, on first use, diverges

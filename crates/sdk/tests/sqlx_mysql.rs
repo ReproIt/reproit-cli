@@ -386,7 +386,15 @@ fn body(capture: &Capture) -> Value {
     serde_json::to_value(&capture.expected.body).unwrap()
 }
 
-/// What record mode gave: each value as the live server sent it.
+/// The mask that the recording app gives `text`.
+fn masked(text: &str) -> String {
+    let key = reproit_engine::redact::checked_key(REDACT_KEY.as_bytes()).ok();
+    reproit_engine::redact::Redactor::with_key(reproit_record::config::Redact::default(), key)
+        .mask(text)
+}
+
+/// What record mode gave: each value as the live server sent it, and a
+/// default mask for each string that is not plain (decision 244).
 fn check_recorded(captures: &[Capture]) {
     let kinds = capture(captures, "GET /kinds");
     assert_eq!(kinds.replayability, Replayability::Complete);
@@ -394,7 +402,7 @@ fn check_recorded(captures: &[Capture]) {
         "id": 1, "ints": [-128, -32_768, -8_388_608, -2_147_483_648_i64, i64::MIN],
         "flag": true, "ratio": 1.5, "share": format!("{:x}", (17.0_f64 / 70.0).to_bits()),
         "price": "12.30",
-        "texts": ["héllo", "long text", "m", "a,c"], "doc": {"a": [1]},
+        "texts": [masked("héllo"), masked("long text"), "m", masked("a,c")], "doc": {"a": [1]},
         "bytes": ["00ff", "deadbeef"], "bits": 0x105, "day": "2024-02-29",
         "at": "2024-01-02 03:04:05.000006", "stamp": "2024-01-02T03:04:05+00:00",
         "span": [838, 59, 58, 1], "yr": 2024, "nothing": null,
@@ -416,16 +424,11 @@ fn check_recorded(captures: &[Capture]) {
     let read = read.expect("the kinds query");
     assert_eq!(read["fields"].as_array().map(Vec::len), Some(24), "{read}");
     assert_eq!(read["rows"][0]["price"], json!("12.30"));
-    assert_eq!(read["rows"][0]["raw"], json!("\\x00ff"));
+    assert_eq!(read["rows"][0]["raw"], json!("\\x00ff"), "bytes stay");
     let signup = capture(captures, "GET /signup");
-    let mut text: Value = serde_json::from_str(body(signup)["text"].as_str().unwrap()).unwrap();
-    // An email at a reserved test domain is masked too (decision 241).
-    let email = text["email"].take();
-    assert!(
-        reproit_engine::redact::is_masked(email.as_str().unwrap()),
-        "{email}"
-    );
-    let expected = json!({"rows": 1, "new": true, "email": null,
+    let text: Value = serde_json::from_str(body(signup)["text"].as_str().unwrap()).unwrap();
+    let email = masked("ann@example.com");
+    let expected = json!({"rows": 1, "new": true, "email": email,
         "duplicate": true, "number": 1062, "code": "23000"});
     assert_eq!(text, expected);
 }

@@ -102,8 +102,9 @@ async function recordThenReplay(framework: string): Promise<void> {
 const priceBody = '{"rate":0.24285714285714285,"quantity":70,"big":"4111111111111111.5"}';
 const cardsBody = '{"spaced":"4111 1111 1111 1111","dashed":"4111-1111-1111-1111","quoted":"4111111111111111","csv":"5555555555554444,123"}';
 
-/** The rate and the decimal stay raw in the request and in the text body,
- * so the replayed price is the same, and each card form is masked. */
+/** The rate and the decimal stay raw in the request, so the replayed price
+ * is the same, and each card form is masked. The text body gets its default
+ * mask (decision 244), and replay still gives `same`. */
 function numbersRawAndCardsMasked(opened: string[]): void {
   const route = (name: string): string => {
     const found = opened.find((each) => (JSON.parse(each) as { target: { name: string } }).target.name === name);
@@ -112,9 +113,11 @@ function numbersRawAndCardsMasked(opened: string[]): void {
   };
   const price = route("POST /price");
   const expected = `rate 0.24285714285714285 big 4111111111111111.5 price ${0.24285714285714285 * 70}`;
-  for (const raw of ['"rate":0.24285714285714285', '"big":"4111111111111111.5"', expected]) {
+  for (const raw of ['"rate":0.24285714285714285', '"big":"4111111111111111.5"']) {
     assert.ok(price.includes(raw), `${raw} changed: ${price}`);
   }
+  assert.ok(!price.includes(expected), `the text body is raw: ${price}`);
+  assert.match(price, /"expected":\{"body":\{"encoding":"text","text":"redacted-[0-9a-f]{32}"\}/);
   const cards = route("POST /cards");
   for (const card of ["4111 1111", "4111-1111", "4111111111111111", "5555555555554444"]) assert.ok(!cards.includes(card), `${card} leaked: ${cards}`);
 }
@@ -129,11 +132,12 @@ function captureOf(opened: string[], name: string): string {
 }
 
 /** With no `[redact]` rule the customer name and the shipping address are
- * masked, also where the answer echoes them, and the product name is raw. */
+ * masked, also where the answer echoes them. The answer then gets its
+ * default mask, and so does the product name (decision 244). */
 function personFieldsMasked(opened: string[]): void {
   const order = captureOf(opened, "POST /order");
-  for (const raw of ["Jane", "Main St"]) assert.ok(!order.includes(raw), `${raw} leaked: ${order}`);
-  assert.match(order, /order of Blue Mug for redacted-[0-9a-f]{32} to redacted-[0-9a-f]{32}/);
+  for (const raw of ["Jane", "Main St", "Blue Mug"]) assert.ok(!order.includes(raw), `${raw} leaked: ${order}`);
+  assert.match(order, /"expected":\{"body":\{"encoding":"text","text":"redacted-[0-9a-f]{32}"\}/);
 }
 
 /** A kept check of the order replays as `same`: replay sends the masked name,

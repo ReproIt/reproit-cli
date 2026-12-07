@@ -8,13 +8,13 @@ use reproit_record::System;
 
 impl Redactor {
     pub fn with_test_key(key: [u8; 32], fields: Vec<JsonPath>) -> Redactor {
+        let rules = Redact {
+            fields,
+            ..Redact::default()
+        };
         Redactor {
-            key,
             key_id: None,
-            ..Redactor::new(Redact {
-                fields,
-                ..Redact::default()
-            })
+            ..Redactor::with_key(rules, Some(key))
         }
     }
 }
@@ -510,7 +510,9 @@ fn a_name_rule_leaves_the_word_error_in_other_text() {
         .effects
         .push(effect(2, info.clone(), reply.clone()));
     let redacted = redactor.redact(capture.clone());
-    assert_eq!(redacted.target.effects[2].result, reply);
+    // The default mask is of the reply as it was (decision 244).
+    let masked = json!({"ok": redactor.mask(reply["ok"].as_str().unwrap())});
+    assert_eq!(redacted.target.effects[2].result, masked);
     for effect in &capture.target.effects {
         let mut record = json!({"t": "effect", "id": "h1", "result": effect.result});
         record["call"] = serde_json::to_value(&effect.call).unwrap();
@@ -587,19 +589,20 @@ fn a_new_outcome_gets_the_masks_of_record() {
         "n": 7,
     });
     let outcome = Outcome::new(200, vec![], Body::Json { value }, None);
-    let (masked, subjects) = redactor.redact_outcome(outcome, random);
+    let (masked, subjects) = redactor.redact_outcome(outcome, &random);
     let Body::Json { value } = &masked.body else {
         panic!("{:?}", masked.body);
     };
     assert_eq!(value["at"], json!(mask));
-    assert_eq!(value["text"], json!(format!("at {mask}")));
+    // Default masking masks the text whole, after the time in it (decision 244).
+    assert_eq!(value["text"], json!(redactor.mask(&format!("at {mask}"))));
     assert_eq!(value["email"], json!(redactor.mask("ann@corp.io")));
     assert_eq!(value["random"], json!("0123456789abcdef"));
     assert_eq!(value["n"], json!(7));
     assert_eq!(masked.body_digest, masked.body.digest());
     assert_eq!(subjects.len(), 2, "{subjects:?}");
     // A mask stays as it is, so a second pass changes nothing.
-    let (again, _) = redactor.redact_outcome(masked.clone(), BTreeSet::new());
+    let (again, _) = redactor.redact_outcome(masked.clone(), &BTreeSet::new());
     assert_eq!(again, masked);
 }
 
@@ -671,7 +674,7 @@ fn a_card_expiry_name_alone_stays_raw() {
         let body = json!({
             "claims": {"sub": "7", name: 1_735_689_600, "iat": 1_735_686_000},
             "cache": {"cache_expiry": "2026-01-01"},
-            "order": {"card": {"number": CARD}, "other": {name: "12/30"}},
+            "order": {"card": {"number": CARD}, "other": {name: "1230"}},
             "text": format!(r#"{{"{name}":"0630","n":{{"cvc":"1"}}}}"#),
         });
         let input = http_input("POST", &format!("/pay?{name}=0130&p=2"), body.clone());
@@ -933,13 +936,15 @@ fn trial_17_person_fields_are_masked_with_the_default_rules() {
         "{value}"
     );
     assert_eq!(value["name"], json!(redactor.mask("mug")));
-    for (key, raw) in [("product_name", "Blue Mug"), ("city", "Springfield")] {
-        assert_eq!(value[key], json!(raw), "{key}");
-    }
+    // A product name is no person field: it gets only its default mask
+    // (decision 244). A plain city stays raw.
+    assert_eq!(value["product_name"], json!(redactor.mask("Blue Mug")));
+    assert_eq!(value["city"], json!("Springfield"));
     let Body::Json { value: expected } = &redacted.expected.body else {
         panic!("json body expected");
     };
-    assert_eq!(expected["message"], json!(format!("Order for {name}")));
+    let message = redactor.mask(&format!("Order for {name}"));
+    assert_eq!(expected["message"], json!(message));
     assert!(
         redacted
             .subjects
@@ -1053,3 +1058,4 @@ fn person_fields_are_masked_in_every_form() {
 }
 
 mod bare_names;
+mod default_masking;

@@ -31,7 +31,18 @@ pub(crate) mod test_support {
     };
     use serde_json::Value;
 
+    use crate::redact::Redactor;
     use crate::sink::seal::{Opener, Seal, generate};
+
+    /// What default masking makes of a string that no rule masked: the
+    /// string, or its mask (decision 244).
+    pub fn defaulted(redactor: &Redactor, text: &str) -> String {
+        if crate::redact::stays_raw(text) {
+            text.to_owned()
+        } else {
+            redactor.mask(text)
+        }
+    }
 
     /// A key pair made once per test run, so no private key is committed.
     pub fn keys() -> &'static (Seal, Opener) {

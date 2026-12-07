@@ -313,6 +313,12 @@ pub struct Redact {
     /// Environment variables with no secret whose values are stored and
     /// replayed as they are, because a library branches on them (a region).
     pub keep_env: Vec<String>,
+    /// JSON paths whose strings default masking leaves raw (decision 244).
+    /// The last name also names an SQL column, as for `fields`.
+    pub keep: Vec<JsonPath>,
+    /// Routes (`POST /files`) whose request bodies default masking leaves
+    /// raw: a text body has no path, and a mask changes its length.
+    pub keep_bodies: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]

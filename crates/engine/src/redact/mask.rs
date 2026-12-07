@@ -2,9 +2,11 @@
 //! shape of the value (an email stays an email, a URL a URL, a password hash
 //! a parseable hash), so input validation in the replayed app still passes.
 
+use std::borrow::Cow;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
-use hmac::{Hmac, KeyInit, Mac};
+use hmac::Mac;
 use reproit_record::digest;
 use reproit_record::limits::REDACT_KEY_MIN_BYTES;
 use sha2::Sha256;
@@ -99,20 +101,20 @@ impl Redactor {
             && (secret.trim().split_once('@')).is_some_and(|(local, domain)| {
                 !local.is_empty() && domain.contains('.') && !domain.contains(char::is_whitespace)
             });
-        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&self.key)
-            .expect("HMAC accepts any key length");
+        let mut mac = self.mac.clone();
+        // Default masking (decision 244) masks many values, so the common
+        // case hashes the value in place and encodes only the hex it keeps.
         let text = if email {
-            secret.trim().to_lowercase()
+            Cow::Owned(secret.trim().to_lowercase())
         } else {
-            pii::normal_form(secret).unwrap_or_else(|| secret.to_owned())
+            pii::normal_form(secret).map_or(Cow::Borrowed(secret), Cow::Owned)
         };
         mac.update(text.as_bytes());
         let mac = mac.finalize().into_bytes();
         if let Some(masked) = hash_mask(secret, &mac) {
             return masked;
         }
-        let hex = hex::encode(mac);
-        let name = format!("{MASK_PREFIX}{}", &hex[..MASK_HEX_CHARS]);
+        let name = format!("{MASK_PREFIX}{}", hex::encode(&mac[..MASK_HEX_CHARS / 2]));
         match scheme {
             Some(scheme) => format!("{scheme}://{name}.invalid"),
             None if email => format!("{name}{MASK_DOMAIN}"),

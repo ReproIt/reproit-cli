@@ -7,10 +7,12 @@ use reproit_record::effect::is_secret_header;
 use reproit_record::{Body, Capture, Crash, CrashKind, Label, Outcome, Replayability, Verdict};
 use serde::Serialize;
 use serde_json::Value;
+use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use crate::redact::Redactor;
-use crate::redact::mask_match::matches_mask;
+use crate::redact::json_text::masked_text_matches;
+use crate::redact::mask_match::{MaskRead, read_mask};
 use crate::serve::{Divergence, Unrecorded};
 
 /// Headers that depend on the connection, the server clock, or only on the
@@ -118,9 +120,9 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
     }
     match capture.label {
         Label::Failure => compare_failure(capture, actual, ignore),
-        Label::Success => match difference(&capture.expected, actual, ignore, masker(capture)) {
-            None => Comparison::new(Verdict::Same, "outcome is the same"),
-            Some(difference) => Comparison::new(Verdict::Changed, difference),
+        Label::Success => match compared(&capture.expected, actual, ignore, masker(capture)) {
+            Ok(unread) => Comparison::new(Verdict::Same, same_detail("the same", unread)),
+            Err(difference) => Comparison::new(Verdict::Changed, difference),
         },
     }
 }
@@ -188,9 +190,12 @@ fn compare_failure(capture: &Capture, actual: &Outcome, ignore: &[IgnoreRule]) -
     if capture.expected.is_failure() {
         return Comparison::new(Verdict::Fixed, status);
     }
-    match difference(&capture.expected, actual, ignore, masker(capture)) {
-        None => Comparison::new(Verdict::Fixed, "outcome is the kept fixed outcome"),
-        Some(difference) => Comparison::new(Verdict::Changed, difference),
+    match compared(&capture.expected, actual, ignore, masker(capture)) {
+        Ok(unread) => Comparison::new(
+            Verdict::Fixed,
+            same_detail("the kept fixed outcome", unread),
+        ),
+        Err(difference) => Comparison::new(Verdict::Changed, difference),
     }
 }
 
@@ -230,16 +235,50 @@ pub fn masker(capture: &Capture) -> Option<&'static Redactor> {
 
 /// The first difference between two outcomes after the ignore rules. With
 /// `masker` a recorded mask is compared with the mask of the replayed value.
-/// Without it, any value that redaction masks matches it (decision 158).
+/// Without it, `read_mask` decides (decision 244).
 pub fn difference(
     expected: &Outcome,
     actual: &Outcome,
     ignore: &[IgnoreRule],
     masker: Option<&Redactor>,
 ) -> Option<String> {
+    compared(expected, actual, ignore, masker).err()
+}
+
+/// The detail of an outcome that is the same, or the same as the kept one.
+fn same_detail(same: &str, unread: bool) -> String {
+    let note = if unread {
+        ", but a masked value could not be compared"
+    } else {
+        ""
+    };
+    format!("outcome is {same}{note}")
+}
+
+/// `difference`, or `Ok(true)` when a recorded mask could not be read.
+fn compared(
+    expected: &Outcome,
+    actual: &Outcome,
+    ignore: &[IgnoreRule],
+    masker: Option<&Redactor>,
+) -> Result<bool, String> {
+    let unread = Cell::new(false);
+    let same_value = |mask: &Value, now: &Value| match read_mask(mask, now, masker) {
+        MaskRead::Same => true,
+        MaskRead::Unread => {
+            unread.set(true);
+            true
+        }
+        MaskRead::Differs => false,
+    };
+    // JSON text in a string can hold masks too (decision 180).
+    let same_text = |before: &str, after: &str| {
+        let text = |value: &str| Value::String(value.to_owned());
+        same_value(&text(before), &text(after)) || masked_text_matches(before, after, &same_value)
+    };
     let (before, after) = (expected.status, actual.status);
     if before != after {
-        return Some(format!("status {before} became {after}"));
+        return Err(format!("status {before} became {after}"));
     }
     let compared = |name: &String| {
         let ignored = ignore.contains(&IgnoreRule::Header(name.clone()));
@@ -250,11 +289,14 @@ pub fn difference(
         pairs.cloned().collect()
     };
     let (before, after) = (headers(expected), headers(actual));
-    if before != after {
-        let mut both = before.iter().chain(&after);
-        let changed = both.find(|pair| !before.contains(pair) || !after.contains(pair));
+    let same = |(b, a): (&(String, String), &(String, String))| {
+        b.0 == a.0 && (b.1 == a.1 || same_text(&b.1, &a.1))
+    };
+    let pairs = |at: usize| before.get(at).zip(after.get(at));
+    if let Some(at) = (0..before.len().max(after.len())).find(|at| !pairs(*at).is_some_and(same)) {
+        let changed = before.get(at).or(after.get(at));
         let name = changed.map_or("", |(name, _)| name.as_str());
-        return Some(format!("header {name} changed"));
+        return Err(format!("header {name} changed"));
     }
     match (&expected.body, &actual.body) {
         (Body::Json { value: before }, Body::Json { value: after }) => {
@@ -268,17 +310,24 @@ pub fn difference(
             let mut differences = Vec::new();
             json_differences("$", Some(&before), Some(&after), &mut differences);
             differences.retain(|(_, left, right)| match (left, right) {
-                (Some(mask), Some(now)) => !matches_mask(mask, now, masker),
+                (Some(Value::String(b)), Some(Value::String(a))) => !same_text(b, a),
+                (Some(mask), Some(now)) => !same_value(mask, now),
                 _ => true,
             });
-            let (path, left, right) = differences.into_iter().next()?;
-            Some(match (left, right) {
+            let Some((path, left, right)) = differences.into_iter().next() else {
+                return Ok(unread.get());
+            };
+            Err(match (left, right) {
                 (None, _) => format!("{path} was added"),
                 (_, None) => format!("{path} was removed"),
                 _ => format!("{path}: {} became {}", shown(left, 80), shown(right, 80)),
             })
         }
-        (before, after) => (before.digest() != after.digest()).then(|| "body changed".to_owned()),
+        (Body::Text { text: before }, Body::Text { text: after }) if same_text(before, after) => {
+            Ok(unread.get())
+        }
+        (before, after) if before.digest() != after.digest() => Err("body changed".to_owned()),
+        _ => Ok(unread.get()),
     }
 }
 
@@ -576,15 +625,39 @@ mod tests {
         assert!(difference(&custom("a"), &custom("b"), &[], None).is_none());
     }
 
-    /// A secret name masks a value the app makes itself (a new session ID),
-    /// and replay of unchanged code gives the real value: still `same`.
+    /// Without the key (a kept check, decision 158), a recorded mask still
+    /// sees a change: another mask, or any value that redaction leaves raw,
+    /// differs. Only text that the app made from masks cannot be read
+    /// (decision 244).
     #[test]
-    fn a_masked_value_matches_any_string() {
+    fn a_mask_without_the_key_differs_from_another_mask_or_a_raw_value() {
         let mask = "redacted-0123456789abcdef0123456789abcdef";
-        let expected = outcome(200, json!({"session_id": mask, "n": 1}));
-        let fresh = outcome(200, json!({"session_id": "6f1c-new", "n": 1}));
-        assert!(difference(&expected, &fresh, &[], None).is_none());
-        let changed = outcome(200, json!({"session_id": "6f1c-new", "n": 2}));
+        let expected = outcome(200, json!({"name": mask, "n": 1}));
+        let with = |name: Value| outcome(200, json!({"name": name, "n": 1}));
+        assert!(difference(&expected, &with(json!(mask)), &[], None).is_none());
+        let other = "redacted-ffffffffffffffffffffffffffffffff";
+        let raw = [
+            json!(other),
+            json!(7),
+            json!(true),
+            json!(null),
+            json!("2026-12-07T10:30:00Z"),
+            json!("123e4567-e89b-12d3-a456-426614174000"),
+            json!("6f1c-new"),
+        ];
+        for live in raw {
+            let changed = difference(&expected, &with(live.clone()), &[], None);
+            assert!(changed.is_some_and(|d| d.starts_with("$.name")), "{live}");
+        }
+        let made = with(json!(format!("Dear {mask}")));
+        assert!(difference(&expected, &made, &[], None).is_none());
+        // In JSON text, the same mask beside one that cannot be read.
+        let text = |a: &str, b: &str| outcome(200, json!({"t": format!(r#"["{a}","{b}"]"#)}));
+        let recorded = text(mask, mask);
+        let live = text(mask, &format!("Dear {mask}"));
+        assert!(difference(&recorded, &live, &[], None).is_none());
+        assert!(difference(&recorded, &text(mask, other), &[], None).is_some());
+        let changed = outcome(200, json!({"name": "Dear Ann", "n": 2}));
         assert_eq!(
             difference(&expected, &changed, &[], None).unwrap(),
             "$.n: 1 became 2"

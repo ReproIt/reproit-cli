@@ -469,15 +469,12 @@ fn a_port_masks_card_numbers_refuses_keys_and_lists_the_stored_fields() {
     {
         assert!(!kept.contains(card), "the kept check holds {card}");
     }
-    // A card inside a longer run is masked, and the other bytes stay.
-    for rest in [
-        " 12/25\"",
-        "\"/cards/redacted-",
-        "\"2024/01/15/2025/02/13\"",
-        "\"1.2.3.4.5.6.7.8.9.1.2.3.3\"",
-    ] {
-        assert!(kept.contains(rest), "the kept check lacks {rest}");
+    // A card inside a longer run is masked, and then the whole text gets
+    // its default mask (decision 244). A plain version stays.
+    for rest in [" 12/25\"", "\"/cards/", "\"2024/01/15/2025/02/13\""] {
+        assert!(!kept.contains(rest), "the kept check holds {rest}");
     }
+    assert!(kept.contains("\"1.2.3.4.5.6.7.8.9.1.2.3.3\""), "{kept}");
     let place = "effect 1 http (answered) result $.ok.body.value";
     let masked = [
         "pan",
@@ -487,6 +484,9 @@ fn a_port_masks_card_numbers_refuses_keys_and_lists_the_stored_fields() {
         "maestro_19",
         "slashed",
         "spaced",
+        // Not cards, but not plain either: default masking (decision 244).
+        "mixed",
+        "date",
     ];
     for name in masked {
         assert!(
@@ -498,8 +498,6 @@ fn a_port_masks_card_numbers_refuses_keys_and_lists_the_stored_fields() {
         ("ref", "\"6759649826438454\""),
         ("short", "411111111117"),
         ("long", "\"12345678901234567894\""),
-        ("mixed", "\"5105 1051-0510.5100\""),
-        ("date", "\"2024/01/15\""),
         ("version", "\"1.2.3.4\""),
         ("price", "4111.11"),
     ] {
@@ -585,12 +583,13 @@ fn a_port_gives_random_values_fresh_bytes() {
 /// a mask in place of the old value.
 #[test]
 fn a_port_that_replaces_a_name_stores_it_nowhere() {
-    let (project, id) = recorded_failure_of("/greet", r#"{"name": "Dag Hammar"}"#, "");
+    // One word is plain, so default masking leaves it (decision 244).
+    let (project, id) = recorded_failure_of("/greet", r#"{"name": "DagHammar"}"#, "");
     let dir = project.path();
     let recorded = captures(dir).into_iter().find(|c| c.id.as_str() == id);
     let recorded = serde_json::to_string(&recorded.unwrap()).unwrap();
     assert!(
-        recorded.contains("Dag Hammar"),
+        recorded.contains("DagHammar"),
         "no rule masks the name at record"
     );
     let config = std::fs::read_to_string(dir.join("reproit.toml")).unwrap();

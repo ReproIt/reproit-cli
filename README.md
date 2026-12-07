@@ -319,6 +319,7 @@ retention_days = 30                 # at most 365
 
 [redact]
 fields = ["$.email", "$.password", "$.token", "$.phone"]
+keep = ["$.title"]                  # left raw; also the column `title`
 [compare]
 ignore = ["$.updated_at", "header:x-request-id"]   # not compared in replay
 [record]
@@ -403,7 +404,13 @@ reader of the bucket sees only object names, sizes, and times. To rotate, run
 old keys, and removes the old file. Copy the new file into the CI secret
 again. Remove an old key from the file when its captures expire.
 
-**Redaction** runs before anything is written or sent. It replaces with a
+**Redaction** runs before anything is written or sent. Every string in
+requests, responses, dependency calls, and database rows gets a keyed mask,
+unless it is clearly not personal data: a token of at most 32 characters of
+`[A-Za-z0-9_.-]`, an ISO date or time, or a UUID. Numbers, booleans, and
+null stay raw. `[redact] keep` keeps more strings raw by JSON path or SQL
+column. A kept value still gets every rule below, so `keep` never unmasks
+an email, a card, a secret, or a person field. The rules also replace with a
 keyed mask: credential headers and `[redact] headers`, each value under a
 secret name (`password`, `token`, `secret`, `api_key`, `cvv`, and similar),
 the `[redact] fields`, environment values with a secret name or a secret
