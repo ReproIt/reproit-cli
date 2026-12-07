@@ -134,7 +134,11 @@ impl Replay<'_> {
         if let Some(seeding) = &mut seeding {
             seeding.finish(server.seeded_calls());
         }
-        let comparison = compare(capture, &end, &self.project.config.compare.ignore);
+        let mut comparison = compare(capture, &end, &self.project.config.compare.ignore);
+        if let new @ 1.. = server.startup_new() {
+            let note = format!("\nnew startup clock or random reads: {new}");
+            comparison.detail.push_str(&note);
+        }
         // Each seeded run is read on its own, as each must pass.
         let seeded = seeding.is_some();
         let comparison = proof::after_prefix(self.project, capture, &end, seeded, comparison)?;

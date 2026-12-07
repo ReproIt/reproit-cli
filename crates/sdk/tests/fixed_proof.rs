@@ -12,6 +12,10 @@
 //! `REPROIT_MODE` is set. A file in the project folder is a code change,
 //! because replay passes no other variable. The CLI binary must be built
 //! (`cargo build -p reproit-cli`).
+//!
+//! Decision 260: the fix also adds a route, an instance ID, and a startup
+//! line that reads the clock, so the startup makes new clock and random
+//! reads, and the fix is still `fixed`.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -22,7 +26,7 @@ use std::time::{Duration, Instant};
 use axum::Json;
 use axum::Router;
 use axum::http::StatusCode;
-use axum::routing::post;
+use axum::routing::{get, post};
 use reproit_record::{Capture, Label, decode_capture};
 use serde_json::{Value, json};
 
@@ -91,14 +95,20 @@ fn app() {
         .enable_all()
         .build()
         .unwrap();
+    tracing::info!(at = ?reproit::time::now(), "starting");
     runtime.block_on(async {
-        let router = Router::new()
+        let mut router = Router::new()
             .route("/customers", post(customers))
             .route("/status", post(|| fails("status")))
             .route("/panic", post(|| fails("panic")))
             .route("/logged", post(|| fails("logged")))
             .layer(tower_http::catch_panic::CatchPanicLayer::new())
             .layer(reproit::Layer::new());
+        if Path::new("fixed").exists() {
+            let id = reproit::uuid::new_v4();
+            tracing::info!(%id, at = ?reproit::time::now(), "version route added");
+            router = router.route("/version", get(|| async { "2" }));
+        }
         let port: u16 = std::env::var("PROOF_PORT").map_or(0, |port| port.parse().unwrap());
         reproit::serve(("127.0.0.1", port), router).await.unwrap();
     });
@@ -284,7 +294,11 @@ fn a_fix_needs_a_replay_that_still_failed_first() {
     std::fs::remove_file(dir.join("fixed")).unwrap();
     assert_eq!(fix(dir, id, &[])["verdict"], "still_fails");
     std::fs::write(dir.join("fixed"), "").unwrap();
-    assert_eq!(fix(dir, id, &[])["verdict"], "fixed");
+    let report = fix(dir, id, &[]);
+    assert_eq!(report["verdict"], "fixed", "{report}");
+    let detail = report["detail"].as_str().unwrap();
+    let note = "new startup clock or random reads: 2";
+    assert!(detail.contains(note), "{detail}");
 }
 
 /// For each failure kind: an unrelated change with an answer still fails,

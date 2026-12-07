@@ -1133,6 +1133,16 @@ Environment variables:
    `still_fails` first (see "Baselines"). Any other result becomes
    `diverged`.
 9. A child operation is replayed with its parent when the capture holds it.
+10. The startup adds routes, middleware, and log lines, and frameworks read
+    the clock and randomness for each (decision 260). In the startup, a clock
+    read takes only a recording of its source, and a random draw only one of
+    its API and length. A new clock read repeats the latest value of that
+    clock in the startup. A new random draw gets bytes from a seed: the
+    capture ID and the place of the read, so each replay gives the same
+    bytes. A draw over 64 KiB, or a clock that the startup never read, still
+    diverges. The verdict detail counts these reads. A new read in a prefix
+    or target operation still diverges, except as "Crashes" and "Seeded
+    replay" say.
 
 ### Answers
 
@@ -1180,7 +1190,7 @@ result.
 | Cache | Command and arguments |
 | Crypto | Operation name, input digest, key digest |
 | Env | Variable name |
-| Clock, Random, Timer, Spawn | Kind only. Recorded order decides |
+| Clock, Random, Timer, Spawn | Kind only. Recorded order decides. In the startup, also the source or the API and length (decision 260) |
 
 A masked value enters the key as its mask. A random draw takes the next
 recording in order, and the two must have the same length. Another length
@@ -1785,9 +1795,11 @@ All limits are explicit and tested at the boundary.
   false `fixed`.
 - A Node.js `pool.connect()` or `getConnection()` that waits for a client
   at the crash is not pending. Its statement is not known yet.
-- Fastify reads the clock and `Math.random` once for each route that it
-  adds at startup. A fix that adds a route diverges in the startup
-  (decision 255).
+- A fix that adds a clock read in each request, such as a middleware that
+  logs the time, diverges in each operation. A new startup read of a clock
+  that the startup never read diverges too (decision 260).
+- A value that the startup draws and a request sends back, such as an
+  instance ID, is seeded in replay, not the recorded value (decision 260).
 - SigV4-signed calls recorded on one OS do not match on another, because the
   signed user agent names the OS.
 - An app that changes `process.env` or `std::env` while it runs can give a
