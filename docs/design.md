@@ -1110,7 +1110,7 @@ result.
   recorded is refused, as for any recorded call.
 - Every verdict lists the answered calls.
 - An answer never hides the recorded failure. A `fixed` with answers needs
-  the proof of "Compare and verdicts" too (decision 252).
+  the proof of "Proof of a fix" too (decision 259).
 
 ### Transport
 
@@ -1205,36 +1205,45 @@ Windows) says nothing about the fix.
   success that was always wrong needs an assertion.
 - A check passes only when its failures stay `fixed` and its successes stay
   `same`.
-- A failure is `fixed` only after a replay of the same capture gave
-  `still_fails` (decision 252). Replay gives the app masked inputs, seeded
-  state, and answered calls. So a changed result can come from replay and
-  not from a fix. `fix`, `keep`, and `check` write the proof of a
-  `still_fails` to `.reproit/reproduced/<capture id>`, one proof for each
-  set of `--set` and `--route` values. Without a proof, `fixed` becomes
-  `incomplete`, and the detail tells the user to replay the code that has
-  the bug first. This applies to each failure kind: a status, a panic or
-  exception, an error log, and a crash. A kept check of a failure needs no
-  proof, because `keep` stored it only when its replay still failed. A kept
-  fixed check compares with its kept outcome, so it needs none either.
+- A failure is `fixed` only after its replay still failed. See "Proof of a
+  fix".
 
-### Baselines
+### Proof of a fix
 
-A prefix operation can diverge with or without a fix: a masked input takes
-another branch (a person name that the app compares with a word), or the
-code of its route changed. The ended operation can leave state that
-decides the target, so `fixed` alone proves nothing (decision 254).
+Replay gives the app masked inputs, seeded state, and answered calls, and
+it ends prefix operations that diverge. Each can change the path of the
+app. So a `fixed` can come from replay and not from a fix: the code that
+has the bug can replay as `fixed`. A failure is `fixed` only after a replay
+of the same capture gave `still_fails` (decision 259, which joins decisions
+252 and 254).
 
-- A replay that ended prefix operations and gives `still_fails` saves a
-  baseline: an empty file in `.reproit/baselines/`, named by the digest of
-  the capture (without the answers of new target calls), the replay kind
-  (strict or seeded), and the call where each ended operation diverged.
-- A later replay with the same digest whose target gives `fixed` is
-  `fixed`. Only the code changed between the two replays, so the change
-  fixed the bug in this replay. The detail names the ended operations.
-- Without a baseline the result stays `diverged`, and the detail says to
-  replay the capture on the code before the fix.
-- A kept fixed check needs no baseline. Its kept outcome came from a proven
-  fix, and the same outcome again stands as `same` does.
+- **The proof.** `fix`, `keep`, `check`, and a port write a proof for each
+  `still_fails` of their deciding replay to `.reproit/proofs/<capture id>`.
+  A proof is one line of two SHA-256 digests. The first is the input: the
+  capture as replay starts it, after `--set` and `--route` and without the
+  answers, which a fix can need. The second is the replay: strict or
+  seeded, and the operation and call key where each ended prefix operation
+  diverged.
+- **The record.** The file keeps the newest 32 proofs, at most 16 KiB, and
+  is written atomically. A file that is not a record stops the command.
+  The CLI reads and writes it in one module (`crates/cli/src/proof.rs`).
+- **No ended prefix operations.** A `fixed` needs a proof with the same
+  input, from any replay kind. Without one, it becomes `incomplete`, and the
+  detail tells the user to replay the code that has the bug first. This
+  applies to each failure kind: a status, a panic or exception, an error
+  log, and a crash.
+- **Ended prefix operations.** An ended operation can leave state that
+  decides the target, so a target that gives `fixed` makes the replay
+  `diverged`. It is `fixed` when a proof has the same input and the same
+  replay: only the code changed between the two replays. The detail names
+  the ended operations. Without that proof the result stays `diverged`, and
+  the detail says to replay the capture on the code before the fix. Each
+  seeded run is read on its own.
+- **Kept checks.** An unedited kept check of a failure needs no proof for a
+  plain `fixed`, because `keep` stored it only when its replay still failed.
+  After ended prefix operations it needs the proof as any capture does. A
+  kept fixed check compares with its kept outcome, so it needs no proof,
+  and the same outcome after ended prefix operations stands as `same` does.
 
 ### Stale checks
 
@@ -1667,12 +1676,12 @@ All limits are explicit and tested at the boundary.
   bug that needs that overlap can give `different_failure`.
 - A fix that adds a migration and reads a new column diverges.
 - A prefix request whose masked input takes another branch ends at its first
-  call without a recording. A fix of the target needs a baseline replay on
-  the code before the fix (decision 254).
+  call without a recording. A fix of the target needs a replay that still
+  fails on the code before the fix (decision 259).
 - A failure that only one exact input value causes (a name that the app
   compares with a constant) does not replay when the capture masks that
   value. Replay takes another path, so `fix` never gives `still_fails`, and
-  a `fixed` is `incomplete` (decision 252). Add a `[redact] keep` rule for
+  a `fixed` is `incomplete` (decision 259). Add a `[redact] keep` rule for
   the field and capture the bug again.
 - A fix by a server timeout in the connection settings (a
   `statement_timeout` in the URL) makes no call, so replay of a pending call
@@ -1786,7 +1795,7 @@ crates/
                  sample, sink/ (s3, gcs, azure, dir, upload, spool, seal),
                  serve, matcher, timers, turns, seed/, compare, diff,
                  minimize
-  cli/           main, app (build and start), sandbox/, seeded, answer,
+  cli/           main, app (build and start), sandbox/, seeded, answer, proof,
                  error, commands/ (init, bugs, fix, keep, check, remove,
                  mcp, and their helpers)
   wire-postgres/ the Postgres wire protocol for replay: value (the codec),

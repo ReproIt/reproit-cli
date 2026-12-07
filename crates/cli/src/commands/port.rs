@@ -88,9 +88,16 @@ pub fn port_one(
         return Err(CliError::Usage("the port changes nothing".into()));
     }
     let unedited = edits.routes.is_empty() && edits.set.is_empty();
-    let replayed = proof::Replayed::new(&ported, matches!(source, Source::Kept(_)) && unedited)?;
+    let kept = matches!(source, Source::Kept(_)) && unedited;
     let (end, comparison, seeded) = fix::replay_answered(replay, &mut ported, &mut answers)?;
-    let comparison = proof::proven(replay.project, &ported, &replayed, comparison)?;
+    let comparison = proof::proven(
+        replay.project,
+        &ported,
+        kept,
+        end.as_ref(),
+        seeded,
+        comparison,
+    )?;
     let decided = (end, comparison, seeded);
     // The changes come before `expect` sets a new expected outcome, which
     // the review list shows.

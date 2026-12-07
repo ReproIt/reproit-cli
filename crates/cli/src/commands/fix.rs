@@ -93,12 +93,18 @@ pub fn fix_one(replay: &mut Replay, args: &Args) -> Result<FixReport, CliError> 
     let (capture, source) = sink::load(replay.project, id.as_str())?;
     let mut capture = port::with_set(capture, &args.set)?;
     let kept = matches!(source, Source::Kept(_)) && args.set.is_empty();
-    let replayed = proof::Replayed::new(&capture, kept)?;
     attach_debugger(replay, args)?;
     let mut answers = answer::read(&args.answers, &capture)?;
     let (end, comparison, seeded) = replay_answered(replay, &mut capture, &mut answers)?;
     answer::refuse_unused(&answers)?;
-    let comparison = proof::proven(replay.project, &capture, &replayed, comparison)?;
+    let comparison = proof::proven(
+        replay.project,
+        &capture,
+        kept,
+        end.as_ref(),
+        seeded,
+        comparison,
+    )?;
     let Comparison { verdict, detail } = comparison;
     let set = args.set.iter().map(|value| ("--set", value));
     let command = answer::repeated("fix", &args.id, &args.replay, set, &args.answers);
