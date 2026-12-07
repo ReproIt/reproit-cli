@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 
 use super::{Schema, Table, key_text, seed_value, unique_keys};
 
-/// One table row, by column.
+/// Values by column: a table row, or the values that a query binds.
 type Row = Map<String, Value>;
 
 /// One table row from one result row of a recorded read.
