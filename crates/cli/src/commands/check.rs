@@ -92,11 +92,8 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         let could_not = could_not.unwrap_or_default();
         println!("{} checked, {failed} failed{could_not}", all.len());
     });
-    Ok(ExitCode::from(match (errors, failed) {
-        (0, 0) => 0,
-        (0, _) => 1,
-        _ => 2,
-    }))
+    let code = if errors > 0 { 2 } else { u8::from(failed > 0) };
+    Ok(ExitCode::from(code))
 }
 
 pub fn check_all(
