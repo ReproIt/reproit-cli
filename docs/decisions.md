@@ -6022,3 +6022,39 @@ for each.
     - A fallback branch that brings core back toward 21,000 without a
       narrower mask keeps running. Only its cuts that keep behavior and do
       not narrow masking can merge, in a later round.
+248. **Closing checks of the trial 20 fixes (decisions 240 to 247).** The
+    published build is commit `12459a4801e0`, version
+    `0.1.0-dev.20261207135203`, on npm (Verdaccio) and in the cargo
+    registry (Kellnr) on the DGX. Decision 247 came after the build and
+    changes only the docs and the size script.
+    - Size (`node scripts/size.mjs`): core 22,073 of 23,000 (decision 247),
+      Rust SDK 3,232 and TypeScript SDK 3,344 of 4,000.
+    - The Mac (`d9504a5`): fmt, clippy with warnings as errors, 583 Rust
+      tests passed, 0 failed, 12 ignored. TS lint, typecheck, and 110 of
+      110 tests.
+    - Linux (the DGX, `d9504a5`): fmt, clippy, 583 Rust tests passed, 0
+      failed, 12 ignored. TS lint, typecheck, and 110 of 110 tests.
+    - Windows (VM, `d9504a5`): fmt, clippy, 566 Rust tests passed, 1
+      failed, 11 ignored. The failure was the trial 20 test, which
+      expected seeded replay, and seeded replay is Unix only (decision 97).
+      At `c782438` the test expects `unsupported (seeded)` on Windows and
+      passes. `12459a4` also makes it skip on a machine with no `docker`
+      program. TS lint, typecheck, 96 passed, 0 failed, 14 skipped
+      (decision 238).
+    - `examples/crash.sh todo-express` and `todo-axum` pass 6 of 6 checks
+      each on the Mac, `/crash/segfault` too.
+    - Node.js CPU gate (the DGX, Node.js v24.11.1, 10 rounds of 4,000
+      requests): 145 and 147 us added per request, against 150.
+    - Rust p99 gate (strix, `todo-axum`, 30 rounds): +4.2% (238 us),
+      against 5%. Record CPU 402 us against 200 us off.
+    - `examples/install-test.sh` passed on strix, the DGX, the Windows VM,
+      and the Mac. Stranger check (a fresh `rust:1` container on the DGX,
+      empty npm and cargo caches): passed.
+    - Adoption trials 21 to 23 run with `codex exec`. It runs only in a
+      git repository in a trusted folder, and its default sandbox is read
+      only with approvals that it rejects. Earlier trials ran in the Codex
+      TUI with full access. So each trial folder is a new git repository
+      with a `.codex/config.toml` that sets `sandbox_mode =
+      "danger-full-access"` and `approval_policy = "never"`, and the user
+      Codex config trusts the trial folders. The command and the prompt
+      are as the loop requires.
