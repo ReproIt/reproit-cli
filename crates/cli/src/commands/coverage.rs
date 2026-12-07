@@ -76,9 +76,8 @@ fn compat() -> Compat {
 /// without a valid key the SDK does not record (decision 222).
 pub fn run(dir: &Path, json: bool, mask_key: Result<(), String>) -> Result<ExitCode, CliError> {
     let (mut report, failed) = check(dir, json, None)?;
-    let mask_key = mask_key
-        .err()
-        .map(|error| format!("record mode stays off: {error}"));
+    let off = |error| format!("record mode stays off: {error}");
+    let mask_key = mask_key.err().map(off);
     if let (false, Some(error)) = (json, &mask_key) {
         println!("error: {error}");
     }
@@ -189,9 +188,8 @@ fn classify(sdk: &Sdk, found: Vec<(String, String)>) -> Vec<Dependency> {
     let covers = |(name, _): &(String, String)| sdk.hooked.get(name)?.covers.clone();
     let covered: Vec<String> = found.iter().filter_map(covers).collect();
     // The SDK itself is neither a hooked library nor an unknown one.
-    let found = found
-        .into_iter()
-        .filter(|(name, _)| !matches!(name.as_str(), "@reproit/sdk" | "reproit"));
+    let not_sdk =
+        |(name, _): &(String, String)| !matches!(name.as_str(), "@reproit/sdk" | "reproit");
     let dependency = |(name, version): (String, String)| {
         let hooked = sdk.hooked.get(&name);
         let status = match hooked {
@@ -208,7 +206,7 @@ fn classify(sdk: &Sdk, found: Vec<(String, String)>) -> Vec<Dependency> {
             tested,
         }
     };
-    found.into_iter().map(dependency).collect()
+    found.into_iter().filter(not_sdk).map(dependency).collect()
 }
 
 fn in_range(version: &str, tested: &Tested) -> bool {
@@ -255,9 +253,8 @@ fn test_sink(dir: &Path, new_key: Option<&str>) -> (String, Steps) {
     let opened = sealed.as_ref().ok().zip(keys).map(|(sealed, keys)| {
         let plain = Opener::parse(Some(&keys?)).and_then(|keys| keys.open(sealed));
         let plain = plain.map_err(|e| e.to_string())?;
-        (plain == SEALED_BODY)
-            .then_some(())
-            .ok_or_else(|| "the opened object is different".into())
+        let same = (plain == SEALED_BODY).then_some(());
+        same.ok_or_else(|| "the opened object is different".into())
     });
     steps.push(("seal", sealed.map(drop).map_err(|e| e.to_string())));
     steps.extend(opened.map(|opened| ("unseal", opened)));
@@ -299,9 +296,8 @@ fn cargo_dependencies(dir: &Path) -> Found {
     let no_package = || CliError::Usage("Cargo.toml has no [package]: run in its member".into());
     let package = package.ok_or_else(no_package)?;
     let targets = manifest.get("target").and_then(toml::Value::as_table);
-    let tables = targets
-        .into_iter()
-        .flat_map(|t| t.values().filter_map(|t| t.get("dependencies")));
+    let target_tables = targets.into_iter().flat_map(toml::Table::values);
+    let tables = target_tables.filter_map(|t| t.get("dependencies"));
     let tables = manifest.get("dependencies").into_iter().chain(tables);
     let entries = tables.filter_map(toml::Value::as_table).flatten();
     let names = entries.map(|(key, v)| v.get("package").and_then(|p| p.as_str()).unwrap_or(key));
