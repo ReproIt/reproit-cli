@@ -235,7 +235,8 @@ fn outage(
 /// An unproven seeded run also names the first call where it left the
 /// recording, when it stopped somewhere else. A stop at a call that the
 /// capture holds is not the cause, so the first call that left becomes the
-/// stop (trial 11).
+/// stop (trial 11). An ended prefix operation left by design, and the detail
+/// names it, so its calls do not count (decision 264).
 fn name_first_left(
     capture: &Capture,
     calls: &[SeededCall],
@@ -243,10 +244,22 @@ fn name_first_left(
     mut comparison: Comparison,
 ) -> (ReplayEnd, Comparison) {
     let unproven = matches!(comparison.verdict, Verdict::Incomplete | Verdict::Diverged);
-    let Some(left) = first_left(capture, calls).filter(|_| unproven) else {
+    let top = |id: &OperationId| app::top_operation(capture, id).clone();
+    let ended: Vec<OperationId> = match &end {
+        ReplayEnd::AfterPrefixDivergence { prefix, .. } => prefix
+            .iter()
+            .filter_map(|d| Some(top(&d.unrecorded.as_ref()?.operation)))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let kept = calls
+        .iter()
+        .filter(|c| !ended.contains(&top(&c.operation_id)));
+    let calls: Vec<SeededCall> = kept.cloned().collect();
+    let Some(left) = first_left(capture, &calls).filter(|_| unproven) else {
         return (end, comparison);
     };
-    let stop = end.unrecorded();
+    let stop = end.deciding();
     let at = |u: Option<&Unrecorded>| u.map(|u| (u.operation.clone(), u.call.key()));
     if at(stop) == at(left.unrecorded.as_ref()) {
         return (end, comparison);

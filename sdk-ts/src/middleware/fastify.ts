@@ -19,7 +19,7 @@ import {
   sampleRequest,
 } from "../mode.ts";
 import { NAME_HEADER, OPERATION_HEADER, reportOutcome } from "../serve.ts";
-import { type HttpInput, httpInput, httpOutcome, journalBegin, watchBody } from "./begin.ts";
+import { type HttpInput, httpInput, httpOutcome, journalBegin, unwatchBody, watchBody } from "./begin.ts";
 
 interface FastifyRequest {
   raw: IncomingMessage;
@@ -65,6 +65,7 @@ function onRequest(request: FastifyRequest, _reply: FastifyReply, done: Done): v
   const recording = mode === "record" && sampled;
   const received = recording ? watchBody(request.raw) : [];
   if (!sampled) beginUnsampled(context, request.method);
+  if (!recording) unwatchBody(request.raw);
   const made = recording ? httpInput(request.method, request.url, request.headers) : null;
   if (made) journalBegin(context, made, request.raw, received);
   states.set(request, { context, input: made, received, sent: Buffer.alloc(0) });

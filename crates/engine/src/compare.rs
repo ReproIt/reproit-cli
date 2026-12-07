@@ -64,6 +64,12 @@ impl ReplayEnd {
         }
     }
 
+    /// The call that decided a `diverged`: the target's own call, else the
+    /// call where the first ended prefix operation diverged (decision 264).
+    pub fn deciding(&self) -> Option<&Unrecorded> {
+        self.target().unrecorded().or_else(|| self.unrecorded())
+    }
+
     /// What the target did, also after ended prefix operations.
     pub fn target(&self) -> &ReplayEnd {
         match self {
@@ -558,6 +564,9 @@ mod tests {
         let name = |end: &ReplayEnd| end.unrecorded().map(|u| u.call.summary());
         assert_eq!(name(&target).as_deref(), Some("env TARGET"));
         assert_eq!(name(&prefix).as_deref(), Some("env PREFIX"));
+        // The target's call decided the `diverged`, so the output names it.
+        let deciding = prefix.deciding().map(|u| u.call.summary());
+        assert_eq!(deciding.as_deref(), Some("env TARGET"));
         let crashed = ReplayEnd::Crashed("exit".into());
         assert!(crashed.unrecorded().is_none());
         assert!(

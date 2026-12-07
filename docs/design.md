@@ -292,8 +292,13 @@ One import, `import "@reproit/sdk/register"`, patches:
 - Logs: `console.error`, pino, and winston. An error log is a failure, and
   each line of pino, winston, and `console` is masked (see "App logs").
 
-Middleware for Express 5 and Fastify captures inbound requests. It must come
-before any body parser.
+Middleware for Express 5 and Fastify captures inbound requests. Put it
+before any body parser. In record mode the first `listen` of each HTTP server
+starts a watch of every request body, so a body parser before the Express
+middleware still gives the recorded body (decision 264). A server that
+`listen` does not start, such as `https`, has no watch. When a body parser
+read the body before the middleware there, the SDK warns once with the fix
+and the capture is `incomplete`.
 
 When a library changes so that a patch cannot attach, the SDK does not patch
 it, logs one warning, and marks every capture of the process `incomplete`. It
@@ -1143,7 +1148,11 @@ Environment variables:
 7. A call with no recording stops replay with `diverged`. The output names
    the call kind, the target, and the `call_key`, and prints the
    `--answer` command for it. The live system is never used. An env read
-   is the exception of "Answers".
+   is the exception of "Answers". After ended prefix operations (item 8)
+   the output names the call that decided the verdict: the target's own
+   call, else the call where the first ended operation diverged. A call of
+   an ended operation is never named as the place where seeded replay first
+   left the recording (decision 264).
 8. A divergence in the prefix ends only that operation, in strict and in
    seeded replay. Then only `still_fails`, `same`, and the kept outcome of a
    kept fixed check stand. `fixed` stands when the same replay gave
@@ -1736,6 +1745,9 @@ All limits are explicit and tested at the boundary.
 
 ### Capture
 
+- An Express app on a server that `listen` does not start, such as
+  `https`, needs the middleware before any body parser. Otherwise the SDK
+  warns once, and each capture of a request with a body is `incomplete`.
 - `[capture] required` needs `reproit.toml` to state it. A deploy without
   the file, or with a file that is not valid TOML, has no request, and
   `record` mode stays off with its one line.
@@ -2099,7 +2111,6 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 - Test `axios`, `node-fetch`, and `got` through the hooked `http` module,
   then list them as hooked.
 - Run `.github/workflows/compat.yml` on GitHub.
-- Capture the body when the Express middleware comes after a body parser.
 - A field rule value of 4 or more characters is also replaced inside other
   words (`Will` in `Willow`).
 - A card sub-run after an escaped tab in plain text is missed by `find`.
