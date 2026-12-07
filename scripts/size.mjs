@@ -13,7 +13,8 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-const CORE_LINES = 21_000;
+// Raised from 21,000 by the owner for default masking (decision 247).
+const CORE_LINES = 23_000;
 const SDK_LINES = 4_000;
 const WIRE_LINES = 1_200;
 const ADAPTER_LINES = 1_000;

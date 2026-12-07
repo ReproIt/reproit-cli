@@ -6010,3 +6010,15 @@ for each.
       The rest of the difference is not measured. A likely part is the
       masking of the gate's test-domain email in each capture (decision
       241), which a real email always cost.
+247. **The core limit is 23,000 lines (owner decision).** After decisions
+    240 to 246, core was 22,073 lines against 21,000. Default masking
+    (decision 244) added 669 of them, and the size pass (decision 245)
+    found only 105 lines that could go with no change in behavior. The
+    owner chose:
+    - The core limit is 23,000 lines. `scripts/size.mjs` and design "Code
+      layout" say so.
+    - Default masking is core privacy. It is not cut to fit a size limit.
+    - A later raise of the limit needs code removed of the same size.
+    - A fallback branch that brings core back toward 21,000 without a
+      narrower mask keeps running. Only its cuts that keep behavior and do
+      not narrow masking can merge, in a later round.
