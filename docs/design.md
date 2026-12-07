@@ -1170,7 +1170,9 @@ result.
 - The file is `{"ok": ...}` or `{"error": ...}`. HTTP needs a status from
   100 to 599. An environment read takes `{"value"}`, `not_present`, or
   `not_unicode`. A database read in seeded replay takes rows with the
-  primary key.
+  primary key. A MongoDB read takes `{"ok": {"documents": [...]}}`, the
+  documents that it returns, each with its `_id` (decision 268). Values are
+  in the form that the capture shows, and a masked value stays masked.
 - An answer is used only for its call key. It never replaces a recorded
   call. An invalid, duplicate, or unrequested answer is refused.
 - A write, a cache read, and a new crypto, clock, random, timer, or spawn
@@ -1402,7 +1404,13 @@ temporary database that holds the recorded state.
   when its filter names `_id` values of seeded or made documents (one
   value, `$eq`, or `$in`), or when the capture read the whole collection
   (a `find` with no filter, read to the end). Otherwise the capture is
-  `incomplete`, with what to change in the query. A read of a document that
+  `incomplete`, with what to change in the query. A new `find`, or a new
+  `aggregate` with only the stages above, also takes the documents that it
+  returns as an answer, as a SQL read takes rows (decision 268). Seeded
+  replay upserts them by `_id`, as read documents. The read is then proven
+  only when its live result holds each answered document, so the seeded
+  server checks that the answer matches the filter. An answered `_id` of a
+  document that the capture read or made is refused. A read of a document that
   only projected reads seeded is `incomplete` unless it asks only for fields
   that were read.
   A changed aggregate with `$lookup`, `$graphLookup`, or `$unionWith`
@@ -1854,7 +1862,9 @@ All limits are explicit and tested at the boundary.
 
 - It knows only the rows the capture read. A fix that reads other rows sees
   them as missing. An answer adds rows to one table, which needs a primary
-  key.
+  key, or documents to one MongoDB collection, each with its `_id`. An
+  answer is an assumption: replay cannot know that the answered rows or
+  documents are all that the read finds in production.
 - A write from outside the app during the captured history is not recorded,
   so the seeded state can be wrong. Step 3 of "To prove a fix" catches this.
 - A pending SQL call locks its tables from the start of the target. A

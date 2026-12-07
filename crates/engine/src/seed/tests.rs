@@ -297,8 +297,10 @@ fn answered_rows_are_seeded_and_complete_the_read() {
         .incomplete(&schema, std::slice::from_ref(&new_read))
         .unwrap();
     let unrecorded = stopped.unrecorded.unwrap();
-    assert_eq!(unrecorded.table.as_ref().unwrap().name, "items");
-    let table = unrecorded.table.unwrap();
+    let Some(Unread::Rows(table)) = unrecorded.unread else {
+        panic!("no table: {:?}", unrecorded.unread);
+    };
+    assert_eq!(table.name, "items");
     let rows = json!({"ok": {"rows": [{"id": 3, "name": "bolt", "stock": 7}]}});
     let stored = answer_rows(&recorded, &table, &new_read.call, &rows).unwrap();
     assert_eq!(stored["ok"]["origins"][0]["table"], "items");

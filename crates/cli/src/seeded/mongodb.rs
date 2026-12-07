@@ -152,10 +152,8 @@ impl Mongo {
 
     /// Before each run: empty databases with the kept schema.
     pub fn reset(&self) -> Result<(), CliError> {
-        let schema = match self.schema.as_str() {
-            "" => "[]",
-            kept => kept,
-        };
+        let kept = self.schema.as_str();
+        let schema = if kept.is_empty() { "[]" } else { kept };
         let literal = serde_json::Value::String(schema.to_owned()).to_string();
         self.script(&RESET.replacen("SCHEMA", &literal, 1))
             .map(drop)
@@ -208,10 +206,8 @@ impl Mongo {
                 let reason = format!("mongod ended before it was ready: {cause}");
                 return Err(CliError::Replay(reason));
             }
-            if self
-                .script(&ready)
-                .is_ok_and(|out| out.trim().ends_with("ready"))
-            {
+            let out = self.script(&ready);
+            if out.is_ok_and(|out| out.trim().ends_with("ready")) {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(200));
@@ -225,11 +221,8 @@ impl Mongo {
         let Some((tool, name)) = &self.container else {
             return Ok(());
         };
-        let text = output(
-            Command::new(tool).args(["port", name, "27017/tcp"]),
-            "",
-            "port",
-        )?;
+        let mut port = Command::new(tool);
+        let text = output(port.args(["port", name, "27017/tcp"]), "", "port")?;
         let address = text.lines().next().unwrap_or_default().trim().to_owned();
         self.address = Address::Tcp(address);
         Ok(())
@@ -255,10 +248,11 @@ impl Mongo {
 
 /// The message of the first fatal line of a `mongod` log.
 fn fatal(log: &str) -> Option<String> {
-    let lines = log
+    let parsed = |line: &str| serde_json::from_str::<serde_json::Value>(line).ok();
+    let mut fatal = log
         .lines()
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok());
-    let mut fatal = lines.filter(|line| line["s"] == "F");
+        .filter_map(parsed)
+        .filter(|line| line["s"] == "F");
     fatal.find_map(|line| line["msg"].as_str().map(str::to_owned))
 }
 
@@ -350,10 +344,8 @@ fn container(tool: &str, image: &str, dir: tempfile::TempDir) -> Result<Mongo, C
 /// listens on a Unix socket and on a loopback port, which the replica set
 /// needs to name its member.
 fn local(bin: &Path, dir: tempfile::TempDir) -> Result<Mongo, CliError> {
-    let missing = ["mongod", "mongosh"]
-        .into_iter()
-        .find(|p| !bin.join(p).is_file());
-    if let Some(program) = missing {
+    let absent = |program: &&str| !bin.join(program).is_file();
+    if let Some(program) = ["mongod", "mongosh"].into_iter().find(absent) {
         let reason = format!("[seeded] mongodb has no {program} in {}", bin.display());
         return Err(CliError::Replay(reason));
     }
@@ -391,24 +383,17 @@ fn local(bin: &Path, dir: tempfile::TempDir) -> Result<Mongo, CliError> {
 
 /// A new temporary directory for one server.
 fn temp_dir() -> Result<tempfile::TempDir, CliError> {
-    let dir = tempfile::Builder::new()
-        .prefix("reproit-mongodb-")
-        .tempdir();
+    let mut builder = tempfile::Builder::new();
+    let dir = builder.prefix("reproit-mongodb-").tempdir();
     dir.map_err(|e| CliError::io("temporary directory", &e))
 }
 
 /// A socket path as the host of a MongoDB URL: percent-encoded.
 fn encoded(path: &Path) -> String {
     let keep = |byte: u8| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte);
-    let text = path.to_string_lossy();
-    let byte = |byte: u8| {
-        if keep(byte) {
-            char::from(byte).to_string()
-        } else {
-            format!("%{byte:02X}")
-        }
-    };
-    text.bytes().map(byte).collect()
+    let plain = |byte: u8| keep(byte).then(|| char::from(byte).to_string());
+    let byte = |byte: u8| plain(byte).unwrap_or_else(|| format!("%{byte:02X}"));
+    path.to_string_lossy().bytes().map(byte).collect()
 }
 
 #[cfg(test)]

@@ -4,8 +4,10 @@
 // still_fails and same, the fix gives fixed, keep keeps it, and check of the
 // kept check passes. A fix that changes a query by another field than `_id`
 // gives `incomplete (seeded)`. A fix that changes an update by `_id` gives
-// `fixed (seeded)` (decision 228). The seeded parts are Unix only. The
-// fixtures take this run's database name prefix as their second argument.
+// `fixed (seeded)` (decision 228). A changed read by another field takes
+// the documents that it returns as an answer (decision 268). The seeded
+// parts are Unix only. The fixtures take this run's database name prefix
+// as their second argument.
 // Needs `cargo build -p reproit-cli` and `npm run build:native`.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
@@ -311,6 +313,57 @@ void test("mongodb: a session pool and a new env read on the fixed path", { skip
   } finally {
     enrich.close();
   }
+});
+
+// Adoption trial 26 (decision 268). The fix changes a lookup from a wrong
+// field to `email`. The capture read no document, so seeded replay cannot
+// prove the new read from it. It asks for the documents that the read
+// returns, as for a SQL read, and the answer proves the fix.
+void test("mongodb: a changed read takes documents as an answer", { skip: SKIP, timeout: 900_000 }, async (t) => {
+  assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
+  const dir = projectWithApp(["mongodb"]);
+  const app = join(dir, "test", "fixtures", "lookup-mongo.ts");
+  startWith(dir, app, "buggy");
+  const id = "65a1b2c3d4e5f6a7b8c9d0f1";
+  const client = new MongoClient(mongoUrl, { serverSelectionTimeoutMS: 30_000 });
+  try {
+    await client.db(`${prefix}service`).collection("customers").insertOne({ _id: new ObjectId(id), email: "ann@example.com", plan: "pro" });
+  } finally {
+    await client.close();
+  }
+  assert.deepEqual(await record(dir, app, [["GET", "/customers/by-email/ann@example.com"]]), [500]);
+  const failure = (await stored(dir, 2)).find((c) => c.label === "failure");
+  assert.ok(failure, "no failure capture");
+  await t.test("the old code still fails, and the fix takes an answer", { skip: CLI_SEEDED_SKIP }, () => {
+    type Stopped = Verdict & { stopped_at?: { target: string; call_key: string; command: string | null; answer: string } };
+    const run = (...args: string[]): { status: number | null; out: string } => {
+      const result = reproit(dir, ...args);
+      return { status: result.status, out: result.stdout + result.stderr };
+    };
+    const bug = JSON.parse(reproit(dir, "fix", "--json", failure.id).stdout || "{}") as Stopped;
+    assert.equal(bug.verdict, "still_fails", bug.detail);
+
+    startWith(dir, app, "fixed");
+    const shown = run("fix", failure.id);
+    assert.match(shown.out, /incomplete \(seeded\)/, shown.out);
+    const stopped = (JSON.parse(reproit(dir, "fix", "--json", failure.id).stdout || "{}") as Stopped).stopped_at;
+    assert.ok(stopped?.command, shown.out);
+    assert.ok(shown.out.includes(`answer it: reproit fix ${failure.id} --answer ${stopped.call_key} <file>`), shown.out);
+    assert.match(stopped.answer, /a MongoDB answer must be/);
+    // The user copies the masked email from the filter that replay sent.
+    const email = /"email":"(redacted-[0-9a-f]+@redacted\.invalid)"/.exec(stopped.target)?.[1];
+    assert.ok(email, stopped.target);
+    const answer = join(dir, "customer.json");
+    writeFileSync(answer, JSON.stringify({ ok: { documents: [{ _id: { $oid: id }, email, plan: "pro" }] } }));
+    const answered = ["--answer", stopped.call_key, answer];
+    const fixed = run("fix", failure.id, ...answered);
+    assert.match(fixed.out, /fixed \(seeded, 1 answered call/, fixed.out);
+    const kept = run("keep", failure.id, ...answered);
+    assert.equal(kept.status, 0, kept.out);
+    const checked = run("check");
+    assert.equal(checked.status, 0, checked.out);
+    assert.match(checked.out, /fixed \(seeded, 1 answered call/, checked.out);
+  });
 });
 
 // The value form needs the driver's BSON classes, which install finds. The

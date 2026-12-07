@@ -5,6 +5,7 @@
 //!
 //! Http and env calls take an answer. A database read takes rows of its table
 //! where seeded replay stopped, and seeded replay writes them as seed rows. A
+//! MongoDB read takes the documents that it returns (decision 268). A
 //! cache read takes none: seeded replay gives an unread key no value, as an
 //! empty cache does. Ordered kinds match by recorded order, and a crypto
 //! result is computed, so they take none.
@@ -13,7 +14,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::body::Body;
-use crate::effect::{Call, EffectKind};
+use crate::effect::{Call, EffectKind, System};
 
 /// The kinds that take an answer.
 pub const ANSWERED_KINDS: [EffectKind; 3] =
@@ -43,6 +44,13 @@ struct Rows {
     rows: Vec<serde_json::Map<String, Value>>,
 }
 
+/// The documents that a MongoDB read returns, each with its `_id`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Documents {
+    documents: Vec<serde_json::Map<String, Value>>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EnvValue {
@@ -57,10 +65,16 @@ pub fn check(call: &Call, result: &Value) -> Result<(), String> {
     if !ANSWERED_KINDS.contains(&kind) {
         return Err(refusal(kind));
     }
-    let stored = Stored::deserialize(result).map_err(|_| expected(kind))?;
+    let stored = Stored::deserialize(result).map_err(|_| expected(call))?;
     let fits = match (kind, stored) {
         (EffectKind::Http, Stored::Ok(value)) => http_fits(&value),
         (EffectKind::Env, Stored::Ok(value)) => EnvValue::deserialize(&value).is_ok(),
+        (EffectKind::Database, Stored::Ok(value)) if is_mongodb(call) => {
+            let id =
+                |d: &serde_json::Map<String, Value>| d.get("_id").is_some_and(|v| !v.is_null());
+            Documents::deserialize(&value)
+                .is_ok_and(|d| !d.documents.is_empty() && d.documents.iter().all(id))
+        }
         (EffectKind::Database, Stored::Ok(value)) => Rows::deserialize(&value)
             .is_ok_and(|rows| !rows.rows.is_empty() && rows.rows.iter().all(|r| !r.is_empty())),
         // A failed read is not seed state: the rows must say what the read finds.
@@ -73,7 +87,12 @@ pub fn check(call: &Call, result: &Value) -> Result<(), String> {
             value.is_string() || value.get("message").is_some_and(Value::is_string)
         }
     };
-    fits.then_some(()).ok_or_else(|| expected(kind))
+    fits.then_some(()).ok_or_else(|| expected(call))
+}
+
+fn is_mongodb(call: &Call) -> bool {
+    call.statement()
+        .is_some_and(|(system, ..)| system == System::Mongodb)
 }
 
 fn http_fits(value: &Value) -> bool {
@@ -97,9 +116,14 @@ fn refusal(kind: EffectKind) -> String {
     }
 }
 
-/// What an answer for `kind` must look like.
-pub fn expected(kind: EffectKind) -> String {
-    match kind {
+/// What an answer for `call` must look like.
+pub fn expected(call: &Call) -> String {
+    match call.kind() {
+        EffectKind::Database if is_mongodb(call) => "a MongoDB answer must be {\"ok\": \
+             {\"documents\": [{\"_id\": <value>, \"<field>\": <value>}]}}: one or more documents \
+             that the read returns, each with its _id, with values as the capture shows them, \
+             masked values too"
+            .into(),
         EffectKind::Http => "an http answer must be {\"ok\": {\"status\": 200, \"headers\": [], \
              \"body\": {\"encoding\": \"json\", \"value\": {}}}} or {\"error\": \"<message>\"}. \
              The status is 100 to 599. The body encoding is empty, json, text, or base64"
@@ -119,7 +143,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::effect::System;
 
     fn http() -> Call {
         Call::Http {
@@ -201,6 +224,38 @@ mod tests {
             let refused = check(&query, &bad).unwrap_err();
             assert!(
                 refused.starts_with("a database answer must be"),
+                "{bad}: {refused}"
+            );
+        }
+    }
+
+    /// Decision 268: a MongoDB read takes documents, each with its `_id`.
+    /// A masked value is a value like any other.
+    #[test]
+    fn a_mongodb_answer_is_documents_with_an_id() {
+        let find = Call::Database {
+            system: System::Mongodb,
+            sql: r#"{"collection":"customers","db":"service","op":"find"}"#.into(),
+            params: vec![
+                json!({"find": "customers", "filter": {"email": "redacted-0a@redacted.invalid"}}),
+            ],
+        };
+        let id = json!({"$oid": "65a1b2c3d4e5f6a7b8c9d0e1"});
+        let mask = "redacted-0123456789abcdef0123456789abcdef@redacted.invalid";
+        let documents = json!({"ok": {"documents": [{"_id": id, "email": mask, "name": "Ann"}]}});
+        assert_eq!(check(&find, &documents), Ok(()));
+        for bad in [
+            json!({"ok": {"documents": []}}),
+            json!({"ok": {"documents": [{"email": mask}]}}),
+            json!({"ok": {"documents": [{"_id": null}]}}),
+            json!({"ok": {"documents": [[1]]}}),
+            json!({"ok": {"rows": [{"_id": 1}]}}),
+            json!({"ok": {"documents": [{"_id": 1}], "cursor": {}}}),
+            json!({"error": "no such document"}),
+        ] {
+            let refused = check(&find, &bad).unwrap_err();
+            assert!(
+                refused.starts_with("a MongoDB answer must be"),
                 "{bad}: {refused}"
             );
         }

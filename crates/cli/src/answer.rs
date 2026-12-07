@@ -7,7 +7,8 @@ use std::io::Read as _;
 use std::path::PathBuf;
 
 use reproit_engine::compare::ReplayEnd;
-use reproit_engine::seed::{Table, answer_rows, answerable_read};
+use reproit_engine::seed::mongodb::answer_documents;
+use reproit_engine::seed::{Unread, answer_rows, answerable_read};
 use reproit_engine::serve::Unrecorded;
 use reproit_record::answer::{ANSWERED_KINDS, check, expected};
 use reproit_record::limits::FRAME_BYTES;
@@ -56,7 +57,7 @@ impl Stop {
         let (answerable, answer) = match (held, named.is_some()) {
             (true, _) => no("the capture already holds this call, and the app made it once more"),
             (_, false) => no("the capture does not hold this operation, so it takes no answer"),
-            _ => advice(call, stop.table.as_ref()),
+            _ => advice(call, stop.unread.as_ref()),
         };
         Some(Stop {
             kind,
@@ -87,25 +88,30 @@ impl Stop {
 
 /// Whether the call takes an answer, and what the answer file holds or why
 /// it takes none.
-fn advice(call: &Call, table: Option<&Table>) -> (bool, String) {
+fn advice(call: &Call, unread: Option<&Unread>) -> (bool, String) {
     let kind = call.kind();
     let no = |why: &str| (false, why.to_owned());
-    match (kind, table) {
-        (EffectKind::Database, Some(_)) if !answerable_read(call) => {
+    match (kind, unread) {
+        (EffectKind::Database, Some(Unread::Rows(_))) if !answerable_read(call) => {
             no("a write takes no answer: seeded replay runs it against the seeded rows")
         }
-        (EffectKind::Database, Some(table)) => {
+        (EffectKind::Database, Some(Unread::Documents(database, collection))) => {
+            let seeded = "Seeded replay writes them to the collection before the run";
+            let documents = format!("They are documents of {database}.{collection}. {seeded}");
+            (true, format!("{}. {documents}", expected(call)))
+        }
+        (EffectKind::Database, Some(Unread::Rows(table))) => {
             let columns = table.columns.iter().filter(|c| !c.generated);
             let columns: Vec<&str> = columns.map(|c| c.name.as_str()).collect();
             let key = table.primary_key.as_deref().unwrap_or_default().join(", ");
             let (name, columns) = (&table.name, columns.join(", "));
             let rows = format!("Table {name} has columns {columns}, and primary key {key}");
-            (true, format!("{}. {rows}", expected(kind)))
+            (true, format!("{}. {rows}", expected(call)))
         }
         (EffectKind::Database, None) => {
             no("a database call takes rows only where seeded replay stops at a read")
         }
-        _ => (ANSWERED_KINDS.contains(&kind), expected(kind)),
+        _ => (ANSWERED_KINDS.contains(&kind), expected(call)),
     }
 }
 
@@ -213,11 +219,15 @@ pub fn fill(
     let refused = |reason: String| CliError::Usage(format!("--answer {call_key} {file}: {reason}"));
     check(&stop.call, &answer.result).map_err(refused)?;
     refuse_recorded(capture, &call_key)?;
-    // Rows become seed rows, checked against the table where seeded replay
-    // stopped. Strict replay never serves them (see `Matcher::new`).
-    let result = match (&stop.call, &stop.table) {
-        (Call::Database { .. }, Some(table)) => {
+    // Rows and documents become seed state, checked against the table or
+    // collection where seeded replay stopped. Strict replay never serves them
+    // (see `Matcher::new`).
+    let result = match (&stop.call, &stop.unread) {
+        (Call::Database { .. }, Some(Unread::Rows(table))) => {
             answer_rows(capture, table, &stop.call, &answer.result).map_err(refused)?
+        }
+        (Call::Database { .. }, Some(Unread::Documents(..))) => {
+            answer_documents(capture, &stop.call, &answer.result).map_err(refused)?
         }
         (Call::Database { .. }, None) => return Err(refused(advice(&stop.call, None).1)),
         _ => answer.result.clone(),
@@ -336,7 +346,7 @@ mod tests {
         let stop = Unrecorded {
             operation,
             call,
-            table: None,
+            unread: None,
         };
         (capture.unwrap(), stop)
     }
