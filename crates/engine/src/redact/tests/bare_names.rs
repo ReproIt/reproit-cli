@@ -139,7 +139,7 @@ fn a_check_over_a_masked_name_is_the_same() {
     assert_eq!(verdict, reproit_record::Verdict::Same);
     let live = json!({"user": {"name": "Jane Doe", "email": "jane@example.com"}});
     let live = Outcome::new(200, vec![], Body::Json { value: live }, None);
-    let found = crate::compare::difference(&redacted.expected, &live, &[], Some(&redactor));
+    let found = crate::compare::compared(&redacted.expected, &live, &[], Some(&redactor)).err();
     assert_eq!(found, None);
 }
 

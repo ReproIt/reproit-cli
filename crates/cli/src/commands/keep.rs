@@ -586,9 +586,14 @@ mod tests {
         assert!(is_masked(value["text"].as_str().unwrap()), "{value}");
         assert_eq!(findings(&capture).unwrap(), Vec::<String>::new());
         // The next check: the same time is the same, a real change is found.
-        let masker = compare::masker(&capture);
         let difference = |now: &Outcome| {
-            reproit_engine::compare::difference(&capture.expected, now, &[], masker)
+            let end = ReplayEnd::Outcome {
+                outcome: now.clone(),
+                handled: true,
+                peak_memory_bytes: None,
+            };
+            let comparison = compare::compare(&capture, &end, &[]);
+            (comparison.verdict == Verdict::Changed).then_some(comparison.detail)
         };
         assert_eq!(difference(&replayed), None);
         let changed = serde_json::json!({"at": STAMP, "text": STAMP.to_string(), "n": 2});

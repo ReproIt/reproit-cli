@@ -47,13 +47,6 @@ struct Turn {
     result: Value,
 }
 
-/// One move: the call at position `from` goes to position `to`.
-#[derive(Clone, Copy, Debug)]
-struct Move {
-    from: usize,
-    to: usize,
-}
-
 impl Turns {
     /// The recorded order. A capture without call times keeps no order.
     pub fn of(operations: &[&Operation]) -> Turns {
@@ -104,7 +97,7 @@ impl Turns {
             let Some(at) = self.order.iter().position(|&i| i == call) else {
                 continue;
             };
-            if let Some(Move { from, to }) = self.moves(at).get(self.tried[call]).copied() {
+            if let Some((from, to)) = self.moves(at).get(self.tried[call]).copied() {
                 let moved = self.order.remove(from);
                 self.order.insert(to, moved);
             }
@@ -193,8 +186,9 @@ impl Turns {
     }
 
     /// The moves for the call at position `at`, nearest first, alternating
-    /// between the call going earlier and a later call coming before it.
-    fn moves(&self, at: usize) -> Vec<Move> {
+    /// between the call going earlier and a later call coming before it. A
+    /// move `(from, to)` takes the call at position `from` to position `to`.
+    fn moves(&self, at: usize) -> Vec<(usize, usize)> {
         let turn = |position: usize| &self.calls[self.order[position]];
         let this = turn(at);
         let mut earlier = Vec::new();
@@ -204,7 +198,7 @@ impl Turns {
             if other.operation == this.operation || this.sent_us >= other.at_us {
                 break;
             }
-            earlier.push(Move { from: at, to });
+            earlier.push((at, to));
         }
         let mut later = Vec::new();
         let mut passed = HashSet::from([&this.operation]);
@@ -214,7 +208,7 @@ impl Turns {
             // Only the next call of an operation can come first, and only when
             // it was sent before every call it passes was done.
             if passed.insert(&other.operation) && other.sent_us < done_us {
-                later.push(Move { from, to: at });
+                later.push((from, at));
             }
             done_us = done_us.min(other.at_us);
         }
@@ -369,8 +363,8 @@ mod tests {
             .map(|(operation, index)| format!("{operation}{index}"))
             .collect();
         assert_eq!(names, ["ht0", "ht1", "hb0", "hb1"]);
-        assert!(turns.moves(3).is_empty());
-        let moves: Vec<(usize, usize)> = turns.moves(1).iter().map(|m| (m.from, m.to)).collect();
+        assert_eq!(turns.moves(3), []);
+        let moves = turns.moves(1);
         assert_eq!(
             moves,
             [(2, 1)],

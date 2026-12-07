@@ -82,8 +82,7 @@ impl JournalKey {
     fn derive(&self, salt: &[u8]) -> Option<(RecordKey, [u8; CHECK_BYTES])> {
         let record = hmac(&self.0, &[b"reproit journal record key".as_slice(), salt]);
         let check = hmac(&record, &[b"reproit journal check".as_slice()]);
-        let mut first = [0_u8; CHECK_BYTES];
-        first.copy_from_slice(&check[..CHECK_BYTES]);
+        let first = check[..CHECK_BYTES].try_into().ok()?;
         Some((RecordKey::from_raw(record)?, first))
     }
 
@@ -167,12 +166,10 @@ impl RecordKey {
     /// Seals in place: `record` is the frame (`frame_len` bytes), the counter,
     /// the JSON, then room for the tag. False when sealing fails.
     pub(crate) fn seal(&self, seq: u64, frame_len: usize, record: &mut [u8]) -> bool {
-        let Some(json_end) = record.len().checked_sub(TAG_BYTES) else {
+        let fits = |end: &usize| *end >= frame_len + SEQ_BYTES;
+        let Some(json_end) = record.len().checked_sub(TAG_BYTES).filter(fits) else {
             return false;
         };
-        if json_end < frame_len + SEQ_BYTES {
-            return false;
-        }
         let (frame, rest) = record.split_at_mut(frame_len);
         rest[..SEQ_BYTES].copy_from_slice(&seq.to_le_bytes());
         let (body, tag_slot) = rest.split_at_mut(json_end - frame_len);
@@ -187,9 +184,7 @@ impl RecordKey {
     pub(crate) fn open(&self, record: &[u8]) -> Option<Vec<u8>> {
         let (_, frame_len) = frame::split(record)?;
         let (frame, sealed) = record.split_at(frame_len);
-        if sealed.len() < OVERHEAD {
-            return None;
-        }
+        (sealed.len() >= OVERHEAD).then_some(())?;
         let seq = u64::from_le_bytes(sealed[..SEQ_BYTES].try_into().ok()?);
         let mut body = sealed[SEQ_BYTES..].to_vec();
         let plain = (self.aead).open_in_place(nonce(seq), Aad::from(frame), &mut body);

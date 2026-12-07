@@ -49,12 +49,9 @@ const CONTAINER_NAME: &str = "reproit.replay";
 const ALREADY_EXISTS: i32 = 0x8007_00B7_u32.cast_signed();
 
 pub fn run_helper(replay_dir: &Path, project_root: &Path, argv: &[String]) -> ExitCode {
-    let code = match run(replay_dir, project_root, argv) {
-        Ok(code) => code,
-        Err(reason) => {
-            eprintln!("error: sandbox: {reason}");
-            return ExitCode::from(126);
-        }
+    let result = run(replay_dir, project_root, argv);
+    let Ok(code) = result.inspect_err(|reason| eprintln!("error: sandbox: {reason}")) else {
+        return ExitCode::from(126);
     };
     if let Ok(small) = u8::try_from(code) {
         return ExitCode::from(small);
