@@ -1183,17 +1183,21 @@ result.
   primary key. A MongoDB read takes `{"ok": {"documents": [...]}}`, the
   documents that it returns, each with its `_id` (decision 268). Values are
   in the form that the capture shows, and a masked value stays masked.
-- An answer is used only for its call key. It never replaces a recorded
-  call. An invalid, duplicate, or unrequested answer is refused.
+- An answer is used only for its call key. It never replaces a call that
+  its own operation recorded. A call that only other operations recorded is
+  new in this operation and takes an answer, because replay serves an
+  operation only from its own recording (decision 272). An invalid,
+  duplicate, or unrequested answer is refused.
 - A write, a cache read, and a new crypto, clock, random, timer, or spawn
   call take no answer.
 - The environment belongs to the process (decision 251). An env read that
   its operation did not record takes the value that the capture recorded
   for the same name in another operation, or in an earlier read of the
-  same operation. This holds in strict and seeded replay. When the
-  recorded reads of the name give different values, or there is none, the
-  read diverges and takes an answer. An answer for a name that the capture
-  recorded is refused, as for any recorded call.
+  same operation. This holds in strict and seeded replay. When there is
+  none, the read diverges and takes an answer. When the recorded reads of
+  the name give different values, the read diverges and takes no answer:
+  an answer for a name that any operation recorded is refused (decision
+  272).
 - Every verdict lists the answered calls.
 - An answer never hides the recorded failure. A `fixed` with answers needs
   the proof of "Proof of a fix" too (decision 259).

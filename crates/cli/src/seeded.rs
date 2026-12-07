@@ -264,7 +264,8 @@ fn name_first_left(
     if at(stop) == at(left.unrecorded.as_ref()) {
         return (end, comparison);
     }
-    let held = |u: &Unrecorded| answer::recorded_in(capture, &u.call.key()).is_some();
+    let held =
+        |u: &Unrecorded| answer::recorded_in(capture, Some(&u.operation), &u.call.key()).is_some();
     let (detail, reason) = (&comparison.detail, &left.reason);
     comparison.detail = format!("{detail}\nreplay first left the recording at {reason}");
     if stop.is_none_or(held) {
