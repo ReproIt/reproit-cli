@@ -184,15 +184,33 @@ fn secret_words(text: &str) -> Vec<Range<usize>> {
     let at = |part: &str| part.as_ptr() as usize - text.as_ptr() as usize;
     let mut found = Vec::new();
     let mut scheme = false;
-    let token_char = |c: char| c.is_ascii_alphanumeric() || "_-.+/".contains(c);
-    // A token, not a word of prose (`basic settings`).
-    let mixed = |word: &str| char_kinds(word) >= 2;
-    let words = text.split(|c: char| !token_char(c));
-    for word in words.filter(|w| !w.is_empty()) {
-        if (scheme && word.len() >= SCHEME_TOKEN_CHARS && mixed(word)) || is_prefixed_token(word) {
-            found.push(at(word)..at(word) + word.len());
+    // Bytes, not chars: each token byte is ASCII, so a byte of a longer
+    // UTF-8 char ends a word as the char would. A log line goes through here
+    // whole, so the scan is on the hot path of each line.
+    let token_byte = |b: &u8| b.is_ascii_alphanumeric() || b"_-.+/".contains(b);
+    let mut start = 0;
+    while start < text.len() {
+        let rest = &text.as_bytes()[start..];
+        let len = rest
+            .iter()
+            .position(|b| !token_byte(b))
+            .unwrap_or(rest.len());
+        if len == 0 {
+            start += 1;
+            continue;
+        }
+        // It starts and ends next to an ASCII byte: on char boundaries.
+        let word = &text[start..start + len];
+        start += len + 1;
+        // A token, not a word of prose (`basic settings`).
+        let token = scheme && len >= SCHEME_TOKEN_CHARS && char_kinds(word) >= 2;
+        if token || is_prefixed_token(word) {
+            found.push(at(word)..at(word) + len);
         }
         scheme = word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic");
+    }
+    if memchr::memmem::find(text.as_bytes(), b"://").is_none() {
+        return found;
     }
     let quote = |c: char| c.is_whitespace() || "\"'<>".contains(c);
     for url in text.split(quote).filter(|part| part.contains("://")) {

@@ -11,8 +11,9 @@
 #                    the SDK does not record. A valid key (32 or more bytes)
 #                    that the caller set stays.
 # seal_config FILE   adds the public key under [sink] in FILE and moves an s3
-#                    sink to a prefix of this run: captures of an earlier run
-#                    are sealed to another key, and the CLI cannot open them.
+#                    sink or a local folder sink to a prefix of this run:
+#                    captures of an earlier run are sealed to another key,
+#                    and the CLI cannot open them.
 #                    It also empties the spool next to FILE.
 # restore_configs    puts each changed FILE back. Call it at exit.
 
@@ -60,7 +61,7 @@ seal_config() {
   rm -rf "$(dirname "$1")/.reproit/journal/spool"
   grep -q '^\[sink\]' "$1" || printf '\n[sink]\n' >> "$1"
   KEY="$PUBLIC_KEY" RUN="$RUN_PREFIX" perl -pi -e \
-    's/^\[sink\]\s*$/[sink]\npublic_key = "$ENV{KEY}"\n/; s|^(url = "s3://[^"]*)"|$1/$ENV{RUN}"|' \
+    's/^\[sink\]\s*$/[sink]\npublic_key = "$ENV{KEY}"\n/; s{^(url = "(s3://|\.)[^"]*)"}{$1/$ENV{RUN}"}' \
     "$1"
 }
 

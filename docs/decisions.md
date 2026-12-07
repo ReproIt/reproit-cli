@@ -6965,3 +6965,39 @@ for each.
       past a clippy lint.
     - **Result.** Core went from 23,474 to 22,925 lines, 549 fewer. fmt,
       clippy, the workspace tests, and the sdk-ts suite pass on the DGX.
+262. **The cost of app log masking in Rust record mode, and a bench that
+    fails when record mode did not record.** On strix the p99 gate of
+    `0765fa6` failed twice (+5.78% and +5.97%) where `12459a4` passed
+    (+4.2%).
+    - **Measure.** The DGX, `examples/bench.sh todo-axum`, 4,000 requests
+      at concurrency 8, 3 runs of 10 rounds each, interleaved. Mean record
+      CPU per request: `12459a4` 545.6 us, `0765fa6` 553.0 us, `0765fa6`
+      with `[redact] app_logs = "raw"` 543.5 us. Off mode stayed at 319 to
+      322 us. So all of the 7 us is app log masking (decision 257). The
+      p99 does not separate the builds on the DGX: each build passed and
+      failed the gate there, from +2.2% to +9.0%. The strix failures are
+      mostly noise from its user load.
+    - **Cause.** `todo-axum` has no level filter, so `sqlx` writes one
+      DEBUG line for about each request. Each line goes through the fast
+      path of `mask_log`: the journal rule scan, the secret word scan, and
+      `pii::has_any`. In the app, with cold caches, these took 1.35 us,
+      2.65 us, and 2.2 us per line (timers in a test build), about 5 times
+      the micro benchmark. The word scan split the line by `char`, with a
+      `contains` on a text for each char.
+    - **Fix.** The word scan reads bytes. Each token byte is ASCII, so a
+      byte of a longer char ends a word as the char did, and the words are
+      the same. The URL password scan runs only when the line holds
+      `://`. No rule changed. The word scan in the app went from 2.65 us
+      to 1.46 us per line. `log_line_cost` (release, the DGX) has the sqlx
+      line now: 1.32 us to 0.83 us. The bench cannot resolve 1 us: record
+      CPU was 552.5 us with the fix. The rest of the 7 us is the rule scan
+      and the shape scan, which each line needs.
+    - **Bench check.** A `git archive` copy on strix printed a pass with
+      record mode off (`invalid revision ""`), so it measured nothing.
+      `bench.sh` now fails at each record start whose app log says
+      `record mode is off`, for all apps (this was in the Fastify hooks
+      only). After the rounds it also fails unless
+      `reproit bugs --captures` opens one or more captures of the run. For
+      that, `seal_config` moves a local folder sink to a folder of the run,
+      as it does for an S3 sink: captures of an earlier run are sealed to
+      another key.

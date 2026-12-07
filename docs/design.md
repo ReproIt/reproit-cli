@@ -1629,7 +1629,13 @@ tools. Every command also has `--json`.
   0.69 us (+6.0 us). The engine alone (release, the DGX): 0.81 us for a
   pino line with no hit, 0.49 us for a fmt text line with no hit, 3.6 us
   for a pino line with an email, and 6.3 us for a text line with an email,
-  a password, and a phone number.
+  a password, and a phone number. The `sqlx` DEBUG line of `todo-axum`
+  costs 0.83 us there, but about 5 us in the app with cold caches, and
+  `todo-axum` writes one for about each request: 7 us of record CPU per
+  request on the DGX (decision 262).
+- **A bench that records:** `examples/bench.sh` fails when a record start
+  logs `record mode is off`, or when the record rounds made no capture that
+  opens. A copy without git needs `REPROIT_REVISION`.
 - **Throughput at saturation:** `examples/bench.sh` also loads each warm app
   at concurrency 24 and prints the median requests per second of both
   modes. It is reported, not gated (decision 258). A Node.js app has one
