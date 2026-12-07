@@ -359,7 +359,9 @@ pub(crate) fn json_differences<'a>(
 /// A value as a diff or a divergence shows it, with personal data masked.
 /// A number stays: it is a time or a count more often than a card.
 pub(crate) fn shown(value: Option<&Value>, chars: usize) -> String {
-    let mut value = value.cloned().unwrap_or(Value::Null);
+    let Some(mut value) = value.cloned() else {
+        return "absent".into();
+    };
     crate::buffer::rules_redactor().mask_output(&mut value);
     value.to_string().chars().take(chars).collect()
 }

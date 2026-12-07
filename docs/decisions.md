@@ -6187,3 +6187,116 @@ for each.
       subject test records with `REPROIT_REDACT_KEY_FILE` and removes with
       `REPROIT_REDACT_KEY`, so both give the same masks. A TypeScript test
       records with the file.
+251. **Replay of a long-running MongoDB app and a new env read on a fixed
+    path (trial 23).** Adoption trial 23 (Express, the `mongodb` driver 7.10,
+    `bson` 7.3, Redis, and an enrichment call) found two replay faults.
+    Two failure captures gave `different_failure (recorded)` with
+    `random length differs`, so replay of the unchanged app did not give
+    the recorded failure. A fix that changed a MongoDB read from a wrong
+    `address` filter to an `_id` filter gave `diverged (seeded): env
+    ENRICH_URL`, so a common fix had no usable verdict.
+    - **Cause of `random length differs`.** The app called
+      `startSession()` in each request. The `ClientSession` constructor
+      takes a server session from the driver's pool, in the app's
+      operation and outside any hooked call. With an empty pool the driver
+      makes one with a random ID (`crypto.getRandomValues`, 16 bytes) and
+      a clock read. In a long-running process the pool held the session of
+      an earlier request, so the failed request drew nothing. Replay starts
+      a new process, and the prefix holds at most 64 operations, so no
+      replayed request filled the pool. The replayed request drew 16 bytes,
+      and recorded order gave it the 8 bytes of the next `ObjectId`. The
+      SDK then threw a plain `Error`, which the app caught and answered
+      with a 500. The CLI did not count it as a divergence, so the verdict
+      was `different_failure`, and `still_fails` when the recorded failure
+      was an error in the same function (the first run of the new test).
+    - **Ruled out.** Default masking (decision 244) keeps random values
+      raw. `keep` gives each random value new bytes of the same length
+      (decision 167). The 5 process bytes of a `bson` 7 `ObjectId` are
+      drawn inside the 8-byte draw, which runs quietly, so they are not
+      recorded apart.
+    - **Cause of `diverged (seeded)`.** The failed request was the first
+      request of its process (`h0`). The fixed read found the document, so
+      the request went on to read `ENRICH_URL` and call the enrichment
+      service, which the capture never did. A new env read diverged even
+      when the capture had read the same name elsewhere, because the
+      matcher looked only in the operation's own recordings. The fixed
+      MongoDB read itself was proven: it reads by the `_id` of a document
+      that the run made (decision 228). The output named it as the first
+      call that left the recording, and showed the filter field that the
+      recording does not have as `recorded null`, which read as an
+      `ObjectId` fault.
+    - **The rules.**
+      - A driver's own pool is driver work: opening a connection, making a
+        client, and taking a session. Its clock reads and random draws are
+        not the app's, because when they happen depends on other requests.
+        `ServerSessionPool.prototype.acquire` of `mongodb` now runs
+        quietly. `RedisClient.factory` of node-redis now makes each client
+        quietly in all modes, because `createClientPool` makes a client
+        when its clients are busy and each client draws 4 random bytes
+        for its ID. The `pg` pool and the `mysql2` pool already open
+        connections as driver work, and `ioredis` has no pool. `fetch`
+        connects inside its hooked call. In the Rust SDK only the app
+        draws random values and reads the clock through the SDK, and a
+        `CONNECT` is the app's call, so no driver draws there.
+      - A random draw takes the next recording in order, which must have
+        its length. Another length stops replay with `diverged`: `random
+        16 bytes from crypto.getRandomValues, but the next recording is
+        random 8 bytes from ObjectId`. The engine checks this for both
+        SDKs in strict and seeded replay, so it never reaches the app as
+        an app error. The SDK checks stay as a second guard.
+      - The environment belongs to the process. An env read that its
+        operation did not record takes the value that the capture recorded
+        for the same name in another operation (startup, the prefix, a
+        child) or in an earlier read of the same operation, in strict and
+        seeded replay. When those reads give different values, or there
+        is none, the read diverges and takes an answer as before. The
+        answer prompt gives the file form, and `fix` takes one `--answer`
+        for each new call: the trial's fix needs one for `ENRICH_URL` and
+        one for the enrichment call, and then gives `fixed (seeded, 2
+        answered calls)`.
+      - A difference in a divergence shows a missing field as `absent`.
+    - **Not chosen.** A value from another capture, such as a success of
+      the same route: another process can run with another environment.
+      Recording the whole environment at startup: it would store values
+      that the app never reads (decision 208 records only reads). Answering
+      an unrecorded read with `not_present`: trial 9 showed that it gives a
+      `different_failure` that does not name the read. The byte count in
+      the random call key: it changes the stored keys of every kept check,
+      and a draw of another length would take a later recording instead of
+      stopping.
+    - **Limits.** An app that changes its environment while it runs can
+      give a new read the value that the capture recorded before the
+      change. A fix that reaches several new calls needs one replay for
+      each answer prompt, because each answer lets replay reach the next
+      call.
+    - **Where.** `crates/engine/src/matcher.rs` (`env_elsewhere`,
+      `same_length`), `shown` in `crates/engine/src/compare.rs`,
+      `hookConnections` in `sdk-ts/src/hooks/mongodb.ts`, and
+      `hookFactory` in `sdk-ts/src/hooks/redis.ts`. Design "Replay",
+      "Answers", "Call key", "Driver adapters", "Seeded replay", and
+      "Known limits" say so.
+    - **Tests.** In `crates/engine/src/matcher.rs`:
+      `a_new_env_read_takes_the_value_recorded_elsewhere_in_the_process`,
+      `a_random_draw_of_another_length_diverges`, and
+      `divergence_names_the_nearest_difference` (now with `absent`).
+      `sdk-ts/test/mongodb.test.ts`: `mongodb: a session pool and a new
+      env read on the fixed path` records the trial's app
+      (`test/fixtures/customers-mongo.ts`) twice. A process with 70
+      requests before the failure: with the old hooks and the old engine,
+      `check` gave a false `still_fails` with the detail `random length
+      differs`. With the old hooks and the new engine, it gave `diverged`
+      with the random message above. Now it gives `still_fails`, `check --seeded` gives `still_fails (seeded)`,
+      and the fix gives `fixed (seeded, 1 answered call: POST
+      127.0.0.1:<port>/enrich)`, with `ENRICH_URL` from the earlier
+      requests. A process whose first request fails: the fix gives
+      `diverged (seeded): env ENRICH_URL` with the answer form and
+      `filter._id: recorded absent`, then the http call, and with both
+      answers `fixed (seeded, 2 answered calls)`. `sdk-ts/test/seeded.test.ts`:
+      `a client that a redis pool makes is not the app's random draw`.
+      Before the fix the capture of `GET /pool` held a random draw. Now it
+      holds none, and replay ends with no divergence and status 200.
+    - **Checks** (Linux, the DGX, Node.js v24.11.1): fmt, clippy with
+      warnings as errors, 585 Rust tests passed, 0 failed, 12 ignored. TS
+      lint, typecheck, and 114 of 114 tests. Size: core 22,110 (+37),
+      `hooks/mongodb.ts` 470 (+10), `hooks/redis.ts` 169 (+4), `seed
+      mongodb` 996 (no change).

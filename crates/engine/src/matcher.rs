@@ -66,6 +66,18 @@ impl Matcher {
         })
     }
 
+    /// The one result that the capture recorded for an env read with `key`
+    /// in any operation, or `None` when it has none or more than one.
+    fn env_elsewhere(&self, key: &str) -> Option<Value> {
+        let all = self.operations.values().flatten();
+        let mut reads =
+            all.filter(|s| s.effect.kind() == EffectKind::Env && s.effect.call_key == key);
+        let first = &reads.next()?.effect.result;
+        reads
+            .all(|s| s.effect.result == *first)
+            .then(|| first.clone())
+    }
+
     fn find(&mut self, operation: &OperationId, call: &Call) -> Result<(u32, Value), String> {
         let slots = self.operations.get_mut(operation).ok_or_else(|| {
             let summary = call.summary();
@@ -80,6 +92,16 @@ impl Matcher {
             !s.used && s.effect.kind() == kind && keyed && same(s)
         };
         match slots.iter_mut().find(free) {
+            // Recorded order decides a random draw, so the next recording
+            // must have its length. Another length means that the code drew
+            // in another order (trial 23), so replay stops (decision 251).
+            Some(slot) if !same_length(&slot.effect.call, call) => {
+                let recorded = slot.effect.call.summary();
+                Err(format!(
+                    "{}, but the next recording is {recorded}",
+                    call.summary()
+                ))
+            }
             Some(slot) => {
                 slot.used = true;
                 // A call pending at the crash never answers (decision 240).
@@ -115,10 +137,23 @@ impl Matcher {
                 let latest = latest.ok_or_else(|| call.summary())?;
                 Ok((u32::MAX, latest.effect.result.clone()))
             }
-            // An env read is known by its name only, so the name of another variable is no help.
-            None if kind == EffectKind::Env => Err(call.summary()),
+            // The environment belongs to the process: a read that its
+            // operation did not record takes the value that the capture
+            // recorded for the name elsewhere, when all agree (decision 251).
+            // The name of another variable is no help.
+            None if kind == EffectKind::Env => {
+                let value = self.env_elsewhere(&key);
+                value.map(|v| (u32::MAX, v)).ok_or_else(|| call.summary())
+            }
             None => Err(call.summary() + &nearest_difference(call, slots)),
         }
+    }
+}
+
+fn same_length(recorded: &Call, live: &Call) -> bool {
+    match (recorded, live) {
+        (Call::Random { bytes: was, .. }, Call::Random { bytes: now, .. }) => was == now,
+        _ => true,
     }
 }
 
@@ -414,6 +449,65 @@ mod tests {
         }
     }
 
+    /// Regression (trial 23): a fixed MongoDB query reached a read of
+    /// `ENRICH_URL` that the failed request never made. The environment
+    /// belongs to the process, so the value that the capture recorded in
+    /// another operation answers it, in strict and seeded replay. Two
+    /// different values answer nothing (decision 251).
+    #[test]
+    fn a_new_env_read_takes_the_value_recorded_elsewhere_in_the_process() {
+        let env = |name: &str| Call::Env { name: name.into() };
+        let url = json!({ "ok": { "value": "http://enrich" } });
+        let mut capture = capture_with(http_input("POST", "/", Value::Null), vec![], Value::Null);
+        let mut earlier = capture.target.clone();
+        earlier.id = OperationId::try_from("h90".to_owned()).unwrap();
+        earlier.effects = vec![Effect::new(0, env("ENRICH_URL"), url.clone())];
+        capture.prefix.push(earlier.clone());
+        let target = capture.target.id.clone();
+        for seeded in [false, true] {
+            let mut matcher = Matcher::new(&capture);
+            matcher.seeded = seeded;
+            let read = matcher.answer(&target, &env("ENRICH_URL")).unwrap();
+            assert_eq!(read, (u32::MAX, url.clone()));
+            let again = matcher.answer(&target, &env("ENRICH_URL")).unwrap();
+            assert_eq!(again.1, url, "a second read takes it too");
+            let other = matcher.answer(&target, &env("OTHER_URL")).unwrap_err();
+            assert_eq!(other, "env OTHER_URL");
+        }
+        earlier.id = OperationId::try_from("h91".to_owned()).unwrap();
+        let changed = json!({ "ok": { "value": "http://other" } });
+        earlier.effects = vec![Effect::new(0, env("ENRICH_URL"), changed)];
+        capture.prefix.push(earlier);
+        let mut matcher = Matcher::new(&capture);
+        let error = matcher.answer(&target, &env("ENRICH_URL")).unwrap_err();
+        assert_eq!(error, "env ENRICH_URL", "two values: no answer");
+    }
+
+    /// Regression (trial 23): in replay the driver drew a 16-byte session ID
+    /// that the recorded request had not drawn, and took the recorded 8
+    /// bytes of an `ObjectId`. The SDK threw an app error, which gave
+    /// `different_failure`, or `still_fails` when the recorded failure was
+    /// an error in the same function. Now replay stops (decision 251).
+    #[test]
+    fn a_random_draw_of_another_length_diverges() {
+        let random = |bytes, api: &str| Call::Random {
+            bytes,
+            api: Some(api.into()),
+        };
+        let effects = vec![Effect::new(0, random(8, "ObjectId"), json!({"ok": "00"}))];
+        let capture = capture_with(http_input("POST", "/", Value::Null), effects, Value::Null);
+        let target = capture.target.id.clone();
+        for seeded in [false, true] {
+            let mut matcher = Matcher::new(&capture);
+            matcher.seeded = seeded;
+            let error = matcher.answer(&target, &random(16, "crypto.getRandomValues"));
+            let want = "random 16 bytes from crypto.getRandomValues, \
+                        but the next recording is random 8 bytes from ObjectId";
+            assert_eq!(error.unwrap_err(), want);
+            assert_eq!(matcher.answer(&target, &random(8, "other")).unwrap().0, 0);
+        }
+    }
+
     #[test]
     fn divergence_names_the_nearest_difference() {
         let effects = vec![Effect::new(0, query(1), json!("x"))];
@@ -421,6 +515,22 @@ mod tests {
         let mut matcher = Matcher::new(&capture);
         let error = matcher.answer(&capture.target.id, &query(2)).unwrap_err();
         assert!(error.contains("params[0]: recorded 1, now 2"), "{error}");
+        // Trial 23: a field that the recording does not have is absent, not null.
+        let filter = |filter: Value| Call::Database {
+            system: System::Mongodb,
+            sql: "{\"op\":\"find\"}".into(),
+            params: vec![json!({ "filter": filter })],
+        };
+        let effects = vec![Effect::new(0, filter(json!({"address": "x"})), json!("x"))];
+        let capture = capture_with(http_input("GET", "/", Value::Null), effects, Value::Null);
+        let mut matcher = Matcher::new(&capture);
+        let error = matcher
+            .answer(&capture.target.id, &filter(json!({"_id": 7})))
+            .unwrap_err();
+        assert!(
+            error.contains("filter._id: recorded absent, now 7"),
+            "{error}"
+        );
     }
 
     /// A positional parameter masked by its column name holds a value the

@@ -330,6 +330,10 @@ A new database or queue is a small adapter, not a change across the engine.
   --seeded`.
 - Each adapter has one `compat.json` entry, tested at its oldest and newest
   supported version.
+- A driver's own pool is driver work: opening a connection, making a
+  client, and taking a session. When it does so depends on what other
+  requests did, which a replay of the prefix does not make again. So its
+  clock reads and random draws are not the app's (decision 251).
 - An adapter with no seed part needs no edit outside its own file, its
   `system` value, and its `compat.json` entry. A seed part also needs
   `Call::runs_seeded` and the server table in the CLI `seeded.rs`. A seed
@@ -367,8 +371,11 @@ A new database or queue is a small adapter, not a change across the engine.
   (a JSON integer), a double with a fraction (a JSON number), and a date
   from 1970 to 9999 (`{"$date": "<ISO>"}`). An object whose keys are not
   sorted keeps its order in `$keys`. Replay writes the same BSON bytes
-  again. `ObjectId` draws its 8 random bytes as a random effect. Its seed
-  part (decision 228) is in "Seeded replay".
+  again. `ObjectId` draws its 8 random bytes as a random effect. A session
+  takes a server session from the driver's pool, or makes one with a
+  random ID when the pool is empty. The pool holds what earlier requests
+  left, so taking one is driver work (decision 251). Its seed part
+  (decision 228) is in "Seeded replay".
 
 ## Operations
 
@@ -1035,7 +1042,8 @@ Environment variables:
 6. Migrations at startup are no-ops, because the database is replayed.
 7. A call with no recording stops replay with `diverged`. The output names
    the call kind, the target, and the `call_key`, and prints the
-   `--answer` command for it. The live system is never used.
+   `--answer` command for it. The live system is never used. An env read
+   is the exception of "Answers".
 8. A divergence in the prefix ends only that operation. Then only
    `still_fails` and `same` stand, and any other result becomes `diverged`.
 9. A child operation is replayed with its parent when the capture holds it.
@@ -1054,6 +1062,13 @@ result.
   call. An invalid, duplicate, or unrequested answer is refused.
 - A write, a cache read, and a new crypto, clock, random, timer, or spawn
   call take no answer.
+- The environment belongs to the process (decision 251). An env read that
+  its operation did not record takes the value that the capture recorded
+  for the same name in another operation, or in an earlier read of the
+  same operation. This holds in strict and seeded replay. When the
+  recorded reads of the name give different values, or there is none, the
+  read diverges and takes an answer. An answer for a name that the capture
+  recorded is refused, as for any recorded call.
 - Every verdict lists the answered calls.
 
 ### Transport
@@ -1079,7 +1094,10 @@ result.
 | Env | Variable name |
 | Clock, Random, Timer, Spawn | Kind only. Recorded order decides |
 
-A masked value enters the key as its mask.
+A masked value enters the key as its mask. A random draw takes the next
+recording in order, and the two must have the same length. Another length
+means that the code drew in another order, so replay stops with
+`diverged` (decision 251).
 
 ### Isolation
 
@@ -1243,7 +1261,8 @@ temporary database that holds the recorded state.
   recorded value, with no TTL.
 - **Other calls:** HTTP, the clock, randomness, the environment, and crypto
   still come from the recording. An extra clock read gets the latest
-  recorded value.
+  recorded value. A new env read gets the value that the capture recorded
+  for its name ("Answers").
 - **Pending calls** (decision 240): when the target starts, the CLI locks
   each table that a Postgres statement pending at the crash names, in a
   session of its own: `ACCESS EXCLUSIVE` for a read, `EXCLUSIVE` for a
@@ -1579,6 +1598,8 @@ All limits are explicit and tested at the boundary.
   at the crash is not pending. Its statement is not known yet.
 - SigV4-signed calls recorded on one OS do not match on another, because the
   signed user agent names the OS.
+- An app that changes `process.env` or `std::env` while it runs can give a
+  new env read the value that the capture recorded before the change.
 - `mongodb`: versions before 6.19 are not hooked (`init` says out of
   range). The client `bulkWrite` (MongoDB 8) is not recorded and marks the
   capture `incomplete`. Replay gives the client a stand-in topology with

@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
@@ -41,7 +42,8 @@ interface Capture {
   id: string;
   label: string;
   startup: { effects: Effect[] };
-  target: { name: string; effects: Effect[] };
+  prefix: unknown[];
+  target: { name: string; input: unknown; effects: Effect[] };
 }
 interface Verdict {
   id: string;
@@ -72,9 +74,11 @@ after(() => server?.close());
 
 /** Starts the fixture in record mode, sends each request in turn, and waits
  * for the captures. */
-async function record(dir: string, app: string, requests: [string, string, unknown?][]): Promise<number[]> {
+async function record(
+  dir: string, app: string, requests: [string, string, unknown?][], extra: Record<string, string> = {}, count = requests.length + 1,
+): Promise<number[]> {
   const port = await freePort();
-  const env = { ...process.env, PORT: String(port), MONGO_URL: mongoUrl, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
+  const env = { ...process.env, ...extra, PORT: String(port), MONGO_URL: mongoUrl, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
   const child: ChildProcess = spawn(process.execPath, [app, "buggy", prefix], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
   try {
     const send = async ([method, path, body]: [string, string, unknown?]): Promise<number> => {
@@ -92,8 +96,8 @@ async function record(dir: string, app: string, requests: [string, string, unkno
     const statuses: number[] = [];
     for (const request of requests) statuses.push(await send(request));
     // On Windows the kill ends the app at once, so the app must store the
-    // captures first: one per request and one of the probe that found it up.
-    await stored(dir, requests.length + 1);
+    // captures first: by default one per request and one of the probe.
+    await stored(dir, count);
     return statuses;
   } finally {
     const exited = new Promise((resolve) => child.once("exit", resolve));
@@ -220,6 +224,89 @@ void test("mongodb: seeded replay proves a fix that changes an update", { skip: 
     assert.equal(checked.status, 0, checked.out);
     assert.match(checked.out, /fixed \(seeded\)/);
   });
+});
+
+// Adoption trial 23 (decision 251). A long-running process served many
+// requests, each with an explicit session. Its failure replayed with
+// `random length differs`: in replay the driver's empty session pool drew a
+// new session ID, which the recorded request had taken from the pool. Then
+// a fix that changed the read reached ENRICH_URL and the enrichment call,
+// which the failed request never reached, and gave `diverged (seeded)`.
+void test("mongodb: a session pool and a new env read on the fixed path", { skip: SKIP, timeout: 900_000 }, async (t) => {
+  assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
+  const enrich = createHttpServer((_req, res) => res.setHeader("content-type", "application/json").end('{"tier":"standard"}'));
+  await new Promise<void>((resolve) => enrich.listen(0, "127.0.0.1", resolve));
+  const address = enrich.address();
+  const url = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}/enrich`;
+  const post = (name: string): [string, string, unknown] => ["POST", "/customers", { name }];
+  const project = async (requests: [string, string, unknown?][], statuses: number[], count: number): Promise<{ dir: string; app: string; failure: Capture }> => {
+    const dir = projectWithApp(["mongodb"]);
+    const app = join(dir, "test", "fixtures", "customers-mongo.ts");
+    startWith(dir, app, "buggy");
+    assert.deepEqual(await record(dir, app, requests, { ENRICH_URL: url }, count), statuses);
+    const failure = (await stored(dir, count)).find((c) => c.label === "failure");
+    assert.ok(failure, "no failure capture");
+    return { dir, app, failure };
+  };
+  type Stopped = Verdict & { stopped_at?: { kind: string; call_key: string } };
+  const run = (dir: string, ...args: string[]): { out: string; verdict?: Stopped } => {
+    const result = reproit(dir, ...args);
+    const out = result.stdout + result.stderr;
+    const json = args.includes("--json") ? (JSON.parse(result.stdout || "[]") as Stopped | Stopped[]) : undefined;
+    return { out, verdict: Array.isArray(json) ? json[0] : json };
+  };
+  const stop = (dir: string, ...args: string[]): NonNullable<Stopped["stopped_at"]> => {
+    const { out, verdict } = run(dir, "fix", "--json", ...args);
+    assert.equal(verdict?.verdict, "diverged", out);
+    assert.ok(verdict.stopped_at, out);
+    return verdict.stopped_at;
+  };
+  try {
+    // Upper-case names match the buggy filter. The ring holds 64
+    // operations, so the prefix of the failure has no request that found
+    // the session pool empty.
+    const many = Array.from({ length: 70 }, (_, i) => post(`C${String(i).padStart(2, "0")}`));
+    const long = await project([...many, post("bob")], [...Array<number>(70).fill(201), 500], 3);
+    assert.equal(long.failure.prefix.length, 64);
+    const first = await project([post("ann")], [500], 2);
+    const answer = join(first.dir, "enrichment.json");
+    const reply = { ok: { status: 200, headers: [], body: { encoding: "json", value: { tier: "standard" } } } };
+    writeFileSync(answer, JSON.stringify(reply));
+
+    await t.test("replay of the unchanged app gives the recorded failure", () => {
+      const { out, verdict } = run(long.dir, "check", "--json", long.failure.id);
+      assert.equal(verdict?.verdict, "still_fails", out);
+    });
+
+    await t.test("the fixed read is proven with the env value of the process and answers", { skip: CLI_SEEDED_SKIP }, () => {
+      const seeded = run(long.dir, "check", "--seeded", long.failure.id);
+      assert.match(seeded.out, /still_fails \(seeded\)/, seeded.out);
+      // The process read ENRICH_URL in earlier requests, so only the new
+      // enrichment call needs an answer.
+      startWith(long.dir, long.app, "fixed");
+      const call = stop(long.dir, long.failure.id);
+      assert.equal(call.kind, "http");
+      const fixed = run(long.dir, "fix", long.failure.id, "--answer", call.call_key, answer);
+      assert.match(fixed.out, /fixed \(seeded, 1 answered call: POST (http:\/\/)?127\.0\.0\.1:\d+\/enrich/, fixed.out);
+      // The first request of a process came before any read of ENRICH_URL:
+      // the CLI asks for its value, then for the enrichment call.
+      startWith(first.dir, first.app, "fixed");
+      const shown = run(first.dir, "fix", first.failure.id);
+      assert.match(shown.out, /diverged \(seeded\): env ENRICH_URL/, shown.out);
+      assert.match(shown.out, /an env answer must be \{"ok": \{"value": "<text>"\}\}/, shown.out);
+      assert.match(shown.out, /filter\._id: recorded absent/, shown.out);
+      const env = stop(first.dir, first.failure.id);
+      assert.equal(env.kind, "env");
+      const value = join(first.dir, "url.json");
+      writeFileSync(value, JSON.stringify({ ok: { value: url } }));
+      const http = stop(first.dir, first.failure.id, "--answer", env.call_key, value);
+      assert.equal(http.kind, "http");
+      const both = run(first.dir, "fix", first.failure.id, "--answer", env.call_key, value, "--answer", http.call_key, answer);
+      assert.match(both.out, /fixed \(seeded, 2 answered calls/, both.out);
+    });
+  } finally {
+    enrich.close();
+  }
 });
 
 // The value form needs the driver's BSON classes, which install finds. The
