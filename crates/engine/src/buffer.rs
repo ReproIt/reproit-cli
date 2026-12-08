@@ -66,7 +66,7 @@ pub struct Recorder {
     /// A thread ends a capture's wait by time (`watch_captures`).
     waits: AtomicBool,
     /// Calls that started and have no result yet (decision 246).
-    pub(crate) in_flight: Mutex<crate::in_flight::InFlight>,
+    pub(crate) in_flight: Mutex<HashMap<u64, crate::in_flight::Started>>,
     pub(crate) next_call: AtomicU64,
 }
 
@@ -450,16 +450,14 @@ impl Recorder {
     }
 
     fn assemble_pending(&self, p: Pending) -> Option<CaptureId> {
-        let capture = self.assemble(p.startup, p.ring.operations(), p.target, p.incomplete)?;
+        let capture = self.assemble((p.startup, p.ring.operations(), p.target, p.incomplete))?;
         self.submit(capture, false)
     }
 
     /// Marks an open operation as one that replay cannot reproduce in full.
     pub fn mark_incomplete(&self, operation: &OperationId, reason: &str) {
-        self.journal_write(|| JournalRecord::Incomplete {
-            id: operation.clone(),
-            reason: reason.to_owned(),
-        });
+        let (id, text) = (operation.clone(), reason.to_owned());
+        self.journal_write(|| JournalRecord::Incomplete { id, reason: text });
         if let Ok(mut state) = self.state.lock()
             && let Some(open) = state.open.get_mut(operation)
         {
@@ -473,10 +471,6 @@ impl Recorder {
 
     pub fn captures(&self) -> u64 {
         self.captures.load(Ordering::Relaxed)
-    }
-
-    pub fn uploaded(&self) -> u64 {
-        self.uploader.uploaded()
     }
 
     pub fn uploader(&self) -> &Uploader {
@@ -516,26 +510,13 @@ impl Recorder {
     /// Captures `target` with operations the SDK kept itself: the Node.js SDK
     /// keeps its ring in JavaScript, so a request not captured is never
     /// encoded.
-    pub fn capture(
-        &self,
-        startup: Operation,
-        earlier: Vec<Operation>,
-        target: Operation,
-        incomplete: Option<String>,
-    ) -> Option<CaptureId> {
+    pub fn capture(&self, parts: CaptureParts) -> Option<CaptureId> {
         self.inject(Fault::End);
-        self.submit(self.assemble(startup, earlier, target, incomplete)?, false)
+        self.submit(self.assemble(parts)?, false)
     }
 
-    pub(crate) fn assemble(
-        &self,
-        startup: Operation,
-        earlier: Vec<Operation>,
-        target: Operation,
-        incomplete: Option<String>,
-    ) -> Option<Capture> {
-        let id = |label| self.capture_id(label);
-        assemble_capture(&self.settings, id, startup, earlier, target, incomplete)
+    pub(crate) fn assemble(&self, parts: CaptureParts) -> Option<Capture> {
+        assemble_capture(&self.settings, |label| self.capture_id(label), parts)
     }
 
     pub(crate) fn submit(&self, capture: Capture, durable: bool) -> Option<CaptureId> {
@@ -561,15 +542,16 @@ impl Recorder {
     }
 }
 
-/// `id` names the capture by its label. A sealed crash object is assembled
-/// with no recorder (`journal::sealed_crash`).
+/// The startup, the earlier operations, the target, and why replay cannot
+/// reproduce the target in full.
+pub type CaptureParts = (Operation, Vec<Operation>, Operation, Option<String>);
+
+/// `id` names the capture by its label. A crash capture is assembled with
+/// the settings of the recording process (`journal::crash_captures_with`).
 pub(crate) fn assemble_capture(
     settings: &RecordSettings,
     id: impl FnOnce(Label) -> Option<CaptureId>,
-    startup: Operation,
-    earlier: Vec<Operation>,
-    target: Operation,
-    incomplete: Option<String>,
+    (startup, earlier, target, incomplete): CaptureParts,
 ) -> Option<Capture> {
     let earlier = earlier.into_iter().filter(|op| op.id != target.id);
     let task = |op: &Operation| op.kind() == OperationKind::Task;
@@ -586,6 +568,11 @@ pub(crate) fn assemble_capture(
     children.drain(..children.len().saturating_sub(CHILD_OPERATIONS));
     let fail = target.outcome.is_failure();
     let label = if fail { Label::Failure } else { Label::Success };
+    // A stream is unsupported even when a limit was also hit, because a
+    // larger limit would not make it replay.
+    let stream = stream_reason(&target).map(|reason| Replayability::Unsupported { reason });
+    let incomplete = incomplete.map(|reason| Replayability::Incomplete { reason });
+    let replayability = stream.or(incomplete).unwrap_or(Replayability::Complete);
     Some(Capture {
         format: reproit_record::Format::CURRENT,
         id: id(label)?,
@@ -595,7 +582,7 @@ pub(crate) fn assemble_capture(
         sdk_version: settings.sdk_version.clone(),
         request_id: request_id(&target.input),
         captured_at_ms: now_ms(),
-        replayability: replayability(&target, incomplete),
+        replayability,
         startup,
         prefix,
         expected: target.outcome.clone(),
@@ -606,16 +593,6 @@ pub(crate) fn assemble_capture(
         mask_key: None,
         subjects: vec![],
     })
-}
-
-/// A stream is unsupported even when a limit was also hit, because a
-/// larger limit would not make it replay.
-fn replayability(target: &Operation, incomplete: Option<String>) -> Replayability {
-    if let Some(reason) = stream_reason(target) {
-        return Replayability::Unsupported { reason };
-    }
-    let incomplete = incomplete.map(|reason| Replayability::Incomplete { reason });
-    incomplete.unwrap_or(Replayability::Complete)
 }
 
 /// Replay answers a request with one response and sends no later frames,
@@ -646,12 +623,9 @@ fn stream_reason(target: &Operation) -> Option<String> {
 pub(crate) fn mark_oversized(capture: &mut Capture) {
     let large = |e: &&Effect| to_canonical(e).map_or(true, |t| t.len() > FRAME_BYTES / 2);
     let oversized = capture.operations().flat_map(|op| &op.effects).find(large);
-    if let Some(effect) = oversized
-        && capture.replayability == Replayability::Complete
-    {
-        capture.replayability = Replayability::Incomplete {
-            reason: format!("effect {} is above the replay frame limit", effect.seq),
-        };
+    let reason = oversized.map(|e| format!("effect {} is above the replay frame limit", e.seq));
+    if let Some(reason) = reason.filter(|_| capture.replayability == Replayability::Complete) {
+        capture.replayability = Replayability::Incomplete { reason };
     }
 }
 

@@ -13,13 +13,13 @@ use reproit_record::limits::{
     BODY_BYTES, EFFECTS_PER_OPERATION, JOURNAL_MIB_MAX, JOURNAL_MIN_BYTES, UPLOAD_CAPTURES,
 };
 use reproit_record::{
-    Body, Call, Capture, Crash, CrashKind, CrashSource, Effect, ErrorIdentity, Input, Operation,
-    OperationId, OperationKind, Outcome, Revision,
+    Body, Call, Capture, CaptureId, Crash, CrashKind, CrashSource, Effect, ErrorIdentity, Input,
+    Label, Operation, OperationId, OperationKind, Outcome, Revision,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::buffer::Ring;
+use crate::buffer::{RecordSettings, Ring, assemble_capture};
 use crate::memory;
 
 mod frame;
@@ -69,9 +69,8 @@ pub fn half_bytes(len: usize) -> usize {
 
 /// `REPROIT_JOURNAL_DIR`, or `.reproit/journal` in the working directory.
 pub fn dir() -> PathBuf {
-    std::env::var_os("REPROIT_JOURNAL_DIR")
-        .filter(|value| !value.is_empty())
-        .map_or_else(|| PathBuf::from(".reproit").join("journal"), PathBuf::from)
+    let set = std::env::var_os("REPROIT_JOURNAL_DIR").filter(|value| !value.is_empty());
+    set.map_or_else(|| PathBuf::from(".reproit").join("journal"), PathBuf::from)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,8 +295,7 @@ impl Writer {
             Some(id) if frame::generated_id(id) => id,
             Some(id) => {
                 if self.last_digest.0 != id {
-                    let token = self.record_key.token(id).into_owned();
-                    self.last_digest = (id.to_owned(), token);
+                    self.last_digest = (id.to_owned(), self.record_key.token(id).into_owned());
                 }
                 &self.last_digest.1
             }
@@ -700,12 +698,11 @@ pub(crate) type HowEnded<'a> = (CrashSource, Option<u64>, Option<&'a HashSet<Ope
 /// The crash captures of the unfinished operations that `admit` takes (the
 /// crash limit), with the revision and runtime of the recording process.
 /// When a fatal error names an operation, only that one is captured: it
-/// stopped the others. `assemble` makes a capture from the startup, the
-/// earlier operations, the target, and why it is incomplete.
+/// stopped the others. `id` names each capture.
 pub(crate) fn crash_captures_with(
     recovered: Recovered,
     (source, peak_bytes, reported): HowEnded<'_>,
-    assemble: &dyn Fn(Operation, Vec<Operation>, Operation, Option<String>) -> Option<Capture>,
+    id: &dyn Fn(Label) -> Option<CaptureId>,
     admit: &mut dyn FnMut(&ErrorIdentity) -> bool,
 ) -> Vec<Capture> {
     let meta = recovered.meta;
@@ -729,6 +726,13 @@ pub(crate) fn crash_captures_with(
         memory_limit_bytes: meta.memory_limit_bytes,
         peak_memory_bytes: peak_bytes,
     };
+    let revision = Revision::try_from(meta.revision).ok();
+    let settings = revision.map(|revision| RecordSettings {
+        revision,
+        runtime: meta.runtime,
+        sdk_version: meta.sdk_version,
+        fault: None,
+    });
     (candidates.into_iter())
         .filter(|item| !any_fatal || item.fatal.is_some())
         .map(|mut item| {
@@ -742,10 +746,8 @@ pub(crate) fn crash_captures_with(
             let mut target = item.operation;
             target.outcome = Outcome::undigested(500, vec![], Body::Empty, Some(error));
             let incomplete = item.incomplete.or_else(|| reason.map(str::to_owned));
-            let mut capture = assemble(startup.clone(), earlier.clone(), target, incomplete)?;
-            capture.revision = Revision::try_from(meta.revision.clone()).ok()?;
-            (capture.runtime, capture.sdk_version) =
-                (meta.runtime.clone(), meta.sdk_version.clone());
+            let parts = (startup.clone(), earlier.clone(), target, incomplete);
+            let mut capture = assemble_capture(settings.as_ref()?, id, parts)?;
             capture.crash = Some(crash.clone());
             Some(capture)
         })

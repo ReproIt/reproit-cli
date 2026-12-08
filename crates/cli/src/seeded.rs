@@ -192,6 +192,7 @@ fn one_run(
     // A pass after a stalled turn proves nothing (decision 126).
     let passed = matches!(v, Verdict::Fixed | Verdict::Same);
     let stalled = calls.stalled.filter(|_| passed);
+    let stall = |id| Comparison::new(Verdict::Diverged, format!("{STALLED} ({id})"));
     let (end, comparison) = match (incomplete.filter(|_| !decided), stalled) {
         // The end names the read where seeded replay stopped, so the output
         // can print the `--answer` command for it.
@@ -202,10 +203,7 @@ fn one_run(
                 None => (end, comparison),
             }
         }
-        (None, Some(id)) => (
-            end,
-            Comparison::new(Verdict::Diverged, format!("{STALLED} ({id})")),
-        ),
+        (None, Some(id)) => (end, stall(id)),
         (None, None) => (end, comparison),
     };
     Ok(name_first_left(capture, &calls.calls, end, comparison))
@@ -244,17 +242,13 @@ fn name_first_left(
 ) -> (ReplayEnd, Comparison) {
     let unproven = matches!(comparison.verdict, Verdict::Incomplete | Verdict::Diverged);
     let top = |id: &OperationId| app::top_operation(capture, id).clone();
-    let ended: Vec<OperationId> = match &end {
-        ReplayEnd::AfterPrefixDivergence { prefix, .. } => prefix
-            .iter()
-            .filter_map(|d| Some(top(&d.unrecorded.as_ref()?.operation)))
-            .collect(),
-        _ => Vec::new(),
-    };
-    let kept = calls
-        .iter()
-        .filter(|c| !ended.contains(&top(&c.operation_id)));
-    let calls: Vec<SeededCall> = kept.cloned().collect();
+    let ended_in = |d: &Divergence| Some(top(&d.unrecorded.as_ref()?.operation));
+    let mut ended: Vec<OperationId> = Vec::new();
+    if let ReplayEnd::AfterPrefixDivergence { prefix, .. } = &end {
+        ended.extend(prefix.iter().filter_map(ended_in));
+    }
+    let kept = |c: &&SeededCall| !ended.contains(&top(&c.operation_id));
+    let calls: Vec<SeededCall> = calls.iter().filter(kept).cloned().collect();
     let Some(left) = first_left(capture, &calls).filter(|_| unproven) else {
         return (end, comparison);
     };
@@ -472,10 +466,8 @@ impl Servers {
         let mut command = Command::new(&self.redis_command[0]);
         let output = output(command.args(&self.redis_command[1..]), script, "redis-cli")?;
         let failed = |line: &&str| line.starts_with("ERR") || line.contains("(error)");
-        match output.lines().find(failed) {
-            Some(line) => Err(CliError::Replay(format!("redis-cli: {line}"))),
-            None => Ok(()),
-        }
+        let error = |line| CliError::Replay(format!("redis-cli: {line}"));
+        output.lines().find(failed).map(error).map_or(Ok(()), Err)
     }
 
     fn alive(&self) -> Result<(), CliError> {

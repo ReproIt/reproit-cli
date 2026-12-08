@@ -101,8 +101,7 @@ pub fn remove_one(project: &Project, args: &Args) -> Result<RemoveReport, CliErr
         return Err(sink::not_found(id));
     }
     if let Some((key, bytes)) = &stored {
-        let plain = Keys::of(project).open(bytes, key)?;
-        sink::delete_capture(&store, key, &plain)?;
+        sink::delete_capture(&store, key, &Keys::of(project).open(bytes, key)?)?;
     }
     if kept {
         std::fs::remove_file(&kept_path).map_err(|e| CliError::io(kept_path.display(), &e))?;

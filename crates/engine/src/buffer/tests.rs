@@ -535,7 +535,8 @@ fn http_replayability(
         fault: None,
     };
     let id = |_| CaptureId::try_from("s-1-1".to_owned()).ok();
-    let capture = assemble_capture(&settings, id, operation("startup"), vec![], target, None);
+    let parts = (operation("startup"), vec![], target, None);
+    let capture = assemble_capture(&settings, id, parts);
     capture.unwrap().replayability
 }
 

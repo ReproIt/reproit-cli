@@ -55,7 +55,7 @@ impl Redactor {
         if !rule && known.is_empty() && !words && !pii::has_any(line.as_bytes()) {
             return None;
         }
-        let body = line.trim_end_matches(['\r', '\n']);
+        let (body, end) = line.split_at(line.trim_end_matches(['\r', '\n']).len());
         let plain = body.contains('\x1b').then(|| strip_ansi(body));
         let body = plain.as_deref().unwrap_or(body);
         // A line that is not a JSON object is one string, and stays one.
@@ -64,11 +64,8 @@ impl Redactor {
         let before = parsed.filter(Value::is_object).unwrap_or_else(text);
         let mut after = before.clone();
         self.mask_log_value(&mut after, known);
-        let masked = match after.as_str() {
-            Some(text) => text.to_owned(),
-            None => write_back(body, &before, &after),
-        };
-        let end = &line[line.trim_end_matches(['\r', '\n']).len()..];
+        let text = after.as_str();
+        let masked = text.map_or_else(|| write_back(body, &before, &after), str::to_owned);
         (masked != body).then(|| format!("{masked}{end}"))
     }
 

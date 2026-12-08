@@ -105,25 +105,23 @@ impl Redactor {
         }
         self.journaled.write().ok()?.learn(self, &secrets, from_env);
         let scrub = secrets.into_scrub(self);
-        // A Node.js name is the request line, with its query.
-        if let Record::Begin { name, .. } | Record::Input { name, .. } = &mut record {
-            *name = replace_all(name, &scrub.everywhere);
-        }
-        match (&mut record, parsed) {
-            (Record::Begin { input, .. } | Record::Input { input, .. }, Some(mut parsed)) => {
+        match &mut record {
+            Record::Begin { input, name, .. } | Record::Input { input, name, .. } => {
+                // A Node.js name is the request line, with its query.
+                *name = replace_all(name, &scrub.everywhere);
+                let mut parsed = parsed?;
                 scrub.input(&mut parsed);
                 *input = serde_json::to_value(parsed).ok()?;
             }
-            (Record::Effect { call, result, .. }, _) => scrub.effect(call, result),
-            (Record::Pending { call, .. }, _) => scrub.effect(call, &mut Value::Null),
+            Record::Effect { call, result, .. } => scrub.effect(call, result),
+            Record::Pending { call, .. } => scrub.effect(call, &mut Value::Null),
             // An end, fatal, or incomplete record: its error text can hold a
             // secret that a request carried.
             _ => {
                 let mut value = other?;
-                if let Value::Object(map) = &mut value {
-                    let fields = map.iter_mut().filter(|(key, _)| !is_recorder_key(key));
-                    fields.for_each(|(_, text)| scrub_value(text, &scrub.everywhere));
-                }
+                let fields = value.as_object_mut().into_iter().flatten();
+                let fields = fields.filter(|(key, _)| !is_recorder_key(key));
+                fields.for_each(|(_, text)| scrub_value(text, &scrub.everywhere));
                 return serde_json::to_vec(&value).ok();
             }
         }
@@ -274,6 +272,7 @@ impl Journaled {
             return false;
         };
         let sql = string_span(json, br#""sql":"#);
+        let in_sql = |at| sql.is_some_and(|(start, end)| (start..end).contains(&at));
         let covered = |span: &std::ops::Range<usize>| {
             hits.iter().any(|&(at, pattern, found)| {
                 let known = |text: &String| self.secrets.get(text).is_some_and(|k| !k.env_only);
@@ -283,12 +282,8 @@ impl Journaled {
             })
         };
         let found = pii::find(text);
-        !pii::url_coded(json)
-            && !found.is_empty()
-            && found.iter().all(|f| {
-                !sql.is_some_and(|(start, end)| (start..end).contains(&f.span.start))
-                    && covered(&f.span)
-            })
+        let substituted = |f: &pii::Found| !in_sql(f.span.start) && covered(&f.span);
+        !pii::url_coded(json) && !found.is_empty() && found.iter().all(substituted)
     }
 
     /// The rule hits in `bytes`, and true when a bare name there can be a

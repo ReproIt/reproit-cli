@@ -78,13 +78,9 @@ impl Stop {
             format!("unrecorded {kind} call in operation {operation}: {target}"),
             format!("call_key: {}", self.call_key),
         ];
-        match &self.command {
-            Some(command) => {
-                lines.push(format!("answer it: {command}"));
-                lines.push(format!("<file>: {}", self.answer));
-            }
-            None => lines.push(self.answer.clone()),
-        }
+        lines.extend(self.command.iter().map(|c| format!("answer it: {c}")));
+        let file = self.command.as_ref().map_or("", |_| "<file>: ");
+        lines.push(format!("{file}{}", self.answer));
         lines
     }
 }
@@ -248,14 +244,14 @@ pub fn fill(
 
 /// An answer that replay never asked for proves nothing, so it is refused.
 pub fn refuse_unused(answers: &[Answer]) -> Result<(), CliError> {
-    match answers.iter().find(|answer| !answer.used) {
-        Some(answer) => Err(CliError::Usage(format!(
-            "--answer {}: replay did not stop at this call. An answer fills in only the call \
-             where replay stopped",
-            answer.call_key
-        ))),
-        None => Ok(()),
-    }
+    let Some(answer) = answers.iter().find(|answer| !answer.used) else {
+        return Ok(());
+    };
+    Err(CliError::Usage(format!(
+        "--answer {}: replay did not stop at this call. An answer fills in only the call where \
+         replay stopped",
+        answer.call_key
+    )))
 }
 
 /// An answer never replaces or shadows a recorded call.
@@ -264,13 +260,13 @@ fn refuse_recorded(
     operation: Option<&OperationId>,
     call_key: &str,
 ) -> Result<(), CliError> {
-    match recorded_in(capture, operation, call_key) {
-        Some(operation) => Err(CliError::Usage(format!(
-            "--answer {call_key}: operation {operation} already has a recording of this call. An \
-             answer never replaces a recorded call"
-        ))),
-        None => Ok(()),
-    }
+    let Some(operation) = recorded_in(capture, operation, call_key) else {
+        return Ok(());
+    };
+    Err(CliError::Usage(format!(
+        "--answer {call_key}: operation {operation} already has a recording of this call. An \
+         answer never replaces a recorded call"
+    )))
 }
 
 /// The operation whose recording an answer in `at` would replace: `at`, or for

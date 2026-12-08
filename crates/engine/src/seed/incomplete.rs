@@ -21,13 +21,12 @@ impl Plan {
     pub fn incomplete(&self, schema: &Schema, calls: &[SeededCall]) -> Option<Divergence> {
         let mut places = reach::Places::default();
         let mut database = (calls.iter()).filter(|c| sql_of(&c.call, self.system).is_some());
-        let found = || {
-            database.find_map(|c| {
-                let nth = places.next(c);
-                let same = self.results.same_as_recorded(c, nth);
-                (!same).then(|| self.call_incomplete(schema, c)).flatten()
-            })
+        let call = |c: &SeededCall| {
+            let nth = places.next(c);
+            let same = self.results.same_as_recorded(c, nth);
+            (!same).then(|| self.call_incomplete(schema, c)).flatten()
         };
+        let found = || database.find_map(call);
         self.incomplete.clone().map(Divergence::text).or_else(found)
     }
 

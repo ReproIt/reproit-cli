@@ -16,7 +16,7 @@ use reproit_record::limits::{
     BOOSTED_ROUTES, FAILURE_INTERVAL, SAMPLE_BOOST, SUCCESS_BUDGET, SUCCESS_INTERVAL,
     SUCCESS_PATHS, TEXT_CHARS,
 };
-use reproit_record::{Body, CaptureId, ErrorIdentity, Input, Operation, OperationId, Outcome};
+use reproit_record::{Body, CaptureId, ErrorIdentity, Input, OperationId, Outcome};
 
 use crate::buffer::{Recorder, elapsed_us};
 
@@ -188,12 +188,6 @@ impl Sampling {
     }
 }
 
-/// An uppercase token, or `OTHER`: a token holds no personal data.
-fn method_token(method: &str) -> &str {
-    let token = (1..=16).contains(&method.len()) && method.bytes().all(|b| b.is_ascii_uppercase());
-    if token { method } else { "OTHER" }
-}
-
 impl Recorder {
     /// Whether an inbound request records in full. `name` is the route
     /// template in Rust, the method and path in Node.js. Asked once, before
@@ -223,7 +217,10 @@ impl Recorder {
         let Some(journal) = self.journal() else {
             return;
         };
-        let (method, at_us) = (method_token(method), elapsed_us());
+        // An uppercase token, or `OTHER`: a token holds no personal data.
+        let token =
+            (1..=16).contains(&method.len()) && method.bytes().all(|b| b.is_ascii_uppercase());
+        let (method, at_us) = (if token { method } else { "OTHER" }, elapsed_us());
         let input = format!(
             r#"{{"kind":"http","input":{{"method":"{method}","path":"","headers":[],"body":{{"encoding":"empty"}}}}}}"#
         );
@@ -263,17 +260,12 @@ impl Recorder {
         if !self.allow_unsampled(&name, status, error.as_ref()) {
             return None;
         }
-        let target = Operation {
-            id: id.clone(),
-            name,
-            parent: None,
-            input,
-            effects: vec![],
-            outcome: Outcome::new(status, vec![], Body::Empty, error),
-            span: None,
-        };
-        let (startup, reason) = (self.startup().1?, Some(NOT_SAMPLED.to_owned()));
-        self.submit(self.assemble(startup, vec![], target, reason)?, false)
+        let outcome = Outcome::new(status, vec![], Body::Empty, error);
+        let open = crate::journal::Open::new(name, None, Some(input));
+        let (target, _) = open.operation(id.clone(), outcome, None)?;
+        let (_, startup) = self.startup();
+        let reason = Some(NOT_SAMPLED.to_owned());
+        self.submit(self.assemble((startup?, vec![], target, reason))?, false)
     }
 
     /// Within the rate limit of its error identity. When allowed, the route

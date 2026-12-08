@@ -160,10 +160,8 @@ fn read(text: &str, mode: &Mode) -> Read {
     if !starts_json(text) {
         return Read::NotJson;
     }
-    let quotes_a_field = || match mode {
-        Mode::Rules(names) => names.iter().any(|n| text.contains(&format!("\"{n}\""))),
-        Mode::Masks | Mode::Defaults(_) | Mode::Skip => false,
-    };
+    let quoted = |n: &String| text.contains(&format!("\"{n}\""));
+    let quotes_a_field = || matches!(mode, Mode::Rules(names) if names.iter().any(quoted));
     let mut scanner = Scanner::new(text.as_bytes(), *mode, 0);
     // The scan checks the structure and the depth: a full parse checks
     // numbers, literals, and escapes.
@@ -227,8 +225,7 @@ impl<'a> Scanner<'a> {
                     Mode::Defaults(_) => !self.decoded(start..self.at).is_none_or(plain),
                     _ => false,
                 };
-                let secret = secret && matches!(self.mode, Mode::Rules(_));
-                if masked || secret {
+                if masked || (secret && matches!(self.mode, Mode::Rules(_))) {
                     self.hide(start, false)?;
                 }
                 Ok(())
@@ -379,8 +376,7 @@ impl<'a> Scanner<'a> {
     }
 
     fn space(&mut self) {
-        let rest = self.bytes.get(self.at..).unwrap_or_default();
-        self.at += rest.iter().take_while(|b| b.is_ascii_whitespace()).count();
+        self.at = shape::skip_space(self.bytes, self.at);
     }
 
     fn peek(&self) -> Option<u8> {

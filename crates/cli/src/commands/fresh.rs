@@ -134,9 +134,7 @@ pub fn fresh(
             }
         },
     );
-    if let Some(error) = failure {
-        return Err(error);
-    }
+    failure.map_or(Ok(()), Err)?;
     let operations: Vec<_> = capture.operations().collect();
     let lines = matter.iter().map(|Draw { at: (op, at), .. }| {
         let (name, effect) = (&operations[*op].name, &operations[*op].effects[*at]);

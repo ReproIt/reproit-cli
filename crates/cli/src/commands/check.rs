@@ -202,9 +202,8 @@ pub fn selected(project: &Project, ids: &[String]) -> Result<Vec<(Capture, Sourc
             let reason = format!("no kept checks in {}", project.kept_dir().display());
             return Err(CliError::Usage(reason));
         }
-        let kept = kept.into_iter();
-        let kept = kept.map(|(path, capture)| (capture, Source::Kept(path)));
-        return Ok(kept.collect());
+        let check = |(path, capture)| (capture, Source::Kept(path));
+        return Ok(kept.into_iter().map(check).collect());
     }
     ids.iter().map(|id| sink::load(project, id)).collect()
 }

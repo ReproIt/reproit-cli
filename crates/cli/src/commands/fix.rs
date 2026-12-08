@@ -146,8 +146,17 @@ fn attach_debugger(replay: &mut Replay, args: &Args) -> Result<(), CliError> {
         replay.launcher = vec!["rr".into(), "record".into()];
     } else if is_node {
         replay.program_args = vec!["--inspect=127.0.0.1:9229".into()];
+    } else if let Ok(custom) = std::env::var("REPROIT_DEBUGGER") {
+        replay.wrapper = shell_split(&custom).map_err(|e| CliError::Usage(e.to_string()))?;
     } else {
-        replay.wrapper = debugger()?;
+        // A debugger command takes the program and its arguments next.
+        let wrapper = match std::env::consts::OS {
+            "macos" => ["lldb", "--"],
+            // -o: also debug the app, which the sandbox helper starts.
+            "windows" => ["cdb", "-o"],
+            _ => ["gdb", "--args"],
+        };
+        replay.wrapper = wrapper.map(str::to_owned).to_vec();
     }
     Ok(())
 }
@@ -199,18 +208,4 @@ pub fn replay_answered(
             _ => return Ok(decided),
         }
     }
-}
-
-/// The debugger command that takes the program and its arguments next.
-fn debugger() -> Result<Vec<String>, CliError> {
-    if let Ok(custom) = std::env::var("REPROIT_DEBUGGER") {
-        return shell_split(&custom).map_err(|e| CliError::Usage(e.to_string()));
-    }
-    let wrapper = match std::env::consts::OS {
-        "macos" => ["lldb", "--"],
-        // -o: also debug the app, which the sandbox helper starts.
-        "windows" => ["cdb", "-o"],
-        _ => ["gdb", "--args"],
-    };
-    Ok(wrapper.map(str::to_owned).to_vec())
 }

@@ -21,9 +21,7 @@ use super::{
     CLEAN, LOSSY_AT, Meta, Record, Recovered, STATE_AT, areas, crash_captures_with, get_u32,
     meta_of, wrapped_of,
 };
-use crate::buffer::{
-    RecordSettings, Recorder, assemble_capture, mark_oversized, now_ms, rules_redactor,
-};
+use crate::buffer::{Recorder, mark_oversized, now_ms, rules_redactor};
 use crate::sink::seal::Opener as PrivateKey;
 
 const VERSION: u32 = 1;
@@ -274,18 +272,11 @@ pub fn open(plain: &[u8], private: &PrivateKey) -> Result<Option<Capture>, Strin
     let missing = "the sealed crash object holds no crash: its startup or its operation is \
                    damaged";
     let target = target.ok_or(missing)?;
-    let settings = RecordSettings {
-        revision: Revision::try_from(object.meta.revision.clone())?,
-        runtime: object.meta.runtime.clone(),
-        sdk_version: object.meta.sdk_version.clone(),
-        fault: None,
-    };
-    let assemble = |startup, earlier, op, incomplete| {
-        let id = |_| Some(object.id.clone());
-        assemble_capture(&settings, id, startup, earlier, op, incomplete)
-    };
+    // A revision that is not valid is an error of the object, not a missing crash.
+    Revision::try_from(object.meta.revision.clone())?;
     let how = (CrashSource::Crashed, None, None);
-    let mut captures = crash_captures_with(recovered, how, &assemble, &mut |_| true);
+    let id = |_| Some(object.id.clone());
+    let mut captures = crash_captures_with(recovered, how, &id, &mut |_| true);
     let at = (captures.iter().position(|c| c.target.id == target)).ok_or(missing)?;
     // As at a next start, it redacts again, which also fills the body digests.
     // Masking a mask changes nothing.
@@ -305,6 +296,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::buffer::RecordSettings;
     use crate::journal::seal::JournalKey;
     use crate::journal::{CrashReporter, Journal};
     use crate::sink::{SPOOL_RETRY, Store, Uploader, subject_key};

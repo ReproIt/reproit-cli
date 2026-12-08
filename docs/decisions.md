@@ -7464,3 +7464,70 @@ for each.
       warnings as errors, and 483 tests of the CLI and engine crates passed,
       0 failed. Size: core 23,099 of 23,000 (+11). The size pass that
       follows brings it under the limit.
+273. **A third size pass brings core to 22,903 lines.** At `d394e0b` core
+    was 23,099 lines of 23,000, and two pending branches add about 50
+    more. The goal was 22,900 or less on this branch, and then 22,940 or
+    less after the merge of `trial-20-blockers` at `ff22dea` (decision
+    269, core 23,098 there). Four parallel passes, one for each area,
+    looked for local cuts with no change in behavior. Three more passes
+    then looked for structural cuts. No mask rule, pattern, word, or case
+    went away (decision 247), and no work was added to the masking hot
+    path (decision 262).
+    - **CLI replay and answers, 22 lines.** `answer.rs`, `seeded.rs`, and
+      `app.rs` use let-else, named closures, and `extend` where rustfmt
+      had expanded matches and chains. `after_prefix` builds the end after
+      prefix divergences for strict and seeded replay. `drive_seeded`
+      decides its end in one match, with the same order: a recording end,
+      then an outcome, then an error.
+    - **CLI commands, 51 lines.** Single-use helpers moved into their one
+      caller with their comments: the file reads text of `coverage`, the
+      debugger of `fix`, the secret check of `keep::finish`, the edits of
+      `port`, and `typed_no_card`. The card check of a kept check reads
+      the typed values above a leaf only for a card. `mcp fix` builds its
+      `Args` only for a replay. `minimize` reads the body with
+      `Input::http_mut`. `keep::strip` uses `Map::retain`, which keeps
+      the key order. `coverage`, `fresh`, `check`, `port`, and
+      `rust_edits` use `matches!`, `map_or`, and named closures.
+    - **Engine, 90 lines.** Crash captures take a capture ID function, and
+      `crash_captures_with` builds the settings of the recording process
+      itself. The sealed crash path no longer builds settings that were
+      then overwritten, and a bad revision still gives the same error.
+      `capture`, `assemble`, and `assemble_capture` take one
+      `CaptureParts` tuple, and the native SDK calls it so.
+      `Recorder::uploaded` went away for `uploader().uploaded()`.
+      `replayability`, `env_elsewhere`, and `method_token` moved into
+      their one caller. `seed/keys` looks up the table once in `held`.
+      `end_unsampled` builds its target with `journal::Open`. The
+      `InFlight` alias went away. `check_spool` is one `if let`. `seed`,
+      `seed/*`, `sink/*`, `buffer`, and `journal` have chains that rustfmt
+      had expanded, written with a `let` or a named closure.
+    - **Redaction and record, 49 lines.** `Scrub::capture` scrubs all
+      operations and the expected outcome. `mask_effect` is one
+      `if let`. The HTTP result helpers read `/ok/...` with `pointer_mut`.
+      `json_text` uses `shape::skip_space`. `Pass::into_scrub` and a
+      one-use constant went away. `journal::rewrite` replaces the name in
+      the one match of the record. The record crate uses `matches!` and
+      `map_or` in `answer.rs` and `config.rs`.
+    - **Not cut.** Parameters renamed only so that a signature fits on one
+      line (`Divergence::at`, `holds_card`, `changes`, `with_groups`).
+      Taken back after review. A sandbox command returned as a list of
+      arguments: it saved 1 line and changed an API that Windows builds.
+      A write in a match guard of the seeded relay. `then` with
+      `unwrap_or` in place of an `if`, forms that only get past
+      `field_reassign_with_default`, and shared read or write helpers that
+      change an error text or add lines. `record_texts`, `to_hex`,
+      `Journal::view`, and `Uploader::spooled` stay out of test code:
+      the SDK tests and the native SDK use them. A dead code scan found no
+      unused item in core.
+    - **Merge.** Where `ff22dea` and this pass cut the same lines, the
+      merge keeps one of the two equal forms. The merge added 16 lines: the
+      code of decision 269, less those of its cuts that this pass had not
+      made already.
+    - **Result.** The cuts sum to 212 lines. Core went from 23,099 to
+      22,903 of 23,000, which is 195 below `ff22dea` and 37 below the
+      22,940 that the next two branches need.
+    - **Checks** (Linux, the DGX, on the final source): fmt, clippy of the
+      workspace with warnings as errors, `cargo test --workspace` (643
+      passed, 0 failed, 16 ignored in 37 test binaries), and the sdk-ts
+      suite (npm ci, the native build, lint, typecheck, and 152 tests
+      passed, 0 failed).

@@ -54,9 +54,8 @@ impl S3Store {
         let params = params.region(&self.region).name("s3").settings(settings);
         let params = params.time(SystemTime::now()).build();
         let params = params.map_err(|e| e.to_string())?;
-        let signable = SignableBody::Bytes(body);
-        let signable =
-            SignableRequest::new(method.as_str(), url, headers.iter().copied(), signable);
+        let (pairs, signable) = (headers.iter().copied(), SignableBody::Bytes(body));
+        let signable = SignableRequest::new(method.as_str(), url, pairs, signable);
         let signed = sign(signable.map_err(|e| e.to_string())?, &params.into());
         let (instructions, _) = signed.map_err(|e| e.to_string())?.into_parts();
         let request = http::client()?.request(method.clone(), url);

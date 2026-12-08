@@ -11,7 +11,7 @@
 //! result is computed, so they take none.
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::body::Body;
 use crate::effect::{Call, EffectKind, System};
@@ -41,14 +41,14 @@ struct HttpResponse {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rows {
-    rows: Vec<serde_json::Map<String, Value>>,
+    rows: Vec<Map<String, Value>>,
 }
 
 /// The documents that a MongoDB read returns, each with its `_id`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Documents {
-    documents: Vec<serde_json::Map<String, Value>>,
+    documents: Vec<Map<String, Value>>,
 }
 
 #[derive(Deserialize)]
@@ -70,8 +70,7 @@ pub fn check(call: &Call, result: &Value) -> Result<(), String> {
         (EffectKind::Http, Stored::Ok(value)) => http_fits(&value),
         (EffectKind::Env, Stored::Ok(value)) => EnvValue::deserialize(&value).is_ok(),
         (EffectKind::Database, Stored::Ok(value)) if is_mongodb(call) => {
-            let id =
-                |d: &serde_json::Map<String, Value>| d.get("_id").is_some_and(|v| !v.is_null());
+            let id = |d: &Map<String, Value>| d.get("_id").is_some_and(|v| !v.is_null());
             Documents::deserialize(&value)
                 .is_ok_and(|d| !d.documents.is_empty() && d.documents.iter().all(id))
         }
@@ -91,8 +90,7 @@ pub fn check(call: &Call, result: &Value) -> Result<(), String> {
 }
 
 fn is_mongodb(call: &Call) -> bool {
-    call.statement()
-        .is_some_and(|(system, ..)| system == System::Mongodb)
+    matches!(call.statement(), Some((System::Mongodb, ..)))
 }
 
 fn http_fits(value: &Value) -> bool {

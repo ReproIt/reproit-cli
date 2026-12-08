@@ -30,11 +30,7 @@ pub fn shrink(
         reproduces(&with_prefix(capture, &indices, subset))
     });
     let mut smaller = with_prefix(capture, &indices, &kept_indices);
-    if let Input::Http {
-        body: Body::Json { value },
-        ..
-    } = &smaller.target.input
-    {
+    if let Some((_, _, Body::Json { value })) = smaller.target.input.http_mut() {
         let original = value.clone();
         let fields = removable_fields(&original);
         let kept_fields = ddmin(&fields, budget, &mut |subset| {

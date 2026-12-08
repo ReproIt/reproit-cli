@@ -4,7 +4,6 @@
 //! in flight at its tick. So most calls never get one, and none is
 //! redacted twice.
 
-use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
 use reproit_record::{Call, EffectKind, OperationId};
@@ -14,8 +13,6 @@ use crate::journal;
 
 /// Calls in flight at most. A call beyond it gets no pending record.
 const IN_FLIGHT_CALLS: usize = 4096;
-
-pub(crate) type InFlight = HashMap<u64, Started>;
 
 pub(crate) struct Started {
     operation: OperationId,
