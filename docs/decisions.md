@@ -9521,3 +9521,44 @@ for each.
     end with `BLOCKERS: 0`. All three verdicts are "adopt with
     conditions". Round 1 is the first clean round, so the loop ends and
     the release checks run. The concerns go to the backlog in `design.md`.
+
+323. **Release loop v3: the release checks pass.** The checks ran from
+    12:32 to 14:15. The published build is `6d503788b32b`, version
+    `0.1.0-dev.20261208215231`, on npm (Verdaccio) and in the cargo
+    registry (Kellnr) on the DGX.
+    - **Size pass** (`0d54090`, no change in behavior). The inline tests of
+      `matcher.rs`, `compare.rs`, `keep.rs`, and `init.rs` moved to
+      `tests.rs` files, so each file has 1,000 lines or fewer. The seed
+      MongoDB group went from 1,125 to 1,099 of its 1,000 lines. Core is
+      24,932 of 25,000 after the fixes below. Below the core limit, size
+      does not stop the loop, so the MongoDB group stays in the backlog.
+    - **Linux** (the DGX, `9a93194`): all workspace tests pass, and the
+      Node.js tests pass 178 of 178.
+    - **macOS** (`9a93194`): all workspace tests pass. Six Node.js tests
+      failed: they compared the `/var` path of a temporary folder with
+      the `/private/var` path that the CLI and `require` print.
+      `9a272ef` gives the tests the real path. On `6d50378` the Node.js
+      tests pass 178 of 178.
+    - **Windows** (E:\agent-work): the first run ran out of memory while
+      it compiled, so the runs use 3 build jobs and a TEMP folder on E:.
+      Three tests failed. `61bb29b` fixes them. A recorded out-of-memory
+      crash now also matches the Windows out-of-memory status
+      `0xC0000017` (a product fault). One test took the first file of a
+      folder, which has a different order on NTFS, and one test did not
+      wait for an upload from the spool. Then all workspace tests pass on
+      `de041c7`. Four Node.js tests failed, because a test wrote a
+      Windows path with backslashes into `reproit.toml`. `4be38b3` writes
+      forward slashes. On `6d50378` the Node.js tests pass 118, fail 0,
+      and skip 43 that need Unix.
+    - **crash.sh** (the Mac): `todo-axum` passes 6 of 6. `todo-express`
+      failed twice at `/crash/memory` with `different_failure`. The
+      memory thread sent SIGKILL to its own process and then called
+      `abort()`, and the abort sometimes came first (5 of 20 replays).
+      `67eaa1e` waits for the signal after a kill that succeeds, with a
+      regression test. On `6d50378` `todo-express` passes 6 of 6.
+    - **p99 gate** (the Mac, `b44e28a`, `todo-axum`, 30 rounds): record
+      adds 2.8% (159 us) to the median p99, target 5%. It ran on the Mac
+      because the gate's services start behind the edge proxy, which only
+      the Mac has. strix and the DGX have no edge proxy.
+    - The stranger check is not run again: no change after `b08ed5cf298a`
+      touched an install or quickstart step.
