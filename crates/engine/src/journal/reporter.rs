@@ -24,21 +24,40 @@ pub struct Ended {
     pub queued: usize,
     /// Unfinished operations that the crash limit held back.
     pub limited: usize,
+    /// Unfinished operations that the ended process already gave a
+    /// `memory_pressure` capture, as before an out-of-memory kill. They were
+    /// in flight, so the line must not say that none was (decision 315).
+    pub reported: usize,
 }
 
 impl Ended {
     /// The one log line of a crash. Every crash gives a line, also with no
     /// capture, so a crash is never silent (trial 12).
     pub fn summary(&self) -> String {
-        let captures = |n: usize| format!("{n} crash capture{}", if n == 1 { "" } else { "s" });
+        let plural = |n: usize| if n == 1 { "" } else { "s" };
+        let captures = |n: usize| format!("{n} crash capture{}", plural(n));
         let held = |n: usize| {
             format!("{n} held back by the crash limit (one capture per crash group per minute)")
         };
-        match (self.queued, self.limited) {
-            (0, 0) => "no operation was in flight, so there is no crash capture".to_owned(),
-            (0, limited) => format!("no crash capture: {}", held(limited)),
-            (queued, 0) => captures(queued),
-            (queued, limited) => format!("{}, {}", captures(queued), held(limited)),
+        let reported = |n: usize| {
+            format!(
+                "{n} operation{} in flight already had a memory_pressure capture before the end",
+                plural(n)
+            )
+        };
+        let mut parts = Vec::new();
+        if self.limited > 0 {
+            parts.push(held(self.limited));
+        }
+        if self.reported > 0 {
+            parts.push(reported(self.reported));
+        }
+        match (self.queued, parts.is_empty()) {
+            (0, true) => "no operation was in flight, so there is no crash capture".to_owned(),
+            (0, false) if self.reported == 0 => format!("no crash capture: {}", parts.join(", ")),
+            (0, false) => format!("no new crash capture: {}", parts.join(", ")),
+            (queued, true) => captures(queued),
+            (queued, false) => format!("{}, {}", captures(queued), parts.join(", ")),
         }
     }
 }
@@ -74,10 +93,12 @@ impl<R: Borrow<Recorder>> CrashReporter<R> {
     pub fn report_ended(&self) -> Ended {
         let (mut ended, recorder) = (Ended::default(), self.recorder.borrow());
         let mut sealed_away = |bytes: &[u8]| {
-            let Some(objects) = super::sealed_crash::objects(bytes, recorder) else {
+            let Some(found) = super::sealed_crash::found(bytes, recorder) else {
                 return false;
             };
+            let objects = found.objects;
             ended.journals += 1;
+            ended.reported += found.reported;
             // A sealed route is one group. A refused journal is still deleted.
             if objects.is_empty() {
                 return true;
@@ -97,6 +118,7 @@ impl<R: Borrow<Recorder>> CrashReporter<R> {
         // A pressure report of the ended process left a mark in its journal.
         for (_, recovered) in found {
             ended.journals += usize::from(!recovered.clean);
+            ended.reported += recovered.reported;
             let how = (CrashSource::Crashed, None, None);
             let captures = self.captures(recovered, how, &mut ended.limited);
             ended.queued += recorder.submit_all(captures, false);

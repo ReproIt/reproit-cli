@@ -447,6 +447,7 @@ fn a_crash_loop_gives_one_capture_per_group_per_interval() {
         journals: 1,
         queued,
         limited,
+        reported: 0,
     };
     crash(ended(2, 1));
     crash(ended(0, 3));
@@ -470,6 +471,7 @@ fn an_idle_crash_is_counted_with_no_capture() {
         journals: 1,
         queued: 0,
         limited: 0,
+        reported: 0,
     };
     assert_eq!(ended, idle);
     let none = "no operation was in flight, so there is no crash capture";
@@ -478,6 +480,7 @@ fn an_idle_crash_is_counted_with_no_capture() {
         journals: 1,
         queued: 1,
         limited: 15,
+        reported: 0,
     };
     let held = "15 held back by the crash limit (one capture per crash group per minute)";
     assert_eq!(both.summary(), format!("1 crash capture, {held}"));
@@ -621,6 +624,65 @@ fn a_kill_after_the_pressure_mark_still_reports_the_operation() {
         capture.target.outcome.error.unwrap().error_type,
         "memory_pressure"
     );
+}
+
+/// Trial 44: an out-of-memory kill of a container with a 160 MiB limit,
+/// with a request in flight. The pressure watch gave the request a
+/// `memory_pressure` capture and marked it, then the kernel killed the app.
+/// The next start ran with no limit, so it would make a journal of another
+/// size. It said that no operation was in flight, and the trial took the
+/// OOM kill as lost. It counts the marked operation, with the key of the
+/// killed process and without it (decision 315).
+#[test]
+fn a_kill_after_a_pressure_report_says_the_operation_was_captured() {
+    use crate::buffer::capture_rules;
+    let limit = Some(160 << 20);
+    let bytes = size_for(limit, capture_rules().journal_mib);
+    assert_ne!(bytes, size_for(None, capture_rules().journal_mib));
+    let killed_journal = |journals: &Path, store: &Path| {
+        let mut killed = recorder(store);
+        let meta = Meta {
+            memory_limit_bytes: limit,
+            ..meta()
+        };
+        killed.journal_spec = Some((journals.to_path_buf(), meta, bytes, key()));
+        killed.open_journal(None);
+        killed.begin(id("startup"), "startup".into(), None, Input::Startup {});
+        killed.end(&id("startup"), Outcome::new(200, vec![], Body::Empty, None));
+        let input = http_input("POST", "/customers", Value::Null);
+        killed.begin(id("h1"), "POST /customers".into(), None, input);
+        let memory = Memory {
+            limit_bytes: limit,
+            peak_bytes: Some(150 << 20),
+        };
+        let mut reporter = CrashReporter::new(journals.to_path_buf(), &killed, Some(key()));
+        assert_eq!(reporter.report_pressure(memory), 1);
+        killed.uploader().drain(std::time::Duration::from_secs(5));
+    };
+    let reported = Ended {
+        journals: 1,
+        queued: 0,
+        limited: 0,
+        reported: 1,
+    };
+    // With the key of the killed process, as in tests, and with a key that
+    // does not open the journal, as in production.
+    let other = JournalKey::random().unwrap();
+    for next_key in [key(), other] {
+        let dir = tempfile::tempdir().unwrap();
+        let (journals, store) = (dir.path().join("journal"), dir.path().join("r"));
+        killed_journal(&journals, &store);
+        let next = CrashReporter::new(journals, recorder(&store), Some(next_key));
+        let ended = next.report_ended();
+        assert_eq!(ended, reported);
+        let line = ended.summary();
+        assert!(!line.contains("no operation was in flight"), "{line}");
+        let said = "no new crash capture: 1 operation in flight already had a memory_pressure \
+                    capture before the end";
+        assert_eq!(line, said);
+        let captures = std::fs::read_dir(store.join("sink/captures")).unwrap();
+        assert_eq!(captures.count(), 1, "the memory_pressure capture");
+    }
 }
 
 /// Trial 20: a query that waited on a locked table when the process was

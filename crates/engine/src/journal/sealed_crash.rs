@@ -156,23 +156,40 @@ impl<'a> Walk<'a> {
 /// The sealed crash objects of an ended journal that no key here opens, with
 /// their store keys. `None` when the journal holds no sealed record key
 /// (`[sink] public_key` was not set): then nothing can open it.
+#[cfg(test)]
 pub(crate) fn objects(bytes: &[u8], recorder: &Recorder) -> Option<Vec<(String, Vec<u8>)>> {
+    found(bytes, recorder).map(|found| found.objects)
+}
+
+/// What an ended journal that no key here opens holds.
+pub(crate) struct Found {
+    pub objects: Vec<(String, Vec<u8>)>,
+    /// Operations in flight at the end that the process already reported for
+    /// memory pressure (decision 315).
+    pub reported: usize,
+}
+
+/// `objects`, and the count of operations with a pressure mark.
+pub(crate) fn found(bytes: &[u8], recorder: &Recorder) -> Option<Found> {
     let meta = meta_of(bytes).ok()?;
     let wrapped = wrapped_of(bytes)?;
+    let none = Found {
+        objects: Vec::new(),
+        reported: 0,
+    };
     if get_u32(bytes, STATE_AT) == CLEAN {
-        return Some(Vec::new());
+        return Some(none);
     }
     let walk = Walk::of(bytes);
     let Some(startup) = &walk.startup else {
-        return Some(Vec::new());
+        return Some(none);
     };
     // As `crash_captures_with`: no task, and only the operations that a
     // fatal error names when there is one.
-    let mut targets: Vec<_> = (walk.order.iter())
+    let (reported, mut targets): (Vec<_>, Vec<_>) = (walk.order.iter())
         .filter(|token| !frame::is_task(token))
         .filter_map(|token| Some((*token, walk.open.get(token)?)))
-        .filter(|(_, op)| !op.pressure)
-        .collect();
+        .partition(|(_, op)| op.pressure);
     let any_fatal = targets.iter().any(|(_, op)| op.fatal);
     targets.retain(|(_, op)| !any_fatal || op.fatal);
     let lossy = get_u32(bytes, LOSSY_AT) != 0;
@@ -194,7 +211,10 @@ pub(crate) fn objects(bytes: &[u8], recorder: &Recorder) -> Option<Vec<(String, 
         (json.len() <= CAPTURE_BYTES).then(|| (format!("captures/{}.json", object.id), json))
     };
     let objects = targets.into_iter().take(UPLOAD_CAPTURES).filter_map(object);
-    Some(objects.collect())
+    Some(Found {
+        objects: objects.collect(),
+        reported: reported.len(),
+    })
 }
 
 /// The records of the startup, the target, and the newest ended operations

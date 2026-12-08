@@ -1016,6 +1016,11 @@ systemd or Docker.
   and the peak, once for each episode. It writes each capture to the spool
   first, then marks the operation in the journal. A kill between the two
   steps can give the operation twice, but never loses it.
+- The next start counts each marked operation that was in flight at the
+  end. It gives no second capture for it, and its line says
+  `no new crash capture: 1 operation in flight already had a
+  memory_pressure capture before the end`. The line never says that no
+  operation was in flight when one was (decision 315).
 - Before it reads the journal for a pressure report, the watch drains the
   Node.js staging buffer on its own thread, so the report holds the records
   of the current event loop turn, also when the JavaScript thread is busy

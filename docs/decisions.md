@@ -9266,3 +9266,32 @@ for each.
       test registry and the app's other npm packages come from the public
       registry, because trial 40 stopped on that question.
     - Trials 42 (Fastify), 43 (Axum), and 44 (Express) run on this build.
+
+315. **An out-of-memory kill after a pressure report is not "no operation
+    in flight".** Trial 44 killed an Express app three times for memory
+    with a POST in flight. Each next start printed "no operation was in
+    flight, so there is no crash capture", and the trial took the OOM
+    crash as lost.
+    - The capture was not lost. The pressure watch reported the request at
+      90% of the limit as a `memory_pressure` capture, wrote it to the
+      sink or the spool, and marked the operation in the journal. Then
+      the kernel killed the app. The trial's MinIO holds an `f-` capture
+      at 15:36:57, three seconds before the kill at 15:37:00. A repeat on
+      the DGX at 160 MiB and 512 MiB gives the same capture of
+      `POST /customers` with source `memory_pressure`.
+    - The fault was the model of the next start. The reader dropped a
+      marked operation as if it never ran, with the key and in the
+      sealed crash walk, so `Ended` had no count for it, and the summary
+      took zero captures to mean zero operations.
+    - The reader now counts the marked operations that were in flight
+      (`Recovered::reported`, `sealed_crash::Found::reported`), and
+      `Ended::reported` carries the count. The line says how many
+      operations already had a `memory_pressure` capture. "No operation
+      was in flight" now means that.
+    - The journal size is not a cause. Each process has its own journal
+      file, and a reader takes the size from the file, so a next start
+      under another memory limit reads the old journal in full. The
+      regression test writes a journal for a 160 MiB limit and reads it
+      in a process that would choose 256 MiB.
+    - Starting the app with `node -e` and a dynamic import changes
+      nothing: the repeat used that command.
