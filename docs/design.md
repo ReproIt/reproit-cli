@@ -441,7 +441,7 @@ Operation
 Effect                          // a call: its start and its end
   seq, call, call_key           // the start
   end: result { result }        // production gave the result
-     | missing { waited_ms }    // the process ended while the call waited
+     | missing { waited_ms }    // the process ended, or the caller cancelled, while the call waited
      | answer { result }        // filled by --answer, not recorded
   at_us                         // completion time, for seeded order
 
@@ -956,6 +956,12 @@ systemd or Docker.
 - A call with a pending record and no effect record becomes an effect with
   a `missing` end and `waited_ms`: the time from its start to the last
   alive time of the process. Such a capture is not `incomplete` (decision 240).
+- A request that its caller drops before its end (a client that
+  disconnects, a timeout around the handler) ends as `cancelled` with
+  status 499 (decision 303). With a call that waited then, it is a failure
+  capture: the calls that the drop ended are effects with a `missing` end,
+  in their places, and replay ends at them as at a crash. With none, it
+  ends with no capture. A cancelled operation is never a prefix operation.
 - A call that ends with no result (a cleared timer, a failed pool wait, a
   call that the app dropped) gets a `settled` record. It ends the pending
   record and adds no effect, as in a capture of the live process. An effect
@@ -1323,11 +1329,22 @@ None needs privileges. If the sandbox cannot start, the command fails.
   the longest `waited_ms` of the target plus 1 s from the start of the
   target. An app that still waits then reached the crash, so it gives
   `still_fails`. `fix` then names the next step: a fix bounds the wait (a
-  timeout on the call), and its `hint` is `reproit keep <id> --expect
-  <status>` with the flags of the run (decision 282). An app that answers in
+  timeout on the call or on the database server), and its `hint` is
+  `reproit keep <id> --expect <status>` with the flags of the run
+  (decisions 282 and 303). An app that answers in
   time, for example with a new timeout, is compared as usual. A new timer of the target fires when its
   delay is under the time to the crash that its earlier new timers have not
   spent, so a timeout fires and a retry loop ends.
+- A database answers at its deadline (decision 303). Each SDK follows the
+  deadlines of each session: `statement_timeout` and `lock_timeout` of
+  Postgres (the `pg` config and `options`, `SET`, `SET LOCAL`, `RESET`),
+  and `innodb_lock_wait_timeout`, `lock_wait_timeout`, and
+  `max_execution_time` of MySQL (`SET`, and the `MAX_EXECUTION_TIME` hint).
+  A statement with a `missing` end ends at the first deadline that applies
+  to it, after that real time, with the error of the server in the shape
+  of the driver: `57014`, `55P03`, MySQL `1205` or `3024`. A server
+  default is no deadline here: a recorded wait under it ends at the crash
+  first, and a wait past it shows that it did not hold.
 - A hook ends a pending call with the client's own timeout and error, as
   the driver does: `pg` `query_timeout`, `mysql2` `timeout`, ioredis
   `commandTimeout`, the node-redis command `timeout`, the Rust `redis`
@@ -1602,6 +1619,12 @@ temporary database that holds the recorded state.
   CLI holds each call of the target that was pending at the crash. The call
   then waits as in production, and a timeout of a fix ends it. After the
   wait of strict replay the run ends as the recorded crash.
+  - A SQL statement of the target with a `missing` end is not sent to the
+    seeded server (decision 303). `REPROIT_SEEDED_HELD` names it, and the
+    SDK ends it at the deadline of its session, as in strict replay. So the
+    deadline that a fix sets holds whatever lock the statement waited for,
+    also a row lock that the hold below does not make. The holds below
+    still hold a statement that the fix changed.
   - Postgres: a session of its own locks each table that the statement
     names, `ACCESS EXCLUSIVE` for a read and `EXCLUSIVE` for a write, so
     reads of the table pass. A lock or statement timeout ends the wait.

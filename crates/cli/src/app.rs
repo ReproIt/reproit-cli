@@ -11,6 +11,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use reproit_engine::compare::{Comparison, ReplayEnd, compare};
+use reproit_engine::deadline::{ENV_SEEDED_HELD, Held};
 use reproit_engine::matcher::Matcher;
 use reproit_engine::serve::{
     ControlChannel, Divergence, ENV_MODE, ENV_SOCKET, ENV_TOKEN, Ran, ReplayServer, ServeError,
@@ -110,6 +111,9 @@ impl Replay<'_> {
         let seeded_env = seeding.as_mut().map(|seeding| seeding.prepare(dir.path()));
         let mut seeded_env = seeded_env.unwrap_or(Ok(vec![])).map_err(CliError::Replay)?;
         seeded_env.extend(crash::replay_env(capture.crash.as_ref()));
+        let held = Held::of(capture).filter(|_| seeding.is_some());
+        let held = held.map(|held| serde_json::to_string(&held).unwrap_or_default());
+        seeded_env.extend(held.map(|held| (ENV_SEEDED_HELD, held)));
         let mut child = self.start(dir.path(), &token, &seeded_env)?;
         let log = &dir.path().join("app.log");
         let day = Duration::from_hours(24);
@@ -241,9 +245,14 @@ fn pending_wait(capture: &Capture) -> Option<Duration> {
 /// Replay of a crash target reached the point where its recording ends, where
 /// the crash came (decision 279). Either the app made a call past the last
 /// recorded effect (decision 266), or after the recorded wait it still
-/// `waits` for a call with no end (decision 240).
+/// `waits` for a call with no end (decision 240). A cancelled target ends at
+/// its wait too (decision 303).
 fn at_crash(server: &ReplayServer, capture: &Capture, waits: bool) -> Option<ReplayEnd> {
-    capture.crash.as_ref()?;
+    if capture.crash.is_none() {
+        let wait = pending_wait(capture).filter(|_| waits && capture.cancelled())?;
+        let detail = format!("after {wait:?} the app still waited for a call with no end");
+        return Some(ReplayEnd::AtCrash(detail));
+    }
     if let Some(at) = server.recording_end() {
         return Some(ReplayEnd::AtCrash(format!(
             "the recording ends before {at}"

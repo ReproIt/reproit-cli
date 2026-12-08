@@ -17,6 +17,7 @@ use reproit_record::limits::{
     CAPTURE_WAIT, CHILD_OPERATIONS, EFFECTS_PER_OPERATION, EXPIRED_CAPTURES, FRAME_BYTES,
     PREFIX_BYTES, PREFIX_OPERATIONS, RETENTION_DAYS,
 };
+use reproit_record::outcome::{CANCELLED, CANCELLED_STATUS};
 use reproit_record::{
     Body, Call, Capture, CaptureId, Effect, EffectKind, ErrorIdentity, Input, Label, Operation,
     OperationId, OperationKind, Outcome, Replayability, Revision, encode_capture,
@@ -53,7 +54,7 @@ pub struct Recorder {
     redactor: Redactor,
     pub(crate) sampler: Mutex<Sampler>,
     pub(crate) sampling: Sampling,
-    state: Mutex<State>,
+    pub(crate) state: Mutex<State>,
     uploader: Uploader,
     pub(crate) journal: OnceLock<Journal>,
     /// Where and how `open_journal` creates the journal, and its key.
@@ -71,8 +72,8 @@ pub struct Recorder {
 }
 
 #[derive(Default)]
-struct State {
-    open: HashMap<OperationId, Open>,
+pub(crate) struct State {
+    pub(crate) open: HashMap<OperationId, Open>,
     startup: Option<Operation>,
     ring: Ring,
     pending: Vec<Pending>,
@@ -374,6 +375,10 @@ impl Recorder {
     /// returns no ID.
     pub fn end(&self, id: &OperationId, outcome: Outcome) -> Option<CaptureId> {
         self.inject(Fault::End);
+        let cancelled = outcome
+            .error
+            .as_ref()
+            .is_some_and(|e| e.error_type == CANCELLED);
         let ended_us = elapsed_us();
         self.journal_write(|| JournalRecord::End {
             id: id.clone(),
@@ -414,7 +419,11 @@ impl Recorder {
                     deadline: Instant::now() + CAPTURE_WAIT,
                 }
             });
-            state.ring.push(operation);
+            // A cancelled operation stopped where no replay can stop it as
+            // a prefix (decision 303).
+            if !cancelled {
+                state.ring.push(operation);
+            }
             let later = target.take_if(|p| !p.waiting.is_empty());
             state.pending.extend(later);
             (target, settled)
@@ -423,6 +432,34 @@ impl Recorder {
             self.assemble_pending(capture);
         }
         self.assemble_pending(target?)
+    }
+
+    /// The caller dropped the operation before its end, as a client that
+    /// disconnects or a timeout around the handler (decision 303). With a
+    /// call that waited then, the operation fails as `cancelled` and holds
+    /// the calls that the drop ended as calls with no end, so replay waits
+    /// at them. With none, it ends with no capture.
+    pub fn cancel(&self, id: &OperationId, error: ErrorIdentity) -> Option<CaptureId> {
+        let waited = {
+            let mut state = self.state.lock().ok()?;
+            let open = state.open.get_mut(id)?;
+            open.keep_dropped();
+            open.effects.iter().any(|e| e.waited_ms().is_some())
+        };
+        if !waited {
+            self.journal_write(|| JournalRecord::End {
+                id: id.clone(),
+                status: CANCELLED_STATUS,
+                error: Some(error.clone()),
+                at_us: Some(elapsed_us()),
+            });
+            self.state.lock().ok()?.open.remove(id);
+            return None;
+        }
+        self.end(
+            id,
+            Outcome::new(CANCELLED_STATUS, vec![], Body::Empty, Some(error)),
+        )
     }
 
     /// Starts the thread that ends a capture's wait at its deadline, so a

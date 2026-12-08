@@ -227,7 +227,12 @@ pub fn finish(
     shrink: Shrink,
     is_new: bool,
 ) -> Result<(Capture, PathBuf), CliError> {
-    let mut budget = MINIMIZER_REPLAYS;
+    // Each replay of a check that still waits lasts the whole recorded wait,
+    // and the minimizer would run up to 256 of them (trial 31). Such a check
+    // is kept as it is: no shrink, and no search for the random values that
+    // its verdict needs (decision 303).
+    let waits = holds == Verdict::StillFails && capture.pending_wait_ms().is_some();
+    let mut budget = if waits { 0 } else { MINIMIZER_REPLAYS };
     // A strict check must stay strict: seeded replay proves less.
     let mut verdict_of = |c: &Capture| {
         if seeded {
@@ -245,7 +250,7 @@ pub fn finish(
     let draws = fresh::draws(&capture, app::fill_random)?;
     let mut capture = fresh::fresh(&capture, &draws, holds, &mut budget, &mut verdict_of)?;
     // The minimizer replays strictly, so it cannot shrink a seeded check.
-    if shrink == Shrink::Yes && !seeded {
+    if shrink == Shrink::Yes && !seeded && !waits {
         let smaller = minimize::shrink(replay, &capture, holds, &mut budget)?;
         let masked = fresh::mask_orphans(&smaller, &capture)?;
         let masked_holds = verdict_of(&masked)? == holds;

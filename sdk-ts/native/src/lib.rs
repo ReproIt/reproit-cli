@@ -25,6 +25,7 @@ use napi::bindgen_prelude::{AsyncTask, Buffer, Object, ToNapiValue};
 use napi::{Env, Error, Result, Task};
 use napi_derive::napi;
 use reproit_engine::buffer::{Recorder, required_failure};
+use reproit_engine::deadline::{ENV_SEEDED_HELD, Held, Session};
 use reproit_engine::redact::crypto_digest as engine_crypto_digest;
 use reproit_engine::serve::{
     ControlClient, ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayClient, ReplayError,
@@ -32,7 +33,7 @@ use reproit_engine::serve::{
 use reproit_record::limits::{
     BODY_BYTES, CAPTURE_WAIT, EFFECTS_PER_OPERATION, PREFIX_BYTES, PREFIX_OPERATIONS, UPLOAD_DRAIN,
 };
-use reproit_record::{Body, Call, Effect, ErrorIdentity, Operation, OperationId, Outcome};
+use reproit_record::{Body, Call, Effect, ErrorIdentity, Operation, OperationId, Outcome, System};
 use serde_json::{Value, json};
 
 #[cfg(unix)]
@@ -410,6 +411,48 @@ pub fn call_summary(call_json: String) -> Result<String> {
 pub fn runs_seeded(call_json: String) -> Result<bool> {
     let call: Call = parse("call", &call_json)?;
     Ok(call.runs_seeded())
+}
+
+/// The deadlines of a session after `sql` ran on it, as JSON (decision 303).
+/// `system` is `postgres` or `mysql`.
+#[napi]
+pub fn session_after(system: String, sql: String, session_json: String) -> Result<String> {
+    let system: System = parse("system", &format!("{system:?}"))?;
+    let mut session: Session = parse("session", &session_json)?;
+    session.after(system, &sql);
+    serde_json::to_string(&session).map_err(|e| failure(e.to_string()))
+}
+
+/// The first deadline of a session that ends `sql` when it waits, as the
+/// JSON of `Expired`, or null.
+#[napi]
+pub fn session_deadline(
+    system: String,
+    sql: String,
+    session_json: String,
+) -> Result<Option<String>> {
+    let system: System = parse("system", &format!("{system:?}"))?;
+    let session: Session = parse("session", &session_json)?;
+    let expired = session.deadline(system, &sql);
+    expired
+        .map(|e| serde_json::to_string(&e).map_err(|e| failure(e.to_string())))
+        .transpose()
+}
+
+/// Seeded replay: true for a statement of the target with no end in the
+/// recording. The SDK holds it until its deadline (decision 303).
+#[napi]
+pub fn holds_statement(operation: String, call_json: String) -> Result<bool> {
+    static HELD: OnceLock<Option<Held>> = OnceLock::new();
+    let held = HELD.get_or_init(|| {
+        let text = std::env::var(ENV_SEEDED_HELD).ok()?;
+        serde_json::from_str(&text).ok()
+    });
+    let Some(held) = held else {
+        return Ok(false);
+    };
+    let call: Call = parse("call", &call_json)?;
+    Ok(held.holds(&operation, &call))
 }
 
 /// Seeded replay: reports a database or cache call that ran live, with its

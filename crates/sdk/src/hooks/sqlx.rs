@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use reproit_engine::deadline::Expired;
 use reproit_record::System;
 use serde_json::{Value, json};
 use sqlx::error::DatabaseError;
@@ -275,6 +276,28 @@ pub(super) fn error_json(error: &sqlx::Error) -> Value {
     json!({ "code": code, "message": error.to_string() })
 }
 
+/// In replay, a statement with no end ends at the deadline of its session,
+/// with the error of the server (decision 303). The SDK waits the real time:
+/// the CLI ends the replay at the recorded wait, so a later deadline never
+/// ends it. In seeded replay a virtual timer would also end statements that
+/// the seeded server answers.
+pub(super) async fn ended(expired: Option<Box<Expired>>) -> HookError {
+    let Some(expired) = expired else {
+        return std::future::pending().await;
+    };
+    tokio::time::sleep(Duration::from_millis(expired.ms)).await;
+    // The text of `sqlx::Error::Database`: MySQL adds its number and state.
+    let text = match expired.number {
+        Some(number) => format!("{number} ({}): {}", expired.sqlstate, expired.message),
+        None => expired.message.to_owned(),
+    };
+    HookError::Failed(json!({
+        "code": expired.sqlstate,
+        "number": expired.number,
+        "message": format!("error returned from database: {text}"),
+    }))
+}
+
 /// The sandbox allows the socket of the row server only in this directory.
 fn replay_dir() -> Result<PathBuf, Error> {
     let socket = mode::replay_socket().map(|(socket, _)| socket);
@@ -340,6 +363,9 @@ pub struct Query {
     pub(super) params: Vec<Param>,
     /// `raw_sql`: no parameters, and no prepared statement.
     pub(super) raw: bool,
+    /// The deadline of the session that runs it (decision 303). Boxed: a
+    /// query is in every future of a statement.
+    pub(super) expired: Option<Box<Expired>>,
 }
 
 pub fn query(sql: &str) -> Query {
@@ -347,6 +373,7 @@ pub fn query(sql: &str) -> Query {
         sql: sql.to_owned(),
         params: Vec::new(),
         raw: false,
+        expired: None,
     }
 }
 

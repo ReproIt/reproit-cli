@@ -17,8 +17,8 @@ import { Lazy } from "../buffer.ts";
 import { fits } from "../drift.ts";
 import type { Call } from "../engine.ts";
 import {
-  bindCaller, current, currentMode, driverWork, effect, HookError, markIncomplete, passThrough, poolCallback, quietly, type Seeded,
-  seededSql, waitForPool,
+  bindCaller, current, currentMode, driverWork, effect, type Expired, HookError, markIncomplete, passThrough, poolCallback, quietly,
+  type Seeded, seededSql, serverDeadline, sessionAfter, waitForPool,
 } from "../mode.ts";
 import { decodeValue, encodeValue, inColumnOrder } from "./pg.ts";
 import { owner } from "./redis.ts";
@@ -212,6 +212,15 @@ function timedOut(ms: unknown): (() => Promise<never>) | undefined {
   return () => new Promise((_, reject) => setTimeout(() => reject(error()), ms));
 }
 
+/** The deadlines of each connection's session in replay (decision 303). */
+const SESSIONS = new WeakMap<object, string | undefined>();
+
+/** The error of `mysql2` for a statement that a server deadline ended. */
+function mysqlError(expired: Expired): Error {
+  const fields = { code: expired.code, errno: expired.number, sqlState: expired.sqlstate, sqlMessage: expired.message };
+  return Object.assign(new Error(expired.message), fields);
+}
+
 function hookedCall(real: Method, execute: boolean): Method {
   const name = execute ? "execute" : "query";
   return function call(this: Connection, ...args: unknown[]): unknown {
@@ -235,7 +244,10 @@ function hookedCall(real: Method, execute: boolean): Method {
         returned = real.apply(this, withCallback(args, statement, done));
       });
     const params = paramsOf(statement.values);
-    const run = effect(() => statementCall(statement), live, resultOf, errorOf, timedOut(statement.timeout));
+    const replayed = currentMode() === "replay";
+    const deadline = serverDeadline("mysql", statement.sql, replayed ? SESSIONS.get(this) : undefined, mysqlError);
+    const run = effect(() => statementCall(statement), live, resultOf, errorOf, timedOut(statement.timeout), deadline);
+    if (replayed) void run.then(() => SESSIONS.set(this, sessionAfter("mysql", statement.sql, SESSIONS.get(this))), () => undefined);
     // A pool releases its connection at the `end` of the command, after the
     // callback. The SDK's own `end` comes after the app's callback, quietly:
     // the release reads the clock.

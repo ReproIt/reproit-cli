@@ -410,8 +410,12 @@ request gave a wrong 200 for a missing record, and the fix gives 404:
 `reproit keep <id> --expect 404`. The check passes only while replay gives
 404. `--expect-failure` is the same rule: it keeps the new failure that the
 fix gives. When a crash came while a call waited with no end, such as a lock
-wait, `fix` says that a fix bounds the wait with a timeout. Then keep the new
-result with `reproit keep <id> --expect 503`.
+wait, `fix` says that a fix bounds the wait: a timeout on the call, or on the
+database server, such as Postgres `statement_timeout` or `lock_timeout`, or
+MySQL `innodb_lock_wait_timeout`. Replay ends the call at that deadline with
+the error of the server. Then keep the new result with
+`reproit keep <id> --expect 503`. A request that its client dropped while a
+call waited is a failure too, and it is fixed and kept the same way.
 
 When the fix changes a database or cache call (an atomic update for a race, a
 cache invalidation), `check` and `keep` use seeded replay: a temporary

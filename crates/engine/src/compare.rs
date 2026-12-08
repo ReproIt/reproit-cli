@@ -118,8 +118,13 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
         ReplayEnd::Exited { kind, detail } if capture.crash.is_some() => {
             return crash_verdict(capture.crash.as_ref(), kind, detail);
         }
-        ReplayEnd::AtCrash(detail) if capture.crash.is_some() => {
-            let detail = format!("replay reached the crash: {detail}");
+        ReplayEnd::AtCrash(detail) if capture.crash.is_some() || capture.cancelled() => {
+            let point = if capture.crash.is_some() {
+                "crash"
+            } else {
+                "cancel"
+            };
+            let detail = format!("replay reached the {point}: {detail}");
             return Comparison::new(Verdict::StillFails, detail);
         }
         ReplayEnd::Crashed(reason)

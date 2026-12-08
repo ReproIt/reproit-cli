@@ -8666,3 +8666,106 @@ for each.
     `build a7c3656ae0bb`. Trial 34 runs the Axum stack on the same build.
     Trials 31 and 33 installed the package in their folders and went on,
     so they count.
+
+303. **A database answers at its deadline, and a cancelled request is a
+    failure (trials 27, 31, and 34).** A crash at a call with no end could
+    not be fixed and kept when the fix was a timeout on the database server.
+    - **Trial 31** (Fastify, `pg`). An INSERT waited behind an `ACCESS
+      EXCLUSIVE` lock, and SIGKILL ended the app. Replay was right: the call
+      still waited with no end. The fix set a Postgres `statement_timeout`
+      of 3 s on the pool, and live Postgres ended the insert after 3.04 s
+      with 502. Replay still gave the recorded wait, and `keep` ran past
+      40 s until it was interrupted (`trial-31/REPORT.md`, line 31).
+    - **Root cause 1.** A missing end means that the dependency gave no
+      answer before the crash, and replay plays the dependency, so it never
+      answers. A client timeout works, because the app ends the wait. A
+      server timeout is an answer of the dependency, and replay never gave
+      it. The `statement_timeout` of a pool config changes no call, so
+      strict replay held the insert to the end of the recorded wait.
+    - **Root cause 2.** `keep` replays a capture several times after its
+      verdict: the redaction check, the fresh random values, and the
+      minimizer, which can run 256 replays. Each replay of a check that
+      still waits lasts the whole recorded wait plus 1 s. On the DGX, keep
+      of the unchanged trial 31 shape with a wait of 1.4 s took 11.5 s on
+      the old code, about five replays, and 5.4 s with this change. With a
+      wait of 5.5 s it took 28.5 s before and 14.3 s after.
+    - **Trial 34** (Axum, sqlx MySQL). BEGIN, then an INSERT waited for a
+      locked table. The client gave up after 3 s, so hyper dropped the
+      handler future: sqlx dropped the INSERT (a `settled` record, decision
+      283), and the dropped transaction sent ROLLBACK. Then SIGKILL. The
+      capture held BEGIN and ROLLBACK only, so replay left the recording at
+      the INSERT, and seeded replay ran it live and diverged at the unread
+      env `PROFILE_URL` (`trial-34/REPORT.md`, line 109).
+    - **Root cause 3.** A request that its caller drops never ended. The
+      Rust layer wrote no end record, so the open operation stayed in the
+      recorder until the process ended, and the kill made it a crash target
+      with no trace of the call that it waited for.
+    - **The model: a deadline answers.** A statement with a missing end is
+      held until the first deadline that its session set, or the end of the
+      recorded wait. At the deadline it ends with the error of the server,
+      in the shape of the driver: Postgres `57014` (`statement_timeout`)
+      and `55P03` (`lock_timeout`), MySQL `1205` (`innodb_lock_wait_timeout`
+      for a write or a locking read, `lock_wait_timeout` for any statement)
+      and `3024` (`max_execution_time` and its hint, for a `SELECT`). Then
+      the app's own handling decides the outcome. With no deadline, nothing
+      changes. As in decision 240, the wait is taken to be a lock wait, so
+      a lock deadline counts. Replay does not know which lock: a MySQL
+      session with both lock deadlines ends at the shorter one.
+    - **The sessions.** `deadline::Session` in the engine reads `SET`,
+      `SET SESSION`, `SET LOCAL` (Postgres, until COMMIT or ROLLBACK),
+      MySQL lists and `@@session.` names, `RESET`, and `DEFAULT` or 0,
+      which turn a deadline off. A `GLOBAL` value holds for later sessions
+      only. Both SDKs use it: the Rust SDK through each sqlx connection
+      (`&mut *conn`, `&mut *tx`), and the Node.js SDK through the native
+      addon, per `pg` client (with `statement_timeout`, `lock_timeout`, and
+      `options` of its config) and per `mysql2` connection. A statement on
+      a Rust pool has no session: its connection is not known.
+    - **Server defaults.** A default (MySQL `innodb_lock_wait_timeout` of
+      50 s) is not a deadline here. A recorded wait under it ends at the
+      crash first. A wait past it cannot have been a row lock wait under
+      that default, so the capture itself shows that the default did not
+      hold (a metadata lock, or another global value).
+    - **The timer is real.** The SDK waits the deadline in real time. The
+      CLI ends the replay at the recorded wait plus 1 s, so a later deadline
+      never ends it. A virtual timer would fire at once in seeded replay
+      for every statement of a session with a deadline.
+    - **Seeded replay.** In seeded replay the seeded server has no lock of
+      production. The holds of decisions 240 and 253 make a metadata lock
+      for MySQL, which `innodb_lock_wait_timeout` does not end, and a live
+      statement that a deadline of the SDK ended would still block its
+      connection. So a SQL statement of the target with a missing end is not
+      sent to the seeded server: `REPROIT_SEEDED_HELD` names its text, and
+      the SDK holds it as in strict replay, retries included. Its error is
+      reported as a seeded call. The holds stay, so a statement that the fix
+      changed still waits on a real lock. Redis and MongoDB calls keep their
+      holds, because their deadlines are part of the call (`BLPOP`
+      timeout, `maxTimeMS`), so a fix that sets one diverges and seeded
+      replay ends it live on the held server.
+    - **The cancel.** The Rust layer now ends a request that its caller
+      drops, with `Recorder::cancel`. A dropped call is kept in its open
+      operation with the time it waited. With a call that waited at the
+      drop, the operation fails as `cancelled` with status 499, and the
+      calls that the drop ended become effects with a missing end in their
+      places (BEGIN, INSERT, ROLLBACK). Replay holds them as at a crash,
+      ends after their wait, and gives `still_fails`: `replay reached the
+      cancel`. A fix that bounds the wait under the drop time gives a new
+      outcome, and `keep --expect` keeps it. With no such call, the
+      operation ends with no capture. A cancelled operation is never a
+      prefix operation, in the ring or in a journal, because replay cannot
+      stop it at the same place. Replay does not cancel the target future:
+      its verdict is decided at the wait, and the drop guards after it
+      (the ROLLBACK) cannot change it.
+    - **The crash target.** A cancelled request ended at its drop. So it is
+      not the target of a later crash, and the crash capture of trial 34
+      becomes the failure capture of the cancel.
+    - **Node.js.** A client that disconnects does not cancel a Node.js
+      handler. Its calls go on and are not settled: only a cleared timer
+      and a failed pool wait are. So the pending INSERT of trial 31 stays
+      pending to the kill, as before.
+    - **Keep.** A check that holds `still_fails` at a wait is kept as it is:
+      no shrink, and no search for the random values that its verdict
+      needs. So `keep` replays it at most three times (the verdict, the
+      redaction check, and fresh values).
+    - **Text.** The verdict text and the hint of decision 282 name both
+      kinds of fix: "a fix bounds this wait (a timeout on the call or on
+      the database server)". The README names the server timeouts.

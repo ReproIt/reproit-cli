@@ -6,6 +6,7 @@
 
 use std::sync::atomic::Ordering;
 
+use reproit_record::limits::EFFECTS_PER_OPERATION;
 use reproit_record::{Call, EffectKind, OperationId};
 
 use crate::buffer::{Recorder, now_ms};
@@ -43,13 +44,23 @@ impl Recorder {
 
     /// The call of `ticket` has its result (`answered`), or the app dropped
     /// it. A dropped call whose pending record is written gets a settled
-    /// record, so a crash does not show it as waiting (decision 283). The
+    /// record, so a crash does not show it as waiting (decision 283). Its
+    /// operation keeps it for a cancel (decision 303). The
     /// lock orders it after a pending record that a tick writes at the same time.
     pub fn settled(&self, ticket: u64, answered: bool) {
         let Ok(mut in_flight) = self.in_flight.lock() else {
             return;
         };
-        let started = in_flight.remove(&ticket).filter(|s| s.written && !answered);
+        let started = in_flight.remove(&ticket).filter(|_| !answered);
+        if let (Some(s), Ok(mut state)) = (&started, self.state.lock())
+            && let Some(open) = state.open.get_mut(&s.operation)
+            && open.dropped.len() < EFFECTS_PER_OPERATION
+        {
+            let waited_ms = now_ms().saturating_sub(s.at_ms);
+            open.dropped
+                .push((open.effects.len(), s.call.clone(), waited_ms));
+        }
+        let started = started.filter(|s| s.written);
         if let (Some(started), Some(journal)) = (started, self.journal()) {
             let json = journal::settled_json(&started.operation, &started.call);
             self.write_effect(journal, json.as_deref(), &started.call);
