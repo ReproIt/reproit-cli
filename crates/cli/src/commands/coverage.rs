@@ -59,7 +59,6 @@ struct Dependency {
     name: String,
     version: String,
     status: Status,
-    /// The tested versions of a hooked library.
     tested: Option<String>,
 }
 
@@ -135,9 +134,7 @@ pub fn check(dir: &Path, json: bool, new_key: Option<&str>) -> Result<(Value, bo
             if file_reads.more > 0 {
                 println!("  warning: {} more file reads", file_reads.more);
             }
-            for line in file_reads::ADVICE {
-                println!("  {line}");
-            }
+            println!("  {}", file_reads::ADVICE.join("\n  "));
         }
     }
     let report = json!({ "lockfile": lockfile, "dependencies": dependencies, "native": native,
@@ -267,9 +264,8 @@ fn lockfile(dir: &Path) -> Option<PathBuf> {
     all.into_iter().flatten().find(|path| path.is_file())
 }
 
-/// A manifest or lockfile read up to `MAX_FILE_BYTES` and parsed by `parse`.
-/// A parse error never quotes the file: a manifest line can hold a token,
-/// such as one in a git URL.
+/// A manifest or lockfile read up to `MAX_FILE_BYTES` and parsed by `parse`. A parse error
+/// never quotes the file: a manifest line can hold a token, such as one in a git URL.
 fn parsed<T>(path: &Path, parse: fn(&str) -> Result<T, String>) -> Result<T, CliError> {
     let text = read(path, MAX_FILE_BYTES)?;
     parse(&text).map_err(|e| CliError::Usage(format!("{}: {e}", path.display())))
@@ -307,7 +303,7 @@ fn cargo_dependencies(dir: &Path) -> Found {
     let lock_path = lock_path.ok_or_else(no_lock)?;
     let lock: toml::Value = parsed(&lock_path, toml_value)?;
     let packages = lock.get("package").and_then(toml::Value::as_array);
-    let packages = packages.map(Vec::as_slice).unwrap_or_default();
+    let packages = packages.map_or(&[][..], Vec::as_slice);
     // A local package has no source.
     let local = |p: &toml::Value| p.get("source").is_none();
     let is_root = |p: &&toml::Value| local(p) && field(p, "name") == package;

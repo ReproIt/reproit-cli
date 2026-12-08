@@ -125,13 +125,10 @@ pub fn keep_one(
     let verb = ("kept", command.as_str());
     let holds = expect(replay.project, &mut capture, &decided, verb, stated)?;
     let (capture, path) = finish(replay, &capture, holds, decided.2, shrink, is_new)?;
+    let recorded = (stated == Expect::Recorded).then_some(decided.1.verdict);
     Ok(KeepReport {
         id: capture.id.to_string(),
-        verdict: if stated == Expect::Recorded {
-            decided.1.verdict
-        } else {
-            holds
-        },
+        verdict: recorded.unwrap_or(holds),
         seeded: decided.2,
         path: path.display().to_string(),
         fields: review::stored_fields(&capture),
@@ -271,11 +268,11 @@ pub fn finish(
         )));
     }
     // The scan runs on the check as stored, after fresh random values.
-    let findings = findings(&capture)?;
+    let findings = findings(&capture)?.join("\n");
     if !findings.is_empty() {
         let reason = format!(
-            "not kept: it holds data that looks secret. Add [redact] rules and record again:\n{}",
-            findings.join("\n")
+            "not kept: it holds data that looks secret. Add [redact] rules and record again:\n\
+             {findings}"
         );
         return Err(CliError::capture(&capture.id, reason));
     }

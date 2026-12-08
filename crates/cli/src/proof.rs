@@ -120,8 +120,7 @@ pub fn reproduced(project: &Project, capture: &Capture) -> Result<bool, CliError
 /// supports, for each failure kind. A kept fixed or pinned check expects its
 /// new outcome, so its `fixed` is a compare.
 fn judged(capture: &Capture, comparison: Comparison, reproduced: bool) -> Comparison {
-    let claims_failure = recorded_failure(capture);
-    if comparison.verdict != Verdict::Fixed || reproduced || !claims_failure {
+    if comparison.verdict != Verdict::Fixed || reproduced || !recorded_failure(capture) {
         return comparison;
     }
     let (id, before) = (&capture.id, &comparison.detail);

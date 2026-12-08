@@ -1,7 +1,6 @@
-//! `reproit::log::Layer` in the app's `tracing` subscriber, so an error log
-//! makes a failure capture also when the app answers 200 (decision 235), and
-//! `reproit::log::Mask` as the writer of its fmt output, so its log lines are
-//! masked (decision 257).
+//! `reproit::log::Layer` in the app's `tracing` subscriber, so an error log makes a failure
+//! capture also when the app answers 200 (decision 235), and `reproit::log::Mask` as the
+//! writer of its fmt output, so its log lines are masked (decision 257).
 
 use super::{CliError, Path, Regex, read_source, rust_files};
 use crate::commands::init::has_feature;
@@ -26,8 +25,7 @@ const FMT_TARGETS: &str = "fmt().with_max_level(tracing_subscriber::filter::Leve
     || tracing_subscriber::filter::Targets::new().with_default(\
     tracing_subscriber::filter::LevelFilter::INFO)))";
 
-/// Adds the layer to the first subscriber in `src` that has one of `FORMS`.
-/// False when no file has one.
+/// Adds the layer to the first subscriber in `src` that has one of `FORMS`. False when none.
 pub(super) fn add(
     copy: &Path,
     manifest: &str,
@@ -95,16 +93,10 @@ fn with_layer(text: &str, env_filter: bool) -> Option<String> {
 /// `text` with `MASK` after its first fmt builder or layer, unless the text
 /// has it or the statement sets its own writer.
 fn with_mask(text: &str) -> Option<String> {
-    if text.contains("reproit::log::Mask") {
-        return None;
-    }
-    let found = Regex::new(FMT_FORMS).ok()?.find(text)?;
-    let statement = text[found.end()..].split(';').next().unwrap_or_default();
-    if statement.contains(".with_writer(") {
-        return None;
-    }
-    let at = found.end();
-    Some(format!("{}{MASK}{}", &text[..at], &text[at..]))
+    let at = Regex::new(FMT_FORMS).ok()?.find(text)?.end();
+    let statement = text[at..].split(';').next().unwrap_or_default();
+    let own = text.contains("reproit::log::Mask") || statement.contains(".with_writer(");
+    (!own).then(|| format!("{}{MASK}{}", &text[..at], &text[at..]))
 }
 
 #[cfg(test)]

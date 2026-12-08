@@ -2,9 +2,8 @@
 //! stores that hold what the capture read, and every other call comes from
 //! the recording. The stores are only those that the capture used (`stores`,
 //! decision 320): a SQL server (Postgres, or MySQL in `mysql`), Redis, and
-//! MongoDB. The app
-//! reaches the servers only through relays on Unix sockets in the replay
-//! directory. A capture with overlap runs `SEEDED_RUNS` times, and each later
+//! MongoDB. The app reaches the servers only through relays on Unix sockets
+//! in the replay directory. A capture with overlap runs `SEEDED_RUNS` times, and each later
 //! run moves the calls whose live result differed (`Turns`, decision 178).
 
 use std::ffi::{OsStr, OsString};
@@ -345,12 +344,10 @@ impl Run<'_> {
             };
             let (given, socket) = (dir.join(given), dir.join(socket));
             std::fs::create_dir_all(socket.parent().unwrap_or(dir)).map_err(|e| e.to_string())?;
+            let server = sql.system.to_string();
             #[cfg(unix)]
-            self.relays.push(relay::Relay::start(
-                &sql.system.to_string(),
-                &socket,
-                &sql.address,
-            )?);
+            self.relays
+                .push(relay::Relay::start(&server, &socket, &sql.address)?);
             env.push((variable, text(&given)));
             env.push((ENV_SEEDED_DATABASE, self.database.clone()));
         }
@@ -379,12 +376,8 @@ impl Run<'_> {
             Some(_) => Some(SCHEMA_QUERY),
             None => None,
         };
-        let schema = match query {
-            Some(query) => {
-                psql(query).and_then(|text| Schema::parse(&text).map_err(CliError::Replay))
-            }
-            None => Ok(Schema::default()),
-        };
+        let parse = |text: String| Schema::parse(&text).map_err(CliError::Replay);
+        let schema = query.map_or(Ok(Schema::default()), |query| psql(query).and_then(parse));
         let seeded = schema.and_then(|schema| {
             let plan = self.recorded.plan(&schema);
             if let Some(table) = &plan.missing {
@@ -433,7 +426,6 @@ impl Run<'_> {
         }
     }
 
-    /// Takes the live calls of the replay when it ends.
     pub fn finish(&mut self, calls: SeededCalls) {
         self.calls = calls;
         if let Err(error) = self.held.release(self.servers) {
@@ -459,11 +451,9 @@ pub enum Address {
 struct Servers {
     sql: Option<SqlServer>,
     redis: Option<RedisServer>,
-    /// The MongoDB, when the capture used MongoDB.
     mongodb: Option<mongodb::Mongo>,
     /// `rm -f` of the containers, `pg_ctl stop`, or `mysqladmin shutdown`.
     stop_commands: Vec<Command>,
-    /// The local server processes.
     processes: Vec<Child>,
     /// The temporary folder of the sockets and the local data.
     dir: TempDir,
@@ -512,9 +502,8 @@ impl Servers {
     /// store is a fault of seeded replay.
     fn sql_server(&self) -> Result<&SqlServer, CliError> {
         let reason = "seeded replay started no SQL server, because the capture used no SQL store";
-        self.sql
-            .as_ref()
-            .ok_or_else(|| CliError::Replay(reason.into()))
+        let sql = self.sql.as_ref();
+        sql.ok_or_else(|| CliError::Replay(reason.into()))
     }
 
     /// Runs a script in `database`, or in the server's own database.
@@ -543,7 +532,6 @@ impl Servers {
         output.lines().find(failed).map(error).map_or(Ok(()), Err)
     }
 
-    /// Checks each store that runs.
     fn alive(&self) -> Result<(), CliError> {
         let failed = |server: &str, e: CliError| CliError::Replay(format!("{server}: {e}"));
         if let Some(sql) = &self.sql {
@@ -707,7 +695,6 @@ mod relay {
             })
         }
 
-        /// The first failure on the way to the server, if any.
         pub fn fault(&self) -> Option<String> {
             self.fault.lock().ok()?.clone()
         }

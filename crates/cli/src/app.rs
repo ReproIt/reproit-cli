@@ -67,7 +67,6 @@ impl ReplayFlags {
     }
 }
 
-/// A shell command from `reproit.toml`, run in the project root.
 pub fn shell(project: &Project, command: &str) -> Command {
     let flag = if cfg!(windows) { "/C" } else { "-c" };
     let mut shell = Command::new(if cfg!(windows) { "cmd" } else { "sh" });

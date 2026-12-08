@@ -52,10 +52,8 @@ struct Edit {
     text: String,
 }
 
-/// The parts of `cargo clippy --message-format=json` that init reads.
 #[derive(Default)]
 struct Report {
-    /// Each ban as the banned path and its span.
     bans: BTreeSet<(Span, String)>,
     /// Each unused import message, with the span of each unused name.
     unused: BTreeSet<((PathBuf, String), Span)>,
@@ -87,12 +85,10 @@ pub fn run(
     let differs =
         |rel: &&PathBuf| std::fs::read(dir.join(rel)).ok() != std::fs::read(copy.join(rel)).ok();
     let changed: Vec<&PathBuf> = touched.iter().filter(differs).collect();
-    let out = |text: &str| {
-        if json {
-            eprintln!("{text}");
-        } else {
-            println!("{text}");
-        }
+    let out: fn(&str) = if json {
+        |text| eprintln!("{text}")
+    } else {
+        |text| println!("{text}")
     };
     let diff = Some(diff(dir, work.path(), &prefix, &changed)).filter(|d| !d.is_empty());
     let lines = diff.iter().chain(&notes);
@@ -124,9 +120,8 @@ fn confirm(out: &impl Fn(&str), prompt: Prompt) -> Result<bool, CliError> {
     Ok(matches!(answer?.trim(), "y" | "Y" | "yes"))
 }
 
-/// The workspace root of the project at `dir`, and the path of `dir` in it.
-/// A project that is its own root, or that cargo cannot place, gets an empty
-/// path.
+/// The workspace root of the project at `dir`, and the path of `dir` in it. The path is
+/// empty when the project is its own root or when cargo cannot place it.
 fn workspace_of(dir: &Path, work: &Path) -> Result<(PathBuf, PathBuf), CliError> {
     let own = || (dir.to_path_buf(), PathBuf::new());
     let args = ["locate-project", "--workspace", "--message-format", "plain"];
@@ -143,7 +138,6 @@ fn workspace_of(dir: &Path, work: &Path) -> Result<(PathBuf, PathBuf), CliError>
     Ok(place.unwrap_or_else(own))
 }
 
-/// Copies the project without build output, version control, or captures.
 fn copy_tree(from: &Path, to: &Path, count: &mut usize) -> Result<(), CliError> {
     std::fs::create_dir_all(to).map_err(|e| CliError::io(to.display(), &e))?;
     let entries = std::fs::read_dir(from).map_err(|e| CliError::io(from.display(), &e))?;
@@ -170,9 +164,8 @@ fn copy_tree(from: &Path, to: &Path, count: &mut usize) -> Result<(), CliError> 
     Ok(())
 }
 
-/// The edits that the ban list does not find: the dependency, `clippy.toml`,
-/// `build.rs`, `init!` in `main`, and the error log layer. Returns notes for
-/// the edits it cannot make.
+/// The edits that the ban list does not find: the dependency, `clippy.toml`, `build.rs`,
+/// `init!` in `main`, and the error log layer. Returns notes for the edits it cannot make.
 fn setup(
     copy: &Path,
     manifest: &str,
@@ -206,7 +199,6 @@ fn setup(
     Ok(notes)
 }
 
-/// The manifest with the SDK dependency, or `None` when it has one.
 fn with_dependency(manifest: &str, sdk_path: Option<&Path>) -> Option<String> {
     // Only `[dependencies]` counts: a `[patch]` may also name the crate.
     let table: toml::Table = toml::from_str(manifest).ok()?;
@@ -224,8 +216,6 @@ fn with_dependency(manifest: &str, sdk_path: Option<&Path>) -> Option<String> {
     })
 }
 
-/// `main` with `reproit::init!()` first. `None` when it has it or has no
-/// `fn main`.
 fn with_init(main: &str) -> Option<String> {
     if main.contains("reproit::init!") {
         return None;
@@ -243,8 +233,6 @@ pub(crate) fn uses_mysql_pool(dir: &Path) -> bool {
     files.iter().any(|rel| text(rel).contains("MySqlPool"))
 }
 
-/// The `.rs` files under `dir`, as paths that start with `rel`, at most
-/// `COPY_FILES` of them.
 fn rust_files(dir: &Path, rel: &str) -> Result<Vec<PathBuf>, CliError> {
     let (mut files, mut pending) = (Vec::new(), vec![(dir.to_owned(), PathBuf::from(rel))]);
     while let Some((dir, rel)) = pending.pop() {
@@ -314,8 +302,7 @@ fn ban_table() -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The edits for one pass, by file: each span to its replacement path. An
-/// empty replacement removes an import.
+/// The edits for one pass, by file. An empty replacement removes an import.
 fn plan<'a>(
     copy: &Path,
     spans: impl Iterator<Item = (&'a Span, &'a str)>,
@@ -361,7 +348,6 @@ fn file_edits(text: &str, spans: &[Leaf<'_>]) -> Vec<Edit> {
         let indent = &text[text[..start].rfind('\n').map_or(0, |at| at + 1)..start];
         let lines = rewrite_use(&text[start..end], start, &leaves);
         if lines.is_empty() {
-            // The whole line goes.
             let end = end + usize::from(text[end..].starts_with('\n'));
             let (start, text) = (start - indent.len(), String::new());
             return Edit { start, end, text };
@@ -384,7 +370,6 @@ fn method_name(text: &str, start: usize, found: &str) -> bool {
     !found.contains("::") && before.ends_with('.') && !line.contains("//")
 }
 
-/// The byte ranges of the `use` items, from `use` or `pub` to `;`.
 fn use_items(text: &str) -> Vec<(usize, usize)> {
     let Ok(regex) = Regex::new(r"(?m)^[ \t]*((?:pub(?:\([^)]*\))?\s+)?use\s[^;]*;)") else {
         return Vec::new();
@@ -393,7 +378,6 @@ fn use_items(text: &str) -> Vec<(usize, usize)> {
     found.map(|m| (m.start(), m.end())).collect()
 }
 
-/// The pool types of `reproit::sqlx`, by name.
 const POOLS: [(&str, &str); 4] = [
     ("PgPool", "reproit::sqlx::PgPool"),
     ("MySqlPool", "reproit::sqlx::MySqlPool"),
@@ -401,9 +385,8 @@ const POOLS: [(&str, &str); 4] = [
     ("MySqlPoolOptions", "reproit::sqlx::mysql::MySqlPoolOptions"),
 ];
 
-/// `PgPool::connect` and `MySqlPool::connect` are one banned method,
-/// `sqlx::Pool::connect`, with the Postgres replacement. A pool method
-/// keeps the pool type that the app wrote.
+/// `PgPool::connect` and `MySqlPool::connect` are one banned method, `sqlx::Pool::connect`,
+/// with the Postgres replacement. A pool method keeps the pool type that the app wrote.
 fn same_pool(found: &str, replacement: &str) -> String {
     let path = found.split('<').next().unwrap_or(found);
     let mut segments = path.trim_end_matches(':').rsplit("::").map(str::trim);
@@ -426,10 +409,9 @@ fn replaced_path(found: &str, replacement: &str) -> String {
     format!("{replacement}{generics}")
 }
 
-/// A `use` item with each reported leaf moved to its own `use` of the
-/// replacement, as lines. A leaf keeps its name, so the code that uses it
-/// compiles. A leaf without a replacement is only removed. No lines means
-/// the item goes.
+/// A `use` item with each reported leaf moved to its own `use` of the replacement, as lines.
+/// A leaf keeps its name, so the code that uses it compiles. A leaf without a replacement is
+/// only removed. No lines means the item goes.
 fn rewrite_use(item: &str, item_start: usize, leaves: &[Leaf<'_>]) -> Vec<String> {
     let vis = &item[..item.find("use").unwrap_or(0)];
     let (mut kept, mut added) = (item.to_owned(), Vec::new());
@@ -473,7 +455,6 @@ fn rewrite_use(item: &str, item_start: usize, leaves: &[Leaf<'_>]) -> Vec<String
     added
 }
 
-/// The name a `use` leaf brings in: its alias, else its last segment.
 fn leaf_name(leaf: &str) -> &str {
     let (path, alias) = leaf.split_once(" as ").unwrap_or((leaf, ""));
     let alias = alias.trim().trim_end_matches(';').trim();
@@ -496,10 +477,9 @@ fn apply(text: &str, mut edits: Vec<Edit>) -> String {
     text
 }
 
-/// One clippy pass over every target. Spans outside the project are not
-/// the app's code, so they are left out. In a workspace member, cargo checks
-/// only that member and names its files from the workspace root, under
-/// `prefix`.
+/// One clippy pass over every target. Spans outside the project are not the app's code, so
+/// they are left out. In a workspace member, cargo checks only that member and names its
+/// files from the workspace root, under `prefix`.
 fn clippy(copy: &Path, prefix: &Path, work: &Path) -> Result<Report, CliError> {
     let all = prefix.as_os_str().is_empty().then_some("--workspace");
     let args = ["clippy", "--all-targets", "--message-format=json"];
@@ -561,9 +541,8 @@ fn span(value: &Value, copy: &Path, prefix: &Path) -> Option<Span> {
     })
 }
 
-/// Runs cargo in the copy with its own target directory, so the project is
-/// never written, and returns whether it succeeded. Stdout goes to a file, so
-/// a large output cannot block it.
+/// Runs cargo in the copy with its own target directory, so the project is never written,
+/// and returns whether it succeeded. Stdout goes to a file, so a large output cannot block it.
 fn cargo(copy: &Path, work: &Path, args: &[&str]) -> Result<bool, CliError> {
     let file = |name: &str| File::create(work.join(name)).map_err(|e| CliError::io(name, &e));
     let mut command = Command::new("cargo");
@@ -595,8 +574,7 @@ fn cargo_output(work: &Path) -> Result<String, CliError> {
     Ok(text)
 }
 
-/// A unified diff of each changed file, from `git diff --no-index`. Without
-/// git it lists the files.
+/// A unified diff of each changed file, from `git diff --no-index`. Without git, the names.
 fn diff(dir: &Path, work: &Path, prefix: &Path, changed: &[&PathBuf]) -> String {
     let mut out = String::new();
     for rel in changed {
