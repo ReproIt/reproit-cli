@@ -9510,3 +9510,14 @@ for each.
       pass, 72 of 72. The Node.js CPU gate measures 145 us per request
       (gate 150 us). The publish of all packages and the stranger check
       in a clean `rust:1` container pass.
+
+322. **Release loop v3, round 1: the trials are clean.** Trials ran from
+    11:22 to 12:31 on build `b08ed5cf298a`. Trial 48 (Fastify, Postgres,
+    Redis) ends with `BLOCKERS: 0`. Trials 49 (Axum) and 50 (Express)
+    were void: Codex ran read-only, because the Codex config trusted
+    trial folders only up to trial 48. The config now trusts trial 49 to
+    trial 70, and each stack ran again once on the same build: trial 51
+    (Axum, sqlx, MySQL, Redis) and trial 52 (Express, MongoDB, Redis) both
+    end with `BLOCKERS: 0`. All three verdicts are "adopt with
+    conditions". Round 1 is the first clean round, so the loop ends and
+    the release checks run. The concerns go to the backlog in `design.md`.

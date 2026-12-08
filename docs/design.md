@@ -2443,6 +2443,24 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 
 ## Backlog
 
+- Round 1 of release loop v3 (decision 322), concerns with no work yet:
+  - A seeded query fix in Postgres stopped as `incomplete`, and the
+    printed no-row answer did not help, because replay did not stop at
+    that call again (trial 48).
+  - `reproit bugs | head` panics when stdout closes (trial 52).
+  - An OOM kill gave no crash capture ("no operation in flight") in one
+    trial (51), and in another the OOM capture stopped before an
+    outbound call (52). A sink outage followed by SIGKILL lost the
+    capture (51).
+  - A crash during a MongoDB lock wait could not hold the pending
+    `abortTransaction`, so the fix could not be kept (trial 52).
+  - The Node.js init output names the import but not the Fastify
+    `register` call, and a trial first got zero captures (trial 48).
+  - A Rust team must add the cargo registry config before `init` (trial
+    51). A host CLI cannot reach a MinIO that only Docker DNS names
+    (trial 51).
+  - Record mode lowered write throughput by 39% to 40% in the Node.js
+    trials (48, 52) and by 9% in the Axum trial (51).
 - Round 1 of release loop v3 (decision 321), open limits of the fixes:
   - A masked value in a MySQL `INT` or `DATE` column still stops the
     seed. MySQL does not change the type of a column with a foreign key,
@@ -2451,7 +2469,8 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
   - A Postgres column that seeded replay changed to `text` for a mask
     sorts as text, and a query that casts its parameter (`$1::uuid`)
     still refuses the mask (decision 319).
-  - The seed MongoDB group is 1,130 of its 1,000 lines (decision 312).
+  - The seed MongoDB group is 1,099 of its 1,000 lines after the release
+    size pass (decision 312).
 - Round 3 of release loop v2 (decision 318), concerns with no work yet:
   - OOM and crash captures often end before an outbound call and cannot
     be kept (trials 45, 46, 47).
