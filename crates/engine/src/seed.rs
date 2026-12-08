@@ -155,20 +155,7 @@ impl Recorded {
         self.major = self.major.or(major);
         let words = words(sql);
         let verb = words.first().map_or("", String::as_str);
-        // An upsert can return a row that was there before.
-        if verb == "insert" && !words.iter().any(|word| word == "update") {
-            let mut made: Vec<_> = result_rows(result).collect();
-            // A one-row insert also gives the columns of its parameters, so a
-            // later read by one of them (an email) finds the row.
-            if let [(_, columns)] = made.as_mut_slice() {
-                let named = crate::redact::sql::param_names(System::Postgres, sql).into_iter();
-                for (column, value) in named.filter_map(|(i, c)| Some((c, params.get(i)?))) {
-                    let entry = columns.entry(column.to_owned());
-                    entry.or_insert_with(|| seed_value(value));
-                }
-            }
-            self.created.extend(made);
-        }
+        self.created.extend(made_rows(&words, sql, params, result));
         let origins = items(&result["origins"]);
         if verb != "select" || origins.is_empty() {
             return;
@@ -220,6 +207,31 @@ impl Recorded {
             }
         }
     }
+}
+
+/// The rows that an insert made: the rows that it returned, or the MySQL
+/// `$insert_id` row. An upsert can return a row that was there before, so
+/// it makes none.
+fn made_rows(
+    words: &[String],
+    sql: &str,
+    params: &[Value],
+    result: &Value,
+) -> Vec<(String, Map<String, Value>)> {
+    if words.first().is_none_or(|w| w != "insert") || words.iter().any(|w| w == "update") {
+        return Vec::new();
+    }
+    let mut made: Vec<_> = result_rows(result).collect();
+    // A one-row insert also gives the columns of its parameters, so a
+    // later read by one of them (an email) finds the row.
+    if let [(_, columns)] = made.as_mut_slice() {
+        let named = crate::redact::sql::param_names(System::Postgres, sql).into_iter();
+        for (column, value) in named.filter_map(|(i, c)| Some((c, params.get(i)?))) {
+            let entry = columns.entry(column.to_owned());
+            entry.or_insert_with(|| seed_value(value));
+        }
+    }
+    made
 }
 
 /// The SQL and parameters of a call of `system`, the calls that its seed part

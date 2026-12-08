@@ -284,13 +284,18 @@ impl Documents {
             )));
         }
         let mut places = Places::default();
+        // A document that a live insert made is made as well (decision 304).
+        let mut replayed = self.clone();
         let mongodb = calls.iter().filter_map(|c| Some((c, command(&c.call)?)));
         mongodb.into_iter().find_map(|(live, command)| {
+            if command.op == "insert" && live.result.get("ok").is_some() {
+                replayed.made(command.ns.as_ref(), items(&command.body["documents"]));
+            }
             let nth = places.next(live);
             let key = (live.operation_id.to_string(), live.call.key());
             let recorded = self.results.get(&key).and_then(|list| list.get(nth));
             let same = recorded.is_some_and(|recorded| *recorded == state(&live.result));
-            let found = (!same).then(|| self.call_incomplete(live, &command));
+            let found = (!same).then(|| replayed.call_incomplete(live, &command));
             found.flatten()
         })
     }

@@ -402,3 +402,16 @@ fn a_filter_by_a_unique_index_reads_at_most_one_document() {
             .is_some()
     );
 }
+
+/// Decision 304: a document that a live insert made, by the `_id` that its
+/// command gave, is made in replay, so a read of that `_id` is proven.
+#[test]
+fn a_document_that_a_live_insert_made_is_known_by_its_id() {
+    let documents = Documents::of(&capture(vec![]));
+    let made = json!({"_id": 9, "plan": "pro"});
+    let insert = call("insert", "orders", json!({"documents": [made]}));
+    let insert = live(insert, reply(json!({"n": 1})));
+    let read = live(find(json!({"_id": 9})), batch(true, json!([made]), 0));
+    assert!(documents.incomplete(&[insert, read.clone()], 0).is_none());
+    assert!(documents.incomplete(&[read], 0).is_some());
+}

@@ -37,11 +37,15 @@ struct HttpResponse {
     body: Body,
 }
 
-/// Rows of the table that a database read can address, by column name.
+/// Rows of the table that a database read can address, by column name. No
+/// row says that no row matches (decision 304). `example` is a template row
+/// that the CLI writes for the developer, and replay never reads it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rows {
     rows: Vec<Map<String, Value>>,
+    #[serde(default, rename = "example")]
+    _example: Option<Map<String, Value>>,
 }
 
 /// The documents that a MongoDB read returns, each with its `_id`.
@@ -74,8 +78,9 @@ pub fn check(call: &Call, result: &Value) -> Result<(), String> {
             Documents::deserialize(&value)
                 .is_ok_and(|d| !d.documents.is_empty() && d.documents.iter().all(id))
         }
-        (EffectKind::Database, Stored::Ok(value)) => Rows::deserialize(&value)
-            .is_ok_and(|rows| !rows.rows.is_empty() && rows.rows.iter().all(|r| !r.is_empty())),
+        (EffectKind::Database, Stored::Ok(value)) => {
+            Rows::deserialize(&value).is_ok_and(|rows| rows.rows.iter().all(|r| !r.is_empty()))
+        }
         // A failed read is not seed state: the rows must say what the read finds.
         (EffectKind::Database, Stored::Error(_)) | (_, Stored::Ok(_)) => false,
         (EffectKind::Env, Stored::Error(value)) => {
@@ -130,7 +135,8 @@ pub fn expected(call: &Call) -> String {
              {\"error\": \"not_present\"}"
             .into(),
         EffectKind::Database => "a database answer must be {\"ok\": {\"rows\": [{\"<column>\": \
-             <value>}]}}: one or more rows of the table that the read can address, by column name"
+             <value>}]}}: the rows of the table that the read can address, by column name, or no \
+             row when no row matches"
             .into(),
         other => refusal(other),
     }
@@ -210,8 +216,11 @@ mod tests {
         };
         let rows = json!({"ok": {"rows": [{"code": "EU", "shipping_cents": 500}]}});
         assert_eq!(check(&query, &rows), Ok(()));
+        // No row matches (decision 304). The template row is not read.
+        let none = json!({"ok": {"rows": [], "example": {"code": "EU"}}});
+        assert_eq!(check(&query, &none), Ok(()));
         for bad in [
-            json!({"ok": {"rows": []}}),
+            json!({"ok": {"rows": [], "example": []}}),
             json!({"ok": {"rows": [{}]}}),
             json!({"ok": {"rows": [[1, 2]]}}),
             json!({"ok": {"rows": [{"code": "EU"}], "rows_affected": 1}}),

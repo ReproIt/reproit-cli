@@ -100,10 +100,18 @@ impl Stop {
         let shown = quoted(&file.display().to_string());
         let command = self.command.take();
         self.command = command.map(|c| c.replace(" <file>", &format!(" {shown}")));
-        self.answer = format!(
-            "{shown} holds {count} {noun}{plural} of {of}: the {noun}{plural} that the capture \
-             saw and that {verb} this read. Production may have had more"
-        );
+        self.answer = if count == 0 {
+            // A read that found nothing gets a file that says so (decision 304).
+            format!(
+                "{shown}: this file says no {noun} of {of} matches. If production had one, add \
+                 it here. \"example\" shows the columns of the read, and replay does not read it"
+            )
+        } else {
+            format!(
+                "{shown} holds {count} {noun}{plural} of {of}: the {noun}{plural} that the \
+                 capture saw and that {verb} this read. Production may have had more"
+            )
+        };
         Ok(())
     }
 

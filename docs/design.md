@@ -1269,7 +1269,13 @@ result.
   and `keep` write them to `.reproit/answers/<capture>/<call key>.json`. The
   stop prints the command with that file and says what it assumes: the
   rows that the capture saw and that match the read. Production may have
-  had more (decision 293).
+  had more (decision 293). An SQL read that found no row gets a file with
+  no row: "this file says no row of <table> matches. If production had
+  one, add it here". The file also holds an `example` row to copy: each
+  column that the read returns or filters by, with the value that the
+  filter binds (masked as the call is) or null. Replay does not read
+  `example`. An answer with no row holds only when the live read finds no
+  row that the replay did not make (decision 304).
 - An answer is used only for its call key. It never replaces a call that
   its own operation recorded. A call that only other operations recorded is
   new in this operation and takes an answer, because replay serves an
@@ -1665,7 +1671,14 @@ temporary database that holds the recorded state.
   Otherwise the read is `incomplete`. A new read takes the rows that it
   found as an answer (see "Answers"). An answered row with the key of a
   recorded row is not seeded. The read is proven only when its live result
-  holds each answered row.
+  holds each answered row. A row that a live insert of the replay made
+  counts as made, by the key that the database gave it: a returned row
+  (Postgres `RETURNING`) or the MySQL `last_insert_id`. A MongoDB insert
+  makes the `_id` of each document of its command. A recorded read by a
+  full unique key that found no row shows that no row has that key, when
+  no write that can remove a row started before it. A plain insert removes
+  none (decision 304). A Postgres sequence never gives a value that a
+  seeded row holds, as MySQL `AUTO_INCREMENT` does not.
 - **Cache:** each key whose first command is a read is seeded with its
   recorded value, with no TTL.
 - **Other calls:** HTTP, the clock, randomness, the environment, and crypto

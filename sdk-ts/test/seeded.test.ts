@@ -789,3 +789,99 @@ void test("a read by a unique column is proven, and a read by another column tak
     assert.match(checked.out, /fixed \(seeded, 1 answered call/, checked.out);
   });
 });
+
+// Adoption trial 34 (decision 304). Another session inserts a customer
+// between two creates, so a seeded replay of the second create gets another
+// ID, and its read by that ID reads a row that the replay made. A lookup of
+// customer 999 found no row after the first create, so the fixed legacy
+// lookup of 999 is proven with no answer. The fixed email search finds no
+// row in the seeded database, and its answer file says that no row matches.
+// Kept as it is, or with the row that production had, each search is fixed.
+void test("seeded reads of rows that the capture never read are proven or answered", { skip: SKIP, timeout: TEST_MS }, async (t) => {
+  const cli = join(target, "debug", `reproit${exe}`);
+  assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
+  const dir = projectWithApp(["pg"]);
+  const app = join(dir, "test", "fixtures", "customers-gaps-pg.ts");
+  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n${localSink}`);
+  const listen = appPort(dir);
+  const env = { ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record", DATABASE_URL: databaseUrl };
+  const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
+  const folder = join(dir, ".reproit", "captures");
+  type Found = Capture & { id: string; captured_at_ms: number; target: { name: string } };
+  let failures: Found[] = [];
+  try {
+    const port = await listen.port(child);
+    for (let attempt = 0; attempt < START_ATTEMPTS; attempt += 1) {
+      try {
+        await request(port, "/ready");
+        break;
+      } catch {
+        await pause(100);
+      }
+    }
+    const gets: [string, number][] = [
+      ["/customers/new?email=ann2%40example.com", 200], ["/customers/999", 404],
+      ["/customers/new?email=bo%40example.com", 200], ["/legacy/customers/999", 500],
+      ["/customers/search/dee%40example.com", 500], ["/customers/find/eve%40example.com", 500],
+    ];
+    for (const [at, [path, status]] of gets.entries()) {
+      if (at === 1) await pgQuery(databaseUrl, "INSERT INTO gap_customers (name, email, address) VALUES ('Dee', 'dee@example.com', '2 Side St')");
+      assert.equal((await request(port, path)).status, status, path);
+    }
+    for (let attempt = 0; attempt < 200 && failures.length < 3; attempt += 1) {
+      const files = existsSync(folder) ? readdirSync(folder).filter((f) => f.startsWith("f-") && f.endsWith(".json")) : [];
+      failures = await Promise.all(files.map(async (file) => JSON.parse(await readCapture(join(folder, file))) as Found));
+      if (failures.length < 3) await pause(50);
+    }
+    assert.equal(failures.length, 3, "each failing request made a failure capture");
+  } finally {
+    await killApp(child);
+  }
+  const run = (...args: string[]): { status: number | null; out: string } => {
+    const result = runCli(cli, dir, args);
+    return { status: result.status, out: result.stdout + result.stderr };
+  };
+  failures.sort((a, b) => a.captured_at_ms - b.captured_at_ms);
+  const [legacy, dee, eve] = failures.map((f) => f.id);
+  await t.test("the legacy lookup, the filled search, and the empty search are fixed and kept", { skip: CLI_SEEDED_SKIP }, () => {
+    assert.match(run("fix", legacy ?? "").out, /still_fails/);
+    writeFileSync(join(dir, "fixed-legacy"), "");
+    const proven = run("fix", legacy ?? "");
+    assert.match(proven.out, /fixed \(seeded\)/, proven.out);
+    assert.ok(!proven.out.includes("answered"), proven.out);
+    assert.equal(run("keep", legacy ?? "").status, 0);
+    // A fix proves nothing until replay of the code with the bug fails.
+    for (const id of [dee, eve]) assert.match(run("fix", id ?? "").out, /still_fails/);
+    writeFileSync(join(dir, "fixed-search"), "");
+    // The fixed search of Dee is in the prefix of Eve's capture, so that
+    // capture stops at it first. Production had Dee, so each answer of a
+    // search for her holds her row, and the find of Eve stays empty.
+    const deeRow = { id: 3, name: "Dee", address: "2 Side St" };
+    for (const [id, stops] of [[dee, 1], [eve, 2]] as const) {
+      type Stopped = { verdict: string; stopped_at?: { call_key: string; operation: string; answer: string } };
+      const answers: string[] = [];
+      for (let at = 0; at < stops; at += 1) {
+        const stopped = JSON.parse(runCli(cli, dir, ["fix", "--json", id ?? "", ...answers]).stdout || "{}") as Stopped;
+        assert.equal(stopped.verdict, "incomplete", JSON.stringify(stopped));
+        const stop = stopped.stopped_at;
+        assert.match(stop?.answer ?? "", /this file says no row of gap_customers matches\. If production had one, add it here/);
+        const key = stop?.call_key ?? "";
+        const file = join(dir, ".reproit", "answers", id ?? "", `${key}.json`);
+        const answer = JSON.parse(readFileSync(file, "utf8")) as { ok: { rows: unknown[]; example: { email: string } } };
+        assert.deepEqual(answer.ok.rows, []);
+        assert.match(answer.ok.example.email, /^redacted-[0-9a-f]+@redacted\.invalid$/);
+        if (stop?.operation.includes("/customers/search/")) {
+          answer.ok.rows = [{ ...deeRow, email: answer.ok.example.email }];
+          writeFileSync(file, JSON.stringify(answer));
+        }
+        answers.push("--answer", key, file);
+      }
+      const fixed = run("fix", id ?? "", ...answers);
+      assert.match(fixed.out, new RegExp(`fixed \\(seeded, ${stops} answered call`), fixed.out);
+      const kept = run("keep", id ?? "", ...answers);
+      assert.equal(kept.status, 0, kept.out);
+    }
+    const checked = run("check");
+    assert.equal(checked.status, 0, checked.out);
+  });
+});

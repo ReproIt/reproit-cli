@@ -197,14 +197,23 @@ fn uuid_form(text: &str) -> bool {
 }
 
 /// The recorded `SELECT`s that found no row and finished before any write of
-/// the capture could start, as (SQL, parameters). Before that write no
-/// operation can have removed a row, so an empty result shows the seeded
-/// state. The startup runs before the seed in both places, so it does not
-/// count. A capture without times gives none.
+/// the capture that can remove a row could start, as (SQL, parameters).
+/// Before that write no operation can have removed a row, so an empty result
+/// shows the seeded state. A plain insert removes none (decision 304). The
+/// startup runs before the seed in both places, so it does not count. A
+/// capture without times gives none.
 pub(super) fn empty_reads(capture: &Capture, system: System) -> Vec<(String, Vec<Value>)> {
     let startup = OperationId::startup();
     let driven = || capture.operations().filter(|op| op.id != startup);
-    let writes = |op: &&Operation| (op.effects.iter()).any(|e| is_select(e, system) == Some(false));
+    let removes = |e: &Effect| {
+        let words = sql_of(&e.call, system)
+            .map(|(sql, _)| words(&sql))
+            .unwrap_or_default();
+        let plain_insert =
+            words.first().is_some_and(|w| w == "insert") && !words.iter().any(|w| w == "update");
+        is_select(e, system) == Some(false) && !plain_insert
+    };
+    let writes = |op: &&Operation| op.effects.iter().any(removes);
     let start = |op: &Operation| op.span.map_or(0, |span| span.start_us);
     let first_write = driven().filter(writes).map(start).min();
     let before = |effect: &&Effect| {

@@ -112,10 +112,13 @@ fn a_row_the_capture_inserted_is_not_seeded() {
     );
     let plan = Recorded::of(&capture(vec![inserted.clone(), read.clone()])).plan(&schema());
     assert!(!plan.sql.contains(r#""id":474"#), "{}", plan.sql);
-    // The replayed insert gets the recorded ID.
+    // The replayed insert gets the recorded ID, or the ID after a seeded
+    // row that holds it (decision 304).
+    let next = "(SELECT coalesce(max(\"id\") + 1, 1) FROM \"items\")";
     assert!(
-        plan.sql
-            .contains("SELECT setval('public.items_id_seq', 474, false);"),
+        plan.sql.contains(&format!(
+            "SELECT setval('public.items_id_seq', greatest(474, {next}), false);"
+        )),
         "{}",
         plan.sql
     );
@@ -424,7 +427,9 @@ fn a_read_by_a_unique_key_reads_one_row_and_other_reads_stop_with_their_rows() {
         .unwrap()
         .unrecorded
         .unwrap();
-    assert_eq!(stop.found, None);
+    // It found no row, so its file says that no row matches (decision 304).
+    let none = json!({"ok": {"rows": [], "example": {"id": null, "stock": 1}}});
+    assert_eq!(stop.found, Some(none));
 }
 
 #[test]
@@ -748,6 +753,11 @@ fn a_parameter_that_the_key_type_refuses_reads_no_row() {
 /// A capture whose target read a user with `sql` and found no row at 10
 /// us. With `write_us`, a prefix operation that started then deletes rows.
 fn empty_read(sql: &str, write_us: Option<u64>) -> Recorded {
+    empty_read_after(sql, write_us, "DELETE FROM orgs WHERE id = $1")
+}
+
+/// `empty_read` with the write `write_sql`.
+fn empty_read_after(sql: &str, write_us: Option<u64>, write_sql: &str) -> Recorded {
     let mut capture = capture(vec![query(sql, json!([9]), no_user())]);
     capture.target.span = Some(Span {
         start_us: 5,
@@ -755,11 +765,7 @@ fn empty_read(sql: &str, write_us: Option<u64>) -> Recorded {
     });
     capture.target.effects[0].at_us = Some(10);
     if let Some(start_us) = write_us {
-        let delete = query(
-            "DELETE FROM orgs WHERE id = $1",
-            json!([3]),
-            json!({"rows": []}),
-        );
+        let delete = query(write_sql, json!([3]), json!({"rows": []}));
         let mut write = capture.target.clone();
         write.id = OperationId::try_from("h0".to_owned()).unwrap();
         write.span = Some(Span {
@@ -797,6 +803,14 @@ fn an_empty_read_by_a_key_shows_that_no_row_has_it() {
     assert!(stops(&plan, &schema, new_read(9)));
     let plan = empty_read(by_id, Some(11)).plan(&schema);
     assert!(!stops(&plan, &schema, new_read(9)));
+    // A plain insert removes no row, so an empty read after it still shows
+    // the seeded state (decision 304). An upsert can change a row.
+    let insert = "INSERT INTO orgs (id) VALUES ($1)";
+    let plan = empty_read_after(by_id, Some(8), insert).plan(&schema);
+    assert!(!stops(&plan, &schema, new_read(9)));
+    let upsert = "INSERT INTO orgs (id) VALUES ($1) ON CONFLICT (id) DO UPDATE SET id = 1";
+    let plan = empty_read_after(by_id, Some(8), upsert).plan(&schema);
+    assert!(stops(&plan, &schema, new_read(9)));
     // Another condition, a limit, or an offset can hide a row with the key.
     for sql in [
         "SELECT id, name FROM users WHERE id = $1 AND name = 'x'",
