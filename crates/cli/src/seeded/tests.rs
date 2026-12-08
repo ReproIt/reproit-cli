@@ -2,7 +2,6 @@ use serde_json::{Value, json};
 
 use super::*;
 use reproit_record::System;
-use stores::SqlStore;
 
 fn capture() -> Capture {
     let outcome = json!({"status": 200, "headers": [], "body": {"encoding": "empty"},
@@ -31,7 +30,7 @@ fn capture() -> Capture {
 
 /// The stores of most tests here: Postgres and Redis.
 const PG_REDIS: Stores = Stores {
-    sql: Some(SqlStore::Postgres),
+    sql: Some(System::Postgres),
     redis: true,
     mongodb: false,
 };
@@ -530,7 +529,7 @@ fn local_mode_needs_only_the_binaries_of_the_stores_used() {
         "{text}"
     );
     let mysql_only = Stores {
-        sql: Some(SqlStore::Mysql),
+        sql: Some(System::Mysql),
         ..Stores::default()
     };
     let Err(error) = Servers::start(&none, mysql_only, &Recorded::default(), false) else {
@@ -549,7 +548,7 @@ fn local_mode_needs_only_the_binaries_of_the_stores_used() {
         ..config::Seeded::default()
     };
     let postgres_only = Stores {
-        sql: Some(SqlStore::Postgres),
+        sql: Some(System::Postgres),
         ..Stores::default()
     };
     let Err(error) = Servers::start(&postgres, postgres_only, &Recorded::default(), false) else {
@@ -586,8 +585,8 @@ fn containers_start_only_the_stores_used() {
         mongodb: false,
     };
     let sets = [
-        (only(Some(SqlStore::Postgres), false), "-postgres"),
-        (only(Some(SqlStore::Mysql), false), "-mysql"),
+        (only(Some(System::Postgres), false), "-postgres"),
+        (only(Some(System::Mysql), false), "-mysql"),
         (only(None, true), "-redis"),
     ];
     for (stores, suffix) in sets {
@@ -598,10 +597,7 @@ fn containers_start_only_the_stores_used() {
             true,
         );
         let servers = servers.unwrap_or_else(|e| panic!("{suffix}: {e}"));
-        assert_eq!(
-            servers.sql.as_ref().map(|s| s.system),
-            stores.sql.map(SqlStore::system)
-        );
+        assert_eq!(servers.sql.as_ref().map(|s| s.system), stores.sql);
         assert_eq!(servers.redis.is_some(), stores.redis);
         let names: Vec<String> = servers.stop_commands[0]
             .get_args()

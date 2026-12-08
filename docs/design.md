@@ -1693,9 +1693,27 @@ temporary database that holds the recorded state.
   recorded value, foreign key checks off, and sequences moved past recorded
   IDs. MySQL uses `INSERT ... ON DUPLICATE KEY UPDATE` with
   `FOREIGN_KEY_CHECKS = 0` and strict SQL mode, and moves each
-  `AUTO_INCREMENT` past the seeded and made IDs. A column that was not read gets its default, or a typed zero when it
-  is `NOT NULL`. A computed column is not seeded. `RETURNING` rows are not
-  seeded.
+  `AUTO_INCREMENT` past the seeded and made IDs. A column that was not read
+  gets its default, or a typed zero when it is `NOT NULL`, or a stand-in when
+  a unique key also holds it ("Stand-ins"). A computed column is not seeded.
+  `RETURNING` rows are not seeded.
+- **Stand-ins** (decision 319): where the seed must write a value that the
+  capture does not hold, it writes a stand-in. A stand-in is valid for the
+  column type, differs for each row or original, and is the same for one
+  original, so unique keys, primary keys, and joins hold. An unread
+  `NOT NULL` column with no default that a unique key holds gets a counted
+  value of its type for each row (`reproit-stand-in-1`, `1`, a UUID, a
+  date, an address), never a value that a seeded row holds. A type with no
+  such value (a boolean, an enum, JSON, an array) keeps its typed zero. A
+  mask is its own stand-in: redaction makes it from a keyed HMAC of the
+  value, so equal masks are equal values, and the app's query parameters
+  carry the same mask. A Postgres column whose type cannot hold the text of
+  a mask that the seed or a replayed insert writes (a `uuid`, a number, a
+  time, an address) becomes `text`, with each column that a foreign key
+  joins to it. The seed drops each such foreign key and makes it again
+  after the change. A MongoDB document that lacks a field of a unique index
+  (not sparse, not partial) gets `reproit-stand-in-` and its `_id` there,
+  because MongoDB indexes a missing field as null.
 - **Keys:** a read row is seeded only when its primary key is known: the read
   selects it, binds it with `column = $n` (`column = ?` in MySQL) in a
   one-table `SELECT`, or finds
@@ -2203,6 +2221,11 @@ All limits are explicit and tested at the boundary.
   is strong evidence, not proof.
 - Only `column = $n` in a one-table `SELECT`, `UPDATE`, or `DELETE` binds a
   key. Casts, functions, `IN`, `ANY`, and `OR` bind nothing.
+- A MySQL column whose type cannot hold the text of a mask (an `INT`, a
+  `DATE`) stays as it is, so a masked value there stops the seed with
+  "Incorrect integer value" (decision 319). A Postgres column made `text`
+  for a mask sorts and compares as text, and a cast in the app's SQL such
+  as `$1::uuid` refuses the mask.
 - Seeded columns have no production length limit (decision 296). A live
   write of a value that is too long for production succeeds. A recorded
   write that failed with a value too long (SQLSTATE 22001) makes the replay
@@ -2420,10 +2443,6 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 
 ## Backlog
 
-- **Open blockers after release loop v2 (decision 318):**
-  - Seeded Postgres replay writes an empty string for a masked value, so
-    two rows with masked emails break a unique constraint and the seed
-    fails (trial 45).
 - Round 3 of release loop v2 (decision 318), concerns with no work yet:
   - OOM and crash captures often end before an outbound call and cannot
     be kept (trials 45, 46, 47).

@@ -487,7 +487,7 @@ impl Servers {
             processes: Vec::new(),
             dir: reach::temp_dir()?,
         };
-        if !stores.has_sql_or_redis() {
+        if stores.sql.is_none() && !stores.redis {
             return Ok(servers);
         }
         match reach::container_tool(images)? {

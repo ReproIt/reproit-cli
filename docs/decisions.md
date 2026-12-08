@@ -9402,6 +9402,67 @@ for each.
       loop stops with these two blockers open. No round 4 and no release
       checks ran. The backlog in `design.md` lists both blockers first.
 
+319. **A seeded value that the capture does not hold is a stand-in.**
+    Trial 45 (decision 318): a read of customers did not select `email
+    text NOT NULL UNIQUE`. The seed gave both rows the typed zero `''`,
+    so the unique constraint refused the second row and seeded replay
+    failed. The owner's rule: seeding a masked value must give the same
+    original the same stand-in and different originals different
+    stand-ins, in a valid form for the column type, so unique constraints
+    and joins hold.
+    - **The model.** A stand-in is a value that the seed writes where the
+      capture holds no value that the column type takes. It is valid for
+      the type, differs for each row or original, and is the same for one
+      original. Each seeded store now applies this one rule.
+    - **Unread columns.** An unread `NOT NULL` column with no default that
+      a unique key holds gets a counted value of its type for each row:
+      `reproit-stand-in-n` for text, `n` for a number within the range of
+      its type, a UUID, a date, an address, or bytes. A value that another
+      seeded row of the column holds is skipped. A column of no unique key
+      keeps its typed zero, which is valid and needs no difference. A
+      boolean, an enum, JSON, or an array keeps its zero. Postgres and
+      MySQL use it.
+    - **Masks.** Redaction makes a mask from a keyed HMAC of the value
+      (`Redactor::mask`), so equal masks are equal values and different
+      values give different masks. A mask is thus its own stand-in. A
+      typed stand-in made from a mask was rejected: the replayed app gets
+      masked inputs and queries with the mask, so only the mask itself
+      matches. Decisions 296 and 297 widen text and enum columns for this
+      reason. This decision widens a Postgres column whose type cannot
+      hold the text of a mask that the seed or a replayed insert writes
+      (a `uuid`, a number, a time, an address): it becomes `text`, with
+      each column that a foreign key joins to it. Postgres keeps no
+      foreign key between `text` and `uuid`, so the seed drops each such
+      foreign key and makes it again from `pg_get_constraintdef` after
+      the change. The schema query gives the foreign keys. Before, the
+      seed failed with "invalid input syntax for type uuid". A column
+      with no mask keeps its type, and no original value reaches the seed.
+    - **MongoDB.** A projection read gives a document without the field of
+      a unique index. MongoDB indexes a missing field as null, so two such
+      documents broke the index. The seed script now reads the unique
+      indexes of each collection (not sparse, not partial) and gives each
+      missing top-level field `reproit-stand-in-` and the `_id` of its
+      document.
+    - **Redis.** Seeded keys and hash fields are strings, and a mask is
+      one, so the store takes any mask. Nothing changed.
+    - **Other defect found.** A MySQL seeded row with only key columns
+      recorded wrote ``ON DUPLICATE KEY UPDATE `id` = `id` ``. MySQL 8.4
+      refuses it as ambiguous with the row alias. The name now has its
+      table.
+    - **Open.** A MySQL `INT` or `DATE` column that holds a mask still stops
+      the seed with "Incorrect integer value". MySQL 8.4 refuses to change
+      the type of a column with a foreign key, also with
+      `FOREIGN_KEY_CHECKS = 0`, so the same fix needs the foreign keys of
+      the MySQL schema. "Known limits" lists it.
+    - **Tests.** Engine unit tests: two rows with an unread unique text
+      column (trial 45), held values and the form of each type, a masked
+      `uuid` key with a joined `uuid` column, a column with no mask, the
+      MySQL rows, and the MongoDB documents. The generated SQL and script
+      ran on the DGX against `postgres:17-alpine`, `mysql:8.4`, and
+      `mongo:8`. Postgres seeded both rows, kept the join by the mask, and
+      still refused an order with no customer. MongoDB upserted two
+      documents under a unique index on `email`.
+
 320. **Seeded replay starts only the stores that the capture used.** Trial
     47 (Express, MongoDB, Redis) stopped four times with `the seeded
     Postgres and Redis did not start within 60s`. The app used no

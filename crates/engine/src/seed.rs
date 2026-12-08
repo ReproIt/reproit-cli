@@ -20,6 +20,7 @@ mod outage;
 mod pending;
 mod reach;
 mod schema;
+mod stand_in;
 mod write;
 
 pub use answer::{
