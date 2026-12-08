@@ -8579,12 +8579,11 @@ for each.
       a changed SQL constant that is not plain matches a mask in its
       place, as a changed parameter does.
 
-      it. Both stay open.
-
 298. **A fourth size pass (the target is not met).** At `9dcfdce` core was
     23,656 lines of 23,000. The goal was 22,880 or less, which leaves room
-    for decision 297. After this pass core is 23,639 (17 lines less). The
-    gap to the goal is 759 lines, and the gap to the limit is 639 lines.
+    for decision 297. This pass removes 17 lines (23,639 at its own
+    commit). After the merge of `trial-20-blockers` at `fb4cc3b` (23,710
+    with decision 297), core is 23,693, which is 693 lines over the limit.
     The SDK counts did not change. No feature, mask rule, command, check,
     or error text went away.
     - **Cuts.** `Effect::unkeyed` takes `at_us`, so the journal and the
@@ -8611,7 +8610,7 @@ for each.
       steps of `fix` and `keep`: a shared helper costs as many lines as it
       saves. `at_crash` as an `or_else` chain: rustfmt expands it to more
       lines.
-    - **What it would take.** The rest of core is dense. The 759 lines
+    - **What it would take.** The rest of core is dense. The 693 lines
       need a structural change, such as a smaller feature set or a move of
       code into another limit. The task forbids both, so the limit stays
       exceeded until a decision changes the limit or the scope.
