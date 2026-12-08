@@ -110,28 +110,21 @@ impl Mongo {
         let bin = match machine.map(PathBuf::from) {
             Some(path) if path.is_absolute() && path.is_dir() => Some(path),
             Some(path) => {
-                let reason = format!(
-                    "{ENV_MONGODB_BIN} must be the absolute path of a directory, not \"{}\"",
-                    path.display()
-                );
-                return Err(CliError::Usage(reason));
+                let path = path.display();
+                let reason = format!("{ENV_MONGODB_BIN} must be the absolute path of a directory");
+                return Err(CliError::Usage(format!("{reason}, not \"{path}\"")));
             }
             None => file.mongodb.clone(),
         };
         let mut mongo = match (super::reach::container_tool(containers)?, bin) {
             (Some(tool), _) => first_ready(tool)?,
-            (None, Some(bin)) => {
-                let mut mongo = local(&bin, super::reach::temp_dir()?)?;
-                mongo.wait_ready()?;
-                mongo
-            }
+            (None, Some(bin)) => local(&bin, super::reach::temp_dir()?)?,
             (None, None) => {
-                let reason = format!(
+                return Err(CliError::Replay(format!(
                     "seeded replay of MongoDB needs Docker or Podman, or a local mongod and \
-                     mongosh: set {ENV_MONGODB_BIN} on this machine, or [seeded] mongodb in \
-                     reproit.toml, to the directory that holds both"
-                );
-                return Err(CliError::Replay(reason));
+                 mongosh: set {ENV_MONGODB_BIN} on this machine, or [seeded] mongodb in \
+                 reproit.toml, to the directory that holds both"
+                )));
             }
         };
         mongo.documents = Documents::of(capture);
@@ -308,7 +301,7 @@ fn container(tool: &str, image: &str, dir: tempfile::TempDir) -> Result<Mongo, C
     // removes the container.
     run.args(["run", "-d", "--name", name.as_str()]);
     run.args(super::reach::labels());
-    if linux {
+    let bind = if linux {
         // The server runs as another user, so it must create its socket in
         // the mounted directory. `z` relabels it for SELinux hosts.
         #[cfg(unix)]
@@ -320,12 +313,9 @@ fn container(tool: &str, image: &str, dir: tempfile::TempDir) -> Result<Mongo, C
         }
         let volume = format!("{}:/sock:z", sockets.display());
         run.args(["--network", "none", "-v", volume.as_str()]);
-    } else {
-        run.args(["-p", "127.0.0.1::27017"]);
-    }
-    let bind = if linux {
         "--bind_ip 127.0.0.1 --unixSocketPrefix /sock"
     } else {
+        run.args(["-p", "127.0.0.1::27017"]);
         "--bind_ip_all"
     };
     let args =
@@ -350,7 +340,7 @@ fn container(tool: &str, image: &str, dir: tempfile::TempDir) -> Result<Mongo, C
     Ok(mongo)
 }
 
-/// `mongod` and `mongosh` from the `[seeded] mongodb` directory. The server
+/// A ready `mongod` and `mongosh` from the `[seeded] mongodb` directory. It
 /// listens on a Unix socket and on a loopback port, which the replica set
 /// needs to name its member.
 fn local(bin: &Path, dir: tempfile::TempDir) -> Result<Mongo, CliError> {
@@ -379,7 +369,7 @@ fn local(bin: &Path, dir: tempfile::TempDir) -> Result<Mongo, CliError> {
     let mongosh = bin.join("mongosh");
     let mut shell = argv(&["sh", "-c", RUN_SCRIPT]);
     shell.extend([mongosh.into_os_string(), url.into()]);
-    Ok(Mongo {
+    let mut mongo = Mongo {
         address: Address::Unix(socket),
         shell,
         container: None,
@@ -388,7 +378,8 @@ fn local(bin: &Path, dir: tempfile::TempDir) -> Result<Mongo, CliError> {
         documents: Documents::default(),
         schema: String::new(),
         _dir: dir,
-    })
+    };
+    mongo.wait_ready().map(|()| mongo)
 }
 
 /// A socket path as the host of a MongoDB URL: percent-encoded.
