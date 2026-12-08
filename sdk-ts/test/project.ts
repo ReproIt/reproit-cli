@@ -26,18 +26,28 @@ function removeDir(dir: string): void {
   made.delete(dir);
 }
 
-/** A temporary directory that is deleted when the test that makes it ends,
- * also when the test fails. Made outside a test, it is deleted when the
- * test file ends. A project is about 600 MiB, and each app run leaves a
- * 256 MiB journal, which Windows allocates in full. When the folders waited
- * for the exit of the test process, a run that a signal or a timeout ended
- * left all of them, and they filled the disk. */
-export function tempDir(prefix: string): string {
+/** How long a temporary directory lives. "test": until the test or the hook
+ * that makes it ends, also when it fails. "file": until the test file ends,
+ * for a directory that a `before` hook makes for the tests after it. */
+export type DirScope = "test" | "file";
+
+/** A temporary directory that is deleted when its `scope` ends. A project
+ * is about 600 MiB, and each app run leaves a 256 MiB journal, which Windows
+ * allocates in full. When the folders waited for the exit of the test
+ * process, a run that a signal or a timeout ended left all of them, and they
+ * filled the disk. */
+export function tempDir(prefix: string, scope: DirScope = "test"): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   made.add(dir);
-  after(() => removeDir(dir));
+  if (scope === "test") after(() => removeDir(dir));
   return dir;
 }
+
+// Registered when a test file imports this module, so it runs when the file
+// ends. It removes the "file" directories.
+after(() => {
+  for (const dir of made) removeDir(dir);
+});
 
 // The last chance for a directory whose hook did not run, or failed. A
 // signal ends the process with no "exit" event, so each signal that ends a

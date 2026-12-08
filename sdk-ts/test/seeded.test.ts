@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 
 import { localConfig, localSink, readCapture, readJournal } from "./keys.ts";
 import { appPort } from "./port.ts";
-import { projectWithApp, tempDir } from "./project.ts";
+import { type DirScope, projectWithApp, tempDir } from "./project.ts";
 import { CLI_SEEDED_SKIP, pgQuery, serversMissing, SOCKET_SKIP, startServer, type TestServer } from "./servers.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -83,8 +83,8 @@ function runCli(cli: string, dir: string, args: string[]): SpawnSyncReturns<stri
 
 /** A directory for an app run, with the SDK's dependencies, that keeps
  * captures in the local store. */
-function appDir(name: string): string {
-  const dir = tempDir(`reproit-${name}-`);
+function appDir(name: string, scope: DirScope = "test"): string {
+  const dir = tempDir(`reproit-${name}-`, scope);
   symlinkSync(join(here, "..", "node_modules"), join(dir, "node_modules"), "junction");
   writeFileSync(join(dir, "reproit.toml"), localConfig);
   return dir;
@@ -269,7 +269,7 @@ before(async () => {
   redis = await startServer("redis");
   databaseUrl = pg.url;
   redisUrl = redis.url;
-  storeDir = appDir("store");
+  storeDir = appDir("store", "file");
   const env = { DATABASE_URL: databaseUrl, REDIS_URL: redisUrl };
   const { child, port } = await recordApp(storeDir, "store.ts", env, "/count");
   try {
