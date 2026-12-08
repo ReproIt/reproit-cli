@@ -106,7 +106,7 @@ pub fn port_one(
     let changes = changes_of(&before, &ported);
     let verb = ("ported", &*command(id, edits, flags));
     let holds = keep::expect(replay.project, &mut ported, &decided, verb, pin)?;
-    answer::refuse_unused(&answers)?;
+    answer::refuse_unused(&answers, &decided)?;
     let from = original.id.clone();
     ported.ported = Some(Ported { from, changes });
     // Not shrunk: a shrink moves or drops the places that the changes name.

@@ -1187,7 +1187,9 @@ result.
   its own operation recorded. A call that only other operations recorded is
   new in this operation and takes an answer, because replay serves an
   operation only from its own recording (decision 272). An invalid,
-  duplicate, or unrequested answer is refused.
+  duplicate, or unrequested answer is refused. The refusal of an unrequested
+  answer names what the deciding replay gave: its verdict, its detail, and
+  the call where it stopped, if any (decision 271).
 - A write, a cache read, and a new crypto, clock, random, timer, or spawn
   call take no answer.
 - The environment belongs to the process (decision 251). An env read that
@@ -1407,8 +1409,9 @@ temporary database that holds the recorded state.
   also gets a temporary MongoDB (`mongo:8`, or `mongo:7` when MongoDB 8
   ends at once, as on Linux 6.19 to 7.0.13 in Docker Desktop for macOS),
   else the binaries in `[seeded] mongodb` (needs `mongod` and `mongosh`).
-  Each run gets a fresh database, Redis, MongoDB, and app. Seeded replay on
-  Windows gives `unsupported`.
+  Each run gets a fresh database, Redis, MongoDB, and app. A container is
+  removed with its anonymous volumes (`rm -f -v`, decision 271). Seeded
+  replay on Windows gives `unsupported`.
 - **Schema:** the app's migrations run at startup, or `[seeded] migrate`
   runs once into a template database. A missing table names
   `[seeded] migrate` in the error.

@@ -323,7 +323,7 @@ impl Container {
 impl Drop for Container {
     fn drop(&mut self) {
         let _ = Command::new("docker")
-            .args(["rm", "-f", &self.name])
+            .args(["rm", "-f", "-v", &self.name])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();

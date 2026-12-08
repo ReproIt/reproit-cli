@@ -17,6 +17,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::app::ReplayFlags;
+use crate::commands::check::Decided;
 use crate::error::CliError;
 
 /// The call where replay stopped, as `check`, `keep`, and `fix` show it.
@@ -243,14 +244,22 @@ pub fn fill(
 }
 
 /// An answer that replay never asked for proves nothing, so it is refused.
-pub fn refuse_unused(answers: &[Answer]) -> Result<(), CliError> {
+/// The error names what the deciding replay gave, so a run that crashed or
+/// timed out is not taken for a stop at another call (decision 271).
+pub fn refuse_unused(answers: &[Answer], (end, comparison, _): &Decided) -> Result<(), CliError> {
     let Some(answer) = answers.iter().find(|answer| !answer.used) else {
         return Ok(());
     };
+    let stops = matches!(comparison.verdict, Verdict::Diverged | Verdict::Incomplete);
+    let stop = end.as_ref().and_then(ReplayEnd::deciding).filter(|_| stops);
+    let at = stop.map(|s| format!(" at {} (call_key {})", s.call.summary(), s.call.key()));
+    let (verdict, detail) = (comparison.verdict, &comparison.detail);
+    let gave = format!("{verdict}{}: {detail}", at.unwrap_or_default());
     Err(CliError::Usage(format!(
-        "--answer {}: replay did not stop at this call. An answer fills in only the call where \
-         replay stopped",
-        answer.call_key
+        "--answer {}: replay did not stop at this call. It gave {}\nAn answer fills in only \
+         the call where replay stopped",
+        answer.call_key,
+        crate::commands::masked(&gave)
     )))
 }
 
@@ -320,7 +329,9 @@ pub fn verdict_text(verdict: Verdict, seeded: bool, calls: &[String], pin: Optio
 
 #[cfg(test)]
 mod tests {
-    use reproit_record::Body;
+    use reproit_engine::compare::Comparison;
+    use reproit_engine::serve::Divergence;
+    use reproit_record::{Body, OperationId};
     use serde_json::json;
 
     use super::*;
@@ -391,10 +402,45 @@ mod tests {
         assert_eq!(answered(&capture), ["POST payments.test/charge"]);
         // Used once: the same call again is not filled.
         assert!(!fill(&mut capture, &stop, &mut read).unwrap());
-        let unused = refuse_unused(&read).unwrap_err().to_string();
+        let divergence = Divergence::at("new call".into(), &stop.operation, &stop.call, None);
+        let end = Some(ReplayEnd::Diverged(divergence));
+        let decided = (end, Comparison::new(Verdict::Diverged, "new call"), false);
+        let unused = refuse_unused(&read, &decided).unwrap_err().to_string();
         assert!(
             unused.contains(&other) && unused.contains("did not stop"),
             "{unused}"
+        );
+        // The error names the call where replay stopped instead.
+        let at = format!(
+            "It gave diverged at {} (call_key {key})",
+            stop.call.summary()
+        );
+        assert!(unused.contains(&at), "{unused}");
+    }
+
+    /// A run that ended without a stop, as a crash under load, is named as
+    /// such, never only as a stop at another call (decision 271).
+    #[test]
+    fn an_unused_answer_names_what_replay_gave() {
+        let dir = tempfile::tempdir().unwrap();
+        let (capture, stop) = capture();
+        let paid = json!({"ok": {"status": 200, "headers": [], "body": {"encoding": "empty"}}});
+        let read = read(&answers(dir.path(), &[(&stop.call.key(), paid)]), &capture).unwrap();
+        let crashed = "the app did not finish startup within 60s";
+        let end = Some(ReplayEnd::Crashed(crashed.into()));
+        let decided = (end, Comparison::new(Verdict::Diverged, crashed), true);
+        let unused = refuse_unused(&read, &decided).unwrap_err().to_string();
+        let gave = format!("did not stop at this call. It gave diverged: {crashed}");
+        assert!(
+            unused.contains(&gave) && !unused.contains("call_key"),
+            "{unused}"
+        );
+        let fixed = (None, Comparison::new(Verdict::Fixed, "status 200"), false);
+        assert!(
+            refuse_unused(&read, &fixed)
+                .unwrap_err()
+                .to_string()
+                .contains("fixed: status")
         );
     }
 

@@ -366,7 +366,7 @@ impl Drop for Server {
                 let _ = connection.execute(drop.as_str()).await;
             }),
             Server::Container(name) => {
-                let _ = run(Command::new("docker").args(["rm", "-f", name]));
+                let _ = run(Command::new("docker").args(["rm", "-f", "-v", name]));
             }
         }
     }
@@ -836,7 +836,7 @@ impl Drop for Mysql {
                 let _ = connection.execute(drop.as_str()).await;
             }),
             Mysql::Container(name) => {
-                let _ = run(Command::new("docker").args(["rm", "-f", name]));
+                let _ = run(Command::new("docker").args(["rm", "-f", "-v", name]));
             }
         }
     }

@@ -209,7 +209,7 @@ export async function startServer(kind: Kind): Promise<TestServer> {
   const given = process.env[URL_ENV[kind]];
   const container = given ? undefined : `reproit-test-${kind}-${unique()}`;
   const removeContainer = (): void => {
-    if (container) spawnSync("docker", ["rm", "-f", container], { stdio: "ignore", timeout: DOCKER_MS });
+    if (container) spawnSync("docker", ["rm", "-f", "-v", container], { stdio: "ignore", timeout: DOCKER_MS });
   };
   try {
     const admin = given ?? startContainer(kind, container as string);

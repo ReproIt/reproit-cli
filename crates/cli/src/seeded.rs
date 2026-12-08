@@ -555,7 +555,8 @@ fn run_containers(tool: &str, run: &Recorded, dir: TempDir) -> Result<Servers, C
     };
     let root = dir.path().to_owned();
     let mut stop_command = Command::new(tool);
-    stop_command.args(["rm", "-f"]).args(&names);
+    // `-v`: the images declare volumes, and a removed container leaves them.
+    stop_command.args(["rm", "-f", "-v"]).args(&names);
     // Built first, so an error below still removes the containers.
     let mut servers = Servers {
         system,

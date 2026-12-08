@@ -278,7 +278,9 @@ fn first_ready(tool: &str) -> Result<Mongo, CliError> {
 impl Drop for Mongo {
     fn drop(&mut self) {
         if let Some((tool, name)) = &self.container {
-            let _ = output(Command::new(tool).args(["rm", "-f", name]), "", "stop");
+            // `-v`: the volumes that the image declares outlive the container.
+            let rm = ["rm", "-f", "-v", name];
+            let _ = output(Command::new(tool).args(rm), "", "stop");
         }
         if let Some(mut child) = self.process.take() {
             let _ = (child.kill(), child.wait());

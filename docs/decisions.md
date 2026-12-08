@@ -7417,6 +7417,57 @@ for each.
     - **Tests.** `a_whole_message_keeps_a_word_that_starts_a_secret`, and
       `a_message_cut_inside_a_home_path_or_secret_loses_the_start` now cuts
       its messages at 1,000 characters.
+271. **An unused answer names what replay gave, and a seeded container
+    takes its volumes with it (the flaky test of decision 268).** The test
+    `mongodb: a changed read takes documents as an answer` failed in 1 of 7
+    runs. `fix` and `fix --json` stopped at the changed `find` and printed
+    its call key. Then `fix --answer` with that key said `replay did not
+    stop at this call`.
+    - **The stop does not change.** Each run below logged the stop of
+      `fix --json` and the result of `fix --answer` with its call key, on
+      the DGX at a load average of 12 to 35. One capture at `61170a8`: 121
+      pairs. A second capture after decision 264: 105 pairs. The capture of
+      a run that failed (below): 102 pairs. All 328 stopped at the same
+      `find` in `h1`, with the same call key, and used the answer. The
+      prefix of these captures is the probe `GET /ready`, which makes no
+      call, so the ended prefix of decision 264 is not the cause.
+    - **Root cause.** `refuse_unused` said only that replay did not stop at
+      the call. It said this for every replay that did not end there: a
+      crash at startup, a timeout, `unsupported`, or a pass. Without an
+      answer, `fix` prints the verdict and its detail. With an answer, the
+      refusal came first and dropped them. So any run that went wrong for
+      another reason looked like a stop at another call. An app that exits
+      at startup shows it: before, only the refusal. Now `It gave
+      different_failure: app ended without an outcome: the app exited
+      during startup with exit status: 3`.
+    - **The rule.** The refusal of an unused answer names what the
+      deciding replay gave: its verdict, its detail, and the call where it
+      stopped, with its call key, if it stopped at one. The check is not
+      weaker: an answer still fills only the call where replay stopped.
+    - **Leaked volumes.** The reproduction filled the DGX disk. The
+      `mongo`, `postgres`, `mysql`, and `redis` images declare volumes, and
+      `docker rm -f` leaves them. Each seeded MongoDB run left two. Most
+      leaked volumes held 80 or 210 MB. In 35 minutes the loops on the host
+      left 4,749. Now the seeded containers, and the test containers of
+      `sdk-ts` and the Rust SDK, are removed with `rm -f -v`. In the two loops
+      of 102 tests below, the host gained 8 and 12 volumes.
+    - **Rates** (the DGX, 6 tests at a time and 8 busy loops, Node.js
+      v24.11.1). Before (`7d8efdc` with the volume fix): 1 of 102 runs
+      failed with the bare refusal. After: 0 of 222 (102, then 120 with the
+      6 tests started together). The change does not change what a run
+      does, so it does not make the event rarer. It is rare (1 in 146 runs
+      here, with the 44 runs at `61170a8` that passed), and its next
+      instance names its cause. The capture of the failed run then replayed
+      with its answer 102 of 102 times.
+    - **Not chosen.** A retry of the answered replay, which hides the
+      event. An answer for any call that the capture could stop at: no
+      capture stopped at two calls.
+    - **Tests.** `answer::tests::an_unused_answer_names_what_replay_gave`
+      (a crash names no call, a pass names `fixed`), and
+      `an_answer_fills_only_its_call_once_and_is_marked` checks that a stop
+      at another call names that call and its key.
+    - **Size.** Core 23,048 of 23,000 (+10 from 23,038 at `7d8efdc`).
+      `seed mongodb` 998 of 1,000 (+2).
 272. **An answer is refused only for a call that its own operation
     recorded (trial 26).** Decision 266 found this and did not change it.
     `answer::recorded_in` looked for a call key in each operation of the
