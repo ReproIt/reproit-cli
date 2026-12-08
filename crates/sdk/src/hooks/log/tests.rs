@@ -50,3 +50,25 @@ fn the_fmt_output_is_masked_in_the_message_and_the_fields() {
     assert!(out.contains("order shipped order_id=8812"), "{out}");
     assert_eq!(out.lines().count(), 2, "{out}");
 }
+
+/// Decision 294: each field that no rule names gets default masking, and a
+/// number and the message words stay.
+#[test]
+fn the_fmt_fields_get_default_masking() {
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || Mask(writer.clone()))
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        // A bare `name` alone marks no person, so no rule masked it.
+        tracing::info!(name = "Nora Trial", count = 3, "order shipped late");
+        tracing::info!(address = "12 Elm Street", note = "call after five", "moved");
+    });
+    let out = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    for raw in ["Nora Trial", "12 Elm Street", "call after five"] {
+        assert!(!out.contains(raw), "{raw} in {out}");
+    }
+    assert!(out.contains("order shipped late name="), "{out}");
+    assert!(out.contains(" count=3\n"), "{out}");
+}

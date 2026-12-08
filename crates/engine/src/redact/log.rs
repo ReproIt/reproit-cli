@@ -1,12 +1,9 @@
-//! The lines of the app's own loggers (decision 257). The SDKs give each line
-//! here before it is written: pino and winston lines, console output, and the
-//! `tracing` fmt output. A line keeps its form, and only the values change:
-//! secret and person fields by name (also `name=value` in text), field rules,
-//! emails, phone numbers, SSNs, cards, known token formats, a URL password,
-//! and the secrets that the journal already knows. Other text stays, because
-//! a log must stay readable: default masking (decision 244) does not apply.
-//! A mask is the capture's mask of the same value, so a log line leads to
-//! its capture.
+//! The lines of the app's own loggers (decisions 257 and 294): pino and
+//! winston lines, console output, and the `tracing` fmt output. A line keeps
+//! its form. Its message words stay, with the secret and person names, field
+//! rules, shapes, and known secrets masked. Each other field value (a JSON
+//! field, or `name=value` in text) also gets default masking (decision 244).
+//! A mask is the capture's mask of the same value.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -16,6 +13,7 @@ use reproit_record::effect::{CardField, beside_person, card_field, is_person_key
 use reproit_record::limits::BODY_BYTES;
 use serde_json::Value;
 
+use super::defaults::stays_raw;
 use super::scrub::{Secrets, replace_all};
 use super::{
     Redactor, char_kinds, each_leaf, each_text, is_masked, is_prefixed_token, is_secret, pii,
@@ -52,7 +50,9 @@ impl Redactor {
         let (rule, known) = journaled.log_scan(line.as_bytes());
         drop(journaled);
         let words = !secret_words(line).is_empty();
-        if !rule && known.is_empty() && !words && !pii::has_any(line.as_bytes()) {
+        let hit = rule || !known.is_empty() || words || pii::has_any(line.as_bytes());
+        // With no hit only default masking of the fields can change a line.
+        if !hit && !line.starts_with('{') && memchr::memchr(b'=', line.as_bytes()).is_none() {
             return None;
         }
         let (body, end) = line.split_at(line.trim_end_matches(['\r', '\n']).len());
@@ -63,7 +63,16 @@ impl Redactor {
         let text = || Value::String(body.to_owned());
         let before = parsed.filter(Value::is_object).unwrap_or_else(text);
         let mut after = before.clone();
-        self.mask_log_value(&mut after, known);
+        if hit {
+            self.mask_log_value(&mut after, known);
+        }
+        match &mut after {
+            Value::String(text) => self.default_pairs(text),
+            object => self.default_log("", object),
+        }
+        if after == before {
+            return None;
+        }
         let text = after.as_str();
         let masked = text.map_or_else(|| write_back(body, &before, &after), str::to_owned);
         (masked != body).then(|| format!("{masked}{end}"))
@@ -107,6 +116,24 @@ impl Redactor {
             }),
             Value::Array(items) => items.iter_mut().for_each(|i| self.mask_card_numbers(i)),
             _ => {}
+        }
+    }
+
+    /// Default masking of the value of each `name=value` field of a text
+    /// line. A pair inside a value (a query in a URL) goes with that value.
+    fn default_pairs(&self, text: &mut String) {
+        let (mut pairs, mut after) = (Vec::new(), 0);
+        for (name, value) in log_pairs(text) {
+            let equals = text.as_bytes().get(name.end) == Some(&b'=');
+            if name.start >= after && equals && !stays_raw(&text[value.clone()]) {
+                after = value.end;
+                pairs.push((name, value));
+            }
+        }
+        for (name, value) in pairs.into_iter().rev() {
+            let mut found = Value::String(text[value.clone()].to_owned());
+            self.default_log(&text[name], &mut found);
+            text.replace_range(value, found.as_str().unwrap_or_default());
         }
     }
 

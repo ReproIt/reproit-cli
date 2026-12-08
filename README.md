@@ -479,13 +479,15 @@ through Repro It. The SDK masks personal data and secrets in each line that
 pino, winston, `console`, or the Rust `tracing` fmt output (through
 `reproit::log::Mask`) writes: emails, phone numbers, SSNs, cards, known token
 formats, URL passwords, the token after `Bearer`, and the values of secret and
-person fields, also as `name=value` in text. Other text stays, so the log stays
+person fields. Each other field value (a JSON field, or `name=value` in text)
+is masked as a capture value is: numbers, dates, IDs, short codes, and your
+`[redact] keep` names stay. The words of the message stay, so the log stays
 readable. A masked value has the mask that the captures have, so a log line
 leads to its capture. Lines are masked also when recording is off because the
 redaction key is missing. `[redact] app_logs = "raw"` turns this off, and so
 does `REPROIT_MODE=off`. Other output, such as `println!` or
-`process.stdout.write`, is not masked. A name in free text stays, so keep your
-usual log redaction too.
+`process.stdout.write`, is not masked. A name in the message words stays, so
+keep your usual log redaction too.
 
 **Retention and deletion.** A capture expires after `retention_days`. For
 `s3` and `gcs`, `init` sets the bucket lifecycle rule. For `azure` it prints
