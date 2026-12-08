@@ -9075,3 +9075,23 @@ for each.
       decision 298 find no dead code, few repeated lines, and few chains
       that rustfmt expanded. A cut of 200 more lines needs a change of
       scope, not a size pass.
+
+308. **The round 5 checks.** The build is `6586025`, version
+    `0.1.0-dev.20261208121441`. It holds decisions 302 to 307.
+    - **Tests (DGX, linux arm64).** At `b8f461c`, after the last fix
+      merge, and again at `6586025`, after the size pass:
+      `cargo test --workspace` 690 passed, 0 failed. sdk-ts 173 passed,
+      0 failed. tsc and the project lint pass. Clippy with `-D warnings`
+      and fmt are clean.
+    - **Node.js CPU gate (DGX, Node v24.11.1).** Record mode adds 147 us
+      per request (gate 150 us). Round 4 was 145 us.
+    - **Publish.** The first prebuild stopped because the Windows VM was
+      down (`ssh: connect to host localhost port 2223: Connection
+      refused`), and the publish refused the mixed binaries. After
+      `on win-up`, the Windows part was built again with the same
+      version, and all seven binaries matched.
+    - **Published** to the npm and cargo test registries. The stranger
+      check in `rust:1` on linux arm64 passed. The trial machine's global
+      CLI prints `reproit 0.1.0-dev.20261208121441 (build 6586025af752)`.
+    - Core is 24,504 of 25,000.
+    - Trials 35 to 37 run on this build.
