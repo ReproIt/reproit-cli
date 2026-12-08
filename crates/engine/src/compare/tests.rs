@@ -84,6 +84,12 @@ fn crash_verdicts() {
     assert_eq!(compare(&oom, &peak(999), &[]).verdict, Verdict::Fixed);
     let killed = compare(&oom, &exited(signal("SIGKILL")), &[]).verdict;
     assert_eq!(killed, Verdict::StillFails);
+    // Regression: Windows ends a replay at the limit with the out-of-memory
+    // status, not SIGKILL (decision 291).
+    let windows = compare(&oom, &exited(CrashKind::OutOfMemory), &[]).verdict;
+    assert_eq!(windows, Verdict::StillFails);
+    let other = compare(&oom, &exited(signal("SIGTERM")), &[]).verdict;
+    assert_eq!(other, Verdict::DifferentFailure);
     // A capture with no crash treats an ended app as before.
     let plain = failure(500, Some("src/a.rs:1"));
     let ended = compare(&plain, &exited(signal("SIGSEGV")), &[]).verdict;

@@ -186,7 +186,11 @@ pub const PREFIX_NOTE: &str = "a prefix operation diverged and was ended: ";
 fn crash_verdict(crash: Option<&Crash>, kind: &CrashKind, detail: &str) -> Comparison {
     use Verdict::{DifferentFailure, StillFails};
     // Replay has no memory limit, but a host that runs out kills the app.
-    let killed = matches!(kind, CrashKind::Signal { name } if name == "SIGKILL");
+    // Windows has no SIGKILL: an out-of-memory end there is its own kind.
+    let killed = match kind {
+        CrashKind::Signal { name } => name == "SIGKILL",
+        other => *other == CrashKind::OutOfMemory,
+    };
     let same = match crash.map(|crash| &crash.kind) {
         Some(CrashKind::Unknown) => true,
         Some(CrashKind::OutOfMemory) => killed,
