@@ -9162,3 +9162,57 @@ for each.
       `npx --no -p @reproit/sdk reproit`, so it fails, not fetches, when
       the local install has no CLI. It passed on macOS arm64 against
       `0.1.0-dev.20261208122830`.
+
+311. **An answered MongoDB document keeps the BSON types of the capture
+    (trial 41).** Adoption trial 41 (Express, the `mongodb` driver, a
+    MongoDB replica set, Redis) planted a lookup by `_id` with an extra
+    `enabled: true`, so an existing customer got 404. The first fix
+    dropped the predicate but filtered `_id` by the id as a string, while
+    MongoDB stores it as an ObjectId. In production that still finds
+    nothing. `fix` said `fixed (seeded)`, `keep` kept it, and `check`
+    passed: a false green.
+    - **Root cause.** The seeded MongoDB is real, and it matched as
+      MongoDB does. The capture read no customer, so the new read stopped
+      and took an answer (decision 268). The answer gave the customer with
+      `_id` as a string, as the app's JSON shows it. `answer_documents`
+      checked only that each `_id` was given once, so seeded replay wrote a
+      document with a string `_id`. The string filter found it, and the
+      live result held the answered document, so the read was proven. The
+      answer, not the matcher, put a type into the seeded server that
+      production does not have. The recorded failing read had filtered
+      `_id` by an ObjectId, so the capture showed the real type.
+      The report quotes the verdict without its answer count. With no
+      answer, seeded replay stops this read as `incomplete` (tested), so
+      the answer is the one path to that green.
+    - **The rule.** An answer states documents of production, so its types
+      are checked as SQL answer rows are checked against their columns.
+      For the collection of the stop, the capture's recorded calls give a
+      set of type classes for each field path: equality filters (a value,
+      `$eq`, or `$in`), inserted documents, the documents that `find`,
+      `getMore`, and a whole-document `aggregate` returned, and the value of
+      `findAndModify`. Answers do not count. Each field of an answered
+      document, also in nested documents, must have a class in its set,
+      else `fix` and `keep` refuse the answer: "document 0: _id is a
+      string, but the capture holds it as an ObjectId in <db>.<collection>,
+      and MongoDB matches no value of another type".
+    - **The classes** are those of MongoDB's comparison order: numbers
+      (Int32, Long, Double, Decimal128 match each other), strings (with
+      symbols), documents, binary data, ObjectId, booleans, dates,
+      timestamps, and regular expressions. Null matches a missing field,
+      an array matches by its items, and a mask hides the type, so these
+      are not checked. A field that the capture never held takes any type.
+    - **Not changed.** Seeded documents are written with their Extended
+      JSON classes (decision 214), live reads run on the real server, and
+      proof by `_id` compares the JSON text of the value, which already
+      tells types apart. A Long `_id` against an Int32 filter stays
+      unproven (safe), never a false proof.
+    - **Tests.** `sdk-ts/test/mongodb.test.ts` "an answer must keep the
+      BSON types that the capture holds" records the trial shape. Before
+      the change the string fix with the string answer gave `fixed
+      (seeded, 1 answered call)`. Now that answer is refused, the answer
+      with the ObjectId leaves the string fix `incomplete` because its
+      result lacks the answered document, and the ObjectId fix is `fixed
+      (seeded, 1 answered call)` through `fix`, `keep`, and `check`. The
+      engine test `an_answer_keeps_the_type_class_that_the_capture_recorded`
+      covers strings, numbers, dates, nested fields, masks, and other
+      collections.

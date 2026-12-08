@@ -269,8 +269,9 @@ pub fn fill(
         (Call::Database { .. }, Some(Unread::Rows(table))) => {
             answer_rows(table, &stop.call, &answer.result).map_err(refused)?
         }
-        (Call::Database { .. }, Some(Unread::Documents(..))) => {
-            answer_documents(&answer.result).map_err(refused)?
+        (Call::Database { .. }, Some(Unread::Documents(db, collection))) => {
+            let ns = (db.clone(), collection.clone());
+            answer_documents(capture, &ns, &answer.result).map_err(refused)?
         }
         (Call::Database { .. }, None) => return Err(refused(advice(&stop.call, None).1)),
         _ => answer.result.clone(),
