@@ -1,0 +1,143 @@
+// Trial 33 (decision 302): another transaction holds the lock of a
+// customer document. The app's update in `withTransaction` waits on it and
+// retries, and the process is killed. The crash capture held more effects
+// than the limit, so the CLI refused it everywhere. Now the capture keeps
+// the limit and is readable: `bugs` lists it, and `fix` says that it is
+// `incomplete` because the update made more than 1,024 effects.
+// Needs `npm run build:native` and Docker for the replica set.
+import assert from "node:assert/strict";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { MongoClient } from "mongodb";
+
+import { journalKey, localSink, readCapture, readJournal } from "./keys.ts";
+import { appPort } from "./port.ts";
+import { killApp, projectWithApp } from "./project.ts";
+import { MONGO_RS_SKIP, startMongoReplicaSet } from "./servers.ts";
+
+const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
+const target = process.env.CARGO_TARGET_DIR ?? join(sdk, "..", "target");
+const cli = join(target, "debug", process.platform === "win32" ? "reproit.exe" : "reproit");
+const WAIT_MS = 30_000;
+const CLI_MS = 300_000;
+/** As trial 33: the update retries until it holds more effects than the
+ * limit of 1,024. Each retry reads the clock twice, draws a random number,
+ * and sends the update and the abort: about 21 effects a second. */
+const HELD_MS = 60_000;
+const SEALED = '{"sealed_crash":';
+const DB = `rt_${randomBytes(4).toString("hex")}`;
+
+let server: { url: string; close: () => void } | undefined;
+
+before(async () => {
+  if (MONGO_RS_SKIP) return;
+  server = await startMongoReplicaSet();
+  const client = new MongoClient(server.url);
+  try {
+    await client.db(DB).collection<{ _id: number; name: string }>("customers").insertOne({ _id: 1, name: "Ann" });
+  } finally {
+    await client.close();
+  }
+}, { timeout: 900_000 });
+after(() => server?.close());
+
+const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function until<T>(what: string, found: () => Promise<T | undefined>): Promise<T> {
+  const deadline = Date.now() + WAIT_MS;
+  while (Date.now() < deadline) {
+    const value = await found();
+    if (value !== undefined) return value;
+    await pause(100);
+  }
+  throw new Error(`timed out after ${WAIT_MS} ms: ${what}`);
+}
+
+async function start(dir: string, key: string): Promise<{ child: ChildProcess; port: number }> {
+  const listen = appPort(dir);
+  const env = { ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record", REPROIT_JOURNAL_KEY: key,
+    MONGO_URL: server?.url ?? "", MONGO_DB: DB };
+  const child = spawn(process.execPath, [join(dir, "test", "fixtures", "locked-mongo.ts")], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
+  try {
+    const port = await listen.port(child);
+    const ready = async (): Promise<true | undefined> =>
+      (await fetch(`http://127.0.0.1:${port}/ready`, { signal: AbortSignal.timeout(WAIT_MS) }).catch(() => null))?.ok ? true : undefined;
+    await until("the app serves", ready);
+    return { child, port };
+  } catch (error) {
+    await killApp(child, "SIGKILL");
+    throw error;
+  }
+}
+
+function reproit(dir: string, ...args: string[]): { status: number | null; stdout: string; out: string } {
+  const result = spawnSync(cli, args, { cwd: dir, encoding: "utf8", timeout: CLI_MS });
+  if (result.error) throw new Error(`reproit ${args.join(" ")} (limit ${CLI_MS} ms): ${result.error.message}`);
+  return { status: result.status, stdout: result.stdout, out: result.stdout + result.stderr };
+}
+
+/** The count of each record type of the update in the killed journal. */
+function journaled(dir: string): Record<string, number> {
+  const journals = join(dir, ".reproit", "journal");
+  const name = readdirSync(journals).find((file) => file.endsWith(".journal"));
+  assert.ok(name, "no journal");
+  const records = readJournal(readFileSync(join(journals, name))).map((json) => JSON.parse(json) as { t: string; name?: string; id: string; call?: { kind: string; call: { sql?: string } } });
+  const update = records.find((record) => record.t === "begin" && record.name?.startsWith("POST"))?.id;
+  const counts: Record<string, number> = {};
+  for (const record of records.filter((r) => r.id === update)) {
+    const op = /"op":"(\w+)"/.exec(record.call?.call.sql ?? "")?.[1];
+    const kind = [record.t, record.call?.kind, op].filter(Boolean).join(":");
+    counts[kind] = (counts[kind] ?? 0) + 1;
+  }
+  return counts;
+}
+
+void test("a crash while an update waits on a locked document gives a readable capture", { skip: MONGO_RS_SKIP, timeout: 900_000 }, async (t) => {
+  assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
+  const dir = projectWithApp(["mongodb"]);
+  const app = join(dir, "test", "fixtures", "locked-mongo.ts").replaceAll("\\", "/");
+  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${localSink}`);
+  const locker = new MongoClient(server?.url ?? "");
+  const lock = locker.startSession();
+  let { child, port } = await start(dir, journalKey);
+  const requests = new AbortController();
+  let id: string;
+  try {
+    lock.startTransaction();
+    await locker.db(DB).collection<{ _id: number; name: string }>("customers").updateOne({ _id: 1 }, { $set: { name: "held" } }, { session: lock });
+    void fetch(`http://127.0.0.1:${port}/customers/1/rename`, { method: "POST", signal: requests.signal }).catch(() => undefined);
+    await pause(HELD_MS);
+    await killApp(child, "SIGKILL");
+    const counts = journaled(dir);
+    t.diagnostic(`journal of the update: ${JSON.stringify(counts)}`);
+    assert.equal(counts.incomplete, 1, "the SDK journals why the update is incomplete");
+    ({ child, port } = await start(dir, randomBytes(32).toString("hex")));
+    const folder = join(dir, ".reproit", "captures");
+    const sealed = async (): Promise<string | undefined> => {
+      for (const file of existsSync(folder) ? readdirSync(folder).filter((f) => f.endsWith(".json")) : []) {
+        if ((await readCapture(join(folder, file))).startsWith(SEALED)) return file.slice(0, -5);
+      }
+      return undefined;
+    };
+    id = await until("the sealed crash object", sealed);
+  } finally {
+    requests.abort();
+    await killApp(child, "SIGKILL");
+    await lock.abortTransaction().catch(() => undefined);
+    await lock.endSession();
+    await locker.close();
+  }
+
+  const listed = reproit(dir, "bugs", "--captures", "--json");
+  assert.equal(listed.status, 0, listed.out);
+  const rows = JSON.parse(listed.stdout) as { id: string }[];
+  assert.ok(rows.some((row) => row.id === id), listed.out);
+  const fixed = reproit(dir, "fix", id, "--no-sandbox", "--json");
+  const found = JSON.parse(fixed.stdout || "{}") as { verdict?: string; detail?: string };
+  assert.deepEqual([found.verdict, found.detail], ["incomplete", "more than 1024 effects"], fixed.out);
+});

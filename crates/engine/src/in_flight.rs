@@ -49,7 +49,12 @@ impl Recorder {
         let Ok(mut in_flight) = self.in_flight.lock() else {
             return;
         };
-        let started = in_flight.remove(&ticket).filter(|s| s.written && !answered);
+        // An answer above the effect limit gets no effect record to end the
+        // pending record, so it is settled too (trial 33).
+        let full = |s: &Started| self.effects_full(&s.operation);
+        let started = in_flight
+            .remove(&ticket)
+            .filter(|s| s.written && (!answered || full(s)));
         if let (Some(started), Some(journal)) = (started, self.journal()) {
             let json = journal::settled_json(&started.operation, &started.call);
             self.write_effect(journal, json.as_deref(), &started.call);

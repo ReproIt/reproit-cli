@@ -115,7 +115,7 @@ pub fn keep_one(
     let (mut capture, source) = sink::load(replay.project, id)?;
     state(&mut capture, stated);
     let is_new = !matches!(source, Source::Kept(_));
-    if is_new && let Some(twin) = corpus_twin(&sink::kept(replay.project)?, &capture) {
+    if is_new && let Some(twin) = corpus_twin(&sink::kept(replay.project)?.0, &capture) {
         return Err(CliError::capture(&capture.id, covered(twin)));
     }
     let decided = check::decide(replay, &capture, false)?;
@@ -252,7 +252,7 @@ pub fn finish(
         capture = if masked_holds { masked } else { smaller };
     }
     audit(&mut capture, &redactor);
-    if is_new && !room_for_another(sink::kept(replay.project)?.len()) {
+    if is_new && !room_for_another(sink::kept_paths(replay.project)?.len()) {
         return Err(CliError::Usage(format!(
             "this repository already has {KEPT_CHECKS} kept checks: remove some first"
         )));

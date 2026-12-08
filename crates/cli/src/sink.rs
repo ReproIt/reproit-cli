@@ -1,4 +1,6 @@
 //! Reads kept checks from `reproit/kept/` and raw captures from the sink.
+//! One object that cannot be read never stops a command that reads the
+//! others: each reader gets it as `Unreadable` (decision 302).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -7,6 +9,7 @@ use reproit_engine::journal::sealed_crash;
 use reproit_engine::sink::seal::Opener;
 use reproit_engine::sink::{Store, subject_key};
 use reproit_record::{Capture, DecodeError, decode_capture, encode_capture, newer_format};
+use serde::Serialize;
 
 use crate::config::Project;
 use crate::error::CliError;
@@ -18,25 +21,68 @@ pub enum Source {
     Store,
 }
 
+/// A capture or a kept check that this CLI cannot read: JSON that is not
+/// valid, a format it does not know, a capture that validation refuses, or
+/// a seal that the private key does not open.
+#[derive(Clone, Debug, Serialize)]
+pub struct Unreadable {
+    pub id: String,
+    pub reason: String,
+    pub kept: bool,
+}
+
+impl Unreadable {
+    /// One line with the reason and the command that deletes it. A reason
+    /// can quote capture data, so it is masked (decision 241).
+    pub fn line(&self) -> String {
+        let (what, id) = (if self.kept { "kept check" } else { "capture" }, &self.id);
+        let reason = crate::commands::masked(self.reason.trim_end_matches('.'));
+        let remove = if self.kept {
+            format!("reproit remove {id} --reason <why>")
+        } else {
+            format!("reproit remove {id}")
+        };
+        format!("{what} {id} cannot be read: {reason}. To delete it, run `{remove}`")
+    }
+
+    pub fn error(&self) -> CliError {
+        CliError::Usage(self.line())
+    }
+}
+
+/// A capture, or why the object of the ID cannot be read.
+pub type Read = Result<(Capture, Source), Unreadable>;
+
 /// Finds a capture by ID, or by a unique ID prefix. Kept checks win.
 pub fn load(project: &Project, id: &str) -> Result<(Capture, Source), CliError> {
+    find(project, id)?.map_err(|unreadable| unreadable.error())
+}
+
+/// As `load`, with an object that cannot be read as `Err` inside.
+pub fn find(project: &Project, id: &str) -> Result<Read, CliError> {
     let path = project.kept_path(id);
     if path.is_file() {
-        return Ok((read_file(&path, id)?, Source::Kept(path)));
+        return Ok(read_file(&path, id).map(|capture| (capture, Source::Kept(path))));
     }
     let store = project.store()?;
     if let Some((_, bytes)) = stored_key(&store, id)? {
-        let plain = Keys::of(project).open(&bytes, id)?;
-        return Ok((decode(&plain, id)?, Source::Store));
+        let read = Keys::of(project).read(&bytes, id)?;
+        return Ok(read.map(|capture| (capture, Source::Store)));
     }
-    let checks = kept(project)?;
-    let mut ids: BTreeSet<String> = checks.iter().map(|(_, c)| c.id.to_string()).collect();
+    let mut ids: BTreeSet<String> = (kept_paths(project)?.iter())
+        .map(|path| {
+            path.file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
     let stored = store.list(CAPTURES)?;
     ids.extend(stored.iter().filter_map(|key| Some(id_of(key)?.to_owned())));
     let matches: Vec<&String> = ids.iter().filter(|c| c.starts_with(id)).collect();
     let many = format!("prefix matches {} captures", matches.len());
     match matches.as_slice() {
-        [only] if only.as_str() != id => load(project, only),
+        [only] if only.as_str() != id => find(project, only),
         [] | [_] => Err(not_found(id)),
         _ => Err(CliError::capture(id, many)),
     }
@@ -46,14 +92,21 @@ pub fn not_found(id: &str) -> CliError {
     CliError::capture(id, "not found in reproit/kept/ or the sink")
 }
 
-pub fn kept(project: &Project) -> Result<Vec<(PathBuf, Capture)>, CliError> {
-    let mut checks = Vec::new();
+/// The kept checks that can be read, by ID, and those that cannot.
+pub type Kept = (Vec<(PathBuf, Capture)>, Vec<Unreadable>);
+
+pub fn kept(project: &Project) -> Result<Kept, CliError> {
+    let (mut checks, mut unreadable) = (Vec::new(), Vec::new());
     for path in kept_paths(project)? {
         let id = path.file_stem().unwrap_or_default().to_string_lossy();
-        checks.push((path.clone(), read_file(&path, &id)?));
+        match read_file(&path, &id) {
+            Ok(capture) => checks.push((path.clone(), capture)),
+            Err(error) => unreadable.push(error),
+        }
     }
     checks.sort_by(|a, b| a.1.id.cmp(&b.1.id));
-    Ok(checks)
+    unreadable.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok((checks, unreadable))
 }
 
 pub fn kept_paths(project: &Project) -> Result<Vec<PathBuf>, CliError> {
@@ -76,16 +129,29 @@ pub fn stored_key(store: &Store, id: &str) -> Result<Option<(String, Vec<u8>)>, 
     Ok(store.get(&key)?.map(|bytes| (key, bytes)))
 }
 
-pub fn stored(project: &Project) -> Result<Vec<Capture>, CliError> {
+/// The raw captures in the sink, newest first, and the objects that cannot
+/// be read.
+pub struct Stored {
+    pub captures: Vec<Capture>,
+    pub unreadable: Vec<Unreadable>,
+}
+
+pub fn stored(project: &Project) -> Result<Stored, CliError> {
     let store = project.store()?;
-    let (mut captures, mut keys) = (Vec::new(), Keys::of(project));
+    let (mut captures, mut unreadable, mut keys) = (Vec::new(), Vec::new(), Keys::of(project));
     for key in store.list(CAPTURES)? {
         if let Some(bytes) = store.get(&key)? {
-            captures.push(decode(&keys.open(&bytes, &key)?, &key)?);
+            match keys.read(&bytes, id_of(&key).unwrap_or(&key))? {
+                Ok(capture) => captures.push(capture),
+                Err(error) => unreadable.push(error),
+            }
         }
     }
     captures.sort_by_key(|capture| std::cmp::Reverse(capture.captured_at_ms));
-    Ok(captures)
+    Ok(Stored {
+        captures,
+        unreadable,
+    })
 }
 
 /// Opens sealed captures with the keys of `[sink] public_key` (`key_file`). It
@@ -98,34 +164,69 @@ impl Keys {
         Keys(None, sink.and_then(|sink| sink.public_key.clone()))
     }
 
-    pub fn open(&mut self, sealed: &[u8], id: &str) -> Result<Vec<u8>, CliError> {
-        let opener = match &mut self.0 {
+    /// No private key is an error of the setup, and stops the command.
+    fn opener(&mut self) -> Result<&Opener, CliError> {
+        Ok(match &mut self.0 {
             Some(opener) => opener,
             empty => empty.insert(key_file::opener(self.1.as_deref())?),
-        };
-        let plain = (opener.open(sealed)).map_err(|error| CliError::capture(id, error))?;
-        // The crash of a process whose journal key was gone comes as its
-        // sealed records (decision 176). Each reader gets the capture.
-        match sealed_crash::open(&plain, opener) {
-            Ok(None) => Ok(plain),
-            Ok(Some(capture)) => encode_capture(&capture).map_err(|e| CliError::capture(id, e)),
-            Err(error) => Err(CliError::capture(id, error)),
+        })
+    }
+
+    /// The capture in the sealed sink object `id`, or why it cannot be read.
+    pub fn read(
+        &mut self,
+        sealed: &[u8],
+        id: &str,
+    ) -> Result<Result<Capture, Unreadable>, CliError> {
+        let opener = self.opener()?;
+        let capture = opened(opener, sealed).and_then(|plain| decode(&plain));
+        Ok(capture.map_err(|reason| Unreadable {
+            id: id.to_owned(),
+            reason,
+            kept: false,
+        }))
+    }
+
+    /// The subjects of a sealed sink object, from its top level, with no
+    /// other check: a capture and a sealed crash object both hold them there.
+    /// None when the object cannot be opened or holds no list.
+    fn subjects(&mut self, sealed: &[u8]) -> Result<Vec<String>, CliError> {
+        #[derive(serde::Deserialize)]
+        struct Top {
+            subjects: Vec<String>,
         }
+        let plain = self.opener()?.open(sealed).unwrap_or_default();
+        let top = serde_json::from_slice::<Top>(&plain).map_or_else(|_| Vec::new(), |t| t.subjects);
+        // A subject becomes an object key, so only the shape a capture allows counts.
+        let hex =
+            |s: &String| s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        Ok(top.into_iter().filter(hex).collect())
     }
 }
 
-/// Deletes a raw capture and the subject index objects that name it. `bytes`
-/// is the opened capture, because the sealed one hides its subjects.
-pub fn delete_capture(store: &Store, key: &str, bytes: &[u8]) -> Result<(), CliError> {
-    match decode_capture(bytes) {
-        Ok(capture) => {
-            for subject in &capture.subjects {
-                store.delete(&subject_key(subject, capture.id.as_str()))?;
-            }
-        }
-        // A newer capture can hold subjects that this build cannot find.
-        Err(DecodeError::Newer { found }) => return Err(newer(id_of(key).unwrap_or(key), found)),
-        Err(_) => {}
+/// The plain capture in a sealed sink object. The crash of a process whose
+/// journal key was gone comes as its sealed records (decision 176), and
+/// each reader gets the capture.
+fn opened(opener: &Opener, sealed: &[u8]) -> Result<Vec<u8>, String> {
+    let plain = opener.open(sealed).map_err(|error| error.to_string())?;
+    match sealed_crash::open(&plain, opener)? {
+        None => Ok(plain),
+        Some(capture) => encode_capture(&capture).map_err(|error| error.to_string()),
+    }
+}
+
+/// Deletes a raw capture by its key, whether it can be read or not, and the
+/// subject index objects that it names. The seal hides the subjects, so
+/// `keys` opens it. An index object left without its capture is harmless.
+pub fn delete_capture(
+    store: &Store,
+    keys: &mut Keys,
+    key: &str,
+    sealed: &[u8],
+) -> Result<(), CliError> {
+    let id = id_of(key).unwrap_or(key);
+    for subject in keys.subjects(sealed)? {
+        store.delete(&subject_key(&subject, id))?;
     }
     Ok(store.delete(key)?)
 }
@@ -150,18 +251,20 @@ fn id_of(key: &str) -> Option<&str> {
     key.strip_prefix(CAPTURES)?.strip_suffix(".json")
 }
 
-fn read_file(path: &Path, id: &str) -> Result<Capture, CliError> {
-    let bytes = std::fs::read(path).map_err(|e| CliError::io(path.display(), &e))?;
-    decode(&bytes, id)
+fn read_file(path: &Path, id: &str) -> Result<Capture, Unreadable> {
+    let bytes = std::fs::read(path).map_err(|error| error.to_string());
+    bytes
+        .and_then(|bytes| decode(&bytes))
+        .map_err(|reason| Unreadable {
+            id: id.to_owned(),
+            reason,
+            kept: true,
+        })
 }
 
-fn decode(bytes: &[u8], id: &str) -> Result<Capture, CliError> {
+fn decode(bytes: &[u8]) -> Result<Capture, String> {
     decode_capture(bytes).map_err(|error| match error {
-        DecodeError::Newer { found } => newer(id, found),
-        error => CliError::capture(id, error),
+        DecodeError::Newer { found } => newer_format("it", found),
+        error => error.to_string(),
     })
-}
-
-fn newer(id: &str, found: u64) -> CliError {
-    CliError::Usage(newer_format(&format!("capture {id}"), found))
 }

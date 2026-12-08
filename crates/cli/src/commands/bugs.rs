@@ -1,5 +1,6 @@
 //! `reproit bugs`: the failure groups in the sink, one per error identity,
 //! newest first, with counts and routes. `--captures` lists each capture.
+//! A capture that cannot be read stops nothing (decision 302).
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::commands::print;
 use crate::config::Project;
 use crate::error::CliError;
-use crate::sink;
+use crate::sink::{self, Unreadable};
 
 #[derive(clap::Args, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -50,16 +51,29 @@ pub struct Row {
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
     if args.captures {
-        return Ok(print(json, &rows(&project, args)?, |rows| print_rows(rows)));
+        let (rows, unreadable) = rows(&project, args)?;
+        let _ = print(json, &rows, |rows| print_rows(rows));
+        return Ok(name_unreadable(&unreadable));
     }
-    Ok(print(json, &groups(&project)?, |groups| {
+    let (groups, unreadable) = groups(&project)?;
+    let _ = print(json, &groups, |groups| {
         for group in groups {
             let (id, route, error) = (&group.identity, &group.route, &group.error);
             println!("{id} {:>3}x {route} {error}", group.count);
         }
         let count = groups.len();
         println!("{count} bugs. Run `reproit fix <identity>` to see what separates them.");
-    }))
+    });
+    Ok(name_unreadable(&unreadable))
+}
+
+/// One line on stderr for each object that cannot be read, so the JSON on
+/// stdout stays one value. Exit code 2 when there is one.
+pub fn name_unreadable(unreadable: &[Unreadable]) -> ExitCode {
+    for object in unreadable {
+        eprintln!("error: {}", object.line());
+    }
+    ExitCode::from(if unreadable.is_empty() { 0 } else { 2 })
 }
 
 fn print_rows(rows: &[Row]) {
@@ -72,11 +86,15 @@ fn print_rows(rows: &[Row]) {
 }
 
 /// Failure groups, the one with the newest failure first.
-pub fn groups(project: &Project) -> Result<Vec<Group>, CliError> {
+pub fn groups(project: &Project) -> Result<(Vec<Group>, Vec<Unreadable>), CliError> {
     // Captures come newest first, so the first one of each group is the latest.
     let mut found: BTreeMap<String, (ErrorIdentity, Vec<Capture>)> = BTreeMap::new();
     let stored = sink::stored(project)?;
-    for capture in stored.into_iter().filter(|c| c.label == Label::Failure) {
+    for capture in stored
+        .captures
+        .into_iter()
+        .filter(|c| c.label == Label::Failure)
+    {
         if let Some(error) = capture.target.outcome.error.clone() {
             let group = found.entry(error.key()).or_insert((error, Vec::new()));
             group.1.push(capture);
@@ -92,13 +110,14 @@ pub fn groups(project: &Project) -> Result<Vec<Group>, CliError> {
     };
     let mut groups: Vec<Group> = found.into_iter().map(group).collect();
     groups.sort_by_key(|group| std::cmp::Reverse(group.latest_at_ms));
-    Ok(groups)
+    Ok((groups, stored.unreadable))
 }
 
-pub fn rows(project: &Project, args: &Args) -> Result<Vec<Row>, CliError> {
-    let (captures, label) = (sink::stored(project)?, args.label.as_deref());
+pub fn rows(project: &Project, args: &Args) -> Result<(Vec<Row>, Vec<Unreadable>), CliError> {
+    let (stored, label) = (sink::stored(project)?, args.label.as_deref());
     let wanted = |c: &&Capture| label.is_none_or(|l| l.eq_ignore_ascii_case(c.label.as_str()));
-    Ok(captures.iter().filter(wanted).map(row).collect())
+    let rows = stored.captures.iter().filter(wanted).map(row).collect();
+    Ok((rows, stored.unreadable))
 }
 
 fn row(capture: &Capture) -> Row {

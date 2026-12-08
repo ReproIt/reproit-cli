@@ -2,7 +2,8 @@
 //! both. A kept check needs a reason, which the user puts in the commit.
 //! `--subject` removes every capture that holds one person: it masks the
 //! value with the deployment key and reads the `subjects/<hex>/` index that
-//! the uploader writes.
+//! the uploader writes. A capture is deleted by its ID also when it cannot
+//! be read (decision 302).
 
 use std::process::ExitCode;
 
@@ -101,7 +102,7 @@ pub fn remove_one(project: &Project, args: &Args) -> Result<RemoveReport, CliErr
         return Err(sink::not_found(id));
     }
     if let Some((key, bytes)) = &stored {
-        sink::delete_capture(&store, key, &Keys::of(project).open(bytes, key)?)?;
+        sink::delete_capture(&store, &mut Keys::of(project), key, bytes)?;
     }
     if kept {
         std::fs::remove_file(&kept_path).map_err(|e| CliError::io(kept_path.display(), &e))?;
@@ -144,7 +145,7 @@ pub fn remove_subject(
         // A capture that expired or was removed leaves its index entry.
         if let Some((key, bytes)) = sink::stored_key(&store, id)? {
             if !dry_run {
-                sink::delete_capture(&store, &key, &sealed.open(&bytes, &key)?)?;
+                sink::delete_capture(&store, sealed, &key, &bytes)?;
             }
             removed.push(key);
         }

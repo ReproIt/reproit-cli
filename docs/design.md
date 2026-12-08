@@ -62,6 +62,26 @@ happens on its own.
 `reproit mcp` serves the same actions to agents (see "Agent tools").
 `fix`, `keep`, and `check` take `--no-build` and `--json`.
 
+One capture or kept check that the CLI cannot read never stops a command
+that reads the others (decision 302). It cannot be read when its JSON is
+not valid, its format is unknown, validation refuses it, or its seal does
+not open with the private key. A missing private key is a setup error, and
+it stops the command. Each reader gets the object from one function, with
+its reason:
+
+- `bugs` lists the other captures. It prints one line on stderr for each
+  object that cannot be read, with the reason and the exact `reproit remove
+  <id>` command, and exits with code 2. The JSON on stdout keeps its shape.
+- `fix <id>` and `keep <id>` of such an object fail with the same line.
+- `check` runs the other checks. Each one that cannot be read gets its
+  line and counts as a check that could not run (exit code 2).
+- `remove <id>` deletes the object by its ID without reading it as a
+  capture. It deletes the subject index objects that the top level of the
+  opened object names. `remove --subject` deletes the same way.
+- `mcp` returns the value of `--json`. Its `bugs` holds only the captures
+  that can be read. Its `check` holds `id`, `reason`, and `kept` for each
+  check that cannot be read.
+
 ## How a bug becomes replayable
 
 The outcome of a request depends on three things:
@@ -502,7 +522,12 @@ gets the next number (decision 223).
   missing or invalid revision never stops the app: `record` mode prints one
   warning that names `REPROIT_REVISION` and makes no captures.
 - **Bodies:** an inbound body is stored whole up to its limit, because
-  replay sends it again. A larger one makes the capture `incomplete`. An
+  replay sends it again. A larger one is stored as a digest, and the
+  capture is `incomplete` with the reason `the request body of N bytes is
+  over the capture limit of 262144 bytes`. The engine sets this where it
+  makes every capture, also the one that the CLI makes from a sealed crash
+  object, so a capture that the SDK writes always passes the validation
+  of the CLI (decision 302). An
   outbound body above its limit is stored as a digest, and matching uses the
   digest.
 - **Rate limits:** failures and crashes per error identity, see "Limits".
@@ -953,6 +978,13 @@ systemd or Docker.
   capture for each crash group of the unfinished operations of an ended
   process. It prints one line for each crash found:
   `reproit: an earlier process ended without a clean exit: <summary>`.
+- An operation keeps at most 1,024 effects. Above the limit the SDK records
+  no more effects, journals an `incomplete` record with the reason `more
+  than 1024 effects`, and settles the pending record of each call that it
+  drops. The engine also caps each operation of a capture that it makes,
+  so a journal can never give a capture that validation refuses. It keeps
+  the calls with no end and the first of the others, and the capture is
+  `incomplete` (decision 302).
 - A call with a pending record and no effect record becomes an effect with
   a `missing` end and `waited_ms`: the time from its start to the last
   alive time of the process. Such a capture is not `incomplete` (decision 240).

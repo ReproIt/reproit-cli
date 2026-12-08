@@ -14,8 +14,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use reproit_record::config::{self, CaptureRules, Config, SampleRate};
 use reproit_record::encode::to_canonical;
 use reproit_record::limits::{
-    CAPTURE_WAIT, CHILD_OPERATIONS, EFFECTS_PER_OPERATION, EXPIRED_CAPTURES, FRAME_BYTES,
-    PREFIX_BYTES, PREFIX_OPERATIONS, RETENTION_DAYS,
+    BODY_BYTES, CAPTURE_WAIT, CHILD_OPERATIONS, EFFECTS_PER_OPERATION, EXPIRED_CAPTURES,
+    FRAME_BYTES, PREFIX_BYTES, PREFIX_OPERATIONS, RETENTION_DAYS,
 };
 use reproit_record::{
     Body, Call, Capture, CaptureId, Effect, EffectKind, ErrorIdentity, Input, Label, Operation,
@@ -318,8 +318,7 @@ impl Recorder {
 
     pub fn begin(&self, id: OperationId, name: String, parent: Option<OperationId>, input: Input) {
         self.inject(Fault::Begin);
-        let incomplete = matches!(&input, Input::Http { body, .. } if body.is_digest_only())
-            .then(|| "inbound body above its limit".to_owned());
+        let incomplete = body_reason(&input);
         let started_us = elapsed_us();
         self.journal_write(|| JournalRecord::Begin {
             id: id.clone(),
@@ -353,13 +352,27 @@ impl Recorder {
             return;
         };
         if open.effects.len() >= EFFECTS_PER_OPERATION {
-            open.incomplete = Some(format!("more than {EFFECTS_PER_OPERATION} effects"));
+            if open.incomplete.is_none() {
+                let reason = format!("more than {EFFECTS_PER_OPERATION} effects");
+                open.incomplete = Some(reason.clone());
+                drop(state);
+                // So a crash capture from the journal is incomplete too (trial 33).
+                let id = operation.clone();
+                self.journal_write(|| JournalRecord::Incomplete { id, reason });
+            }
             return;
         }
         if let (Some(journal), Some(json)) = (self.journal(), &json) {
             journal.write_record(json, subjects.as_deref().unwrap_or_default());
         }
         open.push(call, result, Some(at_us));
+    }
+
+    /// Whether `operation` holds as many effects as one may.
+    pub(crate) fn effects_full(&self, operation: &OperationId) -> bool {
+        let state = self.state.lock();
+        let open = state.as_ref().ok().and_then(|s| s.open.get(operation));
+        open.is_some_and(|open| open.effects.len() >= EFFECTS_PER_OPERATION)
     }
 
     /// Whether a failure now is captured: it can be sealed, the journal is
@@ -553,11 +566,11 @@ pub type CaptureParts = (Operation, Vec<Operation>, Operation, Option<String>);
 pub(crate) fn assemble_capture(
     settings: &RecordSettings,
     id: impl FnOnce(Label) -> Option<CaptureId>,
-    (startup, earlier, target, incomplete): CaptureParts,
+    (mut startup, earlier, mut target, incomplete): CaptureParts,
 ) -> Option<Capture> {
     let earlier = earlier.into_iter().filter(|op| op.id != target.id);
     let task = |op: &Operation| op.kind() == OperationKind::Task;
-    let (tasks, prefix): (Vec<Operation>, Vec<Operation>) = earlier.partition(task);
+    let (tasks, mut prefix): (Vec<Operation>, Vec<Operation>) = earlier.partition(task);
     let all = prefix.iter().chain([&target, &startup]);
     let mut known: HashSet<OperationId> = all.map(|op| op.id.clone()).collect();
     let mut children: Vec<Operation> = Vec::new();
@@ -573,6 +586,16 @@ pub(crate) fn assemble_capture(
     // A stream is unsupported even when a limit was also hit, because a
     // larger limit would not make it replay.
     let stream = stream_reason(&target).map(|reason| Replayability::Unsupported { reason });
+    // Every capture is made here, also the one the CLI makes from a sealed
+    // crash object. So a capture always has the limits that validation
+    // checks, and a request body that replay cannot send or an operation
+    // that lost effects is never `complete` (decision 302).
+    let ops = [&mut startup, &mut target]
+        .into_iter()
+        .chain(&mut prefix)
+        .chain(&mut children);
+    let capped = ops.filter_map(cap_effects).reduce(|first, _| first);
+    let incomplete = incomplete.or(capped).or_else(|| body_reason(&target.input));
     let incomplete = incomplete.map(|reason| Replayability::Incomplete { reason });
     let replayability = stream.or(incomplete).unwrap_or(Replayability::Complete);
     Some(Capture {
@@ -596,6 +619,45 @@ pub(crate) fn assemble_capture(
         mask_key: None,
         subjects: vec![],
     })
+}
+
+/// Keeps at most `EFFECTS_PER_OPERATION` effects: the calls with no end,
+/// which show where a crash waited, and the first of the others. A journal
+/// can hold more, from a writer that dropped the effects above the limit
+/// (trial 33). Gives the reason when it drops any.
+fn cap_effects(operation: &mut Operation) -> Option<String> {
+    let count = operation.effects.len();
+    if count <= EFFECTS_PER_OPERATION {
+        return None;
+    }
+    let effects = std::mem::take(&mut operation.effects).into_iter();
+    let (missing, ended): (Vec<Effect>, Vec<Effect>) =
+        effects.partition(|effect| effect.waited_ms().is_some());
+    let missing = missing.into_iter().take(EFFECTS_PER_OPERATION);
+    let room = EFFECTS_PER_OPERATION - missing.len();
+    operation.effects = ended.into_iter().take(room).chain(missing).collect();
+    for (seq, effect) in operation.effects.iter_mut().enumerate() {
+        effect.seq = u32::try_from(seq).unwrap_or(u32::MAX);
+    }
+    let id = &operation.id;
+    Some(format!(
+        "operation {id} has {count} effects, above the limit of {EFFECTS_PER_OPERATION}"
+    ))
+}
+
+/// Why replay cannot send the request again: its body is above the capture
+/// limit, so only its digest is stored.
+pub(crate) fn body_reason(input: &Input) -> Option<String> {
+    let Input::Http {
+        body: Body::Digest { size, .. },
+        ..
+    } = input
+    else {
+        return None;
+    };
+    Some(format!(
+        "the request body of {size} bytes is over the capture limit of {BODY_BYTES} bytes"
+    ))
 }
 
 /// Replay answers a request with one response and sends no later frames,

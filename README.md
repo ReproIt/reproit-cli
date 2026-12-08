@@ -504,8 +504,10 @@ keep your usual log redaction too.
 the rule and the `az` command. For a `dir` sink, the app deletes expired
 captures at startup. The `subjects/` index expires with the captures. Keys and
 sink access: [docs/security.md](docs/security.md).
-`reproit remove <id>` deletes one capture, and
-`reproit remove <id> --reason <text>` deletes a kept check.
+`reproit remove <id>` deletes one capture, also one that the CLI cannot read,
+and `reproit remove <id> --reason <text>` deletes a kept check. When a capture
+cannot be read, `bugs` lists the others and prints the reason and this
+command for it.
 `reproit remove --subject alice@corp.io --dry-run` lists every capture and
 kept check that holds a person's masked value, also when it is only in an
 earlier request of another capture, and without `--dry-run` deletes them.

@@ -81,38 +81,47 @@ fn error(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).unwrap()
 }
 
-const UPGRADE: &str = "error: capture f-1796411025681-216052da79 has format 3, but this \
-                       reproit reads format 2. Upgrade the reproit CLI.\n";
+/// The upgrade error of a newer capture or kept check, with the command that
+/// deletes it (decision 302).
+fn upgrade(what: &str, remove: &str) -> String {
+    format!(
+        "error: {what} {ID} cannot be read: it has format 3, but this reproit reads format 2. \
+         Upgrade the reproit CLI. To delete it, run `reproit remove {ID}{remove}`\n"
+    )
+}
 
 #[test]
 fn a_newer_kept_check_gives_the_upgrade_error() {
     let dir = with_kept(&capture(newer));
+    let expected = upgrade("kept check", " --reason <why>");
     for args in [
         &["check", ID][..],
         &["check"],
         &["keep", ID],
         &["fix", "--no-replay", ID],
     ] {
-        assert_eq!(error(&reproit(&dir, args)), UPGRADE, "reproit {args:?}");
+        assert_eq!(error(&reproit(&dir, args)), expected, "reproit {args:?}");
     }
 }
 
 #[test]
 fn a_newer_capture_gives_the_upgrade_error() {
     let dir = with_stored(&capture(newer));
+    let expected = upgrade("capture", "");
     for args in [
         &["fix", "--no-replay", ID][..],
         &["keep", ID],
         &["check", ID],
-        &["remove", ID],
+        &["bugs"],
     ] {
-        assert_eq!(error(&reproit(&dir, args)), UPGRADE, "reproit {args:?}");
+        assert_eq!(error(&reproit(&dir, args)), expected, "reproit {args:?}");
     }
-    // `remove` deletes nothing that it cannot read.
+    // `remove` deletes a capture by its ID, also one it cannot read.
+    assert!(reproit(&dir, &["remove", ID]).status.success());
     assert!(
-        dir.path()
+        !dir.path()
             .join(format!(".reproit/captures/{ID}.json"))
-            .is_file()
+            .exists()
     );
 }
 
@@ -121,7 +130,10 @@ fn a_kept_check_without_format_is_invalid() {
     let dir = with_kept(&capture(|capture| {
         capture.remove("format");
     }));
-    let expected = format!("error: capture {ID}: capture is not valid: it has no format field\n");
+    let expected = format!(
+        "error: kept check {ID} cannot be read: capture is not valid: it has no format field. \
+         To delete it, run `reproit remove {ID} --reason <why>`\n"
+    );
     assert_eq!(error(&reproit(&dir, &["check", ID])), expected);
 }
 

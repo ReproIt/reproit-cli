@@ -407,9 +407,11 @@ export function journalCleared(started: Started | undefined): void {
 
 /** Record mode: adds one finished call to its operation. */
 export function recordEffect(context: OpContext, call: Call, result: unknown, started?: Started): void {
-  settled(started);
+  const written = settled(started);
   if (context.effects.length >= EFFECTS_PER_OPERATION) {
     markIncomplete(context, `more than ${EFFECTS_PER_OPERATION} effects`);
+    // The call ended. A pending record left open is a call that waits at a crash (trial 33).
+    if (written && started) journal({ t: "settled", id: context.id, call: callOf(started) });
     return;
   }
   const at_us = nowUs();
