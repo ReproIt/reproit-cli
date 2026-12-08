@@ -7626,3 +7626,32 @@ for each.
         gate runs only for a build with no blockers.
     - Adoption trials 27 to 29 run on this build with `codex exec`, as in
       decision 248.
+275. **Trial 29 is void: the MinIO image would not pull.** Trial 29
+    (Express with MongoDB and Redis, build `c2630bd8f222`) ended after
+    about two and a half minutes with `BLOCKERS: 2`. Both blockers come
+    from the trial environment, not from Repro It or its README, so under
+    the environment rule of the release loop the trial does not count.
+    - **Evidence.** On strix, `docker compose up` failed to pull
+      `minio/minio:latest` with "pull access denied". The trial tried
+      `quay.io/minio/minio:latest` and `quay.io/minio/mc:latest`, and
+      quay returned HTTP 401. A pull of `minio/minio` on strix and on the
+      DGX then gave "pull access denied" too, so the image is gone for
+      everyone. Trials 24 to 26 ran only because the DGX had an old arm64
+      copy in its cache. The app never started, so the report has no
+      runtime evidence, and its second blocker says exactly that.
+    - **Not a Repro It fault.** The README names no MinIO image. Its sink
+      example names only an endpoint (`http://minio:9000`, "MinIO or
+      another S3-compatible store"), so a team that follows the README
+      does not meet a missing image.
+    - **The environment fix.** On strix, `minio/minio:latest` and the two
+      quay names are now a local build of `cgr.dev/chainguard/minio` with
+      `VOLUME /data` added, as the official image had. `minio/mc:latest`
+      is `cgr.dev/chainguard/minio-client` on strix and the DGX. A
+      server started from each host's image serves its API.
+      `setup.txt` names these images and says not to pull them.
+    - **Replacement.** Trial 30 runs the same stack on the same build.
+      Round 3 counts toward the end condition only if trials 27, 28, and
+      30 all end with no blocker.
+    - **The trial's other notes** are concerns, not blockers: `npx
+      reproit` from outside the project resolved the public `reproit`
+      package (404), and the trial's own app logged a customer email.
