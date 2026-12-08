@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The install test of @reproit/sdk: a Node.js user with no Rust toolchain
 # installs the SDK from a registry, gets only the platform package of the
-# machine, records a failing request, and replays it with `npx reproit check`.
+# machine, records a failing request, and replays it with `npx -p @reproit/sdk reproit check`.
 # It runs examples/install-test.mjs in clean node:22 and node:22-alpine
 # containers on strix (x64) and dgx (arm64), with the Node.js of the Windows
 # VM, and with the Node.js of this Mac. Hosts are reached with `on`.
