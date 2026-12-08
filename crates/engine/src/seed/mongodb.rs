@@ -284,32 +284,23 @@ impl Documents {
             )));
         }
         let mut places = Places::default();
-        // The documents that the live inserts made so far (decision 304).
-        let mut made = BTreeSet::new();
+        // A document that a live insert made is made as well (decision 304).
+        let mut replayed = self.clone();
         let mongodb = calls.iter().filter_map(|c| Some((c, command(&c.call)?)));
         mongodb.into_iter().find_map(|(live, command)| {
-            let inserted = (command.ns.as_ref()).filter(|_| command.op == "insert");
-            let ok = live.result.get("ok").is_some();
-            if let Some(ns) = inserted.filter(|_| ok) {
-                let ids = items(&command.body["documents"]).iter().map(|d| &d["_id"]);
-                let ids = ids.filter(|id| !id.is_null()).map(Value::to_string);
-                made.extend(ids.map(|id| (ns.clone(), id)));
+            if command.op == "insert" && live.result.get("ok").is_some() {
+                replayed.made(command.ns.as_ref(), items(&command.body["documents"]));
             }
             let nth = places.next(live);
             let key = (live.operation_id.to_string(), live.call.key());
             let recorded = self.results.get(&key).and_then(|list| list.get(nth));
             let same = recorded.is_some_and(|recorded| *recorded == state(&live.result));
-            let found = (!same).then(|| self.call_incomplete(live, &command, &made));
+            let found = (!same).then(|| replayed.call_incomplete(live, &command));
             found.flatten()
         })
     }
 
-    fn call_incomplete(
-        &self,
-        live: &SeededCall,
-        command: &Command,
-        made: &BTreeSet<(Namespace, String)>,
-    ) -> Option<Divergence> {
+    fn call_incomplete(&self, live: &SeededCall, command: &Command) -> Option<Divergence> {
         if !listed(READS, &command.op) {
             return None;
         }
@@ -326,10 +317,10 @@ impl Documents {
             let reason = format!("{summary}: {stage} can read documents of another collection");
             return Some(Divergence::text(reason));
         }
-        let known = |id: &String| self.has(ns, id) || made.contains(&(ns.clone(), id.clone()));
+        let known = |id: &String| self.has(ns, id);
         let filters = filters(command);
         let by_id = |f: &&Value| ids(f).is_some_and(|ids| ids.iter().all(known));
-        let by_key = |f: &&Value| by_id(f) || self.by_unique_key(ns, f, live, &known);
+        let by_key = |f: &&Value| by_id(f) || self.by_unique_key(ns, f, live);
         if self.full.contains(ns) || (!filters.is_empty() && filters.iter().all(by_key)) {
             return self.partial_fields(live, command, ns, &summary);
         }
@@ -380,19 +371,13 @@ impl Documents {
 
     /// True when the filter fixes a unique index of each found document, and
     /// the capture read or made each (decision 293).
-    fn by_unique_key(
-        &self,
-        ns: &Namespace,
-        filter: &Value,
-        live: &SeededCall,
-        known: &dyn Fn(&String) -> bool,
-    ) -> bool {
+    fn by_unique_key(&self, ns: &Namespace, filter: &Value, live: &SeededCall) -> bool {
         let value = |f: &String| filter.get(f).map(|v| v.get("$eq").unwrap_or(v));
         let keys = self.unique.iter().filter(|(n, _)| n == ns);
         let fixed = |d: &Value, key: &[String]| key.iter().all(|f| value(f) == d.get(f));
         let keyed = |d: &Value| keys.clone().any(|(_, key)| fixed(d, key));
         let mut found = returned(live).filter(|d| d.is_object()).peekable();
-        found.peek().is_some() && found.all(|d| keyed(d) && known(&d["_id"].to_string()))
+        found.peek().is_some() && found.all(|d| keyed(d) && self.has(ns, &d["_id"].to_string()))
     }
 
     /// A seeded document that only projected reads gave lacks the fields that
