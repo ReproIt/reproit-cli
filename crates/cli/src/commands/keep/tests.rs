@@ -88,9 +88,17 @@ fn a_new_expected_outcome_is_masked_before_the_scan() {
     const STAMP: u64 = 1_796_315_793_713;
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/todo-axum/reproit/kept");
-    let path = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
-    let text = std::fs::read_to_string(path.path()).unwrap();
+    // A success capture (`s-`), chosen by name: the order of `read_dir`
+    // differs by file system, and NTFS gives a failure capture first.
+    let names = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name());
+    let name = names
+        .filter(|name| name.to_string_lossy().starts_with("s-"))
+        .min();
+    let text = std::fs::read_to_string(dir.join(name.unwrap())).unwrap();
     let mut capture = reproit_record::decode_capture(text.as_bytes()).unwrap();
+    assert_eq!(capture.label, Label::Success);
     let other_key = Some("0123456789abcdef".to_owned());
     let body = |value: Value| Body::Json { value };
     let plain = Outcome::new(200, vec![], body(serde_json::json!({"n": 1})), None);

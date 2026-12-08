@@ -680,8 +680,16 @@ fn a_kill_after_a_pressure_report_says_the_operation_was_captured() {
         let said = "no new crash capture: 1 operation in flight already had a memory_pressure \
                     capture before the end";
         assert_eq!(line, said);
-        let captures = std::fs::read_dir(store.join("sink/captures")).unwrap();
-        assert_eq!(captures.count(), 1, "the memory_pressure capture");
+        // The drain of the killed process does not wait for its spool, so
+        // the next process can send the capture from the spool after this
+        // point. That takes longer on Windows.
+        let captures = store.join("sink/captures");
+        let count = || std::fs::read_dir(&captures).map_or(0, Iterator::count);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while count() == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(count(), 1, "the memory_pressure capture");
     }
 }
 
