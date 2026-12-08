@@ -157,12 +157,10 @@ pub fn effect_json(
     at_us: Option<u64>,
 ) -> Option<String> {
     let (id, call, result) = (to_json(id)?, to_json(call)?, to_json(result)?);
-    let at = at_us
-        .map(|at_us| format!(r#","at_us":{at_us}"#))
-        .unwrap_or_default();
-    Some(format!(
-        r#"{{"t":"effect","id":{id},"call":{call},"result":{result}{at}}}"#
-    ))
+    let at = at_us.map(|at_us| format!(r#","at_us":{at_us}"#));
+    let at = at.unwrap_or_default();
+    let json = format!(r#"{{"t":"effect","id":{id},"call":{call},"result":{result}{at}}}"#);
+    Some(json)
 }
 
 /// A pending record from references, as `effect_json`.
@@ -615,10 +613,8 @@ impl Recovered {
                 let cancelled = error.as_ref().is_some_and(|e| e.error_type == CANCELLED);
                 let outcome = Outcome::undigested(status, vec![], Body::Empty, error);
                 // A request that was not sampled has nothing to replay in a prefix.
-                let open = self
-                    .open
-                    .remove(&id)
-                    .filter(|open| !open.unsampled && !cancelled);
+                let replays = |open: &Open| !open.unsampled && !cancelled;
+                let open = self.open.remove(&id).filter(replays);
                 match open.and_then(|o| o.operation(id, outcome, at_us)) {
                     Some((op, _)) if op.kind() == OperationKind::Startup => self.startup = Some(op),
                     Some((op, _)) => self.finished.push(op),
@@ -702,9 +698,8 @@ impl Open {
     /// The calls that the app dropped become effects with no end, in their
     /// places: the cancel of the operation dropped them (decision 303).
     pub(crate) fn keep_dropped(&mut self) {
-        for (shift, (at, call, waited_ms)) in
-            std::mem::take(&mut self.dropped).into_iter().enumerate()
-        {
+        let dropped = std::mem::take(&mut self.dropped).into_iter();
+        for (shift, (at, call, waited_ms)) in dropped.enumerate() {
             let at = (at + shift).min(self.effects.len());
             let mut effect = Effect::unkeyed(0, call, Value::Null, None);
             effect.end = End::Missing { waited_ms };

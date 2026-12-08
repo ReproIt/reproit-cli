@@ -253,9 +253,8 @@ fn at_crash(server: &ReplayServer, capture: &Capture, waits: bool) -> Option<Rep
         return None;
     }
     if let Some(at) = server.recording_end() {
-        return Some(ReplayEnd::AtCrash(format!(
-            "the recording ends before {at}"
-        )));
+        let detail = format!("the recording ends before {at}");
+        return Some(ReplayEnd::AtCrash(detail));
     }
     let wait = pending_wait(capture).filter(|_| waits)?;
     let detail = format!("after {wait:?} the app still waited for a call with no end");

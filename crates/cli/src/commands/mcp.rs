@@ -185,14 +185,8 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
         }
         "check" => {
             let args: check::Args = parse(arguments)?;
-            let (captures, unreadable) = check::selected(project, &args.ids)?;
-            json!(check::check_all(
-                &replay,
-                captures,
-                unreadable,
-                args.seeded,
-                |_| {}
-            ))
+            let selected = check::selected(project, &args.ids)?;
+            json!(check::check_all(&replay, selected, args.seeded, |_| {}))
         }
         "keep" => {
             let capture: Capture = parse(arguments)?;
@@ -201,10 +195,8 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
                 set: capture.set,
                 ..Edits::default()
             };
-            let (id, pin) = (
-                &capture.id,
-                keep::stated(capture.expect, capture.expect_failure)?,
-            );
+            let pin = keep::stated(capture.expect, capture.expect_failure)?;
+            let id = &capture.id;
             if edits.any() {
                 json!(port::port_one(&replay, id, &edits, &flags, pin)?)
             } else {

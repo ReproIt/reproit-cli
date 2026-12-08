@@ -31,9 +31,8 @@ impl Plan {
             self.add_made(schema, c, &mut made);
             let nth = places.next(c);
             let same = self.results.same_as_recorded(c, nth);
-            (!same)
-                .then(|| self.call_incomplete(schema, c, &made))
-                .flatten()
+            let incomplete = || self.call_incomplete(schema, c, &made);
+            (!same).then(incomplete).flatten()
         };
         let found = || database.find_map(call);
         self.incomplete.clone().map(Divergence::text).or_else(found)
@@ -46,7 +45,7 @@ impl Plan {
             return;
         };
         let result = ok_of(&seeded.call, &seeded.result);
-        for (table, mut row) in made_rows(&words(&sql), &sql, params, &result) {
+        for (table, mut row) in made_rows(&sql, params, &result) {
             super::mysql::name_insert_id(schema, &table, &mut row);
             made.add(schema, &table, &row);
         }
@@ -223,9 +222,8 @@ fn found_rows(table: &Table, result: &Value, bound: &Map<String, Value>) -> Opti
     }
     let origins = items(&result["origins"]).iter();
     let read = origins.filter(|o| o["table"] == table.name.as_str());
-    let mut names: Vec<String> = read
-        .filter_map(|o| Some(o["column"].as_str()?.to_owned()))
-        .collect();
+    let column = |o: &Value| Some(o["column"].as_str()?.to_owned());
+    let mut names: Vec<String> = read.filter_map(column).collect();
     if names.is_empty() {
         names = table.columns.iter().map(|c| c.name.clone()).collect();
     }

@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use reproit_record::{System, limits::SEEDED_ROWS};
 use serde_json::{Map, Value, json};
 
+use super::keys::KeyIndex;
 use super::{Column, Plan, Read, Recorded, Schema, Table, mysql, reach};
 
 impl Recorded {
@@ -129,11 +130,8 @@ impl Recorded {
                 plan.missing.get_or_insert_with(|| table.clone());
                 continue;
             }
-            let known = [&plan.known, &plan.made];
-            if known
-                .iter()
-                .any(|index| index.holds(schema, table, columns))
-            {
+            let holds = |index: &&KeyIndex| index.holds(schema, table, columns);
+            if [&plan.known, &plan.made].iter().any(holds) {
                 continue;
             }
             let Some(key) = schema.row_key(table, columns) else {

@@ -261,14 +261,12 @@ impl Divergence {
         call: &Call,
         unread: Option<(Unread, Option<Value>)>,
     ) -> Self {
-        let (operation, call) = (operation.clone(), call.clone());
         let (unread, found) = unread.unzip();
-        let found = found.flatten();
         let unrecorded = Some(Unrecorded {
-            operation,
-            call,
+            operation: operation.clone(),
+            call: call.clone(),
             unread,
-            found,
+            found: found.flatten(),
         });
         Divergence { reason, unrecorded }
     }
@@ -345,9 +343,7 @@ impl ReplayServer {
         let matcher = self.shared.matcher.lock().ok()?;
         let (operation, call) = matcher.past_cut()?;
         let at = format!("replay asked for {call} past the cut of operation {operation}");
-        Some(ReplayEnd::PastCut(format!(
-            "{at}, which reached the effect limit"
-        )))
+        Some(ReplayEnd::PastCut(at + ", which reached the effect limit"))
     }
 
     /// True when a database or cache call had no recording.

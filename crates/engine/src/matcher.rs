@@ -129,10 +129,8 @@ impl Matcher {
         let own = startup && matches!(kind, EffectKind::Random | EffectKind::Clock);
         let exact = kind == EffectKind::Timer || own;
         let same = |s: &Slot| !exact || s.effect.call == *call;
-        let ends = matches!(
-            crash.as_deref().map(|c| &c.point),
-            Some(CrashPoint::After { .. })
-        );
+        let point = crash.as_deref().map(|c| &c.point);
+        let ends = matches!(point, Some(CrashPoint::After { .. }));
         let cut = self.cut.contains(operation);
         let answer = |s: &Slot| s.effect.is_answer();
         // A call with no end can start past the cut, and replay can make fewer
@@ -233,10 +231,8 @@ impl Matcher {
     /// The crash target and the call where its recording ended (decision 266).
     pub fn ended(&self) -> Option<(&OperationId, &str)> {
         let crash = self.crash.as_ref()?;
-        let cut = self
-            .past_cut
-            .iter()
-            .find(|(id, _)| Some(id) == self.failed.as_ref());
+        let failed = |(id, _): &&(OperationId, String)| Some(id) == self.failed.as_ref();
+        let cut = self.past_cut.iter().find(failed);
         match &crash.point {
             CrashPoint::After { reached: Some(at) } => Some((&crash.id, at.as_str())),
             _ => cut.map(|(id, at)| (id, at.as_str())),
@@ -245,10 +241,8 @@ impl Matcher {
 
     /// The first call past the cut of an operation that is not the crash (306).
     pub fn past_cut(&self) -> Option<(&OperationId, &str)> {
-        let past = self
-            .past_cut
-            .iter()
-            .find(|(id, _)| Some(id) != self.failed.as_ref());
+        let other = |(id, _): &&(OperationId, String)| Some(id) != self.failed.as_ref();
+        let past = self.past_cut.iter().find(other);
         past.map(|(id, at)| (id, at.as_str()))
     }
 

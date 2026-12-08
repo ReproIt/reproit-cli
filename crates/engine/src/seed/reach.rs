@@ -31,14 +31,10 @@ impl Results {
         let mut results = Results::default();
         for operation in capture.operations() {
             let selects = operation.effects.iter();
-            for effect in operation
-                .effects
-                .iter()
-                .filter(|e| too_long(&e.result()["error"]))
-            {
-                results
-                    .1
-                    .insert((operation.id.to_string(), effect.call.key()));
+            let long = |e: &&Effect| too_long(&e.result()["error"]);
+            for effect in operation.effects.iter().filter(long) {
+                let key = (operation.id.to_string(), effect.call.key());
+                results.1.insert(key);
             }
             for effect in selects.filter(|e| is_select(e, system) == Some(true) && !e.is_answer()) {
                 let key = (operation.id.to_string(), effect.call.key());
@@ -206,9 +202,8 @@ pub(super) fn empty_reads(capture: &Capture, system: System) -> Vec<(String, Vec
     let startup = OperationId::startup();
     let driven = || capture.operations().filter(|op| op.id != startup);
     let removes = |e: &Effect| {
-        let words = sql_of(&e.call, system)
-            .map(|(sql, _)| words(&sql))
-            .unwrap_or_default();
+        let words = sql_of(&e.call, system).map(|(sql, _)| words(&sql));
+        let words = words.unwrap_or_default();
         let plain_insert =
             words.first().is_some_and(|w| w == "insert") && !words.iter().any(|w| w == "update");
         is_select(e, system) == Some(false) && !plain_insert

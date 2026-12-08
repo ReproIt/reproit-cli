@@ -221,9 +221,8 @@ fn select<'a>(startup: &Op<'a>, target: &Op<'a>, done: &VecDeque<Op<'a>>) -> Opt
 /// them.
 fn subjects(records: &[&[u8]]) -> Vec<String> {
     let frames = records.iter().filter_map(|record| frame::split(record));
-    let all: BTreeSet<String> = frames
-        .flat_map(|(frame, _)| frame.subjects().map(hex::encode).collect::<Vec<_>>())
-        .collect();
+    let all = frames.flat_map(|(frame, _)| frame.subjects().map(hex::encode).collect::<Vec<_>>());
+    let all: BTreeSet<String> = all.collect();
     all.into_iter().take(SUBJECTS_PER_CAPTURE).collect()
 }
 

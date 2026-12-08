@@ -113,13 +113,12 @@ pub fn fix_one(replay: &mut Replay, args: &Args) -> Result<FixReport, CliError> 
     let keep = answer::repeated("keep", &args.id, &args.replay, set, &args.answers);
     let step = next_step(&capture, end.as_ref(), verdict, pin);
     // The same flags as this run, so the command replays the same way.
-    let (next, hint) = step
-        .map(|(next, flag)| (next, format!("{keep} {flag}")))
-        .unzip();
+    let step = step.map(|(next, flag)| (next, format!("{keep} {flag}")));
+    let (next, hint) = step.unzip();
     // A missing diff does not stop fix.
     let stored = sink::stored(replay.project).map_err(|e| e.to_string());
-    let clues = stored
-        .and_then(|stored| diff_failure(&capture, &stored.captures).map_err(|e| e.to_string()));
+    let clues =
+        stored.and_then(|stored| diff_failure(&capture, &stored.0).map_err(|e| e.to_string()));
     let mut stopped_at = Stop::of(end.as_ref(), verdict, &capture, &command);
     if let (Some(stop), Some(end)) = (&mut stopped_at, &end) {
         stop.write_found(end, &replay.project.root, capture.id.as_str())?;
@@ -165,10 +164,8 @@ pub fn next_step(
     let Some(ReplayEnd::Outcome { outcome, .. }) = end.map(ReplayEnd::target) else {
         return None;
     };
-    let logged = outcome
-        .error
-        .as_ref()
-        .is_some_and(|e| e.error_type == "error_log");
+    let error = outcome.error.as_ref();
+    let logged = error.is_some_and(|e| e.error_type == "error_log");
     let status = outcome.status;
     (logged && status != capture.target.outcome.status).then(|| {
         let next =
@@ -214,12 +211,12 @@ fn attach_debugger(replay: &mut Replay, args: &Args) -> Result<(), CliError> {
 pub fn diff(project: &Project, target: &str) -> Result<Diff, CliError> {
     let usage = |error: DiffError| CliError::Usage(error.to_string());
     if is_identity(target) {
-        let captures = sink::stored(project)?.captures;
+        let captures = sink::stored(project)?.0;
         return diff_identity(&target.to_ascii_lowercase(), &captures).map_err(usage);
     }
     let id = CaptureId::try_from(target.to_owned()).map_err(CliError::Usage)?;
     let (failure, _) = sink::load(project, id.as_str())?;
-    diff_failure(&failure, &sink::stored(project)?.captures).map_err(usage)
+    diff_failure(&failure, &sink::stored(project)?.0).map_err(usage)
 }
 
 fn print_diff(diff: &Diff) {

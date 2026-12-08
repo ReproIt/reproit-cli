@@ -50,9 +50,8 @@ pub fn answer_rows(table: &Table, call: &Call, result: &Value) -> Result<Value, 
         }
         let mut earlier = rows[..index].iter().filter_map(Value::as_object);
         if earlier.any(|other| same_key(table, other, row)) {
-            return Err(format!(
-                "row {index} has the key of an earlier row of the answer"
-            ));
+            let reason = format!("row {index} has the key of an earlier row of the answer");
+            return Err(reason);
         }
         names.extend(row.keys());
     }

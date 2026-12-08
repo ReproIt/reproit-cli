@@ -166,8 +166,7 @@ pub(crate) struct Filter<'a> {
 
 /// `None` for other SQL. The terms are the parameters that it binds with
 /// `column = $n` in a term of the `WHERE` that only `AND` and grouping
-/// parentheses join, so every returned row holds the
-/// value (decision 183).
+/// parentheses join, so every returned row holds the value (decision 183).
 pub(crate) fn filter(sql: &str) -> Option<Filter<'_>> {
     let tokens = tokens(sql, System::Postgres)?;
     let (from, table_end, start) = one_table_where(&tokens)?;
@@ -218,9 +217,8 @@ fn one_table_where(tokens: &[Token]) -> Option<(usize, usize, usize)> {
     let table_end = if from == 0 { find(0, "set")? } else { start };
     // One table, maybe with an alias: no comma, no subquery.
     let part = |t: &Token| matches!(t, Token::Word(_) | Token::Punct(b'.'));
-    let one_table = tokens
-        .get(from + 1..table_end)
-        .is_some_and(|t| t.iter().all(part));
+    let table = tokens.get(from + 1..table_end);
+    let one_table = table.is_some_and(|t| t.iter().all(part));
     (one_table && table_end > from + 1).then_some((from, table_end, start))
 }
 

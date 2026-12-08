@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 
-use reproit_record::{Call, Capture, System};
+use reproit_record::{Call, Capture, Effect, System};
 use serde::{Deserialize, Serialize};
 
 /// Seeded replay: the statements of the target with no end, as the JSON of
@@ -34,16 +34,8 @@ pub struct Held {
 impl Held {
     /// The held statements of `capture`, or none.
     pub fn of(capture: &Capture) -> Option<Held> {
-        let missing = capture
-            .target
-            .effects
-            .iter()
-            .filter(|e| e.waited_ms().is_some());
-        let statements = missing.filter_map(|e| match e.call.statement() {
-            Some((System::Postgres | System::Mysql, sql, _)) => Some(sql.to_owned()),
-            _ => None,
-        });
-        let statements: Vec<String> = statements.collect();
+        let missing = |e: &Effect| e.waited_ms().and(sql_of(&e.call)).map(str::to_owned);
+        let statements: Vec<String> = capture.target.effects.iter().filter_map(missing).collect();
         let operation = capture.target.id.to_string();
         (!statements.is_empty()).then_some(Held {
             operation,
@@ -54,11 +46,17 @@ impl Held {
     /// True for a held statement of the target. A retry is held too: in
     /// production the lock was still there.
     pub fn holds(&self, operation: &str, call: &Call) -> bool {
-        let Some((System::Postgres | System::Mysql, sql, _)) = call.statement() else {
-            return false;
-        };
-        operation == self.operation && self.statements.iter().any(|held| held == sql)
+        let held = |sql: &str| self.statements.iter().any(|held| held == sql);
+        operation == self.operation && sql_of(call).is_some_and(held)
     }
+}
+
+/// The SQL text of a Postgres or MySQL call.
+fn sql_of(call: &Call) -> Option<&str> {
+    let (System::Postgres | System::Mysql, sql, _) = call.statement()? else {
+        return None;
+    };
+    Some(sql)
 }
 
 /// A server setting that ends a statement that waits.
@@ -92,46 +90,36 @@ impl Setting {
     /// The value in milliseconds, in the unit of the setting. 0 turns the
     /// deadline off, as on the server.
     fn millis(self, value: &str) -> Option<u64> {
-        let seconds = matches!(
-            self,
-            Setting::InnodbLockWaitTimeout | Setting::LockWaitTimeout
-        );
-        let ms = if seconds {
-            value.parse::<u64>().ok()?.checked_mul(1_000)?
-        } else {
-            postgres_millis(value)?
-        };
-        Some(ms)
+        match self {
+            Setting::InnodbLockWaitTimeout | Setting::LockWaitTimeout => {
+                value.parse::<u64>().ok()?.checked_mul(1_000)
+            }
+            _ => postgres_millis(value),
+        }
     }
 
     /// The error that the server gives when this deadline ends a statement.
     fn expired(self, ms: u64) -> Expired {
-        let (sqlstate, number, code, message) = match self {
+        let (number, code, message) = match self {
             Setting::StatementTimeout => (
-                "57014",
                 None,
                 "57014",
                 "canceling statement due to statement timeout",
             ),
-            Setting::LockTimeout => (
-                "55P03",
-                None,
-                "55P03",
-                "canceling statement due to lock timeout",
-            ),
+            Setting::LockTimeout => (None, "55P03", "canceling statement due to lock timeout"),
             Setting::InnodbLockWaitTimeout | Setting::LockWaitTimeout => (
-                "HY000",
                 Some(1205),
                 "ER_LOCK_WAIT_TIMEOUT",
                 "Lock wait timeout exceeded; try restarting transaction",
             ),
             Setting::MaxExecutionTime => (
-                "HY000",
                 Some(3024),
                 "ER_QUERY_TIMEOUT",
                 "Query execution was interrupted, maximum statement execution time exceeded",
             ),
         };
+        // The `code` of a Postgres error is its SQLSTATE. MySQL gives `HY000` for both.
+        let sqlstate = if number.is_some() { "HY000" } else { code };
         Expired {
             ms,
             sqlstate,
@@ -198,15 +186,9 @@ pub struct Session {
 /// Statements that `Session::after` reads. Any other leaves the session as
 /// it is, so a hook asks only for these.
 pub fn changes_session(sql: &str) -> bool {
-    let first = sql
-        .trim_start()
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .next();
-    let first = first.unwrap_or_default().to_ascii_lowercase();
-    matches!(
-        first.as_str(),
-        "set" | "reset" | "commit" | "rollback" | "end" | "abort"
-    )
+    let mut words = sql.trim_start().split(|c: char| !c.is_ascii_alphabetic());
+    let first = words.next().unwrap_or_default().to_ascii_lowercase();
+    ["set", "reset", "commit", "rollback", "end", "abort"].contains(&first.as_str())
 }
 
 impl Session {
@@ -257,16 +239,12 @@ impl Session {
             } else {
                 &mut self.session
             };
-            match setting.millis(value) {
-                Some(ms) if ms > 0 => {
-                    map.insert(setting, ms);
-                }
+            match setting.millis(value).filter(|ms| *ms > 0) {
+                Some(ms) => map.insert(setting, ms),
                 // DEFAULT, 0, or a value that does not parse: no deadline,
                 // so replay never ends a wait early by mistake.
-                _ => {
-                    map.remove(&setting);
-                }
-            }
+                None => map.remove(&setting),
+            };
         }
     }
 
@@ -282,34 +260,16 @@ impl Session {
             Setting::InnodbLockWaitTimeout => row_write,
             Setting::MaxExecutionTime => select,
         };
-        let value = |setting: &Setting| self.transaction.get(setting).or(self.session.get(setting));
-        let set = [
-            Setting::StatementTimeout,
-            Setting::LockTimeout,
-            Setting::InnodbLockWaitTimeout,
-            Setting::LockWaitTimeout,
-            Setting::MaxExecutionTime,
-        ];
-        let set = set
-            .into_iter()
-            .filter(|s| Setting::named(system, name_of(*s)).is_some());
-        let found = set.filter(applies).filter_map(|s| Some((s, *value(&s)?)));
-        let hint = (system == System::Mysql && select)
-            .then(|| execution_hint(sql))
-            .flatten();
-        let hint = hint.map(|ms| (Setting::MaxExecutionTime, ms));
+        // A `SET LOCAL` value holds over the session value until the transaction ends.
+        let mut set = self.session.clone();
+        set.extend(&self.transaction);
+        let postgres = |s: &Setting| matches!(s, Setting::StatementTimeout | Setting::LockTimeout);
+        let ours = |s: &Setting| postgres(s) == (system == System::Postgres);
+        let found = set.into_iter().filter(|(s, _)| ours(s) && applies(s));
+        let hint = (system == System::Mysql && select).then(|| execution_hint(sql));
+        let hint = hint.flatten().map(|ms| (Setting::MaxExecutionTime, ms));
         let first = found.chain(hint).min_by_key(|(_, ms)| *ms)?;
         Some(first.0.expired(first.1))
-    }
-}
-
-fn name_of(setting: Setting) -> &'static str {
-    match setting {
-        Setting::StatementTimeout => "statement_timeout",
-        Setting::LockTimeout => "lock_timeout",
-        Setting::InnodbLockWaitTimeout => "innodb_lock_wait_timeout",
-        Setting::LockWaitTimeout => "lock_wait_timeout",
-        Setting::MaxExecutionTime => "max_execution_time",
     }
 }
 

@@ -343,9 +343,8 @@ impl Recorder {
         self.inject(Fault::Effect);
         // Serialized and redacted before the lock, so concurrent requests do not wait on it.
         let at_us = elapsed_us();
-        let json = self
-            .journal()
-            .and_then(|_| journal::effect_json(operation, &call, &result, Some(at_us)));
+        let json = || journal::effect_json(operation, &call, &result, Some(at_us));
+        let json = self.journal().and_then(|_| json());
         let json = (json.as_deref()).and_then(|json| self.redacted_effect(json, &call));
         let subjects = (json.as_deref()).map(|json| self.redactor.journal_subjects(json));
         let mut state = self.state.lock();
@@ -369,13 +368,6 @@ impl Recorder {
         open.push(call, result, Some(at_us));
     }
 
-    /// Whether `operation` holds as many effects as one may.
-    pub(crate) fn effects_full(&self, operation: &OperationId) -> bool {
-        let state = self.state.lock();
-        let open = state.as_ref().ok().and_then(|s| s.open.get(operation));
-        open.is_some_and(|open| open.effects.len() >= EFFECTS_PER_OPERATION)
-    }
-
     /// Whether a failure now is captured: it can be sealed, the journal is
     /// open for a crash, and the sink or the spool takes it (decision 290).
     pub fn capturing(&self) -> bool {
@@ -388,10 +380,8 @@ impl Recorder {
     /// returns no ID.
     pub fn end(&self, id: &OperationId, outcome: Outcome) -> Option<CaptureId> {
         self.inject(Fault::End);
-        let cancelled = outcome
-            .error
-            .as_ref()
-            .is_some_and(|e| e.error_type == CANCELLED);
+        let error = outcome.error.as_ref();
+        let cancelled = error.is_some_and(|e| e.error_type == CANCELLED);
         let ended_us = elapsed_us();
         self.journal_write(|| JournalRecord::End {
             id: id.clone(),
@@ -469,10 +459,8 @@ impl Recorder {
             self.state.lock().ok()?.open.remove(id);
             return None;
         }
-        self.end(
-            id,
-            Outcome::new(CANCELLED_STATUS, vec![], Body::Empty, Some(error)),
-        )
+        let outcome = Outcome::new(CANCELLED_STATUS, vec![], Body::Empty, Some(error));
+        self.end(id, outcome)
     }
 
     /// Starts the thread that ends a capture's wait at its deadline, so a
@@ -627,22 +615,17 @@ pub(crate) fn assemble_capture(
     // crash object. So a capture always has the limits that validation
     // checks, and a request body that replay cannot send or an operation
     // that lost effects is never `complete` (decision 302).
-    let ops = [&mut startup, &mut target]
-        .into_iter()
-        .chain(&mut prefix)
-        .chain(&mut children);
+    let ops = [&mut startup, &mut target].into_iter().chain(&mut prefix);
     // An operation at the effect limit is cut: only what came after is unknown (306).
-    let cut: Vec<OperationId> = ops
-        .filter_map(|op| cap_effects(op).then(|| op.id.clone()))
-        .collect();
+    let cut_at = |op: &mut Operation| cap_effects(op).then(|| op.id.clone());
+    let cut: Vec<OperationId> = ops.chain(&mut children).filter_map(cut_at).collect();
     let limit = |reason: &String| cut.contains(&target.id) && *reason == effects_reason();
     let whole = incomplete.filter(|r| !limit(r));
     let whole = whole.or_else(|| body_reason(&target.input));
     let (reason, none) = (effects_reason(), Vec::new());
     let cut = (!cut.is_empty()).then_some(Replayability::Incomplete { reason, cut });
-    let incomplete = whole
-        .map(|reason| Replayability::Incomplete { reason, cut: none })
-        .or(cut);
+    let whole = whole.map(|reason| Replayability::Incomplete { reason, cut: none });
+    let incomplete = whole.or(cut);
     let replayability = stream.or(incomplete).unwrap_or(Replayability::Complete);
     Some(Capture {
         format: reproit_record::Format::CURRENT,

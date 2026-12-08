@@ -37,11 +37,8 @@ impl Unreadable {
     pub fn line(&self) -> String {
         let (what, id) = (if self.kept { "kept check" } else { "capture" }, &self.id);
         let reason = crate::commands::masked(self.reason.trim_end_matches('.'));
-        let remove = if self.kept {
-            format!("reproit remove {id} --reason <why>")
-        } else {
-            format!("reproit remove {id}")
-        };
+        let why = if self.kept { " --reason <why>" } else { "" };
+        let remove = format!("reproit remove {id}{why}");
         format!("{what} {id} cannot be read: {reason}. To delete it, run `{remove}`")
     }
 
@@ -69,14 +66,8 @@ pub fn find(project: &Project, id: &str) -> Result<Read, CliError> {
         let read = Keys::of(project).read(&bytes, id)?;
         return Ok(read.map(|capture| (capture, Source::Store)));
     }
-    let mut ids: BTreeSet<String> = (kept_paths(project)?.iter())
-        .map(|path| {
-            path.file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
+    let stem = |path: &PathBuf| Some(path.file_stem()?.to_string_lossy().into_owned());
+    let mut ids: BTreeSet<String> = kept_paths(project)?.iter().filter_map(stem).collect();
     let stored = store.list(CAPTURES)?;
     ids.extend(stored.iter().filter_map(|key| Some(id_of(key)?.to_owned())));
     let matches: Vec<&String> = ids.iter().filter(|c| c.starts_with(id)).collect();
@@ -131,10 +122,7 @@ pub fn stored_key(store: &Store, id: &str) -> Result<Option<(String, Vec<u8>)>, 
 
 /// The raw captures in the sink, newest first, and the objects that cannot
 /// be read.
-pub struct Stored {
-    pub captures: Vec<Capture>,
-    pub unreadable: Vec<Unreadable>,
-}
+pub type Stored = (Vec<Capture>, Vec<Unreadable>);
 
 pub fn stored(project: &Project) -> Result<Stored, CliError> {
     let store = project.store()?;
@@ -148,10 +136,7 @@ pub fn stored(project: &Project) -> Result<Stored, CliError> {
         }
     }
     captures.sort_by_key(|capture| std::cmp::Reverse(capture.captured_at_ms));
-    Ok(Stored {
-        captures,
-        unreadable,
-    })
+    Ok((captures, unreadable))
 }
 
 /// Opens sealed captures with the keys of `[sink] public_key` (`key_file`). It

@@ -89,12 +89,8 @@ fn print_rows(rows: &[Row]) {
 pub fn groups(project: &Project) -> Result<(Vec<Group>, Vec<Unreadable>), CliError> {
     // Captures come newest first, so the first one of each group is the latest.
     let mut found: BTreeMap<String, (ErrorIdentity, Vec<Capture>)> = BTreeMap::new();
-    let stored = sink::stored(project)?;
-    for capture in stored
-        .captures
-        .into_iter()
-        .filter(|c| c.label == Label::Failure)
-    {
+    let (stored, unreadable) = sink::stored(project)?;
+    for capture in stored.into_iter().filter(|c| c.label == Label::Failure) {
         if let Some(error) = capture.target.outcome.error.clone() {
             let group = found.entry(error.key()).or_insert((error, Vec::new()));
             group.1.push(capture);
@@ -110,14 +106,13 @@ pub fn groups(project: &Project) -> Result<(Vec<Group>, Vec<Unreadable>), CliErr
     };
     let mut groups: Vec<Group> = found.into_iter().map(group).collect();
     groups.sort_by_key(|group| std::cmp::Reverse(group.latest_at_ms));
-    Ok((groups, stored.unreadable))
+    Ok((groups, unreadable))
 }
 
 pub fn rows(project: &Project, args: &Args) -> Result<(Vec<Row>, Vec<Unreadable>), CliError> {
-    let (stored, label) = (sink::stored(project)?, args.label.as_deref());
+    let ((stored, unreadable), label) = (sink::stored(project)?, args.label.as_deref());
     let wanted = |c: &&Capture| label.is_none_or(|l| l.eq_ignore_ascii_case(c.label.as_str()));
-    let rows = stored.captures.iter().filter(wanted).map(row).collect();
-    Ok((rows, stored.unreadable))
+    Ok((stored.iter().filter(wanted).map(row).collect(), unreadable))
 }
 
 fn row(capture: &Capture) -> Row {

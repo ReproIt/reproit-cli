@@ -41,9 +41,8 @@ impl Redactor {
     pub fn mask_log(&self, line: &str) -> Option<String> {
         if line.len() > LINE_BYTES {
             let bytes = line.len();
-            return Some(format!(
-                "reproit: a log line of {bytes} bytes is over the mask limit\n"
-            ));
+            let note = format!("reproit: a log line of {bytes} bytes is over the mask limit\n");
+            return Some(note);
         }
         let lock = self.journaled.read();
         let journaled = lock.unwrap_or_else(std::sync::PoisonError::into_inner);

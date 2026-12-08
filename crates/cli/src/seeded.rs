@@ -584,9 +584,8 @@ fn run_containers(tool: &str, run: &Recorded, dir: TempDir) -> Result<Servers, C
         let (container, sockets) = (format!("{name}-{suffix}"), root.join(suffix));
         std::fs::create_dir(&sockets).map_err(|e| CliError::io("seeded socket directory", &e))?;
         let mut command = Command::new(tool);
-        command
-            .args(["run", "-d", "--rm", "--name", container.as_str()])
-            .args(&labels);
+        command.args(["run", "-d", "--rm", "--name", container.as_str()]);
+        command.args(&labels);
         command.args("-e POSTGRES_USER=reproit -e POSTGRES_HOST_AUTH_METHOD=trust".split(' '));
         // The image's own data folder belongs to `postgres`, so `initdb` as the
         // CLI's user makes a new one.

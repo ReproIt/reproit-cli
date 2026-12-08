@@ -155,7 +155,7 @@ impl Recorded {
         self.major = self.major.or(major);
         let words = words(sql);
         let verb = words.first().map_or("", String::as_str);
-        self.created.extend(made_rows(&words, sql, params, result));
+        self.created.extend(made_rows(sql, params, result));
         let origins = items(&result["origins"]);
         if verb != "select" || origins.is_empty() {
             return;
@@ -212,12 +212,8 @@ impl Recorded {
 /// The rows that an insert made: the rows that it returned, or the MySQL
 /// `$insert_id` row. An upsert can return a row that was there before, so
 /// it makes none.
-fn made_rows(
-    words: &[String],
-    sql: &str,
-    params: &[Value],
-    result: &Value,
-) -> Vec<(String, Map<String, Value>)> {
+fn made_rows(sql: &str, params: &[Value], result: &Value) -> Vec<(String, Map<String, Value>)> {
+    let words = words(sql);
     if words.first().is_none_or(|w| w != "insert") || words.iter().any(|w| w == "update") {
         return Vec::new();
     }

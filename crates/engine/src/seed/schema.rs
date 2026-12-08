@@ -70,11 +70,8 @@ pub struct Column {
 pub(super) fn widened(schema: &Schema, ident: fn(&str) -> String) -> String {
     let mut sql = String::new();
     for (name, table) in &schema.tables {
-        let clauses: Vec<&str> = table
-            .columns
-            .iter()
-            .filter_map(|c| c.widen.as_deref())
-            .collect();
+        let clauses = table.columns.iter().filter_map(|c| c.widen.as_deref());
+        let clauses: Vec<&str> = clauses.collect();
         if !clauses.is_empty() {
             let _ = writeln!(sql, "ALTER TABLE {} {};", ident(name), clauses.join(", "));
         }

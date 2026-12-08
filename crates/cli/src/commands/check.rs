@@ -93,7 +93,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let replay = args.replay.prepare(&project)?;
     // Text shows each result as soon as it is ready, JSON all at the end.
     let show: fn(&Checked) = if json { |_| {} } else { print_checked };
-    let results = check_all(&replay, captures, unreadable, args.seeded, show);
+    let results = check_all(&replay, (captures, unreadable), args.seeded, show);
     let count = |f: fn(&Checked) -> bool| results.iter().filter(|r| f(r)).count();
     let errors = count(|r| matches!(r, Checked::Error(_) | Checked::Unreadable(_)));
     let failed = count(|r| matches!(r, Checked::Verdict(v) if v.blocks));
@@ -108,8 +108,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
 
 pub fn check_all(
     replay: &Replay,
-    captures: Vec<(Capture, Source)>,
-    unreadable: Vec<Unreadable>,
+    (captures, unreadable): Selected,
     seeded: bool,
     show: fn(&Checked),
 ) -> Vec<Checked> {

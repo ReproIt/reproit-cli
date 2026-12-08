@@ -9025,3 +9025,53 @@ for each.
       503` and `check` pass. On `3bfd871` the Node.js test fails (`fix`
       gives `incomplete`, not `still_fails`), and the Rust tests do not
       compile, because the field `cut` does not exist there.
+307. **A fifth size pass.** At `b8f461c` core was 24,636 lines of the
+    25,000 ceiling (decision 299). The goal was 24,300 or less, so that the
+    next round has room. This pass removes 132 lines, and core is 24,504.
+    The goal is not met. The SDK counts did not change. No feature, mask
+    rule, command, check, test, or printed text went away.
+    - **Deadlines, 40 lines.** `Session::deadline` merges the session
+      values and the `SET LOCAL` values in one map, which keeps the setting
+      order, and keeps the settings of the system. So the list of settings
+      and `name_of` went away. `Held::of` and `Held::holds` share `sql_of`.
+      `Setting::expired` takes the SQLSTATE of a Postgres error from its
+      code, which is the same text. `millis` is one match. `set` inserts or
+      removes a value in one match. `changes_session` reads the first word
+      in two lines.
+    - **Recorder, 16 lines.** `Recorder::effects_full` moved into
+      `Recorder::settled`, which already locks the state, so it reads the
+      effect count under that lock. `assemble_capture`, `cancel`, `end`,
+      and `effect` use a named `let` where rustfmt had expanded a chain or
+      a call.
+    - **Objects that cannot be read, 29 lines.** `sink::Stored` is a tuple,
+      as `sink::Kept` is, so `bugs` reads it with one destructure.
+      `check_all` takes the `Selected` tuple, so `mcp check` passes it on.
+      The IDs of kept checks come from one `file_stem` closure.
+      `Unreadable::line` adds the `--reason` flag as a suffix.
+    - **Other code, 47 lines.** `made_rows` reads the words of its SQL
+      itself, so its two callers pass the SQL only. The matcher, the
+      journal, the seed parts, the replay server, `compare`, `fix`, `keep`,
+      `mcp`, `seeded`, and `app` use a named `let` or closure where rustfmt
+      had expanded a chain, a `matches!`, or a `format!`. The doc comment
+      of `Recorder::settled`, which an earlier edit broke in mid-sentence,
+      is wrapped again.
+    - **Rejected.** Comments wrapped again only to save lines (10 lines):
+      it changes no code, and some are clap help texts. One function that
+      renumbers the effects of `cap_effects` and `Open::keep_dropped`: it
+      costs more lines than it saves. One lookup for `Matcher::ended` and
+      `Matcher::past_cut`: it saves 1 line. `server.past_cut()` inside
+      `at_crash`: it saves 1 line and changes when strict replay waits for
+      the app to exit. A constructor for `Unreadable` and a shared
+      `plain_insert` for `made_rows` and `empty_reads`: they save no line.
+      `room_for_another` stays, because its test calls it. The forms that
+      decisions 261, 273, and 298 rejected stay rejected.
+    - **Checks.** On the DGX (Linux arm64), `cargo fmt --all -- --check`
+      and `cargo clippy --workspace --all-targets -- -D warnings` pass.
+      `cargo test --workspace` passes 690 tests, with 0 failures and 18
+      ignored, the same as the baseline. In sdk-ts, `npm ci`,
+      `npm run build:native`, `npx tsc --noEmit`, and `npm run lint` pass,
+      and `node --test` passes 173 tests with 0 failures.
+    - **What it would take.** The rest of core is dense: the scripts of
+      decision 298 find no dead code, few repeated lines, and few chains
+      that rustfmt expanded. A cut of 200 more lines needs a change of
+      scope, not a size pass.

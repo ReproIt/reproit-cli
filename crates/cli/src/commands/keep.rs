@@ -207,9 +207,8 @@ pub fn expect(
             let verdict = answer::verdict_text(verdict, *seeded, &answer::answered(capture), None);
             let only = if pin { PIN_RULE } else { "" };
             let next = super::fix::next_step(capture, Some(end), comparison.verdict, false);
-            let next = next.map_or_else(String::new, |(next, flag)| {
-                format!(". {next}: {command} {flag}")
-            });
+            let next = next.map(|(next, flag)| format!(". {next}: {command} {flag}"));
+            let next = next.unwrap_or_default();
             let reason = format!("not {verb}: replay gives {verdict}: {detail}{only}{next}{stop}");
             Err(CliError::capture(&capture.id, reason))
         }
