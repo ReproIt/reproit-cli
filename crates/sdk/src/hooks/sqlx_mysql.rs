@@ -178,6 +178,7 @@ async fn run(query: Query, target: Target<'_, MySql>, want_rows: bool) -> Result
         sql: query.sql.clone(),
         params: query.params.iter().map(Param::to_json).collect(),
     };
+    let expired = query.expired.clone();
     let query = &query;
     let live = move || async move {
         let mut connection = target.connection().await?;
@@ -205,9 +206,14 @@ async fn run(query: Query, target: Target<'_, MySql>, want_rows: bool) -> Result
         let result = result_json(&rows, done);
         Ok((result, Fetched::Live(rows, done)))
     };
-    mode::effect_with(call, live, Fetched::Recorded)
-        .await
-        .map_err(Error::from_hook)
+    mode::effect_with(
+        call,
+        live,
+        Fetched::Recorded,
+        Box::pin(super::sqlx::ended(expired)),
+    )
+    .await
+    .map_err(Error::from_hook)
 }
 
 /// The recorded result. `sqlx` describes the columns only with a row, so a

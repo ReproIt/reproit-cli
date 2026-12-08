@@ -654,7 +654,8 @@ export function suppressed<T>(context: OpContext | undefined, live: () => T): T 
  * The one shape of every hook: the record path and the replay path side by
  * side. `live` returns the value to record and the value for the app. In
  * replay `fromRecorded` rebuilds the app value from the recording, and
- * `whilePending` runs for a call that was pending at the crash.
+ * `whilePending` runs for a call that was pending at the crash. `deadline`
+ * is the deadline of a database session, which ends such a call too.
  */
 export async function effect<T>(
   call: () => Call,
@@ -662,17 +663,21 @@ export async function effect<T>(
   fromRecorded: (recorded: unknown) => T,
   errorOf: (thrown: unknown) => unknown = errorJson,
   whilePending?: () => Promise<T>,
+  deadline?: () => Promise<never>,
 ): Promise<T> {
   const path = pathOf();
+  const waits = (): Promise<T> => Promise.race([whilePending?.() ?? new Promise<T>(() => undefined), deadline?.() ?? new Promise<never>(() => undefined)]);
   if (path.kind === "replay") {
     const built = call();
     if (seededTargets && served(built) && native.runsSeeded(JSON.stringify(built))) {
-      return seededCall(path.context, built, live, errorOf);
+      const held = path.context && built.kind === "database" && native.holdsStatement(path.context.id, JSON.stringify(built));
+      return seededCall(path.context, built, held ? () => waits().then((value) => ({ recorded: null, value })) : live, errorOf);
     }
     const found = replayLookup(path.context, built);
     // A call pending at the crash never answers (decision 240). A hook can
-    // still end it as the driver would, for example with its own timeout.
-    if (found.pending === true) return whilePending?.() ?? new Promise<T>(() => undefined);
+    // still end it as the driver would, for example with its own timeout,
+    // and a deadline of its session ends it as the server would (decision 303).
+    if (found.pending === true) return waits();
     return fromRecorded(found.value);
   }
   if (path.kind === "live") return (await live()).value;
@@ -688,8 +693,43 @@ export async function effect<T>(
   }
 }
 
+/** A deadline of a database session (decision 303), as the engine gives it. */
+export interface Expired {
+  ms: number;
+  sqlstate: string;
+  number: number | null;
+  code: string;
+  message: string;
+}
+
+/** Replay: a statement with no end ends at the first deadline of its
+ * session, with the server's error (decision 303). The timer is real: the
+ * CLI ends the replay at the recorded wait, so a later deadline never ends
+ * it, and in seeded replay a virtual timer would also end the statements
+ * that the seeded server answers. */
+export function serverDeadline(system: string, sql: string, session: string | undefined, error: (expired: Expired) => Error): (() => Promise<never>) | undefined {
+  if (!session || mode !== "replay") return undefined;
+  const json = native.sessionDeadline(system, sql, session);
+  if (!json) return undefined;
+  const expired = JSON.parse(json) as Expired;
+  return () => new Promise((_, reject) => real.setTimeout(() => reject(error(expired)), expired.ms));
+}
+
+const NO_DEADLINES = '{"session":{},"transaction":{}}';
+
+/** Replay: the session deadlines after `sql` ran on it. `undefined` is a
+ * session with none. Only a SET, a RESET, or the end of a transaction with
+ * a local value changes them. */
+export function sessionAfter(system: string, sql: string, session: string | undefined): string | undefined {
+  if (mode !== "replay" || !/^\s*(set|reset|commit|rollback|end|abort)\b/i.test(sql)) return session;
+  if (!session && !/^\s*(set|reset)\b/i.test(sql)) return session;
+  const after = native.sessionAfter(system, sql, session ?? NO_DEADLINES);
+  return after === NO_DEADLINES ? undefined : after;
+}
+
 /** Seeded replay: a database or cache call runs live against the seeded
  * servers, and the CLI gets the call and its result in the record format.
+ * A held statement does not run: `live` waits for its deadline (decision 303).
  * The app gets the live result. A report that fails ends the call, because
  * replay fails closed. */
 async function seededCall<T>(

@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use reproit_engine::buffer::{EXIT_CAPTURE_OFF, Recorder, required_failure};
+use reproit_engine::deadline::{ENV_SEEDED_HELD, Held};
 use reproit_engine::serve::{
     ENV_MODE, ENV_SEEDED_DATABASE, ENV_SEEDED_MYSQL, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS,
     ENV_SOCKET, ENV_TOKEN, ReplayClient, ReplayError, is_ordered_state_call,
@@ -92,6 +93,8 @@ impl Seeded {
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 static SEEDED: OnceLock<Seeded> = OnceLock::new();
+/// The statements that seeded replay holds (decision 303).
+static HELD: OnceLock<Held> = OnceLock::new();
 static STARTUP: OnceLock<Arc<OpContext>> = OnceLock::new();
 static STARTUP_DONE: AtomicBool = AtomicBool::new(false);
 static NEXT_HTTP: AtomicU64 = AtomicU64::new(0);
@@ -267,7 +270,17 @@ fn connect_replay() -> Runtime {
         var(ENV_SEEDED_REDIS),
     );
     match seeded {
-        Ok(Some(seeded)) => drop(SEEDED.set(seeded)),
+        Ok(Some(seeded)) => {
+            drop(SEEDED.set(seeded));
+            let held = var(ENV_SEEDED_HELD).map(|held| serde_json::from_str::<Held>(&held));
+            match held.transpose() {
+                Ok(held) => drop(HELD.set(held.unwrap_or_default())),
+                Err(error) => {
+                    eprintln!("reproit: {ENV_SEEDED_HELD} is not valid: {error}");
+                    std::process::exit(70);
+                }
+            }
+        }
         Ok(None) => {}
         Err(reason) => {
             eprintln!("reproit: {reason}");
@@ -433,11 +446,12 @@ where
 
 /// `effect` for a call whose live result for the app differs from what is
 /// recorded: `live` returns both, and replay rebuilds the app value from the
-/// recording with `from_recorded`.
+/// recording with `from_recorded`. `ended` is as for `effect_until`.
 pub(crate) async fn effect_with<T, F, Fut>(
     call: impl FnOnce() -> Call,
     live: F,
     from_recorded: impl FnOnce(Value) -> T,
+    ended: impl Future<Output = HookError>,
 ) -> Result<T, HookError>
 where
     F: FnOnce() -> Fut,
@@ -449,7 +463,7 @@ where
         |(value, _)| value,
         |(_, app)| app,
         from_recorded,
-        std::future::pending(),
+        ended,
     )
     .await
 }
@@ -479,6 +493,16 @@ where
                 return Ok(from_recorded(value));
             }
             wait_turn(client, context.as_deref(), &call).await?;
+            // A statement with no end in the recording gets no answer from
+            // the seeded server either: its deadline ends it (decision 303).
+            let held = HELD.get().zip(context.as_deref());
+            if held.is_some_and(|(held, context)| held.holds(context.id.as_str(), &call)) {
+                let error = ended.await;
+                if let HookError::Failed(value) = &error {
+                    report_seeded(client, context.as_deref(), &call, Err(value))?;
+                }
+                return Err(error);
+            }
             let result = live().await;
             let wire = result.as_ref().map(&stored_part);
             report_seeded(client, context.as_deref(), &call, wire)?;

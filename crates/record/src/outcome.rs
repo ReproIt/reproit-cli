@@ -73,6 +73,14 @@ pub enum Expect {
     Status { status: u16 },
 }
 
+/// The error type of an operation whose caller cancelled it while a call
+/// waited, such as a client that disconnected (decision 303).
+pub const CANCELLED: &str = "cancelled";
+
+/// The status of a cancelled operation: it sent no response. 499 is the
+/// status that proxies log for a client that closed the request.
+pub const CANCELLED_STATUS: u16 = 499;
+
 /// What makes two failures the same bug. Grouping and rate limits use it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

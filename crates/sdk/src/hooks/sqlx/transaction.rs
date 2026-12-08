@@ -8,6 +8,7 @@
 
 use std::ops::{Deref, DerefMut};
 
+use reproit_engine::deadline::{self, Session};
 use reproit_record::Call;
 use serde_json::{Value, json};
 use sqlx::TransactionManager as _;
@@ -21,6 +22,8 @@ use crate::mode;
 /// `sqlx::MySqlConnection`. In replay it has no live connection.
 pub struct Connection<DB: Driver> {
     live: Live<DB>,
+    /// The deadlines that the statements of this connection set.
+    session: Session,
     /// The open transaction and its savepoints. `sqlx` counts them on the
     /// live connection, and replay has none.
     depth: usize,
@@ -84,6 +87,7 @@ impl<DB: Driver> Connection<DB> {
 
     async fn step(&mut self, step: Step) -> Res<()> {
         let call = self.call(step);
+        let sql = step.sql(self.depth);
         let connection = &mut self.live;
         let live = move || async move {
             let connection = &mut **connection.get().await?;
@@ -98,6 +102,7 @@ impl<DB: Driver> Connection<DB> {
         mode::effect(|| call, live)
             .await
             .map_err(Error::from_hook)?;
+        self.session.after(DB::SYSTEM, &sql);
         self.depth = match step {
             Step::Begin => self.depth + 1,
             Step::Commit | Step::Rollback => self.depth.saturating_sub(1),
@@ -118,6 +123,8 @@ impl<DB: Driver> Connection<DB> {
         // A drop has no caller to give an error to. In replay the CLI has
         // the divergence already, and a live rollback reports no error.
         let _ = mode::effect_sync(|| call, live);
+        self.session
+            .after(DB::SYSTEM, &Step::Rollback.sql(self.depth));
         self.depth = self.depth.saturating_sub(1);
     }
 }
@@ -125,8 +132,14 @@ impl<DB: Driver> Connection<DB> {
 impl<DB: Driver> Run for &mut Connection<DB> {
     type Database = DB;
 
-    async fn run(self, query: Query, rows: bool) -> Res<Fetched<DB::Row, DB::Done>> {
-        DB::run(query, Target::Connection(&mut self.live), rows).await
+    async fn run(self, mut query: Query, rows: bool) -> Res<Fetched<DB::Row, DB::Done>> {
+        query.expired = self.session.deadline(DB::SYSTEM, &query.sql).map(Box::new);
+        let changes = deadline::changes_session(&query.sql).then(|| query.sql.clone());
+        let fetched = DB::run(query, Target::Connection(&mut self.live), rows).await?;
+        if let Some(sql) = changes {
+            self.session.after(DB::SYSTEM, &sql);
+        }
+        Ok(fetched)
     }
 }
 
@@ -168,7 +181,11 @@ fn acquire<DB: Driver>(target: &Target<'_, DB>) -> Connection<DB> {
         Target::Pool(pool) => Live::Pool((*pool).clone()),
         Target::Connection(_) | Target::None => Live::None,
     };
-    Connection { live, depth: 0 }
+    Connection {
+        live,
+        session: Session::default(),
+        depth: 0,
+    }
 }
 
 macro_rules! pool_transactions {
