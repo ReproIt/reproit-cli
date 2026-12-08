@@ -217,7 +217,7 @@ function pollJournal(): void {
 /** Journals an operation that finished before the journal existed. */
 function journalFinished(op: Finished): void {
   journal({ t: "begin", id: op.id, name: op.name, parent: op.parent, input: op.input, at_us: op.span.start_us });
-  for (const effect of op.effects as (Call & { result: unknown })[]) {
+  for (const effect of op.effects as (Call & { result: unknown; at_us: number })[]) {
     journal({ t: "effect", id: op.id, call: { kind: effect.kind, call: effect.call }, result: journaled(effect.result), at_us: effect.at_us });
   }
   journal({ t: "end", id: op.id, status: op.outcome.status, error: op.outcome.error, at_us: op.span.end_us });

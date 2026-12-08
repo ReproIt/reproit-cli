@@ -39,30 +39,45 @@ fn run(command: &mut Command) -> String {
 }
 
 /// Seeds a database that the startup already filled, then reads it back
-/// through the relays the app would use.
+/// through the relays the app would use. A masked value is no member of its
+/// enum, so the seed makes the enum column text (decision 297).
 fn seeds_and_relays(servers: &Servers) {
     servers.sql(None, "CREATE DATABASE t;").unwrap();
-    let schema_sql = "CREATE TABLE items (id bigserial PRIMARY KEY, name text NOT NULL, \
-        stock integer NOT NULL, note text NOT NULL); \
+    let schema_sql = "CREATE TYPE size AS ENUM ('s', 'm'); \
+        CREATE TABLE items (id bigserial PRIMARY KEY, name text NOT NULL, \
+        stock integer NOT NULL, note text NOT NULL, size size NOT NULL DEFAULT 's'); \
         INSERT INTO items (name, stock, note) VALUES ('startup', 99, 'from startup');";
     servers.sql(Some("t"), schema_sql).unwrap();
     let schema = Schema::parse(&servers.sql(Some("t"), SCHEMA_QUERY).unwrap()).unwrap();
-    let plan = Recorded::of(&capture()).plan(&schema);
+    let mut capture = capture();
+    let reproit_record::End::Result { result } = &mut capture.target.effects[0].end else {
+        panic!("the read has a result");
+    };
+    let read = &mut result["ok"];
+    let mask = format!("redacted-{}", "0".repeat(32));
+    read["rows"][0]["size"] = json!(mask);
+    let origin = json!({"name": "size", "table": "items", "column": "size"});
+    read["origins"].as_array_mut().unwrap().push(origin);
+    let plan = Recorded::of(&capture).plan(&schema);
     assert_eq!(plan.incomplete, None);
     servers.sql(Some("t"), &plan.sql).unwrap();
     servers.redis(&plan.redis).unwrap();
     let rows = servers
         .sql(
             Some("t"),
-            "SELECT id, name, stock, note FROM items ORDER BY id;",
+            "SELECT id, name, stock, note, size FROM items ORDER BY id;",
         )
         .unwrap();
     // The recorded row replaces the startup row, and the column no read
     // returned keeps the startup value (an upsert writes only what it has).
-    assert_eq!(rows.trim(), "1|widget|4|from startup\n2|gizmo|0|");
+    assert_eq!(
+        rows.trim(),
+        format!("1|widget|4|from startup|{mask}\n2|gizmo|0||s")
+    );
     let next = servers.sql(
         Some("t"),
-        "INSERT INTO items (name, stock, note) VALUES ('n', 1, '') RETURNING id;",
+        "INSERT INTO items (name, stock, note, size) VALUES ('n', 1, '', 'm'::size) \
+         RETURNING id;",
     );
     assert_eq!(next.unwrap().trim(), "3");
     let dir = tempfile::tempdir().unwrap();

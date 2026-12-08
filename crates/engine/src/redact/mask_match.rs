@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::defaults::is_plain;
 use super::json_text::masked_text_matches;
-use super::mask::{MASK_HEX_CHARS, MASK_PREFIX, mask_spans};
+use super::mask::mask_spans;
 use super::{Redactor, is_card_value, is_masked, pii, subject_form};
 
 /// Deeper values are not read for masks. It is the nesting limit of
@@ -79,23 +79,46 @@ pub fn with_recorded_masks(recorded: &Value, live: &Value) -> Option<Value> {
     taken.then_some(adopted)
 }
 
-/// True when `live` text, masked by the replay rules, is `recorded` with any
-/// mask in place of each mask: an app constant that redaction masked, such
-/// as an email in the SQL text of a startup migration (decision 241).
-pub fn masked_free_text_matches(recorded: &str, live: &str, rules: &Redactor) -> bool {
-    let shape = |text: &str| {
-        let mut parts = text.split(MASK_PREFIX);
-        let head = parts.next().unwrap_or_default().to_owned();
-        parts.fold(head, |shaped, part| {
-            let after = part.trim_start_matches(|c: char| c.is_ascii_hexdigit());
-            let mask = part.len() - after.len() == MASK_HEX_CHARS;
-            let rest = if mask { after } else { part };
-            format!("{shaped}{MASK_PREFIX}{rest}")
-        })
+/// True when `live` text, masked by the replay rules, is `recorded` with a
+/// value in place of each mask: any mask, or a text with no quote that
+/// `matches_mask` and redaction accept (decision 244). So an app constant
+/// that redaction masked matches: an email in the SQL text of a startup
+/// migration (decision 241), or a name that a read of a table of people
+/// made a known value (decision 297).
+pub fn masked_free_text_matches(
+    recorded: &str,
+    live: &str,
+    rules: &Redactor,
+    masker: Option<&Redactor>,
+) -> bool {
+    let spans = mask_spans(recorded);
+    let Some(first) = spans.first().filter(|_| recorded != live) else {
+        return false;
     };
-    recorded != live
-        && recorded.contains(MASK_PREFIX)
-        && shape(recorded) == shape(&rules.masked_text(live))
+    let live = rules.masked_text(live);
+    let Some(mut rest) = live.strip_prefix(&recorded[..first.start]) else {
+        return false;
+    };
+    for (at, span) in spans.iter().enumerate() {
+        let next = spans.get(at + 1).map_or(recorded.len(), |s| s.start);
+        let after = &recorded[span.end..next];
+        // The last text is the end of `live`. Other text follows the value
+        // at its first place, so two masks with no text between do not match.
+        let value = match spans.get(at + 1) {
+            None => rest.strip_suffix(after),
+            Some(_) if after.is_empty() => None,
+            Some(_) => rest.find(after).map(|end| &rest[..end]),
+        };
+        let mask = Value::String(recorded[span.clone()].to_owned());
+        let quoted = |v: &str| v.contains(['\'', '"', '`']);
+        let hidden = |v: &str| !is_plain(v) && !quoted(v);
+        let read = |v: &str| hidden(v) && matches_mask(&mask, &Value::from(v), masker);
+        let Some(value) = value.filter(|v| is_masked(v) || read(v)) else {
+            return false;
+        };
+        rest = &rest[value.len() + after.len()..];
+    }
+    true
 }
 
 /// True when a string within `MASK_DEPTH` levels holds `redacted`.
@@ -185,19 +208,66 @@ mod tests {
         assert!(masked_free_text_matches(
             &recorded,
             &sql("admin@example.com"),
-            &rules
+            &rules,
+            None
         ));
         assert!(masked_free_text_matches(
             &recorded,
             &sql("ops@example.org"),
-            &rules
+            &rules,
+            None
         ));
-        assert!(!masked_free_text_matches(&recorded, &sql("admin"), &rules));
+        assert!(!masked_free_text_matches(
+            &recorded,
+            &sql("admin"),
+            &rules,
+            None
+        ));
         let other = recorded.replace("users", "admins");
         assert!(!masked_free_text_matches(
             &other,
             &sql("admin@example.com"),
-            &rules
+            &rules,
+            None
+        ));
+    }
+
+    /// Regression (decision 297): a read of a table of people makes its name
+    /// a known value, which the scrub masks in the SQL text of a migration.
+    /// The rules leave the raw name, which matches as a parameter does: with
+    /// the key only the name of the mask, without it any text that
+    /// redaction masks.
+    #[test]
+    fn a_known_name_in_free_text_matches_as_a_parameter() {
+        let masker = keyed();
+        let sql = |name: &str| format!("INSERT INTO people VALUES (1, '{name}');\nSELECT 1");
+        let recorded = sql(&masker.mask("ann lee"));
+        let rules = Redactor::new(Redact::default());
+        let matches = |live: &str, key| masked_free_text_matches(&recorded, live, &rules, key);
+        assert!(matches(&sql("Ann Lee"), Some(&masker)));
+        assert!(!matches(&sql("Bo Ek"), Some(&masker)));
+        assert!(matches(&sql("Bo Ek"), None));
+        for live in [
+            sql("admin"),
+            sql("Ann', 'Lee"),
+            sql("Ann Lee").replace("1,", "2,"),
+        ] {
+            assert!(!matches(&live, None), "{live}");
+        }
+        let tail = format!("{recorded}{}", masker.mask("ann lee"));
+        let live = format!("{}Ann Lee", sql("Ann Lee"));
+        assert!(masked_free_text_matches(
+            &tail,
+            &live,
+            &rules,
+            Some(&masker)
+        ));
+        let longer = format!("{live}!");
+        assert!(!masked_free_text_matches(
+            &tail,
+            &longer,
+            &rules,
+            Some(&masker)
         ));
     }
 

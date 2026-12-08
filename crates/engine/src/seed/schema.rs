@@ -15,12 +15,14 @@ pub const SCHEMA_QUERY: &str = "SELECT coalesce(json_agg(json_build_object( \
  'columns', (SELECT json_agg(json_build_object('name', a.attname, \
    'type', format_type(a.atttypid, a.atttypmod), 'not_null', a.attnotnull, \
    'has_default', a.atthasdef OR a.attidentity <> '', 'generated', a.attgenerated <> '', \
-   'widen', CASE WHEN a.atttypid IN (1042, 1043) AND a.atttypmod > 0 AND a.attinhcount = 0 \
+   'widen', CASE WHEN (a.atttypid IN (1042, 1043) AND a.atttypmod > 0 OR (SELECT t.typtype \
+     FROM pg_type t WHERE t.oid = a.atttypid) = 'e') AND a.attinhcount = 0 \
      AND c.reloftype = 0 AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.refobjid = c.oid \
      AND d.refobjsubid = a.attnum AND (d.classid IN ('pg_rewrite'::regclass, \
      'pg_policy'::regclass, 'pg_trigger'::regclass) OR (d.classid = 'pg_class'::regclass \
      AND d.objid = c.oid AND d.objsubid <> a.attnum))) THEN format('ALTER COLUMN %I TYPE %s', \
-     a.attname, CASE a.atttypid WHEN 1042 THEN 'bpchar' ELSE 'varchar' END) END, \
+     a.attname, CASE a.atttypid WHEN 1042 THEN 'bpchar' WHEN 1043 THEN 'varchar' \
+     ELSE 'text' END) END, \
    'enum_first', (SELECT e.enumlabel FROM pg_enum e WHERE e.enumtypid = a.atttypid \
      ORDER BY e.enumsortorder LIMIT 1)) ORDER BY a.attnum) \
    FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped), \
@@ -58,12 +60,13 @@ pub struct Column {
     pub generated: bool,
     pub enum_first: Option<String>,
     /// The `ALTER TABLE` clause that lifts the length limit of a `CHAR(n)`
-    /// or `VARCHAR(n)` column, so that a mask fits (decision 296).
+    /// or `VARCHAR(n)` column (decision 296), or makes an enum or a MySQL
+    /// `SET` text (decision 297), so that a mask fits.
     #[serde(default)]
     pub widen: Option<String>,
 }
 
-/// The statements that widen the length-limited text columns of `schema`.
+/// The statements that widen the columns of `schema` where a mask does not fit.
 pub(super) fn widened(schema: &Schema, ident: fn(&str) -> String) -> String {
     let mut sql = String::new();
     for (name, table) in &schema.tables {

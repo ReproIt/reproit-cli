@@ -8522,6 +8522,63 @@ for each.
       (`kinds.tags`) fails the seed with "Data truncated", because a mask
       is not a member of the set. In the MySQL SDK test, a read of a table
       named `people` goes to seeded replay where strict replay should serve
+      it. Decision 297 fixes both.
+297. **An enum column holds a mask, and a known value in SQL text matches
+    with the key.** Decision 296 found two defects.
+    - **Enum and set columns.** A recorded member of a MySQL `ENUM` or
+      `SET`, or of a Postgres enum, is masked when it is not plain, such
+      as `a,c`. A mask is not a member, so the seed failed with "Data
+      truncated for column". The members come from the schema, but a
+      member can still be personal data, so the mask stays. The seed now
+      treats these columns as it treats a length limit (decision 296).
+      MySQL `ENUM` and `SET` become `VARCHAR` with the same charset,
+      collation, `NULL`, default, and comment, and a length of the member
+      list or 128, whichever is longer. A Postgres enum becomes `text`. A
+      member and a mask both fit, and a raw member that the capture
+      recorded still matches.
+    - **Enum fields.** A read of a seeded enum column gives `VARCHAR`
+      fields: MySQL type 253 with no `ENUM` or `SET` flag, and the Postgres
+      OID of `text`. A read with the recorded fields of an enum still gives
+      its recorded result (decision 186). Postgres gives each type that a
+      database made a new OID, so all such OIDs read as `text`.
+    - **The `people` table.** Strict replay of each capture in the MySQL
+      SDK test diverged at the startup migration. The divergence was
+      `.call.sql: recorded ... INSERT IGNORE INTO people VALUES (1,
+      'redacted-...')`, and the live SQL held `'Ann Lee'`. The read of
+      `people` makes its name a known value (decision 234), and the scrub
+      masks a known value in all text of the capture, also in the SQL text
+      of other calls. Replay masks live SQL text with the rules only
+      (decision 241), and the rules do not know the name. So the text did
+      not match, and the startup statement set `at_state`. Each capture
+      went to seeded replay.
+    - **The rule.** Replay reads a mask in SQL text as it reads a mask in
+      a parameter (decisions 158 and 244). The text between the masks must
+      be the same. Each place of a recorded mask must hold a mask that the
+      rules made, or a text that redaction masks: not plain, and with no
+      quote, so a value cannot change the SQL around it. With the key that
+      made the masks, that text must mask to the recorded mask. Without
+      the key, any such text matches, as for a parameter. The CLI often
+      has no production key, as in the SDK test. A plain text such as
+      `admin` does not match. Record still masks the name in the SQL text,
+      so nothing is unmasked.
+    - **Tests.** The MySQL SDK test has its table `people` and its
+      `/kinds` request first again, so the signup prefix seeds the `kinds`
+      row. Its `ENUM` member is `m l` and its `SET` value `a,c`, both
+      masked. The checks of `/kinds`, `/person`, and `/signup` must be
+      strict. The CLI seed test seeds a mask into a Postgres enum column
+      and then inserts a member. Engine tests check the SQL text match and
+      the enum fields. On the old code the MySQL test failed with "Data
+      truncated for column 'size'" (with a raw `ENUM` member: `'tags'`)
+      and strict replay of `/person` diverged at the startup SQL. The CLI
+      test failed with "invalid input value for enum size". On the new
+      code all pass.
+    - **Limits.** A seeded enum column sorts and compares as text: `ORDER
+      BY` an enum, an explicit cast to the enum type in a comparison, and
+      the MySQL index of an `ENUM` member (`size + 0`) give other results
+      or fail. A Postgres array of an enum is not widened. Without the key,
+      a changed SQL constant that is not plain matches a mask in its
+      place, as a changed parameter does.
+
       it. Both stay open.
 
 298. **A fourth size pass (the target is not met).** At `9dcfdce` core was
