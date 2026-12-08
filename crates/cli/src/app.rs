@@ -268,8 +268,7 @@ fn drive_seeded(
     operations.sort_by_key(|operation| operation.span.map(|span| span.start_us));
     server.keep_order(seeding.order.clone());
     let mut running: Vec<&Operation> = Vec::new();
-    let (mut target, mut result) = (None, Ok(()));
-    let mut waits_until = None;
+    let (mut target, mut result, mut waits_until) = (None, Ok(()), None);
     // Before the next operation starts, the running ones that do not overlap
     // it end. After the last, all of them end.
     for next in operations.into_iter().map(Some).chain([None]) {

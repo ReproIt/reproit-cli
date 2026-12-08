@@ -509,9 +509,8 @@ impl TryFrom<String> for JsonPath {
     type Error = String;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
-        let segments =
-            parse_path(&text).map_err(|reason| format!("JSON path {text:?}: {reason}"))?;
-        Ok(JsonPath { segments })
+        let path = parse_path(&text).map(|segments| JsonPath { segments });
+        path.map_err(|reason| format!("JSON path {text:?}: {reason}"))
     }
 }
 

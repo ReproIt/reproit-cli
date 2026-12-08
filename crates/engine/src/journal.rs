@@ -733,7 +733,7 @@ pub(crate) fn crash_captures_with(
         sdk_version: meta.sdk_version,
         fault: None,
     });
-    let admitted = (candidates.into_iter())
+    (candidates.into_iter())
         .filter(|item| !any_fatal || item.fatal.is_some())
         .map(|mut item| {
             let error = crash_identity(error_type, item.fatal.take(), &item.operation.name);
@@ -741,8 +741,7 @@ pub(crate) fn crash_captures_with(
         })
         // Before the capture is made, so a refused one costs no memory.
         .filter(|(_, error)| admit(error))
-        .take(UPLOAD_CAPTURES);
-    admitted
+        .take(UPLOAD_CAPTURES)
         .filter_map(|(item, error)| {
             let mut target = item.operation;
             target.outcome = Outcome::undigested(500, vec![], Body::Empty, Some(error));

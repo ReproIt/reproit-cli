@@ -362,8 +362,7 @@ fn npm_dependencies(dir: &Path) -> Found {
     let under = under.join("node_modules");
     let sections = ["dependencies", "optionalDependencies"].map(|key| package[key].as_object());
     let mut found = Vec::new();
-    let names = sections.iter().flatten().flat_map(|section| section.keys());
-    for name in names {
+    for name in sections.iter().flatten().flat_map(|s| s.keys()) {
         let member = under.join(name).to_string_lossy().replace('\\', "/");
         let keys = [member, format!("node_modules/{name}")];
         let entry = keys.iter().find_map(|key| lock["packages"].get(key));

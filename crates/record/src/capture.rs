@@ -196,8 +196,7 @@ impl Capture {
     /// The longest time that a call of the target had waited for its result
     /// when the process crashed. Replay ends as the crash after it (decision 240).
     pub fn pending_wait_ms(&self) -> Option<u64> {
-        let pending = self.target.effects.iter().filter_map(|e| e.pending_ms);
-        pending.max()
+        (self.target.effects.iter().filter_map(|e| e.pending_ms)).max()
     }
 }
 

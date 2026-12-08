@@ -179,8 +179,7 @@ fn log_pairs(text: &str) -> Vec<(Range<usize>, Range<usize>)> {
 /// prefix, the token after `Bearer` or `Basic`, and the password of a URL.
 fn secret_words(text: &str) -> Vec<Range<usize>> {
     let at = |part: &str| part.as_ptr() as usize - text.as_ptr() as usize;
-    let mut found = Vec::new();
-    let mut scheme = false;
+    let (mut found, mut scheme) = (Vec::new(), false);
     // Bytes, not chars: each token byte is ASCII, so a byte of a longer
     // UTF-8 char ends a word as the char would. A log line goes through here
     // whole, so the scan is on the hot path of each line.
@@ -188,8 +187,7 @@ fn secret_words(text: &str) -> Vec<Range<usize>> {
     let mut start = 0;
     while start < text.len() {
         let rest = &text.as_bytes()[start..];
-        let end = rest.iter().position(|b| !token_byte(b));
-        let len = end.unwrap_or(rest.len());
+        let len = rest.iter().take_while(|b| token_byte(b)).count();
         if len == 0 {
             start += 1;
             continue;

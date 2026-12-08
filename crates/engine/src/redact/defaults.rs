@@ -294,8 +294,7 @@ impl<'a> Pass<'a> {
         self.walk(value);
         for (path, taken) in keep.iter().zip(kept).rev() {
             let mut taken = taken.into_iter();
-            let mut put_back = |found: &mut Value| *found = taken.next().unwrap_or(Value::Null);
-            path.visit_mut(value, &mut put_back);
+            path.visit_mut(value, &mut |f| *f = taken.next().unwrap_or(Value::Null));
         }
     }
 

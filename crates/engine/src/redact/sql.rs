@@ -145,16 +145,7 @@ fn insert_names<'a>(tokens: &[Token<'a>]) -> Option<Vec<(usize, &'a str)>> {
 /// Words that make `filter` give up: a row could pass the filter without the
 /// equality, or come from another table. `BETWEEN` and `CASE` hold an `AND` or
 /// a `WHEN` that joins no terms.
-const NOT_CONJUNCTIVE: &[&str] = &[
-    "or",
-    "join",
-    "union",
-    "intersect",
-    "except",
-    "using",
-    "between",
-    "case",
-];
+const NOT_CONJUNCTIVE: &str = "or join union intersect except using between case";
 /// Words that end a `WHERE` condition.
 const CONDITION_END: &[&str] = &[
     "group", "having", "window", "order", "limit", "offset", "fetch", "for",
@@ -211,7 +202,7 @@ fn one_table_where(tokens: &[Token]) -> Option<(usize, usize)> {
     let is = |at: usize, word: &str| keyword(tokens.get(at), word);
     let count = |word: &str| (0..tokens.len()).filter(|&at| is(at, word)).count();
     (is(0, "select") && count("select") == 1 && count("where") == 1).then_some(())?;
-    let refused = |at: usize| NOT_CONJUNCTIVE.iter().any(|w| is(at, w));
+    let refused = |at: usize| NOT_CONJUNCTIVE.split_whitespace().any(|w| is(at, w));
     // `IS NOT NULL` is a plain term. Any other `NOT` can wrap a binding.
     let negates = |at: usize| is(at, "not") && !(at > 0 && is(at - 1, "is"));
     if (0..tokens.len()).any(|at| refused(at) || negates(at)) {

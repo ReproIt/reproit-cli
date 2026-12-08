@@ -7338,6 +7338,60 @@ for each.
       early run the answered `fix` said that replay did not stop at the
       call, right after two runs that stopped there. It did not come back in
       6 runs and 8 more answered fixes, so its cause is not known.
+269. **A fix that ends in a deliberate error is kept as an expected failure
+    (trials 24 and 26).** A crash target is `fixed` only when it completes,
+    and any other end is `different_failure`. In trial 24 a request blocked
+    by a table lock was killed and captured as a crash. The right fix adds a
+    statement timeout and answers 503, so replay gave `different_failure`,
+    and no kept check could pass. A wrong 200 that logged an error, fixed to
+    answer 503, gave `different_failure` too. In trial 26 a locked-write
+    crash check stayed red, because each real fix ends in an error response.
+    - **The flag.** `keep <id> --expect-failure` (the MCP `keep` tool takes
+      `expect_failure`) keeps a `different_failure` as the expected outcome
+      when all of these hold: the user gave the flag, a proof of decision
+      259 holds the same input (a replay of the code with the bug gave
+      `still_fails`), and the replay of the new code ends in a response
+      that differs from the recorded failure. The proof is needed also for a
+      kept check and for a port. Any other verdict, an end with no response
+      (another crash kind), or no proof refuses the flag. The message names
+      both conditions and `reproit fix`. The name does not clash with a flag
+      of `keep` or `fix`.
+    - **The record.** The kept check stores the new outcome in `expected`,
+      masked as `keep` masks a fixed outcome. No format field is added: a
+      failure check whose expected outcome is a failure other than the
+      recorded one (by error identity, or by status when neither has one)
+      is a pinned check (`compare::pinned_failure`).
+    - **The compare.** The recorded failure is tested first and gives
+      `still_fails`, so a pin never passes an unchanged bug. Then a failure
+      with the pinned status and the same error identity (or none on both
+      sides) gives `fixed` with the detail `expected failure: ...`. Any
+      other failure is `different_failure`, and a success is `changed`. Both
+      are in the default `[check] block`. A pinned check needs no proof for
+      its `fixed`, as a kept fixed check, and its `fixed` after ended prefix
+      operations stands as the kept fixed outcome does.
+    - **The output.** The verdict text puts the pin first: `fixed (expected
+      failure: status 503, recorded)`. An error type that the status names
+      already (`http_503`) is not repeated. `check --json`, `keep --json`,
+      and a port report have `expected_failure`. `fix` prints the
+      `keep ... --expect-failure` command on a `different_failure` when the
+      proof exists, and `fix --json` has it as `hint`.
+    - **Not chosen.** A field in the record format: it needs a format
+      change in both SDKs and the engine, and the expected outcome already
+      says what the check holds. A pin by status only: a fix that answers
+      503 for another bug would pass.
+    - **Known limit.** A fix that still logs the same error in the same
+      function and answers 503 has the recorded error identity, so it gives
+      `still_fails`, and the flag refuses it. Remove the log or log it at
+      another level.
+    - **Tests.** `compare::tests::a_pinned_failure_is_fixed_only_while_it_holds`
+      and the `proof` and `answer` unit tests. `crates/sdk/tests/crash_pending.rs`
+      records the trial 24 lock-wait crash in Axum with Postgres. A fix that
+      sets a statement timeout and answers 503 gives `different_failure
+      (seeded)`. The flag is refused before the replay of the bug and on
+      the bug itself. Then `fix` prints the command, `keep` and `check`
+      pass, and the revert fails `check` with `still_fails`.
+      `crates/sdk/tests/fixed_proof.rs` does the same for a wrong 200 with
+      an error log fixed to answer 503.
 270. **Only a cut error message loses the start of a secret at its end
     (trial 24).** A pg error `canceling statement due to statement timeout`
     showed as `... statement redacted-<hex>@redacted.invalid`. The request

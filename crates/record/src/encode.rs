@@ -163,9 +163,8 @@ fn validate_operation(operation: &Operation) -> Result<(), String> {
     let effects = operation.effects.len();
     at_most(&what, effects, "effects", EFFECTS_PER_OPERATION)?;
     for (index, effect) in operation.effects.iter().enumerate() {
-        let seq = effect.seq;
-        if seq as usize != index {
-            return Err(format!("{what} effect {index} has seq {seq}"));
+        if effect.seq as usize != index {
+            return Err(format!("{what} effect {index} has seq {}", effect.seq));
         }
         if effect.call_key != effect.call.key() {
             return Err(format!("{what} effect {index} has a wrong call key"));

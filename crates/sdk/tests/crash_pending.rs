@@ -8,6 +8,9 @@
 //! process is killed. Seeded replay holds the insert on a lock of its own, so
 //! `fix --seeded` gives `still_fails (seeded)` for the app that still waits,
 //! and a fix that sets `lock_wait_timeout` gives `fixed (seeded)`.
+//! Trials 24 and 26 (decision 269): a fix that sets a statement timeout and
+//! answers 503 gives `different_failure`, `keep --expect-failure` pins the
+//! 503, and `check` passes until the fix is reverted.
 //! Decision 265: a Redis `GET` waits for a server that never answers it, and
 //! the process is killed. `fix` gives `still_fails` for the app with no
 //! response timeout, and `fixed` for a fix that sets one.
@@ -75,21 +78,27 @@ const MYSQL_INSERT: &str = "INSERT INTO customers (email) VALUES (?)";
 
 /// Waits for the row. The fix in `fixed` gives up after one second, and the
 /// fix in `lock-timeout` asks Postgres to give up, so a locked table answers
-/// 423 and the process lives.
+/// 423 and the process lives. The fix in `statement-timeout` answers 503.
 async fn by_email(
     axum::extract::State(pool): axum::extract::State<PgPool>,
     Segment(email): Segment<String>,
 ) -> (StatusCode, String) {
-    let found = if Path::new("lock-timeout").exists() {
+    let timeout = if Path::new("lock-timeout").exists() {
+        Some(("lock_timeout", "lock timeout", BUSY.0))
+    } else if Path::new("statement-timeout").exists() {
+        let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+        Some(("statement_timeout", "statement timeout", unavailable))
+    } else {
+        None
+    };
+    let found = if let Some((setting, error_text, status)) = timeout {
         let mut connection = pool.acquire().await.unwrap();
-        let set = query("SET lock_timeout = '1s'")
-            .execute(&mut *connection)
-            .await;
-        set.unwrap();
+        let set = format!("SET {setting} = '1s'");
+        query(&set).execute(&mut *connection).await.unwrap();
         let found = query_scalar::<_, i64>(SQL).bind(email);
         match found.fetch_one(&mut *connection).await {
-            Err(error) if error.to_string().contains("lock timeout") => {
-                return (BUSY.0, BUSY.1.into());
+            Err(error) if error.to_string().contains(error_text) => {
+                return (status, BUSY.1.into());
             }
             found => found,
         }
@@ -686,6 +695,60 @@ fn a_query_pending_at_a_kill_replays_as_the_crash_and_a_timeout_fixes_it() {
         std::fs::remove_file(dir.join(format!("reproit/kept/{old}.json"))).unwrap();
     }
     fix_keep_check(dir, &id);
+}
+
+/// Trials 24 and 26 (decision 269): the right fix of a request killed while
+/// it waited for a lock sets a statement timeout and answers 503, a failure
+/// other than the crash. `keep --expect-failure` refuses it until the code
+/// with the bug gave `still_fails`, and never pins the crash itself. Then
+/// `check` passes while replay gives the 503, and fails when the fix is
+/// reverted.
+#[test]
+fn a_lock_wait_crash_fixed_with_a_503_is_kept_as_an_expected_failure() {
+    // The new SET runs in seeded replay, which is Unix only (decision 97).
+    if cfg!(windows) {
+        return;
+    }
+    let Some((_server, url)) = Server::start() else {
+        eprintln!("skipped: no REPROIT_TEST_POSTGRES_URL and no Docker");
+        return;
+    };
+    let project = project();
+    let dir = project.path();
+    let (crash, _) = record_crash(dir, &url, JOURNAL_KEY, || both_crashes(dir));
+    let id = crash.id.to_string();
+    let keep = || reproit(dir, &["keep", &id, "--expect-failure", "--no-sandbox"]);
+    let fix = || reproit(dir, &["fix", &id, "--no-sandbox"]).1;
+    let fixed = dir.join("statement-timeout");
+    std::fs::write(&fixed, "").unwrap();
+    let rule = "--expect-failure keeps only a different_failure response";
+    let (kept, out) = keep();
+    assert!(!kept && out.contains("different_failure (seeded)"), "{out}");
+    assert!(out.contains(rule), "{out}");
+    assert!(!fix().contains("--expect-failure"), "a hint with no proof");
+    std::fs::remove_file(&fixed).unwrap();
+    assert!(fix().contains("still_fails (recorded)"));
+    let (kept, out) = keep();
+    assert!(!kept && out.contains("replay gives still_fails"), "{out}");
+    std::fs::write(&fixed, "").unwrap();
+    let hint = format!("reproit keep {id} --no-sandbox --expect-failure");
+    let out = fix();
+    assert!(out.contains("different_failure (seeded)"), "{out}");
+    assert!(out.contains(&hint), "{out}");
+    let (kept, out) = keep();
+    let pinned = "fixed (expected failure: status 503, seeded)";
+    assert!(kept && out.contains(pinned), "{out}");
+    let (checked, out) = reproit(dir, &["check", "--no-sandbox"]);
+    assert!(checked && out.contains(pinned), "{out}");
+    let (checked, out) = reproit(dir, &["--json", "check", "--no-sandbox"]);
+    assert!(checked, "{out}");
+    let array = &out[out.find('[').unwrap()..=out.rfind(']').unwrap()];
+    let results: serde_json::Value = serde_json::from_str(array).unwrap();
+    assert_eq!(results[0]["verdict"], "fixed", "{out}");
+    assert_eq!(results[0]["expected_failure"], "status 503", "{out}");
+    std::fs::remove_file(&fixed).unwrap();
+    let (checked, out) = reproit(dir, &["check", "--no-sandbox"]);
+    assert!(!checked && out.contains("FAIL still_fails"), "{out}");
 }
 
 /// Trial 21: a next start with a new journal key makes a sealed crash object

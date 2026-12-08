@@ -62,13 +62,12 @@ impl Matcher {
             clocks.retain(|(call, _)| *call != effect.call);
             clocks.push((effect.call.clone(), effect.result.clone()));
         }
-        let crash_clocks = (capture.crash.is_some()).then(|| (capture.target.id.clone(), clocks));
         Matcher {
             operations,
             names,
             seeded: false,
             pending: (capture.pending_wait_ms()).map(|ms| (capture.target.id.clone(), ms)),
-            crash_clocks,
+            crash_clocks: (capture.crash.is_some()).then(|| (capture.target.id.clone(), clocks)),
             ended: None,
             startup_new: 0,
             seed: capture.id.to_string(),
@@ -79,8 +78,7 @@ impl Matcher {
     /// Seeded replay runs operations at the same time, so the reason names an
     /// operation that is not the target: `h0 (POST /signup): clock wall`.
     pub fn answer(&mut self, operation: &OperationId, call: &Call) -> Result<(u32, Value), String> {
-        let answer = self.find(operation, call);
-        answer.map_err(|reason| match self.names.get(operation) {
+        (self.find(operation, call)).map_err(|reason| match self.names.get(operation) {
             Some(name) if name == operation.as_str() => format!("{operation}: {reason}"),
             Some(name) => format!("{operation} ({name}): {reason}"),
             None => reason,
@@ -204,8 +202,7 @@ fn seeded_bytes(seed: &str, draw: u32, call: &Call) -> Option<String> {
     };
     let block = |n: u32| Sha256::digest(format!("{seed}/{draw}/{n}"));
     let blocks = (bytes <= 65_536).then(|| (0..bytes.div_ceil(32)).flat_map(block))?;
-    let taken: Vec<u8> = blocks.take(bytes as usize).collect();
-    Some(hex::encode(taken))
+    Some(hex::encode(blocks.take(bytes as usize).collect::<Vec<_>>()))
 }
 
 fn same_length(recorded: &Call, live: &Call) -> bool {

@@ -86,8 +86,7 @@ impl Paths {
 
     /// True when `column` is one of the names.
     fn names(&self, column: &str) -> bool {
-        let same = |name: &String| name.eq_ignore_ascii_case(column);
-        self.names.iter().any(same)
+        self.names.iter().any(|n| n.eq_ignore_ascii_case(column))
     }
 }
 
@@ -194,8 +193,7 @@ impl Redactor {
         self.pii_capture(&mut capture, &mut secrets);
         // A crash capture comes from the journal of a process whose key is
         // not known here.
-        let journaled = capture.crash.is_some();
-        capture.mask_key = self.key_id.clone().filter(|_| !journaled);
+        capture.mask_key = self.key_id.clone().filter(|_| capture.crash.is_none());
         if self.key_id.is_some() {
             capture.subjects = std::mem::take(&mut secrets.subjects).into_iter().collect();
         }
@@ -704,9 +702,7 @@ fn is_secret_env(name: &str, value: &Value) -> bool {
 /// list such as `eu-west-1`, or a path stays plain.
 fn high_entropy(part: &str) -> bool {
     let mut counts = [0_u32; 128];
-    for b in part.bytes() {
-        counts[usize::from(b & 127)] += 1;
-    }
+    part.bytes().for_each(|b| counts[usize::from(b & 127)] += 1);
     let token = |b: u8| b.is_ascii_alphanumeric() || b"+/=_-".contains(&b);
     let len: f64 = counts.iter().map(|&n| f64::from(n)).sum();
     let bits_of = |p: f64| -p * p.log2();

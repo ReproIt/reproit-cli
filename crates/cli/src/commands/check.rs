@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
-use reproit_engine::compare::{Comparison, ReplayEnd};
+use reproit_engine::compare::{Comparison, ReplayEnd, failure_text, pinned_failure};
 use reproit_record::limits::STALE_COMMITS;
 use reproit_record::{Capture, Label, Verdict};
 use serde::Serialize;
@@ -56,6 +56,8 @@ pub struct CheckResult {
     pub blocks: bool,
     pub answered: Vec<String>,
     pub stopped_at: Option<Stop>,
+    /// The failure that `keep --expect-failure` pinned, as `status 503`.
+    pub expected_failure: Option<String>,
 }
 
 /// A check whose replay stopped with an error. It always blocks: an
@@ -137,6 +139,7 @@ fn check_one(
         sandboxed: replay.sandbox,
         seeded,
         answered: answer::answered(capture),
+        expected_failure: pinned_failure(capture).map(failure_text),
     })
 }
 
@@ -208,7 +211,8 @@ pub fn selected(project: &Project, ids: &[String]) -> Result<Vec<(Capture, Sourc
 fn print_checked(checked: &Checked) {
     let (head, details): (String, Vec<String>) = match checked {
         Checked::Verdict(r) => {
-            let verdict = answer::verdict_text(r.verdict, r.seeded, &r.answered);
+            let pin = r.expected_failure.as_deref();
+            let verdict = answer::verdict_text(r.verdict, r.seeded, &r.answered, pin);
             let mark = if r.blocks { "FAIL" } else { "ok" };
             let sandbox = sandbox_label(r.sandboxed);
             let head = format!("{mark:<4} {verdict:<22} {:<34} {}{sandbox}", r.id, r.route);

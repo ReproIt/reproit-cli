@@ -298,16 +298,21 @@ fn label(call: &Call) -> String {
 
 /// A verdict with how it was proven, never bare: `fixed (recorded)`,
 /// `fixed (seeded)`, `fixed (1 answered call: POST payments.test/charge)`,
-/// or `fixed (seeded, 2 answered calls: ...)`.
-pub fn verdict_text(verdict: Verdict, seeded: bool, answered: &[String]) -> String {
-    let mut notes = Vec::new();
+/// or `fixed (seeded, 2 answered calls: ...)`. A pinned failure comes first:
+/// `fixed (expected failure: status 503, recorded)`.
+pub fn verdict_text(verdict: Verdict, seeded: bool, calls: &[String], pin: Option<&str>) -> String {
+    let mut notes: Vec<String> = pin
+        .iter()
+        .map(|p| format!("expected failure: {p}"))
+        .collect();
+    let pinned = notes.len();
     notes.extend(seeded.then(|| "seeded".to_owned()));
-    if !answered.is_empty() {
-        let (count, plural) = (answered.len(), if answered.len() == 1 { "" } else { "s" });
-        let calls = answered.join(", ");
+    if !calls.is_empty() {
+        let (count, plural) = (calls.len(), if calls.len() == 1 { "" } else { "s" });
+        let calls = calls.join(", ");
         notes.push(format!("{count} answered call{plural}: {calls}"));
     }
-    if notes.is_empty() {
+    if notes.len() == pinned {
         notes.push("recorded".to_owned());
     }
     format!("{verdict} ({})", notes.join(", "))
@@ -533,15 +538,22 @@ mod tests {
 
     #[test]
     fn every_verdict_says_how_it_was_proven() {
-        let recorded = verdict_text(Verdict::StillFails, false, &[]);
+        let recorded = verdict_text(Verdict::StillFails, false, &[], None);
         assert_eq!(recorded, "still_fails (recorded)");
-        assert_eq!(verdict_text(Verdict::Fixed, true, &[]), "fixed (seeded)");
+        assert_eq!(
+            verdict_text(Verdict::Fixed, true, &[], None),
+            "fixed (seeded)"
+        );
+        let pinned = verdict_text(Verdict::Fixed, false, &[], Some("status 503"));
+        assert_eq!(pinned, "fixed (expected failure: status 503, recorded)");
+        let pinned = verdict_text(Verdict::Fixed, true, &[], Some("status 503"));
+        assert_eq!(pinned, "fixed (expected failure: status 503, seeded)");
         let one = ["POST payments/charge".to_owned()];
-        let text = verdict_text(Verdict::Fixed, false, &one);
+        let text = verdict_text(Verdict::Fixed, false, &one, None);
         assert_eq!(text, "fixed (1 answered call: POST payments/charge)");
         let two = [one[0].clone(), "env PAYMENTS_URL".to_owned()];
         assert_eq!(
-            verdict_text(Verdict::Fixed, true, &two),
+            verdict_text(Verdict::Fixed, true, &two, None),
             "fixed (seeded, 2 answered calls: POST payments/charge, env PAYMENTS_URL)"
         );
     }

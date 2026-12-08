@@ -72,11 +72,10 @@ impl Turns {
             }
         }
         calls.sort_by_key(|turn| turn.at_us);
-        let (order, tried) = ((0..calls.len()).collect(), vec![0; calls.len()]);
         Turns {
+            order: (0..calls.len()).collect(),
+            tried: vec![0; calls.len()],
             calls,
-            order,
-            tried,
         }
     }
 
@@ -107,8 +106,7 @@ impl Turns {
 
     /// True when the live result at position `n` is not the recorded one.
     fn differs(&self, seen: &[Option<Value>], n: usize) -> bool {
-        let value = seen[n].as_ref();
-        value.is_some_and(|value| !same(&self.calls[self.order[n]].result, value))
+        (seen[n].as_ref()).is_some_and(|value| !same(&self.calls[self.order[n]].result, value))
     }
 
     /// For each position of the run, the live result, when the live call
@@ -157,8 +155,7 @@ impl Turns {
                 free.retain(|i| Some(*i) != pick);
                 placed.push(pick);
             }
-            let mut rest = free.into_iter();
-            let mut order = self.order.clone();
+            let (mut rest, mut order) = (free.into_iter(), self.order.clone());
             for (&n, pick) in positions.iter().zip(placed) {
                 order[n] = pick.or_else(|| rest.next()).unwrap_or(order[n]);
             }
@@ -201,8 +198,7 @@ impl Turns {
             earlier.push((at, to));
         }
         let mut later = Vec::new();
-        let mut passed = HashSet::from([&this.operation]);
-        let mut done_us = this.at_us;
+        let (mut passed, mut done_us) = (HashSet::from([&this.operation]), this.at_us);
         for from in at + 1..self.order.len().min(at + 1 + MOVE_SPAN) {
             let other = turn(from);
             // Only the next call of an operation can come first, and only when

@@ -353,8 +353,7 @@ fn error_code(body: &[u8]) -> Option<String> {
     let json = || serde_json::from_slice::<serde_json::Value>(body).ok();
     let json = || Some(json()?["error"]["errors"][0]["reason"].as_str()?.to_owned());
     let word = |code: &String| code.len() <= 64 && code.bytes().all(|b| b.is_ascii_alphanumeric());
-    xml.or_else(json)
-        .filter(|code| !code.is_empty() && word(code))
+    xml.or_else(json).filter(|c| !c.is_empty() && word(c))
 }
 
 /// A key has segments that are not empty, `.`, or `..`, so it cannot leave

@@ -193,12 +193,10 @@ fn setup(
     let custom = Regex::new(r"(?m)^\s*build\s*=").is_ok_and(|r| r.is_match(manifest));
     let build = (absent("build.rs") && !custom).then(|| BUILD_RS.to_owned());
     edit("build.rs", build)?;
-    let mut notes = Vec::new();
     let main = read_source(&copy.join("src/main.rs")).ok();
     edit("src/main.rs", main.as_deref().and_then(with_init))?;
-    if main.is_none() {
-        notes.push("note: add reproit::init!() as the first statement of main".into());
-    }
+    let note = "note: add reproit::init!() as the first statement of main";
+    let mut notes = Vec::from_iter(main.is_none().then(|| note.to_owned()));
     let tracing = has_dependency(manifest, "tracing-subscriber");
     if tracing && !log_layer::add(copy, manifest, &mut edit)? {
         let note = "note: add .with(reproit::log::Layer) to your tracing subscriber, \
@@ -234,8 +232,7 @@ fn with_init(main: &str) -> Option<String> {
         return None;
     }
     let regex = Regex::new(r"\bfn\s+main\s*\(\s*\)[^{]*\{").ok()?;
-    let found = regex.find(main)?;
-    let (head, tail) = main.split_at(found.end());
+    let (head, tail) = main.split_at(regex.find(main)?.end());
     Some(format!("{head}\n    reproit::init!();{tail}"))
 }
 
@@ -352,8 +349,7 @@ fn file_edits(text: &str, spans: &[Leaf<'_>]) -> Vec<Edit> {
             let leaves = in_items.entry(item).or_default();
             leaves.push((start, end, replacement));
         } else if !replacement.is_empty() && !method_name(text, start, found) {
-            let replacement = same_pool(found, replacement);
-            let text = replaced_path(found, &replacement);
+            let text = replaced_path(found, &same_pool(found, replacement));
             paths.push(Edit { start, end, text });
         }
     }
@@ -412,14 +408,12 @@ const POOLS: [(&str, &str); 4] = [
 /// keeps the pool type that the app wrote.
 fn same_pool(found: &str, replacement: &str) -> String {
     let path = found.split('<').next().unwrap_or(found);
-    let path = path.trim_end_matches(':');
-    let mut segments = path.rsplit("::").map(str::trim);
+    let mut segments = path.trim_end_matches(':').rsplit("::").map(str::trim);
     let (Some(method), Some(written)) = (segments.next(), segments.next()) else {
         return replacement.to_owned();
     };
     let is_pool_method = |(_, pool): &&(&str, &str)| replacement == format!("{pool}::{method}");
-    let written = POOLS.iter().find(|(name, _)| *name == written);
-    match written {
+    match POOLS.iter().find(|(name, _)| *name == written) {
         Some((_, pool)) if POOLS.iter().any(|p| is_pool_method(&p)) => format!("{pool}::{method}"),
         _ => replacement.to_owned(),
     }
@@ -493,8 +487,7 @@ fn leaf_name(leaf: &str) -> &str {
 fn apply(text: &str, mut edits: Vec<Edit>) -> String {
     edits.sort_by_key(|edit| std::cmp::Reverse(edit.start));
     edits.dedup_by_key(|edit| edit.start);
-    let mut text = text.to_owned();
-    let mut limit = text.len();
+    let (mut text, mut limit) = (text.to_owned(), text.len());
     for edit in edits {
         let on_chars = text.is_char_boundary(edit.start) && text.is_char_boundary(edit.end);
         if edit.end <= limit && on_chars {
@@ -617,8 +610,7 @@ fn diff(dir: &Path, work: &Path, prefix: &Path, changed: &[&PathBuf]) -> String 
         let new_arg = Path::new("project").join(prefix).join(rel);
         let mut git = Command::new("git");
         git.args(["diff", "--no-index", "--no-color", "--"]);
-        let run = git.args([&old_arg, &new_arg]).current_dir(work).output();
-        match run {
+        match git.args([&old_arg, &new_arg]).current_dir(work).output() {
             Ok(output) if output.status.code() == Some(1) => {
                 let text = String::from_utf8_lossy(&output.stdout);
                 let copy = Path::new("project").join(prefix).join("");

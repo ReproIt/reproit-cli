@@ -19,8 +19,7 @@ use serde_json::Value;
 use super::mask::{MASK_HEX_CHARS, MASK_PREFIX};
 use super::scrub::{MIN_SCRUB_CHARS, input_parts, replace_all};
 use super::{Redactor, Secrets, each_text, header_secrets, is_masked, pii, scrub_value, shape};
-use crate::journal::SUBJECT_BYTES;
-use crate::journal::{Record, input_of};
+use crate::journal::{Record, SUBJECT_BYTES, input_of};
 
 impl Redactor {
     /// Redacts one journal record (JSON): `Borrowed` when it needs no
@@ -419,9 +418,7 @@ impl Journaled {
                 break;
             };
             self.secrets.remove(&old);
-            for pattern in patterns_of(&old) {
-                self.patterns.remove(&pattern);
-            }
+            patterns_of(&old).for_each(|p| self.patterns.remove(&p));
         }
         for pattern in patterns_of(text) {
             (self.patterns).insert(pattern, Found::Secret(text.to_owned()));

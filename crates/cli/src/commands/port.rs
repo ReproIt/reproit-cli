@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 
+use reproit_engine::compare::{failure_text, pinned_failure};
 use reproit_record::{Capture, PortChange, Ported, Verdict, decode_capture};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -62,10 +63,12 @@ pub struct PortReport {
     pub path: String,
     pub fields: Vec<String>,
     pub answered: Vec<String>,
+    pub expected_failure: Option<String>,
 }
 
 pub fn print_report(report: &PortReport) {
-    let verdict = answer::verdict_text(report.verdict, report.seeded, &report.answered);
+    let pin = report.expected_failure.as_deref();
+    let verdict = answer::verdict_text(report.verdict, report.seeded, &report.answered, pin);
     println!("ported {}: {verdict} -> {}", report.id, report.path);
     for change in &report.changes {
         let (before, after) = (review::shown(&change.before), review::shown(&change.after));
@@ -79,6 +82,7 @@ pub fn port_one(
     id: &str,
     edits: &Edits,
     flags: &ReplayFlags,
+    pin: bool,
 ) -> Result<PortReport, CliError> {
     let (original, source) = sink::load(replay.project, id)?;
     let before = serde_json::to_value(&original).map_err(|e| CliError::capture(id, e))?;
@@ -94,7 +98,8 @@ pub fn port_one(
     // The changes come before `expect` sets a new expected outcome, which
     // the review list shows.
     let changes = changes_of(&before, &ported);
-    let holds = keep::expect(&mut ported, &decided, "ported", &command(id, edits, flags))?;
+    let verb = ("ported", &*command(id, edits, flags));
+    let holds = keep::expect(replay.project, &mut ported, &decided, verb, pin)?;
     answer::refuse_unused(&answers)?;
     let from = original.id.clone();
     ported.ported = Some(Ported { from, changes });
@@ -106,13 +111,14 @@ pub fn port_one(
     let changes = ported.ported.as_ref().map(|p| p.changes.clone());
     Ok(PortReport {
         id: ported.id.to_string(),
-        verdict: comparison.verdict,
+        verdict: if pin { holds } else { comparison.verdict },
         seeded,
         detail: super::masked(&comparison.detail),
         changes: changes.unwrap_or_default(),
         path: path.display().to_string(),
         fields: review::stored_fields(&ported),
         answered: answer::answered(&ported),
+        expected_failure: pinned_failure(&ported).map(failure_text),
     })
 }
 

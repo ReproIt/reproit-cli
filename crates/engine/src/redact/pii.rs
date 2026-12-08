@@ -287,19 +287,13 @@ fn email(bytes: &[u8], at: usize, kind: Kind, mode: Mode) -> Option<Found> {
 /// Domains reserved for tests and examples (RFC 2606 and RFC 6761). The
 /// `keep` scan accepts an address there as test data. Redaction masks it,
 /// because tests and staging give such addresses to people (trial 20).
-const RESERVED_DOMAINS: &[&str] = &[
-    ".test",
-    ".example",
-    ".invalid",
-    ".localhost",
-    ".example.com",
-    ".example.net",
-    ".example.org",
-];
+const RESERVED_DOMAINS: &str = ".test .example .invalid .localhost .example.com .example.net \
+    .example.org";
 
 pub fn is_reserved_domain(domain: &str) -> bool {
     let domain = format!(".{}", domain.to_ascii_lowercase());
-    RESERVED_DOMAINS.iter().any(|end| domain.ends_with(end))
+    let mut reserved = RESERVED_DOMAINS.split_whitespace();
+    reserved.any(|end| domain.ends_with(end))
 }
 
 fn valid_domain(domain: &str) -> bool {
