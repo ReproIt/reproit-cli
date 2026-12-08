@@ -9244,3 +9244,25 @@ for each.
       size stop nothing below the core limit, so the fix is merged as it
       is. The size pass of the release checks brings the group under its
       budget, with the same behavior and no narrower check.
+
+313. **Release loop v2, round 2 fixes and checks.** Fix phase 06:07 to
+    06:36, checks 06:36 to 06:51 (Pacific time, 2026-12-08). The fixes are
+    decisions 310 (`npx -p @reproit/sdk reproit`) and 311 (an answered
+    MongoDB document keeps the BSON types of the capture). Nothing rolled
+    over. The build is `7acfe02`, version `0.1.0-dev.20261208143624`.
+    - **Tests (DGX, linux arm64, `~/agent-work/reproit-build`).** fmt and
+      clippy with `-D warnings` on the engine and the CLI are clean. Engine
+      `seed::` 54 passed, CLI `seeded::mongodb` 5 passed,
+      `sdk-ts/test/mongodb.test.ts` 15 passed, 0 failed. sdk-ts typecheck
+      and lint are clean.
+    - **Node.js CPU gate (DGX, Node v24.11.1).** Record mode adds 140 us
+      per request (gate 150 us).
+    - **Published** to the npm and cargo test registries, all seven
+      binaries with the same version. The stranger check now runs the
+      Node.js CLI as `npx -p @reproit/sdk reproit`, as the README says, and
+      passed in `rust:1` on linux arm64. The trial machine's global CLI
+      prints `reproit 0.1.0-dev.20261208143624 (build 7acfe021214d)`.
+    - `setup.txt` now says that only the Repro It packages come from the
+      test registry and the app's other npm packages come from the public
+      registry, because trial 40 stopped on that question.
+    - Trials 42 (Fastify), 43 (Axum), and 44 (Express) run on this build.
