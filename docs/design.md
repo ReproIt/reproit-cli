@@ -2192,11 +2192,11 @@ Rules:
 - Files stay at 1,000 lines or fewer, and functions aim for 70 lines or
   fewer.
 - Size: `reproit-record`, `reproit-engine`, and the CLI together stay at or
-  under 23,000 lines, counting every line of `src` before a `#[cfg(test)]`
-  module and no separate test files. A new feature fits under the ceiling
-  or removes code. Default masking is core privacy and is not cut to fit
-  the ceiling. A later raise needs code removed of the same size
-  (decision 247). Each SDK stays at or under 4,000 lines without its
+  under 25,000 lines, counting every line of `src` before a `#[cfg(test)]`
+  module and no separate test files. 25,000 is a hard ceiling set by the
+  owner (decision 299). Below it, each round runs one size pass that keeps
+  behavior and does not narrow masking. Default masking is core privacy
+  and is not cut to fit the ceiling. Each SDK stays at or under 4,000 lines without its
   driver adapters.
 - A driver adapter turns the wire values or the calls of one driver into
   `Call::Database` or `Call::Cache` records, and their seed parts. It is

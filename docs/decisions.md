@@ -8614,3 +8614,20 @@ for each.
       need a structural change, such as a smaller feature set or a move of
       code into another limit. The task forbids both, so the limit stays
       exceeded until a decision changes the limit or the scope.
+
+299. **The core limit is 25,000 lines, a hard ceiling.** At `a7c3656` core
+    is 23,693 lines against the limit of 23,000. The fourth size pass
+    (decision 298) found no cut that keeps behavior. The lines came from
+    the fixes of round 4: the model review (277, 279 to 283, +273), memory
+    limit replay (291, +85), the seeded remote Docker check (278, +84),
+    seeded rows (293, +84), column widening (296, +78), seeded cleanup
+    (295, +69), log field masking (294, +57), enum columns and masked SQL
+    text (297, +54), and disk-full health (290, +7). The owner chose the
+    limit.
+    - **Rule.** Core stays at or under 25,000 lines. Below that, size is a
+      review step and not a stop: after each round's fixes, one size pass
+      keeps behavior, does not narrow masking, and is recorded here. Then
+      the build is published. At 25,000 the work stops for the owner.
+    - **Replaces.** The rule of decision 247 that a later raise needs code
+      removed of the same size.
+    - `scripts/size.mjs` and the Size rule in `docs/design.md` say 25,000.
