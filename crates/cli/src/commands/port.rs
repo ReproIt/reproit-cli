@@ -86,13 +86,19 @@ pub fn port_one(
 ) -> Result<PortReport, CliError> {
     let (original, source) = sink::load(replay.project, id)?;
     let before = serde_json::to_value(&original).map_err(|e| CliError::capture(id, e))?;
-    let mut ported = rebuild(&edited(&before, edits)?, id)?;
+    // The capture as JSON with the route renames and the `--set` values.
+    let mut after = before.clone();
+    for rename in &edits.routes {
+        rename_route(&mut after, rename)?;
+    }
+    set_values(&mut after, &edits.set)?;
+    let mut ported = rebuild(&after, id)?;
     let mut answers = answer::read(&edits.answers, &ported)?;
     if changes_of(&before, &ported).is_empty() && answers.is_empty() {
         return Err(CliError::Usage("the port changes nothing".into()));
     }
-    let unedited = edits.routes.is_empty() && edits.set.is_empty();
-    let kept = matches!(source, Source::Kept(_)) && unedited;
+    let is_new = !matches!(source, Source::Kept(_));
+    let kept = !is_new && edits.routes.is_empty() && edits.set.is_empty();
     let decided = fix::replay_answered(replay, &mut ported, &mut answers)?;
     let decided = proof::proven(replay.project, &ported, kept, decided)?;
     // The changes come before `expect` sets a new expected outcome, which
@@ -104,7 +110,6 @@ pub fn port_one(
     let from = original.id.clone();
     ported.ported = Some(Ported { from, changes });
     // Not shrunk: a shrink moves or drops the places that the changes name.
-    let is_new = !matches!(source, Source::Kept(_));
     let (seeded, comparison) = (decided.2, decided.1);
     let (ported, path) = keep::finish(replay, &ported, holds, seeded, Shrink::No, is_new)?;
     // From the written check: fresh values replaced the recorded ones.
@@ -120,16 +125,6 @@ pub fn port_one(
         answered: answer::answered(&ported),
         expected_failure: pinned_failure(&ported).map(failure_text),
     })
-}
-
-/// The capture as JSON with the route renames and the `--set` values.
-fn edited(before: &Value, edits: &Edits) -> Result<Value, CliError> {
-    let mut after = before.clone();
-    for rename in &edits.routes {
-        rename_route(&mut after, rename)?;
-    }
-    set_values(&mut after, &edits.set)?;
-    Ok(after)
 }
 
 /// `capture` with each `--set` value, for `fix --set`. With none it is

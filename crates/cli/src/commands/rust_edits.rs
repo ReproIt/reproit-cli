@@ -214,8 +214,7 @@ fn with_dependency(manifest: &str, sdk_path: Option<&Path>) -> Option<String> {
     if dependencies.is_some_and(|d| d.get("reproit").is_some()) {
         return None;
     }
-    let quoted = sdk_path.map(|path| toml::Value::from(path.to_string_lossy().as_ref()));
-    let line = match quoted {
+    let line = match sdk_path.map(|path| toml::Value::from(path.to_string_lossy().as_ref())) {
         Some(path) => format!("reproit = {{ path = {path} }}"),
         None => SDK_DEPENDENCY.to_owned(),
     };
@@ -387,8 +386,7 @@ fn method_name(text: &str, start: usize, found: &str) -> bool {
 
 /// The byte ranges of the `use` items, from `use` or `pub` to `;`.
 fn use_items(text: &str) -> Vec<(usize, usize)> {
-    let pattern = r"(?m)^[ \t]*((?:pub(?:\([^)]*\))?\s+)?use\s[^;]*;)";
-    let Ok(regex) = Regex::new(pattern) else {
+    let Ok(regex) = Regex::new(r"(?m)^[ \t]*((?:pub(?:\([^)]*\))?\s+)?use\s[^;]*;)") else {
         return Vec::new();
     };
     let found = regex.captures_iter(text).filter_map(|c| c.get(1));

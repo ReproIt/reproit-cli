@@ -126,28 +126,23 @@ pub fn check(dir: &Path, json: bool, new_key: Option<&str>) -> Result<(Value, bo
             println!("error: {error}");
         }
         text(&lockfile, &dependencies, &store, &steps);
-        file_reads_text(&file_reads);
+        if !file_reads.reads.is_empty() {
+            println!("File reads:");
+            for read in &file_reads.reads {
+                let (file, line, call) = (&read.file, read.line, &read.call);
+                println!("  warning: {file}:{line}: {call} reads a file");
+            }
+            if file_reads.more > 0 {
+                println!("  warning: {} more file reads", file_reads.more);
+            }
+            for line in file_reads::ADVICE {
+                println!("  {line}");
+            }
+        }
     }
     let report = json!({ "lockfile": lockfile, "dependencies": dependencies, "native": native,
         "sink": store, "steps": steps, "file_reads": file_reads, "ok": !failed });
     Ok((report, failed))
-}
-
-fn file_reads_text(scan: &file_reads::Scan) {
-    if scan.reads.is_empty() {
-        return;
-    }
-    println!("File reads:");
-    for read in &scan.reads {
-        let (file, line, call) = (&read.file, read.line, &read.call);
-        println!("  warning: {file}:{line}: {call} reads a file");
-    }
-    if scan.more > 0 {
-        println!("  warning: {} more file reads", scan.more);
-    }
-    for line in file_reads::ADVICE {
-        println!("  {line}");
-    }
 }
 
 fn text(lockfile: &Path, dependencies: &[Dependency], store: &str, steps: &[Value]) {
@@ -362,7 +357,7 @@ fn npm_dependencies(dir: &Path) -> Found {
     let under = under.join("node_modules");
     let sections = ["dependencies", "optionalDependencies"].map(|key| package[key].as_object());
     let mut found = Vec::new();
-    for name in sections.iter().flatten().flat_map(|s| s.keys()) {
+    for name in sections.iter().flatten().flat_map(|section| section.keys()) {
         let member = under.join(name).to_string_lossy().replace('\\', "/");
         let keys = [member, format!("node_modules/{name}")];
         let entry = keys.iter().find_map(|key| lock["packages"].get(key));

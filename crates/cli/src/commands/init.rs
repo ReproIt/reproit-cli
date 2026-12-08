@@ -706,8 +706,7 @@ fn sink_table(path: &Path) -> Result<Option<toml::Value>, String> {
 /// sink URL yet. `None` keeps captures in `.reproit/`.
 fn ask_sink(args: &Args, path: &Path, prompt: Prompt) -> Option<String> {
     let sink = sink_table(path).ok().flatten();
-    let has_url = sink.is_some_and(|sink| sink.get("url").is_some());
-    if args.sink.is_some() || args.yes || has_url {
+    if args.sink.is_some() || args.yes || sink.is_some_and(|sink| sink.get("url").is_some()) {
         return args.sink.clone();
     }
     let line = prompt.ask(
@@ -733,8 +732,7 @@ fn write_new(path: &Path, text: &str) -> Result<Option<String>, CliError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| CliError::io(parent.display(), &e))?;
     }
-    write(path, text)?;
-    Ok(Some(path.display().to_string()))
+    write(path, text).map(|()| Some(path.display().to_string()))
 }
 
 fn read(path: &Path) -> Result<String, CliError> {
@@ -748,9 +746,7 @@ pub(crate) fn write(path: &Path, text: &str) -> Result<(), CliError> {
 /// True when the manifest turns on `feature` of `krate`, in its dependencies
 /// or in the dependencies of its workspace.
 pub(crate) fn has_feature(manifest: &str, krate: &str, feature: &str) -> bool {
-    let Ok(table) = toml::from_str::<toml::Table>(manifest) else {
-        return false;
-    };
+    let table: toml::Table = toml::from_str(manifest).unwrap_or_default();
     let workspace = table.get("workspace").and_then(|w| w.get("dependencies"));
     let entries = [table.get("dependencies"), workspace].into_iter().flatten();
     let features = entries.filter_map(|d| d.get(krate)?.get("features")?.as_array());
