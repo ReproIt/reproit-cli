@@ -54,7 +54,8 @@ fn a_pino_line_is_masked_in_its_message_and_fields_and_keeps_its_form() {
     for raw in [EMAIL, PHONE, CARD, TOKEN, "Jane Doe", "hunter22", "4111"] {
         assert!(!out.contains(raw), "{raw} in {out}");
     }
-    assert_eq!(parsed["note"], "call back");
+    // Decision 294: a field that no rule names gets default masking.
+    assert!(is_masked(parsed["note"].as_str().unwrap()), "{out}");
     assert_eq!(parsed["count"], 3);
     // The keys keep their order, and the line its end.
     let keys = r#"{"level":50,"time":1765100000000,"pid":7,"msg":"customer "#;
@@ -176,5 +177,69 @@ fn secret_words_are_found_next_to_multibyte_chars() {
     let sqlx = "DEBUG sqlx::query: summary=\"UPDATE todos SET done …\" \
         db.statement=\"\\n\\nUPDATE todos SET done = $3 WHERE user_id = $2\\n\" elapsed=513.65µs";
     assert_eq!(secret_words(sqlx), Vec::<Range<usize>>::new());
-    assert_eq!(redactor().mask_log(sqlx), None);
+}
+
+const NAME: &str = "Nora Trial";
+const ADDRESS: &str = "12 Elm Street, Springfield";
+
+/// Asserts that `out` holds no raw name or address and keeps `kept`.
+fn fields_masked(out: &str, kept: &[&str]) {
+    for raw in [NAME, ADDRESS] {
+        assert!(!out.contains(raw), "{raw} in {out}");
+    }
+    for part in kept {
+        assert!(out.contains(part), "{part} not in {out}");
+    }
+}
+
+/// Decision 294: each string field of a structured line gets default
+/// masking, as a capture value does. The message words, numbers, and the
+/// logger's own fields stay.
+#[test]
+fn structured_log_fields_get_default_masking() {
+    let redactor = redactor();
+    let pino = format!(
+        r#"{{"level":50,"time":1765100000000,"pid":7,"hostname":"api host 7","reqId":"req-1","req":{{"method":"GET","url":"/customers/{NAME}?city={ADDRESS}"}},"name":"{NAME}","address":"{ADDRESS}","count":3,"msg":"order shipped late"}}"#
+    );
+    let out = redactor.mask_log(&pino).unwrap();
+    let parsed: Value = serde_json::from_str(&out).unwrap();
+    let kept = [r#""hostname":"api host 7""#, r#""count":3"#];
+    fields_masked(&out, &[kept[0], kept[1], r#""msg":"order shipped late""#]);
+    for field in ["name", "address"] {
+        assert!(is_masked(parsed[field].as_str().unwrap()), "{out}");
+    }
+    // The URL is masked as a capture's path is: part by part.
+    let url = parsed["req"]["url"].as_str().unwrap();
+    assert!(url.starts_with("/customers/redacted-"), "{url}");
+    assert!(url.contains("?city=redacted-"), "{url}");
+    assert_eq!(parsed["req"]["method"], "GET");
+
+    // winston: the SDK gives the info object and its `%s` arguments.
+    let winston = format!(
+        r#"{{"fields":{{"level":"error","message":"order shipped late","name":"{NAME}","meta":{{"address":"{ADDRESS}","count":3}}}},"splat":["{NAME}"]}}"#
+    );
+    let out = redactor.mask_log(&winston).unwrap();
+    fields_masked(&out, &[r#""message":"order shipped late""#, r#""count":3"#]);
+
+    // tracing fmt: each `name=value` field.
+    let line = format!(
+        "2026-12-07T10:00:00.123456Z  INFO app::orders: order shipped late \
+         name={NAME:?} address={ADDRESS:?} count=3 status=ok\n"
+    );
+    let out = redactor.mask_log(&line).unwrap();
+    let start = "2026-12-07T10:00:00.123456Z  INFO app::orders: order shipped late name=";
+    fields_masked(&out, &[start, " count=3 status=ok\n"]);
+}
+
+/// `[redact] keep` keeps a log field by name.
+#[test]
+fn a_kept_name_stays_in_a_log_line() {
+    let rules: Redact = serde_json::from_value(json!({"keep": ["$.plan"]})).unwrap();
+    let redactor = Redactor::with_key(rules, checked_key(&[7; 32]).ok());
+    let line = format!(r#"{{"name":"{NAME}","plan":"Gold Plus Annual"}}"#);
+    let out = redactor.mask_log(&line).unwrap();
+    assert!(
+        !out.contains(NAME) && out.contains("Gold Plus Annual"),
+        "{out}"
+    );
 }

@@ -753,8 +753,17 @@ not through Repro It. The SDKs mask them too (decision 257, trial 21).
   `[redact] fields`, emails, phone numbers, SSNs, cards, a word with a
   known token prefix, the token after `Bearer` or `Basic`, a URL password,
   and in record mode each secret that the journal knows from a request.
-  Default masking (decision 244) does not apply: a log must stay readable,
-  and most of its words are code.
+- **Fields** (decision 294). Each other string value of a structured line
+  gets default masking (decision 244), as a capture value does: a pino or
+  winston JSON field at any depth, and the value of each `name=value` in a
+  text line, such as a `tracing` field. Only what default masking keeps
+  stays raw (numbers, booleans, ISO dates and times, UUIDs, short tokens),
+  and `[redact] keep` by name. One engine list names the fields that stay:
+  `level`, `time`, `timestamp`, `pid`, `hostname`, `reqId`, `target`,
+  `method`, `statusCode`, `responseTime`, and the message (`msg`,
+  `message`, `stack`). A `url` is masked part by part, as a capture path.
+  The message words stay readable, with only the rules above. A text line
+  has no marked message, so a `name=value` in its words is a field too.
 - **Masks.** The engine masks with the redactor of record mode, so a log
   line holds the capture mask of the same value. A support engineer finds
   the capture from the masked email in a log line. Without a valid
@@ -770,9 +779,11 @@ not through Repro It. The SDKs mask them too (decision 257, trial 21).
   line with a hit loses its ANSI colors. A line is never dropped. A line
   over 1 MiB becomes a notice of its size, and so does a string over
   256 KiB. A fault in masking writes the line as it is.
-- **Cost.** One scan finds no hit in most lines, and then the line is not
-  parsed. On the DGX a pino line with no hit costs 1.0 us more in
-  Node.js, and a line with an email 6.0 us more (see "Overhead").
+- **Cost.** One scan finds no hit in most text lines, and then the line is
+  not parsed. On the DGX a pino line with no hit costs 1.0 us more in
+  Node.js, and a line with an email 6.0 us more (see "Overhead"). Field
+  masking (decision 294) parses each JSON line: the engine alone takes
+  2.4 us for a clean pino line, 1.9 us more than before.
 
 ### Sealing
 
@@ -1871,9 +1882,10 @@ All limits are explicit and tested at the boundary.
 
 - A name, a street address, or the last four digits of a card in free text
   is masked only by a field rule.
-- An app log line is masked by names and shapes only. A name or an address
-  in the free text of a log line stays, unless the journal knows it from a
-  request. A line that does not go through a hooked logger is not masked.
+- The message of an app log line is masked by names and shapes only. A
+  name or an address in its words stays, unless the journal knows it from
+  a request or the same line has it in a field. A line that does not go
+  through a hooked logger is not masked.
 - A copy of pino or winston that is resolved before the one import runs is
   not hooked, unless it is the app's own copy or the pino of Fastify's
   logger. An ESM package can import its own copy in the static imports of

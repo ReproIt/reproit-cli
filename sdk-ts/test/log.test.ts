@@ -197,7 +197,8 @@ void test("pino: the line is masked in the message and the fields, and still mar
   assert.deepEqual(Object.keys(parsed), ["level", "request", "phone", "card", "customer_name", "password", "auth", "order", "note", "msg"]);
   assert.match(parsed.msg as string, /^charge failed for redacted-/);
   assert.equal(parsed.order, 8812);
-  assert.equal(parsed.note, "call back");
+  // Decision 294: a field that no rule names gets default masking.
+  assert.match(parsed.note as string, /^redacted-[0-9a-f]{32}$/);
   assert.equal(parsed.request, "r1");
   assert.equal(plain, '{"level":30,"msg":"order shipped"}\n');
 });
@@ -214,6 +215,34 @@ void test("winston: the fields and %s arguments are masked before the format mak
   const printed = infos.map((info) => String(info[Symbol.for("message")]));
   assertMasked(printed[0] ?? "");
   assert.equal(printed[1], '{"level":"info","message":"order shipped","order":8812}');
+});
+
+// Decision 294: each string field gets default masking. A bare `name`
+// alone marks no person, so before it no rule masked it.
+const FIELDS = { name: "Nora Trial", address: "12 Elm Street" };
+
+function assertFields(line: string, message: string): void {
+  for (const raw of ["Nora Trial", "12 Elm Street"]) assert.ok(!line.includes(raw), `${raw} in ${line}`);
+  assert.ok(line.includes(message) && line.includes('"count":3'), line);
+}
+
+void test("pino and winston: a name, an address, and a count as fields", () => {
+  const stream = new PassThrough();
+  const lines: string[] = [];
+  stream.on("data", (chunk: Buffer) => lines.push(chunk.toString()));
+  const logger = pino({ base: null, timestamp: false }, stream);
+  logger.info({ name: FIELDS.name, count: 3 }, "order shipped late");
+  logger.info({ address: FIELDS.address, count: 3 }, "order moved");
+  assertFields(lines[0] ?? "", '"msg":"order shipped late"');
+  assertFields(lines[1] ?? "", '"msg":"order moved"');
+  const objects = new PassThrough({ objectMode: true });
+  const printed: string[] = [];
+  objects.on("data", (info: Record<symbol, unknown>) => printed.push(String(info[Symbol.for("message")])));
+  const json = winston.createLogger({ format: winston.format.json(), transports: [new winston.transports.Stream({ stream: objects })] });
+  json.info("order shipped late", { name: FIELDS.name, count: 3 });
+  json.info("order moved", { address: FIELDS.address, count: 3 });
+  assertFields(printed[0] ?? "", '"message":"order shipped late"');
+  assertFields(printed[1] ?? "", '"message":"order moved"');
 });
 
 void test("console: a masked line is one string, and other lines print as before", () => {

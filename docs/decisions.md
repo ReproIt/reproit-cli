@@ -7850,3 +7850,50 @@ for each.
       The two apps with one pino passed. After it all 7 pass.
     - **Size** (`node scripts/size.mjs`): TypeScript SDK 3,529 to 3,599
       lines (+70).
+294. **Each field of a structured log line gets default masking (model
+    review, rule 2).** Rule 2 of the model review says that every value is
+    masked unless it is known to be safe. Decision 257 masked a log line
+    only by names and shapes. So a pino, winston, or `tracing` field such
+    as `{ name }` with no person marker beside it, or `note`, was written
+    as it was. That is the pattern-list model that the owner wants gone.
+    - **The rule.** In a structured line each string field value gets the
+      default masking of a capture value (decision 244), after the rules of
+      decision 257. Only what default masking keeps stays raw: numbers,
+      booleans, null, ISO dates and times, UUIDs, short tokens, and the
+      `[redact] keep` names. A JSON line is a pino line or the winston info
+      object and its `%s` arguments. In a text line, such as the `tracing`
+      fmt output, the value of each `name=value` is a field. A text line
+      has no marked message, so a pair in its words is a field too.
+    - **What stays.** The message keeps its words, with the scrub of
+      decision 257. Field names stay. One engine list, `LOG_FIELDS` in
+      `redact/defaults.rs`, names the fields that stay: `level`, `time`,
+      `timestamp`, `pid`, `hostname`, `reqId`, `target`, `method`,
+      `statusCode`, `responseTime`, and the message (`msg`, `message`,
+      `stack`). A `url` field, such as Fastify's `req.url`, is masked part
+      by part, as a capture path: a query value and a raw path part get
+      masks, a number stays.
+    - **One path.** The masking lives in `redact/log.rs` and
+      `redact/defaults.rs`. The default pass gets a log flag, so the list
+      applies only to log lines. Both SDKs only give lines to `mask_log`.
+    - **Cost** (the DGX, release, `log_line_cost`, 200,000 lines, the
+      median of 3 runs). A clean pino line: 0.47 to 2.4 us, for the parse
+      of the fields. A clean `tracing` line: 0.33 to 0.54 us. A pino line
+      with an email: 3.4 to 3.8 us. A `tracing` line with secrets: 5.8 to
+      6.4 us. The sqlx line of todo-axum now changes, because its SQL text
+      fields are masked: 0.85 to 3.2 us. A line with no hit and no field
+      that changes is still written as it is.
+    - **Tests.** Engine: a pino line with `name`, `address`, a URL with a
+      query, and `count`, the same in a winston info object, and a
+      `tracing` text line. The strings are masked, the number, the
+      message, and the listed fields stay. A `[redact] keep` name stays.
+      Rust SDK: the fmt output through `Mask` with `name`, `address`,
+      `note`, and `count`. TypeScript: pino and winston with the same
+      fields. The old pino tests of the engine and of TypeScript now expect
+      a mask for `note`. On the old code these failed: the 2 new engine
+      tests and the changed engine test, the new Rust SDK test, and the new
+      and the changed TypeScript tests. The trial 27 tests (decision 292)
+      still pass.
+    - **Limit.** A pair in the words of a text line is masked as a field.
+      A value such as `513.65µs` is not a short token, so it gets a mask.
+    - **Size** (`node scripts/size.mjs`): core 22,920 to 22,977 lines
+      (+57). No cut in `redact/log.rs` kept its behavior and its cost.
