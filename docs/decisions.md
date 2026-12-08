@@ -9121,3 +9121,44 @@ for each.
       are void. The launcher now makes the git repository and the folder
       config, and the user config trusts trial folders up to 48.
     - Trials 38 (Fastify), 39 (Axum), and 40 (Express) run on this build.
+
+310. **The Node.js CLI command names the owned package.** Trial 38
+    (Fastify) installed the app's dependencies only in its Docker image.
+    It ran `npx reproit bugs --captures --json` on a Linux host with no
+    `node_modules`. npx found no local `reproit` bin, so it fetched the
+    unscoped package `reproit` from registry.npmjs.org, and failed with
+    E404. This is also a supply-chain hazard: anyone can publish an
+    unscoped `reproit`, and then `npx reproit` runs it.
+    - **Decision.** The README, the design, and the install test use
+      `npx -p @reproit/sdk reproit <command>`. With `-p`, `reproit` is only
+      the bin name, and npx resolves only `@reproit/sdk`. It runs the bin
+      of the app's `node_modules` when the package is there, with no
+      registry request. Else it gets the newest `@reproit/sdk` from the
+      registry that the `@reproit` scope names. No form of the command can
+      reach an unscoped package.
+    - **Rejected.** `npx --no reproit` stops the fetch, but npm then
+      prints only "npx canceled due to missing packages", and a CI job
+      without the install has no CLI. A new unscoped `reproit` package of
+      our own adds a package to publish and keep, and the README command
+      would still depend on a name outside the scope.
+    - **Where to run it.** The README says to run it in the app folder
+      after `npm ci` to get the CLI of the lockfile. Elsewhere the CLI can
+      be newer than the app's SDK. That was already true for a Rust app
+      with the global CLI.
+    - **No code change.** The CLI hints print `reproit <command>`, which
+      names the command, not the way to start it. The README says that
+      `reproit <command>` means the `-p` form in a Node.js app.
+    - **Checks (npm 11.19.0 on macOS, npm 10 in `node:22-bookworm-slim`
+      on linux arm64).** The user config sets the default registry to
+      registry.npmjs.org and `@reproit:registry` to the test registry,
+      as a team does before the first release. With the package
+      installed, `npx -p @reproit/sdk reproit --version` prints the local
+      build and makes no registry request for it. Without `node_modules`
+      and with no global `reproit`, it fetches only `@reproit/*` from the
+      test registry and prints the build. In the same folder, `npx
+      reproit --version` gives `GET 404 https://registry.npmjs.org/reproit`
+      and E404, as in the trial. The install test
+      (`examples/install-test.mjs`) uses
+      `npx --no -p @reproit/sdk reproit`, so it fails, not fetches, when
+      the local install has no CLI. It passed on macOS arm64 against
+      `0.1.0-dev.20261208122830`.

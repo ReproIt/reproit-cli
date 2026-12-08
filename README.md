@@ -15,9 +15,16 @@ You learn six commands: `init`, `bugs`, `fix`, `keep`, `check`, and `remove`.
 ## Install
 
 ```sh
-npm install @reproit/sdk      # Node.js 22.18+ app (Express, Fastify): `npx reproit`
+npm install @reproit/sdk      # Node.js 22.18+ app (Express, Fastify)
 npm install -g @reproit/sdk   # Rust app (Axum) or the quickstart: `reproit`
 ```
+
+In a Node.js app, run the CLI as `npx -p @reproit/sdk reproit <command>`.
+Never use `npx reproit`: without the app's `node_modules`, npx fetches the
+unscoped `reproit` package, which is not ours. Run it in the app folder after
+`npm ci` to get the CLI of the lockfile. In a folder or CI job without the
+install, npx gets the newest `@reproit/sdk` from your registry. In this
+README, `reproit <command>` means this command in a Node.js app.
 
 npm ships the `reproit` command for Linux, macOS, and Windows, with no Rust
 toolchain. `reproit --version` names the build. Until the first release is on

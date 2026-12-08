@@ -1864,8 +1864,13 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
   app's `.cargo/config.toml`, and runs in `debian:bookworm-slim` with
   `reproit.toml` copied in. The README gives the Dockerfile, which builds
   from empty caches on Linux x64 and runs with a memory limit (decision 242).
-- npm is the one way to get the CLI: `npx reproit` in a Node.js app, and
-  `npm install -g @reproit/sdk` for a Rust app. A Rust app gets the
+- npm is the one way to get the CLI: `npx -p @reproit/sdk reproit` in a
+  Node.js app, and `npm install -g @reproit/sdk` for a Rust app.
+  No document tells a user to run `npx reproit`. Without a local bin, that
+  form fetches the unscoped `reproit` package, which we do not own. The
+  `-p` form resolves only in the `@reproit` scope: it runs the bin of the
+  app's `node_modules` when there is one, and else gets the newest
+  `@reproit/sdk` from the registry of the scope (decision 310). A Rust app gets the
   `reproit` crate from a cargo registry. `init` adds `reproit = "<version>"`
   with the version of the CLI that runs it, so the crate and the CLI come
   from one build (decision 237).

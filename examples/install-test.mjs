@@ -1,9 +1,10 @@
 // The install test of @reproit/sdk, run in a clean Node.js environment with
 // no Rust toolchain. It installs the SDK from a registry into a tiny Express
 // app, checks that npm installed only this platform's package, records a
-// request that fails, and replays it with `npx reproit check`. `reproit init`
-// makes the key pair that seals the capture, and check opens it with the
-// key file that init wrote.
+// request that fails, and replays it with
+// `npx -p @reproit/sdk reproit check`. `reproit init` makes the key pair
+// that seals the capture, and check opens it with the key file that init
+// wrote.
 // It installs exactly VERSION with an empty npm cache, so no older build of
 // the same version can come from a cache. The CLI must print VERSION, and its
 // help must list each flag that README.md names (see readmeFlags).
@@ -112,13 +113,16 @@ for (const name of packages) {
   const { version } = JSON.parse(readFileSync(join(scope, name, "package.json"), "utf8"));
   if (version !== wanted) throw new Error(`@reproit/${name} is ${version}, want ${wanted}`);
 }
-const [versioned, version] = npm("npx", ["--no-install", "reproit", "--version"]);
-if (versioned !== 0) throw new Error(`npx reproit --version exited with ${versioned}`);
-step(`npx reproit --version: ${version.trim()}`);
-if (!version.includes(wanted)) throw new Error(`npx reproit --version does not name ${wanted}`);
+// The README form, which names the owned package. --no makes the test fail,
+// not fetch, when the local install has no CLI (decision 310).
+const cli = ["--no", "-p", "@reproit/sdk", "reproit"];
+const [versioned, version] = npm("npx", [...cli, "--version"]);
+if (versioned !== 0) throw new Error(`npx -p @reproit/sdk reproit --version exited with ${versioned}`);
+step(`npx -p @reproit/sdk reproit --version: ${version.trim()}`);
+if (!version.includes(wanted)) throw new Error(`npx -p @reproit/sdk reproit --version does not name ${wanted}`);
 const missing = [];
 for (const [command, flags] of readmeFlags(readme)) {
-  const [helped, help] = npm("npx", ["--no-install", "reproit", command, "--help"]);
+  const [helped, help] = npm("npx", [...cli, command, "--help"]);
   if (helped !== 0) missing.push(`reproit ${command} (help exited with ${helped})`);
   for (const flag of flags) {
     if (!new RegExp(`${flag}(?![a-z0-9-])`).test(help)) missing.push(`reproit ${command} ${flag}`);
@@ -127,7 +131,7 @@ for (const [command, flags] of readmeFlags(readme)) {
 if (missing.length > 0) {
   throw new Error(`README.md names what the CLI lacks: ${missing.join(", ")}`);
 }
-step("npx reproit <command> --help lists every flag that README.md names");
+step("npx -p @reproit/sdk reproit <command> --help lists every flag that README.md names");
 const loaded = spawnSync(
   process.execPath,
   ["--input-type=module", "-e", 'console.log(Object.keys(await import("@reproit/sdk")).join(" "))'],
@@ -135,8 +139,8 @@ const loaded = spawnSync(
 );
 if (loaded.status !== 0) throw new Error(`import("@reproit/sdk") failed: ${loaded.stderr}`);
 step(`import("@reproit/sdk") loaded the addon: ${loaded.stdout.trim()}`);
-const [initialized, report] = npm("npx", ["--no-install", "reproit", "init", "--json", "--redact", "$.email"]);
-if (initialized !== 0) throw new Error(`npx reproit init exited with ${initialized}`);
+const [initialized, report] = npm("npx", [...cli, "init", "--json", "--redact", "$.email"]);
+if (initialized !== 0) throw new Error(`npx -p @reproit/sdk reproit init exited with ${initialized}`);
 // Init never prints the private key (trial 19). It writes it to a key file
 // that only this user can read, and the CLI reads the file.
 const { key_file: keyFile, redact_key_file: redactKeyFile } = JSON.parse(report);
@@ -152,7 +156,7 @@ if (!readFileSync(join(app, "reproit.toml"), "utf8").includes("public_key = \"ag
 const redactKey = readFileSync(redactKeyFile ?? "", "utf8");
 if (!/^[0-9a-f]{64}$/.test(redactKey)) throw new Error(`reproit init wrote no mask key file: ${report}`);
 if (report.includes(redactKey)) throw new Error("reproit init printed the mask key");
-step(`npx reproit init wrote [sink] public_key, ${keyFile}, and ${redactKeyFile}`);
+step(`npx -p @reproit/sdk reproit init wrote [sink] public_key, ${keyFile}, and ${redactKeyFile}`);
 
 const env = {
   ...process.env,
@@ -199,12 +203,12 @@ try {
 // The CLI opens the capture with the key file. A check that still fails
 // blocks, so the CLI exits with 1.
 delete process.env.REPROIT_PRIVATE_KEY;
-const [code, output] = npm("npx", ["--no-install", "reproit", "check", id, "--json"]);
+const [code, output] = npm("npx", [...cli, "check", id, "--json"]);
 // The key of this test app only. It is in the user config folder.
 rmSync(keyFile, { force: true });
 rmSync(redactKeyFile, { force: true });
 const [result] = JSON.parse(output);
-step(`npx reproit check ${id}: ${result.verdict}, sandboxed ${result.sandboxed}, exit ${code} (${result.detail})`);
+step(`npx -p @reproit/sdk reproit check ${id}: ${result.verdict}, sandboxed ${result.sandboxed}, exit ${code} (${result.detail})`);
 if (code !== 1) throw new Error(`exit code ${code}, want 1`);
 if (result.verdict !== "still_fails") throw new Error(`verdict ${result.verdict}, want still_fails`);
 step("PASS");
