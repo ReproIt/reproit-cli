@@ -386,6 +386,7 @@ a result from a file:
 ```sh
 reproit fix <id> --answer <call_key> paid.json   # {"ok": {"status": 200, ...}}
 reproit keep <id> --answer <call_key> paid.json  # save the check with the answer
+reproit keep <id> --expect 404                   # keep the status that replay must give
 reproit keep <id> --expect-failure               # keep a deliberate error, such as a 503
 ```
 
@@ -401,6 +402,14 @@ gave `still_fails` first, `fix` prints the `keep --expect-failure` command.
 The kept check passes only while replay gives the same new failure, and
 `check` marks it as `fixed (expected failure: status 503, recorded)`. The
 recorded failure, or any other end, fails it.
+
+A kept check can also hold the status that replay must give. For example, a
+request gave a wrong 200 for a missing record, and the fix gives 404:
+`reproit keep <id> --expect 404`. The check passes only while replay gives
+404. `--expect-failure` is the same rule: it keeps the new failure that the
+fix gives. When a crash came while a call waited with no end, such as a lock
+wait, `fix` says that a fix bounds the wait with a timeout. Then keep the new
+result with `reproit keep <id> --expect 503`.
 
 When the fix changes a database or cache call (an atomic update for a race, a
 cache invalidation), `check` and `keep` use seeded replay: a temporary

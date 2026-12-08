@@ -247,12 +247,7 @@ fn at_crash(server: &ReplayServer, capture: &Capture, waits: bool) -> Option<Rep
         )));
     }
     let wait = pending_wait(capture).filter(|_| waits)?;
-    let detail = format!(
-        "after {wait:?} the app still waited for a call with no end. A fix bounds this wait \
-         (a timeout on the call). Then keep the new result with `reproit keep {} --expect \
-         <status>`",
-        capture.id
-    );
+    let detail = format!("after {wait:?} the app still waited for a call with no end");
     Some(ReplayEnd::AtCrash(detail))
 }
 

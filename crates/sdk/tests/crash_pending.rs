@@ -768,8 +768,8 @@ fn a_lock_wait_crash_names_its_fix_and_keep_expect_holds_it() {
     let out = reproit(dir, &["fix", &id, "--no-sandbox"]).1;
     assert!(out.contains("still_fails (recorded)"), "{out}");
     let next = format!(
-        "A fix bounds this wait (a timeout on the call). Then keep the new result with \
-         `reproit keep {id} --expect <status>`"
+        "a fix bounds this wait (a timeout on the call). Then keep it: reproit keep \
+         {id} --no-sandbox --expect <status>"
     );
     assert!(out.contains(&next), "{out}");
     std::fs::write(dir.join("statement-timeout"), "").unwrap();

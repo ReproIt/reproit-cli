@@ -1275,9 +1275,9 @@ None needs privileges. If the sandbox cannot start, the command fails.
 - A call with a `missing` end (decision 240) never answers. The CLI waits
   the longest `waited_ms` of the target plus 1 s from the start of the
   target. An app that still waits then reached the crash, so it gives
-  `still_fails`. The detail names the next step: a fix bounds the wait (a
-  timeout on the call), and `reproit keep <id> --expect <status>` keeps the
-  new result (decision 282). An app that answers in time, for example with a new
+  `still_fails`. `fix` then names the next step: a fix bounds the wait (a
+  timeout on the call), and its `hint` is `reproit keep <id> --expect
+  <status>` with the flags of the run (decision 282). An app that answers in time, for example with a new
   timeout, is compared as usual. A new timer of the target fires when its
   delay is under the time to the crash that its earlier new timers have not
   spent, so a timeout fires and a retry loop ends.

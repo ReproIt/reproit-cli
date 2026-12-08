@@ -8013,11 +8013,15 @@ for each.
     `still_fails ... after 22.982s the app still waited for the call that
     was pending`. But nothing said what a fix looks like, so the trial
     never changed the code and could not keep the check.
-    - **The detail.** When replay ends as `AtCrash` because the app still
-      waits for a call with no end, the detail adds: "A fix bounds this
-      wait (a timeout on the call). Then keep the new result with
-      `reproit keep <id> --expect <status>`." It uses the stated outcome
-      of decision 281, so the fix can answer any status.
+    - **The next step.** The `AtCrash` detail gives only the fact: after
+      the wait, the app still waited for a call with no end. When `fix`
+      gives `still_fails` for a capture with such a call, it prints "a fix
+      bounds this wait (a timeout on the call). Then keep it:" and the
+      `keep <id> --expect <status>` command. That command is the JSON
+      `hint`, as for `--expect-failure`. `fix` builds it with the flags of
+      its run (`--no-sandbox`, `--set`, `--answer`, `--no-build`), so it
+      replays the same way. It uses the stated outcome of decision 281, so
+      the fix can answer any status. The README names `--expect`.
     - **The proof input.** `proof::input` leaves `expect` out of the
       digest, because replay never reads it. Before, `keep --expect` set
       `expect` and then found no proof of the `fix` that gave
