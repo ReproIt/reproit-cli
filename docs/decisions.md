@@ -8523,3 +8523,38 @@ for each.
       is not a member of the set. In the MySQL SDK test, a read of a table
       named `people` goes to seeded replay where strict replay should serve
       it. Both stay open.
+
+298. **A fourth size pass (the target is not met).** At `9dcfdce` core was
+    23,656 lines of 23,000. The goal was 22,880 or less, which leaves room
+    for decision 297. After this pass core is 23,639 (17 lines less). The
+    gap to the goal is 759 lines, and the gap to the limit is 639 lines.
+    The SDK counts did not change. No feature, mask rule, command, check,
+    or error text went away.
+    - **Cuts.** `Effect::unkeyed` takes `at_us`, so the journal and the
+      native SDK no longer set it after the call (4 lines in core).
+      `compare::failure_verdict` moved into its one caller (4 lines).
+      `memory` returns the spawn result directly and formats the replay
+      limit error on one line (2 lines). `answer` and `app` use a named
+      `let` for a count, a command, an effect, and the crash end, where
+      rustfmt had expanded a chain or a tuple (7 lines).
+    - **What was looked for.** Scripts listed unused items, items used
+      only by tests, single-use functions, repeated line windows, and long
+      functions. There is no dead code. Repeated code is rare, and the
+      single-use functions that are left each carry a doc comment or a
+      `serde` default that names them.
+    - **Rejected.** A `rustfmt.toml` with wider struct literals and chains,
+      or merged imports: this crams lines and changes the project format.
+      Merging `pending_json` and `settled_json`: 1 line. Merging
+      `keep::walk` and `diff::walk`: they differ on empty containers and
+      bounds. Merging `port::diff_at` and `compare::json_differences`:
+      they differ on arrays. One destructure in `Edits::any`: it makes the
+      compiler find a new field that is not checked. One match for the
+      three `Call` matches in `redact`: their logic differs. The `Expect`
+      verdict of `keep` and `port`, and the `Stop::of` and `write_found`
+      steps of `fix` and `keep`: a shared helper costs as many lines as it
+      saves. `at_crash` as an `or_else` chain: rustfmt expands it to more
+      lines.
+    - **What it would take.** The rest of core is dense. The 759 lines
+      need a structural change, such as a smaller feature set or a move of
+      code into another limit. The task forbids both, so the limit stays
+      exceeded until a decision changes the limit or the scope.

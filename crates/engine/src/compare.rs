@@ -187,8 +187,12 @@ fn crash_verdict(crash: Option<&Crash>, kind: &CrashKind, detail: &str) -> Compa
         Some(CrashKind::OutOfMemory) => killed,
         other => other == Some(kind),
     };
-    let detail = format!("the app ended with {kind}: {detail}");
-    Comparison::new(failure_verdict(same), detail)
+    let verdict = if same {
+        Verdict::StillFails
+    } else {
+        Verdict::DifferentFailure
+    };
+    Comparison::new(verdict, format!("the app ended with {kind}: {detail}"))
 }
 
 /// Replay has no cgroup, so an out-of-memory crash still fails when the
@@ -278,14 +282,6 @@ pub fn failure_text(outcome: &Outcome) -> String {
             format!("{status}: {}", e.error_type)
         }
         _ => status,
-    }
-}
-
-fn failure_verdict(same: bool) -> Verdict {
-    if same {
-        Verdict::StillFails
-    } else {
-        Verdict::DifferentFailure
     }
 }
 

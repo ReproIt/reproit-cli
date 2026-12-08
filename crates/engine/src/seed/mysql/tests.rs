@@ -19,7 +19,9 @@ fn query(sql: &str, params: Value, result: Value) -> (Call, Value) {
 
 fn capture(calls: Vec<(Call, Value)>) -> Capture {
     let effects = (calls.into_iter().enumerate())
-        .map(|(seq, (call, result))| Effect::unkeyed(u32::try_from(seq).unwrap(), call, result))
+        .map(|(seq, (call, result))| {
+            Effect::unkeyed(u32::try_from(seq).unwrap(), call, result, None)
+        })
         .collect();
     capture_with(http_input("GET", "/x", Value::Null), effects, Value::Null)
 }
@@ -298,7 +300,7 @@ fn a_capture_seeds_the_sql_system_of_its_target_else_its_first() {
         params: Vec::new(),
     };
     let mut both = capture(vec![read()]);
-    both.startup.effects = vec![Effect::unkeyed(0, connect, json!({"ok": {}}))];
+    both.startup.effects = vec![Effect::unkeyed(0, connect, json!({"ok": {}}), None)];
     assert_eq!(Recorded::of(&both).system, System::Mysql);
     // With no SQL call in the target, the first SQL call decides.
     both.target.effects.clear();

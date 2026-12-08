@@ -302,11 +302,8 @@ fn drive_seeded(
     let timed_out = |e: &ServeError| matches!(e, ServeError::Io(e) if matches!(e.kind(), WouldBlock | TimedOut));
     let waits = matches!(&result, Err(e) if timed_out(e)) && target.is_none();
     // A call without a recording decides first, also over an outcome.
-    match (
-        at_crash(server, capture, waits && waits_until.is_some()),
-        result,
-        target,
-    ) {
+    let at = at_crash(server, capture, waits && waits_until.is_some());
+    match (at, result, target) {
         (Some(end), ..) | (None, Ok(()), Some(end)) => seeded_end(server, capture, end),
         (None, Err(error), _) => crashed(server, 0, &format!("seeded replay: {error}"), log),
         _ => crashed(server, 0, "seeded replay: the target gave no outcome", log),

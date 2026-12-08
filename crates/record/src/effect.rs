@@ -439,15 +439,15 @@ pub enum End {
 
 impl Effect {
     pub fn new(seq: u32, call: Call, result: Value) -> Effect {
-        let mut effect = Effect::unkeyed(seq, call, result);
+        let mut effect = Effect::unkeyed(seq, call, result, None);
         effect.call_key = effect.call.key();
         effect
     }
 
     /// Record mode keeps every operation in memory but captures few, so it
     /// computes keys later, only for captured operations.
-    pub fn unkeyed(seq: u32, call: Call, result: Value) -> Effect {
-        let (call_key, at_us, end) = (String::new(), None, End::Result { result });
+    pub fn unkeyed(seq: u32, call: Call, result: Value, at_us: Option<u64>) -> Effect {
+        let (call_key, end) = (String::new(), End::Result { result });
         Effect {
             seq,
             call,

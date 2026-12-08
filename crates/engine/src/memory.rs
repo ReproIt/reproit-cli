@@ -255,10 +255,8 @@ pub fn watch_replay_limit() -> Result<(), String> {
         }
     };
     let thread = std::thread::Builder::new().name("reproit-memory".into());
-    thread
-        .spawn(watch)
-        .map_err(|e| format!("no memory thread: {e}"))?;
-    Ok(())
+    let spawned = thread.spawn(watch).map(drop);
+    spawned.map_err(|e| format!("no memory thread: {e}"))
 }
 
 fn replay_limit(text: Option<std::ffi::OsString>) -> Result<Option<u64>, String> {

@@ -222,9 +222,8 @@ fn operation_of(finished: Finished, request: &[u8], response: &[u8]) -> Result<O
             }
             let call: Call =
                 serde_json::from_value(value).map_err(|e| failure(format!("bad call: {e}")))?;
-            let mut effect = Effect::unkeyed(u32::try_from(seq).unwrap_or(u32::MAX), call, result);
-            effect.at_us = at_us;
-            Ok(effect)
+            let seq = u32::try_from(seq).unwrap_or(u32::MAX);
+            Ok(Effect::unkeyed(seq, call, result, at_us))
         })
         .collect::<Result<Vec<_>>>()?;
     let outcome = finished.outcome;

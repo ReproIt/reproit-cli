@@ -29,7 +29,9 @@ fn batch(first: bool, documents: Value, id: i64) -> Value {
 
 fn capture(calls: Vec<(Call, Value)>) -> Capture {
     let effects = (calls.into_iter().enumerate())
-        .map(|(seq, (call, result))| Effect::unkeyed(u32::try_from(seq).unwrap(), call, result))
+        .map(|(seq, (call, result))| {
+            Effect::unkeyed(u32::try_from(seq).unwrap(), call, result, None)
+        })
         .collect();
     capture_with(http_input("GET", "/x", Value::Null), effects, Value::Null)
 }

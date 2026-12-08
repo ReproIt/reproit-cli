@@ -635,9 +635,7 @@ impl Recovered {
             && op.effects.len() < EFFECTS_PER_OPERATION
         {
             let seq = u32::try_from(op.effects.len()).unwrap_or(u32::MAX);
-            let mut effect = Effect::unkeyed(seq, call, result);
-            effect.at_us = at_us;
-            op.effects.push(effect);
+            op.effects.push(Effect::unkeyed(seq, call, result, at_us));
         }
     }
 
@@ -677,9 +675,7 @@ impl Open {
     /// Adds one finished call. Its position in completion order is its `seq`.
     pub(crate) fn push(&mut self, call: Call, result: Value, at_us: Option<u64>) {
         let seq = u32::try_from(self.effects.len()).unwrap_or(u32::MAX);
-        let mut effect = Effect::unkeyed(seq, call, result);
-        effect.at_us = at_us;
-        self.effects.push(effect);
+        self.effects.push(Effect::unkeyed(seq, call, result, at_us));
     }
 
     /// The call has a result: its pending record ends. Two calls of one kind

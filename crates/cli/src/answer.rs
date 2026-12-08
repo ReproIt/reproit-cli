@@ -86,9 +86,8 @@ impl Stop {
             Unread::Rows(table) => ("row", table.name.clone()),
             Unread::Documents(db, collection) => ("document", format!("{db}.{collection}")),
         };
-        let count = found["ok"][format!("{noun}s")]
-            .as_array()
-            .map_or(0, Vec::len);
+        let rows = &found["ok"][format!("{noun}s")];
+        let count = rows.as_array().map_or(0, Vec::len);
         let (plural, verb) = if count == 1 {
             ("", "matches")
         } else {
@@ -99,10 +98,8 @@ impl Stop {
         std::fs::create_dir_all(&dir).map_err(|e| CliError::io(dir.display(), &e))?;
         crate::commands::init::write(&file, &found.to_string())?;
         let shown = quoted(&file.display().to_string());
-        self.command = self
-            .command
-            .take()
-            .map(|c| c.replace(" <file>", &format!(" {shown}")));
+        let command = self.command.take();
+        self.command = command.map(|c| c.replace(" <file>", &format!(" {shown}")));
         self.answer = format!(
             "{shown} holds {count} {noun}{plural} of {of}: the {noun}{plural} that the capture \
              saw and that {verb} this read. Production may have had more"
@@ -274,9 +271,8 @@ pub fn fill(
     let missing = || refused(format!("the capture has no operation {}", stop.operation));
     let operation = operation.ok_or_else(missing)?;
     let seq = u32::try_from(operation.effects.len()).map_err(|e| refused(e.to_string()))?;
-    let mut effect = Effect::new(seq, stop.call.clone(), result);
-    effect = effect.into_answer();
-    operation.effects.push(effect);
+    let effect = Effect::new(seq, stop.call.clone(), result);
+    operation.effects.push(effect.into_answer());
     answer.used = true;
     Ok(true)
 }
