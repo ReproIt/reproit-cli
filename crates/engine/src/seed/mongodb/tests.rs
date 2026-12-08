@@ -463,3 +463,25 @@ fn an_answer_keeps_the_type_class_that_the_capture_recorded() {
     let answer = json!({"ok": {"documents": [{"_id": "u1"}]}});
     assert!(answer_documents(&recorded, &other, &answer).is_ok());
 }
+
+/// Decision 319: a projection read two customers without their `email`,
+/// which a unique index holds. MongoDB indexes a missing field as null, so
+/// the second upsert broke the index. The script gives each missing field
+/// of a unique index a stand-in from the `_id` of its document.
+#[test]
+fn documents_without_a_unique_field_get_a_stand_in_for_each_id() {
+    let ann = json!({"_id": 1, "name": "Ann"});
+    let bob = json!({"_id": 2, "name": "Bob"});
+    let documents = Documents::of(&capture(vec![(
+        find(json!({})),
+        batch(true, json!([ann, bob]), 0),
+    )]));
+    let script = documents.script();
+    let (stand_ins, rest) = script.split_once("for (const [name").unwrap();
+    assert!(stand_ins.contains("i.unique && !i.sparse && !i.partialFilterExpression"));
+    assert!(stand_ins.contains("doc[f] = 'reproit-stand-in-' + EJSON.stringify(doc._id)"));
+    assert!(
+        rest.contains("replacement: standIns(doc, fields)"),
+        "{script}"
+    );
+}

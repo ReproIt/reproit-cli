@@ -253,6 +253,9 @@ impl Documents {
 
     /// A `mongosh` script that upserts each seeded document by `_id`, with
     /// document validation off, as Postgres seeds with foreign keys off.
+    /// MongoDB indexes a missing field as null, so each field of a unique
+    /// index that a document lacks gets a stand-in from its `_id` (decision
+    /// 319). A sparse or partial index skips such a document.
     pub fn script(&self) -> String {
         let mut data = String::from("[");
         for (index, ((database, collection), documents)) in self.seeded.iter().enumerate() {
@@ -267,12 +270,13 @@ impl Documents {
         }
         data.push(']');
         format!(
-            "const data = EJSON.parse({}, {{ relaxed: false }});\n\
+            "const data = EJSON.parse({}, {{ relaxed: false }});\n{STAND_INS}\
              for (const [name, collection, documents] of data) {{\n\
+             \x20 const target = db.getSiblingDB(name).getCollection(collection);\n\
+             \x20 const fields = uniqueFields(target);\n\
              \x20 const writes = documents.map((doc) => ({{ replaceOne: {{ filter: {{ _id: doc._id }}, \
-             replacement: doc, upsert: true }} }}));\n\
-             \x20 db.getSiblingDB(name).getCollection(collection).bulkWrite(writes, \
-             {{ ordered: true, bypassDocumentValidation: true }});\n\
+             replacement: standIns(doc, fields), upsert: true }} }}));\n\
+             \x20 target.bulkWrite(writes, {{ ordered: true, bypassDocumentValidation: true }});\n\
              }}\n",
             quoted(&data)
         )
@@ -586,6 +590,17 @@ fn write_value(value: &Value, out: &mut String) {
         other => out.push_str(&other.to_string()),
     }
 }
+
+/// `mongosh` code that fills each field of a unique index that a document
+/// lacks. A missing collection has no index, and a dotted field is left out.
+const STAND_INS: &str = "const uniqueFields = (target) => { let all = [];
+  try { all = target.getIndexes(); } catch (error) { all = []; }
+  const unique = all.filter((i) => i.unique && !i.sparse && !i.partialFilterExpression);
+  const fields = new Set(unique.flatMap((i) => Object.keys(i.key)));
+  return [...fields].filter((f) => f !== '_id' && !f.includes('.')); };
+const standIns = (doc, fields) => { for (const f of fields.filter((f) => !(f in doc))) {
+  doc[f] = 'reproit-stand-in-' + EJSON.stringify(doc._id); } return doc; };
+";
 
 fn masked(value: &Value) -> Option<String> {
     match value {

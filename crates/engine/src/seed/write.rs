@@ -7,7 +7,7 @@ use reproit_record::{System, limits::SEEDED_ROWS};
 use serde_json::{Map, Value, json};
 
 use super::keys::KeyIndex;
-use super::{Column, Plan, Read, Recorded, Schema, Table, mysql, reach};
+use super::{Column, Plan, Read, Recorded, Schema, Table, mysql, reach, stand_in};
 
 impl Recorded {
     /// The SQL and Redis commands that write the recorded state into a database with `schema`.
@@ -42,10 +42,13 @@ impl Recorded {
         }
         plan.sql = String::from("BEGIN;\nSET LOCAL session_replication_role = replica;\n");
         plan.sql += &super::schema::widened(schema, table_ident);
+        plan.sql += &stand_in::retyped(schema, &plan.seeded, &self.created);
+        let stand_ins = stand_in::unread(schema, &plan.seeded, stand_in::postgres_form);
         for (table, rows) in &plan.seeded {
             let (definition, target) = (&schema.tables[table], table_ident(table));
-            for columns in rows.values() {
-                match insert(definition, columns) {
+            for (key, columns) in rows {
+                let filled = stand_ins.get(table).and_then(|rows| rows.get(key));
+                match insert(definition, columns, filled.unwrap_or(&Map::new())) {
                     Ok(statement) => plan.sql.push_str(&statement),
                     Err(reason) => plan.incomplete = Some(reason),
                 }
@@ -144,19 +147,27 @@ impl Recorded {
     }
 }
 
-/// The `INSERT` of one seeded row: recorded columns, then a typed zero for
-/// each `NOT NULL` column with no default that no read returned.
-fn insert(table: &Table, recorded: &Map<String, Value>) -> Result<String, String> {
+/// The `INSERT` of one seeded row: recorded columns, then for each `NOT NULL`
+/// column with no default that no read returned, its stand-in in `filled`
+/// (decision 319) or a typed zero.
+fn insert(
+    table: &Table,
+    recorded: &Map<String, Value>,
+    filled: &Map<String, Value>,
+) -> Result<String, String> {
     let mut values = Map::new();
     for column in table.columns.iter().filter(|c| !c.generated) {
         let value = match recorded.get(&column.name) {
             Some(value) => value.clone(),
-            None if column.not_null && !column.has_default => zero(column).ok_or_else(|| {
-                format!(
-                    "column {}.{} of type {} was never read and has no default or zero value",
-                    table.name, column.name, column.type_name
-                )
-            })?,
+            None if column.not_null && !column.has_default => {
+                let filled = filled.get(&column.name).cloned();
+                filled.or_else(|| zero(column)).ok_or_else(|| {
+                    format!(
+                        "column {}.{} of type {} was never read and has no default or zero value",
+                        table.name, column.name, column.type_name
+                    )
+                })?
+            }
             None => continue,
         };
         values.insert(column.name.clone(), value);
@@ -204,11 +215,11 @@ fn zero(column: &Column) -> Option<Value> {
     })
 }
 
-fn ident(name: &str) -> String {
+pub(super) fn ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-fn table_ident(table: &str) -> String {
+pub(super) fn table_ident(table: &str) -> String {
     table.split('.').map(ident).collect::<Vec<_>>().join(".")
 }
 
