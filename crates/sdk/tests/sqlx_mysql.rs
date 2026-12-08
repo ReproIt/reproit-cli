@@ -51,19 +51,19 @@ const MIGRATION: &str = "
     CREATE TABLE IF NOT EXISTS products (sku VARCHAR(20) PRIMARY KEY,
         price DECIMAL(10, 2) NOT NULL, stock INT NOT NULL);
     INSERT IGNORE INTO products VALUES ('MUG-1', 12.50, 3);
-    CREATE TABLE IF NOT EXISTS places (id INT PRIMARY KEY, name VARCHAR(20) NOT NULL);
-    INSERT IGNORE INTO places VALUES (1, 'Ann Lee');
+    CREATE TABLE IF NOT EXISTS people (id INT PRIMARY KEY, name VARCHAR(20) NOT NULL);
+    INSERT IGNORE INTO people VALUES (1, 'Ann Lee');
     CREATE TABLE IF NOT EXISTS users (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
         email VARCHAR(40) NOT NULL UNIQUE, created DATETIME(6) NOT NULL);
     CREATE TABLE IF NOT EXISTS kinds (id BIGINT UNSIGNED PRIMARY KEY, tiny TINYINT,
         flag BOOLEAN, small SMALLINT, medium MEDIUMINT, num INT, big BIGINT, ratio FLOAT,
         share DOUBLE, price DECIMAL(10, 2), name VARCHAR(20), note TEXT,
-        size ENUM('s', 'm', 'l'), tags SET('a', 'b', 'c'), doc JSON, raw VARBINARY(8),
+        size ENUM('s', 'm l', 'xl'), tags SET('a', 'b', 'c'), doc JSON, raw VARBINARY(8),
         data BLOB, bits BIT(12), day DATE, at DATETIME(6), stamp TIMESTAMP NULL,
         span TIME(6), yr YEAR, nothing INT NULL);
     INSERT IGNORE INTO kinds VALUES (1, -128, true, -32768, -8388608, -2147483648,
         CAST(1 << 63 AS SIGNED), 1.5, 17e0 / 70, 12.30, 'héllo', 'long text',
-        'm', 'a,c', '{\"a\": [1]}', 0x00ff, 0xdeadbeef, b'000100000101', '2024-02-29',
+        'm l', 'a,c', '{\"a\": [1]}', 0x00ff, 0xdeadbeef, b'000100000101', '2024-02-29',
         '2024-01-02 03:04:05.000006', '2024-01-02 03:04:05', '-838:59:58.000001', 2024,
         NULL);";
 
@@ -171,7 +171,7 @@ fn app() {
         raw_sql(MIGRATION).execute(&pool).await.unwrap();
         let router = Router::new()
             .route("/kinds", get(get_kinds))
-            .route("/place", get(get_place))
+            .route("/person", get(get_person))
             .route("/signup", get(get_signup))
             .route("/orders/{sku}", get(get_order))
             .with_state(pool)
@@ -185,8 +185,8 @@ fn app() {
 type State = axum::extract::State<MySqlPool>;
 
 /// A name in a `VARCHAR(20)`, whose mask is longer (decision 296).
-async fn get_place(state: State) -> Answer {
-    let read = query_as::<_, (String,)>("SELECT name FROM places WHERE id = ?").bind(1);
+async fn get_person(state: State) -> Answer {
+    let read = query_as::<_, (String,)>("SELECT name FROM people WHERE id = ?").bind(1);
     answer(read.fetch_one(&state.0).await.map(|(name,)| name))
 }
 
@@ -411,7 +411,8 @@ fn check_recorded(captures: &[Capture]) {
         "id": 1, "ints": [-128, -32_768, -8_388_608, -2_147_483_648_i64, i64::MIN],
         "flag": true, "ratio": 1.5, "share": format!("{:x}", (17.0_f64 / 70.0).to_bits()),
         "price": "12.30",
-        "texts": [masked("héllo"), masked("long text"), "m", masked("a,c")], "doc": {"a": [1]},
+        "texts": [masked("héllo"), masked("long text"), masked("m l"), masked("a,c")],
+        "doc": {"a": [1]},
         "bytes": ["00ff", "deadbeef"], "bits": 0x105, "day": "2024-02-29",
         "at": "2024-01-02 03:04:05.000006", "stamp": "2024-01-02T03:04:05+00:00",
         "span": [838, 59, 58, 1], "yr": 2024, "nothing": null,
@@ -450,14 +451,17 @@ fn a_mysql_bug_replays_is_fixed_kept_and_checked() {
     }
     cli();
     let mysql = Mysql::start();
-    // A seeded replay of the signup seeds the place, whose masked name is
-    // longer than its VARCHAR(20), and inserts a masked email that is longer
-    // than its VARCHAR(40) (decision 296).
+    // A seeded replay of the signup seeds the `kinds` row, whose `ENUM` and
+    // `SET` hold masks, and the person, whose masked name is longer than its
+    // VARCHAR(20). Its insert of a masked email is longer than its
+    // VARCHAR(40) (decisions 296 and 297). The read of `people` makes its
+    // name a known value, which the startup SQL holds too, and each capture
+    // still replays strictly (decision 297).
     let signup = "/signup?email=ann%40example.com";
     let gets = [
-        ("/place", 200),
-        (signup, 200),
         ("/kinds", 200),
+        ("/person", 200),
+        (signup, 200),
         ("/orders/MUG-1", 500),
     ];
     let (project, captures) = record(mysql.port, &gets);
@@ -465,11 +469,13 @@ fn a_mysql_bug_replays_is_fixed_kept_and_checked() {
     check_recorded(&captures);
     let ids = [
         capture(&captures, "GET /kinds"),
+        capture(&captures, "GET /person"),
         capture(&captures, "GET /signup"),
     ];
     for id in ids.map(|c| c.id.to_string()) {
         let (ok, out) = reproit(dir, &["check", &id]);
-        assert!(ok && out.contains("same"), "check {id}: {out}");
+        let strict = out.contains("same") && !out.contains("seeded");
+        assert!(ok && strict, "check {id}: {out}");
     }
     let failure = capture(&captures, "GET /orders/{sku}");
     assert_eq!(failure.label, Label::Failure);

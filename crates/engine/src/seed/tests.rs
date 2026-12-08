@@ -909,6 +909,21 @@ fn the_seed_widens_length_limited_columns_first() {
     );
 }
 
+/// Decision 297: the seeded database makes a MySQL `ENUM` or `SET` a
+/// `VARCHAR` and a Postgres enum `text`, so a read of it has the recorded
+/// fields. Another type still differs.
+#[test]
+fn a_seeded_enum_column_reads_as_the_recorded_one() {
+    let fields = |fields: Value| super::reach::widthless(json!({"ok": {"fields": fields}}));
+    let mysql = |kind: u64, flags: u64| json!([{"type": kind, "columnType": kind, "flags": flags}]);
+    assert_eq!(fields(mysql(254, 256 | 1)), fields(mysql(253, 1)));
+    assert_eq!(fields(mysql(254, 2048)), fields(mysql(253, 0)));
+    assert_ne!(fields(mysql(254, 0)), fields(mysql(253, 0)));
+    let postgres = |oid: u64| json!([{"name": "size", "dataTypeID": oid}]);
+    assert_eq!(fields(postgres(16_390)), fields(postgres(25)));
+    assert_ne!(fields(postgres(1043)), fields(postgres(25)));
+}
+
 /// Decision 296: a write that failed in the capture because a value was too
 /// long for its column would succeed in the widened seeded database, so a
 /// live call at its place makes the replay incomplete, never `fixed`.
