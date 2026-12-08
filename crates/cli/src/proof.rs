@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use reproit_engine::compare::{Comparison, ReplayEnd, recorded_failure};
 use reproit_engine::serve::Divergence;
 use reproit_record::encode::digest_json;
-use reproit_record::{Capture, Verdict, encode_capture};
+use reproit_record::{Capture, Expect, Verdict, encode_capture};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -29,8 +29,10 @@ const RECORD_BYTES: u64 = 16 * 1024;
 
 /// The capture without the answers: a fix can need them, and the replay of
 /// the old code never asked for them. An answer is always an added effect.
+/// Replay never reads `expect`, so `keep --expect` finds the proof of `fix`.
 fn input(capture: &Capture) -> Result<String, CliError> {
     let mut input = capture.clone();
+    input.expect = Expect::Recorded;
     for operation in input.operations_mut() {
         operation.effects.retain(|effect| !effect.is_answer());
     }

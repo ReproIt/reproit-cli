@@ -8007,3 +8007,25 @@ for each.
       `a_wrong_404_kept_with_an_expected_status_fails_until_the_fix` (the
       30c flow through `keep` and `check`). The tests of decision 269 pass
       with `expect` set.
+282. **A crash at a call with no end names its fix (decision 276, rule 1,
+    trial 27c).** Trial 27 recorded a request that SIGKILL ended while it
+    waited for a lock. Replay was right: the unchanged app gave
+    `still_fails ... after 22.982s the app still waited for the call that
+    was pending`. But nothing said what a fix looks like, so the trial
+    never changed the code and could not keep the check.
+    - **The detail.** When replay ends as `AtCrash` because the app still
+      waits for a call with no end, the detail adds: "A fix bounds this
+      wait (a timeout on the call). Then keep the new result with
+      `reproit keep <id> --expect <status>`." It uses the stated outcome
+      of decision 281, so the fix can answer any status.
+    - **The proof input.** `proof::input` leaves `expect` out of the
+      digest, because replay never reads it. Before, `keep --expect` set
+      `expect` and then found no proof of the `fix` that gave
+      `still_fails`, so its `fixed` was `incomplete`.
+    - **What keep stores.** The `fixed` that `keep --expect 503` gives is
+      stored as `kept` with the 503 response, as each `fixed` with a bug
+      is (decision 281). The check then reads `fixed (expected failure:
+      status 503, seeded)`.
+    - **Tests.** `a_lock_wait_crash_names_its_fix_and_keep_expect_holds_it`:
+      the unchanged app prints the next step, then a statement timeout
+      and `keep --expect 503` pass `keep` and `check`.

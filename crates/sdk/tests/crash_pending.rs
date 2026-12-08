@@ -748,6 +748,40 @@ fn a_lock_wait_crash_fixed_with_a_503_is_kept_as_an_expected_failure() {
     assert!(!checked && out.contains("FAIL still_fails"), "{out}");
 }
 
+/// Trial 27c (decision 282): the unchanged app gives `still_fails` after the
+/// recorded wait, and the detail names the next step: bound the wait, then
+/// keep the new result with `keep --expect <status>`. That fix and keep pass.
+#[test]
+fn a_lock_wait_crash_names_its_fix_and_keep_expect_holds_it() {
+    // The new SET runs in seeded replay, which is Unix only (decision 97).
+    if cfg!(windows) {
+        return;
+    }
+    let Some((_server, url)) = Server::start() else {
+        eprintln!("skipped: no REPROIT_TEST_POSTGRES_URL and no Docker");
+        return;
+    };
+    let project = project();
+    let dir = project.path();
+    let (crash, _) = record_crash(dir, &url, JOURNAL_KEY, || both_crashes(dir));
+    let id = crash.id.to_string();
+    let out = reproit(dir, &["fix", &id, "--no-sandbox"]).1;
+    assert!(out.contains("still_fails (recorded)"), "{out}");
+    let next = format!(
+        "A fix bounds this wait (a timeout on the call). Then keep the new result with \
+         `reproit keep {id} --expect <status>`"
+    );
+    assert!(out.contains(&next), "{out}");
+    std::fs::write(dir.join("statement-timeout"), "").unwrap();
+    let keep = ["keep", &id, "--expect", "503", "--no-sandbox"];
+    let (kept, out) = reproit(dir, &keep);
+    // A `fixed` with a bug stores its outcome as `kept` (decision 281).
+    let held = "fixed (expected failure: status 503, seeded)";
+    assert!(kept && out.contains(held), "{out}");
+    let (checked, out) = reproit(dir, &["check", "--no-sandbox"]);
+    assert!(checked && out.contains(held), "{out}");
+}
+
 /// Trial 21: a next start with a new journal key makes a sealed crash object
 /// (decision 176), and the CLI replays its prefix as it does a capture's.
 #[test]
