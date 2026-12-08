@@ -885,3 +885,69 @@ void test("seeded reads of rows that the capture never read are proven or answer
     assert.equal(checked.status, 0, checked.out);
   });
 });
+
+// Adoption trial 42 (decision 314). The fix of a count over rows that the
+// capture never read cannot be proven by seeding: the capture holds only the
+// count. Seeded replay stops at the read, prints the answer command, and
+// takes the result rows of the read, checked against its columns.
+void test("a computed read over rows that the capture never read takes its result rows", { skip: SKIP, timeout: TEST_MS }, async (t) => {
+  const cli = join(target, "debug", `reproit${exe}`);
+  assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
+  const dir = projectWithApp(["pg"]);
+  const app = join(dir, "test", "fixtures", "summary-pg.ts");
+  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n${localSink}`);
+  const listen = appPort(dir);
+  const env = { ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record", DATABASE_URL: databaseUrl };
+  const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
+  const folder = join(dir, ".reproit", "captures");
+  let id = "";
+  try {
+    const port = await listen.port(child);
+    for (let attempt = 0; attempt < START_ATTEMPTS && (await request(port, "/ready").then(() => false, () => true)); attempt += 1) await pause(100);
+    assert.equal((await request(port, "/customers/1/summary")).status, 500);
+    for (let attempt = 0; attempt < 200 && !id; attempt += 1) {
+      const files = existsSync(folder) ? readdirSync(folder).filter((f) => f.startsWith("f-") && f.endsWith(".json")) : [];
+      id = files[0]?.slice(0, -5) ?? "";
+      if (!id) await pause(50);
+    }
+    assert.ok(id, "the failing summary made a failure capture");
+  } finally {
+    await killApp(child);
+  }
+  const run = (...args: string[]): { status: number | null; out: string } => {
+    const result = runCli(cli, dir, args);
+    return { status: result.status, out: result.stdout + result.stderr };
+  };
+  await t.test("the fix stops at the count, takes the answered count, and is kept", { skip: CLI_SEEDED_SKIP }, () => {
+    assert.match(run("fix", id).out, /still_fails/);
+    writeFileSync(join(dir, "fixed-summary"), "");
+    const printed = run("fix", id);
+    type Stopped = { verdict: string; stopped_at?: { call_key: string; command: string | null; answer: string } };
+    const stopped = JSON.parse(runCli(cli, dir, ["fix", "--json", id]).stdout || "{}") as Stopped;
+    assert.equal(stopped.verdict, "incomplete", JSON.stringify(stopped));
+    const stop = stopped.stopped_at;
+    assert.ok(stop?.command, printed.out);
+    assert.ok(printed.out.includes(`answer it: ${stop.command}`), printed.out);
+    assert.match(stop.answer, /\{"ok": \{"rows": \[\{"customer_count": <number>\}\]\}\}/, stop.answer);
+    const file = join(dir, "count.json");
+    const answer = (rows: unknown): string[] => {
+      writeFileSync(file, JSON.stringify({ ok: { rows } }));
+      return ["--answer", stop.call_key, file];
+    };
+    for (const [rows, refusal] of [[[{ count: 1 }], /no column count/], [[{ customer_count: "1" }], /holds a number/]] as const) {
+      const refused = run("fix", id, ...answer(rows));
+      assert.notEqual(refused.status, 0, refused.out);
+      assert.match(refused.out, refusal, refused.out);
+    }
+    const args = answer([{ customer_count: 1 }]);
+    // Every call now has a recording or an answer, so strict replay proves it.
+    const answered = /fixed \((seeded, )?1 answered call: database SELECT count/;
+    const fixed = run("fix", id, ...args);
+    assert.match(fixed.out, answered, fixed.out);
+    const kept = run("keep", id, ...args);
+    assert.equal(kept.status, 0, kept.out);
+    const checked = run("check", id);
+    assert.equal(checked.status, 0, checked.out);
+    assert.match(checked.out, answered, checked.out);
+  });
+});

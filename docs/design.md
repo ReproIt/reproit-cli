@@ -1279,6 +1279,18 @@ result.
   filter binds (masked as the call is) or null. Replay does not read
   `example`. An answer with no row holds only when the live read finds no
   row that the replay did not make (decision 304).
+- A SQL read with a computed column (a `count(*)`, a sum, an expression)
+  over a table that the capture read only in part stops at the read, also
+  in MySQL. Its answer is the result of the read in production:
+  `{"ok": {"rows": [{"customer_count": 1}]}}`. Each row holds each column
+  of the live result and no other, and a value that is not null has the
+  JSON type of the column. The stop prints the command and the columns.
+  The seeded database cannot check such a result, so seeded replay gives
+  it to the app as the result of the read, as an http answer is given.
+  Strict replay serves it too.
+  The SDK takes the call from the capture (`REPROIT_SEEDED_SERVED`), not
+  from the seeded server, and its rows are not seed rows. The verdict
+  counts the call as answered (decision 314).
 - An answer is used only for its call key. It never replaces a call that
   its own operation recorded. A call that only other operations recorded is
   new in this operation and takes an answer, because replay serves an
@@ -1680,7 +1692,8 @@ temporary database that holds the recorded state.
   the migration, never a guess from the capture. A one-table `SELECT`,
   `UPDATE`, or `DELETE` binds it with `column = $n` for each column.
   Otherwise the read is `incomplete`. A new read takes the rows that it
-  found as an answer (see "Answers"). An answered row with the key of a
+  found as an answer (see "Answers"). A new read with a computed column
+  over such a table takes its result rows (decision 314). An answered row with the key of a
   recorded row is not seeded. The read is proven only when its live result
   holds each answered row. A row that a live insert of the replay made
   counts as made, by the key that the database gave it: a returned row

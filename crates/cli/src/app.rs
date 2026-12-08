@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use reproit_engine::compare::{Comparison, ReplayEnd, compare};
 use reproit_engine::deadline::{ENV_SEEDED_HELD, Held};
 use reproit_engine::matcher::Matcher;
+use reproit_engine::seed::{ENV_SEEDED_SERVED, Served};
 use reproit_engine::serve::{
     ControlChannel, Divergence, ENV_MODE, ENV_SOCKET, ENV_TOKEN, Ran, ReplayServer, ServeError,
 };
@@ -114,6 +115,9 @@ impl Replay<'_> {
         let held = Held::of(capture).filter(|_| seeding.is_some());
         let held = held.map(|held| serde_json::to_string(&held).unwrap_or_default());
         seeded_env.extend(held.map(|held| (ENV_SEEDED_HELD, held)));
+        let answers = Served::of(capture).filter(|_| seeding.is_some());
+        let answers = answers.map(|a| serde_json::to_string(&a).unwrap_or_default());
+        seeded_env.extend(answers.map(|a| (ENV_SEEDED_SERVED, a)));
         let mut child = self.start(dir.path(), &token, &seeded_env)?;
         let log = &dir.path().join("app.log");
         let day = Duration::from_hours(24);

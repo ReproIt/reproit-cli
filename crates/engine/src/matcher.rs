@@ -61,7 +61,8 @@ impl Matcher {
         let slots = |operation: &Operation| {
             // Answered rows are seed state for seeded replay, not a result:
             // strict replay of that read diverges and goes to seeded replay.
-            let state = |e: &Effect| e.call.statement().is_some();
+            // An answer of a read with a computed column is its result (314).
+            let state = |e: &Effect| e.call.statement().is_some() && !crate::seed::serves(e);
             let effects = (operation.effects.iter()).filter(|e| !(e.is_answer() && state(e)));
             let slot = |effect: &Effect| Slot {
                 effect: effect.clone(),

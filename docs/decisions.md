@@ -9266,3 +9266,48 @@ for each.
       test registry and the app's other npm packages come from the public
       registry, because trial 40 stopped on that question.
     - Trials 42 (Fastify), 43 (Axum), and 44 (Express) run on this build.
+
+314. **A computed read takes its result rows as an answer (trial 42).**
+    Adoption trial 42 (Fastify, Postgres through `pg`, Redis, pino) planted
+    a wrong 200: a summary counted `active=false` for an active customer,
+    so it gave 0. The capture holds only the count, never the customer
+    row. The fix counted `active=true`. `fix` gave `incomplete (seeded)`:
+    "a computed column over customers, whose rows the capture read only in
+    part". The stop said that a database call takes rows only where seeded
+    replay stops at a read, and `keep` refused. So a common query fix could
+    not become a kept check.
+    - **Root cause.** `Plan::call_incomplete` returned `Divergence::text`
+      for a computed column, with no call. The CLI then named the first
+      call that left the recording, with no table, so it took no answer.
+      The answer model had no way to state a result: an SQL answer was
+      only rows of a table, which become seed rows. A count over seed rows
+      cannot give a count that production had over rows that the capture
+      never read.
+    - **The rule.** A SQL read with a computed column over a table that the
+      capture read only in part stops at its call, in Postgres and MySQL.
+      The stop holds the live result (`Unread::Result`). Its answer is the
+      result of the read in production, `{"ok": {"rows": [...]}}`. Each row
+      holds each column of the live result and no other. A value that is
+      not null has the JSON type of the live values of its column, else of
+      its Postgres type. Else `fix` refuses the answer and names the
+      columns. The stored answer is the live result with the answered rows
+      and row count.
+    - **Served, not seeded.** The seeded database cannot check such an
+      answer, so replay gives it to the app as the result, as an http
+      answer is given. An answered SQL read whose result has a computed
+      column is served: one function (`seed::serves`) decides it. The
+      matcher keeps it, `Recorded::of` does not seed its rows, and the CLI
+      names it in `REPROIT_SEEDED_SERVED`. Both SDKs take such a call from
+      the capture, not from the seeded server.
+    - **Kept safety.** The verdict counts the call as answered, and the kept
+      check holds the answer. Strict replay serves the answer too, as an
+      http answer. So when each other call is recorded, as in the trial, the
+      verdict is `fixed (1 answered call: database SELECT count(*)::int ...)`,
+      and `keep` and `check` pass. Proof replay removes answers (decision 259), so the old code
+      must still give `still_fails`. A write with a computed column takes
+      no answer, as before.
+    - **Output.** The stop prints `answer it: reproit fix <id> --answer
+      <call_key> <file>` and the file form with the columns, for example
+      `{"ok": {"rows": [{"customer_count": <number>}]}}`. No file is
+      written, because the seeded result is not what production gave.
+

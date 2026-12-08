@@ -3,6 +3,7 @@
 
 use serde_json::{Map, Value, json};
 
+use super::answer;
 use super::keys::{KeyIndex, UniqueKey};
 use super::{
     Plan, Schema, Table, Unread, items, key_text, keys, made_rows, ok_of, origin_tables, reach,
@@ -80,8 +81,7 @@ impl Plan {
         let place = place.map_or_else(|| seeded.operation_id.to_string(), String::clone);
         let summary = format!("{}, in {place}", seeded.call.summary());
         let result = ok_of(&seeded.call, &seeded.result);
-        let origins = items(&result["origins"]);
-        let computed = origins.iter().any(|o| o["table"].is_null());
+        let computed = answer::computed(&result);
         let key = seeded.call.key();
         let bound = reach::bound_keys(schema, sql, params);
         let partly_read = |t: &&String| names_table(&words, t) && !self.full.contains(*t);
@@ -91,9 +91,7 @@ impl Plan {
                 continue;
             }
             if computed {
-                return Some(Divergence::text(format!(
-                    "{summary}: a computed column over {table}, whose rows the capture read only in part"
-                )));
+                return Some(computed_stop(seeded, &summary, table, &result));
             }
             // The seeded database checks an answer: the live result holds it.
             // An answer with no row holds when the read found only rows that
@@ -163,6 +161,19 @@ impl Plan {
             )))
         })
     }
+}
+
+/// A computed column over rows that the capture read in part. A read stops at
+/// its call and takes its result rows as an answer (decision 314).
+fn computed_stop(seeded: &SeededCall, summary: &str, table: &str, result: &Value) -> Divergence {
+    let reason = format!(
+        "{summary}: a computed column over {table}, whose rows the capture read only in part"
+    );
+    if !answer::answerable_read(&seeded.call) {
+        return Divergence::text(reason);
+    }
+    let unread = Some((Unread::Result(result.clone()), None));
+    Divergence::at(reason, &seeded.operation_id, &seeded.call, unread)
 }
 
 /// Why seeded replay cannot prove a read that the capture holds, and what to change (decision 183).
