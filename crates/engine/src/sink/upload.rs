@@ -95,11 +95,9 @@ impl Uploader {
         fault: bool,
         seal: Option<Seal>,
     ) -> Uploader {
-        let shared = Arc::new(Shared {
-            spool: Spool::new(spool),
-            seal,
-            ..Shared::default()
-        });
+        let mut shared = Shared::default();
+        (shared.spool, shared.seal) = (Spool::new(spool), seal);
+        let shared = Arc::new(shared);
         let worker = Arc::clone(&shared);
         let work = move || run(&worker, &store, retry, fault);
         let thread = std::thread::Builder::new().name("reproit-upload".into());
@@ -228,11 +226,8 @@ impl Shared {
 
     /// While writing is stopped, the capture is dropped without a write.
     fn spool_item(&self, (key, bytes): &Item) -> bool {
-        let (stored, evicted) = if self.disk.stopped() {
-            (Ok(false), 0)
-        } else {
-            self.spool.write(key, bytes)
-        };
+        let written = (!self.disk.stopped()).then(|| self.spool.write(key, bytes));
+        let (stored, evicted) = written.unwrap_or((Ok(false), 0));
         let full = evicted > 0 || matches!(stored, Ok(false)) && !self.disk.stopped();
         if full && !self.spool_full.swap(true, Relaxed) {
             let (dir, mib) = (self.spool.dir().display(), SPOOL_BYTES >> 20);
@@ -348,13 +343,10 @@ impl Outage {
         let warn = said.is_none() || said == Some(true) && !kept;
         let shown = if warn { kept } else { said.unwrap_or(kept) };
         self.state = SinkState::Failing(shown);
-        let line = if kept {
-            "reproit: uploads to the sink fail, captures wait in the spool"
-        } else {
-            "reproit: uploads to the sink fail and the spool cannot take captures: \
-             captures are dropped"
-        };
-        warn.then(|| format!("{line}: {error}"))
+        let wait = ", captures wait in the spool";
+        let lost = " and the spool cannot take captures: captures are dropped";
+        let fate = if kept { wait } else { lost };
+        warn.then(|| format!("reproit: uploads to the sink fail{fate}: {error}"))
     }
 
     /// The spool is empty. The outage ends when the sink took a capture

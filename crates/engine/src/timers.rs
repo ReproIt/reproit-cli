@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 
 use reproit_record::OperationId;
 
-/// Pending timers by operation and recorded position.
 pub struct VirtualTimers<T>(BTreeMap<(OperationId, u32), T>);
 
 impl<T> Default for VirtualTimers<T> {

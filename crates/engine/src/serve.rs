@@ -353,22 +353,17 @@ impl ReplayServer {
 
     /// Seeded replay: live state calls run in `order` (`Turns::order`).
     pub fn keep_order(&self, order: Vec<(OperationId, usize)>) {
-        if let Ok(mut kept) = self.shared.order.lock() {
-            kept.calls = order;
-        }
+        _ = (self.shared.order.lock()).map(|mut kept| kept.calls = order);
     }
 
     /// Seeded replay: an operation ended, so its turns are all done.
     pub fn finished(&self, operation: &OperationId) {
-        if let Ok(mut order) = self.shared.order.lock() {
-            order.finished.insert(operation.clone());
-        }
+        _ = (self.shared.order.lock()).map(|mut o| o.finished.insert(operation.clone()));
         self.shared.turned.notify_all();
     }
 
     pub fn seeded_calls(&self) -> SeededCalls {
-        let seeded = self.shared.seeded.lock();
-        seeded.map(|s| s.clone()).unwrap_or_default()
+        (self.shared.seeded.lock()).map_or_else(|_| SeededCalls::default(), |s| s.clone())
     }
 }
 
@@ -406,9 +401,7 @@ fn serve_effects(mut stream: UnixStream, shared: &Shared) {
                 CliMessage::Go
             }
             Ok(Some(SdkMessage::Seeded(call))) => {
-                if let Ok(mut matcher) = shared.matcher.lock() {
-                    matcher.ran_live(&call.operation_id, &call.call);
-                }
+                _ = (shared.matcher.lock()).map(|mut m| m.ran_live(&call.operation_id, &call.call));
                 if let Ok(mut seeded) = shared.seeded.lock() {
                     let room = seeded.calls.len() < SEEDED_ROWS;
                     seeded.overflow |= !room;

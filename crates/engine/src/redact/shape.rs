@@ -61,7 +61,6 @@ fn members(json: &[u8], at: usize) -> Option<Vec<Member<'_>>> {
     }
 }
 
-/// The end (exclusive) of the JSON value that starts at `at`.
 fn value_end(json: &[u8], at: usize) -> Option<usize> {
     match *json.get(at)? {
         b'"' => string_end(json, at),
@@ -70,10 +69,8 @@ fn value_end(json: &[u8], at: usize) -> Option<usize> {
             let mut index = at;
             while let Some(&byte) = json.get(index) {
                 match byte {
-                    b'"' => {
-                        index = string_end(json, index)?;
-                        continue;
-                    }
+                    // `string_end` is after the closing quote: one less for the `+= 1`.
+                    b'"' => index = string_end(json, index)? - 1,
                     b'{' | b'[' => depth += 1,
                     b'}' | b']' => {
                         depth = depth.checked_sub(1)?;

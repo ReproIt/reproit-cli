@@ -123,7 +123,6 @@ pub(super) fn is_hex_bytes(text: &str) -> bool {
         .is_some_and(|hex| hex.len() % 2 == 0 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// One default masking pass over a capture or an outcome.
 struct Pass<'a> {
     redactor: &'a Redactor,
     /// The capture's random forms, which replay needs raw (`Secrets::random`).
@@ -415,14 +414,8 @@ impl<'a> Pass<'a> {
         let Some((method, path)) = name.split_once(' ') else {
             return;
         };
-        let param = |part: &str| !unrouted && part.starts_with([':', '{', '*']);
-        let parts = (path.split_inclusive('/')).map(|part| {
-            if param(part) {
-                part.to_owned()
-            } else {
-                self.parts(part)
-            }
-        });
+        let code = |p: &str| (!unrouted && p.starts_with([':', '{', '*'])).then(|| p.to_owned());
+        let parts = (path.split_inclusive('/')).map(|p| code(p).unwrap_or_else(|| self.parts(p)));
         *name = format!("{method} {}", parts.collect::<String>());
     }
 

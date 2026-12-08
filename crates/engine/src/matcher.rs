@@ -243,8 +243,7 @@ impl Matcher {
     /// The first call past the cut of an operation that is not the crash (306).
     pub fn past_cut(&self) -> Option<(&OperationId, &str)> {
         let other = |(id, _): &&(OperationId, String)| Some(id) != self.failed.as_ref();
-        let past = self.past_cut.iter().find(other);
-        past.map(|(id, at)| (id, at.as_str()))
+        (self.past_cut.iter().find(other)).map(|(id, at)| (id, at.as_str()))
     }
 
     /// Seeded replay ran a call live: in the crash target it uses its

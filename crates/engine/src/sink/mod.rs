@@ -324,11 +324,10 @@ impl RemoteStore {
         let bucket = self.target.0.rsplit('/').next().unwrap_or_default();
         let azure = self.kind == "Azure";
         let word = if azure { "container" } else { "bucket" };
+        let region = status == 301 || code == "AuthorizationHeaderMalformed";
         let hint = match (status, code) {
             (404, _) => return format!(" Create the {word} {bucket}, or fix [sink] url."),
-            (301, _) | (_, "AuthorizationHeaderMalformed") => {
-                "Set [sink] region to the bucket region"
-            }
+            _ if region => "Set [sink] region to the bucket region",
             (401 | 403, _) if s3 && aws => {
                 "For MinIO or another S3-compatible store, set [sink] endpoint"
             }

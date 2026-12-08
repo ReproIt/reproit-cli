@@ -150,7 +150,6 @@ pub fn peak_bytes() -> Option<u64> {
 /// test can make memory pressure on any OS.
 pub const ENV_CGROUP: &str = "REPROIT_MEMORY_CGROUP";
 
-/// A cgroup v2 directory.
 #[derive(Clone, Debug)]
 pub struct Cgroup(pub(crate) PathBuf);
 
@@ -255,19 +254,15 @@ pub fn watch_replay_limit() -> Result<(), String> {
         }
     };
     let thread = std::thread::Builder::new().name("reproit-memory".into());
-    let spawned = thread.spawn(watch).map(drop);
-    spawned.map_err(|e| format!("no memory thread: {e}"))
+    (thread.spawn(watch).map(drop)).map_err(|e| format!("no memory thread: {e}"))
 }
 
 fn replay_limit(text: Option<std::ffi::OsString>) -> Result<Option<u64>, String> {
     let Some(text) = text else { return Ok(None) };
-    match text.to_str().and_then(|text| text.parse::<u64>().ok()) {
-        Some(bytes @ 1..) => Ok(Some(bytes)),
-        _ => Err(format!(
-            "{ENV_REPLAY_LIMIT} is {}, not a number of bytes",
-            text.display()
-        )),
-    }
+    let bytes = text.to_str().and_then(|text| text.parse::<u64>().ok());
+    let shown = text.display();
+    let error = || format!("{ENV_REPLAY_LIMIT} is {shown}, not a number of bytes");
+    bytes.filter(|bytes| *bytes > 0).map(Some).ok_or_else(error)
 }
 
 /// Ends the process as an out-of-memory kill: `SIGKILL`, or on Windows the

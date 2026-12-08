@@ -18,7 +18,6 @@ const MESSAGE_CHARS: usize = 1_000;
 
 #[derive(Default)]
 pub(super) struct Secrets {
-    /// Replaced everywhere in the capture.
     pub(super) everywhere: BTreeSet<String>,
     /// Environment values. They are replaced only inside dependency calls
     /// and results, because a short value such as a bucket name can also be a
@@ -216,9 +215,7 @@ pub(super) fn call_parts(call: &mut Call, each: &mut dyn FnMut(Part)) {
         Call::Database { sql, .. } => each(Part::Sql(sql)),
         _ => {}
     }
-    for param in call.params_mut().into_iter().flatten() {
-        each(Part::Json(param));
-    }
+    (call.params_mut().into_iter().flatten()).for_each(|param| each(Part::Json(param)));
 }
 
 /// Replaces each secret outside the masks in `text`, also the masks that an

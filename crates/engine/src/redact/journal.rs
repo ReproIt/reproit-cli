@@ -65,13 +65,10 @@ impl Redactor {
         let Some(journaled) = masks.peek().and_then(|_| self.journaled.read().ok()) else {
             return Vec::new();
         };
-        let mut found = Vec::new();
-        for mask in masks {
-            if journaled.subjects.contains(&mask) && !found.contains(&mask) {
-                found.push(mask);
-            }
-        }
-        found
+        let mut seen = HashSet::new();
+        let new =
+            |mask: &[u8; SUBJECT_BYTES]| journaled.subjects.contains(mask) && seen.insert(*mask);
+        masks.filter(new).collect()
     }
 
     fn rewrite(&self, json: &[u8], mut secrets: Secrets) -> Option<Vec<u8>> {
@@ -168,17 +165,13 @@ impl Journaled {
             let escaped = json_text(&json_text(name));
             patterns.insert(escaped[1..escaped.len() - 1].to_owned(), Found::Name);
             // A column in SQL text names a positional parameter.
-            for prefix in ["", " ", "(", ","] {
-                patterns.insert(format!("{prefix}{name}"), Found::Column);
-            }
-            for prefix in ['?', '&'] {
-                patterns.insert(format!("{prefix}{name}="), Found::Name);
-            }
+            let columns = ["", " ", "(", ","].map(|p| (format!("{p}{name}"), Found::Column));
+            let queries = ['?', '&'].map(|prefix| (format!("{prefix}{name}="), Found::Name));
+            (columns.into_iter().chain(queries)).for_each(|(p, found)| patterns.insert(p, found));
         }
         let headers = rules.headers.iter().map(String::as_str);
-        for name in SECRET_HEADERS.iter().copied().chain(headers) {
-            patterns.insert(json_text(name), Found::Header);
-        }
+        let headers = SECRET_HEADERS.iter().copied().chain(headers);
+        headers.for_each(|name| patterns.insert(json_text(name), Found::Header));
         // Each word with `_`, `-`, `.`, or nothing between its parts, as
         // `is_secret_name` reads it. `session` and `sid` alone are secret only
         // as a whole name, so `session:<id>` cache keys do not make every
@@ -422,9 +415,8 @@ impl Journaled {
             self.secrets.remove(&old);
             patterns_of(&old).for_each(|p| self.patterns.remove(&p));
         }
-        for pattern in patterns_of(text) {
-            (self.patterns).insert(pattern, Found::Secret(text.to_owned()));
-        }
+        let secret = |pattern| (pattern, Found::Secret(text.to_owned()));
+        (patterns_of(text).map(secret)).for_each(|(p, found)| self.patterns.insert(p, found));
         self.order.push_back((text.to_owned(), from_env));
         let mask = mask();
         (self.secrets).insert(text.to_owned(), Known { env_only, mask });

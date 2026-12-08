@@ -71,9 +71,7 @@ pub fn read_mask(recorded: &Value, live: &Value, masker: Option<&Redactor>) -> M
 /// (decision 180). `None` when no place matched.
 pub fn with_recorded_masks(recorded: &Value, live: &Value) -> Option<Value> {
     // A recording with no mask costs one scan and no copy.
-    if !holds_mask(recorded, 0) {
-        return None;
-    }
+    holds_mask(recorded, 0).then_some(())?;
     let mut taken = false;
     let adopted = adopt(recorded, live, 0, &mut taken);
     taken.then_some(adopted)
@@ -110,8 +108,7 @@ pub fn masked_free_text_matches(
             Some(_) => rest.find(after).map(|end| &rest[..end]),
         };
         let mask = Value::String(recorded[span.clone()].to_owned());
-        let quoted = |v: &str| v.contains(['\'', '"', '`']);
-        let hidden = |v: &str| !is_plain(v) && !quoted(v);
+        let hidden = |v: &str| !is_plain(v) && !v.contains(['\'', '"', '`']);
         let read = |v: &str| hidden(v) && matches_mask(&mask, &Value::from(v), masker);
         let Some(value) = value.filter(|v| is_masked(v) || read(v)) else {
             return false;
@@ -121,7 +118,6 @@ pub fn masked_free_text_matches(
     true
 }
 
-/// True when a string within `MASK_DEPTH` levels holds `redacted`.
 fn holds_mask(value: &Value, depth: usize) -> bool {
     match value {
         Value::String(text) => text.contains("redacted"),
@@ -140,10 +136,8 @@ fn adopt(recorded: &Value, live: &Value, depth: usize, taken: &mut bool) -> Valu
         *taken = true;
         return recorded.clone();
     }
-    if depth >= MASK_DEPTH {
-        return live.clone();
-    }
     match (recorded, live) {
+        _ if depth >= MASK_DEPTH => live.clone(),
         (Value::Object(masks), Value::Object(values)) => {
             let each = values.iter().map(|(key, value)| {
                 let adopted = (masks.get(key)).map(|mask| adopt(mask, value, depth + 1, taken));

@@ -126,7 +126,6 @@ pub(super) fn http_url(name: &str, value: &str) -> Result<String, String> {
     url.ok_or_else(|| format!("{name} is not an http:// or https:// URL"))
 }
 
-/// The URL in the variable `name`, or else `default`.
 pub(super) fn env_url(env: &Env, name: &str, default: &str) -> Result<String, String> {
     http_url(name, env(name).as_deref().unwrap_or(default))
 }
@@ -162,8 +161,7 @@ pub(super) fn endpoint(
 pub(super) fn read_small(path: &str) -> Result<String, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("cannot open {path}: {e}"))?;
     let (mut file, mut text) = (file.take(CREDENTIAL_BYTES as u64 + 1), String::new());
-    file.read_to_string(&mut text)
-        .map_err(|e| format!("cannot read {path}: {e}"))?;
+    (file.read_to_string(&mut text)).map_err(|e| format!("cannot read {path}: {e}"))?;
     let fits = (text.len() <= CREDENTIAL_BYTES).then_some(text);
     fits.ok_or_else(|| format!("{path} is larger than {CREDENTIAL_BYTES} bytes"))
 }
@@ -249,8 +247,6 @@ pub(super) fn xml_values(xml: &str, tag: &str) -> Vec<String> {
     values.map(unescape).collect()
 }
 
-/// Percent-encodes all bytes except the unreserved ones, and `/` when
-/// `keep_slash` is true.
 pub(super) fn encode(text: &str, keep_slash: bool) -> String {
     let keep = |b: u8| b.is_ascii_alphanumeric() || b"-_.~".contains(&b) || keep_slash && b == b'/';
     let (kept, escaped) = (|b| char::from(b).to_string(), |b| format!("%{b:02X}"));
@@ -258,7 +254,6 @@ pub(super) fn encode(text: &str, keep_slash: bool) -> String {
     text.bytes().map(byte).collect()
 }
 
-/// `&name=value` with the value percent-encoded, or nothing without a value.
 pub(super) fn param(name: &str, value: Option<&str>) -> String {
     let encoded = value.map(|value| format!("&{name}={}", encode(value, false)));
     encoded.unwrap_or_default()

@@ -84,7 +84,6 @@ impl Paths {
         }
     }
 
-    /// True when `column` is one of the names.
     fn names(&self, column: &str) -> bool {
         self.names.iter().any(|n| n.eq_ignore_ascii_case(column))
     }
@@ -133,11 +132,8 @@ impl Redactor {
     /// `masked_text` for each string in `value`. A number stays, because in
     /// output it is a time or a count, and record already masked cards.
     pub fn mask_output(&self, value: &mut Value) {
-        each_leaf(value, &mut |leaf| {
-            if leaf.is_string() {
-                self.mask_pii(leaf);
-            }
-        });
+        let mut mask = |leaf: &mut Value| _ = leaf.is_string().then(|| self.mask_pii(leaf));
+        each_leaf(value, &mut mask);
     }
 
     /// The input digest of a crypto call over JSON (JWT claims), taken after
@@ -154,9 +150,7 @@ impl Redactor {
                 *found = Value::String("redacted".into());
             }
         };
-        for path in &self.fields.any_depth {
-            path.visit_mut(&mut value, &mut hide);
-        }
+        (self.fields.any_depth.iter()).for_each(|path| path.visit_mut(&mut value, &mut hide));
         secret_strings(&mut value, None, false, &mut |_, found| hide(found));
         if let Ok(journaled) = self.journaled.read() {
             journaled.mask_known(&mut value);
@@ -164,21 +158,16 @@ impl Redactor {
         self.mask_pii(&mut value);
         // Record holds a value where replay holds its default mask (decision
         // 244), so each string that is not plain counts as one word.
-        each_leaf(&mut value, &mut |leaf| {
-            if leaf.as_str().is_some_and(|text| !is_plain(text)) {
-                hide(leaf);
-            }
-        });
+        let word = |leaf: &Value| leaf.as_str().is_some_and(|text| !is_plain(text));
+        each_leaf(&mut value, &mut |leaf| _ = word(leaf).then(|| hide(leaf)));
         digest(to_canonical(&value).unwrap_or_default().as_bytes())
     }
 
     /// Returns the capture with every secret masked.
     pub fn redact(&self, mut capture: Capture) -> Capture {
         let random = random_forms(&capture);
-        let mut secrets = Secrets {
-            random: random.clone(),
-            ..Secrets::default()
-        };
+        let mut secrets = Secrets::default();
+        secrets.random.clone_from(&random);
         for operation in capture.operations_mut() {
             self.mask_input(&mut operation.input, &mut secrets);
             let outcome = &mut operation.outcome;
@@ -211,10 +200,8 @@ impl Redactor {
         mut outcome: Outcome,
         random: &BTreeSet<String>,
     ) -> (Outcome, BTreeSet<String>) {
-        let mut secrets = Secrets {
-            random: random.clone(),
-            ..Secrets::default()
-        };
+        let mut secrets = Secrets::default();
+        secrets.random.clone_from(random);
         self.mask_parts(&mut outcome.headers, &mut outcome.body, &mut secrets);
         self.pii_outcome(&mut outcome, &mut secrets);
         let subjects = std::mem::take(&mut secrets.subjects);
@@ -265,9 +252,8 @@ impl Redactor {
                         self.mask_params(*system, sql, params, secrets);
                     }
                 }
-                for param in call.params_mut().into_iter().flatten() {
-                    self.mask_json_texts(param, secrets);
-                }
+                let params = call.params_mut().into_iter().flatten();
+                params.for_each(|param| self.mask_json_texts(param, secrets));
                 if let Some(output) = result.pointer_mut("/ok/output").filter(|_| signed) {
                     self.mask_value(output, secrets);
                 }
@@ -324,9 +310,7 @@ impl Redactor {
         secret_strings(param, None, false, &mut named);
         let mut leaves =
             |found: &mut Value| each_leaf(found, &mut |l| self.mask_subject(l, secrets));
-        for path in &self.fields.any_depth {
-            path.visit_mut(param, &mut leaves);
-        }
+        (self.fields.any_depth.iter()).for_each(|path| path.visit_mut(param, &mut leaves));
     }
 
     fn mask_env_result(&self, name: &str, result: &mut Value, secrets: &mut Secrets) {
@@ -468,7 +452,6 @@ impl Redactor {
         masked
     }
 
-    /// Masks a value under the secret or person name `name`.
     fn mask_named(&self, name: &str, value: &mut Value, secrets: &mut Secrets) {
         if is_person_field(name) || is_bare_name(name) {
             self.mask_subject(value, secrets);
@@ -620,7 +603,6 @@ fn secret_strings(
     }
 }
 
-/// Calls `f` with each string and number in `value`.
 fn each_leaf(value: &mut Value, f: &mut dyn FnMut(&mut Value)) {
     match value {
         Value::Array(items) => items.iter_mut().for_each(|item| each_leaf(item, f)),
@@ -630,7 +612,6 @@ fn each_leaf(value: &mut Value, f: &mut dyn FnMut(&mut Value)) {
     }
 }
 
-/// Calls `f` with each string in `value`.
 fn each_text(value: &mut Value, f: &mut dyn FnMut(&mut String)) {
     each_leaf(value, &mut |leaf| {
         if let Value::String(text) = leaf {
