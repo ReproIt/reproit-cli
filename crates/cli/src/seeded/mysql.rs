@@ -7,10 +7,9 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 
+use super::stores::{LocalSql, SqlServer, log_file};
+use super::{Address, CliError, Servers, argv, output};
 use reproit_record::System;
-use tempfile::TempDir;
-
-use super::{Address, CliError, Servers, argv, local_redis, log_file, output};
 
 /// The image of the seeded MySQL. 8.4 is the long-term release.
 const IMAGE: &str = "mysql:8.4";
@@ -62,7 +61,7 @@ fn lines(
 /// that `[seeded] migrate` wrote.
 pub(super) fn create(servers: &Servers, database: &str, template: &str) -> Result<(), CliError> {
     // `mysqldump` sits next to `mysql` and takes the same connection options.
-    let mut line = servers.sql_command.clone();
+    let mut line = servers.sql_server()?.command.clone();
     let at = line.iter().position(|a| a == "--no-defaults").unwrap_or(1);
     line[at - 1] = Path::new(&line[at - 1]).with_file_name("mysqldump").into();
     line.truncate(
@@ -92,14 +91,13 @@ pub(super) fn url(address: &Address, database: &str) -> String {
     }
 }
 
-/// MySQL and Redis from the `[seeded]` binaries, on Unix sockets only.
-pub(super) fn local(bin: &Path, redis_server: &Path, dir: TempDir) -> Result<Servers, CliError> {
+/// MySQL from the `[seeded] mysql` binaries in `path`, on a Unix socket only.
+pub(super) fn local_commands(bin: &Path, path: &Path) -> Result<LocalSql, CliError> {
     let programs = ["mysqld", "mysql", "mysqldump", "mysqladmin"];
     if let Some(program) = programs.into_iter().find(|p| !bin.join(p).is_file()) {
         let reason = format!("[seeded] mysql has no {program} in {}", bin.display());
         return Err(CliError::Replay(reason));
     }
-    let path = dir.path().to_owned();
     let (data, socket) = (path.join("data"), path.join("mysqld.sock"));
     let option = |name: &str, value: &Path| {
         let mut option = OsString::from(format!("--{name}="));
@@ -117,7 +115,6 @@ pub(super) fn local(bin: &Path, redis_server: &Path, dir: TempDir) -> Result<Ser
         "",
         "mysqld --initialize",
     )?;
-    let (mut redis, redis_address, redis_command) = local_redis(redis_server, &path)?;
     let mut server = Command::new(bin.join("mysqld"));
     server
         .args(["--no-defaults", "--skip-networking"])
@@ -127,28 +124,18 @@ pub(super) fn local(bin: &Path, redis_server: &Path, dir: TempDir) -> Result<Ser
         .arg(option("socket", &socket));
     server
         .arg(option("pid-file", &path.join("mysqld.pid")))
-        .arg(option("tmpdir", &path));
-    let (out, err) = (log_file(&path, "mysql.log")?, log_file(&path, "mysql.err")?);
-    let server = server.stdout(out).stderr(err).spawn();
-    let mut processes = vec![server.map_err(|e| CliError::Replay(format!("mysqld: {e}")))?];
-    let redis = redis.spawn().map(|redis| processes.push(redis));
+        .arg(option("tmpdir", path));
+    let (out, err) = (log_file(path, "mysql.log")?, log_file(path, "mysql.err")?);
+    server.stdout(out).stderr(err);
     let program = |name: &str| bin.join(name).into_os_string();
-    let [sql_command, admin] = lines(&[], &program, Some(&option("socket", &socket)));
-    let mut stop_command = Command::new(&admin[0]);
-    stop_command.args(&admin[1..]);
-    let servers = Servers {
+    let [command, admin] = lines(&[], &program, Some(&option("socket", &socket)));
+    let mut stop = Command::new(&admin[0]);
+    stop.args(&admin[1..]);
+    let sql = SqlServer {
         system: System::Mysql,
-        database: Address::Unix(socket),
-        redis: redis_address,
-        sql_command,
-        redis_command,
-        logs_command: None,
-        stop_command,
-        processes,
-        mongodb: None,
-        _dir: dir,
+        address: Address::Unix(socket),
+        command,
+        logs: None,
     };
-    // A Redis error drops `servers`, which stops MySQL.
-    redis.map_err(|e| CliError::Replay(format!("redis-server: {e}")))?;
-    Ok(servers)
+    Ok(((server, sql), stop))
 }

@@ -48,26 +48,36 @@ enum Runtime {
     Replay(ReplayClient),
 }
 
-/// The servers of a seeded replay, from the CLI.
+/// The servers of a seeded replay, from the CLI. The CLI starts only the
+/// stores that the capture used, so each part is optional.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Seeded {
-    /// The seeded SQL server: Postgres at the directory of its socket
-    /// `.s.PGSQL.5432`, or MySQL at its socket (decision 227).
-    pub(crate) sql: (System, PathBuf),
+    /// The seeded SQL server and its database, when the capture used SQL.
+    pub(crate) sql: Option<SeededSql>,
+    /// The seeded Redis socket, when the capture used Redis.
+    pub(crate) redis_socket: Option<PathBuf>,
+}
+
+/// The seeded SQL server: Postgres at the directory of its socket
+/// `.s.PGSQL.5432`, or MySQL at its socket (decision 227).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SeededSql {
+    pub(crate) system: System,
+    pub(crate) path: PathBuf,
     pub(crate) database: String,
-    pub(crate) redis_socket: PathBuf,
 }
 
 impl Seeded {
-    /// One SQL server, the database, and Redis, or none. A partial set is a
-    /// CLI fault, and replay fails closed on it.
+    /// The seeded stores, or none. A SQL server needs its database, and the
+    /// database needs a SQL server. A partial SQL part is a CLI fault, and
+    /// replay fails closed on it.
     fn from_values(
         [postgres, mysql]: [Option<String>; 2],
         database: Option<String>,
         redis: Option<String>,
     ) -> Result<Option<Seeded>, String> {
         let given = |value: Option<String>| value.filter(|v| !v.is_empty());
-        let sql = match (given(postgres), given(mysql)) {
+        let server = match (given(postgres), given(mysql)) {
             (Some(dir), None) => Some((System::Postgres, PathBuf::from(dir))),
             (None, Some(socket)) => Some((System::Mysql, PathBuf::from(socket))),
             (None, None) => None,
@@ -77,18 +87,25 @@ impl Seeded {
                 return Err(format!("{both}, not both"));
             }
         };
-        match (sql, given(database), given(redis)) {
-            (None, None, None) => Ok(None),
-            (Some(sql), Some(database), Some(redis)) => Ok(Some(Seeded {
-                sql,
+        let sql = match (server, given(database)) {
+            (Some((system, path)), Some(database)) => Some(SeededSql {
+                system,
+                path,
                 database,
-                redis_socket: PathBuf::from(redis),
-            })),
-            _ => Err(format!(
-                "seeded replay needs {ENV_SEEDED_POSTGRES} or {ENV_SEEDED_MYSQL}, \
-                 {ENV_SEEDED_DATABASE}, and {ENV_SEEDED_REDIS} together"
-            )),
+            }),
+            (None, None) => None,
+            _ => {
+                return Err(format!(
+                    "seeded replay needs {ENV_SEEDED_POSTGRES} or {ENV_SEEDED_MYSQL} \
+                     together with {ENV_SEEDED_DATABASE}"
+                ));
+            }
+        };
+        let redis_socket = given(redis).map(PathBuf::from);
+        if sql.is_none() && redis_socket.is_none() {
+            return Ok(None);
         }
+        Ok(Some(Seeded { sql, redis_socket }))
     }
 }
 
@@ -318,10 +335,13 @@ pub(crate) fn seeded() -> Option<&'static Seeded> {
 
 /// True when a call runs live in this replay: a call of a system with a seed
 /// part in a seeded replay. Every other call still comes from the recording,
-/// also a call of the SQL system that the CLI did not seed.
+/// also a call of a SQL system or of Redis that the CLI did not seed.
 fn runs_live(seeded: Option<&Seeded>, call: &Call) -> bool {
     let served = |seeded: &Seeded| match call.statement() {
-        Some((system @ (System::Postgres | System::Mysql), ..)) => system == seeded.sql.0,
+        Some((system @ (System::Postgres | System::Mysql), ..)) => {
+            seeded.sql.as_ref().is_some_and(|sql| sql.system == system)
+        }
+        Some((System::Redis, ..)) => seeded.redis_socket.is_some(),
         _ => true,
     };
     seeded.is_some_and(|seeded| call.runs_seeded() && served(seeded))
@@ -766,8 +786,16 @@ fn frame(file: &str, line: u32) -> String {
 mod tests {
     use super::*;
 
+    fn sql(system: System, path: &str) -> SeededSql {
+        SeededSql {
+            system,
+            path: PathBuf::from(path),
+            database: "app".into(),
+        }
+    }
+
     #[test]
-    fn seeded_needs_one_sql_server_the_database_and_redis() {
+    fn seeded_takes_each_store_that_the_capture_used() {
         let none = || [None, None];
         let pg = || [Some("/r/pg".to_owned()), None];
         let (app, redis) = (
@@ -780,20 +808,43 @@ mod tests {
             Seeded::from_values(empty, None, Some(String::new())),
             Ok(None)
         );
-        let expected = |system, path: &str| Seeded {
-            sql: (system, PathBuf::from(path)),
-            database: "app".into(),
-            redis_socket: PathBuf::from("/r/redis.sock"),
-        };
+        let redis_socket = Some(PathBuf::from("/r/redis.sock"));
         let postgres = Seeded::from_values(pg(), app(), redis());
-        assert_eq!(postgres, Ok(Some(expected(System::Postgres, "/r/pg"))));
+        let expected = Seeded {
+            sql: Some(sql(System::Postgres, "/r/pg")),
+            redis_socket: redis_socket.clone(),
+        };
+        assert_eq!(postgres, Ok(Some(expected)));
         let mysql = Seeded::from_values([None, Some("/r/mysql.sock".into())], app(), redis());
-        assert_eq!(mysql, Ok(Some(expected(System::Mysql, "/r/mysql.sock"))));
+        let expected = Seeded {
+            sql: Some(sql(System::Mysql, "/r/mysql.sock")),
+            redis_socket: redis_socket.clone(),
+        };
+        assert_eq!(mysql, Ok(Some(expected)));
         let both = [Some("/r/pg".into()), Some("/r/mysql.sock".into())];
         assert!(Seeded::from_values(both, app(), redis()).is_err());
-        assert!(Seeded::from_values(pg(), app(), None).is_err());
-        assert!(Seeded::from_values(none(), None, redis()).is_err());
+        // A SQL server needs its database, and the database needs a server.
+        assert!(Seeded::from_values(pg(), None, redis()).is_err());
         assert!(Seeded::from_values(none(), app(), redis()).is_err());
+        assert!(Seeded::from_values(none(), app(), None).is_err());
+    }
+
+    #[test]
+    fn a_capture_with_only_redis_or_only_sql_is_seeded() {
+        let redis = Some("/r/redis.sock".to_owned());
+        let only_redis = Seeded::from_values([None, None], None, redis);
+        let expected = Seeded {
+            sql: None,
+            redis_socket: Some(PathBuf::from("/r/redis.sock")),
+        };
+        assert_eq!(only_redis, Ok(Some(expected)));
+        let pg = [Some("/r/pg".to_owned()), None];
+        let only_postgres = Seeded::from_values(pg, Some("app".into()), None);
+        let expected = Seeded {
+            sql: Some(sql(System::Postgres, "/r/pg")),
+            redis_socket: None,
+        };
+        assert_eq!(only_postgres, Ok(Some(expected)));
     }
 
     #[test]
@@ -809,9 +860,8 @@ mod tests {
         };
         let env = Call::Env { name: "X".into() };
         let seeded = |system| Seeded {
-            sql: (system, PathBuf::from("/r/s")),
-            database: "app".into(),
-            redis_socket: PathBuf::from("/r/redis.sock"),
+            sql: Some(sql(system, "/r/s")),
+            redis_socket: Some(PathBuf::from("/r/redis.sock")),
         };
         let postgres = Some(seeded(System::Postgres));
         assert!(runs_live(postgres.as_ref(), &database));
@@ -823,5 +873,30 @@ mod tests {
         let mysql = Some(seeded(System::Mysql));
         assert!(!runs_live(mysql.as_ref(), &database));
         assert!(runs_live(mysql.as_ref(), &cache));
+    }
+
+    #[test]
+    fn a_call_of_a_store_that_was_not_seeded_comes_from_the_recording() {
+        let database = Call::Database {
+            system: System::Postgres,
+            sql: "SELECT 1".into(),
+            params: Vec::new(),
+        };
+        let cache = Call::Cache {
+            command: "GET".into(),
+            args: vec![json!("k")],
+        };
+        let only_postgres = Seeded {
+            sql: Some(sql(System::Postgres, "/r/pg")),
+            redis_socket: None,
+        };
+        assert!(runs_live(Some(&only_postgres), &database));
+        assert!(!runs_live(Some(&only_postgres), &cache));
+        let only_redis = Seeded {
+            sql: None,
+            redis_socket: Some(PathBuf::from("/r/redis.sock")),
+        };
+        assert!(!runs_live(Some(&only_redis), &database));
+        assert!(runs_live(Some(&only_redis), &cache));
     }
 }

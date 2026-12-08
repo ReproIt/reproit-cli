@@ -24,7 +24,7 @@ use sqlx::{Executor as _, Postgres, Row};
 use super::sqlx::{
     Connection, Driver, Error, Param, PoolOptions, Query, QueryArguments, Run, Target, error_json,
 };
-use crate::mode::{self, Seeded};
+use crate::mode::{self, SeededSql};
 
 #[cfg(test)]
 use super::sqlx::{query, raw_sql};
@@ -73,7 +73,7 @@ impl PgPoolOptions {
         let live = || async {
             // In a seeded replay the app's URL is a mask: the pool goes to the
             // seeded server whatever it says.
-            let connected = match mode::seeded() {
+            let connected = match mode::seeded().and_then(|seeded| seeded.sql.as_ref()) {
                 Some(seeded) => options.connect_with(seeded_options(seeded)).await,
                 None => options.connect(url).await,
             };
@@ -87,9 +87,9 @@ impl PgPoolOptions {
 
 /// `postgres://reproit@localhost:5432/<database>?host=<dir>`, built from
 /// parts so a path with spaces needs no escaping.
-fn seeded_options(seeded: &Seeded) -> PgConnectOptions {
+fn seeded_options(seeded: &SeededSql) -> PgConnectOptions {
     PgConnectOptions::new_without_pgpass()
-        .socket(&seeded.sql.1)
+        .socket(&seeded.path)
         .port(5432)
         .username("reproit")
         .database(&seeded.database)

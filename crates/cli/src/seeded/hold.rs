@@ -99,9 +99,10 @@ impl Servers {
     /// A session that runs `script` and keeps its locks until it is killed,
     /// once the server has granted them.
     fn hold(&self, database: &str, script: &str) -> Result<Child, CliError> {
-        let mut command = Command::new(&self.sql_command[0]);
-        command.args(&self.sql_command[1..]);
-        let held = if self.system == System::Mysql {
+        let sql = self.sql_server()?;
+        let mut command = Command::new(&sql.command[0]);
+        command.args(&sql.command[1..]);
+        let held = if sql.system == System::Mysql {
             command.arg(database);
             MYSQL_HELD
         } else {

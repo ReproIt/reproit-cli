@@ -917,8 +917,10 @@ fn a_check_that_cannot_run_does_not_stop_the_others() {
     assert!(shown_text.contains("FAIL diverged"), "{shown_text}");
     let error = "FAIL error";
     assert!(shown_text.contains(error), "{shown_text}");
-    let needs = "seeded replay needs Docker or Podman, or local Postgres and Redis binaries: \
-                 set REPROIT_SEEDED_POSTGRES_BIN and REPROIT_SEEDED_REDIS_SERVER";
+    // The fix makes the first Postgres call, so seeded replay starts Postgres
+    // only, and the error names only Postgres (decision 320).
+    let needs = "seeded replay needs Docker or Podman, or local Postgres binaries: \
+                 set REPROIT_SEEDED_POSTGRES_BIN on this machine";
     assert!(shown_text.contains(needs), "{shown_text}");
     let summary = "2 checked, 1 failed, 1 could not run";
     assert!(shown_text.contains(summary), "{shown_text}");

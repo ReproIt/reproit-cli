@@ -27,17 +27,7 @@ const CACHE_WRITES: &[&str] = &[
     "ZINCRBY", "XADD", "MSET", "PUBLISH", "EVAL", "EVALSHA",
 ];
 /// Redis commands that wait for state, such as an item in an empty list.
-const CACHE_BLOCKING: &[&str] = &[
-    "BLPOP",
-    "BRPOP",
-    "BLMOVE",
-    "BRPOPLPUSH",
-    "BLMPOP",
-    "BZPOPMIN",
-    "BZPOPMAX",
-    "BZMPOP",
-    "WAIT",
-];
+const CACHE_BLOCKING: &str = "BLPOP BRPOP BLMOVE BRPOPLPUSH BLMPOP BZPOPMIN BZPOPMAX BZMPOP WAIT";
 /// MongoDB commands that read without a collection lock, so only a global
 /// lock holds them, and commands that write.
 const MONGODB_READS: &[&str] = &["find", "aggregate", "count", "distinct", "getMore"];
@@ -133,7 +123,7 @@ fn redis_hold(calls: &[(&str, &[Value])], hold_ms: u64) -> Option<String> {
     let blocks = |(c, args): &&(&str, &[Value])| {
         let streams = ["XREAD", "XREADGROUP"].contains(&upper(c).as_str());
         let block = |a: &Value| a.as_str().is_some_and(|a| a.eq_ignore_ascii_case("BLOCK"));
-        CACHE_BLOCKING.contains(&upper(c).as_str()) || (streams && args.iter().any(block))
+        CACHE_BLOCKING.split(' ').any(|b| b == upper(c)) || (streams && args.iter().any(block))
     };
     let held: Vec<_> = calls.iter().filter(|call| !blocks(call)).collect();
     let writes = |call: &&(&str, &[Value])| CACHE_WRITES.contains(&upper(call.0).as_str());

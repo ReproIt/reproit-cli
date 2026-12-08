@@ -62,21 +62,25 @@ let nextHttp = 0;
 /** Why every capture is incomplete: a hooked library that drifted. */
 let drifted: string | null = null;
 
-/** Seeded replay (decision 94): the sockets of the seeded SQL server and
- * Redis. They are read once at startup, because in replay the env hook
- * answers every later read from the recording. The SQL server is Postgres,
- * at the directory of its socket, or MySQL, at its socket (decision 227). */
-export interface Seeded {
+/** Seeded replay (decision 94): the seeded SQL server. It is Postgres, at
+ * the directory of its socket, or MySQL, at its socket (decision 227). */
+export interface SeededSql {
   sqlSystem: "postgres" | "mysql";
   sqlPath: string;
   database: string;
-  redisPath: string;
+}
+
+/** The seeded stores, read once at startup, because in replay the env hook
+ * answers every later read from the recording. The CLI starts only the
+ * stores that the capture used, so each part can be null. MongoDB has its
+ * relay socket (decision 228). */
+export interface Seeded {
+  sql: SeededSql | null;
+  redisPath: string | null;
+  mongodbPath: string | null;
 }
 
 let seededTargets: Seeded | null = null;
-/** Seeded replay of MongoDB (decision 228): the relay socket. The CLI sets
- * it apart from the others, only for a capture that holds a MongoDB call. */
-let seededMongodbSocket: string | null = null;
 
 /** The span clock (decision 93): microseconds on a monotonic clock from SDK
  * start. */
@@ -127,7 +131,6 @@ export function init(revision: string): Mode {
   }
   mode = native.init(revision, SDK_VERSION) as Mode;
   seededTargets = mode === "replay" ? seededFromEnv() : null;
-  seededMongodbSocket = mode === "replay" ? process.env.REPROIT_SEEDED_MONGODB || null : null;
   startup = newContext("startup", "startup");
   if (mode === "record") {
     guarded(() => (journalWriter = openJournal()));
@@ -143,39 +146,49 @@ export function init(revision: string): Mode {
   return mode;
 }
 
-/** The seeded servers from the CLI: one SQL server, the database, and Redis. */
+/** The seeded stores from the CLI, or null when it seeded none. A SQL server
+ * needs its database. A partial or double SQL part is a CLI fault, so then
+ * nothing is seeded and every call comes from the recording. */
 export function seededFromEnv(env: NodeJS.ProcessEnv = process.env): Seeded | null {
   const { REPROIT_SEEDED_POSTGRES: postgres, REPROIT_SEEDED_MYSQL: mysql } = env;
-  const database = env.REPROIT_SEEDED_DATABASE;
-  const redisPath = env.REPROIT_SEEDED_REDIS;
-  if (!database || !redisPath || Boolean(postgres) === Boolean(mysql)) return null;
-  return postgres
-    ? { sqlSystem: "postgres", sqlPath: postgres, database, redisPath }
-    : { sqlSystem: "mysql", sqlPath: mysql as string, database, redisPath };
+  const database = env.REPROIT_SEEDED_DATABASE || null;
+  const redisPath = env.REPROIT_SEEDED_REDIS || null;
+  const mongodbPath = env.REPROIT_SEEDED_MONGODB || null;
+  if (postgres && mysql) return null;
+  const sqlPath = postgres || mysql || null;
+  if (Boolean(sqlPath) !== Boolean(database)) return null;
+  const sql: SeededSql | null = sqlPath && database
+    ? { sqlSystem: postgres ? "postgres" : "mysql", sqlPath, database }
+    : null;
+  if (!sql && !redisPath && !mongodbPath) return null;
+  return { sql, redisPath, mongodbPath };
 }
 
-/** The seeded servers when the CLI seeded the SQL system `system`, else null. */
-export function seededSql(system: Seeded["sqlSystem"]): Seeded | null {
-  return seededTargets?.sqlSystem === system ? seededTargets : null;
+/** The seeded SQL server when the CLI seeded the SQL system `system`, else null. */
+export function seededSql(system: SeededSql["sqlSystem"]): SeededSql | null {
+  return seededTargets?.sql?.sqlSystem === system ? seededTargets.sql : null;
 }
 
-/** True when the seeded servers serve this call. A capture seeds one SQL
- * system, so a call of the other comes from the recording. A capture with no
- * MongoDB call starts no MongoDB, so its calls come from the recording too. */
+/** True when the seeded stores serve this call. A capture seeds one SQL
+ * system, so a call of the other comes from the recording. A call of a store
+ * that the capture did not use comes from the recording too, because the CLI
+ * started no server for it. */
 function served(call: Call): boolean {
   const system = call.kind === "database" ? call.call.system : null;
-  if (system === "mongodb") return seededMongodbSocket !== null;
-  return (system !== "postgres" && system !== "mysql") || system === seededTargets?.sqlSystem;
+  if (system === "mongodb") return Boolean(seededTargets?.mongodbPath);
+  if (system === "postgres" || system === "mysql") return system === seededTargets?.sql?.sqlSystem;
+  if (call.kind === "cache") return Boolean(seededTargets?.redisPath);
+  return true;
 }
 
-/** The seeded servers in seeded replay, else null. */
-export function seeded(): Seeded | null {
-  return seededTargets;
+/** The socket of the seeded Redis in seeded replay, else null. */
+export function seededRedis(): string | null {
+  return seededTargets?.redisPath ?? null;
 }
 
 /** The socket of the seeded MongoDB in seeded replay, else null. */
 export function seededMongodb(): string | null {
-  return seededMongodbSocket;
+  return seededTargets?.mongodbPath ?? null;
 }
 
 /** Record mode: appends one record to the crash journal, at the end of this

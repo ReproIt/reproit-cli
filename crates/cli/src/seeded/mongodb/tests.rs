@@ -38,9 +38,7 @@ fn a_local_mongod_seeds_and_resets() {
         mongodb: Some(bin.into()),
         ..config::Seeded::default()
     };
-    let mut mongo = Mongo::start(&capture(), &seeded, None, false)
-        .unwrap()
-        .unwrap();
+    let mut mongo = Mongo::start(&capture(), &seeded, None, false).unwrap();
     let items = "db.getSiblingDB('shop').items";
     mongo
         .script(&format!(
@@ -59,18 +57,6 @@ fn a_local_mongod_seeds_and_resets() {
     let count = format!("print({items}.countDocuments(), {items}.getIndexes().length);");
     assert_eq!(mongo.script(&count).unwrap().trim(), "0 2");
     assert!(mongo.url().starts_with("mongodb://%2F"), "{}", mongo.url());
-}
-
-#[test]
-fn a_capture_with_no_mongodb_call_starts_no_server() {
-    let mut capture = capture();
-    capture.target.effects.clear();
-    let seeded = config::Seeded::default();
-    assert!(
-        Mongo::start(&capture, &seeded, None, true)
-            .unwrap()
-            .is_none()
-    );
 }
 
 #[test]
@@ -107,7 +93,7 @@ fn a_container_server_starts_on_this_machine() {
         return;
     }
     let mongo = Mongo::start(&capture(), &config::Seeded::default(), None, true);
-    let mongo = mongo.unwrap().unwrap();
+    let mongo = mongo.unwrap();
     mongo.reset().unwrap();
     mongo.seed().unwrap();
     mongo.alive().unwrap();

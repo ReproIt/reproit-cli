@@ -54,7 +54,12 @@ impl Client {
         let opened = match (mode::mode(), mode::seeded()) {
             (mode::Mode::Replay, None) => return Ok(Client { inner: None }),
             (mode::Mode::Replay, Some(seeded)) => {
-                let address = redis::ConnectionAddr::Unix(seeded.redis_socket.clone());
+                // A capture with no Redis call starts no seeded Redis, so its calls
+                // come from the recording.
+                let Some(socket) = &seeded.redis_socket else {
+                    return Ok(Client { inner: None });
+                };
+                let address = redis::ConnectionAddr::Unix(socket.clone());
                 redis::Client::open(address)
             }
             _ => redis::Client::open(url.as_ref()),

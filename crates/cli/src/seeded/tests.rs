@@ -28,6 +28,17 @@ fn capture() -> Capture {
     .unwrap()
 }
 
+/// The stores of most tests here: Postgres and Redis.
+const PG_REDIS: Stores = Stores {
+    sql: Some(System::Postgres),
+    redis: true,
+    mongodb: false,
+};
+
+fn redis_address(servers: &Servers) -> &Address {
+    &servers.redis.as_ref().unwrap().address
+}
+
 fn run(command: &mut Command) -> String {
     let output = command.output().unwrap();
     assert!(
@@ -85,11 +96,15 @@ fn seeds_and_relays(servers: &Servers) {
     let _pg = relay::Relay::start(
         "Postgres",
         &dir.path().join("pg/.s.PGSQL.5432"),
-        &servers.database,
+        &servers.sql.as_ref().unwrap().address,
     )
     .unwrap();
-    let _redis =
-        relay::Relay::start("Redis", &dir.path().join("redis.sock"), &servers.redis).unwrap();
+    let _redis = relay::Relay::start(
+        "Redis",
+        &dir.path().join("redis.sock"),
+        redis_address(servers),
+    )
+    .unwrap();
     if Command::new("psql").arg("--version").output().is_ok() {
         let count = run(Command::new("psql")
             .arg("-h")
@@ -308,13 +323,18 @@ fn a_stopped_server_is_an_outage(servers: &mut Servers) {
     servers.stop();
     let cause = outage(None, servers.alive(), &[]).expect("an outage");
     assert!(cause.contains("postgres"), "{cause}");
-    let fault = connect_through_relay(&servers.database).expect("a fault");
+    let fault = connect_through_relay(&servers.sql.as_ref().unwrap().address).expect("a fault");
     assert!(fault.contains("seeded Postgres"), "{fault}");
 }
 
 #[test]
 fn container_servers_seed_and_relay() {
-    match Servers::start(&config::Seeded::default(), &Recorded::default(), true) {
+    match Servers::start(
+        &config::Seeded::default(),
+        PG_REDIS,
+        &Recorded::default(),
+        true,
+    ) {
         Ok(mut servers) => {
             seeds_and_relays(&servers);
             a_stopped_server_is_an_outage(&mut servers);
@@ -339,7 +359,7 @@ fn a_postgres_directory_needs_pg_ctl() {
         mongodb: None,
         migrate: None,
     };
-    let Err(error) = Servers::start(&seeded, &Recorded::default(), false) else {
+    let Err(error) = Servers::start(&seeded, PG_REDIS, &Recorded::default(), false) else {
         panic!("a directory without pg_ctl must be refused");
     };
     assert!(error.to_string().contains("no pg_ctl"), "{error}");
@@ -361,7 +381,7 @@ fn local_servers_seed_and_relay() {
         mongodb: None,
         migrate: None,
     };
-    let mut servers = Servers::start(&seeded, &Recorded::default(), false).unwrap();
+    let mut servers = Servers::start(&seeded, PG_REDIS, &Recorded::default(), false).unwrap();
     seeds_and_relays(&servers);
     // A clean stop, not a kill, so Postgres frees its shared memory.
     let ended = servers.stop();
@@ -408,7 +428,12 @@ fn machine_paths_take_the_place_of_the_file_and_are_checked() {
 #[test]
 #[ignore = "a child process of another test"]
 fn seeded_servers_until_killed() {
-    let _servers = Servers::start(&config::Seeded::default(), &Recorded::default(), true);
+    let _servers = Servers::start(
+        &config::Seeded::default(),
+        PG_REDIS,
+        &Recorded::default(),
+        true,
+    );
     std::thread::sleep(Duration::from_secs(300));
 }
 
@@ -461,13 +486,14 @@ fn a_killed_run_is_cleaned_up_by_the_next_run() {
         std::thread::sleep(Duration::from_millis(200));
     }
     let normal = |label: &str| {
-        let servers = Servers::start(&config::Seeded::default(), &Recorded::default(), true);
+        let servers = Servers::start(
+            &config::Seeded::default(),
+            PG_REDIS,
+            &Recorded::default(),
+            true,
+        );
         let servers = servers.unwrap();
-        #[expect(
-            clippy::used_underscore_binding,
-            reason = "the folder is kept only to drop it"
-        )]
-        let folder = servers._dir.path().to_owned();
+        let folder = servers.dir().to_owned();
         drop(servers);
         assert!(
             !folder.exists(),
@@ -481,4 +507,109 @@ fn a_killed_run_is_cleaned_up_by_the_next_run() {
     assert_eq!(left(), (2, 1), "the killed run left nothing to clean");
     normal("after the child was killed");
     assert_eq!(left(), (0, 0), "the next run did not clean up");
+}
+
+/// Trial 47: local binaries are needed only for the stores that the capture
+/// used, and the error names only those.
+#[test]
+fn local_mode_needs_only_the_binaries_of_the_stores_used() {
+    let none = config::Seeded::default();
+    let redis_only = Stores {
+        redis: true,
+        ..Stores::default()
+    };
+    let Err(error) = Servers::start(&none, redis_only, &Recorded::default(), false) else {
+        panic!("Redis with no binary must be refused");
+    };
+    let text = error.to_string();
+    assert!(text.contains("local Redis binaries"), "{text}");
+    assert!(text.contains(ENV_REDIS_SERVER), "{text}");
+    assert!(
+        !text.contains("Postgres") && !text.contains(ENV_POSTGRES_BIN),
+        "{text}"
+    );
+    let mysql_only = Stores {
+        sql: Some(System::Mysql),
+        ..Stores::default()
+    };
+    let Err(error) = Servers::start(&none, mysql_only, &Recorded::default(), false) else {
+        panic!("MySQL with no binary must be refused");
+    };
+    let text = error.to_string();
+    assert!(
+        text.contains("local MySQL binaries") && text.contains(ENV_MYSQL_BIN),
+        "{text}"
+    );
+    assert!(!text.contains("Redis"), "{text}");
+    // A Postgres directory without pg_ctl fails on Postgres, not on a missing Redis.
+    let bin = tempfile::tempdir().unwrap();
+    let postgres = config::Seeded {
+        postgres: Some(bin.path().into()),
+        ..config::Seeded::default()
+    };
+    let postgres_only = Stores {
+        sql: Some(System::Postgres),
+        ..Stores::default()
+    };
+    let Err(error) = Servers::start(&postgres, postgres_only, &Recorded::default(), false) else {
+        panic!("an empty Postgres directory must be refused");
+    };
+    assert!(error.to_string().contains("no initdb"), "{error}");
+    // A capture with no SQL or Redis call needs no binary and no container.
+    for stores in [
+        Stores::default(),
+        Stores {
+            mongodb: true,
+            ..Stores::default()
+        },
+    ] {
+        let servers = Servers::start(&none, stores, &Recorded::default(), true).unwrap();
+        assert!(servers.sql.is_none() && servers.redis.is_none());
+        assert!(servers.stop_commands.is_empty());
+        servers.alive().unwrap();
+    }
+}
+
+/// Trial 47: with Docker, each store set starts only its own containers.
+/// The containers end with the servers.
+#[test]
+fn containers_start_only_the_stores_used() {
+    let docker = Command::new("docker").arg("info").output();
+    if !docker.is_ok_and(|out| out.status.success()) {
+        eprintln!("skipped: Docker does not run");
+        return;
+    }
+    let only = |sql, redis| Stores {
+        sql,
+        redis,
+        mongodb: false,
+    };
+    let sets = [
+        (only(Some(System::Postgres), false), "-postgres"),
+        (only(Some(System::Mysql), false), "-mysql"),
+        (only(None, true), "-redis"),
+    ];
+    for (stores, suffix) in sets {
+        let servers = Servers::start(
+            &config::Seeded::default(),
+            stores,
+            &Recorded::default(),
+            true,
+        );
+        let servers = servers.unwrap_or_else(|e| panic!("{suffix}: {e}"));
+        assert_eq!(servers.sql.as_ref().map(|s| s.system), stores.sql);
+        assert_eq!(servers.redis.is_some(), stores.redis);
+        let names: Vec<String> = servers.stop_commands[0]
+            .get_args()
+            .skip(3)
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect();
+        assert!(names.len() == 1 && names[0].ends_with(suffix), "{names:?}");
+        servers.alive().unwrap();
+        drop(servers);
+        let left = run(Command::new("docker")
+            .args(["ps", "-a", "-q", "--filter"])
+            .arg(format!("name={}", names[0])));
+        assert!(left.is_empty(), "{suffix}: the container stayed");
+    }
 }

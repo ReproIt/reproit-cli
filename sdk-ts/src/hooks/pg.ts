@@ -22,7 +22,7 @@ import {
   passThrough,
   poolCallback,
   rethrow,
-  type Seeded,
+  type SeededSql,
   seededSql,
   serverDeadline,
   sessionAfter,
@@ -360,7 +360,7 @@ interface Endpoint {
  * `reproit` with no password and no TLS, whatever the app configured. In
  * replay the app's URL is a mask. pg reads these fields only when it
  * connects, so the client was built with the app's config. */
-function useSeeded(client: Endpoint & { connectionParameters?: Endpoint; connection?: { ssl?: unknown } }, target: Seeded): void {
+function useSeeded(client: Endpoint & { connectionParameters?: Endpoint; connection?: { ssl?: unknown } }, target: SeededSql): void {
   for (const endpoint of [client, client.connectionParameters ?? {}]) {
     endpoint.host = target.sqlPath;
     endpoint.port = 5432;

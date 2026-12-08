@@ -18,7 +18,7 @@ import { fits } from "../drift.ts";
 import type { Call } from "../engine.ts";
 import {
   bindCaller, current, currentMode, driverWork, effect, type Expired, HookError, markIncomplete, passThrough, poolCallback, quietly,
-  type Seeded, seededSql, serverDeadline, sessionAfter, waitForPool,
+  type SeededSql, seededSql, serverDeadline, sessionAfter, waitForPool,
 } from "../mode.ts";
 import { decodeValue, encodeValue, inColumnOrder } from "./pg.ts";
 import { owner } from "./redis.ts";
@@ -287,7 +287,7 @@ function socketToNowhere(config: { prototype: object }): void {
  * with no password and no TLS, whatever the app set, because in replay the
  * app's settings are a mask. mysql2 writes these fields in the config
  * constructor, so the prototype holds them and ignores the writes. */
-function useSeeded(config: { prototype: object }, target: Seeded): void {
+function useSeeded(config: { prototype: object }, target: SeededSql): void {
   const fixed = { socketPath: target.sqlPath, user: "root", password: "", database: target.database, ssl: undefined };
   for (const [name, value] of Object.entries(fixed)) {
     Object.defineProperty(config.prototype, name, { configurable: true, get: () => value, set: () => {} });
