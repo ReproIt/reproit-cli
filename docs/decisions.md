@@ -7802,7 +7802,7 @@ for each.
         when each of its 20 runs passes. A rule over runs, documented.
       - No deviation. The expected failure (decision 269) is in `compare`
         (`pinned_failure`), with no flag in the record.
-    - **Blockers of trials 16 to 28.** Each blocker in the "Blockers"
+    - **Blockers of trials 16 to 30.** Trial 29 is void. Each blocker in the "Blockers"
       section of each report, with the rule that it broke. Trial 20 names
       two failures in one blocker, so they are 20a and 20b.
 
@@ -7835,21 +7835,27 @@ for each.
       | 26d | Memory pressure and crash captures diverged and could not be kept | 1 | 266, 272 |
       | 28a | Seeded replay with a remote Docker daemon (`DOCKER_HOST=ssh://`): the migrate step timed out, as seeded replay assumes local sockets and loopback ports | none | 278 |
       | 28b | The fault probes (sink down, disk full, lock then SIGKILL, out of memory, SDK failure) did not run, so there is no failure safety evidence. Most likely a result of 28a | none | 278 |
+      | 30a | A full disk turned capture off while the app served | none | 290 |
+      | 30b | A memory pressure crash could not be kept: replay of the old code ran without the recorded memory limit and never reached the crash | 1 | 291 |
+      | 30c | A wrong 404 was kept as a success and passed as `same`, with no way to state the expected 200 | 4 | open, rule 4 work |
 
-    - **Groups.** Rule 1: 20a, 22b, 23b, 25a, 26b, and 26d (6). Rule 2:
-      16b, 17a, 19a, 20b, 21c, and 23a (6). Rule 3: 21a (1). Rule 4: 22a
-      and 24b (2). None: 16a, 17b, 18a, 18b, 18c, 19b, 21b, 24a, 26a, 26c,
-      28a, and 28b (12). 28a is an assumption about the environment, and
-      28b most likely follows from it. Of the other ten, five (17b, 21b, 24a, 26a, 26c) are one theme:
-      the app runs on while it cannot capture. That theme is not one of the
-      four rules. Decisions 242, 256, and 267 gave it one model
-      (`capturing()` and `[capture] required`), and it has no open
-      deviation here.
-    - **What follows.** Rules 1 and 2 have six blockers each, so their
-      model is wrong, and the next decisions fix the model, not a case.
-      Rule 3 has one blocker, but its two model gaps and its second
-      builders are real. Rule 4 has two blockers, and its two step verdict
-      is a real second path. The owner decided the order (after this
+    - **Groups.** Rule 1: 20a, 22b, 23b, 25a, 26b, 26d, and 30b (7). Rule
+      2: 16b, 17a, 19a, 20b, 21c, and 23a (6). Rule 3: 21a (1). Rule 4:
+      22a, 24b, and 30c (3). None: 16a, 17b, 18a, 18b, 18c, 19b, 21b, 24a,
+      26a, 26c, 28a, 28b, and 30a (13). 28a is an assumption about the
+      environment, and 28b most likely follows from it. Of the other
+      eleven, six (17b, 21b, 24a, 26a, 26c, 30a) are one theme: the app
+      runs on while it cannot capture. That theme is not one of the four
+      rules. Decisions 242, 256, and 267 gave it one model (`capturing()`
+      and `[capture] required`). A full disk broke that model three times
+      (24a, 26a, 30a), so decision 290 fixes it.
+    - **What follows.** Rules 1 and 2 have six or more blockers each, so
+      their model is wrong, and the next decisions fix the model, not a
+      case. Rule 3 has one blocker, but its two model gaps and its second
+      builders are real. Rule 4 has three blockers. Its two step verdict
+      is a real second path, and 30c shows that a kept check has no
+      expected outcome that the user can state. The owner decided the
+      order (after this
       review was first written): the name leak of rule 2, then one start
       and one end for each call in the capture format (rule 1), then the
       journal of rule 3, then one verdict step (rule 4), then a measure of
