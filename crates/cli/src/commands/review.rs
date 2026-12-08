@@ -65,11 +65,8 @@ fn effect_fields(id: &str, effect: &Effect) -> Vec<String> {
     if matches!(kind, EffectKind::Clock | EffectKind::Random) {
         return Vec::new();
     }
-    let answered = if effect.is_answer() {
-        " (answered)"
-    } else {
-        ""
-    };
+    let answer = effect.is_answer();
+    let answered = if answer { " (answered)" } else { "" };
     let label = format!("{id} effect {} {}{answered}", effect.seq, kind.as_str());
     // A call is `{"kind": ..., "call": {...}}`. Any other form is listed
     // whole, so no value is skipped.

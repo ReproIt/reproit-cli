@@ -61,11 +61,8 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         let (dry_run, limit, keys) = (args.dry_run, SUBJECT_CAPTURES, &mut Keys::of(&project));
         let report = remove_subject(&project, &redactor, subject, dry_run, limit, keys)?;
         return Ok(print(json, &report, |report| {
-            let verb = if report.dry_run {
-                "would remove"
-            } else {
-                "removed"
-            };
+            let dry = report.dry_run;
+            let verb = if dry { "would remove" } else { "removed" };
             for key in &report.removed {
                 println!("{verb} {key}");
             }

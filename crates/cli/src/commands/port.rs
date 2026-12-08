@@ -44,12 +44,7 @@ pub struct Edits {
 
 impl Edits {
     pub fn any(&self) -> bool {
-        let Edits {
-            routes,
-            set,
-            answers,
-        } = self;
-        !routes.is_empty() || !set.is_empty() || !answers.is_empty()
+        !(self.routes.is_empty() && self.set.is_empty() && self.answers.is_empty())
     }
 }
 
@@ -88,9 +83,7 @@ pub fn port_one(
     let before = serde_json::to_value(&original).map_err(|e| CliError::capture(id, e))?;
     // The capture as JSON with the route renames and the `--set` values.
     let mut after = before.clone();
-    for rename in &edits.routes {
-        rename_route(&mut after, rename)?;
-    }
+    (edits.routes.iter()).try_for_each(|rename| rename_route(&mut after, rename))?;
     set_values(&mut after, &edits.set)?;
     let mut ported = rebuild(&after, id)?;
     keep::state(&mut ported, stated);
@@ -115,13 +108,10 @@ pub fn port_one(
     let (ported, path) = keep::finish(replay, &ported, holds, seeded, Shrink::No, is_new)?;
     // From the written check: fresh values replaced the recorded ones.
     let changes = ported.ported.as_ref().map(|p| p.changes.clone());
+    let recorded = stated == Expect::Recorded;
     Ok(PortReport {
         id: ported.id.to_string(),
-        verdict: if stated == Expect::Recorded {
-            comparison.verdict
-        } else {
-            holds
-        },
+        verdict: if recorded { comparison.verdict } else { holds },
         seeded,
         detail: super::masked(&comparison.detail),
         changes: changes.unwrap_or_default(),

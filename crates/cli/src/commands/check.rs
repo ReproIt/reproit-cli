@@ -217,14 +217,9 @@ pub fn selected(project: &Project, ids: &[String]) -> Result<Selected, CliError>
         let check = |(path, capture)| (capture, Source::Kept(path));
         return Ok((kept.into_iter().map(check).collect(), unreadable));
     }
-    let (mut captures, mut unreadable) = (Vec::new(), Vec::new());
-    for id in ids {
-        match sink::find(project, id)? {
-            Ok(found) => captures.push(found),
-            Err(error) => unreadable.push(error),
-        }
-    }
-    Ok((captures, unreadable))
+    let found = ids.iter().map(|id| sink::find(project, id));
+    let found: Vec<_> = found.collect::<Result<_, _>>()?;
+    Ok(sink::split(found))
 }
 
 fn print_checked(checked: &Checked) {

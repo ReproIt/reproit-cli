@@ -79,22 +79,29 @@ pub fn find(project: &Project, id: &str) -> Result<Read, CliError> {
     }
 }
 
+/// The values that can be read, and the objects that cannot.
+pub fn split<T>(reads: impl IntoIterator<Item = Result<T, Unreadable>>) -> Split<T> {
+    let (read, unreadable): (Vec<_>, Vec<_>) = reads.into_iter().partition(Result::is_ok);
+    let unreadable = unreadable.into_iter().filter_map(Result::err).collect();
+    (read.into_iter().flatten().collect(), unreadable)
+}
+
+/// What can be read, and what cannot.
+pub type Split<T> = (Vec<T>, Vec<Unreadable>);
+
 pub fn not_found(id: &str) -> CliError {
     CliError::capture(id, "not found in reproit/kept/ or the sink")
 }
 
 /// The kept checks that can be read, by ID, and those that cannot.
-pub type Kept = (Vec<(PathBuf, Capture)>, Vec<Unreadable>);
+pub type Kept = Split<(PathBuf, Capture)>;
 
 pub fn kept(project: &Project) -> Result<Kept, CliError> {
-    let (mut checks, mut unreadable) = (Vec::new(), Vec::new());
-    for path in kept_paths(project)? {
+    let read = |path: PathBuf| {
         let id = path.file_stem().unwrap_or_default().to_string_lossy();
-        match read_file(&path, &id) {
-            Ok(capture) => checks.push((path.clone(), capture)),
-            Err(error) => unreadable.push(error),
-        }
-    }
+        read_file(&path, &id).map(|capture| (path.clone(), capture))
+    };
+    let (mut checks, mut unreadable) = split(kept_paths(project)?.into_iter().map(read));
     checks.sort_by(|a, b| a.1.id.cmp(&b.1.id));
     unreadable.sort_by(|a, b| a.id.cmp(&b.id));
     Ok((checks, unreadable))
@@ -122,19 +129,16 @@ pub fn stored_key(store: &Store, id: &str) -> Result<Option<(String, Vec<u8>)>, 
 
 /// The raw captures in the sink, newest first, and the objects that cannot
 /// be read.
-pub type Stored = (Vec<Capture>, Vec<Unreadable>);
+pub type Stored = Split<Capture>;
 
 pub fn stored(project: &Project) -> Result<Stored, CliError> {
-    let store = project.store()?;
-    let (mut captures, mut unreadable, mut keys) = (Vec::new(), Vec::new(), Keys::of(project));
+    let (store, mut keys, mut reads) = (project.store()?, Keys::of(project), Vec::new());
     for key in store.list(CAPTURES)? {
         if let Some(bytes) = store.get(&key)? {
-            match keys.read(&bytes, id_of(&key).unwrap_or(&key))? {
-                Ok(capture) => captures.push(capture),
-                Err(error) => unreadable.push(error),
-            }
+            reads.push(keys.read(&bytes, id_of(&key).unwrap_or(&key))?);
         }
     }
+    let (mut captures, unreadable) = split(reads);
     captures.sort_by_key(|capture| std::cmp::Reverse(capture.captured_at_ms));
     Ok((captures, unreadable))
 }

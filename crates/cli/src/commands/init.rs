@@ -179,7 +179,6 @@ pub fn run(args: &Args, json: bool, prompt: Prompt) -> Result<ExitCode, CliError
     init(args, json, prompt, &keys)
 }
 
-/// `init` with its key files in `keys`.
 fn init(args: &Args, json: bool, prompt: Prompt, keys: &Path) -> Result<ExitCode, CliError> {
     let dir = &args.dir;
     let manifest = dir.join("Cargo.toml");

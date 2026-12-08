@@ -1,7 +1,6 @@
-//! Answers for calls that have no recording (decision 178). An answer is
-//! checked against the call kind, is used only for its call key, and never
-//! replaces a recorded call. Each answered effect is marked, so every verdict
-//! names the calls that the fix assumed.
+//! Answers for calls that have no recording (decision 178). An answer is checked against the
+//! call kind, is used only for its call key, and never replaces a recorded call. Each answered
+//! effect is marked, so every verdict names the calls that the fix assumed.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -89,11 +88,7 @@ impl Stop {
         };
         let rows = &found["ok"][format!("{noun}s")];
         let count = rows.as_array().map_or(0, Vec::len);
-        let (plural, verb) = if count == 1 {
-            ("", "matches")
-        } else {
-            ("s", "match")
-        };
+        let (plural, verb) = [("s", "match"), ("", "matches")][usize::from(count == 1)];
         let dir = root.join(".reproit/answers").join(id);
         let file = dir.join(format!("{}.json", self.call_key));
         std::fs::create_dir_all(&dir).map_err(|e| CliError::io(dir.display(), &e))?;
@@ -130,8 +125,7 @@ impl Stop {
     }
 }
 
-/// Whether the call takes an answer, and what the answer file holds or why
-/// it takes none.
+/// Whether the call takes an answer, and what the answer file holds or why it takes none.
 fn advice(call: &Call, unread: Option<&Unread>) -> (bool, String) {
     let kind = call.kind();
     let no = |why: &str| (false, why.to_owned());
@@ -237,11 +231,10 @@ pub fn read(pairs: &[String], capture: &Capture) -> Result<Vec<Answer>, CliError
             return Err(usage("the call key is given twice".into()));
         }
         refuse_recorded(capture, None, call_key)?;
-        let file = PathBuf::from(file);
-        let result = read_json(&file).map_err(usage)?;
+        let result = read_json(Path::new(file)).map_err(usage)?;
         answers.push(Answer {
             call_key: call_key.clone(),
-            file,
+            file: file.into(),
             result,
             used: false,
         });
@@ -250,7 +243,7 @@ pub fn read(pairs: &[String], capture: &Capture) -> Result<Vec<Answer>, CliError
 }
 
 /// At most one frame, because the replay server sends the result in one.
-fn read_json(file: &PathBuf) -> Result<Value, String> {
+fn read_json(file: &Path) -> Result<Value, String> {
     let shown = file.display();
     let opened = std::fs::File::open(file).map_err(|e| format!("{shown}: {e}"))?;
     let mut bytes = Vec::new();
@@ -326,16 +319,12 @@ pub fn refuse_unused(answers: &[Answer], (end, comparison, _): &Decided) -> Resu
 }
 
 /// An answer never replaces or shadows a recorded call.
-fn refuse_recorded(
-    capture: &Capture,
-    operation: Option<&OperationId>,
-    call_key: &str,
-) -> Result<(), CliError> {
-    let Some(operation) = recorded_in(capture, operation, call_key) else {
+fn refuse_recorded(capture: &Capture, at: Option<&OperationId>, key: &str) -> Result<(), CliError> {
+    let Some(operation) = recorded_in(capture, at, key) else {
         return Ok(());
     };
     Err(CliError::Usage(format!(
-        "--answer {call_key}: operation {operation} already has a recording of this call. An \
+        "--answer {key}: operation {operation} already has a recording of this call. An \
          answer never replaces a recorded call"
     )))
 }
