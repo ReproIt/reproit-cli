@@ -271,12 +271,23 @@ fn end_out_of_memory() -> ! {
     // SAFETY: plain calls that end this process.
     #[cfg(unix)]
     unsafe {
-        libc::kill(libc::getpid(), libc::SIGKILL);
+        // `kill` can return before the signal ends the process. The thread
+        // waits for it, so `abort` below cannot end the app first as SIGABRT.
+        if libc::kill(libc::getpid(), libc::SIGKILL) == 0 {
+            loop {
+                libc::pause();
+            }
+        }
     }
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
-        TerminateProcess(GetCurrentProcess(), 0xC000_0017);
+        // TerminateProcess is asynchronous too.
+        if TerminateProcess(GetCurrentProcess(), 0xC000_0017) != 0 {
+            loop {
+                std::thread::park();
+            }
+        }
     }
     std::process::abort()
 }
@@ -403,5 +414,32 @@ mod tests {
             Some(PathBuf::from("/sys/fs/cgroup"))
         );
         assert_eq!(group_dir("1:memory:/x\n", mounts), None);
+    }
+
+    /// `kill` delivers the signal later, so the watch thread could reach
+    /// `abort` first. The app then ended with SIGABRT, and replay of an
+    /// out-of-memory crash gave `different_failure` about one time in ten.
+    #[cfg(unix)]
+    #[test]
+    fn the_replay_limit_ends_the_app_as_sigkill() {
+        use std::os::unix::process::ExitStatusExt;
+        // Set in the child run, which ends itself.
+        const ENV_END_CHILD: &str = "REPROIT_TEST_END_OUT_OF_MEMORY";
+        if std::env::var_os(ENV_END_CHILD).is_some() {
+            // As in replay: the memory thread ends the app.
+            let watch = std::thread::spawn(|| end_out_of_memory());
+            let _ = watch.join();
+            unreachable!("the process must end");
+        }
+        let test = "memory::tests::the_replay_limit_ends_the_app_as_sigkill";
+        let exe = std::env::current_exe().unwrap();
+        for run in 0..100 {
+            let mut child = std::process::Command::new(&exe);
+            child
+                .args(["--exact", test, "--test-threads=1"])
+                .env(ENV_END_CHILD, "1");
+            let status = child.stdout(std::process::Stdio::null()).status().unwrap();
+            assert_eq!(status.signal(), Some(libc::SIGKILL), "run {run}: {status}");
+        }
     }
 }
