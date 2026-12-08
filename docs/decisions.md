@@ -9497,3 +9497,16 @@ for each.
       capture seeds one SQL system. `[seeded] migrate` runs only when a
       SQL store or MongoDB runs, because it has nothing to fill without
       them.
+
+321. **Release loop v3, round 1: the fix phase and the round checks.**
+    - **Fix phase, 10:29 to 11:02.** Decisions 319 and 320 fix the trial
+      45 and trial 47 blockers in the seeded replay model. Together they
+      brought core to 25,318 lines, over the 25,000 limit. Three size
+      passes with no change in behavior (record and engine, engine, CLI)
+      cut 314 lines, so core is 24,917. Nothing rolled over.
+    - **Round checks, 11:02 to 11:22,** on build `b08ed5cf298a`, version
+      `0.1.0-dev.20261208190247`. On the DGX: fmt and clippy are clean,
+      and the engine, CLI, and Rust SDK tests pass. The Node.js tests
+      pass, 72 of 72. The Node.js CPU gate measures 145 us per request
+      (gate 150 us). The publish of all packages and the stranger check
+      in a clean `rust:1` container pass.

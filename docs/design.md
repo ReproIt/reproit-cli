@@ -2443,6 +2443,15 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 
 ## Backlog
 
+- Round 1 of release loop v3 (decision 321), open limits of the fixes:
+  - A masked value in a MySQL `INT` or `DATE` column still stops the
+    seed. MySQL does not change the type of a column with a foreign key,
+    so the fix needs foreign keys in the MySQL schema query (decision
+    319).
+  - A Postgres column that seeded replay changed to `text` for a mask
+    sorts as text, and a query that casts its parameter (`$1::uuid`)
+    still refuses the mask (decision 319).
+  - The seed MongoDB group is 1,130 of its 1,000 lines (decision 312).
 - Round 3 of release loop v2 (decision 318), concerns with no work yet:
   - OOM and crash captures often end before an outbound call and cannot
     be kept (trials 45, 46, 47).
