@@ -303,3 +303,36 @@ fn a_capture_seeds_the_sql_system_of_its_target_else_its_first() {
     both.target.effects.clear();
     assert_eq!(Recorded::of(&both).system, System::Postgres);
 }
+
+/// Decision 293: a read by the UNIQUE email of the row that a recorded
+/// insert made reads at most that row, so seeded replay proves it.
+#[test]
+fn a_read_by_the_unique_email_of_an_inserted_row_is_proven() {
+    let insert = query(
+        "INSERT INTO users (email, name) VALUES (?, ?)",
+        json!(["ann@example.com", "Ann"]),
+        json!({"rows": [], "rows_affected": 1, "last_insert_id": 7}),
+    );
+    let read = query(
+        "SELECT email FROM users WHERE id = ?",
+        json!([7]),
+        json!({"rows": [{"email": "ann@example.com"}], "fields": sqlx_fields(&["email"])}),
+    );
+    let plan = Recorded::of(&capture(vec![insert, read])).plan(&schema());
+    let found = json!({"rows": [{"email": "ann@example.com"}], "fields": sqlx_fields(&["email"])});
+    let by_email = |email: &str| {
+        live(
+            "SELECT email FROM users WHERE email = ?",
+            json!([email]),
+            found.clone(),
+        )
+    };
+    assert_eq!(
+        plan.incomplete(&schema(), &[by_email("ann@example.com")]),
+        None
+    );
+    assert!(
+        plan.incomplete(&schema(), &[by_email("bo@example.com")])
+            .is_some()
+    );
+}

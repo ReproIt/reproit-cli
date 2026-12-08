@@ -705,3 +705,87 @@ void test("a prefix read by a null key does not make seeded replay incomplete", 
     assert.match(after.out, /ok {3}fixed \(seeded\)/, after.out);
   });
 });
+
+// Adoption trial 27 (Fastify and pg, decision 293). A fix changes a read
+// after an insert from the id to the email. With a UNIQUE email the read
+// reads at most the row that the capture made, so the fix is `fixed
+// (seeded)`. With a plain email the read can find rows that the capture
+// never saw: it stops, writes the row that it found as an answer file, and
+// prints the command that uses it.
+void test("a read by a unique column is proven, and a read by another column takes the rows it found", { skip: SKIP, timeout: TEST_MS }, async (t) => {
+  const cli = join(target, "debug", `reproit${exe}`);
+  assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
+  const dir = projectWithApp(["pg"]);
+  const app = join(dir, "test", "fixtures", "signup-pg.ts");
+  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n${localSink}`);
+  const listen = appPort(dir);
+  const env = {
+    ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record",
+    DATABASE_URL: databaseUrl,
+  };
+  const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
+  const folder = join(dir, ".reproit", "captures");
+  const failures = new Map<string, string>();
+  try {
+    const port = await listen.port(child);
+    for (let attempt = 0; attempt < START_ATTEMPTS; attempt += 1) {
+      try {
+        await request(port, "/ready");
+        break;
+      } catch {
+        await pause(100);
+      }
+    }
+    const headers = { "content-type": "application/json" };
+    // The unique signup first, so it is in the prefix of the plain one.
+    for (const kind of ["unique", "plain"]) {
+      const body = JSON.stringify({ name: "Ann Lee", email: `ann.${kind}@example.com` });
+      assert.equal((await request(port, `/signup/${kind}`, { method: "POST", headers, body })).status, 500);
+    }
+    for (let attempt = 0; attempt < 200 && failures.size < 2; attempt += 1) {
+      const files = existsSync(folder) ? readdirSync(folder).filter((f) => f.startsWith("f-") && f.endsWith(".json")) : [];
+      for (const file of files) {
+        const capture = JSON.parse(await readCapture(join(folder, file))) as Capture & { target: { input?: { path?: string } } };
+        const kind = JSON.stringify(capture.target.input).includes("/signup/unique") ? "unique" : "plain";
+        failures.set(kind, file.slice(0, -5));
+      }
+      if (failures.size < 2) await pause(50);
+    }
+    assert.equal(failures.size, 2, "each signup made a failure capture");
+  } finally {
+    await killApp(child);
+  }
+  const run = (...args: string[]): { status: number | null; out: string } => {
+    const result = runCli(cli, dir, args);
+    return { status: result.status, out: result.stdout + result.stderr };
+  };
+  await t.test("the unique read is fixed, and the plain read is fixed with the answer that it found", { skip: CLI_SEEDED_SKIP }, () => {
+    const unique = failures.get("unique") ?? "";
+    const plain = failures.get("plain") ?? "";
+    for (const id of [unique, plain]) assert.match(run("fix", id).out, /still_fails/);
+    writeFileSync(join(dir, "fixed"), "");
+    const proven = run("fix", unique);
+    assert.match(proven.out, /fixed \(seeded\)/, proven.out);
+    assert.ok(!proven.out.includes("answered"), proven.out);
+    type Stopped = { verdict: string; stopped_at?: { call_key: string; command: string | null; answer: string } };
+    const stopped = JSON.parse(runCli(cli, dir, ["fix", "--json", plain]).stdout || "{}") as Stopped;
+    assert.equal(stopped.verdict, "incomplete", JSON.stringify(stopped));
+    const stop = stopped.stopped_at;
+    const file = join(dir, ".reproit", "answers", plain, `${stop?.call_key ?? ""}.json`);
+    assert.ok(stop?.command, JSON.stringify(stopped));
+    assert.ok(stop.command.endsWith(` --answer ${stop.call_key} ${file}`), stop.command);
+    assert.match(stop.answer, /holds 1 row of signup_plain: the row that the capture saw and that matches this read\. Production may have had more/);
+    const answer = JSON.parse(readFileSync(file, "utf8")) as { ok: { rows: { email: string }[] } };
+    assert.equal(answer.ok.rows.length, 1, JSON.stringify(answer));
+    assert.match(answer.ok.rows[0]?.email ?? "", /^redacted-[0-9a-f]+@redacted\.invalid$/);
+    const printed = run("fix", plain);
+    assert.ok(printed.out.includes(`answer it: ${stop.command}`), printed.out);
+    const fixed = run(...stop.command.split(" ").slice(1));
+    assert.match(fixed.out, /fixed \(seeded, 1 answered call/, fixed.out);
+    const kept = run("keep", plain, "--answer", stop.call_key, file);
+    assert.equal(kept.status, 0, kept.out);
+    const checked = run("check", plain);
+    assert.equal(checked.status, 0, checked.out);
+    assert.match(checked.out, /fixed \(seeded, 1 answered call/, checked.out);
+  });
+});

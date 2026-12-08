@@ -108,7 +108,7 @@ fn a_row_the_capture_inserted_is_not_seeded() {
         json!({"rows": [[474, "widget", 4]], "origins": [origin("id", Some("items")),
                origin("name", Some("items")), origin("stock", Some("items"))]}),
     );
-    let plan = Recorded::of(&capture(vec![inserted, read.clone()])).plan(&schema());
+    let plan = Recorded::of(&capture(vec![inserted.clone(), read.clone()])).plan(&schema());
     assert!(!plan.sql.contains(r#""id":474"#), "{}", plan.sql);
     // The replayed insert gets the recorded ID.
     assert!(
@@ -130,6 +130,8 @@ fn a_row_the_capture_inserted_is_not_seeded() {
         .unique_keys
         .get_or_insert_with(Vec::new)
         .push(vec!["name".into()]);
+    let inserted = Recorded::of(&capture(vec![inserted, read.clone()]));
+    let plan = inserted.plan(&unique_name);
     assert_eq!(plan.incomplete(&unique_name, &[by_name]), None);
     // A row read with no insert before it is still seeded.
     let plan = Recorded::of(&capture(vec![read])).plan(&schema());
@@ -302,7 +304,7 @@ fn answered_rows_are_seeded_and_complete_the_read() {
     };
     assert_eq!(table.name, "items");
     let rows = json!({"ok": {"rows": [{"id": 3, "name": "bolt", "stock": 7}]}});
-    let stored = answer_rows(&recorded, &table, &new_read.call, &rows).unwrap();
+    let stored = answer_rows(&table, &new_read.call, &rows).unwrap();
     assert_eq!(stored["ok"]["origins"][0]["table"], "items");
     let mut effect = Effect::new(1, new_read.call.clone(), stored);
     effect.answered = true;
@@ -319,59 +321,109 @@ fn answered_rows_are_seeded_and_complete_the_read() {
 #[test]
 fn answered_rows_never_hide_a_recorded_row_and_fit_the_table() {
     let schema = schema();
-    let user = query(
-        "SELECT id, email FROM users WHERE id = $1",
-        json!([7]),
-        json!({"rows": [[7, "a@example.test"]],
-               "origins": [origin("id", Some("users")), origin("email", Some("users"))]}),
-    );
-    let recorded = capture(vec![items_read(), user]);
     let read = |sql: &str, param: Value| query(sql, json!([param]), json!({})).0;
     let answer = |table: &str, call: &Call, rows: Value| {
         let table = &schema.tables[table];
-        answer_rows(&recorded, table, call, &json!({"ok": {"rows": rows}})).unwrap_err()
+        answer_rows(table, call, &json!({"ok": {"rows": rows}})).unwrap_err()
     };
-    let by_id = read("SELECT stock FROM items WHERE id = $1", json!(1));
-    let hides = answer("items", &by_id, json!([{"id": 1, "name": "x", "stock": 0}]));
-    assert!(hides.contains("never hides a recorded row"), "{hides}");
-    // A unique key other than the primary key also counts.
-    let by_email = read(
-        "SELECT id FROM users WHERE email = $1",
-        json!("a@example.test"),
-    );
-    let hides = answer(
-        "users",
-        &by_email,
-        json!([{"id": 8, "email": "a@example.test"}]),
-    );
-    assert!(hides.contains("never hides a recorded row"), "{hides}");
     let by_id = read("SELECT stock FROM items WHERE id = $1", json!(3));
     let unknown = answer("items", &by_id, json!([{"id": 3, "colour": "red"}]));
     assert!(unknown.contains("items has no column colour"), "{unknown}");
     let keyless = answer("items", &by_id, json!([{"name": "bolt"}]));
     assert!(keyless.contains("primary key column id"), "{keyless}");
-    let elsewhere = answer("items", &by_id, json!([{"id": 4, "name": "bolt"}]));
-    assert!(elsewhere.contains("that the query asks for"), "{elsewhere}");
     let twice = answer("items", &by_id, json!([{"id": 3}, {"id": 3}]));
-    assert!(twice.contains("never hides"), "{twice}");
+    assert!(twice.contains("an earlier row"), "{twice}");
     let write = read("UPDATE items SET stock = 0 WHERE id = $1", json!(3));
     let write = answer("items", &write, json!([{"id": 3}]));
     assert!(write.contains("a write takes no answer"), "{write}");
-    // Seeding refuses a row that would hide a recorded one, also when
-    // the capture was edited by hand.
-    let mut edited = recorded.clone();
+    // A row with the key of a recorded row is not seeded: the recorded row
+    // stays, and the live result shows that the answer does not match it
+    // (decision 293).
+    let mut edited = capture(vec![items_read()]);
+    let by_name = read("SELECT id, name FROM items WHERE name = $1", json!("x"));
     let rows = json!({"ok": {"rows": [{"id": 1, "name": "x"}],
         "origins": [origin("id", Some("items")), origin("name", Some("items"))]}});
-    let mut effect = Effect::new(2, by_id, rows);
+    let mut effect = Effect::new(1, by_name.clone(), rows);
     effect.answered = true;
     edited.target.effects.push(effect);
     let plan = Recorded::of(&edited).plan(&schema);
-    assert!(
-        plan.incomplete
-            .unwrap()
-            .contains("never hides a recorded row")
-    );
+    assert_eq!(plan.incomplete, None);
     assert!(!plan.sql.contains(r#""name":"x""#), "{}", plan.sql);
+    let origins = json!([origin("id", Some("items")), origin("name", Some("items"))]);
+    let found = |name: &str| {
+        let rows = json!({"rows": [{"id": 1, "name": name}], "origins": origins});
+        live(
+            "SELECT id, name FROM items WHERE name = $1",
+            json!(["x"]),
+            rows,
+        )
+    };
+    let lacks = plan.incomplete(&schema, &[found("widget")]).unwrap().reason;
+    assert!(lacks.contains("lacks a row of its answer"), "{lacks}");
+    assert_eq!(plan.incomplete(&schema, &[found("x")]), None);
+}
+
+/// Decision 293: a filter that binds a unique key of the seeded schema
+/// reads at most one row. It is complete when the capture read or made that
+/// row. Any other read stops with the rows that it found in the seeded
+/// database, as an answer file holds them. A parameter that only equals a
+/// key value of a seeded row is no key.
+#[test]
+fn a_read_by_a_unique_key_reads_one_row_and_other_reads_stop_with_their_rows() {
+    let schema = schema();
+    let made = query(
+        "INSERT INTO users (email, name) VALUES ($1, $2) RETURNING id",
+        json!(["ann-mask", "Ann"]),
+        json!({"rows": [{"id": 7}], "origins": [origin("id", Some("users"))]}),
+    );
+    let plan = Recorded::of(&capture(vec![items_read(), made])).plan(&schema);
+    let origins = json!([origin("id", Some("users")), origin("name", Some("users"))]);
+    let row = json!({"rows": [{"id": 7, "name": "Ann"}], "origins": origins});
+    let by_email = live(
+        "SELECT id, name FROM users WHERE email = $1",
+        json!(["ann-mask"]),
+        row.clone(),
+    );
+    assert_eq!(
+        plan.incomplete(&schema, std::slice::from_ref(&by_email)),
+        None
+    );
+    let update = live(
+        "UPDATE users SET name = $1 WHERE id = $2",
+        json!(["B", 7]),
+        json!({}),
+    );
+    assert_eq!(plan.incomplete(&schema, &[update]), None);
+    let other = live(
+        "SELECT id, name FROM users WHERE email = $1",
+        json!(["bob-mask"]),
+        json!({}),
+    );
+    assert!(plan.incomplete(&schema, &[other]).is_some());
+    // `name` is no unique key, so the read can find rows of users that the
+    // capture never saw. It stops with the row that it found.
+    let by_name = live(
+        "SELECT id, name FROM users WHERE name = $1",
+        json!(["Ann"]),
+        row,
+    );
+    let stop = plan
+        .incomplete(&schema, &[by_name])
+        .unwrap()
+        .unrecorded
+        .unwrap();
+    let found = json!({"ok": {"rows": [{"id": 7, "name": "Ann"}]}});
+    assert_eq!(stop.found, Some(found));
+    // The old rule took any parameter equal to a key of a seeded row: stock 1
+    // is not item 1.
+    let stock = json!({"rows": [], "origins": [origin("id", Some("items"))]});
+    let by_stock = live("SELECT id FROM items WHERE stock = $1", json!([1]), stock);
+    let stop = plan
+        .incomplete(&schema, &[by_stock])
+        .unwrap()
+        .unrecorded
+        .unwrap();
+    assert_eq!(stop.found, None);
 }
 
 #[test]

@@ -86,6 +86,12 @@ impl KeyIndex {
         }
     }
 
+    /// True when a row with the unique key was added, with a known primary
+    /// key when `placed`: a row with none is not seeded.
+    pub fn has(&self, key: &UniqueKey, placed: bool) -> bool {
+        self.0.get(key).is_some_and(|pk| pk.is_some() || !placed)
+    }
+
     /// True when a row with a unique key of `row` was added.
     pub fn holds(&self, schema: &Schema, table: &str, row: &Row) -> bool {
         let mut keys = held(schema, table, row).into_iter();

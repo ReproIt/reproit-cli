@@ -182,10 +182,12 @@ fn one_run(
     let incomplete = match run.seeded {
         Some(Err(reason)) => return Err(CliError::Replay(format!("seeded replay: {reason}"))),
         _ if calls.overflow => Some(Divergence::text(OVERFLOW)),
-        Some(Ok((schema, plan))) => plan.incomplete(&schema, &calls.calls).or_else(|| {
-            let mongo = servers.mongodb.as_ref()?;
-            mongo.incomplete(&calls.calls, plan.rows())
-        }),
+        Some(Ok((schema, plan))) => {
+            match (plan.incomplete(&schema, &calls.calls), &servers.mongodb) {
+                (None, Some(mongo)) => mongo.incomplete(&calls.calls, plan.rows())?,
+                (found, _) => found,
+            }
+        }
         None => None,
     };
     let v = &comparison.verdict;

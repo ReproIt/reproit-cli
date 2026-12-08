@@ -1,6 +1,6 @@
 //! The schema of the seeded database, and the unique keys that identify a row.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -97,12 +97,4 @@ pub(super) fn same_key(table: &Table, a: &Map<String, Value>, b: &Map<String, Va
     };
     let mut keys = unique_keys(table).into_iter();
     keys.any(|key| !key.is_empty() && key.iter().all(equal))
-}
-
-/// True when every column of some unique key of `row` holds one of the key
-/// `texts` of the parameters: the query can find the row by its parameters.
-pub(super) fn addresses(table: &Table, row: &Map<String, Value>, texts: &BTreeSet<String>) -> bool {
-    let held = |c: &String| row.get(c).and_then(key_text).filter(|v| texts.contains(v));
-    let all = |key: &[String]| !key.is_empty() && key.iter().all(|c| held(c).is_some());
-    unique_keys(table).into_iter().any(all)
 }

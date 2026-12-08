@@ -159,7 +159,10 @@ pub fn expect(
             Ok(Verdict::Fixed)
         }
         (_, verdict, end, _) => {
-            let stop = Stop::of(Some(end), verdict, capture, command);
+            let mut stop = Stop::of(Some(end), verdict, capture, command);
+            if let Some(stop) = &mut stop {
+                stop.write_found(end, &project.root, capture.id.as_str())?;
+            }
             let stop =
                 stop.map_or_else(String::new, |stop| format!("\n{}", stop.lines().join("\n")));
             let detail = super::masked(&comparison.detail);

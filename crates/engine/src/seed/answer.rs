@@ -3,10 +3,10 @@
 
 use std::collections::BTreeSet;
 
-use reproit_record::{Call, Capture};
-use serde_json::{Map, Value, json};
+use reproit_record::Call;
+use serde_json::{Value, json};
 
-use super::{Recorded, Table, addresses, items, key_text, same_key, sql_of, verb};
+use super::{Table, items, same_key, sql_of, verb};
 
 /// True when a read can take rows as an answer: a `SELECT`, or a `WITH`
 /// query. Seeded replay runs a write against the seeded rows.
@@ -17,18 +17,14 @@ pub fn answerable_read(call: &Call) -> bool {
 
 /// Checks the answer rows and gives the result to store. The rows get their
 /// origins, so `Recorded::of` seeds them like rows that a read returned. Each
-/// row must hold the primary key, no row may have the key of a row that the
-/// capture read or made, and some row must have the key the query asks for.
-pub fn answer_rows(
-    capture: &Capture,
-    table: &Table,
-    call: &Call,
-    result: &Value,
-) -> Result<Value, String> {
-    let (Some((_, _, params)), true) = (call.statement(), answerable_read(call)) else {
+/// row must hold the primary key, and no two rows may have the same key. The
+/// seeded database, not this check, shows that the rows match the query: the
+/// read is proven only when its live result holds each row (decision 293).
+pub fn answer_rows(table: &Table, call: &Call, result: &Value) -> Result<Value, String> {
+    if !answerable_read(call) {
         let why = "a write takes no answer: seeded replay runs it against the seeded rows";
         return Err(why.into());
-    };
+    }
     let name = &table.name;
     let rows = items(&result["ok"]["rows"]);
     let pk = table.primary_key.as_deref().unwrap_or_default();
@@ -38,12 +34,7 @@ pub fn answer_rows(
     }
     let columns = table.columns.iter().filter(|c| !c.generated);
     let columns: BTreeSet<&str> = columns.map(|c| c.name.as_str()).collect();
-    let recorded = Recorded::of(capture);
-    let others = recorded.created.iter().chain(&recorded.answered);
-    let others = others.filter(|(t, _)| t == name).map(|(_, r)| r.clone());
-    let known: Vec<Map<String, Value>> = recorded.reads_of(table).chain(others).collect();
-    let params: BTreeSet<String> = params.iter().filter_map(key_text).collect();
-    let (mut addressed, mut names) = (false, BTreeSet::new());
+    let mut names = BTreeSet::new();
     for (index, row) in rows.iter().enumerate() {
         let row = (row.as_object()).ok_or_else(|| format!("row {index} is not an object"))?;
         if let Some(column) = row.keys().find(|c| !columns.contains(c.as_str())) {
@@ -55,20 +46,13 @@ pub fn answer_rows(
             let why = format!("row {index} has no value for the primary key column {column}");
             return Err(why);
         }
-        let answered = rows[..index].iter().filter_map(Value::as_object);
-        let mut earlier = known.iter().chain(answered);
+        let mut earlier = rows[..index].iter().filter_map(Value::as_object);
         if earlier.any(|other| same_key(table, other, row)) {
             return Err(format!(
-                "row {index} has the key of a row that the capture read, made, or answered. An \
-                 answer never hides a recorded row"
+                "row {index} has the key of an earlier row of the answer"
             ));
         }
-        addressed |= addresses(table, row, &params);
         names.extend(row.keys());
-    }
-    if !addressed {
-        let why = format!("no row has the key of {name} that the query asks for");
-        return Err(why);
     }
     let origin = |c: &String| json!({"name": c, "table": name, "column": c});
     let origins: Vec<Value> = names.into_iter().map(origin).collect();

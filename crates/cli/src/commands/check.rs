@@ -252,6 +252,7 @@ mod tests {
             operation: OperationId::startup(),
             call,
             unread: None,
+            found: None,
         };
         let (reason, unrecorded) = ("changed".into(), Some(unrecorded));
         ReplayEnd::Diverged(Divergence { reason, unrecorded })

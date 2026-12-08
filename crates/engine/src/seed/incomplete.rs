@@ -1,13 +1,12 @@
 //! Decision 96: why the live calls of a seeded replay can depend on state that
 //! the capture never read.
 
-use std::collections::{BTreeMap, BTreeSet};
+use serde_json::{Map, Value, json};
 
-use serde_json::{Map, Value};
-
+use super::keys::UniqueKey;
 use super::{
-    Plan, Schema, Table, Unread, addresses, items, key_text, keys, ok_of, origin_tables, reach,
-    result_rows, sql_of, unique_keys, words,
+    Plan, Schema, Table, Unread, items, key_text, keys, ok_of, origin_tables, reach, result_rows,
+    seed_value, sql_of, unique_keys, words,
 };
 use crate::serve::{Divergence, SeededCall};
 
@@ -53,10 +52,11 @@ impl Plan {
         let place = self.places.get(seeded.operation_id.as_str());
         let place = place.map_or_else(|| seeded.operation_id.to_string(), String::clone);
         let summary = format!("{}, in {place}", seeded.call.summary());
-        let texts: BTreeSet<String> = params.iter().filter_map(key_text).collect();
         let result = ok_of(&seeded.call, &seeded.result);
         let origins = items(&result["origins"]);
         let computed = origins.iter().any(|o| o["table"].is_null());
+        let key = seeded.call.key();
+        let bound = reach::bound_keys(schema, sql, params);
         let partly_read = |t: &&String| names_table(&words, t) && !self.full.contains(*t);
         for table in schema.tables.keys().filter(partly_read) {
             let definition = &schema.tables[table];
@@ -68,26 +68,37 @@ impl Plan {
                     "{summary}: a computed column over {table}, whose rows the capture read only in part"
                 )));
             }
-            let rows = self.seeded.get(table).map(BTreeMap::values);
-            let made = self.created.get(table);
-            let mut rows = rows.into_iter().flatten().chain(made.into_iter().flatten());
-            if rows.any(|row| addresses(definition, row, &texts)) {
+            // The seeded database checks an answer: the live result holds it.
+            let answer = self.answered.get(&key).into_iter().flatten();
+            let answer: Vec<_> = answer.filter(|(t, _)| t == table).collect();
+            if !answer.is_empty() {
+                if answer.iter().all(|(_, row)| holds_row(&result, table, row)) {
+                    continue;
+                }
+                return Some(Divergence::text(format!(
+                    "{summary}: its result lacks a row of its answer, so the answer does not \
+                     match the query. Answer with the rows that the read returns"
+                )));
+            }
+            // A unique key in the filter reads at most one row (decision 293).
+            let known = |k: &UniqueKey| self.known.has(k, true) || self.made.has(k, false);
+            if bound.iter().any(|k| k.0 == *table && known(k)) {
                 continue;
             }
             // A recorded read takes no answer, so the way forward is a query
             // that seeded replay can prove.
-            let key = seeded.call.key();
             if self.reads.contains(&key) {
                 let reason = recorded_read(&summary, definition, self.unplaced.contains_key(&key));
                 return Some(Divergence::text(reason));
             }
             let reason = format!(
-                "{summary}: it can read rows of {table} that the capture never read \
-                 (no parameter is the key of a seeded row)"
+                "{summary}: it can read rows of {table} that the capture never read, because \
+                 its filter binds no unique key of {table} to a row that the capture read or made"
             );
             let (operation, call) = (&seeded.operation_id, &seeded.call);
-            let table = Some(Unread::Rows(definition.clone()));
-            return Some(Divergence::at(reason, operation, call, table));
+            let found = found_rows(definition, &result);
+            let unread = Some((Unread::Rows(definition.clone()), found));
+            return Some(Divergence::at(reason, operation, call, unread));
         }
         self.defaulted(schema, seeded, &summary)
     }
@@ -136,6 +147,33 @@ fn recorded_read(summary: &str, table: &Table, unplaced: bool) -> String {
          parameter is a unique key of {name}. {filter}. Change the query and record the \
          failure again"
     )
+}
+
+/// True when a live result row of `table` agrees with the answered row on
+/// every column that both hold, and they share a column.
+fn holds_row(result: &Value, table: &str, answered: &Map<String, Value>) -> bool {
+    let same = |a: &Value, b: &Value| match (key_text(a), key_text(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => seed_value(a) == seed_value(b),
+    };
+    let agrees = |(c, v): (&String, &Value)| answered.get(c).is_none_or(|a| same(a, v));
+    let shares = |live: &Map<String, Value>| live.keys().any(|c| answered.contains_key(c));
+    result_rows(result).any(|(t, live)| t == table && shares(&live) && live.iter().all(agrees))
+}
+
+/// The rows of `table` that a live read found in the seeded database, as an
+/// answer file holds them, when each holds the primary key (decision 293).
+fn found_rows(table: &Table, result: &Value) -> Option<Value> {
+    let stored = |c: &String| table.columns.iter().any(|d| d.name == *c && !d.generated);
+    let pk = table.primary_key.as_deref().filter(|pk| !pk.is_empty())?;
+    let mut rows = Vec::new();
+    for (_, mut row) in result_rows(result).filter(|(t, _)| *t == table.name) {
+        row.retain(|c, _| stored(c));
+        let held = |c: &String| row.get(c).is_some_and(|v| !v.is_null());
+        pk.iter().all(held).then_some(())?;
+        rows.push(row);
+    }
+    (!rows.is_empty()).then(|| json!({"ok": {"rows": rows}}))
 }
 
 pub(super) fn names_table(words: &[String], table: &str) -> bool {

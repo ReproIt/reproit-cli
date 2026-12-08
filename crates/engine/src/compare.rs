@@ -595,6 +595,7 @@ mod tests {
                 operation: reproit_record::OperationId::try_from(id.to_owned()).unwrap(),
                 call: reproit_record::Call::Env { name: name.into() },
                 unread: None,
+                found: None,
             }),
         };
         let target = ReplayEnd::Diverged(at("h1", "TARGET"));

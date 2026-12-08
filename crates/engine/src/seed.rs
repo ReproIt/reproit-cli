@@ -28,7 +28,7 @@ pub use mysql::SCHEMA_QUERY as MYSQL_SCHEMA_QUERY;
 pub use outage::server_failure;
 pub use pending::{Holds, MYSQL_HELD, POSTGRES_HELD};
 pub use schema::{Column, SCHEMA_QUERY, Schema, Sequence, Table};
-use schema::{addresses, same_key, unique_keys};
+use schema::{same_key, unique_keys};
 
 /// What an answer gives for a read where seeded replay stopped (decisions
 /// 178 and 268).
@@ -53,9 +53,9 @@ pub struct Recorded {
     touched: BTreeSet<String>,
     /// The rows an `INSERT ... RETURNING` made. Replay makes them again, so they are not seeded.
     created: Vec<(String, Map<String, Value>)>,
-    /// Rows a developer gave with `--answer` for a read that the capture never
-    /// made (decision 178). They never hide a recorded row.
-    answered: Vec<(String, Map<String, Value>)>,
+    /// The rows of each answer by the call key of its read (decisions 178
+    /// and 293). They never hide a recorded row.
+    answered: Answered,
     /// The recorded result of each `SELECT` at its place (decision 186).
     results: reach::Results,
     /// The `SELECT`s that found no row before any write of the capture.
@@ -67,6 +67,9 @@ pub struct Recorded {
     /// The SQL system that seeded replay seeds (the first in the capture).
     pub system: System,
 }
+
+/// Table rows by the call key of the answered read that gave them.
+type Answered = BTreeMap<String, Vec<(String, Map<String, Value>)>>;
 
 /// What seeded replay writes, and what it knows for `incomplete`.
 #[derive(Clone, Debug, Default)]
@@ -84,8 +87,11 @@ pub struct Plan {
     seeded: BTreeMap<String, BTreeMap<Vec<String>, Map<String, Value>>>,
     /// For each table, the rows that the replayed inserts make.
     created: BTreeMap<String, Vec<Map<String, Value>>>,
-    /// The primary key of each recorded row by its unique keys.
+    /// The primary key of each recorded row by its unique keys, and of each
+    /// row that the replayed inserts make.
     known: KeyIndex,
+    made: KeyIndex,
+    answered: Answered,
     reads: BTreeSet<String>,
     /// The reads whose rows have no known primary key, by call key, with
     /// their table. They are not seeded.
@@ -125,7 +131,8 @@ impl Recorded {
             let ok = effect.result.get("ok");
             match (sql_of(&effect.call, system), effect.call.statement(), ok) {
                 (Some(_), _, Some(ok)) if effect.answered => {
-                    recorded.answered.extend(result_rows(ok));
+                    let rows = recorded.answered.entry(effect.call.key()).or_default();
+                    rows.extend(result_rows(ok));
                 }
                 (Some((sql, params)), _, Some(_)) => {
                     let ok = ok_of(&effect.call, &effect.result);
@@ -212,12 +219,6 @@ impl Recorded {
                 self.writes.push(quoted.join(" ") + "\n");
             }
         }
-    }
-
-    /// The read rows of `table` with their bound key values.
-    fn reads_of<'a>(&'a self, table: &'a Table) -> impl Iterator<Item = Map<String, Value>> + 'a {
-        let reads = self.rows.iter().filter(|read| read.table == table.name);
-        reads.map(|read| read.keyed(Some(table)))
     }
 }
 
