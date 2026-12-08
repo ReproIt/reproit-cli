@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 
 import { localSink, readJournal, readSpooled, sinkKey } from "./keys.ts";
 import { appPort } from "./port.ts";
-import { tempDir } from "./project.ts";
+import { killApp, tempDir } from "./project.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TOKEN = "tok-auth-9f8e7d6c";
@@ -93,7 +93,7 @@ async function run(config: string, work: (port: number, dir: string) => Promise<
     assert.equal(await exited, 0);
     return new Map(files(join(dir, "journal")).map((path) => [path, readFileSync(path)]));
   } finally {
-    child.kill();
+    await killApp(child);
     stub.close();
   }
 }

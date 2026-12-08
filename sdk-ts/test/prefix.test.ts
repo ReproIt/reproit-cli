@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 
 import { localSink, readCapture } from "./keys.ts";
 import { appPort } from "./port.ts";
-import { projectWithApp } from "./project.ts";
+import { killApp, projectWithApp } from "./project.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const exe = process.platform === "win32" ? "reproit.exe" : "reproit";
@@ -51,7 +51,7 @@ async function record(dir: string): Promise<string> {
     assert.equal((await fetch(`http://127.0.0.1:${port}/boom`)).status, 500);
     return await failureCapture(dir);
   } finally {
-    child.kill();
+    await killApp(child);
   }
 }
 

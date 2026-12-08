@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 
 import { localConfig, localSink, readCapture, readJournal } from "./keys.ts";
 import { appPort } from "./port.ts";
-import { type DirScope, projectWithApp, tempDir } from "./project.ts";
+import { type DirScope, killApp, projectWithApp, tempDir } from "./project.ts";
 import { CLI_SEEDED_SKIP, pgQuery, serversMissing, SOCKET_SKIP, startServer, type TestServer } from "./servers.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -276,7 +276,7 @@ before(async () => {
     for (const path of ["/todo/1", "/join", "/array", "/pool"]) assert.equal((await request(port, path)).status, 200);
     stored = await captures(storeDir, 5);
   } finally {
-    child.kill();
+    await killApp(child);
   }
 }, { timeout: TEST_MS });
 
@@ -386,7 +386,7 @@ void test("replayed pg rows keep their column order", { skip: SKIP, timeout: TES
     await captures(dir, 2);
     ids = readdirSync(join(dir, ".reproit", "captures")).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5));
   } finally {
-    child.kill();
+    await killApp(child);
   }
   const result = runCli(cli, dir, ["check", "--json", ...ids]);
   const verdicts = JSON.parse(result.stdout) as { verdict: string; seeded: boolean }[];
@@ -410,7 +410,7 @@ void test("seeded turns do not use up the libuv pool", { skip: SKIP, timeout: TE
     for (const name of names) assert.equal((await request(port, `/${name}`)).status, 200);
     await captures(dir, names.length);
   } finally {
-    child.kill();
+    await killApp(child);
   }
   const path = await opened(dir, dir, (capture) => capture.target.name === "GET /f");
   const capture = JSON.parse(readFileSync(path, "utf8")) as Capture;
@@ -486,7 +486,7 @@ void test("seeded replay of a recorded race still fails", { skip: SKIP, timeout:
     }
     assert.ok(failure, `the race made a failure capture (statuses ${statuses.join(",")})`);
   } finally {
-    child.kill();
+    await killApp(child);
   }
   await t.test("the seeded check gives still_fails", { skip: CLI_SEEDED_SKIP }, () => {
     const result = runCli(cli, dir, ["check", "--seeded", "--json", failure]);
@@ -536,7 +536,7 @@ void test("a field rule masks a value inside cached JSON text, and replay stays 
     }
     assert.ok(failure, "the label request made a failure capture");
   } finally {
-    child.kill();
+    await killApp(child);
   }
   // The name is never in clear: not in the row, the cache write, or the read.
   const text = await readCapture(join(folder, `${failure}.json`));
@@ -611,7 +611,7 @@ void test("a read by a key that it does not select is seeded, and the fix is pro
     }
     assert.ok(failure, "the order made a failure capture");
   } finally {
-    child.kill();
+    await killApp(child);
   }
   const run = (...args: string[]): { status: number | null; out: string } => {
     const result = runCli(cli, dir, args);
@@ -684,7 +684,7 @@ void test("a prefix read by a null key does not make seeded replay incomplete", 
     }
     assert.ok(failure, "the order made a failure capture");
   } finally {
-    child.kill();
+    await killApp(child);
   }
   // The capture holds the unrelated request and its read by a null key.
   const capture = JSON.parse(await readCapture(join(folder, `${failure}.json`))) as Capture;

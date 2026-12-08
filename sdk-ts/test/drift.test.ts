@@ -10,7 +10,7 @@ import { test } from "node:test";
 
 import { localSink, readCapture } from "./keys.ts";
 import { appPort } from "./port.ts";
-import { projectWithApp } from "./project.ts";
+import { killApp, projectWithApp } from "./project.ts";
 
 /** A `pg` whose Client keeps its query method under `method`. It answers the
  * SDK's catalog query as a server with no tables. */
@@ -58,7 +58,7 @@ async function run(dir: string, mode: string): Promise<Run> {
     await fetch(`http://127.0.0.1:${port}/quit`);
     assert.equal(await exited, 0, stderr);
   } finally {
-    child.kill();
+    await killApp(child);
   }
   const store = join(dir, ".reproit", "captures");
   const names = existsSync(store) ? readdirSync(store).filter((name) => name.endsWith(".json")) : [];

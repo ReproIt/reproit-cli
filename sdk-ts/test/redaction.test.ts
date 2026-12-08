@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 import { localSink, readCapture, readJournal, readSpooled, sinkKey } from "./keys.ts";
 import { appPort } from "./port.ts";
-import { projectWithApp } from "./project.ts";
+import { killApp, projectWithApp } from "./project.ts";
 import { pgQuery, serversMissing, startServer, type TestServer } from "./servers.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -111,7 +111,7 @@ async function record(dir: string, sink: string): Promise<string> {
     assert.equal(await exited, 0);
     return token;
   } finally {
-    child.kill();
+    await killApp(child);
   }
 }
 
@@ -184,7 +184,7 @@ async function recordSignup(dir: string, sink: string): Promise<void> {
     await fetch(`${base}/quit`);
     assert.equal(await exited, 0);
   } finally {
-    child.kill();
+    await killApp(child);
   }
 }
 
@@ -256,7 +256,7 @@ async function recordDated(dir: string): Promise<unknown> {
     assert.equal(await exited, 0);
     return answer;
   } finally {
-    child.kill();
+    await killApp(child);
   }
 }
 

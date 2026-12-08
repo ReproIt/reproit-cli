@@ -11,7 +11,7 @@ import { test } from "node:test";
 
 import { localSink, readCapture } from "./keys.ts";
 import { appPort } from "./port.ts";
-import { projectWithApp } from "./project.ts";
+import { killApp, projectWithApp } from "./project.ts";
 
 void test("a body read before the middleware is a warning and an incomplete capture", async () => {
   const dir = projectWithApp();
@@ -43,7 +43,7 @@ void test("a body read before the middleware is a warning and an incomplete capt
     await fetch(`http://127.0.0.1:${port}/quit`);
     assert.equal(await exited, 0, stderr);
   } finally {
-    child.kill();
+    await killApp(child);
   }
   assert.deepEqual(statuses, [500, 500]);
   const warnings = stderr.split("\n").filter((line) => line.startsWith("reproit: warning:"));
