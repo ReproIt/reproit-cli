@@ -183,10 +183,9 @@ pub fn expect(
     match (comparison.verdict, end.target(), pin) {
         (Verdict::Same, _, false) if !bug => Ok(Verdict::Same),
         (Verdict::StillFails, _, false) if bug => Ok(Verdict::StillFails),
-        (Verdict::Changed, ReplayEnd::Outcome { outcome, .. }, false) if !bug || kept => {
-            Ok(hold(capture, outcome, bug))
-        }
-        (Verdict::Fixed, ReplayEnd::Outcome { outcome, .. }, false) => {
+        (v @ (Verdict::Changed | Verdict::Fixed), ReplayEnd::Outcome { outcome, .. }, false)
+            if v == Verdict::Fixed || !bug || kept =>
+        {
             Ok(hold(capture, outcome, bug))
         }
         (Verdict::DifferentFailure, ReplayEnd::Outcome { outcome, .. }, true) if bug && proven => {
