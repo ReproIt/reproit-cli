@@ -9,12 +9,12 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
-import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { localSink, readCapture, redactKey } from "./keys.ts";
+import { appPort } from "./port.ts";
 import { projectWithApp } from "./project.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -24,15 +24,6 @@ const cli = join(target, "debug", exe);
 const STAMP = "1796315793713";
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
 
 /** An upstream that takes the time and answers with an empty JSON object. */
 async function upstream(): Promise<{ url: string; close: () => void }> {
@@ -49,13 +40,14 @@ async function upstream(): Promise<{ url: string; close: () => void }> {
 
 /** Records a success and a failure of `/stamp`. Returns the capture texts. */
 async function record(dir: string, app: string): Promise<string[]> {
-  const port = await freePort();
+  const listen = appPort(dir);
   const stub = await upstream();
-  const env = { ...process.env, PORT: String(port), STAMP_UPSTREAM: stub.url, REPROIT_REDACT_KEY: redactKey,
+  const env = { ...process.env, ...listen.env, STAMP_UPSTREAM: stub.url, REPROIT_REDACT_KEY: redactKey,
     REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record", REPROIT_CONFIG: join(dir, "reproit.toml") };
   const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
   const folder = join(dir, ".reproit", "captures");
   try {
+    const port = await listen.port(child);
     for (let attempt = 0; ; attempt += 1) {
       try {
         assert.equal((await fetch(`http://127.0.0.1:${port}/stamp`)).status, 200);

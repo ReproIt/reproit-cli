@@ -7,24 +7,15 @@ import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { localConfig, readCapture, readJournal } from "./keys.ts";
+import { appPort } from "./port.ts";
 import { killApp, tempDir } from "./project.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
 
 async function until<T>(what: string, found: () => Promise<T | undefined>): Promise<T> {
   for (let attempt = 0; attempt < 150; attempt += 1) {
@@ -49,12 +40,18 @@ void test("a segfault in the turn of a request's begin record gives a crash capt
   symlinkSync(join(here, "..", "node_modules"), join(dir, "node_modules"), "junction");
   writeFileSync(join(dir, "reproit.toml"), localConfig);
   const [token, envSecret] = ["segv-bearer-5d4c3b2a1f0e", "segv-env-9a8b7c6d5e4f"];
-  const port = await freePort();
-  const env = { ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record", SEGFAULT_SECRET: envSecret };
-  const start = (): ChildProcess => spawn(process.execPath, [join(here, "fixtures", "segfault.ts")], { cwd: dir, env, stdio: "ignore" });
+  const env = { ...process.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record", SEGFAULT_SECRET: envSecret };
+  // Each start listens on a new port.
+  let listen = appPort(dir);
+  let port = 0;
+  const start = (): ChildProcess => {
+    listen = appPort(dir);
+    return spawn(process.execPath, [join(here, "fixtures", "segfault.ts")], { cwd: dir, env: { ...env, ...listen.env }, stdio: "ignore" });
+  };
   const ready = async (): Promise<true | undefined> => ((await fetch(`http://127.0.0.1:${port}/ready`).catch(() => null))?.ok ? true : undefined);
   let child = start();
   try {
+    port = await listen.port(child);
     await until("the app serves", ready);
     // A WebAssembly trap still reaches V8, and the process goes on.
     assert.equal(await (await fetch(`http://127.0.0.1:${port}/wasm`)).text(), "trapped");
@@ -74,6 +71,7 @@ void test("a segfault in the turn of a request's begin record gives a crash capt
     assert.ok(records.some((json) => json.includes('"name":"SEGFAULT_SECRET"')), "the env read is not journaled");
 
     child = start();
+    port = await listen.port(child);
     await until("the app serves again", ready);
     const captures = join(dir, ".reproit", "captures");
     type Target = { name: string; outcome: { error: { error_type: string } | null } };

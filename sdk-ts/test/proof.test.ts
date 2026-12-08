@@ -7,12 +7,12 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { localSink, readCapture } from "./keys.ts";
+import { appPort } from "./port.ts";
 import { killApp, projectWithApp } from "./project.ts";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -41,23 +41,15 @@ function projectWithAppCode(): string {
   return dir;
 }
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
-
 /** Records one failure for each POST, and returns their IDs by route. */
 async function recorded(dir: string, posts: [string, unknown][]): Promise<Map<string, string>> {
   const app = join(dir, "app", "notify.ts");
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n${localSink}`);
-  const port = await freePort();
-  const env = { ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
+  const listen = appPort(dir);
+  const env = { ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
   const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
   try {
+    const port = await listen.port(child);
     for (const [path, body] of posts) {
       const deadline = performance.now() + 60_000;
       for (;;) {

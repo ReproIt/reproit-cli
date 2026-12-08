@@ -8,12 +8,12 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { localSink, readCapture } from "./keys.ts";
+import { appPort } from "./port.ts";
 import { projectWithApp } from "./project.ts";
 import { CLI_SEEDED_SKIP, serversMissing, startServer, type TestServer } from "./servers.ts";
 
@@ -25,15 +25,6 @@ let server: TestServer | undefined;
 let mysqlUrl = "";
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
 
 before(async () => {
   if (SKIP) return;
@@ -50,11 +41,11 @@ async function record(fixture: string, ready: string, requests: { path: string; 
   const dir = projectWithApp(["mysql2"]);
   const app = join(dir, "test", "fixtures", fixture);
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n${localSink}`);
-  const port = await freePort();
-  const env = { ...process.env, PORT: String(port), MYSQL_URL: mysqlUrl, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
+  const listen = appPort(dir);
+  const env = { ...process.env, ...listen.env, MYSQL_URL: mysqlUrl, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
   const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
-  const base = `http://127.0.0.1:${port}`;
   try {
+    const base = `http://127.0.0.1:${await listen.port(child)}`;
     for (let attempt = 0; attempt < 300; attempt += 1) {
       try {
         await fetch(`${base}${ready}`);

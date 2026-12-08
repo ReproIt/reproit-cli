@@ -4,27 +4,18 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { localSink, readCapture } from "./keys.ts";
+import { appPort } from "./port.ts";
 import { projectWithApp } from "./project.ts";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
 const exe = process.platform === "win32" ? "reproit.exe" : "reproit";
 const target = process.env.CARGO_TARGET_DIR ?? join(sdk, "..", "target");
 const cli = join(target, "debug", exe);
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
 
 async function waitForCaptures(dir: string, count: number): Promise<string[]> {
   const captures = join(dir, ".reproit", "captures");
@@ -41,10 +32,11 @@ async function recordThenReplay(framework: string): Promise<void> {
   const dir = projectWithApp();
   const app = join(dir, "test", "fixtures", "app.ts");
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")} ${framework}"\n${localSink}`);
-  const port = await freePort();
-  const env = { ...process.env, PORT: String(port), FIXTURE_SECRET: "fixture-secret-value", TAX_RATE: "0.08", DATABASE_URL: "postgres://shop:fixture-db-password@db/shop", REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
+  const listen = appPort(dir);
+  const env = { ...process.env, ...listen.env, FIXTURE_SECRET: "fixture-secret-value", TAX_RATE: "0.08", DATABASE_URL: "postgres://shop:fixture-db-password@db/shop", REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
   const child = spawn(process.execPath, [app, framework], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
   try {
+    const port = await listen.port(child);
     let statuses: number[] = [];
     // On the Windows VM the first start of the fresh copy took up to 16 s,
     // against under 1 s on macOS. An app that exits stops the wait.

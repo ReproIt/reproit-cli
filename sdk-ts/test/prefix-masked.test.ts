@@ -10,12 +10,12 @@ import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, type Server } from "node:http";
-import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { localSink, readCapture } from "./keys.ts";
+import { appPort } from "./port.ts";
 import { killApp, projectWithApp } from "./project.ts";
 import { CLI_SEEDED_SKIP, serversMissing, startServer, type TestServer } from "./servers.ts";
 
@@ -36,15 +36,6 @@ let hook: Server | undefined;
 let hookUrl = "";
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
 
 before(async () => {
   if (SKIP) return;
@@ -77,12 +68,13 @@ async function record(env: Record<string, string>, requests: Request[]): Promise
   const app = join(dir, "test", "fixtures", "customers-masked.ts");
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n${localSink}`);
   writeFileSync(join(dir, "hook-url"), hookUrl);
-  const port = await freePort();
-  const fullEnv = { ...process.env, ...env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
+  const listen = appPort(dir);
+  const fullEnv = { ...process.env, ...env, ...listen.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
   const child: ChildProcess = spawn(process.execPath, [app], { cwd: dir, env: fullEnv, stdio: ["ignore", "ignore", "inherit"] });
-  const send = (path: string, init: RequestInit = {}): Promise<Response> =>
-    fetch(`http://127.0.0.1:${port}${path}`, { ...init, signal: AbortSignal.timeout(REQUEST_MS) });
   try {
+    const port = await listen.port(child);
+    const send = (path: string, init: RequestInit = {}): Promise<Response> =>
+      fetch(`http://127.0.0.1:${port}${path}`, { ...init, signal: AbortSignal.timeout(REQUEST_MS) });
     for (let attempt = 0; attempt < START_ATTEMPTS && child.exitCode === null; attempt += 1) {
       try {
         await send("/ready");
