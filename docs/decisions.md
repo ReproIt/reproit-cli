@@ -9401,3 +9401,38 @@ for each.
     - Round 3 is the last round of the loop and it is not clean, so the
       loop stops with these two blockers open. No round 4 and no release
       checks ran. The backlog in `design.md` lists both blockers first.
+
+320. **Seeded replay starts only the stores that the capture used.** Trial
+    47 (Express, MongoDB, Redis) stopped four times with `the seeded
+    Postgres and Redis did not start within 60s`. The app used no
+    Postgres. The CLI always started a SQL server and Redis, and waited
+    for both, and it added MongoDB on top. The start, the ready wait, the
+    check, the reset of each run, the relays, the seed, and the app env
+    all assumed a SQL server and Redis.
+    - **Decision.** One typed value, `Stores` in `seeded/stores.rs`, holds
+      the stores of the capture: an optional SQL store (Postgres or MySQL),
+      Redis, and MongoDB. The CLI finds them in the calls of the capture.
+      Each step of seeded replay uses only these stores. The ready error,
+      the local-binary error, and the binaries that local mode needs name
+      only these stores. A capture with no store call starts none.
+      `[seeded] migrate` gets `DATABASE_URL` only with a SQL store and
+      `MONGODB_URL` only with MongoDB.
+    - **SDKs.** The CLI sets the env variables of the used stores only.
+      The Rust SDK required a SQL server, the database, and Redis together
+      and stopped the app (exit code 70) without them. The Node.js SDK
+      ignored the seeded env without all three, so a MongoDB call did not
+      run live. Now each SDK takes any set of stores. A call runs live
+      only when the CLI started its store. A SQL variable without
+      `REPROIT_SEEDED_DATABASE`, or the reverse, or both SQL systems, is
+      still an error.
+    - **Rejected.** A MongoDB special case that skips the SQL server. The
+      same fault applies to a Postgres-only capture (Redis), a MySQL-only
+      capture (Redis), and a Redis-only capture (SQL).
+    - **A new store.** A fix can make the first call of a store that the
+      capture did not use (trial 10: the first Postgres read). When a
+      seeded run stops at such a call, seeded replay starts again with
+      that store too. Each restart adds a store, so there are at most
+      three. A call of the other SQL system adds nothing, because a
+      capture seeds one SQL system. `[seeded] migrate` runs only when a
+      SQL store or MongoDB runs, because it has nothing to fill without
+      them.

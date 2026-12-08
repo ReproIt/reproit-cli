@@ -1,6 +1,8 @@
-//! Seeded replay (decisions 94 to 97): the code runs against a real temporary
-//! SQL server (Postgres, or MySQL in `mysql`) and Redis that hold what the
-//! capture read, and every other call comes from the recording. The app
+//! Seeded replay (decisions 94 to 97): the code runs against real temporary
+//! stores that hold what the capture read, and every other call comes from
+//! the recording. The stores are only those that the capture used (`stores`,
+//! decision 320): a SQL server (Postgres, or MySQL in `mysql`), Redis, and
+//! MongoDB. The app
 //! reaches the servers only through relays on Unix sockets in the replay
 //! directory. A capture with overlap runs `SEEDED_RUNS` times, and each later
 //! run moves the calls whose live result differed (`Turns`, decision 178).
@@ -31,12 +33,14 @@ mod hold;
 mod mongodb;
 mod mysql;
 mod reach;
+mod stores;
+use stores::{RedisServer, SqlServer, Stores, listed, product};
+
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_MAJOR: u64 = 17;
 /// A temporary database needs no durability, and replay runs faster without.
 const POSTGRES_FAST: &str = "-c fsync=off -c synchronous_commit=off -c full_page_writes=off";
 const PG_SOCKET: &str = "/var/run/postgresql/.s.PGSQL.5432";
-const REDIS_ARGS: [&str; 4] = ["--save", "", "--appendonly", "no"];
 /// The database that `[seeded] migrate` fills once and each run copies.
 const TEMPLATE: &str = "seed_template";
 const STALLED: &str = "seeded replay could not keep the recorded order of the overlapping requests";
@@ -62,30 +66,66 @@ pub fn check(
     let mongodb_bin = std::env::var_os(mongodb::ENV_MONGODB_BIN);
     let containers = machine.iter().all(Option::is_none) && mongodb_bin.is_none();
     let seeded = with_machine_paths(&replay.project.config.seeded, machine)?;
-    let mut servers = Servers::start(&seeded, &recorded, containers)?;
-    servers.mongodb = mongodb::Mongo::start(capture, &seeded, mongodb_bin, containers)?;
-    servers.sql(None, &format!("CREATE DATABASE {TEMPLATE};"))?;
-    if let Some(command) = &replay.project.config.seeded.migrate {
-        let mut migrate = app::shell(replay.project, command);
-        migrate.env("DATABASE_URL", servers.url(TEMPLATE));
-        let mongo = servers.mongodb.as_ref();
-        migrate.envs(mongo.map(|mongo| ("MONGODB_URL", mongo.url())));
-        output(&mut migrate, "", "[seeded] migrate")?;
-        if let Some(mongo) = &mut servers.mongodb {
-            mongo.keep_schema()?;
+    let mut stores = Stores::of(capture, recorded.system);
+    // A fix can make the first call of a store that the capture did not use.
+    // Seeded replay then starts again with that store too. Each restart adds
+    // a store, so there are at most as many restarts as stores.
+    loop {
+        let mut servers = Servers::start(&seeded, stores, &recorded, containers)?;
+        if stores.mongodb {
+            let mongo = mongodb::Mongo::start(capture, &seeded, mongodb_bin.clone(), containers)?;
+            servers.mongodb = Some(mongo);
+        }
+        migrate(replay, &mut servers)?;
+        let (end, comparison) = runs(replay, capture, &servers, &recorded)?;
+        match stores.with_store_of(end.deciding().map(|unrecorded| &unrecorded.call)) {
+            Some(more) => stores = more,
+            None => return Ok((Some(end), comparison)),
         }
     }
+}
+
+/// Makes the template database and runs `[seeded] migrate` once. Migrate
+/// fills a SQL database or MongoDB, so it runs only when one of them runs.
+fn migrate(replay: &Replay, servers: &mut Servers) -> Result<(), CliError> {
+    if servers.sql.is_some() {
+        servers.sql(None, &format!("CREATE DATABASE {TEMPLATE};"))?;
+    }
+    let command = replay.project.config.seeded.migrate.as_ref();
+    let Some(command) = command.filter(|_| servers.sql.is_some() || servers.mongodb.is_some())
+    else {
+        return Ok(());
+    };
+    let mut migrate = app::shell(replay.project, command);
+    let sql = servers.sql.as_ref();
+    migrate.envs(sql.map(|sql| ("DATABASE_URL", sql.url(TEMPLATE))));
+    let mongo = servers.mongodb.as_ref();
+    migrate.envs(mongo.map(|mongo| ("MONGODB_URL", mongo.url())));
+    output(&mut migrate, "", "[seeded] migrate")?;
+    if let Some(mongo) = &mut servers.mongodb {
+        mongo.keep_schema()?;
+    }
+    Ok(())
+}
+
+/// The seeded runs on `servers`, until one does not pass or the time ends.
+fn runs(
+    replay: &Replay,
+    capture: &Capture,
+    servers: &Servers,
+    recorded: &Recorded,
+) -> Result<(ReplayEnd, Comparison), CliError> {
     let runs = if overlaps(capture) { SEEDED_RUNS } else { 1 };
     let operations: Vec<_> = app::driven(capture).chain([&capture.target]).collect();
     let mut turns = Turns::of(&operations);
     let (started, mut passed, mut last) = (Instant::now(), 0, None);
     while passed < runs && started.elapsed() < SEEDED_TIME {
-        let seeded = (&servers, &recorded, &mut turns);
+        let seeded = (servers, recorded, &mut turns);
         let (end, mut comparison) = one_run(replay, capture, seeded, passed)?;
         passed += 1;
         if !matches!(comparison.verdict, Verdict::Fixed | Verdict::Same) {
             comparison.detail = format!("{} (seeded run {passed} of {runs})", comparison.detail);
-            return Ok((Some(end), comparison));
+            return Ok((end, comparison));
         }
         last = Some((end, comparison));
     }
@@ -97,7 +137,7 @@ pub fn check(
         _ if passed == runs => format!("{detail} (seeded, all {runs} runs)"),
         _ => format!("{detail} (seeded, {passed} of {runs} runs in the {limit} s limit)"),
     };
-    Ok((Some(end), Comparison { detail, ..last }))
+    Ok((end, Comparison { detail, ..last }))
 }
 
 /// `file` with the machine paths (Postgres, MySQL, Redis). An empty or wrong
@@ -144,12 +184,14 @@ fn one_run(
 ) -> Result<(ReplayEnd, Comparison), CliError> {
     let database = format!("run{index}");
     let create = format!("CREATE DATABASE {database} TEMPLATE {TEMPLATE};");
-    if servers.system == System::Mysql {
-        mysql::create(servers, &database, TEMPLATE)?;
-    } else {
-        servers.sql(None, &create)?;
+    match servers.sql.as_ref().map(|sql| sql.system) {
+        Some(System::Mysql) => mysql::create(servers, &database, TEMPLATE)?,
+        Some(_) => drop(servers.sql(None, &create)?),
+        None => {}
     }
-    servers.redis("FLUSHALL\n")?;
+    if servers.redis.is_some() {
+        servers.redis("FLUSHALL\n")?;
+    }
     if let Some(mongo) = &servers.mongodb {
         mongo.reset()?;
     }
@@ -222,9 +264,11 @@ fn outage(
         .or_else(|| server_failure(calls))
         .or_else(|| mongodb::server_failure(calls))?;
     Some(format!(
-        "the seeded database or cache failed during the run, so the run proves nothing \
-         about the code: {cause}. Check that the CLI can reach the containers, or set \
-         {ENV_POSTGRES_BIN} or {ENV_MYSQL_BIN}, and {ENV_REDIS_SERVER}, to local binaries"
+        "a seeded store failed during the run, so the run proves nothing about the code: \
+         {cause}. Check that the CLI can reach the containers, or set the local binaries \
+         of the stores that the capture used ({ENV_POSTGRES_BIN} or {ENV_MYSQL_BIN}, \
+         {ENV_REDIS_SERVER}, {})",
+        mongodb::ENV_MONGODB_BIN
     ))
 }
 
@@ -287,31 +331,36 @@ pub struct Run<'a> {
 }
 
 impl Run<'_> {
-    /// Starts the relays and gives the app's seeded environment.
+    /// Starts the relays and gives the app's seeded environment, only for
+    /// the stores that run.
+    #[cfg_attr(not(unix), allow(unused_mut, unused_variables))]
     pub fn prepare(&mut self, dir: &Path) -> Result<Vec<(&'static str, String)>, String> {
-        // A Postgres client takes the directory of the socket.
-        let (variable, given, socket) = match self.servers.system {
-            System::Mysql => (ENV_SEEDED_MYSQL, "mysql.sock", "mysql.sock"),
-            _ => (ENV_SEEDED_POSTGRES, "pg", "pg/.s.PGSQL.5432"),
-        };
-        let (given, socket) = (dir.join(given), dir.join(socket));
-        std::fs::create_dir_all(socket.parent().unwrap_or(dir)).map_err(|e| e.to_string())?;
-        let redis = dir.join("redis.sock");
-        #[cfg(unix)]
-        {
-            let name = &self.servers.system.to_string();
-            let sql = relay::Relay::start(name, &socket, &self.servers.database);
-            let redis_relay = relay::Relay::start("Redis", &redis, &self.servers.redis)?;
-            self.relays.extend([sql?, redis_relay]);
-        }
         let text = |path: &Path| path.to_string_lossy().into_owned();
-        // Only the Unix MongoDB relay adds to the list.
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut env = vec![
-            (variable, text(&given)),
-            (ENV_SEEDED_DATABASE, self.database.clone()),
-            (ENV_SEEDED_REDIS, text(&redis)),
-        ];
+        let mut env = Vec::new();
+        if let Some(sql) = &self.servers.sql {
+            // A Postgres client takes the directory of the socket.
+            let (variable, given, socket) = match sql.system {
+                System::Mysql => (ENV_SEEDED_MYSQL, "mysql.sock", "mysql.sock"),
+                _ => (ENV_SEEDED_POSTGRES, "pg", "pg/.s.PGSQL.5432"),
+            };
+            let (given, socket) = (dir.join(given), dir.join(socket));
+            std::fs::create_dir_all(socket.parent().unwrap_or(dir)).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            self.relays.push(relay::Relay::start(
+                &sql.system.to_string(),
+                &socket,
+                &sql.address,
+            )?);
+            env.push((variable, text(&given)));
+            env.push((ENV_SEEDED_DATABASE, self.database.clone()));
+        }
+        if let Some(redis) = &self.servers.redis {
+            let socket = dir.join("redis.sock");
+            #[cfg(unix)]
+            self.relays
+                .push(relay::Relay::start("Redis", &socket, &redis.address)?);
+            env.push((ENV_SEEDED_REDIS, text(&socket)));
+        }
         #[cfg(unix)]
         if let Some(mongo) = &self.servers.mongodb {
             let (relay, value) = mongo.relay(&dir.join(mongodb::SOCKET))?;
@@ -322,14 +371,21 @@ impl Run<'_> {
     }
 
     /// Writes the recorded state, after the app's startup made the schema.
+    /// A capture with no SQL store has an empty schema.
     pub fn seed(&mut self) -> Result<(), String> {
         let psql = |sql: &str| self.servers.sql(Some(&self.database), sql);
-        let query = match self.servers.system {
-            System::Mysql => seed::MYSQL_SCHEMA_QUERY,
-            _ => SCHEMA_QUERY,
+        let query = match self.servers.sql.as_ref().map(|sql| sql.system) {
+            Some(System::Mysql) => Some(seed::MYSQL_SCHEMA_QUERY),
+            Some(_) => Some(SCHEMA_QUERY),
+            None => None,
         };
-        let seeded = psql(query).and_then(|text| {
-            let schema = Schema::parse(&text).map_err(CliError::Replay)?;
+        let schema = match query {
+            Some(query) => {
+                psql(query).and_then(|text| Schema::parse(&text).map_err(CliError::Replay))
+            }
+            None => Ok(Schema::default()),
+        };
+        let seeded = schema.and_then(|schema| {
             let plan = self.recorded.plan(&schema);
             if let Some(table) = &plan.missing {
                 return Err(CliError::Replay(format!(
@@ -338,7 +394,9 @@ impl Run<'_> {
                      reproit.toml, for example migrate = \"npx prisma migrate deploy\""
                 )));
             }
-            psql(&plan.sql)?;
+            if query.is_some() {
+                psql(&plan.sql)?;
+            }
             if !plan.redis.is_empty() {
                 self.servers.redis(&plan.redis)?;
             }
@@ -366,7 +424,7 @@ impl Run<'_> {
         };
         let margin = app::PENDING_GRACE + hold::MARGIN;
         let hold_ms = wait_ms.saturating_add(margin.as_millis().try_into().unwrap_or(u64::MAX));
-        match Holds::of(schema, self.servers.system, &pending, hold_ms) {
+        match Holds::of(schema, self.recorded.system, &pending, hold_ms) {
             Err(reason) => self.unheld = Some(reason),
             Ok(holds) => match hold::Held::start(self.servers, &self.database, &holds) {
                 Ok(held) => self.held = held,
@@ -397,132 +455,146 @@ pub enum Address {
     Tcp(String),
 }
 
-/// The temporary SQL server and Redis. Dropping them stops them.
+/// The temporary stores that the capture used. Dropping them stops them.
 struct Servers {
-    system: System,
-    database: Address,
-    redis: Address,
-    /// The SQL client and `redis-cli` command lines that reach the servers.
-    sql_command: Vec<OsString>,
-    redis_command: Vec<OsString>,
-    /// Containers: the `logs` command of the SQL container.
-    logs_command: Option<Vec<OsString>>,
-    /// `rm -f` of the containers, or `pg_ctl stop`: a killed Postgres keeps
-    /// its shared memory, and macOS allows only 32 segments.
-    stop_command: Command,
+    sql: Option<SqlServer>,
+    redis: Option<RedisServer>,
+    /// The MongoDB, when the capture used MongoDB.
+    mongodb: Option<mongodb::Mongo>,
+    /// `rm -f` of the containers, `pg_ctl stop`, or `mysqladmin shutdown`.
+    stop_commands: Vec<Command>,
     /// The local server processes.
     processes: Vec<Child>,
-    /// The MongoDB, when the capture holds a MongoDB call.
-    mongodb: Option<mongodb::Mongo>,
-    _dir: TempDir,
+    /// The temporary folder of the sockets and the local data.
+    dir: TempDir,
 }
 
 impl Servers {
-    /// Containers when `images` allows them and Docker or Podman runs,
-    /// else the `[seeded]` binaries.
-    fn start(seeded: &config::Seeded, of: &Recorded, images: bool) -> Result<Servers, CliError> {
-        let system = of.system;
-        let dir = reach::temp_dir()?;
-        let tool = reach::container_tool(images)?;
-        let (bin, variable) = match system {
-            System::Mysql => (&seeded.mysql, ENV_MYSQL_BIN),
-            _ => (&seeded.postgres, ENV_POSTGRES_BIN),
+    /// The SQL server and Redis of `stores`: containers when `images` allows
+    /// them and Docker or Podman runs, else the `[seeded]` binaries. A
+    /// capture that used neither starts nothing here.
+    fn start(
+        seeded: &config::Seeded,
+        stores: Stores,
+        of: &Recorded,
+        images: bool,
+    ) -> Result<Servers, CliError> {
+        let mut servers = Servers {
+            sql: None,
+            redis: None,
+            mongodb: None,
+            stop_commands: Vec::new(),
+            processes: Vec::new(),
+            dir: reach::temp_dir()?,
         };
-        let servers = match (tool, system, bin, &seeded.redis) {
-            (Some(tool), ..) => run_containers(tool, of, dir)?,
-            (None, System::Mysql, Some(bin), Some(redis)) => mysql::local(bin, redis, dir)?,
-            (None, _, Some(bin), Some(redis)) => local(bin, redis, dir)?,
-            _ => {
-                let name = product(system);
-                let reason = format!(
-                    "seeded replay needs Docker or Podman, or local {name} and Redis \
-                     binaries: set {variable} and {ENV_REDIS_SERVER} on this machine, \
-                     or [seeded] {system} and redis in reproit.toml"
-                );
-                return Err(CliError::Replay(reason));
-            }
-        };
+        if !stores.has_sql_or_redis() {
+            return Ok(servers);
+        }
+        match reach::container_tool(images)? {
+            Some(tool) => stores::run_containers(&mut servers, tool, stores, of.major)?,
+            None => stores::local(&mut servers, seeded, stores)?,
+        }
         servers.wait_ready()?;
-        reach::reach(product(system), &servers.database)?;
-        reach::reach("Redis", &servers.redis)?;
+        if let Some(sql) = &servers.sql {
+            reach::reach(product(sql.system), &sql.address)?;
+        }
+        if let Some(redis) = &servers.redis {
+            reach::reach("Redis", &redis.address)?;
+        }
         Ok(servers)
     }
 
+    fn dir(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// The SQL server. A call that needs it when the capture used no SQL
+    /// store is a fault of seeded replay.
+    fn sql_server(&self) -> Result<&SqlServer, CliError> {
+        let reason = "seeded replay started no SQL server, because the capture used no SQL store";
+        self.sql
+            .as_ref()
+            .ok_or_else(|| CliError::Replay(reason.into()))
+    }
+
     /// Runs a script in `database`, or in the server's own database.
-    fn sql(&self, database: Option<&str>, sql: &str) -> Result<String, CliError> {
-        let mut command = Command::new(&self.sql_command[0]);
-        command.args(&self.sql_command[1..]);
-        if self.system == System::Mysql {
-            return output(command.args(database), sql, "mysql");
+    fn sql(&self, database: Option<&str>, script: &str) -> Result<String, CliError> {
+        let sql = self.sql_server()?;
+        let mut command = Command::new(&sql.command[0]);
+        command.args(&sql.command[1..]);
+        if sql.system == System::Mysql {
+            return output(command.args(database), script, "mysql");
         }
         let database = database.unwrap_or("postgres");
         command.args(["-U", "reproit", "-d", database, "-X", "-q", "-A", "-t"]);
         command.args(["-v", "ON_ERROR_STOP=1", "-f", "-"]);
-        output(&mut command, sql, "psql")
+        output(&mut command, script, "psql")
     }
 
     fn redis(&self, script: &str) -> Result<(), CliError> {
-        let mut command = Command::new(&self.redis_command[0]);
-        let output = output(command.args(&self.redis_command[1..]), script, "redis-cli")?;
+        let Some(redis) = &self.redis else {
+            let reason = "seeded replay started no Redis, because the capture used no Redis";
+            return Err(CliError::Replay(reason.into()));
+        };
+        let mut command = Command::new(&redis.command[0]);
+        let output = output(command.args(&redis.command[1..]), script, "redis-cli")?;
         let failed = |line: &&str| line.starts_with("ERR") || line.contains("(error)");
         let error = |line| CliError::Replay(format!("redis-cli: {line}"));
         output.lines().find(failed).map(error).map_or(Ok(()), Err)
     }
 
+    /// Checks each store that runs.
     fn alive(&self) -> Result<(), CliError> {
         let failed = |server: &str, e: CliError| CliError::Replay(format!("{server}: {e}"));
-        self.sql(None, "SELECT 1;")
-            .map_err(|e| failed(&self.system.to_string(), e))?;
-        self.redis("PING\n").map_err(|e| failed("Redis", e))?;
+        if let Some(sql) = &self.sql {
+            self.sql(None, "SELECT 1;")
+                .map_err(|e| failed(product(sql.system), e))?;
+        }
+        if self.redis.is_some() {
+            self.redis("PING\n").map_err(|e| failed("Redis", e))?;
+        }
         let mongo = self.mongodb.as_ref().map_or(Ok(()), mongodb::Mongo::alive);
         mongo.map_err(|e| failed("MongoDB", e))
     }
 
-    /// A `DATABASE_URL` for `[seeded] migrate`.
-    fn url(&self, database: &str) -> String {
-        match (&self.database, self.system) {
-            (address, System::Mysql) => mysql::url(address, database),
-            (Address::Unix(socket), _) => {
-                let dir = socket.parent().unwrap_or(socket).display();
-                format!("postgresql://reproit@localhost/{database}?host={dir}")
-            }
-            (Address::Tcp(address), _) => format!("postgresql://reproit@{address}/{database}"),
+    /// The names of the SQL server and Redis, of those that run, that are
+    /// not ready yet.
+    fn not_ready(&self) -> Vec<&'static str> {
+        let mut waiting = Vec::new();
+        if let Some(sql) = &self.sql
+            && !(sql.initialized() && self.sql(None, "SELECT 1;").is_ok())
+        {
+            waiting.push(product(sql.system));
         }
+        if self.redis.is_some() && self.redis("PING\n").is_err() {
+            waiting.push("Redis");
+        }
+        waiting
     }
 
+    /// Waits for the SQL server and Redis. The error names only the stores
+    /// that did not start.
     fn wait_ready(&self) -> Result<(), CliError> {
         let started = Instant::now();
-        while started.elapsed() <= READY_TIMEOUT {
-            if self.initialized() && self.alive().is_ok() {
+        loop {
+            let waiting = self.not_ready();
+            if waiting.is_empty() {
                 return Ok(());
+            }
+            if started.elapsed() > READY_TIMEOUT {
+                let (names, limit) = (listed(&waiting), READY_TIMEOUT);
+                let reason = format!("the seeded {names} did not start within {limit:?}");
+                return Err(CliError::Replay(reason));
             }
             std::thread::sleep(Duration::from_millis(200));
         }
-        let (name, limit) = (product(self.system), READY_TIMEOUT);
-        let reason = format!("the seeded {name} and Redis did not start within {limit:?}");
-        Err(CliError::Replay(reason))
-    }
-
-    /// The image's first start runs a temporary server, then the real one:
-    /// each logs that it is ready.
-    fn initialized(&self) -> bool {
-        let Some(logs) = &self.logs_command else {
-            return true;
-        };
-        let (done, ready) = match self.system {
-            System::Mysql => ("init process done", "ready for connections"),
-            _ => ("init process complete", "ready to accept connections"),
-        };
-        let Ok(logs) = Command::new(&logs[0]).args(&logs[1..]).output() else {
-            return false;
-        };
-        let text = String::from_utf8_lossy(&logs.stderr) + String::from_utf8_lossy(&logs.stdout);
-        text.contains(done) && text.matches(ready).count() >= 2
     }
 
     /// Stops the servers and gives how each local process ended.
     fn stop(&mut self) -> Vec<std::process::ExitStatus> {
-        let _ = output(&mut self.stop_command, "", "stop");
+        for command in &mut self.stop_commands {
+            let _ = output(command, "", "stop");
+        }
         let end = |mut child: Child| (child.kill(), child.wait()).1.ok();
         self.processes.drain(..).filter_map(end).collect()
     }
@@ -532,160 +604,6 @@ impl Drop for Servers {
     fn drop(&mut self) {
         self.stop();
     }
-}
-
-/// The servers in containers. On Linux they listen on Unix sockets in a
-/// mounted directory and have no network. Docker Desktop on macOS cannot
-/// share a Unix socket with the host, so there they publish a loopback port.
-fn run_containers(tool: &str, run: &Recorded, dir: TempDir) -> Result<Servers, CliError> {
-    let (system, major) = (run.system, run.major.unwrap_or(DEFAULT_MAJOR));
-    let name = format!("reproit-seeded-{}", app::random_token());
-    let sql_suffix = system.to_string();
-    let names = [sql_suffix.as_str(), "redis"].map(|suffix| format!("{name}-{suffix}"));
-    let linux = cfg!(target_os = "linux");
-    let exec = |container: &str, program: &str| argv(&[tool, "exec", "-i", container, program]);
-    let mut redis_command = exec(&names[1], "redis-cli");
-    if linux {
-        redis_command.extend(argv(&["-s", "/sock/redis.sock"]));
-    }
-    let sql_command = match system {
-        System::Mysql => mysql::client(tool, &names[0], linux),
-        _ => exec(&names[0], "psql"),
-    };
-    let root = dir.path().to_owned();
-    // On Linux the servers run as the CLI's user, so the CLI can remove the
-    // files that they make in its socket folders (decision 295).
-    #[cfg(unix)]
-    let user = {
-        use std::os::unix::fs::MetadataExt as _;
-        let meta = std::fs::metadata(&root).map_err(|e| CliError::io("seeded folder", &e))?;
-        format!("{}:{}", meta.uid(), meta.gid())
-    };
-    let labels = reach::labels();
-    let mut stop_command = Command::new(tool);
-    // `-v`: the images declare volumes, and a removed container leaves them.
-    stop_command.args(["rm", "-f", "-v"]).args(&names);
-    // Built first, so an error below still removes the containers.
-    let mut servers = Servers {
-        system,
-        sql_command,
-        redis_command,
-        logs_command: Some(argv(&[tool, "logs", names[0].as_str()])),
-        stop_command,
-        processes: Vec::new(),
-        mongodb: None,
-        database: Address::Unix(PathBuf::new()),
-        redis: Address::Unix(PathBuf::new()),
-        _dir: dir,
-    };
-    // One container: its name suffix, its socket path inside the container,
-    // its port, then the image and its arguments.
-    let start = |suffix: &str, socket: &str, port: u16, image: &[&str]| -> Result<_, CliError> {
-        let (container, sockets) = (format!("{name}-{suffix}"), root.join(suffix));
-        std::fs::create_dir(&sockets).map_err(|e| CliError::io("seeded socket directory", &e))?;
-        let mut command = Command::new(tool);
-        command.args(["run", "-d", "--rm", "--name", container.as_str()]);
-        command.args(&labels);
-        command.args("-e POSTGRES_USER=reproit -e POSTGRES_HOST_AUTH_METHOD=trust".split(' '));
-        // The image's own data folder belongs to `postgres`, so `initdb` as the
-        // CLI's user makes a new one.
-        command.args(["-e", "PGDATA=/tmp/pgdata"]);
-        command.args(["-e", "MYSQL_ALLOW_EMPTY_PASSWORD=yes"]);
-        let (mount, file) = socket.rsplit_once('/').unwrap_or_default();
-        if linux {
-            #[cfg(unix)]
-            command.args(["--user", user.as_str()]);
-            // `z` relabels the directory for SELinux hosts, so the container may
-            // create its socket there. Other hosts ignore it.
-            let volume = format!("{}:{mount}:z", sockets.display());
-            command.args(["--network", "none", "-v", volume.as_str()]);
-        } else {
-            command.args(["-p", &format!("127.0.0.1::{port}")]);
-        }
-        output(command.args(image), "", &format!("{tool} run {}", image[0]))?;
-        if linux {
-            return Ok(Address::Unix(sockets.join(file)));
-        }
-        let (mut query, port) = (Command::new(tool), format!("{port}/tcp"));
-        let text = output(query.args(["port", &container, &port]), "", "port")?;
-        let address = text.lines().next().unwrap_or_default().trim().to_owned();
-        Ok(Address::Tcp(address))
-    };
-    let postgres = format!("postgres:{major}-alpine {POSTGRES_FAST}");
-    let (image, socket, port) = match system {
-        System::Mysql => (mysql::image(linux), mysql::SOCKET, 3306),
-        _ => (postgres, PG_SOCKET, 5432),
-    };
-    let image: Vec<&str> = image.split(' ').collect();
-    servers.database = start(&sql_suffix, socket, port, &image)?;
-    let mut redis = vec!["redis:7-alpine", "redis-server"];
-    redis.extend(REDIS_ARGS);
-    if linux {
-        redis.extend("--port 0 --unixsocket /sock/redis.sock --unixsocketperm 777".split(' '));
-    }
-    servers.redis = start("redis", "/sock/redis.sock", 6379, &redis)?;
-    Ok(servers)
-}
-
-/// Postgres and Redis from the `[seeded]` binaries, on Unix sockets only.
-fn local(bin: &Path, redis_server: &Path, dir: TempDir) -> Result<Servers, CliError> {
-    let (path, data) = (dir.path().to_owned(), dir.path().join("data"));
-    // Without `pg_ctl` Postgres could only be killed, which leaks its memory.
-    let programs = ["initdb", "postgres", "pg_ctl", "psql"];
-    if let Some(program) = programs.into_iter().find(|p| !bin.join(p).is_file()) {
-        let reason = format!("[seeded] postgres has no {program} in {}", bin.display());
-        return Err(CliError::Replay(reason));
-    }
-    let mut initdb = Command::new(bin.join("initdb"));
-    initdb.arg("-D").arg(&data);
-    initdb.args(["-U", "reproit", "--auth=trust", "-E", "UTF8", "--no-sync"]);
-    output(&mut initdb, "", "initdb")?;
-    let (mut redis, redis_address, redis_command) = local_redis(redis_server, &path)?;
-    let mut postgres = Command::new(bin.join("postgres"));
-    postgres.arg("-D").arg(&data).arg("-k").arg(&path);
-    postgres.args(["-c", "listen_addresses="]);
-    postgres.args(POSTGRES_FAST.split(' '));
-    let log = |name: &str| log_file(&path, name);
-    let (out, err) = (log("postgres.log")?, log("postgres.err")?);
-    let postgres = postgres.stdout(out).stderr(err).spawn();
-    let mut processes = vec![postgres.map_err(|e| CliError::Replay(format!("postgres: {e}")))?];
-    let redis = redis.spawn().map(|redis| processes.push(redis));
-    let mut stop_command = Command::new(bin.join("pg_ctl"));
-    stop_command.args(["stop", "-m", "fast", "-w", "-D"]);
-    stop_command.arg(&data);
-    let psql = bin.join("psql");
-    let servers = Servers {
-        system: System::Postgres,
-        logs_command: None,
-        stop_command,
-        processes,
-        mongodb: None,
-        database: Address::Unix(path.join(".s.PGSQL.5432")),
-        redis: redis_address,
-        sql_command: argv(&[psql.as_os_str(), "-h".as_ref(), path.as_os_str()]),
-        redis_command,
-        _dir: dir,
-    };
-    // A Redis error drops `servers`, which stops Postgres.
-    redis.map_err(|e| CliError::Replay(format!("redis-server: {e}")))?;
-    Ok(servers)
-}
-
-/// The local Redis in `dir`: its command, its address, and its `redis-cli`.
-fn local_redis(server: &Path, dir: &Path) -> Result<(Command, Address, Vec<OsString>), CliError> {
-    let socket = dir.join("redis.sock");
-    let mut redis = Command::new(server);
-    redis.args(REDIS_ARGS).args(["--port", "0", "--unixsocket"]);
-    let (out, err) = (log_file(dir, "redis.log")?, log_file(dir, "redis.err")?);
-    redis.arg(&socket).stdout(out).stderr(err);
-    let cli = server.with_file_name("redis-cli");
-    let cli = argv(&[cli.as_os_str(), "-s".as_ref(), socket.as_os_str()]);
-    Ok((redis, Address::Unix(socket), cli))
-}
-
-fn log_file(dir: &Path, name: &str) -> Result<Stdio, CliError> {
-    let file = std::fs::File::create(dir.join(name)).map(Stdio::from);
-    file.map_err(|e| CliError::io("seeded server log", &e))
 }
 
 fn argv<S: AsRef<OsStr>>(parts: &[S]) -> Vec<OsString> {
@@ -859,14 +777,6 @@ mod relay {
             let _ = to.shutdown(Shutdown::Write);
             active.fetch_sub(1, Ordering::Relaxed);
         });
-    }
-}
-
-/// The product name of a seeded SQL system, as a message names it.
-fn product(system: System) -> &'static str {
-    match system {
-        System::Mysql => "MySQL",
-        _ => "Postgres",
     }
 }
 

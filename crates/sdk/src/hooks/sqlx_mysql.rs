@@ -73,7 +73,7 @@ impl MySqlPoolOptions {
         };
         let mut pool = None;
         let live = || async {
-            let connected = match mode::seeded() {
+            let connected = match mode::seeded().and_then(|seeded| seeded.sql.as_ref()) {
                 Some(seeded) => options.connect_with(seeded_options(seeded)).await,
                 None => options.connect(url).await,
             };
@@ -87,9 +87,9 @@ impl MySqlPoolOptions {
 
 /// The seeded MySQL socket, as `root` with no password, which the CLI
 /// server allows.
-fn seeded_options(seeded: &mode::Seeded) -> MySqlConnectOptions {
+fn seeded_options(seeded: &mode::SeededSql) -> MySqlConnectOptions {
     MySqlConnectOptions::new()
-        .socket(&seeded.sql.1)
+        .socket(&seeded.path)
         .username("root")
         .database(&seeded.database)
         .ssl_mode(MySqlSslMode::Disabled)

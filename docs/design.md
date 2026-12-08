@@ -1577,18 +1577,29 @@ temporary database that holds the recorded state.
 - **When:** `fix`, `keep`, and `check` use seeded replay when a database or
   cache call has no recording. `--seeded` forces it. A new call of any
   other kind stays `diverged`.
+- **Stores:** seeded replay starts only the stores that the capture used
+  (decision 320). The CLI finds them in the calls of the capture: one SQL
+  store (Postgres or MySQL), Redis, and MongoDB. It starts, waits for,
+  checks, resets, relays, and seeds only these, and it gives the app the
+  env variables of only these. A capture with no store call starts none.
+  The ready error names only the stores that did not start. When a fix
+  makes the first call of a store that the capture did not use, seeded
+  replay starts again with that store too, at most once for each store.
 - **Servers:** a temporary Postgres (`postgres:<major>-alpine`, default 17)
-  or MySQL (`mysql:8.4`, decision 227) and Redis (`redis:7-alpine`),
-  through Docker or Podman when available,
-  else the binaries in `[seeded] postgres` (needs `initdb`, `postgres`,
-  `psql`, `pg_ctl`) or `[seeded] mysql` (needs `mysqld`, `mysql`,
-  `mysqldump`, `mysqladmin`) and `redis`. A capture with a MongoDB call
-  also gets a temporary MongoDB (`mongo:8`, or `mongo:7` when MongoDB 8
-  ends at once, as on Linux 6.19 to 7.0.13 in Docker Desktop for macOS),
-  else the binaries in `[seeded] mongodb` (needs `mongod` and `mongosh`).
-  Each run gets a fresh database, Redis, MongoDB, and app. A container is
-  removed with its anonymous volumes (`rm -f -v`, decision 271). Seeded
-  replay on Windows gives `unsupported`.
+  or MySQL (`mysql:8.4`, decision 227), Redis (`redis:7-alpine`), and
+  MongoDB (`mongo:8`, or `mongo:7` when MongoDB 8 ends at once, as on
+  Linux 6.19 to 7.0.13 in Docker Desktop for macOS), each when the capture
+  used it. They run through Docker or Podman when available, else from
+  the binaries in `[seeded] postgres` (needs `initdb`, `postgres`, `psql`,
+  `pg_ctl`) or `[seeded] mysql` (needs `mysqld`, `mysql`, `mysqldump`,
+  `mysqladmin`), `redis`, and `mongodb` (needs `mongod` and `mongosh`).
+  Only the binaries of the stores used are necessary, and the error names
+  only those. `[seeded] migrate` runs only when a SQL store or MongoDB
+  runs. It gets `DATABASE_URL` only when a SQL store runs and
+  `MONGODB_URL` only when MongoDB runs. Each run gets a fresh
+  database, Redis, MongoDB, and app. A container is removed with its
+  anonymous volumes (`rm -f -v`, decision 271). Seeded replay on Windows
+  gives `unsupported`.
 - **Local daemon:** the CLI reaches the servers through socket folders
   that it mounts and loopback ports that the daemon publishes, so the
   daemon must run on the CLI's machine. A Docker endpoint on another host
@@ -2221,9 +2232,9 @@ All limits are explicit and tested at the boundary.
   seeded. A server error that depends on the MySQL version can differ,
   because the seeded server is MySQL 8.4.
 - A database or cache outage cannot be replayed.
-- Redis Cluster, Sentinel, and `pg-native` are not seeded. A MongoDB call
-  in a seeded replay of a capture with no MongoDB call diverges, because no
-  MongoDB starts.
+- Redis Cluster, Sentinel, and `pg-native` are not seeded. A fix that
+  makes the first call of the other SQL system diverges, because a capture
+  seeds one SQL system.
 
 ### Platforms
 
@@ -2413,8 +2424,6 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
   - Seeded Postgres replay writes an empty string for a masked value, so
     two rows with masked emails break a unique constraint and the seed
     fails (trial 45).
-  - Seeded replay of a MongoDB and Redis app reports that "the seeded
-    Postgres and Redis did not start within 60s" and stops (trial 47).
 - Round 3 of release loop v2 (decision 318), concerns with no work yet:
   - OOM and crash captures often end before an outbound call and cannot
     be kept (trials 45, 46, 47).

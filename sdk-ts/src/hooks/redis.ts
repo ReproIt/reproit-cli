@@ -8,7 +8,7 @@
 // and each command runs live.
 
 import { fits, probe } from "../drift.ts";
-import { appError, currentMode, driverWork, effect, passThrough, quietly, rethrow, seeded } from "../mode.ts";
+import { appError, currentMode, driverWork, effect, passThrough, quietly, rethrow, seededRedis } from "../mode.ts";
 import { decodeValue, encodeValue } from "./pg.ts";
 
 type Method = (...args: unknown[]) => unknown;
@@ -75,7 +75,7 @@ function installNodeRedis(require: NodeJS.Require): void {
   const client = make && probe(() => quietly(make));
   const proto = client ? owner(client, "sendCommand") : undefined;
   const connectOwner = client ? owner(client, "connect") : undefined;
-  const target = seeded();
+  const redisPath = seededRedis();
   const shape = {
     createClient, "RedisClient.factory": (proto?.constructor as { factory?: unknown } | undefined)?.factory,
     "RedisClient.prototype.sendCommand": proto?.sendCommand, "RedisClient.prototype.connect": connectOwner?.connect,
@@ -97,15 +97,15 @@ function installNodeRedis(require: NodeJS.Require): void {
       timedOut((options as { timeout?: unknown } | undefined)?.timeout, () => (TimeoutError ? new TimeoutError() : new Error("Timeout"))),
     ).catch(rethrow);
   };
-  hookFactory(proto, target?.redisPath);
-  if (currentMode() === "record" || target) {
+  hookFactory(proto, redisPath ?? undefined);
+  if (currentMode() === "record" || redisPath) {
     // The handshake (HELLO, CLIENT SETINFO, timers) is driver work.
     const realConnect = connectOwner.connect as Method;
     connectOwner.connect = function connect(this: unknown, ...args: unknown[]): unknown {
       return driverWork(() => realConnect.apply(this, args));
     };
   }
-  if (currentMode() === "replay" && !target) {
+  if (currentMode() === "replay" && !redisPath) {
     connectOwner.connect = function connect(this: unknown): Promise<unknown> {
       return Promise.resolve(this);
     };
@@ -154,15 +154,15 @@ function installIoredis(require: NodeJS.Require): void {
     );
     return command.promise;
   };
-  const target = seeded();
-  if (target) {
+  const redisPath = seededRedis();
+  if (redisPath) {
     // ioredis keeps its options public, and its connector reads the same
     // object when it connects. A Sentinel or Cluster setup is not seeded.
     const realConnect = proto.connect as Method;
     proto.connect = function connect(this: { options: Record<string, unknown> }, ...args: unknown[]): unknown {
       const options = this.options;
       for (const key of ["host", "port", "tls", "username", "password"]) delete options[key];
-      options.path = target.redisPath;
+      options.path = redisPath;
       options.db = 0;
       return driverWork(() => realConnect.apply(this, args));
     };

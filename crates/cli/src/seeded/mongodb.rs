@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use reproit_engine::seed::mongodb::Documents;
 use reproit_engine::serve::{Divergence, SeededCall};
-use reproit_record::{Capture, System, config};
+use reproit_record::{Capture, config};
 
 #[cfg(unix)]
 use super::relay::Relay;
@@ -98,7 +98,7 @@ pub struct Mongo {
 }
 
 impl Mongo {
-    /// The server, when the capture holds a MongoDB call. Containers when
+    /// The server of a capture that used MongoDB. Containers when
     /// `containers` allows them and Docker or Podman runs, else the
     /// `[seeded] mongodb` binaries.
     pub fn start(
@@ -106,12 +106,7 @@ impl Mongo {
         file: &config::Seeded,
         machine: Option<OsString>,
         containers: bool,
-    ) -> Result<Option<Mongo>, CliError> {
-        let effects = capture.operations().flat_map(|op| &op.effects);
-        let mut calls = effects.filter_map(|effect| effect.call.statement());
-        if !calls.any(|(system, ..)| system == System::Mongodb) {
-            return Ok(None);
-        }
+    ) -> Result<Mongo, CliError> {
         let bin = match machine.map(PathBuf::from) {
             Some(path) if path.is_absolute() && path.is_dir() => Some(path),
             Some(path) => {
@@ -141,7 +136,7 @@ impl Mongo {
         };
         mongo.documents = Documents::of(capture);
         super::reach::reach("MongoDB", &mongo.address)?;
-        Ok(Some(mongo))
+        Ok(mongo)
     }
 
     /// The URL for `[seeded] migrate` (`MONGODB_URL`).

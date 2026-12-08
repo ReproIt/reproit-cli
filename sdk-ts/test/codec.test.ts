@@ -90,13 +90,28 @@ void test("the crypto digest matches the engine's for plain values and masks", (
   for (const input of [bcrypt, argon2]) assert.equal(cryptoDigest(input), input);
 });
 
-void test("seeded replay takes one SQL server, the database, and Redis", () => {
+void test("seeded replay takes each store that the capture used", () => {
   const base = { REPROIT_SEEDED_DATABASE: "app", REPROIT_SEEDED_REDIS: "/r/redis.sock" };
+  const pg = { sqlSystem: "postgres", sqlPath: "/r/pg", database: "app" };
   assert.deepEqual(seededFromEnv({ ...base, REPROIT_SEEDED_POSTGRES: "/r/pg" }),
-    { sqlSystem: "postgres", sqlPath: "/r/pg", database: "app", redisPath: "/r/redis.sock" });
+    { sql: pg, redisPath: "/r/redis.sock", mongodbPath: null });
   assert.deepEqual(seededFromEnv({ ...base, REPROIT_SEEDED_MYSQL: "/r/mysql.sock" }),
-    { sqlSystem: "mysql", sqlPath: "/r/mysql.sock", database: "app", redisPath: "/r/redis.sock" });
+    { sql: { sqlSystem: "mysql", sqlPath: "/r/mysql.sock", database: "app" }, redisPath: "/r/redis.sock", mongodbPath: null });
+  assert.equal(seededFromEnv({}), null);
+  // A SQL server needs its database, and the database needs a server.
   assert.equal(seededFromEnv(base), null);
   assert.equal(seededFromEnv({ ...base, REPROIT_SEEDED_POSTGRES: "/r/pg", REPROIT_SEEDED_MYSQL: "/r/m.sock" }), null);
   assert.equal(seededFromEnv({ REPROIT_SEEDED_POSTGRES: "/r/pg" }), null);
+});
+
+void test("seeded replay needs no variable of a store that the capture did not use", () => {
+  assert.deepEqual(seededFromEnv({ REPROIT_SEEDED_POSTGRES: "/r/pg", REPROIT_SEEDED_DATABASE: "app" }),
+    { sql: { sqlSystem: "postgres", sqlPath: "/r/pg", database: "app" }, redisPath: null, mongodbPath: null });
+  assert.deepEqual(seededFromEnv({ REPROIT_SEEDED_REDIS: "/r/redis.sock" }),
+    { sql: null, redisPath: "/r/redis.sock", mongodbPath: null });
+  assert.deepEqual(seededFromEnv({ REPROIT_SEEDED_MONGODB: "/r/mongodb.sock" }),
+    { sql: null, redisPath: null, mongodbPath: "/r/mongodb.sock" });
+  // Trial 47: an Express app with MongoDB and Redis and no SQL store.
+  assert.deepEqual(seededFromEnv({ REPROIT_SEEDED_MONGODB: "/r/mongodb.sock", REPROIT_SEEDED_REDIS: "/r/redis.sock" }),
+    { sql: null, redisPath: "/r/redis.sock", mongodbPath: "/r/mongodb.sock" });
 });
