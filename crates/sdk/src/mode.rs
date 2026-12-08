@@ -274,6 +274,10 @@ fn connect_replay() -> Runtime {
             std::process::exit(70);
         }
     }
+    if let Err(reason) = reproit_engine::memory::watch_replay_limit() {
+        eprintln!("reproit: {reason}");
+        std::process::exit(70);
+    }
     match ReplayClient::connect(Path::new(&socket), &token, SDK_NAME, SDK_VERSION) {
         Ok(client) => Runtime::Replay(client),
         Err(error) => {

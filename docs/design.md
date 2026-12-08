@@ -1134,14 +1134,16 @@ Environment variables:
 | `REPROIT_DEBUGGER` | Developer | Debugger command for `fix --debugger` |
 | `REPROIT_SEEDED_POSTGRES_BIN`, `REPROIT_SEEDED_REDIS_SERVER`, `REPROIT_SEEDED_MONGODB_BIN` | Developer, CI | Seeded servers without Docker |
 | `REPROIT_MEMORY_CGROUP` | Tests only | A cgroup directory to watch. Production finds its own cgroup |
+| `REPROIT_REPLAY_MEMORY_LIMIT` | Replay, set by the CLI | The recorded memory limit of a crash capture, in bytes |
 | `REPROIT_TEST_POSTGRES_URL`, `REPROIT_TEST_MYSQL_URL`, `REPROIT_TEST_MONGODB_URL`, `REPROIT_TEST_REDIS_URL` | Tests only | A shared server for the TypeScript tests, in place of a Docker container |
 
 ## Replay
 
 1. The CLI runs the build command, then starts the app with
-   `REPROIT_MODE=replay`, a socket path, and a one-time token. The app gets
-   a minimal environment: `PATH`, `HOME`, the temp and locale variables, and
-   the Windows system variables.
+   `REPROIT_MODE=replay`, a socket path, and a one-time token, and for a
+   crash capture the recorded memory limit. The app gets a minimal
+   environment: `PATH`, `HOME`, the temp and locale variables, and the
+   Windows system variables.
 2. The SDK opens two connections to the socket: an effects channel and a
    control channel. The app opens no other socket, except the `sqlx` row
    server of "Rust SDK", which only the app itself reaches. `serve` and
@@ -1273,9 +1275,18 @@ None needs privileges. If the sandbox cannot start, the command fails.
   end is `different_failure`. A fix that answers with a deliberate error,
   such as a 503 after a lock timeout, is kept with `keep --expect-failure`
   (see "Compare and verdicts").
-- Out of memory: replay measures the peak memory of the operation and fails
-  it at the recorded limit. This needs no cgroup, so it works on all three
-  systems.
+- Out of memory: replay applies the recorded memory limit (decision 291).
+  The CLI gives the app the limit of a crash capture in
+  `REPROIT_REPLAY_MEMORY_LIMIT`. The SDK checks the peak memory of the app
+  every 50 ms, and at 90% of the limit it ends the app as the kernel does:
+  `SIGKILL`, or the out-of-memory status on Windows. So the unchanged code
+  gives `still_fails` on a host with no limit, and a fix that stops at a
+  bound is compared as usual. This needs no cgroup, so it works on all
+  three systems. An operation that ends with a peak at the recorded limit
+  also gives `still_fails`.
+- A crash target that runs past the operation timeout names why: the
+  recorded limit that replay applied, which the app did not reach, or that
+  no limit was recorded.
 - A call pending at the crash (decision 240) never answers. The CLI waits
   the longest `pending_ms` of the target plus 1 s from the start of the
   target. An app that still waits then ends as the recorded crash, so it
