@@ -27,6 +27,7 @@ use napi_derive::napi;
 use reproit_engine::buffer::{Recorder, required_failure};
 use reproit_engine::deadline::{ENV_SEEDED_HELD, Held, Session};
 use reproit_engine::redact::crypto_digest as engine_crypto_digest;
+use reproit_engine::seed::{ENV_SEEDED_SERVED, Served};
 use reproit_engine::serve::{
     ControlClient, ENV_MODE, ENV_SOCKET, ENV_TOKEN, ReplayClient, ReplayError,
 };
@@ -453,6 +454,22 @@ pub fn holds_statement(operation: String, call_json: String) -> Result<bool> {
     };
     let call: Call = parse("call", &call_json)?;
     Ok(held.holds(&operation, &call))
+}
+
+/// Seeded replay: true for an answered read with a computed column. The SDK
+/// takes its result from the capture, not from the seeded server (decision 314).
+#[napi]
+pub fn serves_answer(operation: String, call_json: String) -> Result<bool> {
+    static SERVED: OnceLock<Option<Served>> = OnceLock::new();
+    let served = SERVED.get_or_init(|| {
+        let text = std::env::var(ENV_SEEDED_SERVED).ok()?;
+        serde_json::from_str(&text).ok()
+    });
+    let Some(served) = served else {
+        return Ok(false);
+    };
+    let call: Call = parse("call", &call_json)?;
+    Ok(served.holds(&operation, &call))
 }
 
 /// Seeded replay: reports a database or cache call that ran live, with its

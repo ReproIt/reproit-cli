@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use reproit_engine::buffer::{EXIT_CAPTURE_OFF, Recorder, required_failure};
 use reproit_engine::deadline::{ENV_SEEDED_HELD, Held};
+use reproit_engine::seed::{ENV_SEEDED_SERVED, Served};
 use reproit_engine::serve::{
     ENV_MODE, ENV_SEEDED_DATABASE, ENV_SEEDED_MYSQL, ENV_SEEDED_POSTGRES, ENV_SEEDED_REDIS,
     ENV_SOCKET, ENV_TOKEN, ReplayClient, ReplayError, is_ordered_state_call,
@@ -95,6 +96,8 @@ static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 static SEEDED: OnceLock<Seeded> = OnceLock::new();
 /// The statements that seeded replay holds (decision 303).
 static HELD: OnceLock<Held> = OnceLock::new();
+/// The answered reads that seeded replay serves from the capture (decision 314).
+static SERVED: OnceLock<Served> = OnceLock::new();
 static STARTUP: OnceLock<Arc<OpContext>> = OnceLock::new();
 static STARTUP_DONE: AtomicBool = AtomicBool::new(false);
 static NEXT_HTTP: AtomicU64 = AtomicU64::new(0);
@@ -277,6 +280,14 @@ fn connect_replay() -> Runtime {
                 Ok(held) => drop(HELD.set(held.unwrap_or_default())),
                 Err(error) => {
                     eprintln!("reproit: {ENV_SEEDED_HELD} is not valid: {error}");
+                    std::process::exit(70);
+                }
+            }
+            let served = var(ENV_SEEDED_SERVED).map(|s| serde_json::from_str::<Served>(&s));
+            match served.transpose() {
+                Ok(served) => drop(SERVED.set(served.unwrap_or_default())),
+                Err(error) => {
+                    eprintln!("reproit: {ENV_SEEDED_SERVED} is not valid: {error}");
                     std::process::exit(70);
                 }
             }
@@ -485,7 +496,10 @@ where
     let result = match (RUNTIME.get(), current()) {
         (Some(Runtime::Replay(client)), context) => {
             let call = call();
-            if !runs_live(seeded(), &call) {
+            // An answered read with a computed column comes from the capture (314).
+            let served = SERVED.get().zip(context.as_deref());
+            let served = served.is_some_and(|(served, c)| served.holds(c.id.as_str(), &call));
+            if served || !runs_live(seeded(), &call) {
                 // A call pending at the crash never answers (decision 240).
                 let Some(value) = replay(client, context, &call)? else {
                     return Err(ended.await);

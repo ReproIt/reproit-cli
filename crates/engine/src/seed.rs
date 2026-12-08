@@ -22,7 +22,9 @@ mod reach;
 mod schema;
 mod write;
 
-pub use answer::{answer_rows, answerable_read};
+pub use answer::{
+    ENV_SEEDED_SERVED, Served, answer_result, answer_rows, answerable_read, result_columns, serves,
+};
 use keys::{KeyIndex, Read};
 pub use mysql::SCHEMA_QUERY as MYSQL_SCHEMA_QUERY;
 pub use outage::server_failure;
@@ -38,6 +40,9 @@ pub enum Unread {
     Rows(Table),
     /// Documents of a MongoDB collection, by database and collection.
     Documents(String, String),
+    /// The result of a read with a computed column over rows that the capture
+    /// read in part: the live result, whose rows the answer replaces (314).
+    Result(Value),
 }
 
 /// The state a capture read, in recorded order.
@@ -130,6 +135,8 @@ impl Recorded {
         for effect in operations.iter().flat_map(|operation| &operation.effects) {
             let ok = effect.result().get("ok");
             match (sql_of(&effect.call, system), effect.call.statement(), ok) {
+                // A served answer is a result, not seed state (decision 314).
+                (Some(_), _, Some(_)) if serves(effect) => {}
                 (Some(_), _, Some(ok)) if effect.is_answer() => {
                     let rows = recorded.answered.entry(effect.call.key()).or_default();
                     rows.extend(result_rows(ok));

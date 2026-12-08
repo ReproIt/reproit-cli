@@ -28,6 +28,7 @@ interface Native {
   replayEffect(operation: string, seq: number, callJson: string): string;
   callSummary(callJson: string): string;
   runsSeeded(callJson: string): boolean;
+  servesAnswer(operation: string, callJson: string): boolean;
   sessionAfter(system: string, sql: string, sessionJson: string): string;
   sessionDeadline(system: string, sql: string, sessionJson: string): string | null;
   holdsStatement(operation: string, callJson: string): boolean;

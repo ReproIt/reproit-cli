@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use reproit_engine::compare::ReplayEnd;
 use reproit_engine::seed::mongodb::answer_documents;
-use reproit_engine::seed::{Unread, answer_rows, answerable_read};
+use reproit_engine::seed::{Unread, answer_result, answer_rows, answerable_read, result_columns};
 use reproit_engine::serve::Unrecorded;
 use reproit_record::answer::{ANSWERED_KINDS, check, expected};
 use reproit_record::limits::FRAME_BYTES;
@@ -85,6 +85,7 @@ impl Stop {
         let (noun, of) = match unread {
             Unread::Rows(table) => ("row", table.name.clone()),
             Unread::Documents(db, collection) => ("document", format!("{db}.{collection}")),
+            Unread::Result(_) => return Ok(()),
         };
         let rows = &found["ok"][format!("{noun}s")];
         let count = rows.as_array().map_or(0, Vec::len);
@@ -151,11 +152,26 @@ fn advice(call: &Call, unread: Option<&Unread>) -> (bool, String) {
             let rows = format!("Table {name} has columns {columns}, and primary key {key}");
             (true, format!("{}. {rows}", expected(call)))
         }
+        (EffectKind::Database, Some(Unread::Result(live))) => (true, result_advice(live)),
         (EffectKind::Database, None) => {
             no("a database call takes rows only where seeded replay stops at a read")
         }
         _ => (ANSWERED_KINDS.contains(&kind), expected(call)),
     }
+}
+
+/// What the answer file of a read with a computed column holds (decision 314).
+fn result_advice(live: &Value) -> String {
+    let column = |(name, class): (String, Option<&str>)| {
+        format!("{}: <{}>", Value::String(name), class.unwrap_or("value"))
+    };
+    let columns: Vec<String> = result_columns(live).into_iter().map(column).collect();
+    format!(
+        "the answer is the result of this read in production: {{\"ok\": {{\"rows\": [{{{}}}]}}}}, \
+         each row with each column of the result. Seeded replay gives these rows to the app as \
+         the result, because the capture cannot prove a computed column",
+        columns.join(", ")
+    )
 }
 
 /// The start of a `reproit <verb>` command for a check of `id`: `keep`, which
@@ -272,6 +288,9 @@ pub fn fill(
         (Call::Database { .. }, Some(Unread::Documents(db, collection))) => {
             let ns = (db.clone(), collection.clone());
             answer_documents(capture, &ns, &answer.result).map_err(refused)?
+        }
+        (Call::Database { .. }, Some(Unread::Result(live))) => {
+            answer_result(live, &stop.call, &answer.result).map_err(refused)?
         }
         (Call::Database { .. }, None) => return Err(refused(advice(&stop.call, None).1)),
         _ => answer.result.clone(),
@@ -620,6 +639,57 @@ mod tests {
             shown.answer.contains("other values of this name"),
             "{}",
             shown.answer
+        );
+    }
+
+    /// Trial 42 (decision 314): a fixed count over rows that the capture read
+    /// in part takes its result rows, checked against the live columns.
+    #[test]
+    fn a_computed_read_prints_its_answer_and_takes_result_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut capture, stop) = capture();
+        let sql = "SELECT count(*)::int AS customer_count FROM customers WHERE id=$1";
+        let call = Call::Database {
+            system: reproit_record::System::Postgres,
+            sql: sql.into(),
+            params: vec![json!("1")],
+        };
+        let live = json!({"command": "SELECT", "rowCount": 1, "rows": [{"customer_count": 0}],
+            "fields": [{"name": "customer_count", "dataTypeID": 23}],
+            "origins": [{"name": "customer_count", "table": null, "column": null}]});
+        let stop = Unrecorded {
+            call,
+            unread: Some(Unread::Result(live)),
+            ..stop
+        };
+        let key = stop.call.key();
+        let end = ReplayEnd::Diverged(Divergence {
+            reason: "computed".into(),
+            unrecorded: Some(stop.clone()),
+        });
+        let fix = command("fix", "f-1", true);
+        let shown = Stop::of(Some(&end), Verdict::Incomplete, &capture, &fix).unwrap();
+        let printed = format!("reproit fix f-1 --answer {key} <file>");
+        assert_eq!(shown.command.as_deref(), Some(printed.as_str()));
+        let rows = r#"{"ok": {"rows": [{"customer_count": <number>}]}}"#;
+        assert!(shown.answer.contains(rows), "{}", shown.answer);
+        let bad = json!({"ok": {"rows": [{"customer_count": "1"}]}});
+        let mut read_bad = read(&answers(dir.path(), &[(&key, bad)]), &capture).unwrap();
+        let refused = fill(&mut capture, &stop, &mut read_bad)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("holds a number"), "{refused}");
+        let good = json!({"ok": {"rows": [{"customer_count": 1}]}});
+        let mut read_good = read(&answers(dir.path(), &[(&key, good)]), &capture).unwrap();
+        assert!(fill(&mut capture, &stop, &mut read_good).unwrap());
+        let added = capture.target.effects.last().unwrap();
+        assert!(added.is_answer() && reproit_engine::seed::serves(added));
+        assert_eq!(added.result()["ok"]["rows"], json!([{"customer_count": 1}]));
+        let calls = answered(&capture);
+        let text = verdict_text(Verdict::Fixed, true, &calls, None);
+        assert!(
+            text.starts_with("fixed (seeded, 1 answered call: "),
+            "{text}"
         );
     }
 

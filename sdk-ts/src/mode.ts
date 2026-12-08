@@ -669,7 +669,9 @@ export async function effect<T>(
   const waits = (): Promise<T> => Promise.race([whilePending?.() ?? new Promise<T>(() => undefined), deadline?.() ?? new Promise<never>(() => undefined)]);
   if (path.kind === "replay") {
     const built = call();
-    if (seededTargets && served(built) && native.runsSeeded(JSON.stringify(built))) {
+    // An answered read with a computed column comes from the capture (decision 314).
+    const answered = seededTargets && path.context && native.servesAnswer(path.context.id, JSON.stringify(built));
+    if (seededTargets && !answered && served(built) && native.runsSeeded(JSON.stringify(built))) {
       const held = path.context && built.kind === "database" && native.holdsStatement(path.context.id, JSON.stringify(built));
       return seededCall(path.context, built, held ? () => waits().then((value) => ({ recorded: null, value })) : live, errorOf);
     }
