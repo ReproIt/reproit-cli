@@ -25,9 +25,10 @@ pub fn retry_interval(setting: Option<&str>) -> Duration {
     given.filter(valid).unwrap_or(DISK_RETRY)
 }
 
-/// The directory that could not be written, while the spool is stopped.
+/// The directory that could not be written, and what comes back when it can
+/// be, while the spool is stopped.
 #[derive(Default)]
-pub struct Disk(Mutex<Option<PathBuf>>);
+pub struct Disk(Mutex<Option<(PathBuf, &'static str)>>);
 
 impl Disk {
     pub fn stopped(&self) -> bool {
@@ -40,13 +41,19 @@ impl Disk {
         if stopped.is_some() {
             return false;
         }
-        *stopped = Some(dir.to_path_buf());
+        let (off, on) = match what {
+            "journal" => (
+                "crash captures and the spool are off",
+                "crash captures and the spool are on again",
+            ),
+            _ => (
+                "failures still upload, but a failed upload is dropped",
+                "the spool takes captures again",
+            ),
+        };
+        *stopped = Some((dir.to_path_buf(), on));
         let text = error.to_string().to_lowercase();
         let (cause, dir) = (text.split(" (os").next().unwrap_or_default(), dir.display());
-        let off = match what {
-            "journal" => "crash captures and the spool are off",
-            _ => "failures still upload, but a failed upload is dropped",
-        };
         eprintln!(
             "reproit: cannot write the {what} in {dir} ({cause}): {off} until it can be \
              written again"
@@ -56,15 +63,14 @@ impl Disk {
 
     /// Returns true, and prints one line, when this ends an episode.
     pub fn resume(&self) -> bool {
-        let Some(dir) = self.lock().take() else {
+        let Some((dir, on)) = self.lock().take() else {
             return false;
         };
-        let dir = dir.display();
-        eprintln!("reproit: {dir} can be written again: the spool takes captures again");
+        eprintln!("reproit: {} can be written again: {on}", dir.display());
         true
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<PathBuf>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<(PathBuf, &'static str)>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

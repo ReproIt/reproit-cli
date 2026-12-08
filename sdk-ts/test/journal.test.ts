@@ -117,7 +117,7 @@ void test("a journal that cannot be created at start is used once its directory 
     assert.ok(await work());
     assert.equal(lines("reproit: cannot write the journal"), 1, stderr);
     rmSync(blocked);
-    await until("the engine makes the journal", () => lines("the journal and the spool resume") === 1);
+    await until("the engine makes the journal", () => lines("crash captures and the spool are on again") === 1);
     // The journal of a live app is locked, so the test cannot see when the
     // SDK takes it. The SDK looks for it once a second (JOURNAL_POLL_MS in
     // src/mode.ts): after two seconds it writes the startup operation, and
@@ -133,7 +133,7 @@ void test("a journal that cannot be created at start is used once its directory 
     // The requests before were not journaled: the journal did not exist.
     assert.equal(journal.split('{"t":"end","id":"h').length - 1, 1, "the request is not journaled once");
     assert.equal(lines("reproit: cannot write"), 1, stderr);
-    assert.equal(lines("the journal and the spool resume"), 1, stderr);
+    assert.equal(lines("crash captures and the spool are on again"), 1, stderr);
   } finally {
     await killApp(child);
     rmSync(dir, { recursive: true, force: true });
