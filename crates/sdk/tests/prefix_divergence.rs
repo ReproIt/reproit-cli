@@ -237,7 +237,7 @@ impl Mysql {
 impl Drop for Mysql {
     fn drop(&mut self) {
         let mut rm = Command::new("docker");
-        rm.args(["rm", "-f", &self.name])
+        rm.args(["rm", "-f", "-v", &self.name])
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         let _ = rm.status();

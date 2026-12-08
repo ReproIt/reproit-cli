@@ -96,7 +96,7 @@ pub fn fix_one(replay: &mut Replay, args: &Args) -> Result<FixReport, CliError> 
     attach_debugger(replay, args)?;
     let mut answers = answer::read(&args.answers, &capture)?;
     let decided = replay_answered(replay, &mut capture, &mut answers)?;
-    answer::refuse_unused(&answers)?;
+    answer::refuse_unused(&answers, &decided)?;
     let (end, comparison, seeded) = proof::proven(replay.project, &capture, kept, decided)?;
     let Comparison { verdict, detail } = comparison;
     let set = args.set.iter().map(|value| ("--set", value));

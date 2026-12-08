@@ -28,7 +28,7 @@ async function startPostgres(): Promise<number> {
 }
 
 after(() => {
-  spawnSync("docker", ["rm", "-f", NAME], { stdio: "ignore" });
+  spawnSync("docker", ["rm", "-f", "-v", NAME], { stdio: "ignore" });
 });
 
 void test("@prisma/adapter-pg: record, then replay a query", async () => {
