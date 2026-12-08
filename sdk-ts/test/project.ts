@@ -4,7 +4,7 @@
 // bounded stop of a fixture app.
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { after } from "node:test";
@@ -37,7 +37,9 @@ export type DirScope = "test" | "file";
  * process, a run that a signal or a timeout ended left all of them, and they
  * filled the disk. */
 export function tempDir(prefix: string, scope: DirScope = "test"): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+  // The real path: on macOS the temporary folder is under a symbolic link
+  // (/var is /private/var), and the CLI and `require` print real paths.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
   made.add(dir);
   if (scope === "test") after(() => removeDir(dir));
   return dir;
