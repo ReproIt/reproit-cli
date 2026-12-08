@@ -20,9 +20,11 @@ pub const SCHEMA_QUERY: &str = "SELECT COALESCE(JSON_ARRAYAGG(JSON_OBJECT( \
    'not_null', c.IS_NULLABLE = 'NO', \
    'has_default', c.COLUMN_DEFAULT IS NOT NULL OR c.EXTRA LIKE '%auto_increment%', \
    'generated', c.GENERATION_EXPRESSION <> '', \
-   'widen', IF(c.DATA_TYPE IN ('char', 'varchar') AND c.CHARACTER_MAXIMUM_LENGTH < 128 \
-     AND c.EXTRA = '', CONCAT('MODIFY `', REPLACE(c.COLUMN_NAME, '`', '``'), '` ', c.DATA_TYPE, \
-     '(128) CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME, \
+   'widen', IF((c.DATA_TYPE IN ('char', 'varchar') AND c.CHARACTER_MAXIMUM_LENGTH < 128 \
+     OR c.DATA_TYPE IN ('enum', 'set')) AND c.EXTRA = '', CONCAT('MODIFY `', \
+     REPLACE(c.COLUMN_NAME, '`', '``'), '` ', IF(c.DATA_TYPE = 'char', 'char', 'varchar'), \
+     '(', GREATEST(c.CHARACTER_MAXIMUM_LENGTH, 128), ') CHARACTER SET ', c.CHARACTER_SET_NAME, \
+     ' COLLATE ', c.COLLATION_NAME, \
      IF(c.IS_NULLABLE = 'NO', ' NOT NULL', ' NULL'), \
      IF(c.COLUMN_DEFAULT IS NULL, '', CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))), \
      ' COMMENT ', QUOTE(c.COLUMN_COMMENT)), NULL))) \

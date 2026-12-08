@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::compare::{json_differences, shown};
-use crate::redact::is_masked;
 use crate::redact::json_text::masked_text_matches;
 use crate::redact::mask_match::{masked_free_text_matches, with_recorded_masks};
+use crate::redact::{Redactor, is_masked};
 use crate::serve::{Divergence, SeededCall, is_ordered_state_call};
 
 pub struct Matcher {
@@ -33,6 +33,8 @@ pub struct Matcher {
     /// New startup reads that took a stand-in, seeded by the capture ID (decision 260).
     pub startup_new: u32,
     seed: String,
+    /// The redactor that made the capture's masks, when replay holds its key.
+    masker: Option<&'static Redactor>,
 }
 
 struct Slot {
@@ -71,6 +73,7 @@ impl Matcher {
             ended: None,
             startup_new: 0,
             seed: capture.id.to_string(),
+            masker: crate::compare::masker(capture),
         }
     }
 
@@ -86,6 +89,7 @@ impl Matcher {
     }
 
     fn find(&mut self, operation: &OperationId, call: &Call) -> Result<(u32, Value), String> {
+        let masker = self.masker;
         let slots = self.operations.get_mut(operation).ok_or_else(|| {
             let summary = call.summary();
             format!("{summary} in operation {operation}, which the capture does not contain")
@@ -102,7 +106,7 @@ impl Matcher {
         let ends = crash_target && self.pending.is_none();
         let past = ends && slots.iter().all(|s| s.used || s.effect.answered);
         let free = |s: &&mut Slot| {
-            let keyed = s.effect.call_key == key || masked_match(&s.effect, call);
+            let keyed = s.effect.call_key == key || masked_match(&s.effect, call, masker);
             !s.used && s.effect.kind() == kind && keyed && same(s) && !(past && s.effect.answered)
         };
         match slots.iter_mut().find(free) {
@@ -185,8 +189,9 @@ impl Matcher {
     pub fn ran_live(&mut self, operation: &OperationId, call: &Call) {
         let target = (self.crash_clocks.as_ref()).is_some_and(|(id, _)| id == operation);
         let slots = self.operations.get_mut(operation).filter(|_| target);
-        let key = call.key();
-        let same = |s: &&mut Slot| s.effect.call_key == key || masked_match(&s.effect, call);
+        let (key, masker) = (call.key(), self.masker);
+        let same =
+            |s: &&mut Slot| s.effect.call_key == key || masked_match(&s.effect, call, masker);
         let free = |s: &&mut Slot| !s.used && s.effect.kind() == call.kind() && same(s);
         if let Some(slot) = slots.and_then(|slots| slots.iter_mut().find(free)) {
             slot.used = true;
@@ -238,7 +243,7 @@ pub fn first_left(capture: &Capture, calls: &[SeededCall]) -> Option<Divergence>
 /// value itself from recorded randomness, the recorded clock, or a constant,
 /// so replay holds the real value where the recording holds its mask. Every
 /// other value must be equal, so the call key is the recorded one.
-fn masked_match(recorded: &Effect, live: &Call) -> bool {
+fn masked_match(recorded: &Effect, live: &Call, redactor: Option<&Redactor>) -> bool {
     let list = |masks: &[Value], values: &[Value]| {
         (masks.len() == values.len()).then_some(())?;
         let pairs = masks.iter().zip(values);
@@ -285,7 +290,7 @@ fn masked_match(recorded: &Effect, live: &Call) -> bool {
             let masks = stored.statement().map(|(_, _, masks)| masks);
             let values = live.statement().map(|(_, _, values)| values);
             let params = masks.zip(values).and_then(|(m, v)| list(m, v));
-            let sql = adopt_sql(stored, rebuilt);
+            let sql = adopt_sql(stored, rebuilt, redactor);
             let params = params.zip(rebuilt.params_mut()).map(|(p, old)| *old = p);
             params.or(sql)
         }
@@ -295,12 +300,12 @@ fn masked_match(recorded: &Effect, live: &Call) -> bool {
 
 /// SQL text with a mask where the app sends a constant that redaction masks,
 /// such as a seed email (decision 241), takes the recorded text.
-fn adopt_sql(recorded: &Call, live: &mut Call) -> Option<()> {
+fn adopt_sql(recorded: &Call, live: &mut Call, masker: Option<&Redactor>) -> Option<()> {
     let (Call::Database { sql: masks, .. }, Call::Database { sql, .. }) = (recorded, live) else {
         return None;
     };
     let rules = crate::buffer::rules_redactor();
-    masked_free_text_matches(masks, sql, rules).then(|| sql.clone_from(masks))
+    masked_free_text_matches(masks, sql, rules, masker).then(|| sql.clone_from(masks))
 }
 
 /// The first field in which the closest unused recording of the same kind

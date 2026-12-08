@@ -702,7 +702,10 @@ keep_bodies = ["POST /files"]
   parameters, cache arguments, JSON bodies, header values, and text
   bodies. In SQL text, a mask matches the live text when the replay rules
   mask that text to a mask in the same place: a constant such as a seed
-  email in a migration (decision 241).
+  email in a migration (decision 241). A raw text with no quote that
+  redaction masks matches too, as a parameter does: with the key that made
+  the masks it must mask to the recorded mask. Such a text is a name that
+  a read of a table of people made a known value (decision 297).
 - CLI output masks emails, phone numbers, SSNs, and cards in each value
   that it shows from a capture or a replay: verdict details, divergences,
   stops, answered calls, diffs, `bugs` rows, error messages, and MCP `get`.
@@ -1478,7 +1481,10 @@ temporary database that holds the recorded state.
   under 128 become 128 characters, with the same charset, collation,
   `NULL`, default, and comment. Keys, unique constraints, and indexes stay.
   A read whose MySQL result differs only in the column width gives its
-  recorded result.
+  recorded result. A mask is not a member of an enum, so a MySQL `ENUM`
+  or `SET` becomes a `VARCHAR` of the same charset, and a Postgres enum
+  becomes `text`. A read of it gives its recorded result when its fields
+  differ only in the enum type (decision 297).
 - **MySQL:** a capture seeds one SQL system: the system of the first
   Postgres or MySQL call of the target, else of the capture. Calls of the
   other SQL system come from the recording. The app reaches the MySQL
@@ -2034,7 +2040,10 @@ All limits are explicit and tested at the boundary.
   `utf8mb4` columns is too long. A text with masks inside it can be longer
   than 128 characters. In Postgres, a statement that the app prepared at
   startup and that returns a widened column fails, because its result type
-  changed.
+  changed. A seeded enum column sorts and compares as text, so `ORDER BY`
+  an enum, a cast to the enum type in a comparison, and the MySQL index of
+  an `ENUM` member give other results or fail. A Postgres enum array is
+  not widened (decision 297).
 - MongoDB: `_id` and the fields of a unique index bind a key. A partial or
   sparse index, `$or`, and a lookup that a recorded read found empty bind
   nothing. A unique read that found nothing is not proven. A server

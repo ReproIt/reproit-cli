@@ -73,9 +73,20 @@ fn too_long(error: &Value) -> bool {
     [&error["code"], &error["sqlState"]].contains(&&Value::from("22001"))
 }
 
-/// A result without the width of each MySQL column, which seeded replay
-/// widens so that a mask fits (decision 296).
-fn widthless(mut result: Value) -> Value {
+/// A MySQL column flag of an `ENUM` or a `SET`.
+const ENUM_OR_SET: u64 = 256 | 2048;
+/// The MySQL column type of a `VARCHAR`.
+const VAR_STRING: u64 = 253;
+/// The first OID that Postgres gives a type that a database made.
+const FIRST_USER_OID: u64 = 16_384;
+const TEXT_OID: u64 = 25;
+
+/// A result with each column as the seeded database gives it, which widens
+/// a column so that a mask fits: no MySQL width (decision 296), and an `ENUM`
+/// or `SET` as a `VARCHAR`, and a Postgres type that the app made, such as
+/// an enum, as `text` (decision 297). The OID of such a type is not the same
+/// in two databases.
+pub(super) fn widthless(mut result: Value) -> Value {
     let fields = result
         .pointer_mut("/ok/fields")
         .and_then(Value::as_array_mut);
@@ -86,6 +97,18 @@ fn widthless(mut result: Value) -> Value {
     {
         field.remove("max_length");
         field.remove("columnLength");
+        let flags = field.get("flags").and_then(Value::as_u64).unwrap_or(0);
+        if flags & ENUM_OR_SET != 0 {
+            field.insert("flags".into(), (flags & !ENUM_OR_SET).into());
+            for key in ["type", "columnType"] {
+                if let Some(kind) = field.get_mut(key) {
+                    *kind = VAR_STRING.into();
+                }
+            }
+        }
+        if field.get("dataTypeID").and_then(Value::as_u64) >= Some(FIRST_USER_OID) {
+            field.insert("dataTypeID".into(), TEXT_OID.into());
+        }
     }
     result
 }
