@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use std::net::{IpAddr, TcpStream, ToSocketAddrs as _};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use super::{Address, CliError, output};
@@ -13,12 +13,17 @@ use super::{Address, CliError, output};
 /// How long a ready server has to accept a connection from the CLI.
 pub(super) const REACH_TIMEOUT: Duration = Duration::from_secs(5);
 const CONTEXT: &str = "context inspect --format {{.Endpoints.docker.Host}}";
+/// The name prefix of a seeded temporary folder, before the PID of its CLI.
+const FOLDER: &str = "reproit-seeded-p";
+const PID: &str = "reproit.seeded.pid";
+const HOST: &str = "reproit.seeded.host";
 
 /// Docker or Podman, when `images` allows containers and one runs. A Docker
 /// daemon on another machine (`DOCKER_HOST`, else the current context) is an
 /// error before any container starts.
 pub(super) fn container_tool(images: bool) -> Result<Option<&'static str>, CliError> {
     if !images {
+        sweep(None);
         return Ok(None);
     }
     let mut context = Command::new("docker");
@@ -37,7 +42,63 @@ pub(super) fn container_tool(images: bool) -> Result<Option<&'static str>, CliEr
     }
     let info = ["info", "--format", "{{.ServerVersion}}"];
     let runs = |tool: &&str| output(Command::new(tool).args(info), "", tool).is_ok();
-    Ok(["docker", "podman"].into_iter().find(runs))
+    let tool = ["docker", "podman"].into_iter().find(runs);
+    sweep(tool);
+    Ok(tool)
+}
+
+/// The `run` arguments that mark a seeded container as this CLI's (decision 295).
+pub(super) fn labels() -> Vec<String> {
+    let pid = format!("{PID}={}", std::process::id());
+    let labels = std::iter::once(pid).chain(host().map(|host| format!("{HOST}={host}")));
+    labels.flat_map(|l| ["--label".to_owned(), l]).collect()
+}
+
+/// A temporary folder whose name holds the PID of this CLI.
+pub(super) fn temp_dir() -> Result<tempfile::TempDir, CliError> {
+    let prefix = format!("{FOLDER}{}-", std::process::id());
+    let dir = tempfile::Builder::new().prefix(&prefix).tempdir();
+    dir.map_err(|e| CliError::io("temporary directory", &e))
+}
+
+/// Removes what killed runs left: the temporary folders, and the containers of
+/// this host with their volumes, whose CLI has ended. One whose CLI runs, or
+/// cannot be checked, stays.
+fn sweep(tool: Option<&str>) {
+    let temp = std::env::temp_dir();
+    for folder in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+        let name = folder.file_name().to_string_lossy().into_owned();
+        let pid = name
+            .strip_prefix(FOLDER)
+            .and_then(|rest| rest.split_once('-'));
+        if pid.is_some_and(|(pid, _)| ended(pid)) {
+            let _ = std::fs::remove_dir_all(folder.path());
+        }
+    }
+    let (Some(tool), Some(host)) = (tool, host()) else {
+        return;
+    };
+    let filter = format!("label={HOST}={host}");
+    let format = format!("{{{{.ID}}}} {{{{.Label \"{PID}\"}}}}");
+    let mut list = Command::new(tool);
+    list.args(["ps", "-a", "--filter", &filter, "--format", &format]);
+    for line in output(&mut list, "", tool).unwrap_or_default().lines() {
+        if let Some((id, _)) = line.split_once(' ').filter(|(_, pid)| ended(pid)) {
+            let _ = output(Command::new(tool).args(["rm", "-f", "-v", id]), "", tool);
+        }
+    }
+}
+
+/// True only when `ps` ran and found no process with this PID.
+fn ended(pid: &str) -> bool {
+    let mut ps = Command::new("ps");
+    ps.args(["-p", pid]).stdout(Stdio::null());
+    pid.parse::<u32>().is_ok() && ps.status().is_ok_and(|status| status.code() == Some(1))
+}
+
+fn host() -> Option<String> {
+    let name = output(&mut Command::new("hostname"), "", "hostname").ok()?;
+    Some(name.trim().to_owned()).filter(|name| !name.is_empty())
 }
 
 /// `unix://`, `npipe://`, and TCP to a loopback host are this machine.

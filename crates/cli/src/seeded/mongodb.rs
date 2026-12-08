@@ -114,7 +114,7 @@ impl Mongo {
         let mut mongo = match (super::reach::container_tool(containers)?, bin) {
             (Some(tool), _) => first_ready(tool)?,
             (None, Some(bin)) => {
-                let mut mongo = local(&bin, temp_dir()?)?;
+                let mut mongo = local(&bin, super::reach::temp_dir()?)?;
                 mongo.wait_ready()?;
                 mongo
             }
@@ -259,7 +259,7 @@ fn fatal(log: &str) -> Option<String> {
 fn first_ready(tool: &str) -> Result<Mongo, CliError> {
     let mut ended = Vec::new();
     for image in IMAGES {
-        let mut mongo = container(tool, image, temp_dir()?)?;
+        let mut mongo = container(tool, image, super::reach::temp_dir()?)?;
         match mongo.wait_ready() {
             // A server that ended has no published port, so the port is read
             // once it is ready.
@@ -298,6 +298,7 @@ fn container(tool: &str, image: &str, dir: tempfile::TempDir) -> Result<Mongo, C
     // No `--rm`: the log of a server that ended must stay readable. Drop
     // removes the container.
     run.args(["run", "-d", "--name", name.as_str()]);
+    run.args(super::reach::labels());
     if linux {
         // The server runs as another user, so it must create its socket in
         // the mounted directory. `z` relabels it for SELinux hosts.
@@ -379,13 +380,6 @@ fn local(bin: &Path, dir: tempfile::TempDir) -> Result<Mongo, CliError> {
         schema: String::new(),
         _dir: dir,
     })
-}
-
-/// A new temporary directory for one server.
-fn temp_dir() -> Result<tempfile::TempDir, CliError> {
-    let mut builder = tempfile::Builder::new();
-    let dir = builder.prefix("reproit-mongodb-").tempdir();
-    dir.map_err(|e| CliError::io("temporary directory", &e))
 }
 
 /// A socket path as the host of a MongoDB URL: percent-encoded.

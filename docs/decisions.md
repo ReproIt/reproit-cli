@@ -7963,3 +7963,55 @@ for each.
       A value such as `513.65µs` is not a short token, so it gets a mask.
     - **Size** (`node scripts/size.mjs`): core 22,920 to 22,977 lines
       (+57). No cut in `redact/log.rs` kept its behavior and its cost.
+295. **Seeded replay cleans up after a killed run, and a normal run leaves
+    no folder.** The DGX had two `reproit-seeded-*` containers that ran for
+    14 hours, and 5,700 `/tmp/reproit-seeded-*` folders.
+    - **Root causes.** A killed CLI never runs the `Drop` that removes its
+      containers and folder. And no run removed its folder: the Postgres
+      image makes its socket folder `3775` and gives it to `postgres`
+      (uid 70). The CLI then cannot delete its socket files, and
+      `TempDir` ignores the error. The MySQL image gives its folder to
+      `mysql` too, but leaves it `0777`, so that one was deletable.
+      Before the change, one `container_servers_seed_and_relay` run on
+      the DGX added one folder with a `postgres` subfolder of uid 70.
+    - **Labels and names.** Each seeded container has the labels
+      `reproit.seeded.pid` and `reproit.seeded.host` (from `hostname`).
+      Each seeded folder, also the MongoDB one, is named
+      `reproit-seeded-p<pid>-...`. With no host name, a container gets no
+      host label and no run removes it.
+    - **Cleanup at start.** When seeded replay picks its container tool,
+      it removes the folders, and this host's containers with
+      `rm -f -v`, whose PID no longer runs. A PID counts as ended only
+      when `ps -p` runs and exits with 1. A live PID, a PID that `ps`
+      cannot check, and another host's container stay. The cleanup also
+      runs with local binaries, for the folders.
+    - **The servers run as the CLI's user.** On Linux the SQL and Redis
+      containers get `--user <uid>:<gid>` of the CLI's folder, so their
+      socket files belong to the CLI, and the entrypoints change no
+      folder. One rule for the three images is simpler than a Postgres
+      exception. Postgres gets `PGDATA=/tmp/pgdata`: its own data folder
+      belongs to `postgres`, and `initdb` cannot change its mode. The
+      `0777` socket folders are no longer needed. MongoDB still runs as
+      `mongodb`, because its data folder needs that user, but its image
+      does not touch the socket folder, so the CLI can delete the socket.
+      macOS publishes ports and mounts nothing, so it needs no `--user`.
+    - **Not chosen.** A `docker exec` that deletes the socket files
+      before the stop: a killed run never sends it, and a container that
+      already ended cannot run it, so a later run could not delete the
+      folder either. Shared code with the test helper
+      (`crates/sdk/tests/common/docker.rs`): the CLI cannot depend on a
+      test file of another crate, and the two are 20 lines each.
+    - **Tests** (the DGX). `seeded::tests::a_killed_run_is_cleaned_up_by_the_next_run`:
+      a child process starts the seeded servers as `reproit fix` does.
+      A run while it lives keeps its two containers and its folder, and
+      leaves no folder of its own. After a kill the two containers and
+      the folder remain, and the next run removes them. The seeded CLI
+      tests passed 3 times in a row with no folder or container left.
+    - **TypeScript** (Node.js v24.11.1, the real CLI): `seeded`,
+      `mongodb`, `mysql2`, and `crash-pending` 43 of 43, with no
+      `reproit-seeded-p*` folder and no labelled container left. CLI and
+      engine: 493 passed, 0 failed. Rust SDK `seeded` and `crash_pending`
+      passed. fmt and clippy with warnings as errors are clean.
+    - **Size.** Core 23,146 to 23,215 (+69): the labels, the folder
+      names, the cleanup, and `--user`, less the `0777` code. `seed
+      mongodb` 996 to 990 (-6): the shared folder function.
