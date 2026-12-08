@@ -409,9 +409,18 @@ A kept check can also hold the status that replay must give. For example, a
 request gave a wrong 200 for a missing record, and the fix gives 404:
 `reproit keep <id> --expect 404`. The check passes only while replay gives
 404. `--expect-failure` is the same rule: it keeps the new failure that the
-fix gives. When a crash came while a call waited with no end, such as a lock
-wait, `fix` says that a fix bounds the wait with a timeout. Then keep the new
-result with `reproit keep <id> --expect 503`.
+fix gives. A stated outcome includes its error log. When the fix answers 503
+and still logs the error on purpose, `fix` says: "the status is now 503 and
+the error log stayed. If both are now correct: reproit keep <id> --expect
+503". The kept check then passes with the log, and a revert to the old
+status fails it. `--expect 201` on a 201 with an error log that is correct
+keeps it as `same`. When a crash came while a call waited with no end, such
+as a lock wait, `fix` says that a fix bounds the wait: a timeout on the call,
+or on the database server, such as Postgres `statement_timeout` or
+`lock_timeout`, or MySQL `innodb_lock_wait_timeout`. Replay ends the call at
+that deadline with the error of the server. Then keep the new result with
+`reproit keep <id> --expect 503`. A request that its client dropped while a
+call waited is a failure too, and it is fixed and kept the same way.
 
 When the fix changes a database or cache call (an atomic update for a race, a
 cache invalidation), `check` and `keep` use seeded replay: a temporary
@@ -504,8 +513,10 @@ keep your usual log redaction too.
 the rule and the `az` command. For a `dir` sink, the app deletes expired
 captures at startup. The `subjects/` index expires with the captures. Keys and
 sink access: [docs/security.md](docs/security.md).
-`reproit remove <id>` deletes one capture, and
-`reproit remove <id> --reason <text>` deletes a kept check.
+`reproit remove <id>` deletes one capture, also one that the CLI cannot read,
+and `reproit remove <id> --reason <text>` deletes a kept check. When a capture
+cannot be read, `bugs` lists the others and prints the reason and this
+command for it.
 `reproit remove --subject alice@corp.io --dry-run` lists every capture and
 kept check that holds a person's masked value, also when it is only in an
 earlier request of another capture, and without `--dry-run` deletes them.

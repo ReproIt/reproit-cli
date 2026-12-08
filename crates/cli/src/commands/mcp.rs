@@ -152,10 +152,12 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
     Ok(match name {
         "bugs" => {
             let args: bugs::Args = parse(arguments)?;
+            // The same value as `bugs --json`. The CLI names each capture
+            // that cannot be read (decision 302).
             if args.captures {
-                json!(bugs::rows(project, &args)?)
+                json!(bugs::rows(project, &args)?.0)
             } else {
-                json!(bugs::groups(project)?)
+                json!(bugs::groups(project)?.0)
             }
         }
         "get" => {
@@ -183,8 +185,14 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
         }
         "check" => {
             let args: check::Args = parse(arguments)?;
-            let captures = check::selected(project, &args.ids)?;
-            json!(check::check_all(&replay, captures, args.seeded, |_| {}))
+            let (captures, unreadable) = check::selected(project, &args.ids)?;
+            json!(check::check_all(
+                &replay,
+                captures,
+                unreadable,
+                args.seeded,
+                |_| {}
+            ))
         }
         "keep" => {
             let capture: Capture = parse(arguments)?;

@@ -62,6 +62,26 @@ happens on its own.
 `reproit mcp` serves the same actions to agents (see "Agent tools").
 `fix`, `keep`, and `check` take `--no-build` and `--json`.
 
+One capture or kept check that the CLI cannot read never stops a command
+that reads the others (decision 302). It cannot be read when its JSON is
+not valid, its format is unknown, validation refuses it, or its seal does
+not open with the private key. A missing private key is a setup error, and
+it stops the command. Each reader gets the object from one function, with
+its reason:
+
+- `bugs` lists the other captures. It prints one line on stderr for each
+  object that cannot be read, with the reason and the exact `reproit remove
+  <id>` command, and exits with code 2. The JSON on stdout keeps its shape.
+- `fix <id>` and `keep <id>` of such an object fail with the same line.
+- `check` runs the other checks. Each one that cannot be read gets its
+  line and counts as a check that could not run (exit code 2).
+- `remove <id>` deletes the object by its ID without reading it as a
+  capture. It deletes the subject index objects that the top level of the
+  opened object names. `remove --subject` deletes the same way.
+- `mcp` returns the value of `--json`. Its `bugs` holds only the captures
+  that can be read. Its `check` holds `id`, `reason`, and `kept` for each
+  check that cannot be read.
+
 ## How a bug becomes replayable
 
 The outcome of a request depends on three things:
@@ -441,7 +461,7 @@ Operation
 Effect                          // a call: its start and its end
   seq, call, call_key           // the start
   end: result { result }        // production gave the result
-     | missing { waited_ms }    // the process ended while the call waited
+     | missing { waited_ms }    // the process ended, or the caller cancelled, while the call waited
      | answer { result }        // filled by --answer, not recorded
   at_us                         // completion time, for seeded order
 
@@ -502,7 +522,12 @@ gets the next number (decision 223).
   missing or invalid revision never stops the app: `record` mode prints one
   warning that names `REPROIT_REVISION` and makes no captures.
 - **Bodies:** an inbound body is stored whole up to its limit, because
-  replay sends it again. A larger one makes the capture `incomplete`. An
+  replay sends it again. A larger one is stored as a digest, and the
+  capture is `incomplete` with the reason `the request body of N bytes is
+  over the capture limit of 262144 bytes`. The engine sets this where it
+  makes every capture, also the one that the CLI makes from a sealed crash
+  object, so a capture that the SDK writes always passes the validation
+  of the CLI (decision 302). An
   outbound body above its limit is stored as a digest, and matching uses the
   digest.
 - **Rate limits:** failures and crashes per error identity, see "Limits".
@@ -953,9 +978,22 @@ systemd or Docker.
   capture for each crash group of the unfinished operations of an ended
   process. It prints one line for each crash found:
   `reproit: an earlier process ended without a clean exit: <summary>`.
+- An operation keeps at most 1,024 effects. Above the limit the SDK records
+  no more effects, journals an `incomplete` record with the reason `more
+  than 1024 effects`, and settles the pending record of each call that it
+  drops. The engine also caps each operation of a capture that it makes,
+  so a journal can never give a capture that validation refuses. It keeps
+  the calls with no end and the first of the others, and the capture is
+  `incomplete` (decision 302).
 - A call with a pending record and no effect record becomes an effect with
   a `missing` end and `waited_ms`: the time from its start to the last
   alive time of the process. Such a capture is not `incomplete` (decision 240).
+- A request that its caller drops before its end (a client that
+  disconnects, a timeout around the handler) ends as `cancelled` with
+  status 499 (decision 303). With a call that waited then, it is a failure
+  capture: the calls that the drop ended are effects with a `missing` end,
+  in their places, and replay ends at them as at a crash. With none, it
+  ends with no capture. A cancelled operation is never a prefix operation.
 - A call that ends with no result (a cleared timer, a failed pool wait, a
   call that the app dropped) gets a `settled` record. It ends the pending
   record and adds no effect, as in a capture of the live process. An effect
@@ -1329,11 +1367,22 @@ None needs privileges. If the sandbox cannot start, the command fails.
   the longest `waited_ms` of the target plus 1 s from the start of the
   target. An app that still waits then reached the crash, so it gives
   `still_fails`. `fix` then names the next step: a fix bounds the wait (a
-  timeout on the call), and its `hint` is `reproit keep <id> --expect
-  <status>` with the flags of the run (decision 282). An app that answers in
+  timeout on the call or on the database server), and its `hint` is
+  `reproit keep <id> --expect <status>` with the flags of the run
+  (decisions 282 and 303). An app that answers in
   time, for example with a new timeout, is compared as usual. A new timer of the target fires when its
   delay is under the time to the crash that its earlier new timers have not
   spent, so a timeout fires and a retry loop ends.
+- A database answers at its deadline (decision 303). Each SDK follows the
+  deadlines of each session: `statement_timeout` and `lock_timeout` of
+  Postgres (the `pg` config and `options`, `SET`, `SET LOCAL`, `RESET`),
+  and `innodb_lock_wait_timeout`, `lock_wait_timeout`, and
+  `max_execution_time` of MySQL (`SET`, and the `MAX_EXECUTION_TIME` hint).
+  A statement with a `missing` end ends at the first deadline that applies
+  to it, after that real time, with the error of the server in the shape
+  of the driver: `57014`, `55P03`, MySQL `1205` or `3024`. A server
+  default is no deadline here: a recorded wait under it ends at the crash
+  first, and a wait past it shows that it did not hold.
 - A hook ends a pending call with the client's own timeout and error, as
   the driver does: `pg` `query_timeout`, `mysql2` `timeout`, ioredis
   `commandTimeout`, the node-redis command `timeout`, the Rust `redis`
@@ -1369,17 +1418,28 @@ None needs privileges. If the sandbox cannot start, the command fails.
 | Success | `same`, `changed`, `diverged`, `incomplete`, `unsupported`, `stale` |
 
 A check holds what replay must give, `expect` in the capture (decision
-281). Each verdict is a fixed function of the replay result and it:
+281). Each verdict is a fixed function of the replay result and it. A
+stated outcome (`kept` or `status`) decides first: replay that gives it
+passes, with its error log, as `same` when it is the recorded outcome and
+else as `fixed`. Only then does the recorded failure give `still_fails`
+(decision 305). An error log that stays is part of the stated outcome:
 
 - `recorded` (the default): a success expects its `expected` outcome. A
   failure expects any end but the recorded failure.
 - `kept`: the `expected` outcome that `keep` stored. It is the outcome of
-  a proven fix, or a failure that `--expect-failure` pinned.
+  a proven fix, or a failure that `--expect-failure` pinned. A kept
+  success never meets a replay that is a failure.
 - `status`: the status that `keep --expect <status>` stated. The recorded
-  outcome is the bug, also for a success, such as a wrong 404. It gives
-  `still_fails`, the status gives `fixed`, another failure gives
-  `different_failure`, and another response gives `changed`. A `fixed`
-  needs a proof, as a failure does.
+  outcome is the bug, also for a success, such as a wrong 404. The status
+  gives `fixed`, also with the recorded error log. The recorded failure
+  gives `still_fails`, another failure gives `different_failure`, and
+  another response gives `changed`. A `fixed` needs a proof, as a failure
+  does. A status that is the recorded outcome (a 201 with an error log
+  that the team states is correct) gives `same`, and `keep` stores it.
+- `fix` names the next step when a replay gives `still_fails` with a new
+  status and the same error log: "the status is now 503 and the error log
+  stayed. If both are now correct", then `reproit keep <id> --expect 503`
+  with the flags of the run. A refused `keep` names it too (decision 305).
 
 `diverged` and `incomplete` always fail `check`, because they prove
 nothing. `unsupported` fails `check` only when `[check] block` lists it,
@@ -1413,7 +1473,8 @@ Windows) says nothing about the fix.
   <status>`: the verdict reads `still_fails (expected status 200,
   recorded)` until the fix.
 - A check passes only when its failures stay `fixed` and its successes stay
-  `same`.
+  `same`. A failure with a stated outcome that is the recorded one stays
+  `same` (decision 305).
 - A failure is `fixed` only after its replay still failed. See "Proof of a
   fix".
 
@@ -1615,6 +1676,12 @@ temporary database that holds the recorded state.
   CLI holds each call of the target that was pending at the crash. The call
   then waits as in production, and a timeout of a fix ends it. After the
   wait of strict replay the run ends as the recorded crash.
+  - A SQL statement of the target with a `missing` end is not sent to the
+    seeded server (decision 303). `REPROIT_SEEDED_HELD` names it, and the
+    SDK ends it at the deadline of its session, as in strict replay. So the
+    deadline that a fix sets holds whatever lock the statement waited for,
+    also a row lock that the hold below does not make. The holds below
+    still hold a statement that the fix changed.
   - Postgres: a session of its own locks each table that the statement
     names, `ACCESS EXCLUSIVE` for a read and `EXCLUSIVE` for a write, so
     reads of the table pass. A lock or statement timeout ends the wait.

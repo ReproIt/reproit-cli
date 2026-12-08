@@ -115,7 +115,7 @@ pub fn keep_one(
     let (mut capture, source) = sink::load(replay.project, id)?;
     state(&mut capture, stated);
     let is_new = !matches!(source, Source::Kept(_));
-    if is_new && let Some(twin) = corpus_twin(&sink::kept(replay.project)?, &capture) {
+    if is_new && let Some(twin) = corpus_twin(&sink::kept(replay.project)?.0, &capture) {
         return Err(CliError::capture(&capture.id, covered(twin)));
     }
     let decided = check::decide(replay, &capture, false)?;
@@ -183,6 +183,11 @@ pub fn expect(
     match (comparison.verdict, end.target(), pin) {
         (Verdict::Same, _, false) if !bug => Ok(Verdict::Same),
         (Verdict::StillFails, _, false) if bug => Ok(Verdict::StillFails),
+        // The stated outcome is the recorded one: it is correct (decision 305).
+        (Verdict::Same, ReplayEnd::Outcome { outcome, .. }, false) => {
+            hold(capture, outcome, bug);
+            Ok(Verdict::Same)
+        }
         (v @ (Verdict::Changed | Verdict::Fixed), ReplayEnd::Outcome { outcome, .. }, false)
             if v == Verdict::Fixed || !bug || kept =>
         {
@@ -201,7 +206,11 @@ pub fn expect(
             let detail = super::masked(&comparison.detail);
             let verdict = answer::verdict_text(verdict, *seeded, &answer::answered(capture), None);
             let only = if pin { PIN_RULE } else { "" };
-            let reason = format!("not {verb}: replay gives {verdict}: {detail}{only}{stop}");
+            let next = super::fix::next_step(capture, Some(end), comparison.verdict, false);
+            let next = next.map_or_else(String::new, |(next, flag)| {
+                format!(". {next}: {command} {flag}")
+            });
+            let reason = format!("not {verb}: replay gives {verdict}: {detail}{only}{next}{stop}");
             Err(CliError::capture(&capture.id, reason))
         }
     }
@@ -227,7 +236,12 @@ pub fn finish(
     shrink: Shrink,
     is_new: bool,
 ) -> Result<(Capture, PathBuf), CliError> {
-    let mut budget = MINIMIZER_REPLAYS;
+    // Each replay of a check that still waits lasts the whole recorded wait,
+    // and the minimizer would run up to 256 of them (trial 31). Such a check
+    // is kept as it is: no shrink, and no search for the random values that
+    // its verdict needs (decision 303).
+    let waits = holds == Verdict::StillFails && capture.pending_wait_ms().is_some();
+    let mut budget = if waits { 0 } else { MINIMIZER_REPLAYS };
     // A strict check must stay strict: seeded replay proves less.
     let mut verdict_of = |c: &Capture| {
         if seeded {
@@ -245,14 +259,14 @@ pub fn finish(
     let draws = fresh::draws(&capture, app::fill_random)?;
     let mut capture = fresh::fresh(&capture, &draws, holds, &mut budget, &mut verdict_of)?;
     // The minimizer replays strictly, so it cannot shrink a seeded check.
-    if shrink == Shrink::Yes && !seeded {
+    if shrink == Shrink::Yes && !seeded && !waits {
         let smaller = minimize::shrink(replay, &capture, holds, &mut budget)?;
         let masked = fresh::mask_orphans(&smaller, &capture)?;
         let masked_holds = verdict_of(&masked)? == holds;
         capture = if masked_holds { masked } else { smaller };
     }
     audit(&mut capture, &redactor);
-    if is_new && !room_for_another(sink::kept(replay.project)?.len()) {
+    if is_new && !room_for_another(sink::kept_paths(replay.project)?.len()) {
         return Err(CliError::Usage(format!(
             "this repository already has {KEPT_CHECKS} kept checks: remove some first"
         )));

@@ -272,3 +272,41 @@ export async function startServer(kind: Kind): Promise<TestServer> {
     throw error;
   }
 }
+
+/** Why the tests that need a MongoDB replica set cannot run here, or false. */
+export const MONGO_RS_SKIP = !hasDocker() && "Docker is absent, so these tests have no MongoDB replica set";
+
+/** A one-node MongoDB replica set in a container, for transactions. The
+ * shared test server is a standalone server, which has none. */
+export async function startMongoReplicaSet(): Promise<{ url: string; close: () => void }> {
+  const name = `reproit-test-mongors-${unique()}`;
+  sweepEnded();
+  const owner = ["--label", `${OWNER_PID}=${process.pid}`, "--label", `${OWNER_HOST}=${hostname()}`];
+  const close = (): void => void spawnSync("docker", ["rm", "-f", "-v", name], { stdio: "ignore", timeout: DOCKER_MS });
+  try {
+    run("run", "-d", "--rm", ...owner, "--name", name, "-p", "127.0.0.1::27017", IMAGES.mongodb.image, "--replSet", "rs0", "--bind_ip_all");
+    const port = Number(run("port", name, "27017/tcp").split("\n")[0]?.split(":").pop());
+    const url = `mongodb://127.0.0.1:${port}/?directConnection=true`;
+    const primary = (client: MongoClient): Promise<void> => (async () => {
+      const admin = client.db("admin");
+      const members = [{ _id: 0, host: "127.0.0.1:27017" }];
+      await admin.command({ replSetInitiate: { _id: "rs0", members } }).catch((error: unknown) => {
+        if (!String(error).includes("already initialized")) throw error;
+      });
+      if (!(await admin.command({ hello: 1 })).isWritablePrimary) throw new Error("not the primary yet");
+    })();
+    const deadline = Date.now() + CONTAINER_READY_MS;
+    for (;;) {
+      try {
+        await within(withMongo(url, primary), CALL_MS, "a MongoDB replica set");
+        return { url, close };
+      } catch (error) {
+        if (Date.now() > deadline) throw new Error(`the MongoDB replica set did not start within ${CONTAINER_READY_MS} ms`, { cause: error });
+        await pause(500);
+      }
+    }
+  } catch (error) {
+    close();
+    throw error;
+  }
+}

@@ -5,6 +5,7 @@
 pub mod buffer;
 pub mod compare;
 mod crash_limit;
+pub mod deadline;
 pub mod diff;
 pub mod disk;
 mod in_flight;

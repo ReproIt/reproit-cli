@@ -3,7 +3,7 @@
 use serde_json::json;
 
 use reproit_record::Replayability;
-use reproit_record::limits::{PREFIX_BYTES, PREFIX_OPERATIONS};
+use reproit_record::limits::{EFFECTS_PER_OPERATION, PREFIX_BYTES, PREFIX_OPERATIONS};
 
 use super::*;
 use crate::buffer::{RecordSettings, Recorder, estimated_size};
@@ -779,4 +779,96 @@ fn an_effect_after_the_end_record_stays_in_its_operation() {
     let recorder = recorder(&dir.path().join("r"));
     let captures = crash_captures(recovered, CrashSource::Crashed, None, None, &recorder);
     assert_eq!(captures[0].prefix[0].effects[0].seq, 0);
+}
+
+/// Trial 33: a request retried its write in a transaction while a lock was
+/// held, and was killed. The journal held more effects than the limit, so
+/// the CLI refused the capture everywhere. The capture keeps the limit, the
+/// call that waited at the crash, and the reason (decision 302).
+#[test]
+fn an_operation_over_the_effect_limit_gives_a_valid_incomplete_capture() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = sample(dir.path());
+    let clock = Call::Clock {
+        source: "wall".into(),
+    };
+    for n in 0..1_100 {
+        let (id, call, result) = (id("h1"), clock.clone(), json!({"ok": n}));
+        let at_us = None;
+        write(
+            &journal,
+            &Record::Effect {
+                id,
+                call,
+                result,
+                at_us,
+            },
+        );
+    }
+    let query = Call::Database {
+        system: reproit_record::System::Postgres,
+        sql: "UPDATE customers SET name = $1".into(),
+        params: vec![],
+    };
+    let at_ms = crate::buffer::now_ms() - 2_000;
+    write(
+        &journal,
+        &Record::Pending {
+            id: id("h1"),
+            call: query.clone(),
+            at_ms,
+        },
+    );
+    journal.touch();
+    let recovered = read(&contents(&only_file(dir.path())), Some(&key())).unwrap();
+    let recorder = recorder(&dir.path().join("r"));
+    let captures = crash_captures(recovered, CrashSource::Crashed, None, None, &recorder);
+    let effects = &captures[0].target.effects;
+    assert_eq!(effects.len(), EFFECTS_PER_OPERATION);
+    let last = effects.last().unwrap();
+    assert_eq!(last.call, query);
+    assert!(last.waited_ms().is_some(), "the call that waited stays");
+    let reason = "operation h1 has 1102 effects, above the limit of 1024";
+    assert_eq!(incomplete(&captures[0]), Some(reason));
+    // A next start redacts, which fills the body digests.
+    let capture = crate::buffer::rules_redactor().redact(captures[0].clone());
+    let encoded = reproit_record::encode_capture(&capture).unwrap();
+    reproit_record::decode_capture(&encoded).unwrap();
+}
+
+/// Trial 33: an answer above the effect limit has no effect record, so its
+/// pending record must be settled, or a crash shows a call that never
+/// waited. The journal says why the operation is incomplete.
+#[test]
+fn an_answer_above_the_effect_limit_settles_its_pending_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut recorder = recorder(&dir.path().join("r"));
+    recorder.journal_spec = Some((dir.path().join("journal"), meta(), 16 << 20, key()));
+    recorder.open_journal(None);
+    recorder.begin(id("startup"), "startup".into(), None, Input::Startup {});
+    recorder.end(&id("startup"), Outcome::new(200, vec![], Body::Empty, None));
+    let input = http_input("GET", "/x", Value::Null);
+    recorder.begin(id("h1"), "GET /x".into(), None, input);
+    let clock = Call::Clock {
+        source: "wall".into(),
+    };
+    for n in 0..EFFECTS_PER_OPERATION {
+        recorder.effect(&id("h1"), clock.clone(), json!({"ok": n}));
+    }
+    let query = Call::Database {
+        system: reproit_record::System::Postgres,
+        sql: "SELECT 1".into(),
+        params: vec![],
+    };
+    let ticket = recorder.pending(&id("h1"), &query).unwrap();
+    recorder.write_pending();
+    recorder.settled(ticket, true);
+    recorder.effect(&id("h1"), query, json!({"ok": {"rows": []}}));
+    let view = recorder.journal().unwrap().view().unwrap().to_vec();
+    let recovered = read(&view, Some(&key())).unwrap();
+    let captures = crash_captures(recovered, CrashSource::Crashed, None, None, &recorder);
+    let effects = &captures[0].target.effects;
+    assert_eq!(effects.len(), EFFECTS_PER_OPERATION);
+    assert!(effects.iter().all(|effect| effect.waited_ms().is_none()));
+    assert_eq!(incomplete(&captures[0]), Some("more than 1024 effects"));
 }

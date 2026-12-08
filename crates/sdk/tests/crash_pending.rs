@@ -198,12 +198,38 @@ async fn add(
     }
 }
 
+/// Trial 34 (decision 303): adds a customer in a transaction. The fix in
+/// `innodb-timeout` asks MySQL to end a row lock wait after one second, and
+/// answers 503.
+async fn add_in_transaction(
+    axum::extract::State(pool): axum::extract::State<MySqlPool>,
+    Segment(email): Segment<String>,
+) -> (StatusCode, String) {
+    let mut transaction = pool.begin().await.unwrap();
+    if Path::new("innodb-timeout").exists() {
+        let set = query("SET SESSION innodb_lock_wait_timeout = 1");
+        set.execute(&mut *transaction).await.unwrap();
+    }
+    let added = query(MYSQL_INSERT).bind(email);
+    match added.execute(&mut *transaction).await {
+        Ok(done) => {
+            transaction.commit().await.unwrap();
+            (StatusCode::OK, done.last_insert_id().to_string())
+        }
+        Err(error) if error.number() == Some(1205) => {
+            (StatusCode::SERVICE_UNAVAILABLE, BUSY.1.into())
+        }
+        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    }
+}
+
 async fn mysql_router(url: &str) -> Router {
     let pool = MySqlPoolOptions::new().max_connections(1);
     let pool = pool.connect(url).await.unwrap();
     raw_sql(MYSQL_MIGRATION).execute(&pool).await.unwrap();
     Router::new()
         .route("/customers/add/{email}", get(add))
+        .route("/customers/tx/{email}", get(add_in_transaction))
         .with_state(pool)
 }
 
@@ -770,8 +796,8 @@ fn a_lock_wait_crash_names_its_fix_and_keep_expect_holds_it() {
     let out = reproit(dir, &["fix", &id, "--no-sandbox"]).1;
     assert!(out.contains("still_fails (recorded)"), "{out}");
     let next = format!(
-        "a fix bounds this wait (a timeout on the call). Then keep it: reproit keep \
-         {id} --no-sandbox --expect <status>"
+        "a fix bounds this wait (a timeout on the call or on the database server). Then \
+         keep it: reproit keep {id} --no-sandbox --expect <status>"
     );
     assert!(out.contains(&next), "{out}");
     std::fs::write(dir.join("statement-timeout"), "").unwrap();
@@ -816,7 +842,8 @@ enum Mysql {
 
 impl Mysql {
     fn start() -> Option<(Mysql, String)> {
-        let database = format!("reproit_crash_{}", std::process::id());
+        let n = NEXT_SERVER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let database = format!("reproit_crash_{}_{n}", std::process::id());
         if let Ok(admin) = std::env::var("REPROIT_TEST_MYSQL_URL") {
             let create = format!("CREATE DATABASE {database}");
             block_on(async {
@@ -831,7 +858,7 @@ impl Mysql {
         if !info.status().is_ok_and(|status| status.success()) {
             return None;
         }
-        let name = format!("reproit-crash-pending-mysql-{}", std::process::id());
+        let name = format!("reproit-crash-pending-mysql-{}-{n}", std::process::id());
         let args = [
             "run",
             "-d",
@@ -953,6 +980,100 @@ fn a_mysql_insert_pending_at_a_kill_is_held_in_seeded_replay_and_a_lock_timeout_
         let (checked, out) = reproit(dir, args);
         assert!(checked, "{out}");
     }
+}
+
+/// Trial 34 (decision 303): another session holds a row lock, the insert of
+/// a transaction waits for it, the client gives up after two seconds, and
+/// the app is killed. The drop of the request cancels its operation: the
+/// failure capture holds the insert with no end, between BEGIN and the
+/// ROLLBACK of the dropped transaction.
+fn record_cancelled_insert(dir: &Path, url: &str) -> Capture {
+    let (mut app, port) = start_app(dir, ("MYSQL_URL", url), JOURNAL_KEY);
+    assert!(fetch(port, "/health").contains("ok"));
+    let mut lock = block_on(MySqlConnection::connect(url)).unwrap();
+    block_on(lock.execute("BEGIN")).unwrap();
+    block_on(lock.execute("SELECT * FROM customers FOR UPDATE")).unwrap();
+    let mut waiting = send(port, &format!("/customers/tx/{EMAIL}"));
+    waiting
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut response = String::new();
+    let read = waiting.read_to_string(&mut response);
+    assert!(read.is_err() && response.is_empty(), "answered: {response}");
+    drop(waiting);
+    // The capture of the cancel reaches the sink before the kill.
+    let deadline = Instant::now() + DEADLINE;
+    let cancelled = |c: &Capture| {
+        c.target
+            .outcome
+            .error
+            .as_ref()
+            .is_some_and(|e| e.error_type == "cancelled")
+    };
+    let capture = loop {
+        if let Some(capture) = captures(dir).into_iter().find(cancelled) {
+            break capture;
+        }
+        assert!(Instant::now() < deadline, "no capture of the cancel");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    app.0.kill().unwrap();
+    app.0.wait().unwrap();
+    block_on(lock.execute("ROLLBACK")).unwrap();
+    capture
+}
+
+#[test]
+fn a_request_cancelled_in_a_lock_wait_replays_to_the_cancel_and_a_server_timeout_fixes_it() {
+    // The new SET runs in seeded replay, which is Unix only (decision 97).
+    if cfg!(windows) {
+        return;
+    }
+    let Some((_server, url)) = Mysql::start() else {
+        eprintln!("skipped: no REPROIT_TEST_MYSQL_URL and no Docker");
+        return;
+    };
+    let project = project();
+    let dir = project.path();
+    let capture = record_cancelled_insert(dir, &url);
+    assert!(capture.crash.is_none());
+    let sql: Vec<&str> = capture
+        .target
+        .effects
+        .iter()
+        .filter_map(|e| Some(e.call.statement()?.1))
+        .collect();
+    assert_eq!(sql, ["BEGIN", MYSQL_INSERT, "ROLLBACK"]);
+    let (call, waited) = pending(&capture);
+    assert!(waited >= 1_500, "dropped after {waited} ms: {call:?}");
+    let id = capture.id.to_string();
+    let out = reproit(dir, &["fix", &id, "--no-sandbox"]).1;
+    assert!(out.contains("still_fails (recorded)"), "{out}");
+    assert!(out.contains(": replay reached the cancel: after"), "{out}");
+    assert!(
+        out.contains("a timeout on the call or on the database server"),
+        "{out}"
+    );
+    let seeded = verdict(dir, &["--json", "check", "--seeded", "--no-sandbox", &id]);
+    assert_eq!(seeded, "still_fails (seeded)");
+    std::fs::write(dir.join("innodb-timeout"), "").unwrap();
+    let fixed = verdict(dir, &["--json", "fix", &id, "--no-sandbox"]);
+    assert_eq!(fixed, "different_failure (seeded)");
+    let started = Instant::now();
+    let keep = ["keep", &id, "--expect", "503", "--no-sandbox"];
+    let (kept, out) = reproit(dir, &keep);
+    let held = "fixed (expected failure: status 503, seeded)";
+    assert!(kept && out.contains(held), "{out}");
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "keep took {:?}",
+        started.elapsed()
+    );
+    let (checked, out) = reproit(dir, &["check", "--no-sandbox"]);
+    assert!(checked && out.contains(held), "{out}");
+    std::fs::remove_file(dir.join("innodb-timeout")).unwrap();
+    let (checked, out) = reproit(dir, &["check", "--no-sandbox"]);
+    assert!(!checked && out.contains("FAIL still_fails"), "{out}");
 }
 
 /// A Redis server that answers each command with `+OK` but never answers a

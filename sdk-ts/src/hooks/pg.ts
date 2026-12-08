@@ -12,7 +12,22 @@
 import { Lazy } from "../buffer.ts";
 import { fits } from "../drift.ts";
 import type { Call } from "../engine.ts";
-import { bindCaller, currentMode, driverWork, effect, passThrough, poolCallback, rethrow, type Seeded, seededSql, waitForPool } from "../mode.ts";
+import {
+  bindCaller,
+  currentMode,
+  driverWork,
+  effect,
+  errorFromJson,
+  type Expired,
+  passThrough,
+  poolCallback,
+  rethrow,
+  type Seeded,
+  seededSql,
+  serverDeadline,
+  sessionAfter,
+  waitForPool,
+} from "../mode.ts";
 
 type Query = (...args: unknown[]) => unknown;
 
@@ -267,6 +282,37 @@ function readTimedOut(client: unknown, config: QueryConfig): (() => Promise<neve
   return () => new Promise((_, reject) => setTimeout(() => reject(new Error("Query read timeout")), ms));
 }
 
+interface Parameters {
+  statement_timeout?: unknown;
+  lock_timeout?: unknown;
+  options?: unknown;
+}
+
+/** The deadlines of each client's session in replay (decision 303). */
+const SESSIONS = new WeakMap<object, string | undefined>();
+
+/** The session of `client`: first the deadlines of its config (`pg` sends
+ * them when it connects), then those of the SET statements that it ran. */
+function sessionOf(client: object): string | undefined {
+  if (SESSIONS.has(client)) return SESSIONS.get(client);
+  const given = (client as { connectionParameters?: Parameters }).connectionParameters ?? {};
+  const sets: string[] = [];
+  for (const name of ["statement_timeout", "lock_timeout"] as const) {
+    if (typeof given[name] === "number") sets.push(`SET ${name} = ${given[name]}`);
+  }
+  // `options: "-c lock_timeout=1s"`, as libpq takes it.
+  const options = typeof given.options === "string" ? given.options : "";
+  for (const [, name, value] of options.matchAll(/(?:-c\s*|--)([a-z_]+)=(\S+)/g)) sets.push(`SET ${name} = '${value}'`);
+  const session = sets.reduce<string | undefined>((at, sql) => sessionAfter("postgres", sql, at), undefined);
+  SESSIONS.set(client, session);
+  return session;
+}
+
+/** The error of `pg` for a statement that a server deadline ended. */
+function pgError(expired: Expired): Error {
+  return errorFromJson({ name: "error", message: expired.message, code: expired.sqlstate });
+}
+
 function queryCall(config: QueryConfig): Call {
   return { kind: "database", call: { sql: config.text, params: encodeValue(config.values ?? []) } };
 }
@@ -276,6 +322,8 @@ function hookedQuery(realQuery: Query): Query {
     const parsed = queryArguments(args);
     if (!parsed || passThrough()) return realQuery.apply(this, args);
     const { config, callback } = parsed;
+    const replayed = currentMode() === "replay" && this !== null && typeof this === "object";
+    const session = replayed ? sessionOf(this) : undefined;
     const run = effect(
       () => queryCall(config),
       // The app's own argument shape: a config object makes pg copy it.
@@ -283,7 +331,13 @@ function hookedQuery(realQuery: Query): Query {
       resultOf,
       undefined,
       readTimedOut(this, config),
-    ).catch(rethrow);
+      serverDeadline("postgres", config.text, session, pgError),
+    )
+      .then((result) => {
+        if (replayed) SESSIONS.set(this, sessionAfter("postgres", config.text, SESSIONS.get(this)));
+        return result;
+      })
+      .catch(rethrow);
     if (!callback) return run;
     run.then(
       (result) => callback(null, result),

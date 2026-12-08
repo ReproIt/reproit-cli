@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::effect::Effect;
 use crate::limits::ID_CHARS;
 use crate::operation::Operation;
-use crate::outcome::{Expect, Outcome};
+use crate::outcome::{CANCELLED, Expect, Outcome};
 
 checked_string!(
     CaptureId,
@@ -196,9 +196,16 @@ impl Capture {
     }
 
     /// The longest time that a call of the target had waited for its result
-    /// when the process crashed. Replay ends as the crash after it (decision 240).
+    /// when the process crashed, or when the caller cancelled the target.
+    /// Replay ends as the crash or the cancel after it (decisions 240, 303).
     pub fn pending_wait_ms(&self) -> Option<u64> {
         (self.target.effects.iter().filter_map(Effect::waited_ms)).max()
+    }
+
+    /// The caller cancelled the target while a call waited (decision 303).
+    pub fn cancelled(&self) -> bool {
+        let error = self.target.outcome.error.as_ref();
+        error.is_some_and(|e| e.error_type == CANCELLED) && self.pending_wait_ms().is_some()
     }
 }
 

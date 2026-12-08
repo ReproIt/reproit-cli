@@ -155,14 +155,19 @@ impl Client {
                 },
             ))
         };
-        mode::effect_with(|| call, live, |recorded| response_of(&recorded))
-            .await
-            .map_err(|error| match error {
-                HookError::Failed(value) => {
-                    Error::Request(value.as_str().unwrap_or("failed").to_owned())
-                }
-                HookError::Diverged(reason) => Error::Diverged(reason),
-            })
+        mode::effect_with(
+            || call,
+            live,
+            |recorded| response_of(&recorded),
+            std::future::pending(),
+        )
+        .await
+        .map_err(|error| match error {
+            HookError::Failed(value) => {
+                Error::Request(value.as_str().unwrap_or("failed").to_owned())
+            }
+            HookError::Diverged(reason) => Error::Diverged(reason),
+        })
     }
 }
 

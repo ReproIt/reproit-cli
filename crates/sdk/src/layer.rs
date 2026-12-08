@@ -17,6 +17,7 @@ use http_body_util::{BodyExt as _, Collected};
 use reproit_engine::buffer::Recorder;
 use reproit_engine::serve::{ControlClient, RunOperation, ServeError};
 use reproit_record::limits::BODY_BYTES;
+use reproit_record::outcome::CANCELLED;
 use reproit_record::{Body, ErrorIdentity, Input, OperationId, Outcome};
 use tower::ServiceExt as _;
 
@@ -113,6 +114,7 @@ where
     };
     mode::guarded(|| recorder.begin(context.id.clone(), name, None, input));
     let request = Request::from_parts(parts, body);
+    let mut cancel = Cancel(Some((recorder, Arc::clone(&context))));
     let call = AssertUnwindSafe(inner.oneshot(request)).catch_unwind();
     let (result, outcome) = match OPERATION.scope(Arc::clone(&context), call).await {
         Ok(Ok(response)) => {
@@ -122,8 +124,24 @@ where
         Ok(Err(error)) => (Ok(Err(error)), failed_outcome(&context, "service_error")),
         Err(panic) => (Err(panic), failed_outcome(&context, "panic")),
     };
+    cancel.0 = None;
     mode::guarded(|| recorder.end(&context.id, outcome));
     result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+/// Ends the operation as cancelled when the caller drops the request before
+/// its end (decision 303). The future of the handler drops first, so the
+/// calls that it dropped are known by then.
+struct Cancel(Option<(&'static Recorder, Arc<OpContext>)>);
+
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        if let Some((recorder, context)) = self.0.take() {
+            let message = "the caller dropped the request before its response".to_owned();
+            let error = context.error(CANCELLED, None, message);
+            mode::guarded(|| recorder.cancel(&context.id, error));
+        }
+    }
 }
 
 /// Reads the request body up to its limit. A larger body is passed on in
