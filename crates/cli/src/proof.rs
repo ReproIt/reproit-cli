@@ -11,7 +11,7 @@
 use std::io::Read as _;
 use std::path::PathBuf;
 
-use reproit_engine::compare::{Comparison, PREFIX_NOTE, ReplayEnd, compare, pinned_failure};
+use reproit_engine::compare::{Comparison, ReplayEnd, pinned_failure};
 use reproit_engine::serve::Divergence;
 use reproit_record::encode::digest_json;
 use reproit_record::{Capture, Label, Verdict, encode_capture};
@@ -55,9 +55,11 @@ fn proof(capture: &Capture, end: Option<&ReplayEnd>, seeded: bool) -> Result<Str
     Ok(format!("{input} {replay}"))
 }
 
-/// One replay run: a `diverged` whose target gave `fixed` after ended prefix
-/// operations is `fixed` when the same replay gave `still_fails`, because
-/// only the code changed. Each seeded run is read on its own.
+/// One replay run: a `fixed` after ended prefix operations stands when the
+/// same replay gave `still_fails`, because only the code changed. Else their
+/// state can decide it, so it is `diverged`. A kept fixed or pinned check
+/// expects its outcome, so its `fixed` stands. It reads the one comparison
+/// of the run (decision 280). Each seeded run is read on its own.
 pub fn after_prefix(
     project: &Project,
     capture: &Capture,
@@ -65,23 +67,28 @@ pub fn after_prefix(
     seeded: bool,
     comparison: Comparison,
 ) -> Result<Comparison, CliError> {
-    let ReplayEnd::AfterPrefixDivergence { prefix, end } = ran else {
-        return Ok(comparison);
-    };
-    let target = compare(capture, end, &project.config.compare.ignore);
-    if comparison.verdict != Verdict::Diverged
-        || target.verdict != Verdict::Fixed
-        || !read(project, capture)?.contains(&proof(capture, Some(ran), seeded)?)
-    {
+    let after = matches!(ran, ReplayEnd::AfterPrefixDivergence { .. });
+    if !after || comparison.verdict != Verdict::Fixed || !recorded_failure(capture) {
         return Ok(comparison);
     }
-    let reasons: Vec<&str> = prefix.iter().map(|d| d.reason.as_str()).collect();
-    let (before, reasons) = (&target.detail, reasons.join("\n"));
+    let before = &comparison.detail;
+    if read(project, capture)?.contains(&proof(capture, Some(ran), seeded)?) {
+        let detail = format!(
+            "{before}\nthe same replay gave still_fails before the change, so the change fixed it"
+        );
+        return Ok(Comparison::new(Verdict::Fixed, detail));
+    }
     let detail = format!(
-        "{before}\n{PREFIX_NOTE}{reasons}\nthe same replay gave still_fails before the change, so \
-         the change fixed it"
+        "{before}\nthe target gave fixed, which that state can decide. Replay this capture on \
+         the code before the fix: when it gives still_fails with the same ended operations, \
+         the fix is proven"
     );
-    Ok(Comparison::new(Verdict::Fixed, detail))
+    Ok(Comparison::new(Verdict::Diverged, detail))
+}
+
+/// The capture expects its recorded failure: not a kept fixed or pinned check.
+fn recorded_failure(capture: &Capture) -> bool {
+    capture.expected.is_failure() && pinned_failure(capture).is_none()
 }
 
 /// The deciding replay of a command. A `still_fails` writes its proof. A
@@ -116,8 +123,7 @@ pub fn reproduced(project: &Project, capture: &Capture) -> Result<bool, CliError
 /// supports, for each failure kind. A kept fixed or pinned check expects its
 /// new outcome, so its `fixed` is a compare.
 fn judged(capture: &Capture, comparison: Comparison, reproduced: bool) -> Comparison {
-    let recorded = capture.expected.is_failure() && pinned_failure(capture).is_none();
-    let claims_failure = capture.label == Label::Failure && recorded;
+    let claims_failure = capture.label == Label::Failure && recorded_failure(capture);
     if comparison.verdict != Verdict::Fixed || reproduced || !claims_failure {
         return comparison;
     }
@@ -178,6 +184,7 @@ fn write(project: &Project, capture: &Capture, proof: String) -> Result<(), CliE
 
 #[cfg(test)]
 mod tests {
+    use reproit_engine::compare::compare;
     use reproit_record::{
         Body, Call, Crash, CrashKind, CrashSource, Effect, ErrorIdentity, OperationId, Outcome,
     };

@@ -108,7 +108,7 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
         ReplayEnd::AfterPrefixDivergence { prefix, end } => {
             let reasons: Vec<&str> = prefix.iter().map(|d| d.reason.as_str()).collect();
             let comparison = compare(capture, end, ignore);
-            return after_prefix_divergence(capture, comparison, &reasons.join("\n"));
+            return after_prefix_divergence(comparison, &reasons.join("\n"));
         }
         ReplayEnd::Diverged(divergence) => {
             return Comparison::new(Verdict::Diverged, &divergence.reason);
@@ -151,28 +151,16 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
 }
 
 /// A prefix operation that diverged leaves state that can differ from the
-/// recording. Only the verdicts it cannot fake stand: the recorded failure,
-/// the recorded success, and the outcome that a kept fixed or pinned check
-/// holds. Any other verdict becomes `diverged`. The CLI turns `fixed` back
-/// when the same replay gave `still_fails` before the change (decision 254).
-fn after_prefix_divergence(capture: &Capture, comparison: Comparison, reason: &str) -> Comparison {
+/// recording. Only `still_fails`, `same`, and `fixed` can stand. Any other
+/// verdict becomes `diverged`. The proof step reads a `fixed` (decision 280).
+fn after_prefix_divergence(comparison: Comparison, reason: &str) -> Comparison {
     let note = format!("{PREFIX_NOTE}{reason}");
-    let kept = !capture.expected.is_failure() || pinned_failure(capture).is_some();
-    let stands = kept || comparison.verdict != Verdict::Fixed;
     match comparison.verdict {
-        Verdict::StillFails | Verdict::Same | Verdict::Fixed if stands => {
+        Verdict::StillFails | Verdict::Same | Verdict::Fixed => {
             Comparison::new(comparison.verdict, format!("{}\n{note}", comparison.detail))
         }
         Verdict::Diverged | Verdict::Stale | Verdict::Incomplete | Verdict::Unsupported => {
             comparison
-        }
-        Verdict::Fixed => {
-            let detail = format!(
-                "{note}\nthe target gave fixed, which that state can decide. Replay this \
-                 capture on the code before the fix: when it gives still_fails with the same \
-                 ended operations, the fix is proven"
-            );
-            Comparison::new(Verdict::Diverged, detail)
         }
         other => {
             let gave = other.as_str();
@@ -643,12 +631,9 @@ mod tests {
         assert_eq!(still.verdict, Verdict::StillFails);
         assert!(still.detail.contains("POST /orders"), "{}", still.detail);
         let fixed = compare(&failing, &after(replayed(outcome(200, json!({})))), &[]);
-        assert_eq!(fixed.verdict, Verdict::Diverged);
-        assert!(
-            fixed.detail.contains("the target gave fixed"),
-            "{}",
-            fixed.detail
-        );
+        // The proof step reads a `fixed` (decision 280).
+        assert_eq!(fixed.verdict, Verdict::Fixed);
+        assert!(fixed.detail.contains("POST /orders"), "{}", fixed.detail);
         let mut success = failure(200, None);
         success.label = Label::Success;
         success.expected = outcome(200, json!({"n": 1}));
@@ -678,11 +663,6 @@ mod tests {
         assert!(held.detail.contains("POST /orders"), "{}", held.detail);
         let other = compare(&kept, &after(replayed(outcome(200, json!({"n": 2})))), &[]);
         assert_eq!(other.verdict, Verdict::Diverged);
-        assert!(
-            fixed.detail.contains("on the code before the fix"),
-            "{}",
-            fixed.detail
-        );
     }
 
     /// Decision 269: a check kept with `--expect-failure` passes only while

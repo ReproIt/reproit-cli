@@ -1164,10 +1164,9 @@ Environment variables:
    diverged. A call of an ended operation is never named as the place where
    seeded replay first left the recording (decision 264).
 8. A divergence in the prefix ends only that operation, in strict and in
-   seeded replay. Then only `still_fails`, `same`, and the kept outcome of a
-   kept fixed check stand. `fixed` stands when the same replay gave
-   `still_fails` first (see "Baselines"). Any other result becomes
-   `diverged`.
+   seeded replay. Then only `still_fails`, `same`, and `fixed` stand, and
+   any other result becomes `diverged`. The proof step then reads a
+   `fixed` (see "Baselines").
 9. A child operation is replayed with its parent when the capture holds it.
 10. The startup adds routes, middleware, and log lines, and frameworks read
     the clock and randomness for each (decision 260). In the startup, a clock
@@ -1372,8 +1371,8 @@ of the same capture gave `still_fails` (decision 259, which joins decisions
   applies to each failure kind: a status, a panic or exception, an error
   log, and a crash.
 - **Ended prefix operations.** An ended operation can leave state that
-  decides the target, so a target that gives `fixed` makes the replay
-  `diverged`. It is `fixed` when a proof has the same input and the same
+  decides the target. So the proof step reads the `fixed` that `compare`
+  gave once, and never compares again (decision 280). It is `fixed` when a proof has the same input and the same
   replay: only the code changed between the two replays. The detail names
   the ended operations. Without that proof the result stays `diverged`, and
   the detail says to replay the capture on the code before the fix. Each

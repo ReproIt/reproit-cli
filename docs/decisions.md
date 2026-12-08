@@ -7940,3 +7940,24 @@ for each.
     - **Tests.** `format_one_is_refused_with_its_reason`, the `AtCrash`
       verdicts in `crash_verdicts`, and the matcher, journal, and
       `crash_pending` tests on the new ends.
+280. **One verdict step (decision 276, rule 4).** After ended prefix
+    operations, `compare` turned a `fixed` of the target into `diverged`.
+    Then `proof::after_prefix` ran `compare` again on the target alone,
+    and turned the `diverged` back into `fixed` when a proof of the same
+    replay was on record. So one replay had two compares and a flip.
+    - **The rule.** `compare` runs once for each replay. After ended prefix
+      operations, `still_fails`, `same`, and `fixed` stand, with a note
+      that names the ended operations. Any other verdict becomes
+      `diverged`, as before.
+    - **The proof step.** `proof::after_prefix` reads that one comparison.
+      A `fixed` of a capture that expects its recorded failure stands
+      only with a proof of the same input and the same replay. Without it,
+      the result is `diverged`, with the same advice as before. A kept
+      fixed or pinned check expects its outcome, so its `fixed` stands.
+      `judged` and `after_prefix` share `recorded_failure`, so the two
+      proof gates read one predicate.
+    - **Not changed.** Each command gives the same verdict and the same
+      words for the same replay and proofs. The proof record is the same.
+    - **Tests.** `a_prefix_divergence_keeps_only_verdicts_it_cannot_fake`
+      now pins a `fixed` from `compare`. The proof tests of decision 254
+      pin `diverged` without the proof, and `fixed` with it.
