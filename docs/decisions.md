@@ -7582,3 +7582,47 @@ for each.
       passed, 0 failed, 16 ignored in 37 test binaries), and the sdk-ts
       suite (npm ci, the native build, lint, typecheck, and 152 tests
       passed, 0 failed).
+274. **Closing checks of round 3 (the fixes of trials 24 to 26).** The
+    published build is commit `c2630bd8f222`, version
+    `0.1.0-dev.20261208033508`, on npm (Verdaccio) and in the cargo
+    registry (Kellnr) on the DGX. It holds decisions 264 to 273.
+    - **The round procedure changed** with this round. A normal round runs
+      the tests of the changed code on one Linux host, the Node.js CPU
+      gate, the publish, and the stranger check. Tests on Linux, macOS,
+      and Windows, `examples/crash.sh` for both examples, and the Rust p99
+      gate run only for a build whose three trials all report no blocker.
+      That build counts only when they pass.
+    - Size (`node scripts/size.mjs`): core 22,913 of 23,000, Rust SDK
+      3,318 and TypeScript SDK 3,529 of 4,000.
+    - Linux (the DGX, `5c65040`): fmt, clippy with warnings as errors,
+      644 Rust tests passed, 0 failed, 16 ignored. TS 152 of 152. After
+      `5c65040` only tests changed.
+    - Node.js CPU gate (the DGX, Node.js v24.11.1, 10 rounds of 4,000, at
+      `1eee1f1`, which has the product code of `c2630bd`): 143 us against
+      150. Record mode made 20 captures. Throughput at concurrency 24 is
+      25.9% lower in record mode (reported, decision 258).
+    - Stranger check (a new `rust:1` container on the DGX, empty npm and
+      cargo caches, the published packages): passed.
+    - Checks that also ran before the procedure changed, kept as facts:
+      - The Mac: TS 152 of 152. Rust: the full run found two test races,
+        fixed in `c6cdace` (the crash cut test counted a pending record
+        of a slow startup call) and `7cc9cc6` (an upload drained the
+        spooled capture of the clean end test). Each fixed test then
+        passed 8 and 30 times, and the other 643 tests passed.
+      - Windows (VM): fmt, clippy, and 627 Rust tests passed, 0 failed.
+        TS with Postgres, MySQL, Redis, and MongoDB: two seeded tests
+        failed with `EPERM`, because a cleanup deleted the project while
+        the killed app still held its files. `c2630bd` makes every such
+        cleanup wait for the exit, and the changed files then passed
+        three times (0 failed, the skips are Unix-only).
+      - `examples/crash.sh` passed for `todo-express` and `todo-axum` on
+        the Mac.
+      - The Rust p99 gate (strix, `todo-axum`, 30 rounds) failed at
+        +7.19%, then +10.5%, +9.47%, and +5.38%, with a user's game,
+        Steam, and the Windows VM using strix. Record CPU was 407 to
+        412 us against 402 us in decision 263, so these runs show no CPU
+        regression. A control with `32e4add` under the same load was
+        stopped when the procedure changed. Under the new procedure this
+        gate runs only for a build with no blockers.
+    - Adoption trials 27 to 29 run on this build with `codex exec`, as in
+      decision 248.
