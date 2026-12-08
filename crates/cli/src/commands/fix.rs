@@ -114,6 +114,10 @@ pub fn fix_one(replay: &mut Replay, args: &Args) -> Result<FixReport, CliError> 
     let stored = sink::stored(replay.project).map_err(|e| e.to_string());
     let clues =
         stored.and_then(|stored| diff_failure(&capture, &stored).map_err(|e| e.to_string()));
+    let mut stopped_at = Stop::of(end.as_ref(), verdict, &capture, &command);
+    if let (Some(stop), Some(end)) = (&mut stopped_at, &end) {
+        stop.write_found(end, &replay.project.root, capture.id.as_str())?;
+    }
     Ok(FixReport {
         id: capture.id.to_string(),
         verdict,
@@ -121,7 +125,7 @@ pub fn fix_one(replay: &mut Replay, args: &Args) -> Result<FixReport, CliError> 
         sandboxed: replay.sandbox,
         seeded,
         answered: answer::answered(&capture),
-        stopped_at: Stop::of(end.as_ref(), verdict, &capture, &command),
+        stopped_at,
         no_diff: clues.as_ref().err().cloned(),
         hint,
         diff: clues.ok(),

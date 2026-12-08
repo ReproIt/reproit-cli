@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use reproit_record::{System, limits::SEEDED_ROWS};
 use serde_json::{Map, Value, json};
 
-use super::{Column, KeyIndex, Plan, Read, Recorded, Schema, Table, mysql, reach, same_key};
+use super::{Column, Plan, Read, Recorded, Schema, Table, mysql, reach};
 
 impl Recorded {
     /// The SQL and Redis commands that write the recorded state into a database with `schema`.
@@ -79,9 +79,8 @@ impl Recorded {
     /// that a replayed insert makes again is left to it, and a row with no
     /// known key cannot be placed.
     fn place_reads(&self, schema: &Schema, plan: &mut Plan) {
-        let mut made = KeyIndex::default();
         for (table, columns) in &self.created {
-            made.add(schema, table, columns);
+            plan.made.add(schema, table, columns);
         }
         let reads: Vec<(&Read, Map<String, Value>)> = (self.rows.iter())
             .map(|read| (read, read.keyed(schema.tables.get(&read.table))))
@@ -96,7 +95,7 @@ impl Recorded {
                 plan.missing.get_or_insert_with(|| table.clone());
                 continue;
             }
-            if made.holds(schema, table, &columns) {
+            if plan.made.holds(schema, table, &columns) {
                 continue;
             }
             let Some(key) = plan.known.primary(schema, table, &columns) else {
@@ -112,27 +111,28 @@ impl Recorded {
     }
 
     /// Adds the answered rows to the plan. A row with the key of a row that
-    /// the capture read or made would hide it, so the plan is incomplete.
+    /// the capture read or made stays as recorded, so an answer never hides
+    /// it: the live result shows whether they agree (decision 293).
     fn seed_answered(&self, schema: &Schema, plan: &mut Plan) {
-        for (table, columns) in &self.answered {
-            let Some(definition) = schema.tables.get(table) else {
+        plan.answered.clone_from(&self.answered);
+        for (table, columns) in self.answered.values().flatten() {
+            if !schema.tables.contains_key(table) {
                 plan.missing.get_or_insert_with(|| table.clone());
                 continue;
-            };
-            let made = self.created.iter().filter(|(t, _)| t == table);
-            let made = made.map(|(_, row)| row.clone());
-            let mut known = self.reads_of(definition).chain(made);
-            let hides = known.any(|row| same_key(definition, &row, columns));
-            let key = schema.row_key(table, columns).filter(|_| !hides);
-            let rows = plan.seeded.entry(table.clone()).or_default();
-            if let Some(key) = key.filter(|key| !rows.contains_key(key)) {
-                rows.insert(key, columns.clone());
-            } else {
-                plan.incomplete = Some(format!(
-                    "an answered row of {table} has no primary key, or the key of another row. \
-                     An answer never hides a recorded row"
-                ));
             }
+            let known = [&plan.known, &plan.made];
+            if known
+                .iter()
+                .any(|index| index.holds(schema, table, columns))
+            {
+                continue;
+            }
+            let Some(key) = schema.row_key(table, columns) else {
+                plan.incomplete = Some(format!("an answered row of {table} has no primary key"));
+                continue;
+            };
+            let rows = plan.seeded.entry(table.clone()).or_default();
+            rows.entry(key).or_insert_with(|| columns.clone());
         }
     }
 }

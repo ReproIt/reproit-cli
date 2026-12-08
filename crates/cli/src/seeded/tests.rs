@@ -130,6 +130,7 @@ fn an_unproven_run_names_the_first_call_that_left_the_recording() {
         operation,
         call: read,
         unread: None,
+        found: None,
     };
     let reason = "the read".to_owned();
     let unrecorded = Some(stop);

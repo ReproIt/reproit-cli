@@ -4,7 +4,7 @@
 //! names the calls that the fix assumed.
 
 use std::io::Read as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use reproit_engine::compare::ReplayEnd;
 use reproit_engine::seed::mongodb::answer_documents;
@@ -73,6 +73,43 @@ impl Stop {
         })
     }
 
+    /// Writes what seeded replay found for the read where it stopped to
+    /// `.reproit/answers/<capture>/<call key>.json`, and names the file and
+    /// what it assumes (decision 293).
+    pub fn write_found(&mut self, end: &ReplayEnd, root: &Path, id: &str) -> Result<(), CliError> {
+        let stop = end.deciding().filter(|_| self.command.is_some());
+        let Some((found, unread)) = stop.and_then(|s| s.found.as_ref().zip(s.unread.as_ref()))
+        else {
+            return Ok(());
+        };
+        let (noun, of) = match unread {
+            Unread::Rows(table) => ("row", table.name.clone()),
+            Unread::Documents(db, collection) => ("document", format!("{db}.{collection}")),
+        };
+        let count = found["ok"][format!("{noun}s")]
+            .as_array()
+            .map_or(0, Vec::len);
+        let (plural, verb) = if count == 1 {
+            ("", "matches")
+        } else {
+            ("s", "match")
+        };
+        let dir = root.join(".reproit/answers").join(id);
+        let file = dir.join(format!("{}.json", self.call_key));
+        std::fs::create_dir_all(&dir).map_err(|e| CliError::io(dir.display(), &e))?;
+        crate::commands::init::write(&file, &found.to_string())?;
+        let shown = quoted(&file.display().to_string());
+        self.command = self
+            .command
+            .take()
+            .map(|c| c.replace(" <file>", &format!(" {shown}")));
+        self.answer = format!(
+            "{shown} holds {count} {noun}{plural} of {of}: the {noun}{plural} that the capture \
+             saw and that {verb} this read. Production may have had more"
+        );
+        Ok(())
+    }
+
     pub fn lines(&self) -> Vec<String> {
         let (kind, target, operation) = (self.kind, &self.target, &self.operation);
         let mut lines = vec![
@@ -80,7 +117,8 @@ impl Stop {
             format!("call_key: {}", self.call_key),
         ];
         lines.extend(self.command.iter().map(|c| format!("answer it: {c}")));
-        let file = self.command.as_ref().map_or("", |_| "<file>: ");
+        let open = self.command.as_ref().is_some_and(|c| c.ends_with("<file>"));
+        let file = if open { "<file>: " } else { "" };
         lines.push(format!("{file}{}", self.answer));
         lines
     }
@@ -224,10 +262,10 @@ pub fn fill(
     // (see `Matcher::new`).
     let result = match (&stop.call, &stop.unread) {
         (Call::Database { .. }, Some(Unread::Rows(table))) => {
-            answer_rows(capture, table, &stop.call, &answer.result).map_err(refused)?
+            answer_rows(table, &stop.call, &answer.result).map_err(refused)?
         }
         (Call::Database { .. }, Some(Unread::Documents(..))) => {
-            answer_documents(capture, &stop.call, &answer.result).map_err(refused)?
+            answer_documents(&answer.result).map_err(refused)?
         }
         (Call::Database { .. }, None) => return Err(refused(advice(&stop.call, None).1)),
         _ => answer.result.clone(),
@@ -369,6 +407,7 @@ mod tests {
             operation,
             call,
             unread: None,
+            found: None,
         };
         (capture.unwrap(), stop)
     }

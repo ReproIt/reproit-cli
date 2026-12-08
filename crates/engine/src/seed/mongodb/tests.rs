@@ -324,16 +324,18 @@ fn a_changed_read_takes_documents_as_an_answer() {
     let stop = stop.unwrap().unrecorded.unwrap();
     let unread = Some(Unread::Documents("shop".into(), "orders".into()));
     assert_eq!((&stop.call, &stop.unread), (&fixed, &unread));
+    // What the seeded server found becomes the answer file (decision 293).
+    assert_eq!(stop.found, Some(json!({"ok": {"documents": [ann]}})));
     // A recorded read that changed takes no answer.
     let again =
         Documents::of(&recorded).incomplete(&[live(missed, batch(true, json!([ann]), 0))], 0);
     assert!(again.unwrap().unrecorded.is_none());
-    // An answer never hides a recorded document, and names each `_id` once.
+    // An answer names each `_id` once. A document that the capture read
+    // keeps its recorded fields, so an answer never hides it (decision 293).
     let answer = |documents: Value| json!({"ok": {"documents": documents}});
-    let hidden = answer_documents(&recorded, &fixed, &answer(json!([read])));
-    assert!(hidden.unwrap_err().contains("An answer never hides"));
-    assert!(answer_documents(&recorded, &fixed, &answer(json!([ann, ann]))).is_err());
-    let stored = answer_documents(&recorded, &fixed, &answer(json!([ann]))).unwrap();
+    assert!(answer_documents(&answer(json!([read]))).is_ok());
+    assert!(answer_documents(&answer(json!([ann, ann]))).is_err());
+    let stored = answer_documents(&answer(json!([ann]))).unwrap();
     let mut effect = Effect::new(2, fixed.clone(), stored);
     effect.answered = true;
     recorded.target.effects.push(effect);
@@ -354,4 +356,47 @@ fn a_changed_read_takes_documents_as_an_answer() {
         missing.reason
     );
     assert!(missing.unrecorded.is_none());
+}
+
+/// Decision 293: a filter that fixes each field of a unique index of the
+/// seeded server reads at most one document. The read is complete when it
+/// found that document and the capture made or read it. A field with no
+/// unique index, a value of another document, and a read that found nothing
+/// are not proven.
+#[test]
+fn a_filter_by_a_unique_index_reads_at_most_one_document() {
+    let mask = "redacted-0123456789abcdef0123456789abcdef@redacted.invalid";
+    let ann = json!({"_id": 7, "email": mask, "plan": "pro"});
+    let insert = call("insert", "orders", json!({"documents": [ann]}));
+    let documents = Documents::of(&capture(vec![(insert, reply(json!({"n": 1})))]));
+    let unique = documents.clone().indexed(vec![(
+        ("shop".into(), "orders".into()),
+        vec!["email".into()],
+    )]);
+    let read = |filter: Value, found: Value| live(find(filter), batch(true, found, 0));
+    assert!(
+        unique
+            .incomplete(&[read(json!({"email": mask}), json!([ann]))], 0)
+            .is_none()
+    );
+    let eq = read(json!({"email": {"$eq": mask}}), json!([ann]));
+    assert!(unique.incomplete(&[eq], 0).is_none());
+    assert!(
+        documents
+            .incomplete(&[read(json!({"email": mask}), json!([ann]))], 0)
+            .is_some()
+    );
+    let other = read(
+        json!({"email": "redacted-other@redacted.invalid"}),
+        json!([ann]),
+    );
+    assert!(unique.incomplete(&[other], 0).is_some());
+    let none = read(json!({"email": mask}), json!([]));
+    assert!(unique.incomplete(&[none], 0).is_some());
+    let bob = json!({"_id": 8, "email": mask});
+    assert!(
+        unique
+            .incomplete(&[read(json!({"email": mask}), json!([bob]))], 0)
+            .is_some()
+    );
 }

@@ -165,14 +165,14 @@ impl Absent {
             only_terms && !cuts_rows(&words(sql), params)
         };
         let keys = reads.iter().filter(|(sql, params)| shows(sql, params));
-        let keys = keys.filter_map(|(sql, params)| bound_key(schema, sql, params));
+        let keys = keys.flat_map(|(sql, params)| bound_keys(schema, sql, params));
         Absent(keys.collect())
     }
 
     /// True when a read binds a full unique key of `table` that no row has.
     pub fn holds(&self, schema: &Schema, table: &Table, sql: &str, params: &[Value]) -> bool {
-        let key = bound_key(schema, sql, params);
-        key.is_some_and(|key| key.0 == table.name && self.0.contains(&key))
+        let mut keys = bound_keys(schema, sql, params).into_iter();
+        keys.any(|key| key.0 == table.name && self.0.contains(&key))
     }
 }
 
@@ -188,23 +188,25 @@ fn cuts_rows(words: &[String], params: &[Value]) -> bool {
     })
 }
 
-/// The first unique key of the table of a one-table `SELECT` that its terms
-/// bind in full, with the parameter values.
-fn bound_key(schema: &Schema, sql: &str, params: &[Value]) -> Option<UniqueKey> {
-    let filter = filter(sql)?;
-    let table = table_of(schema, &filter)?;
+/// The unique keys of the seeded schema that the terms of a one-table
+/// `SELECT`, `UPDATE`, or `DELETE` bind in full, with the parameter values.
+/// Such a statement reads at most one row for each key (decision 293).
+pub(super) fn bound_keys(schema: &Schema, sql: &str, params: &[Value]) -> Vec<UniqueKey> {
+    let Some((table, filter)) = filter(sql).and_then(|f| Some((table_of(schema, &f)?, f))) else {
+        return Vec::new();
+    };
     let mut bound: BTreeMap<&str, String> = BTreeMap::new();
     for &(index, name) in &filter.terms {
-        if let (Some(column), Some(value)) = (column(table, name), params.get(index)) {
-            bound.insert(&column.name, key_text(value)?);
+        let value = params.get(index).and_then(key_text);
+        if let (Some(column), Some(value)) = (column(table, name), value) {
+            bound.insert(&column.name, value);
         }
     }
-    unique_keys(table).into_iter().find_map(|key| {
-        let values: Option<Vec<String>> =
-            key.iter().map(|c| bound.get(c.as_str()).cloned()).collect();
-        let values = values.filter(|_| !key.is_empty())?;
-        Some((table.name.clone(), key.to_vec(), values))
-    })
+    let value = |c: &String| bound.get(c.as_str()).cloned();
+    let values = |key: &[String]| key.iter().map(value).collect::<Option<Vec<_>>>();
+    let keys = unique_keys(table).into_iter().filter(|key| !key.is_empty());
+    let bound_key = |key: &[String]| Some((table.name.clone(), key.to_vec(), values(key)?));
+    keys.filter_map(bound_key).collect()
 }
 
 /// Where a live call ran, for a reason that people read: a long prefix can

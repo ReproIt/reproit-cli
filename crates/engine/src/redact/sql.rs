@@ -147,13 +147,11 @@ fn insert_names<'a>(tokens: &[Token<'a>]) -> Option<Vec<(usize, &'a str)>> {
 /// a `WHEN` that joins no terms.
 const NOT_CONJUNCTIVE: &str = "or join union intersect except using between case";
 /// Words that end a `WHERE` condition.
-const CONDITION_END: &[&str] = &[
-    "group", "having", "window", "order", "limit", "offset", "fetch", "for",
-];
+const CONDITION_END: &str = "group having window order limit offset fetch for returning";
 
-/// The filter of a one-table `SELECT`: its table as written (`users` or
-/// `public.users`), and the `column = $n` terms that every returned row
-/// meets.
+/// The filter of a one-table `SELECT`, `UPDATE`, or `DELETE`: its table as
+/// written (`users` or `public.users`), and the `column = $n` terms that
+/// every row that it reads meets.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Filter<'a> {
     /// Without the alias.
@@ -166,16 +164,16 @@ pub(crate) struct Filter<'a> {
     pub only_terms: bool,
 }
 
-/// `None` for SQL other than a one-table `SELECT`. The terms are the
-/// parameters that it binds with `column = $n` in a term of the `WHERE` that
-/// only `AND` and grouping parentheses join, so every returned row holds the
+/// `None` for other SQL. The terms are the parameters that it binds with
+/// `column = $n` in a term of the `WHERE` that only `AND` and grouping
+/// parentheses join, so every returned row holds the
 /// value (decision 183).
 pub(crate) fn filter(sql: &str) -> Option<Filter<'_>> {
     let tokens = tokens(sql, System::Postgres)?;
-    let (from, start) = one_table_where(&tokens)?;
+    let (from, table_end, start) = one_table_where(&tokens)?;
     let (mut end, mut depth) = (start + 1, 0_usize);
     let is = |at: usize, word: &str| keyword(tokens.get(at), word);
-    let ends = |at: usize| CONDITION_END.iter().any(|w| is(at, w));
+    let ends = |at: usize| CONDITION_END.split_whitespace().any(|w| is(at, w));
     while end < tokens.len() && !(depth == 0 && ends(end)) {
         match tokens[end] {
             Token::Punct(b'(') => depth += 1,
@@ -187,33 +185,43 @@ pub(crate) fn filter(sql: &str) -> Option<Filter<'_>> {
     let terms = conjunct_bindings(&tokens, start, end);
     let in_term = |at: usize| terms.iter().any(|(_, _, span)| span.contains(&at));
     let joins = |at: usize| is(at, "and") || matches!(tokens[at], Token::Punct(b'(' | b')'));
-    let calls = tokens[1..from].contains(&Token::Punct(b'('));
+    let calls = from > 1 && tokens[1..from].contains(&Token::Punct(b'('));
     let only_terms = !calls && (start + 1..end).all(|at| in_term(at) || joins(at));
     Some(Filter {
-        table: table_name(&tokens[from + 1..start]),
+        table: table_name(&tokens[from + 1..table_end]),
         terms: terms.into_iter().map(|(i, col, _)| (i, col)).collect(),
         only_terms,
     })
 }
 
-/// The places of `FROM` and `WHERE` in a `SELECT` of one table that has no
-/// word that can let a row through without a term.
-fn one_table_where(tokens: &[Token]) -> Option<(usize, usize)> {
+/// The word before the table, the end of the table, and the `WHERE`, in a
+/// statement of one table with no word that can let a row through without a
+/// term. An `UPDATE` has no `FROM` or subquery, and its table ends at `SET`.
+fn one_table_where(tokens: &[Token]) -> Option<(usize, usize, usize)> {
     let is = |at: usize, word: &str| keyword(tokens.get(at), word);
+    let find = |from: usize, word: &str| (from..tokens.len()).find(|&at| is(at, word));
     let count = |word: &str| (0..tokens.len()).filter(|&at| is(at, word)).count();
-    (is(0, "select") && count("select") == 1 && count("where") == 1).then_some(())?;
+    let (selects, from) = match () {
+        () if is(0, "select") => (1, find(0, "from")?),
+        () if is(0, "update") && count("from") == 0 => (0, 0),
+        () if is(0, "delete") && is(1, "from") => (0, 1),
+        () => return None,
+    };
+    (count("select") == selects && count("where") == 1).then_some(())?;
     let refused = |at: usize| NOT_CONJUNCTIVE.split_whitespace().any(|w| is(at, w));
     // `IS NOT NULL` is a plain term. Any other `NOT` can wrap a binding.
     let negates = |at: usize| is(at, "not") && !(at > 0 && is(at - 1, "is"));
     if (0..tokens.len()).any(|at| refused(at) || negates(at)) {
         return None;
     }
-    let from = (0..tokens.len()).find(|&at| is(at, "from"))?;
-    let start = (from..tokens.len()).find(|&at| is(at, "where"))?;
+    let start = find(from, "where")?;
+    let table_end = if from == 0 { find(0, "set")? } else { start };
     // One table, maybe with an alias: no comma, no subquery.
     let part = |t: &Token| matches!(t, Token::Word(_) | Token::Punct(b'.'));
-    let one_table = tokens[from + 1..start].iter().all(part);
-    (one_table && start > from + 1).then_some((from, start))
+    let one_table = tokens
+        .get(from + 1..table_end)
+        .is_some_and(|t| t.iter().all(part));
+    (one_table && table_end > from + 1).then_some((from, table_end, start))
 }
 
 /// The name parts of `schema.table [AS] [alias]`. Other forms (`ONLY t`)
@@ -342,7 +350,18 @@ mod tests {
                 "SELECT a FROM t WHERE b IN (SELECT b FROM u WHERE id = $1)",
                 &[],
             ),
-            ("UPDATE t SET a = $1 WHERE id = $2", &[]),
+            ("UPDATE t SET a = $1 WHERE id = $2", &[(1, "id")]),
+            (
+                "UPDATE t SET a = $1 WHERE id = $2 RETURNING a",
+                &[(1, "id")],
+            ),
+            (
+                "DELETE FROM t WHERE id = $1 AND org = $2",
+                &[(0, "id"), (1, "org")],
+            ),
+            ("UPDATE t SET a = b FROM u WHERE u.id = $1", &[]),
+            ("UPDATE t SET a = (SELECT 1) WHERE id = $1", &[]),
+            ("DELETE FROM t USING u WHERE id = $1", &[]),
             ("SELECT a FROM t WHERE id = $1 -- note", &[]),
             // A term that is an operand lets other rows through, also
             // when its parameter is null.

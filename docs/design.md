@@ -1183,6 +1183,11 @@ result.
   primary key. A MongoDB read takes `{"ok": {"documents": [...]}}`, the
   documents that it returns, each with its `_id` (decision 268). Values are
   in the form that the capture shows, and a masked value stays masked.
+- When seeded replay stops at a read that found rows or documents, `fix`
+  and `keep` write them to `.reproit/answers/<capture>/<call key>.json`. The
+  stop prints the command with that file and says what it assumes: the
+  rows that the capture saw and that match the read. Production may have
+  had more (decision 293).
 - An answer is used only for its call key. It never replaces a call that
   its own operation recorded. A call that only other operations recorded is
   new in this operation and takes an answer, because replay serves an
@@ -1448,15 +1453,18 @@ temporary database that holds the recorded state.
 - **Documents read:** a changed MongoDB read (`find`, `aggregate`,
   `count`, `distinct`, `findAndModify`, `update`, `delete`) is proven only
   when its filter names `_id` values of seeded or made documents (one
-  value, `$eq`, or `$in`), or when the capture read the whole collection
+  value, `$eq`, or `$in`), when it fixes each field of a unique index (one
+  value or `$eq`) and each document that it found is a seeded or made
+  document (decision 293), or when the capture read the whole collection
   (a `find` with no filter, read to the end). Otherwise the capture is
   `incomplete`, with what to change in the query. A new `find`, or a new
   `aggregate` with only the stages above, also takes the documents that it
   returns as an answer, as a SQL read takes rows (decision 268). Seeded
   replay upserts them by `_id`, as read documents. The read is then proven
   only when its live result holds each answered document, so the seeded
-  server checks that the answer matches the filter. An answered `_id` of a
-  document that the capture read or made is refused. A read of a document that
+  server checks that the answer matches the filter. An answered document
+  with the `_id` of a document that the capture read or made is not
+  seeded, so the recorded fields stay. A read of a document that
   only projected reads seeded is `incomplete` unless it asks only for fields
   that were read.
   A changed aggregate with `$lookup`, `$graphLookup`, or `$unionWith`
@@ -1474,6 +1482,16 @@ temporary database that holds the recorded state.
   one-table `SELECT`, or finds
   the row by a unique key that a row with the primary key also holds.
   Otherwise the capture is `incomplete`, with what to change in the query.
+- **Rows read:** a changed SQL read of a table that the capture read in
+  part is proven when its filter binds a unique key of the table to a row
+  that the capture read or made (decision 293). A unique key is the primary
+  key, a `UNIQUE` constraint, or a unique index of the seeded schema after
+  the migration, never a guess from the capture. A one-table `SELECT`,
+  `UPDATE`, or `DELETE` binds it with `column = $n` for each column.
+  Otherwise the read is `incomplete`. A new read takes the rows that it
+  found as an answer (see "Answers"). An answered row with the key of a
+  recorded row is not seeded. The read is proven only when its live result
+  holds each answered row.
 - **Cache:** each key whose first command is a read is seeded with its
   recorded value, with no TTL.
 - **Other calls:** HTTP, the clock, randomness, the environment, and crypto
@@ -1938,10 +1956,11 @@ All limits are explicit and tested at the boundary.
 - A race whose calls give equal results in any order, or that needs more
   than 20 runs to correct, can pass every run. `fixed (seeded)` for a race
   is strong evidence, not proof.
-- Only `column = $n` in a one-table `SELECT` binds a key. Casts, functions,
-  `IN`, `ANY`, and `OR` bind nothing.
-- MongoDB: only `_id` binds a key. A unique index on another field, `$or`,
-  and a lookup that a recorded read found empty bind nothing. A server
+- Only `column = $n` in a one-table `SELECT`, `UPDATE`, or `DELETE` binds a
+  key. Casts, functions, `IN`, `ANY`, and `OR` bind nothing.
+- MongoDB: `_id` and the fields of a unique index bind a key. A partial or
+  sparse index, `$or`, and a lookup that a recorded read found empty bind
+  nothing. A unique read that found nothing is not proven. A server
   error that depends on the MongoDB version can differ, because the
   seeded server is MongoDB 8, or 7 where MongoDB 8 does not start.
 - MySQL: a capture seeds one SQL system, so a fix that changes a call of

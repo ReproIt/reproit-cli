@@ -7655,3 +7655,63 @@ for each.
     - **The trial's other notes** are concerns, not blockers: `npx
       reproit` from outside the project resolved the public `reproit`
       package (404), and the trial's own app logged a customer email.
+293. **A read by a unique key is proven, and another read takes the rows it
+    found (trials 26, 27, and 30).** In trial 27 (Fastify, Postgres) the fix
+    read a customer by email, a column with no unique constraint. In
+    trials 26 and 30 (Express, MongoDB) the fix read by `email`, not by
+    `_id`. Each time `fix` gave `incomplete (seeded)`, and the user had to
+    write an answer file by hand from masked values.
+    - **The old model.** A changed SQL read was proven when any parameter
+      was equal to any unique key value of a seeded or made row
+      (`addresses`). That is a guess: the parameter can fill another
+      column, and the read can then find rows that the capture never read.
+      A MongoDB read was proven only by `_id`. A unique index on another
+      field bound nothing.
+    - **Unique keys come from the seeded schema.** A filter that fixes each
+      column of the primary key, a `UNIQUE` constraint, or a unique index
+      with `column = $n` reads at most one row. Seeded replay reads these
+      keys from the schema after the migration, never from the capture. The
+      read is proven when the capture read or made the row with that key.
+      Otherwise it stays `incomplete`. This holds for a one-table `SELECT`,
+      `UPDATE`, and `DELETE`, in Postgres and MySQL. In MongoDB, a filter
+      that fixes each field of a unique index (a value or `$eq`) proves the
+      read when each document that it found has those values and the
+      capture read or made it. A partial or sparse index leaves documents
+      out, so it is no key. The CLI reads the indexes after each run, so
+      the indexes that the app makes at startup count. `addresses` is
+      removed.
+    - **Other reads take what the seeded database found.** When seeded
+      replay stops at such a read and the read found rows or documents,
+      `fix` and `keep` write them to
+      `.reproit/answers/<capture>/<call key>.json` in the answer format.
+      The stop prints one command with that file and says what it assumes:
+      "<file> holds 1 row of customers: the row that the capture saw and
+      that matches this read. Production may have had more". A run with
+      the file gives `fixed (seeded, 1 answered call)`. A read that found
+      nothing writes no file, and the text stays as before. A row needs its
+      primary key, and a document its `_id`. Masked values stay masked: the
+      seeded database holds the masks, so the file holds them too.
+    - **Answers never hide a recorded row.** An answered row or document
+      with the key of a row that the capture read or made is not seeded,
+      so the recorded values stay. An answer is no longer refused for
+      that. The read is proven only when its live result holds each
+      answered row or document, so the seeded database checks that the
+      answer matches the query. Only an answer with the same key twice is
+      refused.
+    - **Never a false `fixed`.** Without consent, a read that can reach
+      unread rows stays `incomplete`. The written file is the consent: the
+      user runs the printed command, and the verdict counts the answered
+      call.
+    - **Tests.** The engine tests cover the key rules for Postgres, MySQL,
+      and MongoDB, and the stop with its found rows. The TypeScript tests
+      record a signup that reads the new row by `email` on Postgres and
+      MongoDB. With
+      a unique email the fix gives `fixed (seeded)` with no answer. With a
+      plain email it gives `incomplete`, writes the file with one masked
+      row, and the printed command gives `fixed (seeded, 1 answered call)`.
+      `keep` and `check` then pass. The Rust SDK test reads by a unique
+      email in MySQL and gives `same (seeded)` with no answer. Its email
+      now comes from the query, so replay gives the app the mask, as for a
+      real input. On the old code the MongoDB unique read gave
+      `incomplete`. The Postgres and MySQL unique reads passed there by the
+      guess, and the plain read wrote no file.

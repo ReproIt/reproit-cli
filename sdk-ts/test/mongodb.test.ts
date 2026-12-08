@@ -358,6 +358,55 @@ void test("mongodb: a changed read takes documents as an answer", { skip: SKIP, 
   });
 });
 
+// Adoption trials 26 and 30 (decision 293). A fix changes a read after an
+// insert from `_id` to `email`. With a unique index on `email`, which the
+// app's startup makes, the read finds at most the document that the capture
+// made, so the fix is `fixed (seeded)`. With no index the read can find
+// documents that the capture never saw: it stops, writes the document that
+// it found as an answer file, and prints the command that uses it.
+void test("mongodb: a read by a unique index is proven, and another read takes the documents it found", { skip: SKIP, timeout: 900_000 }, async (t) => {
+  assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
+  const dir = projectWithApp(["mongodb"]);
+  const app = join(dir, "test", "fixtures", "signup-mongo.ts");
+  startWith(dir, app, "buggy");
+  // The unique signup first, so it is in the prefix of the plain one.
+  const signup = (kind: string): [string, string, unknown] => ["POST", `/signup/${kind}`, { name: "Ann Lee", email: `ann.${kind}@example.com` }];
+  assert.deepEqual(await record(dir, app, [signup("unique"), signup("plain")]), [500, 500]);
+  const failures = (await stored(dir, 3)).filter((c) => c.label === "failure");
+  const of = (kind: string): string => failures.find((c) => JSON.stringify(c.target.input).includes(`/signup/${kind}`))?.id ?? "";
+  const [unique, plain] = [of("unique"), of("plain")];
+  assert.ok(unique && plain, "each signup made a failure capture");
+  await t.test("the unique read is fixed, and the plain read is fixed with the answer that it found", { skip: CLI_SEEDED_SKIP }, () => {
+    const run = (...args: string[]): { status: number | null; out: string } => {
+      const result = reproit(dir, ...args);
+      return { status: result.status, out: result.stdout + result.stderr };
+    };
+    for (const id of [unique, plain]) assert.match(run("fix", id).out, /still_fails/);
+    startWith(dir, app, "fixed");
+    const proven = run("fix", unique);
+    assert.match(proven.out, /fixed \(seeded\)/, proven.out);
+    assert.ok(!proven.out.includes("answered"), proven.out);
+    type Stopped = Verdict & { stopped_at?: { call_key: string; command: string | null; answer: string } };
+    const stopped = JSON.parse(reproit(dir, "fix", "--json", plain).stdout || "{}") as Stopped;
+    assert.equal(stopped.verdict, "incomplete", JSON.stringify(stopped));
+    const stop = stopped.stopped_at;
+    const file = join(dir, ".reproit", "answers", plain, `${stop?.call_key ?? ""}.json`);
+    assert.ok(stop?.command, JSON.stringify(stopped));
+    assert.ok(stop.command.endsWith(` --answer ${stop.call_key} ${file}`), stop.command);
+    assert.match(stop.answer, /holds 1 document of \S*signup\.signup_plain: the document that the capture saw and that matches this read\. Production may have had more/);
+    const answer = JSON.parse(readFileSync(file, "utf8")) as { ok: { documents: { email: string }[] } };
+    assert.equal(answer.ok.documents.length, 1, JSON.stringify(answer));
+    assert.match(answer.ok.documents[0]?.email ?? "", /^redacted-[0-9a-f]+@redacted\.invalid$/);
+    const fixed = run(...stop.command.split(" ").slice(1));
+    assert.match(fixed.out, /fixed \(seeded, 1 answered call/, fixed.out);
+    const kept = run("keep", plain, "--answer", stop.call_key, file);
+    assert.equal(kept.status, 0, kept.out);
+    const checked = run("check", plain);
+    assert.equal(checked.status, 0, checked.out);
+    assert.match(checked.out, /fixed \(seeded, 1 answered call/, checked.out);
+  });
+});
+
 // The value form needs the driver's BSON classes, which install finds. The
 // round trip runs in a child process, so this process is not hooked twice.
 install(createRequire(import.meta.url));

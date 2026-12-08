@@ -23,6 +23,8 @@ use crate::error::CliError;
 
 pub use reproit_engine::seed::mongodb::server_failure;
 
+type Found = Option<Divergence>;
+
 /// The socket of the relay in the replay directory. The SDK connects to it.
 #[cfg(unix)]
 pub const SOCKET: &str = "mongodb.sock";
@@ -67,6 +69,16 @@ for (const { name: database } of db.adminCommand({ listDatabases: 1, nameOnly: t
   }
 }
 print(EJSON.stringify(schema, { relaxed: false }));
+"#;
+
+/// Prints the fields of each unique index by namespace. A partial or sparse
+/// index leaves out documents, so it is no key.
+const UNIQUE: &str = r#"const plain = (i) => i.unique && !i.sparse && !i.partialFilterExpression
+  && Object.values(i.key).every((v) => typeof v === "number");
+const dbs = db.adminCommand({ listDatabases: 1, nameOnly: true }).databases.map((d) => d.name);
+print(JSON.stringify(dbs.flatMap((d) => db.getSiblingDB(d).getCollectionInfos({ type: "collection" })
+  .flatMap(({ name }) => db.getSiblingDB(d).getCollection(name).getIndexes().filter(plain)
+  .map((i) => [[d, name], Object.keys(i.key)])))));
 "#;
 
 /// The temporary MongoDB and the documents to seed. Dropping it stops it.
@@ -161,7 +173,7 @@ impl Mongo {
 
     /// After the app's startup: the recorded documents.
     pub fn seed(&self) -> Result<(), CliError> {
-        if self.documents.is_empty() {
+        if self.documents.count() == 0 {
             return Ok(());
         }
         self.script(&self.documents.script()).map(drop)
@@ -175,8 +187,12 @@ impl Mongo {
         }
     }
 
-    pub fn incomplete(&self, calls: &[SeededCall], rows: usize) -> Option<Divergence> {
-        self.documents.incomplete(calls, rows)
+    /// With the unique indexes of the server after the run (decision 293).
+    pub fn incomplete(&self, live: &[SeededCall], rows: usize) -> Result<Found, CliError> {
+        let unique = serde_json::from_str(self.script(UNIQUE)?.trim());
+        let unique = unique.map_err(|e| CliError::Replay(format!("MongoDB indexes: {e}")))?;
+        let documents = self.documents.clone().indexed(unique);
+        Ok(documents.incomplete(live, rows))
     }
 
     /// The relay at `at` and the app's environment value for it.
@@ -249,10 +265,8 @@ impl Mongo {
 /// The message of the first fatal line of a `mongod` log.
 fn fatal(log: &str) -> Option<String> {
     let parsed = |line: &str| serde_json::from_str::<serde_json::Value>(line).ok();
-    let mut fatal = log
-        .lines()
-        .filter_map(parsed)
-        .filter(|line| line["s"] == "F");
+    let lines = log.lines().filter_map(parsed);
+    let mut fatal = lines.filter(|line| line["s"] == "F");
     fatal.find_map(|line| line["msg"].as_str().map(str::to_owned))
 }
 

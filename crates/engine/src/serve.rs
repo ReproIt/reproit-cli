@@ -231,6 +231,9 @@ pub struct Unrecorded {
     /// Seeded replay: the table or collection that the read can address
     /// where the capture never read. An answer gives its rows or documents.
     pub unread: Option<Unread>,
+    /// Seeded replay: what the read found in the seeded database, as an
+    /// answer file holds it, when it found rows or documents (decision 293).
+    pub found: Option<Value>,
 }
 
 /// Why replay stopped. `unrecorded` is the call when one had no recording,
@@ -255,13 +258,16 @@ impl Divergence {
         reason: String,
         operation: &OperationId,
         call: &Call,
-        unread: Option<Unread>,
+        unread: Option<(Unread, Option<Value>)>,
     ) -> Self {
         let (operation, call) = (operation.clone(), call.clone());
+        let (unread, found) = unread.unzip();
+        let found = found.flatten();
         let unrecorded = Some(Unrecorded {
             operation,
             call,
             unread,
+            found,
         });
         Divergence { reason, unrecorded }
     }

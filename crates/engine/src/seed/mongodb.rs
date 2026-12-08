@@ -1,18 +1,16 @@
-//! The MongoDB seed part (decision 228). `Documents::of` collects the
-//! documents that the capture read, by `_id` with the first recorded value,
-//! and `Documents::script` writes them with one `mongosh` script.
-//! `Documents::incomplete` applies decision 96 to the live MongoDB calls:
-//! only a read by `_id`, a read of a collection that the capture read in
-//! full, a read that gives its recorded result, or a read that returns the
-//! documents of its answer (decision 268) proves that no unread document
-//! changed it. The CLI runs the server: nothing here does I/O.
+//! The MongoDB seed part (decision 228). `Documents::of` collects the read
+//! documents by `_id`, and `Documents::script` writes them. `incomplete`
+//! applies decision 96: a read by `_id` or a unique index (decision 293), of a
+//! collection read in full, with its recorded result, or with the documents of
+//! its answer (decision 268) proves that no unread document changed it.
+//! The CLI runs the server: nothing here does I/O.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use reproit_record::limits::SEEDED_ROWS;
 use reproit_record::{Call, Capture, Operation, System};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::Unread;
 use super::reach::{self, Places};
@@ -36,7 +34,7 @@ const BROKEN_NAMES: &str = "MongoNetworkError MongoNetworkTimeoutError MongoServ
 const BROKEN_CODES: &[i64] = &[6, 7, 89, 91, 189, 10107, 11600, 11602, 13435, 13436];
 
 /// A database and a collection.
-type Namespace = (String, String);
+pub type Namespace = (String, String);
 
 /// The MongoDB state that a capture read, in recorded order.
 #[derive(Clone, Debug, Default)]
@@ -54,6 +52,8 @@ pub struct Documents {
     results: BTreeMap<(String, String), Vec<Value>>,
     /// The `_id` of each answered document by the call key of its read.
     answered: BTreeMap<String, Vec<String>>,
+    /// The fields of each unique index of the seeded schema (`indexed`).
+    unique: Vec<(Namespace, Vec<String>)>,
     places: BTreeMap<String, String>,
 }
 
@@ -104,11 +104,8 @@ impl Documents {
                     continue;
                 }
                 let place = (operation.id.to_string(), key.clone());
-                documents
-                    .results
-                    .entry(place)
-                    .or_default()
-                    .push(state(&effect.result));
+                let results = documents.results.entry(place).or_default();
+                results.push(state(&effect.result));
                 if let Some(reply) = effect.result["ok"].get("reply") {
                     documents.read(&command, &key, reply, &mut cursors);
                 }
@@ -117,9 +114,10 @@ impl Documents {
         documents
     }
 
-    /// True when the capture holds no document to seed.
-    pub fn is_empty(&self) -> bool {
-        self.count() == 0
+    /// With the unique indexes of the seeded server after a run (decision 293).
+    #[must_use]
+    pub fn indexed(self, unique: Vec<(Namespace, Vec<String>)>) -> Documents {
+        Documents { unique, ..self }
     }
 
     /// The number of seeded documents.
@@ -140,22 +138,17 @@ impl Documents {
 
     /// True when the capture read, made, or answered the document.
     fn has(&self, ns: &Namespace, id: &str) -> bool {
-        let docs = self.seeded.get(ns);
-        let seeded = docs.is_some_and(|docs| docs.contains_key(id));
+        let seeded = self.seeded.get(ns).is_some_and(|d| d.contains_key(id));
         seeded || self.created.contains(&(ns.clone(), id.to_owned()))
     }
 
     fn read(&mut self, command: &Command, call_key: &str, reply: &Value, cursors: &mut Cursors) {
         let (body, ns) = (command.body, command.ns.as_ref());
         match command.op.as_str() {
-            "insert" => items(&body["documents"])
-                .iter()
-                .for_each(|d| self.made(ns, &d["_id"])),
-            "update" => items(&reply["upserted"])
-                .iter()
-                .for_each(|u| self.made(ns, &u["_id"])),
+            "insert" => self.made(ns, items(&body["documents"])),
+            "update" => self.made(ns, items(&reply["upserted"])),
             "findAndModify" => match reply["lastErrorObject"].get("upserted") {
-                Some(id) => self.made(ns, id),
+                Some(id) => self.made(ns, &[json!({"_id": id})]),
                 // With `new` the value is the document after the change, so
                 // the state before it is not known.
                 None if !truthy(&body["new"]) => {
@@ -208,13 +201,12 @@ impl Documents {
         }
     }
 
-    fn made(&mut self, ns: Option<&Namespace>, id: &Value) {
-        let Some(ns) = ns.cloned().filter(|_| !id.is_null()) else {
-            return;
-        };
-        let key = id.to_string();
-        if !self.has(&ns, &key) {
-            self.created.insert((ns, key));
+    fn made(&mut self, ns: Option<&Namespace>, documents: &[Value]) {
+        let ids = documents.iter().map(|d| &d["_id"]);
+        for id in ids.filter(|id| !id.is_null()).map(Value::to_string) {
+            if let Some(ns) = ns.filter(|ns| !self.has(ns, &id)) {
+                self.created.insert((ns.clone(), id));
+            }
         }
     }
 
@@ -322,9 +314,9 @@ impl Documents {
         }
         let known = |id: &String| self.has(ns, id);
         let filters = filters(command);
-        let by_id = !filters.is_empty()
-            && (filters.iter()).all(|f| ids(f).is_some_and(|ids| ids.iter().all(known)));
-        if self.full.contains(ns) || by_id {
+        let by_id = |f: &&Value| ids(f).is_some_and(|ids| ids.iter().all(known));
+        let by_key = |f: &&Value| by_id(f) || self.by_unique_key(ns, f, live);
+        if self.full.contains(ns) || (!filters.is_empty() && filters.iter().all(by_key)) {
             return self.partial_fields(live, command, ns, &summary);
         }
         let key = live.call.key();
@@ -348,8 +340,9 @@ impl Documents {
         }
         let reason = format!(
             "{summary}: it can read documents of {}.{} that the capture never read, because \
-             its filter has no _id of a seeded document. Seeded replay proves a MongoDB read \
-             only when it filters by _id, or when the capture read the whole collection",
+             its filter has no _id or unique key of a seeded document. Seeded replay proves a \
+             MongoDB read only when it filters by _id or a unique index, or when the capture \
+             read the whole collection",
             ns.0, ns.1
         );
         // A new read that returns documents takes them as an answer (decision
@@ -359,14 +352,27 @@ impl Documents {
         let whole =
             command.op == "find" || (command.op == "aggregate" && pipeline.iter().all(is_whole));
         if whole && !recorded {
-            let unread = Some(Unread::Documents(ns.0.clone(), ns.1.clone()));
             let reason = format!("{reason}, or when an answer gives what it returns");
             let (operation, call) = (&live.operation_id, &live.call);
+            let found: Vec<&Value> = returned(live).filter(|d| d.get("_id").is_some()).collect();
+            let found = (!found.is_empty()).then(|| json!({"ok": {"documents": found}}));
+            let unread = Some((Unread::Documents(ns.0.clone(), ns.1.clone()), found));
             return Some(Divergence::at(reason, operation, call, unread));
         }
         Some(Divergence::text(format!(
             "{reason}. Change the query and record the failure again"
         )))
+    }
+
+    /// True when the filter fixes a unique index of each found document, and
+    /// the capture read or made each (decision 293).
+    fn by_unique_key(&self, ns: &Namespace, filter: &Value, live: &SeededCall) -> bool {
+        let value = |f: &String| filter.get(f).map(|v| v.get("$eq").unwrap_or(v));
+        let keys = self.unique.iter().filter(|(n, _)| n == ns);
+        let fixed = |d: &Value, key: &[String]| key.iter().all(|f| value(f) == d.get(f));
+        let keyed = |d: &Value| keys.clone().any(|(_, key)| fixed(d, key));
+        let mut found = returned(live).filter(|d| d.is_object()).peekable();
+        found.peek().is_some() && found.all(|d| keyed(d) && self.has(ns, &d["_id"].to_string()))
     }
 
     /// A seeded document that only projected reads gave lacks the fields that
@@ -381,12 +387,9 @@ impl Documents {
         let body = command.body;
         let projection = body.get("projection").or(body.get("fields"));
         let named = |f: &&String| *f != "_id" && *f != "$keys";
-        let wanted: Option<Vec<&String>> = match projection.and_then(Value::as_object) {
-            Some(fields) if fields.values().all(truthy) => {
-                Some(fields.keys().filter(named).collect())
-            }
-            _ => None,
-        };
+        let fields = projection.and_then(Value::as_object);
+        let fields = fields.filter(|fields| fields.values().all(truthy));
+        let wanted: Option<Vec<&String>> = fields.map(|f| f.keys().filter(named).collect());
         let lacks = |doc: &Document| match &wanted {
             Some(fields) => fields.iter().any(|f| !doc.fields.contains_key(*f)),
             None => true,
@@ -406,22 +409,15 @@ impl Documents {
 type Cursors = BTreeMap<String, Cursor>;
 
 /// Checks the documents of an answer for a read where seeded replay stopped
-/// (decision 268). No document may have the `_id` of a document that the
-/// capture read, made, or answered, or of another document of the answer.
-pub fn answer_documents(capture: &Capture, call: &Call, result: &Value) -> Result<Value, String> {
-    let ns = command(call).and_then(|command| command.ns);
-    let ns = ns.ok_or("the answer is not for a read of a collection")?;
-    let (known, mut ids) = (Documents::of(capture), BTreeSet::new());
-    for (index, document) in items(&result["ok"]["documents"]).iter().enumerate() {
-        let id = document["_id"].to_string();
-        if known.has(&ns, &id) || !ids.insert(id) {
-            return Err(format!(
-                "document {index} has the _id of a document that the capture read, made, or \
-                 answered. An answer never hides a recorded document"
-            ));
-        }
-    }
-    Ok(result.clone())
+/// (decision 268): no two may have the same `_id`. A document that the capture
+/// read or made keeps its recorded fields (decision 293).
+pub fn answer_documents(result: &Value) -> Result<Value, String> {
+    let (mut seen, documents) = (BTreeSet::new(), items(&result["ok"]["documents"]).iter());
+    let mut ids = documents.map(|d| d["_id"].to_string());
+    let Some(at) = ids.position(|id| !seen.insert(id)) else {
+        return Ok(result.clone());
+    };
+    Err(format!("document {at} has the _id of an earlier document"))
 }
 
 /// The documents of a live read: its batch, or the value of a `findAndModify`.
@@ -493,19 +489,16 @@ fn filters<'a>(command: &Command<'a>) -> Vec<&'a Value> {
 /// `$in`. Another operator is taken as a value that no document has.
 fn ids(filter: &Value) -> Option<Vec<String>> {
     let id = filter.get("_id")?;
-    if let Some(value) = id.get("$eq") {
-        return Some(vec![value.to_string()]);
-    }
-    match id.get("$in") {
-        Some(list) => Some(list.as_array()?.iter().map(Value::to_string).collect()),
-        None => Some(vec![id.to_string()]),
+    match (id.get("$eq"), id.get("$in")) {
+        (Some(value), _) => Some(vec![value.to_string()]),
+        (None, Some(list)) => Some(list.as_array()?.iter().map(Value::to_string).collect()),
+        (None, None) => Some(vec![id.to_string()]),
     }
 }
 
 fn is_whole(stage: &Value) -> bool {
     let keys = stage.as_object().map(ordered_keys).unwrap_or_default();
-    keys.first()
-        .is_some_and(|name| WHOLE.contains(&name.as_str()))
+    keys.first().is_some_and(|k| WHOLE.contains(&k.as_str()))
 }
 
 /// True when `word` is one of the words of `list`.
@@ -520,12 +513,7 @@ fn is_empty(value: &Value) -> bool {
 }
 
 fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64() != Some(0.0),
-        Value::Null => false,
-        _ => true,
-    }
+    !matches!(value, Value::Bool(false) | Value::Null) && value.as_f64() != Some(0.0)
 }
 
 fn items(value: &Value) -> &[Value] {
@@ -546,9 +534,7 @@ fn ordered_keys(fields: &Map<String, Value>) -> Vec<&String> {
 
 fn write_document(fields: &Map<String, Value>, order: &[String], out: &mut String) {
     out.push('{');
-    let named = order
-        .iter()
-        .filter_map(|name| Some((name, fields.get(name)?)));
+    let named = order.iter().filter_map(|n| Some((n, fields.get(n)?)));
     for (index, (name, value)) in named.enumerate() {
         out.push_str(if index == 0 { "" } else { "," });
         out.push_str(&quoted(name));

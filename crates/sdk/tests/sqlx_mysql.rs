@@ -20,7 +20,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::extract::Path as Segment;
+use axum::extract::{Path as Segment, RawQuery};
 use axum::http::StatusCode;
 use axum::routing::get;
 use reproit::sqlx::mysql::MySqlArguments;
@@ -97,21 +97,22 @@ async fn kinds(pool: &MySqlPool) -> Result<Value, reproit::sqlx::Error> {
 }
 
 /// A write gives its `last_insert_id`, and the same email again a
-/// duplicate key, which the app tells by the MySQL error number.
-async fn signup(pool: &MySqlPool) -> Result<Value, reproit::sqlx::Error> {
+/// duplicate key, which the app tells by the MySQL error number. The email
+/// comes from the query, so replay gives the app its mask.
+async fn signup(pool: &MySqlPool, email: &str) -> Result<Value, reproit::sqlx::Error> {
     let sql = "INSERT INTO users (email, created) VALUES (?, ?)";
-    let insert = || {
-        query(sql)
-            .bind("ann@example.com")
-            .bind(reproit::time::utc())
-    };
+    let insert = || query(sql).bind(email).bind(reproit::time::utc());
     let done = insert().execute(pool).await?;
     let again = insert().execute(pool).await.unwrap_err();
     let id = done.last_insert_id();
-    let (email,): (String,) = query_as("SELECT email FROM users WHERE id = ?")
-        .bind(id)
-        .fetch_one(pool)
-        .await?;
+    // `fixed-email` reads by the UNIQUE email, a key of the seeded schema
+    // (decision 293).
+    let read = if Path::new("fixed-email").exists() {
+        query_as("SELECT email FROM users WHERE email = ?").bind(email)
+    } else {
+        query_as("SELECT email FROM users WHERE id = ?").bind(id)
+    };
+    let (email,): (String,) = read.fetch_one(pool).await?;
     Ok(json!({
         "rows": done.rows_affected(), "new": id > 0, "email": email,
         "duplicate": again.is_unique_violation(), "number": again.number(),
@@ -184,8 +185,10 @@ async fn get_kinds(state: State) -> Answer {
     answer(kinds(&state.0).await)
 }
 
-async fn get_signup(state: State) -> Answer {
-    answer(signup(&state.0).await)
+async fn get_signup(state: State, RawQuery(query): RawQuery) -> Answer {
+    let query = query.unwrap_or_default();
+    let email = query.strip_prefix("email=").unwrap_or_default();
+    answer(signup(&state.0, &email.replace("%40", "@")).await)
 }
 
 async fn get_order(state: State, Segment(sku): Segment<String>) -> Answer {
@@ -438,7 +441,10 @@ fn a_mysql_bug_replays_is_fixed_kept_and_checked() {
     }
     cli();
     let mysql = Mysql::start();
-    let gets = [("/kinds", 200), ("/signup", 200), ("/orders/MUG-1", 500)];
+    // The signup comes first: a seeded replay of it then seeds no `kinds`
+    // row, whose masked name is longer than its VARCHAR(20).
+    let signup = "/signup?email=ann%40example.com";
+    let gets = [(signup, 200), ("/kinds", 200), ("/orders/MUG-1", 500)];
     let (project, captures) = record(mysql.port, &gets);
     let dir = project.path();
     check_recorded(&captures);
@@ -482,4 +488,14 @@ fn a_mysql_bug_replays_is_fixed_kept_and_checked() {
         assert!(ok, "reproit {args:?}: {out}");
         assert!(args[0] == "keep" || out.contains("fixed (seeded)"), "{out}");
     }
+    // A read by a UNIQUE column of the seeded schema reads at most the row
+    // that the capture made, so seeded replay proves it with no answer.
+    std::fs::write(dir.join("fixed-email"), "").unwrap();
+    let signup = capture(&captures, "GET /signup").id.to_string();
+    let (ok, out) = reproit(dir, &["check", &signup]);
+    println!("check of the signup read by email: {}", out.trim());
+    assert!(
+        ok && out.contains("same (seeded)") && !out.contains("answered"),
+        "{out}"
+    );
 }
