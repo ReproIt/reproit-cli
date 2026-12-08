@@ -7833,16 +7833,21 @@ for each.
       | 26b | A changed MongoDB read by email could not be proven or kept | 1 | 268 |
       | 26c | No platform package: the app ran with capture off under `[capture] required` | none | 267 |
       | 26d | Memory pressure and crash captures diverged and could not be kept | 1 | 266, 272 |
+      | 27a | Fastify's own Pino logger was not hooked: an email in a log, and no capture for an error log on a 200 | 2 | 292 |
+      | 27b | A changed query by a column that is not unique gave `incomplete`, as in trials 26 and 30 | 3 | 293 |
+      | 27c | A lock wait crash could not be kept: replay said `still_fails` after the wait, but nothing said what a fix looks like | 1 | 282 |
       | 28a | Seeded replay with a remote Docker daemon (`DOCKER_HOST=ssh://`): the migrate step timed out, as seeded replay assumes local sockets and loopback ports | none | 278 |
       | 28b | The fault probes (sink down, disk full, lock then SIGKILL, out of memory, SDK failure) did not run, so there is no failure safety evidence. Most likely a result of 28a | none | 278 |
       | 30a | A full disk turned capture off while the app served | none | 290 |
       | 30b | A memory pressure crash could not be kept: replay of the old code ran without the recorded memory limit and never reached the crash | 1 | 291 |
       | 30c | A wrong 404 was kept as a success and passed as `same`, with no way to state the expected 200 | 4 | 281 |
 
-    - **Groups.** Rule 1: 20a, 22b, 23b, 25a, 26b, 26d, and 30b (7). Rule
-      2: 16b, 17a, 19a, 20b, 21c, and 23a (6). Rule 3: 21a (1). Rule 4:
-      22a, 24b, and 30c (3). None: 16a, 17b, 18a, 18b, 18c, 19b, 21b, 24a,
-      26a, 26c, 28a, 28b, and 30a (13). 28a is an assumption about the
+    - **Groups.** Rule 1: 20a, 22b, 23b, 25a, 26b, 26d, 27c, and 30b (8).
+      Rule 2: 16b, 17a, 19a, 20b, 21c, 23a, and 27a (7). Rule 3: 21a and
+      27b (2). 27b is the seeded data model of a capture, and the
+      coordinator counts it as the third time, after trials 26 and 30.
+      Rule 4: 22a, 24b, and 30c (3). None: 16a, 17b, 18a, 18b, 18c, 19b,
+      21b, 24a, 26a, 26c, 28a, 28b, and 30a (13). 28a is an assumption about the
       environment, and 28b most likely follows from it. Of the other
       eleven, six (17b, 21b, 24a, 26a, 26c, 30a) are one theme: the app
       runs on while it cannot capture. That theme is not one of the four
@@ -7851,14 +7856,13 @@ for each.
       (24a, 26a, 30a), so decision 290 fixes it.
     - **What follows.** Rules 1 and 2 have six or more blockers each, so
       their model is wrong, and the next decisions fix the model, not a
-      case. Rule 3 has one blocker, but its two model gaps and its second
+      case. Rule 3 has two blockers, and its two model gaps and its second
       builders are real. Rule 4 has three blockers. Its two step verdict
       is a real second path, and 30c shows that a kept check has no
       expected outcome that the user can state. The owner decided the
-      order (after this
-      review was first written): the name leak of rule 2, then one start
-      and one end for each call in the capture format (rule 1), then the
-      journal of rule 3, then one verdict step (rule 4), then a measure of
+      order (after this review was first written): the name leak of rule
+      2, then one start and one end for each call in the capture format
+      (rule 1), then the journal of rule 3, then one verdict step (rule 4), then a measure of
       default masking at journal write. App logs keep decision 257. Each
       fix has its own decision from 277, with the `design.md` change in
       the same commit.
