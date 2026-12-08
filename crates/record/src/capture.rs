@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::effect::Effect;
 use crate::limits::ID_CHARS;
-use crate::operation::Operation;
+use crate::operation::{Operation, OperationId};
 use crate::outcome::{CANCELLED, Expect, Outcome};
 
 checked_string!(
@@ -74,12 +74,26 @@ pub enum Replayability {
     /// A limit was hit: for example an inbound body above its limit.
     Incomplete {
         reason: String,
+        /// The operations at the effect limit, when that is the only limit hit:
+        /// replay runs, and only a call past their cut is incomplete (306).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cut: Vec<OperationId>,
     },
     /// The operation used something replay does not support: for example a
     /// WebSocket or a Node.js worker thread.
     Unsupported {
         reason: String,
     },
+}
+
+impl Replayability {
+    /// The operations whose effect limit is the only limit hit (decision 306).
+    pub fn cut(&self) -> &[OperationId] {
+        let Replayability::Incomplete { cut, .. } = self else {
+            return &[];
+        };
+        cut
+    }
 }
 
 /// The record that `reproit port` adds: where the check came from and each change to the original.

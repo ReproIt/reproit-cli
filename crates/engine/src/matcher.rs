@@ -27,6 +27,11 @@ pub struct Matcher {
     seed: String,
     /// The redactor that made the capture's masks, when replay holds its key.
     masker: Option<&'static Redactor>,
+    /// Operations at the effect limit, and the first call past each cut (306).
+    cut: HashSet<OperationId>,
+    past_cut: Vec<(OperationId, String)>,
+    /// A crashed or cancelled target: at its cut it reached the crash.
+    failed: Option<OperationId>,
 }
 
 struct Slot {
@@ -78,6 +83,9 @@ impl Matcher {
             None => CrashPoint::After { reached: None },
         };
         let id = capture.target.id.clone();
+        let cut: HashSet<OperationId> = capture.replayability.cut().iter().cloned().collect();
+        let failed = capture.crash.is_some() || capture.cancelled();
+        let failed = failed.then(|| id.clone());
         Matcher {
             operations,
             names,
@@ -87,6 +95,9 @@ impl Matcher {
             startup_new: 0,
             seed: capture.id.to_string(),
             masker: crate::compare::masker(capture),
+            cut,
+            past_cut: Vec::new(),
+            failed,
         }
     }
 
@@ -103,6 +114,7 @@ impl Matcher {
 
     fn find(&mut self, operation: &OperationId, call: &Call) -> Result<(u32, Value), String> {
         let masker = self.masker;
+        let beyond = self.past_cut.iter().any(|(id, _)| id == operation);
         let slots = self.operations.get_mut(operation).ok_or_else(|| {
             let summary = call.summary();
             format!("{summary} in operation {operation}, which the capture does not contain")
@@ -121,8 +133,14 @@ impl Matcher {
             crash.as_deref().map(|c| &c.point),
             Some(CrashPoint::After { .. })
         );
+        let cut = self.cut.contains(operation);
         let answer = |s: &Slot| s.effect.is_answer();
-        let past = ends && slots.iter().all(|s| s.used || answer(s));
+        // A call with no end can start past the cut, and replay can make fewer
+        // calls of one kind, so a recorded call made once more is past it too.
+        let waits = |s: &Slot| cut && s.effect.waited_ms().is_some();
+        let past = (ends || cut) && slots.iter().all(|s| s.used || answer(s) || waits(s));
+        let more = |s: &Slot| s.effect.kind() == kind && s.effect.call_key == key && same(s);
+        let repeated = cut && slots.iter().any(more);
         let free = |s: &&mut Slot| {
             let keyed = s.effect.call_key == key || masked_match(&s.effect, call, masker);
             !s.used && s.effect.kind() == kind && keyed && same(s) && !(past && answer(s))
@@ -141,6 +159,14 @@ impl Matcher {
                 let missing = slot.effect.waited_ms().map(|_| json!({"pending": true}));
                 let result = missing.unwrap_or_else(|| slot.effect.result().clone());
                 Ok((slot.effect.seq, result))
+            }
+            // Past a cut nothing is known, also of a timer or the clock (306).
+            None if cut && (past || repeated || beyond) => {
+                let summary = call.summary();
+                if !beyond {
+                    self.past_cut.push((operation.clone(), summary.clone()));
+                }
+                Err(format!("{summary} is past the cut of {operation}"))
             }
             // A timer is recorded when it fires. A timer with no recording was
             // cleared before it fired, so in replay it never fires. In the
@@ -207,17 +233,31 @@ impl Matcher {
     /// The crash target and the call where its recording ended (decision 266).
     pub fn ended(&self) -> Option<(&OperationId, &str)> {
         let crash = self.crash.as_ref()?;
+        let cut = self
+            .past_cut
+            .iter()
+            .find(|(id, _)| Some(id) == self.failed.as_ref());
         match &crash.point {
-            CrashPoint::After { reached } => Some((&crash.id, reached.as_deref()?)),
-            CrashPoint::Waits { .. } => None,
+            CrashPoint::After { reached: Some(at) } => Some((&crash.id, at.as_str())),
+            _ => cut.map(|(id, at)| (id, at.as_str())),
         }
+    }
+
+    /// The first call past the cut of an operation that is not the crash (306).
+    pub fn past_cut(&self) -> Option<(&OperationId, &str)> {
+        let past = self
+            .past_cut
+            .iter()
+            .find(|(id, _)| Some(id) != self.failed.as_ref());
+        past.map(|(id, at)| (id, at.as_str()))
     }
 
     /// Seeded replay ran a call live: in the crash target it uses its
     /// recording, so a later call can be past the end (decision 266).
     pub fn ran_live(&mut self, operation: &OperationId, call: &Call) {
         let target = self.crash.as_ref().is_some_and(|c| c.id == *operation);
-        let slots = self.operations.get_mut(operation).filter(|_| target);
+        let tracked = target || self.cut.contains(operation);
+        let slots = self.operations.get_mut(operation).filter(|_| tracked);
         let (key, masker) = (call.key(), self.masker);
         let same =
             |s: &&mut Slot| s.effect.call_key == key || masked_match(&s.effect, call, masker);

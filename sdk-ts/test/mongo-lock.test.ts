@@ -2,8 +2,10 @@
 // customer document. The app's update in `withTransaction` waits on it and
 // retries, and the process is killed. The crash capture held more effects
 // than the limit, so the CLI refused it everywhere. Now the capture keeps
-// the limit and is readable: `bugs` lists it, and `fix` says that it is
-// `incomplete` because the update made more than 1,024 effects.
+// the limit and is readable: `bugs` lists it (decision 302). Replay plays
+// the update up to the cut at the limit (decision 306): the unchanged app
+// is still there at the crash, and a fix that bounds the retries gives 503,
+// which `keep --expect 503` and `check` hold.
 // Needs `npm run build:native` and Docker for the replica set.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
@@ -97,7 +99,7 @@ function journaled(dir: string): Record<string, number> {
   return counts;
 }
 
-void test("a crash while an update waits on a locked document gives a readable capture", { skip: MONGO_RS_SKIP, timeout: 900_000 }, async (t) => {
+void test("a crash while an update retries on a locked document replays to the cut, and a bounded fix is kept", { skip: MONGO_RS_SKIP, timeout: 900_000 }, async (t) => {
   assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
   const dir = projectWithApp(["mongodb"]);
   const app = join(dir, "test", "fixtures", "locked-mongo.ts").replaceAll("\\", "/");
@@ -138,6 +140,14 @@ void test("a crash while an update waits on a locked document gives a readable c
   const rows = JSON.parse(listed.stdout) as { id: string }[];
   assert.ok(rows.some((row) => row.id === id), listed.out);
   const fixed = reproit(dir, "fix", id, "--no-sandbox", "--json");
-  const found = JSON.parse(fixed.stdout || "{}") as { verdict?: string; detail?: string };
-  assert.deepEqual([found.verdict, found.detail], ["incomplete", "more than 1024 effects"], fixed.out);
+  const found = JSON.parse(fixed.stdout || "{}") as { verdict?: string; hint?: string };
+  assert.equal(found.verdict, "still_fails", fixed.out);
+  assert.equal(found.hint, `reproit keep ${id} --no-sandbox --expect <status>`, fixed.out);
+
+  writeFileSync(join(dir, "fixed"), "");
+  const kept = reproit(dir, "keep", id, "--expect", "503", "--no-sandbox");
+  const held = "fixed (expected failure: status 503";
+  assert.ok(kept.status === 0 && kept.out.includes(held), kept.out);
+  const checked = reproit(dir, "check", "--no-sandbox");
+  assert.ok(checked.status === 0 && checked.out.includes(held), checked.out);
 });
