@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::effect::Effect;
 use crate::limits::ID_CHARS;
 use crate::operation::Operation;
-use crate::outcome::Outcome;
+use crate::outcome::{Expect, Outcome};
 
 checked_string!(
     CaptureId,
@@ -167,6 +167,8 @@ pub struct Capture {
     /// Jobs and tasks caused by the prefix or the target.
     pub children: Vec<Operation>,
     pub expected: Outcome,
+    #[serde(default)]
+    pub expect: Expect,
     pub ported: Option<Ported>,
     /// Set when the target did not finish because its process ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]

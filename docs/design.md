@@ -1313,6 +1313,19 @@ None needs privileges. If the sandbox cannot start, the command fails.
 | Failure | `fixed`, `still_fails`, `different_failure`, `diverged`, `incomplete`, `unsupported`, `stale` |
 | Success | `same`, `changed`, `diverged`, `incomplete`, `unsupported`, `stale` |
 
+A check holds what replay must give, `expect` in the capture (decision
+281). Each verdict is a fixed function of the replay result and it:
+
+- `recorded` (the default): a success expects its `expected` outcome. A
+  failure expects any end but the recorded failure.
+- `kept`: the `expected` outcome that `keep` stored. It is the outcome of
+  a proven fix, or a failure that `--expect-failure` pinned.
+- `status`: the status that `keep --expect <status>` stated. The recorded
+  outcome is the bug, also for a success, such as a wrong 404. It gives
+  `still_fails`, the status gives `fixed`, another failure gives
+  `different_failure`, and another response gives `changed`. A `fixed`
+  needs a proof, as a failure does.
+
 `diverged` and `incomplete` always fail `check`, because they prove
 nothing. `unsupported` fails `check` only when `[check] block` lists it,
 because a capture that replay cannot run (a stream, seeded replay on
@@ -1328,19 +1341,22 @@ Windows) says nothing about the fix.
   replay has. Then masks compare exactly.
 - `keep` on a `changed` success accepts the new outcome. `keep` on a `fixed`
   failure stores the new outcome too, so a later wrong success is
-  `changed`.
+  `changed`. Both store `kept`.
 - `keep --expect-failure` on a `different_failure` that ends in a response
   stores that failure as expected (decision 269). The check pins it: replay
   gives `fixed` only while the outcome has the same status and the same
   error identity, or none. The recorded failure gives `still_fails` first,
   so a pin never passes the bug. Another failure is `different_failure`, a
   success is `changed`. The verdict reads `fixed (expected failure: status
-  503, recorded)`, and `check --json` has `expected_failure`. `keep` refuses
+  503, recorded)`, and `check --json` has `expected` (`failure: status
+  503`). `keep` refuses
   the flag for any other verdict, and before a `still_fails` proof of the
   same input. `fix` prints the command on a `different_failure` with that
   proof.
 - A success baseline records current behavior, not correct behavior. A
-  success that was always wrong needs an assertion.
+  success that was always wrong needs an assertion, or `keep --expect
+  <status>`: the verdict reads `still_fails (expected status 200,
+  recorded)` until the fix.
 - A check passes only when its failures stay `fixed` and its successes stay
   `same`.
 - A failure is `fixed` only after its replay still failed. See "Proof of a
@@ -1579,7 +1595,9 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
 - Refuses a success whose route, status, and call kinds match a kept
   success, and names that check.
 - `--expect-failure` keeps a proven `different_failure` response as the
-  expected outcome (see "Compare and verdicts").
+  expected outcome (see "Compare and verdicts"). `--expect <status>`
+  keeps the check with that status as expected, so the recorded outcome
+  is the bug (decision 281). The two flags do not go together.
 - Applies the rules in "Kept checks".
 
 ### Check

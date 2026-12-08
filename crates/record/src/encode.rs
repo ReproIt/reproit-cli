@@ -239,6 +239,7 @@ pub(crate) mod tests {
             target: operation("h1", request, vec![effect]),
             children: vec![],
             expected: Outcome::new(200, vec![], Body::Empty, None),
+            expect: crate::Expect::Recorded,
             ported: None,
             crash: None,
             mask_key: None,

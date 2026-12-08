@@ -742,7 +742,7 @@ fn a_lock_wait_crash_fixed_with_a_503_is_kept_as_an_expected_failure() {
     let array = &out[out.find('[').unwrap()..=out.rfind(']').unwrap()];
     let results: serde_json::Value = serde_json::from_str(array).unwrap();
     assert_eq!(results[0]["verdict"], "fixed", "{out}");
-    assert_eq!(results[0]["expected_failure"], "status 503", "{out}");
+    assert_eq!(results[0]["expected"], "failure: status 503", "{out}");
     std::fs::remove_file(&fixed).unwrap();
     let (checked, out) = reproit(dir, &["check", "--no-sandbox"]);
     assert!(!checked && out.contains("FAIL still_fails"), "{out}");

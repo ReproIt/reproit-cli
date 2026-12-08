@@ -586,6 +586,7 @@ pub(crate) fn assemble_capture(
         startup,
         prefix,
         expected: target.outcome.clone(),
+        expect: reproit_record::Expect::Recorded,
         target,
         children,
         ported: None,

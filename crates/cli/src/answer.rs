@@ -310,10 +310,7 @@ fn label(call: &Call) -> String {
 /// or `fixed (seeded, 2 answered calls: ...)`. A pinned failure comes first:
 /// `fixed (expected failure: status 503, recorded)`.
 pub fn verdict_text(verdict: Verdict, seeded: bool, calls: &[String], pin: Option<&str>) -> String {
-    let mut notes: Vec<String> = pin
-        .iter()
-        .map(|p| format!("expected failure: {p}"))
-        .collect();
+    let mut notes: Vec<String> = pin.iter().map(|p| format!("expected {p}")).collect();
     let pinned = notes.len();
     notes.extend(seeded.then(|| "seeded".to_owned()));
     if !calls.is_empty() {
@@ -590,10 +587,12 @@ mod tests {
             verdict_text(Verdict::Fixed, true, &[], None),
             "fixed (seeded)"
         );
-        let pinned = verdict_text(Verdict::Fixed, false, &[], Some("status 503"));
+        let pinned = verdict_text(Verdict::Fixed, false, &[], Some("failure: status 503"));
         assert_eq!(pinned, "fixed (expected failure: status 503, recorded)");
-        let pinned = verdict_text(Verdict::Fixed, true, &[], Some("status 503"));
+        let pinned = verdict_text(Verdict::Fixed, true, &[], Some("failure: status 503"));
         assert_eq!(pinned, "fixed (expected failure: status 503, seeded)");
+        let status = verdict_text(Verdict::StillFails, false, &[], Some("status 200"));
+        assert_eq!(status, "still_fails (expected status 200, recorded)");
         let one = ["POST payments/charge".to_owned()];
         let text = verdict_text(Verdict::Fixed, false, &one, None);
         assert_eq!(text, "fixed (1 answered call: POST payments/charge)");

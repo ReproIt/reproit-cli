@@ -58,6 +58,21 @@ impl Outcome {
     }
 }
 
+/// What replay of a check must give (decision 281). A verdict is a fixed
+/// function of the replay result and this.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Expect {
+    /// A success: the `expected` outcome. A failure: any end but the bug.
+    #[default]
+    Recorded,
+    /// The `expected` outcome that `keep` stored: of a proven fix, or a
+    /// failure that `--expect-failure` pinned.
+    Kept,
+    /// This status, from `keep --expect`. The recorded outcome is the bug.
+    Status { status: u16 },
+}
+
 /// What makes two failures the same bug. Grouping and rate limits use it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

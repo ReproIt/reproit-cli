@@ -11,10 +11,10 @@
 use std::io::Read as _;
 use std::path::PathBuf;
 
-use reproit_engine::compare::{Comparison, ReplayEnd, pinned_failure};
+use reproit_engine::compare::{Comparison, ReplayEnd, recorded_failure};
 use reproit_engine::serve::Divergence;
 use reproit_record::encode::digest_json;
-use reproit_record::{Capture, Label, Verdict, encode_capture};
+use reproit_record::{Capture, Verdict, encode_capture};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -86,11 +86,6 @@ pub fn after_prefix(
     Ok(Comparison::new(Verdict::Diverged, detail))
 }
 
-/// The capture expects its recorded failure: not a kept fixed or pinned check.
-fn recorded_failure(capture: &Capture) -> bool {
-    capture.expected.is_failure() && pinned_failure(capture).is_none()
-}
-
 /// The deciding replay of a command. A `still_fails` writes its proof. A
 /// `fixed` of a recorded failure with no proof of its input is `incomplete`.
 /// `kept` is an unedited kept check: `keep` stored it only when it still
@@ -123,7 +118,7 @@ pub fn reproduced(project: &Project, capture: &Capture) -> Result<bool, CliError
 /// supports, for each failure kind. A kept fixed or pinned check expects its
 /// new outcome, so its `fixed` is a compare.
 fn judged(capture: &Capture, comparison: Comparison, reproduced: bool) -> Comparison {
-    let claims_failure = capture.label == Label::Failure && recorded_failure(capture);
+    let claims_failure = recorded_failure(capture);
     if comparison.verdict != Verdict::Fixed || reproduced || !claims_failure {
         return comparison;
     }
@@ -185,6 +180,7 @@ fn write(project: &Project, capture: &Capture, proof: String) -> Result<(), CliE
 #[cfg(test)]
 mod tests {
     use reproit_engine::compare::compare;
+    use reproit_record::Label;
     use reproit_record::{
         Body, Call, Crash, CrashKind, CrashSource, Effect, ErrorIdentity, OperationId, Outcome,
     };
@@ -324,6 +320,7 @@ mod tests {
     #[test]
     fn a_kept_fixed_check_and_a_success_need_no_proof() {
         let mut kept = failure("error_log");
+        kept.expect = reproit_record::Expect::Kept;
         kept.expected = Outcome::new(200, vec![], Body::Empty, None);
         assert_eq!(verdict(&kept, Verdict::Fixed, false), Verdict::Fixed);
         kept.expected = Outcome::new(503, vec![], Body::Empty, None);

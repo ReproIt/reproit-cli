@@ -83,4 +83,4 @@ pub use capture::{
 pub use effect::{Call, Effect, EffectKind, End, System};
 pub use encode::{DecodeError, decode_capture, digest, encode_capture};
 pub use operation::{Input, Operation, OperationId, OperationKind, Span};
-pub use outcome::{ErrorIdentity, Outcome, Verdict};
+pub use outcome::{ErrorIdentity, Expect, Outcome, Verdict};

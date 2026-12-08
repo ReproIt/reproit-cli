@@ -7837,7 +7837,7 @@ for each.
       | 28b | The fault probes (sink down, disk full, lock then SIGKILL, out of memory, SDK failure) did not run, so there is no failure safety evidence. Most likely a result of 28a | none | 278 |
       | 30a | A full disk turned capture off while the app served | none | 290 |
       | 30b | A memory pressure crash could not be kept: replay of the old code ran without the recorded memory limit and never reached the crash | 1 | 291 |
-      | 30c | A wrong 404 was kept as a success and passed as `same`, with no way to state the expected 200 | 4 | open, rule 4 work |
+      | 30c | A wrong 404 was kept as a success and passed as `same`, with no way to state the expected 200 | 4 | 281 |
 
     - **Groups.** Rule 1: 20a, 22b, 23b, 25a, 26b, 26d, and 30b (7). Rule
       2: 16b, 17a, 19a, 20b, 21c, and 23a (6). Rule 3: 21a (1). Rule 4:
@@ -7961,3 +7961,45 @@ for each.
     - **Tests.** `a_prefix_divergence_keeps_only_verdicts_it_cannot_fake`
       now pins a `fixed` from `compare`. The proof tests of decision 254
       pin `diverged` without the proof, and `fixed` with it.
+281. **A check holds what replay must give (decision 276, rule 4, trial
+    30c).** Trial 30 planted a query bug that answered 404 for a customer
+    that exists. The capture was a success, `keep` held it, and `check`
+    said `same (recorded)`. No flag could say "this must be 200". Also,
+    `compare` found a kept fixed outcome and a pinned failure (decision
+    269) only by how `expected` differed from the recorded outcome.
+    - **The model.** A capture holds `expect`: `recorded` (the default),
+      `kept`, or `status { status }`. A verdict is a fixed function of
+      the replay result, `expected`, and `expect`. For a check with a bug
+      (a failure, or a stated status), the recorded outcome gives
+      `still_fails` first, so no stated outcome passes the bug. Then
+      `recorded` passes any end that is not a failure, `kept` passes the
+      `expected` outcome (a failure by its identity, else by compare), and
+      `status` passes only that status. Another failure is
+      `different_failure`, and another response is `changed`.
+    - **The flags.** `keep --expect <status>` sets `status` before replay,
+      so replay of the code with the bug gives `still_fails`, writes the
+      proof, and keeps a check that fails until the fix. A status must be
+      from 100 to 599. `--expect-failure` stays, as the form of the same
+      rule that stores a proven `different_failure` response as `kept`.
+      The two flags do not go together. A `fixed` with a bug, or a
+      `changed` of a `kept` check, stores the new outcome as `kept`. The
+      MCP `keep` tool takes `expect` too.
+    - **One predicate.** `compare::recorded_failure` says whether a
+      `fixed` needs a proof (decision 259): a failure with `recorded`, or
+      any `status`. `proof::judged` and `proof::after_prefix` read it.
+      `pinned_failure` is gone. `compare::stated` names the stated
+      outcome for every report: `status 200`, or `failure: status 503`.
+      The JSON field `expected_failure` of `check`, `keep`, and a port is
+      now `expected`, and the verdict text reads `expected status 200` or
+      `expected failure: status 503`.
+    - **Format.** `expect` is part of format 2. A capture with no `expect`
+      reads as `recorded`, so the kept checks of the examples stay as
+      they are.
+    - **Not changed.** A kept failure that still fails blocks `check`, as
+      before. `README.md` does not name `--expect` yet. The coordinator
+      adds it when the trials allow a README change.
+    - **Tests.** `a_stated_status_fails_until_replay_gives_it`,
+      `expect_takes_one_status_and_not_with_expect_failure`, and
+      `a_wrong_404_kept_with_an_expected_status_fails_until_the_fix` (the
+      30c flow through `keep` and `check`). The tests of decision 269 pass
+      with `expect` set.
