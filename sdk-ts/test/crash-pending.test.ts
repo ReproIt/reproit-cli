@@ -333,12 +333,13 @@ function assertLateClock(capture: Capture): void {
 
 const BY_EMAIL = "SELECT id FROM customers WHERE email";
 
-/** An exclusive lock on the customers table of Postgres. */
-async function pgLock(): Promise<{ waits: () => Promise<void>; release: () => Promise<void> }> {
+/** An exclusive lock on the customers table of Postgres. `waits` returns
+ * when a statement that starts with `waiter` waits for it. */
+async function pgLock(waiter = BY_EMAIL): Promise<{ waits: () => Promise<void>; release: () => Promise<void> }> {
   const lock = new pg.Client({ connectionString: postgres?.url, connectionTimeoutMillis: WAIT_MS, query_timeout: WAIT_MS });
   await lock.connect();
   await lock.query("BEGIN; LOCK TABLE customers IN ACCESS EXCLUSIVE MODE");
-  const sql = `SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '${BY_EMAIL}%'`;
+  const sql = `SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '${waiter}%'`;
   // Another client: a transaction sees one snapshot of pg_stat_activity.
   const waiting = async (): Promise<true | undefined> => ((await pgQuery(postgres?.url ?? "", sql))[0]?.n ? true : undefined);
   return {
@@ -402,6 +403,63 @@ for (const fixture of PG_FIXTURES) {
     const listed = reproit(app.dir, "bugs", "--captures", "--json");
     assert.ok(listed.out.includes(id), listed.out);
     assertFixKeepCheck(app.dir, id);
+  });
+}
+
+const INSERT = "INSERT INTO customers (id, email)";
+
+// Trial 31 (decision 303): the INSERT of a transaction waits for a lock and
+// the process is killed. Each fix asks Postgres to end the wait: the pool
+// config sets `statement_timeout`, which strict replay sees, or the
+// transaction sets `lock_timeout`, a new statement that seeded replay runs.
+for (const fix of ["statement-timeout", "lock-timeout"]) {
+  void test(`trial 31: an insert that waits at a kill ends at the ${fix} of a fix, and keep holds the 502`, { skip: PG_SKIP, timeout: TEST_MS }, async () => {
+    const app = { dir: project("insert-fastify.ts", ["pg"]), fixture: "insert-fastify.ts", env: { DATABASE_URL: postgres?.url ?? "" } };
+    // The lock comes after the startup, which creates the table as trial 31 did.
+    let lock: Awaited<ReturnType<typeof pgLock>> | undefined;
+    const waiting = async (port: number, requests: AbortController): Promise<void> => {
+      lock = await pgLock(INSERT);
+      const body = JSON.stringify({ id: 31, email: EMAIL });
+      const init = { method: "POST", headers: { "content-type": "application/json" }, body, signal: requests.signal };
+      fetch(`http://127.0.0.1:${port}/customers`, init).catch(() => undefined);
+      await lock.waits();
+      // A wait of some seconds makes the count of keep replays show in its time.
+      await pause(4_000);
+    };
+    await recordCrash(app, waiting, async () => lock?.release());
+    const capture = await pendingCapture(app.dir, "POST /customers", isQuery(INSERT));
+    const id = capture.id;
+    writeFileSync(join(app.dir, fix), "");
+    const ended = fixVerdict(app.dir, id);
+    assert.equal(ended.verdict, "different_failure", ended.detail);
+    rmSync(join(app.dir, fix));
+    const unchanged = reproit(app.dir, "fix", id, "--no-sandbox");
+    assert.match(unchanged.out, /still_fails \(recorded\)( \(unsandboxed\))?: replay reached the crash/);
+    assert.ok(unchanged.out.includes(`a fix bounds this wait (a timeout on the call or on the database server). Then keep it: reproit keep ${id} --no-sandbox --expect <status>`), unchanged.out);
+    // Keep of the unchanged app replays at most three times, each the length
+    // of the recorded wait plus 1 s (trial 31: keep ran past 40 s).
+    const waitedMs = Math.max(...capture.target.effects.map((effect) => effect.waited_ms ?? 0));
+    const started = Date.now();
+    const failing = reproit(app.dir, "keep", id, "--expect", "502", "--no-sandbox");
+    const keptMs = Date.now() - started;
+    console.log(`keep --expect 502 of the unchanged app: ${keptMs} ms, recorded wait ${waitedMs} ms`);
+    assert.equal(failing.status, 0, failing.out);
+    assert.ok(keptMs < 3 * (waitedMs + 1_000) + 3_000, `keep took ${keptMs} ms for a wait of ${waitedMs} ms: ${failing.out}`);
+    const before = reproit(app.dir, "check", "--no-sandbox");
+    assert.ok(before.status !== 0 && before.out.includes("still_fails"), before.out);
+    writeFileSync(join(app.dir, fix), "");
+    // The kept check states 502, so the fix that gives it is `fixed`.
+    const fixed = fixVerdict(app.dir, id);
+    assert.equal(fixed.verdict, "fixed", fixed.detail);
+    assert.match(fixed.detail, /status 502/);
+    const kept = reproit(app.dir, "keep", id, "--expect", "502", "--no-sandbox");
+    assert.equal(kept.status, 0, kept.out);
+    assert.match(kept.out, /fixed \(expected failure: status 502/);
+    const checked = reproit(app.dir, "check", "--no-sandbox");
+    assert.equal(checked.status, 0, checked.out);
+    rmSync(join(app.dir, fix));
+    const reverted = reproit(app.dir, "check", "--no-sandbox");
+    assert.ok(reverted.status !== 0 && reverted.out.includes("FAIL still_fails"), reverted.out);
   });
 }
 

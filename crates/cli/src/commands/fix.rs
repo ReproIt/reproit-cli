@@ -81,7 +81,10 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
             println!("  {line}");
         }
         let next = match report.verdict {
-            Verdict::StillFails => "a fix bounds this wait (a timeout on the call). Then keep it",
+            Verdict::StillFails => {
+                "a fix bounds this wait (a timeout on the call or on the database server). Then \
+                 keep it"
+            }
             _ => "the code with the bug gave still_fails. To keep this failure",
         };
         if let Some(keep) = &report.hint {

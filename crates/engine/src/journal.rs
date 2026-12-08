@@ -12,6 +12,7 @@ use memmap2::MmapMut;
 use reproit_record::limits::{
     BODY_BYTES, EFFECTS_PER_OPERATION, JOURNAL_MIB_MAX, JOURNAL_MIN_BYTES, UPLOAD_CAPTURES,
 };
+use reproit_record::outcome::CANCELLED;
 use reproit_record::{
     Body, Call, Capture, CaptureId, Crash, CrashKind, CrashSource, Effect, End, ErrorIdentity,
     Input, Label, Operation, OperationId, OperationKind, Outcome, Revision,
@@ -529,6 +530,9 @@ pub(crate) struct Open {
     pub effects: Vec<Effect>,
     /// Calls with a pending record and no effect record yet, and when each started.
     pub pending: Vec<(Call, u64)>,
+    /// Calls that the app dropped: the position of the next effect, the call,
+    /// and how long it waited. Only a cancel keeps them (decision 303).
+    pub dropped: Vec<(usize, Call, u64)>,
     pub incomplete: Option<String>,
     pub started_us: Option<u64>,
     /// Not sampled: only a crash during it is captured.
@@ -606,9 +610,15 @@ impl Recovered {
                 error,
                 at_us,
             } => {
+                // A cancelled request ended, but in no state that replay can
+                // run again as a prefix (decision 303).
+                let cancelled = error.as_ref().is_some_and(|e| e.error_type == CANCELLED);
                 let outcome = Outcome::undigested(status, vec![], Body::Empty, error);
                 // A request that was not sampled has nothing to replay in a prefix.
-                let open = self.open.remove(&id).filter(|open| !open.unsampled);
+                let open = self
+                    .open
+                    .remove(&id)
+                    .filter(|open| !open.unsampled && !cancelled);
                 match open.and_then(|o| o.operation(id, outcome, at_us)) {
                     Some((op, _)) if op.kind() == OperationKind::Startup => self.startup = Some(op),
                     Some((op, _)) => self.finished.push(op),
@@ -686,6 +696,22 @@ impl Open {
         let equal = self.pending.iter().position(|(c, _)| c == call);
         if let Some(at) = equal.or_else(|| self.pending.iter().position(kind)) {
             self.pending.remove(at);
+        }
+    }
+
+    /// The calls that the app dropped become effects with no end, in their
+    /// places: the cancel of the operation dropped them (decision 303).
+    pub(crate) fn keep_dropped(&mut self) {
+        for (shift, (at, call, waited_ms)) in
+            std::mem::take(&mut self.dropped).into_iter().enumerate()
+        {
+            let at = (at + shift).min(self.effects.len());
+            let mut effect = Effect::unkeyed(0, call, Value::Null, None);
+            effect.end = End::Missing { waited_ms };
+            self.effects.insert(at, effect);
+        }
+        for (seq, effect) in self.effects.iter_mut().enumerate() {
+            effect.seq = u32::try_from(seq).unwrap_or(u32::MAX);
         }
     }
 

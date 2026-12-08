@@ -108,7 +108,7 @@ impl Client {
                 .map_err(|error| json!(error.to_string()))?;
             Ok((json!("connected"), Some(connection)))
         };
-        let inner = mode::effect_with(call, live, |_| None)
+        let inner = mode::effect_with(call, live, |_| None, std::future::pending())
             .await
             .map_err(Error::from_hook)?;
         Ok(Connection {

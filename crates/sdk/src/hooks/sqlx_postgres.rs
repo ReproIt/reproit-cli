@@ -181,6 +181,7 @@ async fn run(
         sql: query.sql.clone(),
         params: query.params.iter().map(Param::to_json).collect(),
     };
+    let expired = query.expired.clone();
     let query = &query;
     let live = move || async move {
         let mut connection = target.connection().await?;
@@ -222,9 +223,14 @@ async fn run(
         add_origins(inner, columns, &mut result).await;
         Ok((result, Fetched::Live(rows, PgQueryResult { rows_affected })))
     };
-    mode::effect_with(call, live, Fetched::Recorded)
-        .await
-        .map_err(Error::from_hook)
+    mode::effect_with(
+        call,
+        live,
+        Fetched::Recorded,
+        Box::pin(super::sqlx::ended(expired)),
+    )
+    .await
+    .map_err(Error::from_hook)
 }
 
 /// `{name, dataTypeID}`, the form of the TypeScript SDK. Replay needs the

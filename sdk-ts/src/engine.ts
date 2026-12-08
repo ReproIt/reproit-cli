@@ -28,6 +28,9 @@ interface Native {
   replayEffect(operation: string, seq: number, callJson: string): string;
   callSummary(callJson: string): string;
   runsSeeded(callJson: string): boolean;
+  sessionAfter(system: string, sql: string, sessionJson: string): string;
+  sessionDeadline(system: string, sql: string, sessionJson: string): string | null;
+  holdsStatement(operation: string, callJson: string): boolean;
   seeded(operation: string, seq: number, callJson: string, resultJson: string): void;
   connectControl(version: string): void;
   nextOperation(): Promise<string | null>;
