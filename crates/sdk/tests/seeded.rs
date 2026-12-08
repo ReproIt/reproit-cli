@@ -392,7 +392,7 @@ fn recorded<'a>(captures: &'a [Capture], route: &str, sql: &str) -> &'a Value {
         .find(|e| matches!(&e.call, Call::Database { sql: text, .. } if text == sql));
     &effect
         .unwrap_or_else(|| panic!("no {sql} in {route}"))
-        .result["ok"]
+        .result()["ok"]
 }
 
 fn check_origins(captures: &[Capture]) {

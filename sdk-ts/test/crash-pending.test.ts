@@ -192,7 +192,8 @@ async function recordCrash(app: App, waiting: (port: number, requests: AbortCont
 interface Effect {
   kind: string;
   call: { sql?: string; url?: string; command?: string };
-  pending_ms?: number;
+  end: string;
+  waited_ms?: number;
 }
 interface Capture {
   id: string;
@@ -222,7 +223,7 @@ async function pendingCapture(dir: string, name: string, pending: (effect: Effec
   assertNoEmail(text, "the crash capture");
   assert.ok(!JSON.stringify(capture.replayability).includes("incomplete"), JSON.stringify(capture.replayability));
   const waited = capture.target.effects.filter(pending);
-  assert.ok(waited.length > 0 && waited.every((effect) => (effect.pending_ms ?? 0) >= 1_000), JSON.stringify(capture.target.effects));
+  assert.ok(waited.length > 0 && waited.every((effect) => (effect.waited_ms ?? 0) >= 1_000), JSON.stringify(capture.target.effects));
   return capture;
 }
 
@@ -262,7 +263,7 @@ function seededVerdict(dir: string, id: string): Verdict {
 function assertSeededStillWaits(dir: string, id: string): void {
   const { verdict, detail, seeded } = seededVerdict(dir, id);
   assert.deepEqual([verdict, seeded], ["still_fails", true], detail);
-  assert.match(detail, /still waited for the call that was pending/);
+  assert.match(detail, /still waited for a call with no end/);
 }
 
 /** `fix` gives `fixed (seeded)`, then `keep` and `check` pass. */
@@ -297,7 +298,7 @@ async function silentServer(): Promise<{ port: number; close: () => Promise<void
 function assertStillWaits(dir: string, id: string): void {
   const { verdict, detail } = fixVerdict(dir, id);
   assert.equal(verdict, "still_fails", detail);
-  assert.match(detail, /still waited for the call that was pending/);
+  assert.match(detail, /still waited for a call with no end/);
 }
 
 /** The fix in a file named `fixed` gives `fixed`. */
@@ -440,7 +441,7 @@ void test("the client timeouts of fetch and http.request end pending requests in
   };
   await recordCrash(app, waiting, release);
   const capture = await pendingCapture(app.dir, "GET /upstream", (effect) => effect.kind === "http");
-  assert.equal(capture.target.effects.filter((effect) => effect.pending_ms !== undefined).length, 3, JSON.stringify(capture.target.effects));
+  assert.equal(capture.target.effects.filter((effect) => effect.end === "missing").length, 3, JSON.stringify(capture.target.effects));
   assertStillWaits(app.dir, capture.id);
   assertFixed(app.dir, capture.id);
 });
@@ -570,7 +571,7 @@ async function endedCapture(dir: string, name: string): Promise<{ capture: Captu
 function assertEndsAtRecordingEnd(dir: string, id: string, seeded: boolean): void {
   const found = fixVerdict(dir, id);
   assert.deepEqual([found.verdict, found.seeded], ["still_fails", seeded], found.detail);
-  assert.match(found.detail, /the recording of the target ends before/);
+  assert.match(found.detail, /replay reached the crash: the recording ends before/);
   const kept = reproit(dir, "keep", id, "--no-sandbox");
   assert.equal(kept.status, 0, kept.out);
 }

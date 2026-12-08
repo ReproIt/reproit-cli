@@ -90,7 +90,7 @@ impl Redactor {
                 self.mask_effect(call, result, &mut secrets);
                 self.pii_effect(call, result, &mut secrets);
             }
-            Record::Pending { call, .. } => {
+            Record::Pending { call, .. } | Record::Settled { call, .. } => {
                 self.mask_effect(call, &mut Value::Null, &mut secrets);
                 self.pii_effect(call, &Value::Null, &mut secrets);
             }
@@ -114,7 +114,9 @@ impl Redactor {
                 *input = serde_json::to_value(parsed).ok()?;
             }
             Record::Effect { call, result, .. } => scrub.effect(call, result),
-            Record::Pending { call, .. } => scrub.effect(call, &mut Value::Null),
+            Record::Pending { call, .. } | Record::Settled { call, .. } => {
+                scrub.effect(call, &mut Value::Null);
+            }
             // An end, fatal, or incomplete record: its error text can hold a
             // secret that a request carried.
             _ => {

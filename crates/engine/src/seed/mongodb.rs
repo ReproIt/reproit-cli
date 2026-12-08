@@ -99,14 +99,14 @@ impl Documents {
                 let (Some(command), key) = (command(&effect.call), effect.call.key()) else {
                     continue;
                 };
-                if effect.answered {
-                    documents.answer(&command, key, &effect.result);
+                if effect.is_answer() {
+                    documents.answer(&command, key, effect.result());
                     continue;
                 }
                 let place = (operation.id.to_string(), key.clone());
                 let results = documents.results.entry(place).or_default();
-                results.push(state(&effect.result));
-                if let Some(reply) = effect.result["ok"].get("reply") {
+                results.push(state(effect.result()));
+                if let Some(reply) = effect.result()["ok"].get("reply") {
                     documents.read(&command, &key, reply, &mut cursors);
                 }
             }

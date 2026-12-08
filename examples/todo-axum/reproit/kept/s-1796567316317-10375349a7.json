@@ -23,7 +23,7 @@
     ],
     "status": 200
   },
-  "format": 1,
+  "format": 2,
   "id": "s-1796567316317-10375349a7",
   "label": "success",
   "mask_key": "f8da19d496fc16ea",
@@ -44,6 +44,7 @@
           "name": "PORT"
         },
         "call_key": "sha256:5f27180e314045bbe707b387ad8a246b4c1eb57a365893c01af0eb87e506d6bf",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -58,6 +59,7 @@
           "name": "DATABASE_URL"
         },
         "call_key": "sha256:772f1a39ca4581e275880933e777f68acabb190655e77b3598854903a97c89fa",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -72,6 +74,7 @@
           "name": "REDIS_URL"
         },
         "call_key": "sha256:4021e85a4c4bf93174670e08e7164374eca7909d71f5f7096064c837c9f82010",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -86,6 +89,7 @@
           "name": "S3_ENDPOINT"
         },
         "call_key": "sha256:5001405b932bcc484334e8af10e02e0c2943c053c4d9437e7b0800f1faa3dab9",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -100,6 +104,7 @@
           "name": "S3_BUCKET"
         },
         "call_key": "sha256:6f5aeded08faf3068219f820794f17d440dbbd8790913cdac4a61a11ed0484cb",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -114,6 +119,7 @@
           "name": "S3_REGION"
         },
         "call_key": "sha256:ed2af0633f755fd2177defff249d65e79c19fa96902e0f979deb7f46215937c6",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -128,6 +134,7 @@
           "name": "S3_ACCESS_KEY"
         },
         "call_key": "sha256:d8d2c51e5d4ac3e29880dc568078c984b77b4b425637604783eb6a0c8394e990",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -142,6 +149,7 @@
           "name": "S3_SECRET_KEY"
         },
         "call_key": "sha256:20e8c58eb04f4172c13c9abb350c30da41061ed90f43c04ccb56001768bbddf5",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -156,6 +164,7 @@
           "name": "MAIL_URL"
         },
         "call_key": "sha256:9b123d416dd14df7b51298047ccab6b05a850574e3e321b622ebb5b63577843f",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -170,6 +179,7 @@
           "name": "JWT_SECRET"
         },
         "call_key": "sha256:7e7d93f5fe6570127eb807aac159aa19d4ae454b51eb8aa05898befbf55a6083",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -184,6 +194,7 @@
           "name": "EXAMPLE_CRASH_ROUTES"
         },
         "call_key": "sha256:80135da47d8a5997dcf763d65bda67d6c48c29cea554f49cf131cfb35abaab18",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -197,6 +208,7 @@
           "sql": "CONNECT"
         },
         "call_key": "sha256:2a427bdf94ba938659016d9c280500e9e6b3593b7b3cf8d3b9b4c368f2384206",
+        "end": "result",
         "kind": "database",
         "result": {
           "ok": {
@@ -212,6 +224,7 @@
           "sql": "\nCREATE TABLE IF NOT EXISTS users (\n  id BIGSERIAL PRIMARY KEY,\n  email TEXT NOT NULL UNIQUE,\n  password_hash TEXT NOT NULL,\n  created_at TIMESTAMPTZ NOT NULL\n);\nCREATE TABLE IF NOT EXISTS todos (\n  id BIGSERIAL PRIMARY KEY,\n  user_id BIGINT NOT NULL REFERENCES users(id),\n  title TEXT NOT NULL,\n  done BOOLEAN NOT NULL DEFAULT FALSE,\n  archived BOOLEAN NOT NULL DEFAULT FALSE,\n  created_at TIMESTAMPTZ NOT NULL\n);\nCREATE TABLE IF NOT EXISTS attachments (\n  id BIGSERIAL PRIMARY KEY,\n  todo_id BIGINT NOT NULL REFERENCES todos(id),\n  object_key TEXT NOT NULL,\n  content_type TEXT,\n  size BIGINT NOT NULL\n);\nCREATE TABLE IF NOT EXISTS coupons (\n  code TEXT PRIMARY KEY,\n  discount INTEGER\n);\nINSERT INTO coupons (code, discount)\nVALUES ('SAVE10', 10), ('SAVE20', 20), ('LEGACY', NULL), ('SPRING', NULL)\nON CONFLICT (code) DO NOTHING;\nCREATE TABLE IF NOT EXISTS items (\n  id BIGSERIAL PRIMARY KEY,\n  name TEXT NOT NULL,\n  stock INTEGER NOT NULL\n);\nINSERT INTO items (id, name, stock)\nSELECT n, 'item ' || n, 1 FROM generate_series(1, 20) AS n\nON CONFLICT (id) DO NOTHING;\n"
         },
         "call_key": "sha256:01dcef9d1bb6bf8a0d259299bdeb69d1b2688c47b46a4bce6bbc55d2ec82896c",
+        "end": "result",
         "kind": "database",
         "result": {
           "ok": {
@@ -230,6 +243,7 @@
           "command": "CONNECT"
         },
         "call_key": "sha256:c417eb862018597ffd48cd132baf14bc3308db5f47346c6eb78fc4064383e2f1",
+        "end": "result",
         "kind": "cache",
         "result": {
           "ok": "connected"
@@ -243,6 +257,7 @@
           "command": "CONNECT"
         },
         "call_key": "sha256:c417eb862018597ffd48cd132baf14bc3308db5f47346c6eb78fc4064383e2f1",
+        "end": "result",
         "kind": "cache",
         "result": {
           "ok": "connected"
@@ -255,6 +270,7 @@
           "source": "wall"
         },
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+        "end": "result",
         "kind": "clock",
         "result": {
           "ok": 1796567314839164000
@@ -285,6 +301,7 @@
           "url": "http://minio.reproit.localhost/attachments"
         },
         "call_key": "sha256:8405b466615ed356b74c977b6ebc24e7daebd12044e13a6fd8a5b0ef2e32566e",
+        "end": "result",
         "kind": "http",
         "result": {
           "ok": {
@@ -393,6 +410,7 @@
           "op": "jwt_verify"
         },
         "call_key": "sha256:7133e4c4508afdf0e5a60155f31e57e934b71d53b5587427cff99f1ecd71041e",
+        "end": "result",
         "kind": "crypto",
         "result": {
           "ok": {
@@ -411,6 +429,7 @@
           "source": "wall"
         },
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+        "end": "result",
         "kind": "clock",
         "result": {
           "ok": 1796567316314420000
@@ -426,6 +445,7 @@
           "command": "GET"
         },
         "call_key": "sha256:93fd9d74beffcd2887eb94dc1b692c551b72c9dfce161db8d468c2f81cb265e7",
+        "end": "result",
         "kind": "cache",
         "result": {
           "ok": "8"
@@ -441,6 +461,7 @@
           "sql": "SELECT id, title, done, created_at FROM todos WHERE user_id = $1 AND archived = FALSE ORDER BY id"
         },
         "call_key": "sha256:16bfa55763ba9d0c0f75d86853d596d1b312d1b81940865368e89c07472ef65e",
+        "end": "result",
         "kind": "database",
         "result": {
           "ok": {

@@ -30,11 +30,11 @@ fn capture(edit: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Vec<u8> {
     serde_json::to_vec_pretty(&value).unwrap()
 }
 
-/// Format 2, with a field and a label that this build does not know.
+/// Format 3, with a field and a label that this build does not know.
 fn newer(capture: &mut serde_json::Map<String, Value>) {
-    capture.insert("format".into(), json!(2));
-    capture.insert("a_field_of_format_2".into(), json!({"x": 1}));
-    capture.insert("label".into(), json!("a label of format 2"));
+    capture.insert("format".into(), json!(3));
+    capture.insert("a_field_of_format_3".into(), json!({"x": 1}));
+    capture.insert("label".into(), json!("a label of format 3"));
 }
 
 static KEYS: std::sync::LazyLock<(String, String)> =
@@ -81,8 +81,8 @@ fn error(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).unwrap()
 }
 
-const UPGRADE: &str = "error: capture f-1796411025681-216052da79 has format 2, but this \
-                       reproit reads format 1 and older. Upgrade the reproit CLI.\n";
+const UPGRADE: &str = "error: capture f-1796411025681-216052da79 has format 3, but this \
+                       reproit reads format 2. Upgrade the reproit CLI.\n";
 
 #[test]
 fn a_newer_kept_check_gives_the_upgrade_error() {

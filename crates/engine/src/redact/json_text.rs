@@ -462,7 +462,7 @@ mod tests {
         let input = http_input("GET", "/mugs/1", Value::Null);
         let redacted = redactor(&["$.name"]).redact(capture_with(input, effects, Value::Null));
 
-        let mask = &redacted.target.effects[1].result["ok"]["rows"][0]["name"];
+        let mask = &redacted.target.effects[1].result()["ok"]["rows"][0]["name"];
         let mask = mask.as_str().unwrap();
         assert!(mask.starts_with("redacted-"), "{mask}");
         // JSON.stringify of the masked row, in its column order.
@@ -475,7 +475,7 @@ mod tests {
         };
         assert_eq!(set_text(&redacted, 2), node);
         assert_eq!(serde_json::to_string(&rust).unwrap(), node);
-        assert_eq!(redacted.target.effects[3].result, json!({"ok": node}));
+        assert_eq!(*redacted.target.effects[3].result(), json!({"ok": node}));
         assert!(!encoded(&redacted).contains("Mug"));
     }
 
@@ -499,7 +499,7 @@ mod tests {
         ];
         let capture = capture_with(http_input("GET", "/x", Value::Null), effects, Value::Null);
         let redacted = redactor(&["$.name", "$.price"]).redact(capture);
-        let row = &redacted.target.effects[0].result["ok"]["rows"][0];
+        let row = &redacted.target.effects[0].result()["ok"]["rows"][0];
         let (name, price) = (&row["name"], &row["price"]);
         let expected =
             format!("{{ \"b\" : \"\\u0063af\",\n  \"name\" : {name}, \"price\": {price} }}");

@@ -21,15 +21,7 @@ pub struct Matcher {
     /// Seeded replay: drivers read the clock a different number of times, so
     /// an extra clock read repeats the latest recorded value in the operation.
     pub seeded: bool,
-    /// The target of a crash capture, and the time to the crash that its new
-    /// timers have not spent yet: at first the longest wait of a pending call.
-    pending: Option<(OperationId, u64)>,
-    /// The target of a crash capture, and the latest recorded value of each
-    /// clock. A fix runs past the crash, where nothing was recorded, so a
-    /// new clock read there repeats the latest value (decision 255).
-    crash_clocks: Option<(OperationId, Vec<(Call, Value)>)>,
-    /// The crash target and the call where its recording ended (decision 266).
-    pub ended: Option<(OperationId, String)>,
+    crash: Option<CrashTarget>,
     /// New startup reads that took a stand-in, seeded by the capture ID (decision 260).
     pub startup_new: u32,
     seed: String,
@@ -40,13 +32,30 @@ struct Slot {
     used: bool,
 }
 
+/// The target of a crash capture. A fix runs past the crash, where nothing
+/// was recorded, so a new clock read there repeats the latest recorded
+/// value of the clock (decision 255).
+struct CrashTarget {
+    id: OperationId,
+    clocks: Vec<(Call, Value)>,
+    point: CrashPoint,
+}
+
+/// Where the recording of a crash target ends (decision 279).
+enum CrashPoint {
+    /// At a call with no end. New timers spend the time left (decision 240).
+    Waits { left_ms: u64 },
+    /// After the last effect, at the first call replay cannot serve (266).
+    After { reached: Option<String> },
+}
+
 impl Matcher {
     pub fn new(capture: &Capture) -> Matcher {
         let slots = |operation: &Operation| {
             // Answered rows are seed state for seeded replay, not a result:
             // strict replay of that read diverges and goes to seeded replay.
             let state = |e: &Effect| e.call.statement().is_some();
-            let effects = (operation.effects.iter()).filter(|e| !(e.answered && state(e)));
+            let effects = (operation.effects.iter()).filter(|e| !(e.is_answer() && state(e)));
             let slot = |effect: &Effect| Slot {
                 effect: effect.clone(),
                 used: false,
@@ -60,15 +69,19 @@ impl Matcher {
         let effects = capture.operations().flat_map(|op| &op.effects);
         for effect in effects.filter(|e| e.kind() == EffectKind::Clock) {
             clocks.retain(|(call, _)| *call != effect.call);
-            clocks.push((effect.call.clone(), effect.result.clone()));
+            clocks.push((effect.call.clone(), effect.result().clone()));
         }
+        let point = match capture.pending_wait_ms() {
+            Some(left_ms) => CrashPoint::Waits { left_ms },
+            None => CrashPoint::After { reached: None },
+        };
+        let id = capture.target.id.clone();
         Matcher {
             operations,
             names,
             seeded: false,
-            pending: (capture.pending_wait_ms()).map(|ms| (capture.target.id.clone(), ms)),
-            crash_clocks: (capture.crash.is_some()).then(|| (capture.target.id.clone(), clocks)),
-            ended: None,
+            crash: (capture.crash.is_some() || matches!(point, CrashPoint::Waits { .. }))
+                .then_some(CrashTarget { id, clocks, point }),
             startup_new: 0,
             seed: capture.id.to_string(),
         }
@@ -91,7 +104,8 @@ impl Matcher {
             format!("{summary} in operation {operation}, which the capture does not contain")
         })?;
         let (kind, key) = (call.kind(), call.key());
-        let crash_target = (self.crash_clocks.as_ref()).is_some_and(|(id, _)| id == operation);
+        let crash = self.crash.as_mut().filter(|c| c.id == *operation);
+        let crash_target = crash.is_some();
         let startup = operation.as_str() == OperationId::STARTUP;
         // A timer's key is its kind only, so it also needs the same delay: a
         // driver's idle timer (pg's pool) must not take the app's timer. A new
@@ -99,11 +113,15 @@ impl Matcher {
         let own = startup && matches!(kind, EffectKind::Random | EffectKind::Clock);
         let exact = kind == EffectKind::Timer || own;
         let same = |s: &Slot| !exact || s.effect.call == *call;
-        let ends = crash_target && self.pending.is_none();
-        let past = ends && slots.iter().all(|s| s.used || s.effect.answered);
+        let ends = matches!(
+            crash.as_deref().map(|c| &c.point),
+            Some(CrashPoint::After { .. })
+        );
+        let answer = |s: &Slot| s.effect.is_answer();
+        let past = ends && slots.iter().all(|s| s.used || answer(s));
         let free = |s: &&mut Slot| {
             let keyed = s.effect.call_key == key || masked_match(&s.effect, call);
-            !s.used && s.effect.kind() == kind && keyed && same(s) && !(past && s.effect.answered)
+            !s.used && s.effect.kind() == kind && keyed && same(s) && !(past && answer(s))
         };
         match slots.iter_mut().find(free) {
             // Recorded order decides a random draw, so the next recording
@@ -115,9 +133,9 @@ impl Matcher {
             }
             Some(slot) => {
                 slot.used = true;
-                // A call pending at the crash never answers (decision 240).
-                let pending = slot.effect.pending_ms.map(|_| json!({"pending": true}));
-                let result = pending.unwrap_or_else(|| slot.effect.result.clone());
+                // A call with no end never answers (decision 240).
+                let missing = slot.effect.waited_ms().map(|_| json!({"pending": true}));
+                let result = missing.unwrap_or_else(|| slot.effect.result().clone());
                 Ok((slot.effect.seq, result))
             }
             // A timer is recorded when it fires. A timer with no recording was
@@ -126,11 +144,12 @@ impl Matcher {
             None if kind == EffectKind::Timer => {
                 // Each one spends its delay of the time to the crash, so a
                 // retry loop in a fix ends.
-                let result = match (call, &mut self.pending) {
-                    (Call::Timer { delay_ms }, Some((id, left)))
-                        if id == operation && delay_ms < left =>
+                let point = crash.map(|c| &mut c.point);
+                let result = match (call, point) {
+                    (Call::Timer { delay_ms }, Some(CrashPoint::Waits { left_ms }))
+                        if delay_ms < left_ms =>
                     {
-                        *left -= (*delay_ms).max(1);
+                        *left_ms -= (*delay_ms).max(1);
                         json!({ "ok": { "fired": true, "elapsed": true } })
                     }
                     _ => json!({ "ok": { "fired": false } }),
@@ -147,10 +166,9 @@ impl Matcher {
             None if kind == EffectKind::Clock && (self.seeded || crash_target || startup) => {
                 let same = slots.iter().filter(|s| s.effect.call == *call);
                 let latest = same.clone().rfind(|s| s.used).or(same.clone().next());
-                let crash = self.crash_clocks.iter().filter(|_| crash_target);
-                let mut clocks = crash.flat_map(|(_, clocks)| clocks);
+                let mut clocks = crash.as_deref().into_iter().flat_map(|c| &c.clocks);
                 let in_capture = || clocks.find_map(|(c, value)| (c == call).then_some(value));
-                let latest = latest.map(|s| &s.effect.result).or_else(in_capture);
+                let latest = latest.map(|s| s.effect.result()).or_else(in_capture);
                 let latest = latest.ok_or_else(|| call.summary())?.clone();
                 self.startup_new += u32::from(startup);
                 Ok((u32::MAX, latest))
@@ -162,28 +180,39 @@ impl Matcher {
             None if kind == EffectKind::Env => {
                 let all = self.operations.values().flatten();
                 let mut reads = all.filter(|s| s.effect.kind() == kind && s.effect.call_key == key);
-                let first = reads.next().map(|s| &s.effect.result);
-                let agree = first.filter(|f| reads.all(|s| s.effect.result == **f));
+                let first = reads.next().map(|s| s.effect.result());
+                let agree = first.filter(|f| reads.all(|s| s.effect.result() == *f));
                 let value = agree.map(|v| (u32::MAX, v.clone()));
                 value.ok_or_else(|| call.summary())
             }
-            // Past the last recorded effect of a crash target with no pending
-            // call, a call that replay cannot serve, also with an answer, is
+            // Past the last recorded effect of a crash target with no call
+            // without an end, a call that replay cannot serve, also with an answer, is
             // the crash (decision 266). Seeded replay runs a seeded call.
             None => {
                 let seeds = !self.seeded && call.runs_seeded();
-                if ends && (self.ended.is_some() || (past && !seeds)) {
-                    (self.ended).get_or_insert_with(|| (operation.clone(), call.summary()));
+                if let Some(CrashPoint::After { reached }) = crash.map(|c| &mut c.point)
+                    && (reached.is_some() || (past && !seeds))
+                {
+                    reached.get_or_insert_with(|| call.summary());
                 }
                 Err(call.summary() + &nearest_difference(call, slots))
             }
         }
     }
 
+    /// The crash target and the call where its recording ended (decision 266).
+    pub fn ended(&self) -> Option<(&OperationId, &str)> {
+        let crash = self.crash.as_ref()?;
+        match &crash.point {
+            CrashPoint::After { reached } => Some((&crash.id, reached.as_deref()?)),
+            CrashPoint::Waits { .. } => None,
+        }
+    }
+
     /// Seeded replay ran a call live: in the crash target it uses its
     /// recording, so a later call can be past the end (decision 266).
     pub fn ran_live(&mut self, operation: &OperationId, call: &Call) {
-        let target = (self.crash_clocks.as_ref()).is_some_and(|(id, _)| id == operation);
+        let target = self.crash.as_ref().is_some_and(|c| c.id == *operation);
         let slots = self.operations.get_mut(operation).filter(|_| target);
         let key = call.key();
         let same = |s: &&mut Slot| s.effect.call_key == key || masked_match(&s.effect, call);
@@ -219,7 +248,7 @@ fn same_length(recorded: &Call, live: &Call) -> bool {
 pub fn first_left(capture: &Capture, calls: &[SeededCall]) -> Option<Divergence> {
     let mut matcher = Matcher::new(capture);
     let effects = capture.operations().flat_map(|op| &op.effects);
-    let answered = (effects.filter(|e| e.answered)).map(|e| e.call_key.as_str());
+    let answered = (effects.filter(|e| e.is_answer())).map(|e| e.call_key.as_str());
     let answered: HashSet<&str> = answered.collect();
     let mut driven = calls.iter().filter(|c| {
         c.operation_id != capture.startup.id
@@ -331,7 +360,7 @@ mod tests {
 
     use super::*;
     use crate::test_support::{capture_with, http_input};
-    use reproit_record::System;
+    use reproit_record::{End, System};
 
     fn query(id: i64) -> Call {
         Call::Database {
@@ -345,11 +374,15 @@ mod tests {
     /// diverges, so the check goes to seeded replay (decision 178).
     #[test]
     fn answered_rows_are_not_served_and_an_answered_response_is() {
-        let mut rows = Effect::new(0, query(3), json!({"ok": {"rows": [{"id": 3}]}}));
-        rows.answered = true;
+        let mut rows = Effect::new(0, query(3), Value::Null);
+        rows.end = End::Answer {
+            result: json!({"ok": {"rows": [{"id": 3}]}}),
+        };
         let env = Call::Env { name: "PAY".into() };
-        let mut value = Effect::new(1, env.clone(), json!({"ok": {"value": "x"}}));
-        value.answered = true;
+        let mut value = Effect::new(1, env.clone(), Value::Null);
+        value.end = End::Answer {
+            result: json!({"ok": {"value": "x"}}),
+        };
         let capture = capture_with(
             http_input("GET", "/", Value::Null),
             vec![rows, value],
@@ -864,7 +897,7 @@ mod tests {
     #[test]
     fn a_pending_call_never_answers_and_a_shorter_new_timer_fires() {
         let mut pending = Effect::new(0, query(3), Value::Null);
-        pending.pending_ms = Some(5_000);
+        pending.end = End::Missing { waited_ms: 5_000 };
         let capture = capture_with(
             http_input("GET", "/", Value::Null),
             vec![pending],
@@ -903,7 +936,7 @@ mod tests {
         let mut capture = capture_with(http_input("POST", "/", Value::Null), effects, Value::Null);
         let target = capture.target.id.clone();
         let (partner, insert) = (get("http://partner.test/ok"), query(2));
-        let ended = |matcher: &Matcher| matcher.ended.is_some();
+        let ended = |matcher: &Matcher| matcher.ended().is_some();
         // Not a crash: every new call diverges, and nothing ends.
         let mut matcher = Matcher::new(&capture);
         assert!(matcher.answer(&target, &query(1)).is_ok());
@@ -926,7 +959,7 @@ mod tests {
         // Past the end, a call that replay cannot serve is the crash.
         assert!(matcher.answer(&target, &partner).is_err());
         assert!(ended(&matcher));
-        let at = matcher.ended.as_ref().map(|(id, at)| (id, at.as_str()));
+        let at = matcher.ended();
         assert_eq!(at, Some((&target, "http GET http://partner.test/ok")));
         // Seeded replay runs the query live, which uses its recording.
         let mut matcher = Matcher::new(&capture);
@@ -938,8 +971,10 @@ mod tests {
         assert!(matcher.answer(&target, &partner).is_err());
         assert!(ended(&matcher));
         // An answer fills in a call before the end, never one past it.
-        let mut answered = Effect::new(1, partner.clone(), json!({"ok": {"status": 200}}));
-        answered.answered = true;
+        let mut answered = Effect::new(1, partner.clone(), Value::Null);
+        answered.end = End::Answer {
+            result: json!({"ok": {"status": 200}}),
+        };
         capture.target.effects.push(answered);
         let mut matcher = Matcher::new(&capture);
         assert!(matcher.answer(&target, &partner).is_ok());
@@ -948,9 +983,9 @@ mod tests {
         assert!(matcher.answer(&target, &query(1)).is_ok());
         assert!(matcher.answer(&target, &partner).is_err());
         assert!(ended(&matcher));
-        // A pending call marks the crash (decision 240), so nothing ends.
+        // A call with no end marks the crash (decision 240), so nothing ends.
         let mut pending = Effect::new(2, query(4), Value::Null);
-        pending.pending_ms = Some(500);
+        pending.end = End::Missing { waited_ms: 500 };
         capture.target.effects.push(pending);
         let mut matcher = Matcher::new(&capture);
         assert!(matcher.answer(&target, &query(1)).is_ok());

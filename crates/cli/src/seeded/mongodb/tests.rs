@@ -9,14 +9,14 @@ fn capture() -> Capture {
     let statement = json!({"collection": "items", "db": "shop", "op": "find"}).to_string();
     let reply = json!({"cursor": {"firstBatch": [{"_id": 1, "name": "mug", "$keys": ["_id", "name"]}],
         "id": {"$numberLong": "0"}, "ns": "shop.items"}, "ok": 1});
-    let find = json!({"seq": 0, "kind": "database", "call_key": "k",
+    let find = json!({"seq": 0, "kind": "database", "call_key": "k", "end": "result",
         "call": {"system": "mongodb", "sql": statement, "params": [{"find": "items", "filter": {}}]},
         "result": {"ok": {"reply": reply}}});
     let operation = |id: &str, kind: &str, effects: serde_json::Value| {
         json!({"id": id, "name": id, "parent": null, "kind": kind, "input": {},
             "effects": effects, "outcome": outcome})
     };
-    serde_json::from_value(json!({"format": 1, "id": "f-1", "label": "failure",
+    serde_json::from_value(json!({"format": 2, "id": "f-1", "label": "failure",
         "revision": "abcdef0", "runtime": "test", "sdk_version": "0", "request_id": null,
         "captured_at_ms": 0, "replayability": {"state": "complete"},
         "startup": operation("startup", "startup", json!([])), "prefix": [],

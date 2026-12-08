@@ -438,24 +438,27 @@ Operation
   effects: [Effect]             // in completion order
   outcome: Outcome
 
-Effect
-  seq, call, call_key, result
+Effect                          // a call: its start and its end
+  seq, call, call_key           // the start
+  end: result { result }        // production gave the result
+     | missing { waited_ms }    // the process ended while the call waited
+     | answer { result }        // filled by --answer, not recorded
   at_us                         // completion time, for seeded order
-  answered                      // filled by --answer, not recorded
 
 Outcome
   status, headers, body, handled, error: Option<ErrorIdentity>
 ```
 
 `format` is the capture format version. `reproit_record::FORMAT` is the
-format that a build writes and the newest that it reads. A reader reads each
-format from 1 to its own, so a later replay mode reads old captures and kept
-checks. It reads `format` before the rest of the schema. A capture of a newer
-format fails with an error that names both versions and tells the user to
-upgrade the CLI, also when it has fields that the reader does not know. A
-capture with no `format`, or with a value that is not a whole number from 1
-up, is invalid. A format change that old readers cannot read gets the next
-number (decision 223).
+format that a build writes and reads. Format 2 stores a call as a start and
+an end (decision 279). A build reads no other format. A capture of format 1
+fails with an error that tells the user to capture the bug again and keep
+it again. A reader reads `format` before the rest of the schema. A capture
+of a newer format fails with an error that names both versions and tells
+the user to upgrade the CLI, also when it has fields that the reader does
+not know. A capture with no `format`, or with a value that is not a whole
+number from 1 up, is invalid. A format change that old readers cannot read
+gets the next number (decision 223).
 
 ## Capture
 
@@ -550,11 +553,17 @@ code.
     because the driver reads a mask in it as a string. In a MongoDB command
     it gets masks, because replay only matches it.
   - These stay as they are: SQL text (code, and seeded replay runs it), an
-    environment value (its own rule), a binary body, the operation and
-    route name, and the error type, frame, function, and route (they group
-    bugs). An error text and the error result of a call keep their words,
-    but each value that default masking masked elsewhere is replaced in
-    them.
+    environment value (its own rule), a binary body, a route template, and
+    the error type, frame, and function (they group bugs). An error text
+    and the error result of a call keep their words, but each value that
+    default masking masked elsewhere is replaced in them.
+  - An operation name is code only as a route template. A request that no
+    route took (a 404, an Axum fallback, a middleware that answers before
+    routing) is named by its path, and an Express or Fastify crash capture
+    by its request line. Such a name, and the error route that copies it,
+    get the masks of the path (decision 277). In a template, a parameter
+    (`:id`, `{id}`, `*`) stays. The capture's `request_id` gets the mask
+    of its `x-request-id` header.
   - The random values of the capture stay raw, as replay needs them. So
     does a key or a path that the app made from one (`todos/7/<uuid>`):
     with the random values taken out, its parts between `/` and `:` are
@@ -942,8 +951,13 @@ systemd or Docker.
   process. It prints one line for each crash found:
   `reproit: an earlier process ended without a clean exit: <summary>`.
 - A call with a pending record and no effect record becomes an effect with
-  a null result and `pending_ms`: the time from its start to the last alive
-  time of the process. Such a capture is not `incomplete` (decision 240).
+  a `missing` end and `waited_ms`: the time from its start to the last
+  alive time of the process. Such a capture is not `incomplete` (decision 240).
+- A call that ends with no result (a cleared timer, a failed pool wait, a
+  call that the app dropped) gets a `settled` record. It ends the pending
+  record and adds no effect, as in a capture of the live process. An effect
+  record holds `at_us`, so a crash capture has the effect times of a live
+  capture (decision 283).
 - An effect record after the end record of its operation stays in that
   operation, as in a capture of the live process. Fastify and pino-http log
   a line after the response, and the line reads the clock (decision 255).
@@ -1180,10 +1194,9 @@ Environment variables:
    diverged. A call of an ended operation is never named as the place where
    seeded replay first left the recording (decision 264).
 8. A divergence in the prefix ends only that operation, in strict and in
-   seeded replay. Then only `still_fails`, `same`, and the kept outcome of a
-   kept fixed check stand. `fixed` stands when the same replay gave
-   `still_fails` first (see "Baselines"). Any other result becomes
-   `diverged`.
+   seeded replay. Then only `still_fails`, `same`, and `fixed` stand, and
+   any other result becomes `diverged`. The proof step then reads a
+   `fixed` (see "Baselines").
 9. A child operation is replayed with its parent when the capture holds it.
 10. The startup adds routes, middleware, and log lines, and frameworks read
     the clock and randomness for each (decision 260). In the startup, a clock
@@ -1303,11 +1316,13 @@ None needs privileges. If the sandbox cannot start, the command fails.
 - A crash target that runs past the operation timeout names why: the
   recorded limit that replay applied, which the app did not reach, or that
   no limit was recorded.
-- A call pending at the crash (decision 240) never answers. The CLI waits
-  the longest `pending_ms` of the target plus 1 s from the start of the
-  target. An app that still waits then ends as the recorded crash, so it
-  gives `still_fails`. An app that answers in time, for example with a new
-  timeout, is compared as usual. A new timer of the target fires when its
+- A call with a `missing` end (decision 240) never answers. The CLI waits
+  the longest `waited_ms` of the target plus 1 s from the start of the
+  target. An app that still waits then reached the crash, so it gives
+  `still_fails`. `fix` then names the next step: a fix bounds the wait (a
+  timeout on the call), and its `hint` is `reproit keep <id> --expect
+  <status>` with the flags of the run (decision 282). An app that answers in
+  time, for example with a new timeout, is compared as usual. A new timer of the target fires when its
   delay is under the time to the crash that its earlier new timers have not
   spent, so a timeout fires and a retry loop ends.
 - A hook ends a pending call with the client's own timeout and error, as
@@ -1322,9 +1337,13 @@ None needs privileges. If the sandbox cannot start, the command fails.
 - The recording of a crash target can end before the crash: the journal
   lost its tail, a call started less than one alive tick (100 ms) before
   the kill, or a memory pressure capture holds the request only up to the
-  report (decision 266). In a target with no pending call, after the last
-  recorded effect, the first call that replay cannot serve ends the replay
-  as the recorded crash. So the unchanged app gives `still_fails`.
+  report (decision 266). In a target with no `missing` end, after the last
+  recorded effect, the first call that replay cannot serve is the crash.
+  So the unchanged app gives `still_fails`.
+- Both are one end of replay, `AtCrash`: replay reached the point where the
+  recording of the crash target ends (decision 279). Its verdict is
+  `still_fails`, whatever kind of crash production had. `Exited` is only a
+  process that really ended in replay, with the kind it ended as.
   - A new call before that point still diverges, and an answer fills it
     in. An answer never fills in a call after that point.
   - Strict replay leaves a database or cache call after that point to
@@ -1339,6 +1358,19 @@ None needs privileges. If the sandbox cannot start, the command fails.
 |---|---|
 | Failure | `fixed`, `still_fails`, `different_failure`, `diverged`, `incomplete`, `unsupported`, `stale` |
 | Success | `same`, `changed`, `diverged`, `incomplete`, `unsupported`, `stale` |
+
+A check holds what replay must give, `expect` in the capture (decision
+281). Each verdict is a fixed function of the replay result and it:
+
+- `recorded` (the default): a success expects its `expected` outcome. A
+  failure expects any end but the recorded failure.
+- `kept`: the `expected` outcome that `keep` stored. It is the outcome of
+  a proven fix, or a failure that `--expect-failure` pinned.
+- `status`: the status that `keep --expect <status>` stated. The recorded
+  outcome is the bug, also for a success, such as a wrong 404. It gives
+  `still_fails`, the status gives `fixed`, another failure gives
+  `different_failure`, and another response gives `changed`. A `fixed`
+  needs a proof, as a failure does.
 
 `diverged` and `incomplete` always fail `check`, because they prove
 nothing. `unsupported` fails `check` only when `[check] block` lists it,
@@ -1355,19 +1387,22 @@ Windows) says nothing about the fix.
   replay has. Then masks compare exactly.
 - `keep` on a `changed` success accepts the new outcome. `keep` on a `fixed`
   failure stores the new outcome too, so a later wrong success is
-  `changed`.
+  `changed`. Both store `kept`.
 - `keep --expect-failure` on a `different_failure` that ends in a response
   stores that failure as expected (decision 269). The check pins it: replay
   gives `fixed` only while the outcome has the same status and the same
   error identity, or none. The recorded failure gives `still_fails` first,
   so a pin never passes the bug. Another failure is `different_failure`, a
   success is `changed`. The verdict reads `fixed (expected failure: status
-  503, recorded)`, and `check --json` has `expected_failure`. `keep` refuses
+  503, recorded)`, and `check --json` has `expected` (`failure: status
+  503`). `keep` refuses
   the flag for any other verdict, and before a `still_fails` proof of the
   same input. `fix` prints the command on a `different_failure` with that
   proof.
 - A success baseline records current behavior, not correct behavior. A
-  success that was always wrong needs an assertion.
+  success that was always wrong needs an assertion, or `keep --expect
+  <status>`: the verdict reads `still_fails (expected status 200,
+  recorded)` until the fix.
 - A check passes only when its failures stay `fixed` and its successes stay
   `same`.
 - A failure is `fixed` only after its replay still failed. See "Proof of a
@@ -1398,8 +1433,8 @@ of the same capture gave `still_fails` (decision 259, which joins decisions
   applies to each failure kind: a status, a panic or exception, an error
   log, and a crash.
 - **Ended prefix operations.** An ended operation can leave state that
-  decides the target, so a target that gives `fixed` makes the replay
-  `diverged`. It is `fixed` when a proof has the same input and the same
+  decides the target. So the proof step reads the `fixed` that `compare`
+  gave once, and never compares again (decision 280). It is `fixed` when a proof has the same input and the same
   replay: only the code changed between the two replays. The detail names
   the ended operations. Without that proof the result stays `diverged`, and
   the detail says to replay the capture on the code before the fix. Each
@@ -1644,7 +1679,9 @@ The printed `fix` and `keep` commands quote for a POSIX shell.
 - Refuses a success whose route, status, and call kinds match a kept
   success, and names that check.
 - `--expect-failure` keeps a proven `different_failure` response as the
-  expected outcome (see "Compare and verdicts").
+  expected outcome (see "Compare and verdicts"). `--expect <status>`
+  keeps the check with that status as expected, so the recorded outcome
+  is the bug (decision 281). The two flags do not go together.
 - Applies the rules in "Kept checks".
 
 ### Check

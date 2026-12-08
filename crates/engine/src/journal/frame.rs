@@ -34,7 +34,7 @@ impl Kind {
             b"begin" => Kind::Begin,
             b"input" => Kind::Input,
             // A pending call goes with its operation, as its result will.
-            b"effect" | b"pending" => Kind::Effect,
+            b"effect" | b"pending" | b"settled" => Kind::Effect,
             b"incomplete" => Kind::Incomplete,
             b"end" => Kind::End,
             b"fatal" => Kind::Fatal,

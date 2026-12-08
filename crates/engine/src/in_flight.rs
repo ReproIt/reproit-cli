@@ -41,11 +41,18 @@ impl Recorder {
         Some(ticket)
     }
 
-    /// The call of `ticket` has its result, or the app dropped it. The lock
-    /// orders it after a pending record that a tick writes at the same time.
-    pub fn settled(&self, ticket: u64) {
-        if let Ok(mut in_flight) = self.in_flight.lock() {
-            in_flight.remove(&ticket);
+    /// The call of `ticket` has its result (`answered`), or the app dropped
+    /// it. A dropped call whose pending record is written gets a settled
+    /// record, so a crash does not show it as waiting (decision 283). The
+    /// lock orders it after a pending record that a tick writes at the same time.
+    pub fn settled(&self, ticket: u64, answered: bool) {
+        let Ok(mut in_flight) = self.in_flight.lock() else {
+            return;
+        };
+        let started = in_flight.remove(&ticket).filter(|s| s.written && !answered);
+        if let (Some(started), Some(journal)) = (started, self.journal()) {
+            let json = journal::settled_json(&started.operation, &started.call);
+            self.write_effect(journal, json.as_deref(), &started.call);
         }
     }
 

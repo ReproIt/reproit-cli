@@ -433,7 +433,7 @@ mod tests {
         assert!(!text.contains(BCRYPT) && !text.contains(&digest(BCRYPT.as_bytes())));
         let mask = redactor.mask(BCRYPT);
         let effects = &redacted.target.effects;
-        assert_eq!(effects[0].result["ok"]["output"], json!(mask));
+        assert_eq!(effects[0].result()["ok"]["output"], json!(mask));
         assert_eq!(
             effects[1].call,
             Call::Database {

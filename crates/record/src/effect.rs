@@ -408,26 +408,33 @@ impl Call {
     }
 }
 
-/// One recorded effect. The stored form flattens the call into it.
+/// One recorded call: its start (`call`) and its end. The stored form
+/// flattens both into it (decision 279).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Effect {
     pub seq: u32,
     #[serde(flatten)]
     pub call: Call,
     pub call_key: String,
-    pub result: Value,
+    #[serde(flatten)]
+    pub end: End,
     /// When the call finished, on the clock of `Span`. Seeded replay runs the
     /// database and cache calls of overlapping operations in this order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at_us: Option<u64>,
-    /// A developer wrote this result with `reproit port --answer`. The app
-    /// never made the call in production, so a verdict names it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub answered: bool,
-    /// The call had no result when the process ended, this many ms after it
-    /// started. Its result is null, and replay never answers it (decision 240).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending_ms: Option<u64>,
+}
+
+/// How a call ended (decision 279).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "end", rename_all = "snake_case")]
+pub enum End {
+    /// Production gave this result.
+    Result { result: Value },
+    /// No end: the process ended `waited_ms` after the call started, and
+    /// replay never answers the call (decision 240).
+    Missing { waited_ms: u64 },
+    /// A developer gave this result with `--answer`. A verdict names it.
+    Answer { result: Value },
 }
 
 impl Effect {
@@ -440,19 +447,60 @@ impl Effect {
     /// Record mode keeps every operation in memory but captures few, so it
     /// computes keys later, only for captured operations.
     pub fn unkeyed(seq: u32, call: Call, result: Value) -> Effect {
+        let (call_key, at_us, end) = (String::new(), None, End::Result { result });
         Effect {
             seq,
             call,
-            call_key: String::new(),
-            result,
-            at_us: None,
-            answered: false,
-            pending_ms: None,
+            call_key,
+            end,
+            at_us,
         }
     }
 
     pub fn kind(&self) -> EffectKind {
         self.call.kind()
+    }
+
+    /// The result of the end, or null for a call with no end.
+    pub fn result(&self) -> &Value {
+        match &self.end {
+            End::Result { result } | End::Answer { result } => result,
+            End::Missing { .. } => &Value::Null,
+        }
+    }
+
+    /// Runs `change` on the call and its result. A missing end gives a null.
+    pub fn parts_mut<T>(&mut self, change: impl FnOnce(&mut Call, &mut Value) -> T) -> T {
+        let mut none = Value::Null;
+        let result = match &mut self.end {
+            End::Result { result } | End::Answer { result } => result,
+            End::Missing { .. } => &mut none,
+        };
+        change(&mut self.call, result)
+    }
+
+    /// The time from the start of a call with no end to the crash.
+    pub fn waited_ms(&self) -> Option<u64> {
+        match self.end {
+            End::Missing { waited_ms } => Some(waited_ms),
+            _ => None,
+        }
+    }
+
+    pub fn is_answer(&self) -> bool {
+        matches!(self.end, End::Answer { .. })
+    }
+
+    /// This effect, with its result given by a developer, not production.
+    #[must_use]
+    pub fn into_answer(self) -> Effect {
+        let End::Result { result } = self.end else {
+            return self;
+        };
+        Effect {
+            end: End::Answer { result },
+            ..self
+        }
     }
 }
 

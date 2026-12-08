@@ -184,7 +184,7 @@ impl Redactor {
             let outcome = &mut operation.outcome;
             self.mask_parts(&mut outcome.headers, &mut outcome.body, &mut secrets);
             for effect in &mut operation.effects {
-                self.mask_effect(&mut effect.call, &mut effect.result, &mut secrets);
+                effect.parts_mut(|call, result| self.mask_effect(call, result, &mut secrets));
             }
         }
         let expected = &mut capture.expected;
@@ -659,7 +659,7 @@ pub fn random_forms(capture: &Capture) -> BTreeSet<String> {
     let mut forms = BTreeSet::new();
     let effects = capture.operations().flat_map(|op| &op.effects);
     let randoms = effects.filter(|e| matches!(e.call, Call::Random { .. }));
-    for text in randoms.filter_map(|e| e.result.get("ok").and_then(Value::as_str)) {
+    for text in randoms.filter_map(|e| e.result().get("ok").and_then(Value::as_str)) {
         let bytes = hex::decode(text).ok().filter(|bytes| bytes.len() == 16);
         forms.extend(bytes.map(|bytes| uuid_form(&bytes)));
         forms.insert(text.to_owned());

@@ -93,6 +93,15 @@ async fn wrong() -> (StatusCode, &'static str) {
     (StatusCode::OK, "paid")
 }
 
+/// Trial 30c: a query bug answers 404 for a customer that exists. The fix
+/// in `found` answers 200.
+async fn lookup() -> StatusCode {
+    if Path::new("found").exists() {
+        return StatusCode::OK;
+    }
+    StatusCode::NOT_FOUND
+}
+
 #[test]
 #[ignore = "the app process of the fixed proof tests"]
 fn app() {
@@ -118,6 +127,7 @@ fn app() {
             .route("/panic", post(|| fails("panic")))
             .route("/logged", post(|| fails("logged")))
             .route("/wrong", post(wrong))
+            .route("/lookup", post(lookup))
             .layer(tower_http::catch_panic::CatchPanicLayer::new())
             .layer(reproit::Layer::new());
         if Path::new("fixed").exists() {
@@ -197,9 +207,10 @@ fn recorded(posts: &[(&str, &str)]) -> (tempfile::TempDir, Vec<String>) {
     }
     let deadline = Instant::now() + DEADLINE;
     let ids = loop {
-        let failures: Vec<Capture> = (captures(dir).into_iter())
-            .filter(|c| c.label == Label::Failure)
-            .collect();
+        // A failure, or for a route with no failure (trial 30c) a success.
+        let all = captures(dir);
+        let failure = |c: &&Capture| c.label == Label::Failure;
+        let failures: Vec<&Capture> = all.iter().filter(failure).chain(&all).collect();
         let id = |(path, _): &(&str, &str)| {
             let route = format!("POST {path}");
             let found = failures.iter().find(|c| c.target.name == route);
@@ -346,7 +357,7 @@ fn an_error_log_fixed_to_a_503_is_kept_as_an_expected_failure() {
     assert!(checked.status.success(), "{}", text(&checked));
     let results: Value = serde_json::from_slice(&checked.stdout).unwrap();
     assert_eq!(results[0]["verdict"], "fixed", "{results}");
-    assert_eq!(results[0]["expected_failure"], "status 503", "{results}");
+    assert_eq!(results[0]["expected"], "failure: status 503", "{results}");
     std::fs::remove_file(&fixed).unwrap();
     let checked = reproit(dir, &["check"]);
     assert_eq!(checked.status.code(), Some(1), "{}", text(&checked));
@@ -355,6 +366,29 @@ fn an_error_log_fixed_to_a_503_is_kept_as_an_expected_failure() {
         "{}",
         text(&checked)
     );
+}
+
+/// Trial 30c (decision 281): a wrong 404 was a success, so `keep` held it as
+/// `same`. With `keep --expect 200` the 404 is the bug: the check fails until
+/// the fix gives 200.
+#[test]
+fn a_wrong_404_kept_with_an_expected_status_fails_until_the_fix() {
+    let (project, ids) = recorded(&[("/lookup", "{}")]);
+    let (dir, id) = (project.path(), ids[0].as_str());
+    let refused = reproit(dir, &["keep", id, "--expect", "600"]);
+    assert_eq!(refused.status.code(), Some(2), "{}", text(&refused));
+    let kept = reproit(dir, &["keep", id, "--expect", "200"]);
+    assert!(kept.status.success(), "{}", text(&kept));
+    let still = "still_fails (expected status 200, recorded)";
+    assert!(text(&kept).contains(still), "{}", text(&kept));
+    let checked = reproit(dir, &["check"]);
+    assert_eq!(checked.status.code(), Some(1), "{}", text(&checked));
+    std::fs::write(dir.join("found"), "").unwrap();
+    let checked = reproit(dir, &["--json", "check"]);
+    assert!(checked.status.success(), "{}", text(&checked));
+    let results: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(results[0]["verdict"], "fixed", "{results}");
+    assert_eq!(results[0]["expected"], "status 200", "{results}");
 }
 
 /// For each failure kind: an unrelated change with an answer still fails,

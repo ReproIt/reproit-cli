@@ -218,7 +218,7 @@ function pollJournal(): void {
 function journalFinished(op: Finished): void {
   journal({ t: "begin", id: op.id, name: op.name, parent: op.parent, input: op.input, at_us: op.span.start_us });
   for (const effect of op.effects as (Call & { result: unknown })[]) {
-    journal({ t: "effect", id: op.id, call: { kind: effect.kind, call: effect.call }, result: journaled(effect.result) });
+    journal({ t: "effect", id: op.id, call: { kind: effect.kind, call: effect.call }, result: journaled(effect.result), at_us: effect.at_us });
   }
   journal({ t: "end", id: op.id, status: op.outcome.status, error: op.outcome.error, at_us: op.span.end_us });
 }
@@ -374,7 +374,7 @@ export function waitForPool<T>(builder: () => (() => Call) | null, run: () => T)
 }
 
 /** The arguments of a pool's client wait. Inside `waitForPool`, its callback
- * ends the pending record with the pool's error, or hands the record to the
+ * settles the pending record on the pool's error, or hands the record to the
  * statement that the callback runs. */
 export function poolCallback(args: unknown[]): unknown[] {
   const statement = poolStatement;
@@ -383,10 +383,10 @@ export function poolCallback(args: unknown[]): unknown[] {
   return args.map((arg) => {
     if (typeof arg !== "function") return arg;
     return (error: unknown, ...rest: unknown[]): unknown => {
-      // Only the journal gets the error: a capture of a finished operation is unchanged.
+      // The statement never ran, so neither the journal nor a capture holds an effect (decision 283).
       if (!error) handed = statement;
       else if (statement.started && settled(statement.started)) {
-        journal({ t: "effect", id: statement.context.id, call: callOf(statement.started), result: { error: errorJson(error) } });
+        journal({ t: "settled", id: statement.context.id, call: callOf(statement.started) });
       }
       try {
         return (arg as (...a: unknown[]) => unknown)(error, ...rest);
@@ -397,12 +397,12 @@ export function poolCallback(args: unknown[]): unknown[] {
   });
 }
 
-/** Ends the pending record of a timer cleared before it fired. A cleared
- * timer was not waiting at a crash (decision 240). Only the journal gets the
- * record: a capture of a finished operation keeps no cleared timer. */
+/** Settles the pending record of a timer cleared before it fired. A cleared
+ * timer was not waiting at a crash (decision 240), and neither the journal
+ * nor a capture holds an effect for it (decision 283). */
 export function journalCleared(started: Started | undefined): void {
   if (!started || !settled(started)) return;
-  journal({ t: "effect", id: started.context.id, call: callOf(started), result: { ok: { fired: false } } });
+  journal({ t: "settled", id: started.context.id, call: callOf(started) });
 }
 
 /** Record mode: adds one finished call to its operation. */
@@ -412,8 +412,9 @@ export function recordEffect(context: OpContext, call: Call, result: unknown, st
     markIncomplete(context, `more than ${EFFECTS_PER_OPERATION} effects`);
     return;
   }
-  context.effects.push({ kind: call.kind, call: call.call, result, at_us: nowUs() });
-  journal({ t: "effect", id: context.id, call, result: journaled(result) });
+  const at_us = nowUs();
+  context.effects.push({ kind: call.kind, call: call.call, result, at_us });
+  journal({ t: "effect", id: context.id, call, result: journaled(result), at_us });
 }
 
 /** A result as the journal stores it: a lazy one is encoded now. */

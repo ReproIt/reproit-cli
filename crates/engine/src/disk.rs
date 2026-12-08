@@ -151,7 +151,7 @@ impl Recorder {
             unsampled: false,
         });
         for effect in &op.effects {
-            let json = journal::effect_json(id, &effect.call, &effect.result);
+            let json = journal::effect_json(id, &effect.call, effect.result(), effect.at_us);
             self.write_effect(journal, json.as_deref(), &effect.call);
         }
         write(Record::End {

@@ -447,7 +447,7 @@ fn statements(capture: &Capture) -> Vec<String> {
         let Call::Database { sql, .. } = &effect.call else {
             return None;
         };
-        let failed = if effect.result.get("error").is_some() {
+        let failed = if effect.result().get("error").is_some() {
             "!"
         } else {
             ""

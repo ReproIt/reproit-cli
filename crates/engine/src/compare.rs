@@ -5,7 +5,9 @@
 
 use reproit_record::config::IgnoreRule;
 use reproit_record::effect::is_secret_header;
-use reproit_record::{Body, Capture, Crash, CrashKind, Label, Outcome, Replayability, Verdict};
+use reproit_record::{
+    Body, Capture, Crash, CrashKind, Expect, Label, Outcome, Replayability, Verdict,
+};
 use serde::Serialize;
 use serde_json::Value;
 use std::cell::Cell;
@@ -38,6 +40,9 @@ pub enum ReplayEnd {
     },
     /// The app process ended during the target, as `kind`.
     Exited { kind: CrashKind, detail: String },
+    /// Replay of a crash target reached the point where its recording ends:
+    /// the crash of production (decision 279).
+    AtCrash(String),
     /// A call had no recording.
     Diverged(Divergence),
     /// The app stopped or timed out before it gave an outcome.
@@ -105,7 +110,7 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
         ReplayEnd::AfterPrefixDivergence { prefix, end } => {
             let reasons: Vec<&str> = prefix.iter().map(|d| d.reason.as_str()).collect();
             let comparison = compare(capture, end, ignore);
-            return after_prefix_divergence(capture, comparison, &reasons.join("\n"));
+            return after_prefix_divergence(comparison, &reasons.join("\n"));
         }
         ReplayEnd::Diverged(divergence) => {
             return Comparison::new(Verdict::Diverged, &divergence.reason);
@@ -113,7 +118,13 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
         ReplayEnd::Exited { kind, detail } if capture.crash.is_some() => {
             return crash_verdict(capture.crash.as_ref(), kind, detail);
         }
-        ReplayEnd::Crashed(reason) | ReplayEnd::Exited { detail: reason, .. } => {
+        ReplayEnd::AtCrash(detail) if capture.crash.is_some() => {
+            let detail = format!("replay reached the crash: {detail}");
+            return Comparison::new(Verdict::StillFails, detail);
+        }
+        ReplayEnd::Crashed(reason)
+        | ReplayEnd::Exited { detail: reason, .. }
+        | ReplayEnd::AtCrash(reason) => {
             let verdict = match capture.label {
                 Label::Failure => Verdict::DifferentFailure,
                 Label::Success => Verdict::Changed,
@@ -132,9 +143,11 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
     if let Some(reason) = stale_reason(capture, actual, handled) {
         return Comparison::new(Verdict::Stale, reason);
     }
-    match capture.label {
-        Label::Failure => compare_failure(capture, actual, ignore),
-        Label::Success => match compared(&capture.expected, actual, ignore, masker(capture)) {
+    match (capture.label, capture.expect) {
+        (Label::Failure, _) | (_, Expect::Status { .. }) => {
+            compare_failure(capture, actual, ignore)
+        }
+        (Label::Success, _) => match compared(&capture.expected, actual, ignore, masker(capture)) {
             Ok(unread) => Comparison::new(Verdict::Same, same_detail("the same", unread)),
             Err(difference) => Comparison::new(Verdict::Changed, difference),
         },
@@ -142,28 +155,16 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
 }
 
 /// A prefix operation that diverged leaves state that can differ from the
-/// recording. Only the verdicts it cannot fake stand: the recorded failure,
-/// the recorded success, and the outcome that a kept fixed or pinned check
-/// holds. Any other verdict becomes `diverged`. The CLI turns `fixed` back
-/// when the same replay gave `still_fails` before the change (decision 254).
-fn after_prefix_divergence(capture: &Capture, comparison: Comparison, reason: &str) -> Comparison {
+/// recording. Only `still_fails`, `same`, and `fixed` can stand. Any other
+/// verdict becomes `diverged`. The proof step reads a `fixed` (decision 280).
+fn after_prefix_divergence(comparison: Comparison, reason: &str) -> Comparison {
     let note = format!("{PREFIX_NOTE}{reason}");
-    let kept = !capture.expected.is_failure() || pinned_failure(capture).is_some();
-    let stands = kept || comparison.verdict != Verdict::Fixed;
     match comparison.verdict {
-        Verdict::StillFails | Verdict::Same | Verdict::Fixed if stands => {
+        Verdict::StillFails | Verdict::Same | Verdict::Fixed => {
             Comparison::new(comparison.verdict, format!("{}\n{note}", comparison.detail))
         }
         Verdict::Diverged | Verdict::Stale | Verdict::Incomplete | Verdict::Unsupported => {
             comparison
-        }
-        Verdict::Fixed => {
-            let detail = format!(
-                "{note}\nthe target gave fixed, which that state can decide. Replay this \
-                 capture on the code before the fix: when it gives still_fails with the same \
-                 ended operations, the fix is proven"
-            );
-            Comparison::new(Verdict::Diverged, detail)
         }
         other => {
             let gave = other.as_str();
@@ -183,8 +184,6 @@ fn crash_verdict(crash: Option<&Crash>, kind: &CrashKind, detail: &str) -> Compa
     let killed = matches!(kind, CrashKind::Signal { name } if name == "SIGKILL");
     let same = match crash.map(|crash| &crash.kind) {
         Some(CrashKind::Unknown) => true,
-        // Replay ended as the recorded crash: a call was still pending.
-        Some(recorded) if recorded == kind => true,
         Some(CrashKind::OutOfMemory) => killed,
         other => other == Some(kind),
     };
@@ -202,42 +201,63 @@ fn out_of_memory(crash: Option<&Crash>, peak: Option<u64>) -> Option<String> {
     Some(detail)
 }
 
+/// The recorded outcome is the bug, so it gives `still_fails` first and no
+/// stated outcome makes it pass. Then `capture.expect` decides (decision 281).
 fn compare_failure(capture: &Capture, actual: &Outcome, ignore: &[IgnoreRule]) -> Comparison {
     let status = format!("status {}", actual.status);
-    let pinned = pinned_failure(capture);
-    if actual.is_failure() {
-        let same = same_failure(&capture.target.outcome, actual);
-        let detail = match &actual.error {
-            Some(e) => format!("{status}: {}", e.describe()),
-            None => status,
-        };
-        // The recorded failure comes first, so a pin never makes it pass.
-        let held = |p: &Outcome| !same && p.status == actual.status && same_failure(p, actual);
-        if pinned.is_some_and(held) {
+    let detail = match &actual.error {
+        Some(e) => format!("{status}: {}", e.describe()),
+        None => status,
+    };
+    if same_failure(&capture.target.outcome, actual) {
+        return Comparison::new(Verdict::StillFails, detail);
+    }
+    let expected = &capture.expected;
+    let verdict = match capture.expect {
+        Expect::Status { status } if actual.status == status => Verdict::Fixed,
+        Expect::Kept if expected.is_failure() && same_status_failure(expected, actual) => {
             return Comparison::new(Verdict::Fixed, format!("expected failure: {detail}"));
         }
-        return Comparison::new(failure_verdict(same), detail);
-    }
-    // A pinned check compares a success with its failure: `changed`.
-    if capture.expected.is_failure() && pinned.is_none() {
-        return Comparison::new(Verdict::Fixed, status);
-    }
-    match compared(&capture.expected, actual, ignore, masker(capture)) {
-        Ok(unread) => Comparison::new(
-            Verdict::Fixed,
-            same_detail("the kept fixed outcome", unread),
-        ),
-        Err(difference) => Comparison::new(Verdict::Changed, difference),
+        _ if actual.is_failure() => Verdict::DifferentFailure,
+        Expect::Recorded => Verdict::Fixed,
+        Expect::Status { .. } => Verdict::Changed,
+        Expect::Kept => {
+            return match compared(expected, actual, ignore, masker(capture)) {
+                Ok(unread) => Comparison::new(
+                    Verdict::Fixed,
+                    same_detail("the kept fixed outcome", unread),
+                ),
+                Err(difference) => Comparison::new(Verdict::Changed, difference),
+            };
+        }
+    };
+    Comparison::new(verdict, detail)
+}
+
+fn same_status_failure(before: &Outcome, after: &Outcome) -> bool {
+    before.status == after.status && same_failure(before, after)
+}
+
+/// The check passes on anything but its recorded failure, so a `fixed` needs a
+/// replay that gave `still_fails` first (decision 259).
+pub fn recorded_failure(capture: &Capture) -> bool {
+    match capture.expect {
+        Expect::Recorded => capture.label == Label::Failure,
+        Expect::Status { .. } => true,
+        Expect::Kept => false,
     }
 }
 
-/// The failure that `keep --expect-failure` pinned as expected: a failure
-/// other than the recorded one (decision 269).
-pub fn pinned_failure(capture: &Capture) -> Option<&Outcome> {
-    let (expected, recorded) = (&capture.expected, &capture.target.outcome);
-    let pins = capture.label == Label::Failure && expected.is_failure();
-    pins.then_some(expected)
-        .filter(|e| !same_failure(recorded, e))
+/// What the user stated that replay must give, as verdicts name it:
+/// `status 200`, or `failure: status 503` for a pinned failure.
+pub fn stated(capture: &Capture) -> Option<String> {
+    match capture.expect {
+        Expect::Status { status } => Some(format!("status {status}")),
+        Expect::Kept if capture.expected.is_failure() => {
+            Some(format!("failure: {}", failure_text(&capture.expected)))
+        }
+        _ => None,
+    }
 }
 
 /// The same bug: the same error identity, or with none, the same status.
@@ -506,6 +526,10 @@ mod tests {
         let plain = failure(500, Some("src/a.rs:1"));
         let ended = compare(&plain, &exited(signal("SIGSEGV")), &[]).verdict;
         assert_eq!(ended, Verdict::DifferentFailure);
+        // Replay reached the point where the recording ends (decision 279).
+        let at = ReplayEnd::AtCrash("the recording ends before x".into());
+        assert_eq!(compare(&segv, &at, &[]).verdict, Verdict::StillFails);
+        assert_eq!(compare(&plain, &at, &[]).verdict, Verdict::DifferentFailure);
     }
 
     #[test]
@@ -535,7 +559,7 @@ mod tests {
     #[test]
     fn kept_fixed_failure_is_a_positive_check() {
         let mut capture = failure(500, None);
-        capture.expected = outcome(200, json!({"open": 0}));
+        (capture.expected, capture.expect) = (outcome(200, json!({"open": 0})), Expect::Kept);
         assert_eq!(
             verdict(&capture, outcome(200, json!({"open": 0})), &[]),
             Verdict::Fixed
@@ -633,12 +657,9 @@ mod tests {
         assert_eq!(still.verdict, Verdict::StillFails);
         assert!(still.detail.contains("POST /orders"), "{}", still.detail);
         let fixed = compare(&failing, &after(replayed(outcome(200, json!({})))), &[]);
-        assert_eq!(fixed.verdict, Verdict::Diverged);
-        assert!(
-            fixed.detail.contains("the target gave fixed"),
-            "{}",
-            fixed.detail
-        );
+        // The proof step reads a `fixed` (decision 280).
+        assert_eq!(fixed.verdict, Verdict::Fixed);
+        assert!(fixed.detail.contains("POST /orders"), "{}", fixed.detail);
         let mut success = failure(200, None);
         success.label = Label::Success;
         success.expected = outcome(200, json!({"n": 1}));
@@ -662,17 +683,12 @@ mod tests {
         // A kept fixed check holds the outcome of the proven fix: the same
         // outcome stands as `same` does (decision 254). Another does not.
         let mut kept = failing.clone();
-        kept.expected = outcome(200, json!({"n": 1}));
+        (kept.expected, kept.expect) = (outcome(200, json!({"n": 1})), Expect::Kept);
         let held = compare(&kept, &after(replayed(outcome(200, json!({"n": 1})))), &[]);
         assert_eq!(held.verdict, Verdict::Fixed, "{}", held.detail);
         assert!(held.detail.contains("POST /orders"), "{}", held.detail);
         let other = compare(&kept, &after(replayed(outcome(200, json!({"n": 2})))), &[]);
         assert_eq!(other.verdict, Verdict::Diverged);
-        assert!(
-            fixed.detail.contains("on the code before the fix"),
-            "{}",
-            fixed.detail
-        );
     }
 
     /// Decision 269: a check kept with `--expect-failure` passes only while
@@ -682,9 +698,9 @@ mod tests {
     fn a_pinned_failure_is_fixed_only_while_it_holds() {
         let unavailable = Outcome::new(503, vec![], Body::Empty, None);
         let mut pinned = failure(500, Some("src/a.rs:1"));
-        assert_eq!(pinned_failure(&pinned), None);
-        pinned.expected = unavailable.clone();
-        assert_eq!(pinned_failure(&pinned), Some(&unavailable));
+        assert_eq!(stated(&pinned), None);
+        (pinned.expected, pinned.expect) = (unavailable.clone(), Expect::Kept);
+        assert_eq!(stated(&pinned).as_deref(), Some("failure: status 503"));
         assert_eq!(failure_text(&unavailable), "status 503");
         let mut named = unavailable.clone();
         named.error = recorded_error(&pinned, "http_503");
@@ -714,7 +730,7 @@ mod tests {
             Verdict::DifferentFailure
         );
         let mut crash = crashed(signal("SIGKILL"), None);
-        crash.expected = unavailable.clone();
+        (crash.expected, crash.expect) = (unavailable.clone(), Expect::Kept);
         let killed = ReplayEnd::Exited {
             kind: signal("SIGKILL"),
             detail: String::new(),
@@ -728,6 +744,26 @@ mod tests {
             end: Box::new(replayed(unavailable)),
         };
         assert_eq!(compare(&pinned, &after, &[]).verdict, Verdict::Fixed);
+    }
+
+    /// Decision 281 (trial 30c): a success that recorded a wrong 404 is kept
+    /// with `--expect 200`. The 404 is the bug, so it still fails, and only
+    /// the stated status is fixed. It needs a proof as a failure does.
+    #[test]
+    fn a_stated_status_fails_until_replay_gives_it() {
+        let mut wrong = failure(404, None);
+        wrong.label = Label::Success;
+        assert!(!recorded_failure(&wrong));
+        let recorded = wrong.target.outcome.clone();
+        assert_eq!(verdict(&wrong, recorded, &[]), Verdict::Same);
+        wrong.expect = Expect::Status { status: 200 };
+        assert!(recorded_failure(&wrong));
+        assert_eq!(stated(&wrong).as_deref(), Some("status 200"));
+        let gives = |status| verdict(&wrong, outcome(status, json!({})), &[]);
+        assert_eq!(gives(404), Verdict::StillFails);
+        assert_eq!(gives(200), Verdict::Fixed);
+        assert_eq!(gives(400), Verdict::Changed);
+        assert_eq!(gives(500), Verdict::DifferentFailure);
     }
 
     #[test]

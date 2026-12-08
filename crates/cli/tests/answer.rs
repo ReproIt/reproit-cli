@@ -380,7 +380,7 @@ fn an_unrecorded_call_fails_check_until_it_is_answered() {
     let kept = std::fs::read(dir.join(format!("reproit/kept/{id}.json"))).unwrap();
     let kept = decode_capture(&kept).unwrap();
     let answered: Vec<_> = (kept.target.effects.iter())
-        .filter(|e| e.answered)
+        .filter(|e| e.is_answer())
         .collect();
     assert_eq!(answered.len(), 1);
     assert_eq!(answered[0].call_key, call_key);
@@ -587,7 +587,7 @@ fn a_port_gives_random_values_fresh_bytes() {
     let recorded = captures(dir).into_iter().find(|c| c.id.as_str() == id);
     let random = recorded.unwrap().target.effects.into_iter().find_map(|e| {
         let random = e.kind().as_str() == "random";
-        random.then(|| e.result["ok"].as_str().unwrap().to_owned())
+        random.then(|| e.result()["ok"].as_str().unwrap().to_owned())
     });
     let old_hex = random.expect("a random call in the capture");
     let old_uuid = uuid_of(&old_hex);
@@ -610,7 +610,7 @@ fn a_port_gives_random_values_fresh_bytes() {
     let kept = decode_capture(kept.as_bytes()).unwrap();
     let new_hex = kept.target.effects.iter().find_map(|e| {
         let random = e.kind().as_str() == "random";
-        random.then(|| e.result["ok"].as_str().unwrap().to_owned())
+        random.then(|| e.result()["ok"].as_str().unwrap().to_owned())
     });
     let new_uuid = uuid_of(&new_hex.unwrap());
     // The new expected outcome is the fixed response, with the new secret.

@@ -128,14 +128,14 @@ impl Recorded {
         let system = recorded.system;
         // Each seed part takes the calls of its own system.
         for effect in operations.iter().flat_map(|operation| &operation.effects) {
-            let ok = effect.result.get("ok");
+            let ok = effect.result().get("ok");
             match (sql_of(&effect.call, system), effect.call.statement(), ok) {
-                (Some(_), _, Some(ok)) if effect.answered => {
+                (Some(_), _, Some(ok)) if effect.is_answer() => {
                     let rows = recorded.answered.entry(effect.call.key()).or_default();
                     rows.extend(result_rows(ok));
                 }
                 (Some((sql, params)), _, Some(_)) => {
-                    let ok = ok_of(&effect.call, &effect.result);
+                    let ok = ok_of(&effect.call, effect.result());
                     recorded.database(&effect.call, &sql, params, &ok);
                 }
                 (None, Some((System::Redis, command, args)), Some(ok)) => {

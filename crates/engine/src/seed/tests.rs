@@ -307,7 +307,7 @@ fn answered_rows_are_seeded_and_complete_the_read() {
     let stored = answer_rows(&table, &new_read.call, &rows).unwrap();
     assert_eq!(stored["ok"]["origins"][0]["table"], "items");
     let mut effect = Effect::new(1, new_read.call.clone(), stored);
-    effect.answered = true;
+    effect = effect.into_answer();
     recorded.target.effects.push(effect);
     let plan = Recorded::of(&recorded).plan(&schema);
     assert!(
@@ -343,8 +343,7 @@ fn answered_rows_never_hide_a_recorded_row_and_fit_the_table() {
     let by_name = read("SELECT id, name FROM items WHERE name = $1", json!("x"));
     let rows = json!({"ok": {"rows": [{"id": 1, "name": "x"}],
         "origins": [origin("id", Some("items")), origin("name", Some("items"))]}});
-    let mut effect = Effect::new(1, by_name.clone(), rows);
-    effect.answered = true;
+    let effect = Effect::new(1, by_name.clone(), rows).into_answer();
     edited.target.effects.push(effect);
     let plan = Recorded::of(&edited).plan(&schema);
     assert_eq!(plan.incomplete, None);

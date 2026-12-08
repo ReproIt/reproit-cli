@@ -191,7 +191,7 @@ fn secret_names_are_masked_wherever_they_appear() {
     assert!(path.ends_with(&format!("&email={email}")), "{path}");
     // The same email in the row gets the same mask, so replay matches.
     assert_eq!(
-        redacted.target.effects[0].result["ok"]["rows"][0]["email"],
+        redacted.target.effects[0].result()["ok"]["rows"][0]["email"],
         json!(email)
     );
 }
@@ -234,7 +234,7 @@ fn a_signed_token_is_masked_everywhere() {
     assert!(!text.contains(token), "{text}");
     // The app gets the recorded mask in replay and returns it.
     let mask = json!(redactor.mask(token));
-    assert_eq!(redacted.target.effects[0].result["ok"]["output"], mask);
+    assert_eq!(redacted.target.effects[0].result()["ok"]["output"], mask);
     let Body::Json { value } = &redacted.target.outcome.body else {
         panic!("json body expected");
     };
@@ -385,7 +385,7 @@ fn an_environment_value_leaves_table_names_in_database_results() {
     ];
     let capture = capture_with(http_input("GET", "/x", Value::Null), effects, Value::Null);
     let redacted = Redactor::new(Redact::default()).redact(capture);
-    let result = &redacted.target.effects[1].result["ok"];
+    let result = &redacted.target.effects[1].result()["ok"];
     assert_eq!(result["origins"], origins);
     assert_ne!(
         result["rows"], rows,
@@ -418,7 +418,7 @@ fn a_field_rule_leaves_column_names_and_cached_json_keys() {
     let capture = capture_with(http_input("GET", "/x", Value::Null), effects, Value::Null);
     let rule = JsonPath::try_from("$.name".to_owned()).unwrap();
     let redacted = Redactor::with_test_key([7; 32], vec![rule]).redact(capture);
-    let result = &redacted.target.effects[0].result["ok"];
+    let result = &redacted.target.effects[0].result()["ok"];
     assert_eq!(result["fields"], fields);
     assert_ne!(result["rows"][0]["name"], json!("Ann Example"));
     let Call::Cache { args, .. } = &redacted.target.effects[1].call else {
@@ -476,9 +476,9 @@ fn thrown(name: &str) -> reproit_record::ErrorIdentity {
 fn a_postgres_error_with_a_name_rule_still_fails_in_replay() {
     let (capture, redactor) = postgres_error_capture();
     let redacted = redactor.redact(capture);
-    let rows = &redacted.target.effects[0].result["ok"]["rows"];
+    let rows = &redacted.target.effects[0].result()["ok"]["rows"];
     assert!(is_masked(rows[0]["name"].as_str().unwrap()), "{rows}");
-    let error = &redacted.target.effects[1].result["error"];
+    let error = &redacted.target.effects[1].result()["error"];
     let outcome = Outcome::new(
         500,
         vec![],
@@ -512,9 +512,9 @@ fn a_name_rule_leaves_the_word_error_in_other_text() {
     let redacted = redactor.redact(capture.clone());
     // The default mask is of the reply as it was (decision 244).
     let masked = json!({"ok": redactor.mask(reply["ok"].as_str().unwrap())});
-    assert_eq!(redacted.target.effects[2].result, masked);
+    assert_eq!(*redacted.target.effects[2].result(), masked);
     for effect in &capture.target.effects {
-        let mut record = json!({"t": "effect", "id": "h1", "result": effect.result});
+        let mut record = json!({"t": "effect", "id": "h1", "result": effect.result()});
         record["call"] = serde_json::to_value(&effect.call).unwrap();
         let json = record.to_string();
         let out = redactor.journal(json.as_bytes(), false).unwrap();
@@ -557,7 +557,7 @@ fn a_session_id_from_a_random_result_stays_raw() {
     );
     let redacted = Redactor::new(Redact::default()).redact(capture);
     assert_eq!(redacted.target.effects[1].call, set);
-    assert_eq!(redacted.target.effects[2].result, claims);
+    assert_eq!(*redacted.target.effects[2].result(), claims);
     // With no random result in the capture, the session ID is masked.
     let effects = vec![
         effect(0, set, json!({"ok": "OK"})),
@@ -821,7 +821,7 @@ fn only_secret_environment_values_are_masked() {
             Value::Null,
         );
         let redacted = redactor().redact(capture);
-        let got = &redacted.target.effects[0].result["ok"]["value"];
+        let got = &redacted.target.effects[0].result()["ok"]["value"];
         let masked = plain.iter().all(|(plain, _)| plain != name);
         assert_eq!(got != value, masked, "{name}={value} gave {got}");
     }
@@ -843,7 +843,7 @@ fn only_secret_environment_values_are_masked() {
     );
     let kept = Redactor::new(keep).redact(capture);
     assert_eq!(
-        kept.target.effects[0].result["ok"]["value"],
+        kept.target.effects[0].result()["ok"]["value"],
         "3f9a1c0b7e2d4f6a8b9c0d1e2f3a4b5c"
     );
 }

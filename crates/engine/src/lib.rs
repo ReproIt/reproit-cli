@@ -101,6 +101,7 @@ pub(crate) mod test_support {
             target: operation("h1", input, effects),
             children: vec![],
             expected: outcome.clone(),
+            expect: reproit_record::Expect::Recorded,
             ported: None,
             crash: None,
             mask_key: None,

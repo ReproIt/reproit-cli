@@ -11,10 +11,10 @@
 use std::io::Read as _;
 use std::path::PathBuf;
 
-use reproit_engine::compare::{Comparison, PREFIX_NOTE, ReplayEnd, compare, pinned_failure};
+use reproit_engine::compare::{Comparison, ReplayEnd, recorded_failure};
 use reproit_engine::serve::Divergence;
 use reproit_record::encode::digest_json;
-use reproit_record::{Capture, Label, Verdict, encode_capture};
+use reproit_record::{Capture, Expect, Verdict, encode_capture};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -29,10 +29,12 @@ const RECORD_BYTES: u64 = 16 * 1024;
 
 /// The capture without the answers: a fix can need them, and the replay of
 /// the old code never asked for them. An answer is always an added effect.
+/// Replay never reads `expect`, so `keep --expect` finds the proof of `fix`.
 fn input(capture: &Capture) -> Result<String, CliError> {
     let mut input = capture.clone();
+    input.expect = Expect::Recorded;
     for operation in input.operations_mut() {
-        operation.effects.retain(|effect| !effect.answered);
+        operation.effects.retain(|effect| !effect.is_answer());
     }
     let bytes = encode_capture(&input).map_err(|e| CliError::capture(&capture.id, e))?;
     Ok(hex::encode(Sha256::digest(bytes)))
@@ -55,9 +57,11 @@ fn proof(capture: &Capture, end: Option<&ReplayEnd>, seeded: bool) -> Result<Str
     Ok(format!("{input} {replay}"))
 }
 
-/// One replay run: a `diverged` whose target gave `fixed` after ended prefix
-/// operations is `fixed` when the same replay gave `still_fails`, because
-/// only the code changed. Each seeded run is read on its own.
+/// One replay run: a `fixed` after ended prefix operations stands when the
+/// same replay gave `still_fails`, because only the code changed. Else their
+/// state can decide it, so it is `diverged`. A kept fixed or pinned check
+/// expects its outcome, so its `fixed` stands. It reads the one comparison
+/// of the run (decision 280). Each seeded run is read on its own.
 pub fn after_prefix(
     project: &Project,
     capture: &Capture,
@@ -65,23 +69,23 @@ pub fn after_prefix(
     seeded: bool,
     comparison: Comparison,
 ) -> Result<Comparison, CliError> {
-    let ReplayEnd::AfterPrefixDivergence { prefix, end } = ran else {
-        return Ok(comparison);
-    };
-    let target = compare(capture, end, &project.config.compare.ignore);
-    if comparison.verdict != Verdict::Diverged
-        || target.verdict != Verdict::Fixed
-        || !read(project, capture)?.contains(&proof(capture, Some(ran), seeded)?)
-    {
+    let after = matches!(ran, ReplayEnd::AfterPrefixDivergence { .. });
+    if !after || comparison.verdict != Verdict::Fixed || !recorded_failure(capture) {
         return Ok(comparison);
     }
-    let reasons: Vec<&str> = prefix.iter().map(|d| d.reason.as_str()).collect();
-    let (before, reasons) = (&target.detail, reasons.join("\n"));
+    let before = &comparison.detail;
+    if read(project, capture)?.contains(&proof(capture, Some(ran), seeded)?) {
+        let detail = format!(
+            "{before}\nthe same replay gave still_fails before the change, so the change fixed it"
+        );
+        return Ok(Comparison::new(Verdict::Fixed, detail));
+    }
     let detail = format!(
-        "{before}\n{PREFIX_NOTE}{reasons}\nthe same replay gave still_fails before the change, so \
-         the change fixed it"
+        "{before}\nthe target gave fixed, which that state can decide. Replay this capture on \
+         the code before the fix: when it gives still_fails with the same ended operations, \
+         the fix is proven"
     );
-    Ok(Comparison::new(Verdict::Fixed, detail))
+    Ok(Comparison::new(Verdict::Diverged, detail))
 }
 
 /// The deciding replay of a command. A `still_fails` writes its proof. A
@@ -116,8 +120,7 @@ pub fn reproduced(project: &Project, capture: &Capture) -> Result<bool, CliError
 /// supports, for each failure kind. A kept fixed or pinned check expects its
 /// new outcome, so its `fixed` is a compare.
 fn judged(capture: &Capture, comparison: Comparison, reproduced: bool) -> Comparison {
-    let recorded = capture.expected.is_failure() && pinned_failure(capture).is_none();
-    let claims_failure = capture.label == Label::Failure && recorded;
+    let claims_failure = recorded_failure(capture);
     if comparison.verdict != Verdict::Fixed || reproduced || !claims_failure {
         return comparison;
     }
@@ -178,6 +181,8 @@ fn write(project: &Project, capture: &Capture, proof: String) -> Result<(), CliE
 
 #[cfg(test)]
 mod tests {
+    use reproit_engine::compare::compare;
+    use reproit_record::Label;
     use reproit_record::{
         Body, Call, Crash, CrashKind, CrashSource, Effect, ErrorIdentity, OperationId, Outcome,
     };
@@ -199,7 +204,7 @@ mod tests {
             json!({"id": id, "name": "GET /x", "parent": null, "kind": kind, "input": input,
                 "effects": [], "outcome": outcome(500)})
         };
-        serde_json::from_value(json!({"format": 1, "id": "f-1", "label": "failure",
+        serde_json::from_value(json!({"format": 2, "id": "f-1", "label": "failure",
             "revision": "abcdef0", "runtime": "test", "sdk_version": "0", "request_id": null,
             "captured_at_ms": 0, "replayability": {"state": "complete"},
             "startup": operation("startup", "startup"), "prefix": [operation("h0", "http")],
@@ -317,6 +322,7 @@ mod tests {
     #[test]
     fn a_kept_fixed_check_and_a_success_need_no_proof() {
         let mut kept = failure("error_log");
+        kept.expect = reproit_record::Expect::Kept;
         kept.expected = Outcome::new(200, vec![], Body::Empty, None);
         assert_eq!(verdict(&kept, Verdict::Fixed, false), Verdict::Fixed);
         kept.expected = Outcome::new(503, vec![], Body::Empty, None);
@@ -346,7 +352,7 @@ mod tests {
         assert!(reproduced(&project, &capture).unwrap());
         let mut answered = capture.clone();
         let mut effect = Effect::new(0, Call::Env { name: "NEW".into() }, json!({"value": "x"}));
-        effect.answered = true;
+        effect = effect.into_answer();
         answered.target.effects.push(effect);
         let fix = decided(&project, &answered, false, &replied(200), false);
         assert_eq!(fix.verdict, Verdict::Fixed, "{}", fix.detail);

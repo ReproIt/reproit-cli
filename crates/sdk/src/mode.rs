@@ -490,7 +490,7 @@ where
             let ticket = guarded(|| recorder.pending(&context.id, &call)).flatten();
             let in_flight = InFlight(recorder, ticket);
             let result = live().await;
-            drop(in_flight);
+            in_flight.answered();
             record(recorder, &context, call, result.as_ref().map(&stored_part));
             result
         }
@@ -558,12 +558,21 @@ fn wire(result: Result<&Value, &Value>) -> Value {
 
 /// A call in flight (decision 246). It ends when its result comes or when
 /// the app drops the future, so a dropped call leaves the registry too.
+/// A call in flight. Dropped before `answered`, the app dropped the call.
 struct InFlight<'a>(&'a Recorder, Option<u64>);
+
+impl InFlight<'_> {
+    fn answered(mut self) {
+        if let Some(ticket) = self.1.take() {
+            guarded(|| self.0.settled(ticket, true));
+        }
+    }
+}
 
 impl Drop for InFlight<'_> {
     fn drop(&mut self) {
         if let Some(ticket) = self.1 {
-            guarded(|| self.0.settled(ticket));
+            guarded(|| self.0.settled(ticket, false));
         }
     }
 }

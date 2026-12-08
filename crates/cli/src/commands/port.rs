@@ -6,8 +6,8 @@
 
 use std::collections::BTreeSet;
 
-use reproit_engine::compare::{failure_text, pinned_failure};
-use reproit_record::{Capture, PortChange, Ported, Verdict, decode_capture};
+use reproit_engine::compare;
+use reproit_record::{Capture, Expect, PortChange, Ported, Verdict, decode_capture};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -63,11 +63,11 @@ pub struct PortReport {
     pub path: String,
     pub fields: Vec<String>,
     pub answered: Vec<String>,
-    pub expected_failure: Option<String>,
+    pub expected: Option<String>,
 }
 
 pub fn print_report(report: &PortReport) {
-    let pin = report.expected_failure.as_deref();
+    let pin = report.expected.as_deref();
     let verdict = answer::verdict_text(report.verdict, report.seeded, &report.answered, pin);
     println!("ported {}: {verdict} -> {}", report.id, report.path);
     for change in &report.changes {
@@ -82,7 +82,7 @@ pub fn port_one(
     id: &str,
     edits: &Edits,
     flags: &ReplayFlags,
-    pin: bool,
+    stated: Expect,
 ) -> Result<PortReport, CliError> {
     let (original, source) = sink::load(replay.project, id)?;
     let before = serde_json::to_value(&original).map_err(|e| CliError::capture(id, e))?;
@@ -93,6 +93,7 @@ pub fn port_one(
     }
     set_values(&mut after, &edits.set)?;
     let mut ported = rebuild(&after, id)?;
+    keep::state(&mut ported, stated);
     let mut answers = answer::read(&edits.answers, &ported)?;
     if changes_of(&before, &ported).is_empty() && answers.is_empty() {
         return Err(CliError::Usage("the port changes nothing".into()));
@@ -105,7 +106,7 @@ pub fn port_one(
     // the review list shows.
     let changes = changes_of(&before, &ported);
     let verb = ("ported", &*command(id, edits, flags));
-    let holds = keep::expect(replay.project, &mut ported, &decided, verb, pin)?;
+    let holds = keep::expect(replay.project, &mut ported, &decided, verb, stated)?;
     answer::refuse_unused(&answers, &decided)?;
     let from = original.id.clone();
     ported.ported = Some(Ported { from, changes });
@@ -116,14 +117,18 @@ pub fn port_one(
     let changes = ported.ported.as_ref().map(|p| p.changes.clone());
     Ok(PortReport {
         id: ported.id.to_string(),
-        verdict: if pin { holds } else { comparison.verdict },
+        verdict: if stated == Expect::Recorded {
+            comparison.verdict
+        } else {
+            holds
+        },
         seeded,
         detail: super::masked(&comparison.detail),
         changes: changes.unwrap_or_default(),
         path: path.display().to_string(),
         fields: review::stored_fields(&ported),
         answered: answer::answered(&ported),
-        expected_failure: pinned_failure(&ported).map(failure_text),
+        expected: compare::stated(&ported),
     })
 }
 

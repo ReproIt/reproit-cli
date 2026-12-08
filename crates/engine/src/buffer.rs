@@ -342,7 +342,10 @@ impl Recorder {
     pub fn effect(&self, operation: &OperationId, call: Call, result: Value) {
         self.inject(Fault::Effect);
         // Serialized and redacted before the lock, so concurrent requests do not wait on it.
-        let json = (self.journal()).and_then(|_| journal::effect_json(operation, &call, &result));
+        let at_us = elapsed_us();
+        let json = self
+            .journal()
+            .and_then(|_| journal::effect_json(operation, &call, &result, Some(at_us)));
         let json = (json.as_deref()).and_then(|json| self.redacted_effect(json, &call));
         let subjects = (json.as_deref()).map(|json| self.redactor.journal_subjects(json));
         let mut state = self.state.lock();
@@ -356,7 +359,7 @@ impl Recorder {
         if let (Some(journal), Some(json)) = (self.journal(), &json) {
             journal.write_record(json, subjects.as_deref().unwrap_or_default());
         }
-        open.push(call, result, Some(elapsed_us()));
+        open.push(call, result, Some(at_us));
     }
 
     /// Whether a failure now is captured: it can be sealed, the journal is
@@ -585,6 +588,7 @@ pub(crate) fn assemble_capture(
         startup,
         prefix,
         expected: target.outcome.clone(),
+        expect: reproit_record::Expect::Recorded,
         target,
         children,
         ported: None,
@@ -725,7 +729,7 @@ pub(crate) fn estimated_size(operation: &Operation) -> usize {
         Input::Job { message } => value_size(message),
         _ => 0,
     };
-    let effect_size = |effect: &Effect| 64 + call_size(&effect.call) + value_size(&effect.result);
+    let effect_size = |effect: &Effect| 64 + call_size(&effect.call) + value_size(effect.result());
     let effects = sum(&operation.effects, effect_size);
     let outcome = headers_size(&operation.outcome.headers) + body_size(&operation.outcome.body);
     256 + operation.name.len() + input + effects + outcome

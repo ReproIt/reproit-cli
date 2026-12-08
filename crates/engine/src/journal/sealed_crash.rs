@@ -454,7 +454,7 @@ mod tests {
             if target == "h2" {
                 let pending = capture.target.effects.last().unwrap();
                 assert_eq!(pending.call, query());
-                let waited = pending.pending_ms.unwrap();
+                let waited = pending.waited_ms().unwrap();
                 assert!((1_500..2_500).contains(&waited), "{waited}");
                 let subject = hex::encode(SUBJECT);
                 assert_eq!(capture.subjects, std::slice::from_ref(&subject));
