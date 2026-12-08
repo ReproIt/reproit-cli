@@ -8651,3 +8651,18 @@ for each.
       check in `rust:1` on linux arm64 passed and printed
       `reproit 0.1.0-dev.20261208075236 (build a7c3656ae0bb)`.
     - Trials 31 to 33 run on this build.
+
+301. **Trial 32 is void.** The trial ran `reproit --version` first, as
+    setup.txt says. The global CLI on the trial machine
+    (`/opt/homebrew/bin/reproit`) still printed the round 3 build,
+    `0.1.0-dev.20261208033508 (build c2630bd8f222)`, because it was not
+    updated after the round 4 publish. The trial stopped at the version
+    check and tested nothing (log: `old-logs/round-logs/trial-32.log`,
+    line 1109). This is a fault of the trial environment, not of Repro It
+    or its README: a team installs the CLI from the published package, and
+    the published package prints the right build (the stranger check of
+    decision 300). The global CLI now comes from
+    `npm install -g @reproit/sdk@0.1.0-dev.20261208075236` and prints
+    `build a7c3656ae0bb`. Trial 34 runs the Axum stack on the same build.
+    Trials 31 and 33 installed the package in their folders and went on,
+    so they count.
