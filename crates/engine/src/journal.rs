@@ -416,6 +416,9 @@ pub struct Recovered {
     /// journal is read in bounded memory.
     pub(crate) finished: Ring,
     pub unfinished: Vec<Unfinished>,
+    /// Operations in flight at the end that the process already reported for
+    /// memory pressure. They give no crash capture here (decision 315).
+    pub reported: usize,
     open: HashMap<OperationId, Open>,
     order: Vec<OperationId>,
     fatal: HashMap<Option<OperationId>, ErrorIdentity>,
@@ -647,6 +650,9 @@ impl Recovered {
 
     fn finish(&mut self) {
         let pending = Outcome::undigested(500, vec![], Body::Empty, None);
+        let task = |open: &Open| matches!(open.input, Some(Input::Task {}));
+        let marked = (self.pressure.iter()).filter_map(|id| self.open.get(id));
+        self.reported = marked.filter(|open| !task(open)).count();
         self.unfinished = (self.order.iter())
             .filter(|id| !self.pressure.contains(*id))
             .filter_map(|id| {
