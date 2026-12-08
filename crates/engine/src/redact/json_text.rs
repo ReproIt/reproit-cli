@@ -357,7 +357,6 @@ impl<'a> Scanner<'a> {
         if length == 0 { Err(Stop) } else { Ok(()) }
     }
 
-    /// The value at `span`.
     fn decoded(&self, span: Range<usize>) -> Option<Value> {
         let text = std::str::from_utf8(self.bytes.get(span)?).ok()?;
         serde_json::from_str(text).ok()

@@ -63,8 +63,7 @@ impl Sampler {
         if self.failures.len() >= TRACKED_KEYS {
             self.failures.retain(|_, (last, _)| recent(last));
         }
-        self.failures
-            .insert(identity_key.to_owned(), (now, captured));
+        (self.failures).insert(identity_key.to_owned(), (now, captured));
         true
     }
 
@@ -128,10 +127,9 @@ fn on_route(route: &str, name: &str) -> bool {
     if route == name {
         return true;
     }
-    let Some((method, path)) = name.split_once(' ') else {
-        return false;
-    };
-    let Some(template) = route.strip_prefix(method).and_then(|r| r.strip_prefix(' ')) else {
+    let parts = name.split_once(' ');
+    let template = parts.and_then(|(method, _)| route.strip_prefix(method)?.strip_prefix(' '));
+    let (Some((_, path)), Some(template)) = (parts, template) else {
         return false;
     };
     let mut segments = path.split('/');

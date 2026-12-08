@@ -21,7 +21,6 @@ pub(super) const MASK_HEX_CHARS: usize = 32;
 /// The start of the salt of a hash mask, which tells it from a real hash.
 const HASH_MARK: &str = "redacted";
 
-/// True when `text` is a mask that this module made.
 pub fn is_masked(text: &str) -> bool {
     is_hash_mask(text) || mask_hex(text).is_some()
 }
@@ -67,8 +66,7 @@ fn file_key(path: &Path) -> Result<[u8; 32], String> {
     let name = format!("{REDACT_KEY_FILE} {}", path.display());
     let mut bytes = Vec::new();
     let file = std::fs::File::open(path);
-    let limit = REDACT_KEY_FILE_MAX_BYTES + 1;
-    let read = file.and_then(|f| f.take(limit).read_to_end(&mut bytes));
+    let read = file.and_then(|f| (f.take(REDACT_KEY_FILE_MAX_BYTES + 1)).read_to_end(&mut bytes));
     read.map_err(|e| format!("cannot read {name}: {e}"))?;
     let large = || format!("{name} has more than {REDACT_KEY_FILE_MAX_BYTES} bytes");
     if bytes.len() as u64 > REDACT_KEY_FILE_MAX_BYTES {

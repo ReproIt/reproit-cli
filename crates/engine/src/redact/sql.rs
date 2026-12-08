@@ -10,7 +10,6 @@ use reproit_record::effect::{PERSON_TABLES, is_person_table};
 
 use super::journal::holds_word;
 
-/// Longer SQL is not read.
 const MAX_SQL_BYTES: usize = 16 * 1024;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -25,9 +24,7 @@ enum Token<'a> {
 
 /// The column of each parameter that has one, as (index from 0, name).
 pub(crate) fn param_names(system: System, sql: &str) -> Vec<(usize, &str)> {
-    let Some(tokens) = tokens(sql, system) else {
-        return Vec::new();
-    };
+    let tokens = tokens(sql, system).unwrap_or_default();
     let mut names = Vec::new();
     for window in tokens.windows(3) {
         if let [Token::Word(name), Token::Punct(b'='), Token::Param(index)] = window {
@@ -56,9 +53,7 @@ pub(crate) fn on_person_table(system: System, sql: &str) -> bool {
 /// placeholder only for some drivers, so either gives `None`.
 fn tokens(sql: &str, system: System) -> Option<Vec<Token<'_>>> {
     let bytes = sql.as_bytes();
-    if bytes.len() > MAX_SQL_BYTES {
-        return None;
-    }
+    (bytes.len() <= MAX_SQL_BYTES).then_some(())?;
     let mysql = system == System::Mysql;
     let mut tokens = Vec::new();
     let (mut at, mut next_param) = (0, 0);
@@ -84,14 +79,13 @@ fn tokens(sql: &str, system: System) -> Option<Vec<Token<'_>>> {
                     _ => Token::Other,
                 }
             }
+            b'?' if mysql && bytes.get(at) == Some(&b'?') => {
+                (at, next_param) = (at + 1, next_param + 1);
+                Token::Other
+            }
             b'?' if mysql => {
                 next_param += 1;
-                if bytes.get(at) == Some(&b'?') {
-                    at += 1;
-                    Token::Other
-                } else {
-                    Token::Param(next_param - 1)
-                }
+                Token::Param(next_param - 1)
             }
             b'$' if !mysql => {
                 at = run(at, &|b| b.is_ascii_digit());
@@ -146,7 +140,6 @@ fn insert_names<'a>(tokens: &[Token<'a>]) -> Option<Vec<(usize, &'a str)>> {
 /// equality, or come from another table. `BETWEEN` and `CASE` hold an `AND` or
 /// a `WHEN` that joins no terms.
 const NOT_CONJUNCTIVE: &str = "or join union intersect except using between case";
-/// Words that end a `WHERE` condition.
 const CONDITION_END: &str = "group having window order limit offset fetch for returning";
 
 /// The filter of a one-table `SELECT`, `UPDATE`, or `DELETE`: its table as
@@ -210,9 +203,7 @@ fn one_table_where(tokens: &[Token]) -> Option<(usize, usize, usize)> {
     let refused = |at: usize| NOT_CONJUNCTIVE.split_whitespace().any(|w| is(at, w));
     // `IS NOT NULL` is a plain term. Any other `NOT` can wrap a binding.
     let negates = |at: usize| is(at, "not") && !(at > 0 && is(at - 1, "is"));
-    if (0..tokens.len()).any(|at| refused(at) || negates(at)) {
-        return None;
-    }
+    ((0..tokens.len()).all(|at| !refused(at) && !negates(at))).then_some(())?;
     let start = find(from, "where")?;
     let table_end = if from == 0 { find(0, "set")? } else { start };
     // One table, maybe with an alias: no comma, no subquery.
@@ -225,8 +216,7 @@ fn one_table_where(tokens: &[Token]) -> Option<(usize, usize, usize)> {
 /// The name parts of `schema.table [AS] [alias]`. Other forms (`ONLY t`)
 /// give a name that no table has.
 fn table_name<'a>(tokens: &[Token<'a>]) -> Vec<&'a str> {
-    let mut parts = Vec::new();
-    let mut at = 0;
+    let (mut parts, mut at) = (Vec::new(), 0);
     while let Some(Token::Word(part)) = tokens.get(at) {
         parts.push(*part);
         if tokens.get(at + 1) != Some(&Token::Punct(b'.')) {
@@ -258,11 +248,7 @@ fn conjunct_bindings<'a>(tokens: &[Token<'a>], start: usize, end: usize) -> Vec<
     for at in start + 1..end {
         match tokens[at] {
             Token::Punct(b'(') => open.push(joins(at - 1)),
-            Token::Punct(b')') => {
-                if open.pop() == Some(true) && !closes(at) {
-                    return Vec::new();
-                }
-            }
+            Token::Punct(b')') if open.pop() == Some(true) && !closes(at) => return Vec::new(),
             Token::Param(index) if at >= 2 && tokens[at - 1] == Token::Punct(b'=') => {
                 let Token::Word(column) = tokens[at - 2] else {
                     continue;

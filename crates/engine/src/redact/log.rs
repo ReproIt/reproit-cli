@@ -94,11 +94,7 @@ impl Redactor {
             }
             Value::String(text) => {
                 *text = replace_all(text, &pairs);
-                for _ in 0..PII_ROUNDS {
-                    if self.mask_pii_text(text) < pii::MATCHES_PER_TEXT {
-                        break;
-                    }
-                }
+                _ = (0..PII_ROUNDS).any(|_| self.mask_pii_text(text) < pii::MATCHES_PER_TEXT);
             }
             _ => {}
         });
@@ -194,9 +190,7 @@ fn log_pairs(text: &str) -> Vec<(Range<usize>, Range<usize>)> {
             let len = bytes[from..].iter().position(stop);
             Some(from..len.map_or(bytes.len(), |len| from + len))
         };
-        if let Some(value) = value.filter(|_| start < name_end) {
-            pairs.push((start..name_end, value));
-        }
+        pairs.extend((value.filter(|_| start < name_end)).map(|value| (start..name_end, value)));
     }
     pairs
 }
@@ -232,11 +226,9 @@ fn secret_words(text: &str) -> Vec<Range<usize>> {
         return found;
     }
     let quote = |c: char| c.is_whitespace() || "\"'<>".contains(c);
-    for url in text.split(quote).filter(|part| part.contains("://")) {
-        if let Some(password) = url_password(url).filter(|p| !p.is_empty() && !is_masked(p)) {
-            found.push(at(password)..at(password) + password.len());
-        }
-    }
+    let urls = text.split(quote).filter(|part| part.contains("://"));
+    let passwords = (urls.filter_map(url_password)).filter(|p| !p.is_empty() && !is_masked(p));
+    found.extend(passwords.map(|password| at(password)..at(password) + password.len()));
     found
 }
 

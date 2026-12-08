@@ -104,7 +104,6 @@ impl Turns {
         }
     }
 
-    /// True when the live result at position `n` is not the recorded one.
     fn differs(&self, seen: &[Option<Value>], n: usize) -> bool {
         (seen[n].as_ref()).is_some_and(|value| !same(&self.calls[self.order[n]].result, value))
     }
