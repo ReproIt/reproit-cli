@@ -852,3 +852,47 @@ fn default_mask_cost() {
         start.elapsed() / 10_000
     );
 }
+
+/// Decision 277: a request that no route took is named by its path, and an
+/// Express or Fastify crash by its request line. The name, the error route,
+/// and the request ID get the masks of the input. A template keeps its code.
+#[test]
+fn an_unrouted_name_gets_the_masks_of_its_path() {
+    let path = "/customers/Jane%20Doe/orders?note=Jane%20Doe";
+    let mut input = http_input("GET", path, Value::Null);
+    if let Input::Http { headers, .. } = &mut input {
+        headers.push(("x-request-id".into(), "Jane Doe asked".into()));
+    }
+    let mut capture = capture_with(input, vec![], Value::Null);
+    let error = ErrorIdentity {
+        error_type: "http_500".into(),
+        route: format!("GET {path}"),
+        ..ErrorIdentity::default()
+    };
+    capture.target.outcome = Outcome::new(500, vec![], Body::Empty, Some(error));
+    capture.expected = capture.target.outcome.clone();
+    capture.target.name = format!("GET {path}");
+    capture.request_id = Some("Jane Doe asked".into());
+    let mut routed = capture.clone();
+    routed.target.name = "GET /customers/:name/orders".into();
+    let redacted = keyed(&[]).redact(capture);
+    let Input::Http { path: masked, .. } = &redacted.target.input else {
+        panic!("http input expected");
+    };
+    assert_eq!(redacted.target.name, format!("GET {masked}"));
+    for text in [
+        &redacted.target.name,
+        &redacted.expected.error.as_ref().unwrap().route,
+        &redacted.target.outcome.error.as_ref().unwrap().route,
+        redacted.request_id.as_ref().unwrap(),
+    ] {
+        assert!(!text.contains("Jane"), "{text}");
+    }
+    // The name without the query, as the Rust SDK and Express name it.
+    let mut bare = redacted.clone();
+    bare.target.name = format!("GET {}", path.split('?').next().unwrap());
+    let bare = keyed(&[]).redact(bare);
+    assert!(!bare.target.name.contains("Jane"), "{}", bare.target.name);
+    let routed = keyed(&[]).redact(routed);
+    assert_eq!(routed.target.name, "GET /customers/:name/orders");
+}

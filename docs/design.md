@@ -550,11 +550,17 @@ code.
     because the driver reads a mask in it as a string. In a MongoDB command
     it gets masks, because replay only matches it.
   - These stay as they are: SQL text (code, and seeded replay runs it), an
-    environment value (its own rule), a binary body, the operation and
-    route name, and the error type, frame, function, and route (they group
-    bugs). An error text and the error result of a call keep their words,
-    but each value that default masking masked elsewhere is replaced in
-    them.
+    environment value (its own rule), a binary body, a route template, and
+    the error type, frame, and function (they group bugs). An error text
+    and the error result of a call keep their words, but each value that
+    default masking masked elsewhere is replaced in them.
+  - An operation name is code only as a route template. A request that no
+    route took (a 404, an Axum fallback, a middleware that answers before
+    routing) is named by its path, and an Express or Fastify crash capture
+    by its request line. Such a name, and the error route that copies it,
+    get the masks of the path (decision 277). In a template, a parameter
+    (`:id`, `{id}`, `*`) stays. The capture's `request_id` gets the mask
+    of its `x-request-id` header.
   - The random values of the capture stay raw, as replay needs them. So
     does a key or a path that the app made from one (`todos/7/<uuid>`):
     with the random values taken out, its parts between `/` and `:` are

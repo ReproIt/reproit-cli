@@ -7853,3 +7853,43 @@ for each.
       default masking at journal write. App logs keep decision 257. Each
       fix has its own decision from 277, with the `design.md` change in
       the same commit.
+277. **An unrouted operation name gets the masks of its path (decision
+    276, rule 2).** Default masking kept the operation name as code. A
+    name is code only as a route template. A request that no route took
+    is named by its path: a 404, an Axum fallback (`route_name` takes
+    `uri.path()` with no `MatchedPath`), an Express request with no
+    `request.route`, and a Fastify request with no `routeOptions.url`
+    (with its query). An Express or Fastify request that never ended, as
+    in a crash capture, keeps the name of its begin record: the request
+    line with the query. Default masking masked that path in the input,
+    but the name, the error route that copies the name, and the capture's
+    `request_id` (a copy of the `x-request-id` header) kept the raw text.
+    `bugs` and every verdict show the name.
+    - **The rule.** In default masking, an HTTP operation name is
+      `<method> <path>`. When its path is the input path, or the input
+      path before `?` or `#`, it is unrouted, and each part gets the mask
+      of the same part of the path (`Pass::name`, with `Pass::parts`). Any
+      other name is a template: a parameter part (`:id`, `{id}`, `*`)
+      stays, and every other part gets the default rule, so a plain part
+      (`customers`) stays and any other text is masked. An error route
+      that was a renamed operation name gets the new name, also in the
+      expected outcome. `request_id` is read again from the masked headers.
+    - **Replay.** A masked name holds the same masks as the masked input
+      path. So the Rust SDK, which names an unrouted request by the
+      replayed path, gives the recorded route again, and a recorded error
+      identity matches. Before, the raw route of the capture differed from
+      the masked route of replay. The Node.js SDKs take the name from the
+      replay header.
+    - **Both SDKs.** Every place where an input value reaches a name: the
+      Rust `route_name` fallback, the Express `routeName` fallback and the
+      begin name, and the Fastify name. A job name is the `job` field that
+      the app's code sets, and a job ID and parent must be operation IDs.
+      The name is masked in the engine, once for both SDKs, where default
+      masking runs. The journal keeps the rule masks only (decision 244),
+      and a crash capture gets this mask when it is built.
+    - **Not changed.** `[redact] keep_bodies` matches the name before it is
+      masked. The crash limit file stores a digest of the error identity.
+    - **Tests.** `an_unrouted_name_gets_the_masks_of_its_path`: a path
+      with a name in it and in its query, as the request line, as the path
+      only, and as a template. Before the change the name, both error
+      routes, and the request ID held the name.

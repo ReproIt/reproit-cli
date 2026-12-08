@@ -133,13 +133,20 @@ impl Redactor {
     /// Default masking of a capture after the rules (decision 244).
     pub(super) fn default_capture(&self, capture: &mut Capture, random: &BTreeSet<String>) {
         let mut pass = self.pass(random);
+        let mut renamed = Vec::new();
         for operation in capture.operations_mut() {
             if let Some((path, headers, body)) = operation.input.http_mut() {
+                let name = operation.name.clone();
+                let unrouted = name.split_once(' ').is_some_and(|(_, named)| {
+                    named == path || path.split(['?', '#']).next() == Some(named)
+                });
                 pass.url(path);
                 pass.headers(headers);
-                if !self.rules.keep_bodies.contains(&operation.name) {
+                if !self.rules.keep_bodies.contains(&name) {
                     pass.body(body);
                 }
+                pass.name(&mut operation.name, unrouted);
+                renamed.push((name, operation.name.clone()));
             } else if let Input::Job { message } = &mut operation.input {
                 pass.json(message, &self.keep.roots);
             }
@@ -149,9 +156,20 @@ impl Redactor {
             }
         }
         pass.outcome(&mut capture.expected);
+        // The error route is the operation name, and the request ID a header.
+        let route = |outcome: &mut Outcome| {
+            if let Some(error) = &mut outcome.error
+                && let Some((_, new)) = renamed.iter().find(|(old, _)| *old == error.route)
+            {
+                error.route.clone_from(new);
+            }
+        };
+        capture.request_id = crate::buffer::request_id(&capture.target.input);
+        route(&mut capture.expected);
         // An error text keeps its words, but not a value masked elsewhere.
         let scrub = pass.masked.into_scrub(self);
         for operation in capture.operations_mut() {
+            route(&mut operation.outcome);
             scrub.error(&mut operation.outcome);
             for effect in &mut operation.effects {
                 if let Some(error) = effect.result.get_mut("error") {
@@ -358,6 +376,24 @@ impl<'a> Pass<'a> {
         let path_at = host.map_or(0, |at| path(at).unwrap_or(url.len()));
         let parts = self.parts(&url[path_at..]);
         url.replace_range(path_at.., &parts);
+    }
+
+    /// An operation name is code only as a route template. Without a route
+    /// it is the request path (`unrouted`), and its parts get the masks of the
+    /// path. In a template, a parameter (`:id`, `{id}`, `*`) is code.
+    fn name(&mut self, name: &mut String, unrouted: bool) {
+        let Some((method, path)) = name.split_once(' ') else {
+            return;
+        };
+        let param = |part: &str| !unrouted && part.starts_with([':', '{', '*']);
+        let parts = (path.split_inclusive('/')).map(|part| {
+            if param(part) {
+                part.to_owned()
+            } else {
+                self.parts(part)
+            }
+        });
+        *name = format!("{method} {}", parts.collect::<String>());
     }
 
     /// Each part between `URL_DELIMITERS` of a URL path or a form body: the
