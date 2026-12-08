@@ -581,3 +581,61 @@ fn a_json_response_stays_replayable() {
     let replayability = http_replayability(&request, 200, &response);
     assert_eq!(replayability, Replayability::Complete);
 }
+
+/// Decision 306: an operation at the effect limit is cut, and only past its
+/// cut is the capture incomplete. A body that replay cannot send makes the
+/// whole capture incomplete.
+#[test]
+fn an_operation_at_the_effect_limit_is_cut() {
+    let clock = Call::Clock {
+        source: "wall".into(),
+    };
+    let full = |op: &str| {
+        let mut operation = operation(op);
+        operation.input = http_input("POST", "/x", Value::Null);
+        let effects = (0..EFFECTS_PER_OPERATION).map(|n| (clock.clone(), json!({"ok": n})));
+        let effects = effects
+            .enumerate()
+            .map(|(seq, (call, result))| Effect::new(u32::try_from(seq).unwrap(), call, result));
+        operation.effects = effects.collect();
+        operation
+    };
+    let settings = RecordSettings {
+        revision: Revision::try_from("abcdef0".to_owned()).unwrap(),
+        runtime: "test".into(),
+        sdk_version: "0".into(),
+        fault: None,
+    };
+    let assemble = |earlier, target, incomplete| {
+        let id = |_| CaptureId::try_from("s-1-1".to_owned()).ok();
+        let parts = (operation("startup"), earlier, target, incomplete);
+        assemble_capture(&settings, id, parts)
+            .unwrap()
+            .replayability
+    };
+    let mut target = full("h1");
+    target.outcome = Outcome::new(500, vec![], Body::Empty, None);
+    let cut = assemble(vec![], target.clone(), Some(effects_reason()));
+    assert_eq!(cut.cut(), [id("h1")], "the writer's reason is the cut");
+    let reason = "more than 1024 effects";
+    assert!(matches!(&cut, Replayability::Incomplete { reason: r, .. } if r == reason));
+    let earlier = assemble(vec![full("h0")], operation("h1"), None);
+    assert_eq!(earlier.cut(), [id("h0")], "a prefix operation is cut too");
+    let not_sampled = Some(crate::sample::NOT_SAMPLED.to_owned());
+    let whole = assemble(vec![], target.clone(), not_sampled);
+    assert!(whole.cut().is_empty(), "another limit is whole: {whole:?}");
+    target.input = Input::Http {
+        method: "POST".into(),
+        path: "/x".into(),
+        headers: vec![],
+        body: Body::capture(&vec![b'a'; BODY_BYTES + 1], None, BODY_BYTES),
+    };
+    let body = assemble(vec![], target, Some(effects_reason()));
+    let Replayability::Incomplete { reason, cut } = body else {
+        panic!("a digest-only body is incomplete");
+    };
+    assert!(
+        cut.is_empty() && reason.contains("request body"),
+        "{reason}"
+    );
+}

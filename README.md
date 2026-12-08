@@ -420,7 +420,10 @@ or on the database server, such as Postgres `statement_timeout` or
 `lock_timeout`, or MySQL `innodb_lock_wait_timeout`. Replay ends the call at
 that deadline with the error of the server. Then keep the new result with
 `reproit keep <id> --expect 503`. A request that its client dropped while a
-call waited is a failure too, and it is fixed and kept the same way.
+call waited is a failure too, and it is fixed and kept the same way. A request that retried past 1,024
+dependency calls is recorded up to that limit. Replay runs it to there, so a
+fix that stops the retries sooner can be kept the same way. A fix that goes
+past the limit gives `incomplete`.
 
 When the fix changes a database or cache call (an atomic update for a race, a
 cache invalidation), `check` and `keep` use seeded replay: a temporary

@@ -354,7 +354,7 @@ impl Recorder {
         };
         if open.effects.len() >= EFFECTS_PER_OPERATION {
             if open.incomplete.is_none() {
-                let reason = format!("more than {EFFECTS_PER_OPERATION} effects");
+                let reason = effects_reason();
                 open.incomplete = Some(reason.clone());
                 drop(state);
                 // So a crash capture from the journal is incomplete too (trial 33).
@@ -631,9 +631,18 @@ pub(crate) fn assemble_capture(
         .into_iter()
         .chain(&mut prefix)
         .chain(&mut children);
-    let capped = ops.filter_map(cap_effects).reduce(|first, _| first);
-    let incomplete = incomplete.or(capped).or_else(|| body_reason(&target.input));
-    let incomplete = incomplete.map(|reason| Replayability::Incomplete { reason });
+    // An operation at the effect limit is cut: only what came after is unknown (306).
+    let cut: Vec<OperationId> = ops
+        .filter_map(|op| cap_effects(op).then(|| op.id.clone()))
+        .collect();
+    let limit = |reason: &String| cut.contains(&target.id) && *reason == effects_reason();
+    let whole = incomplete.filter(|r| !limit(r));
+    let whole = whole.or_else(|| body_reason(&target.input));
+    let (reason, none) = (effects_reason(), Vec::new());
+    let cut = (!cut.is_empty()).then_some(Replayability::Incomplete { reason, cut });
+    let incomplete = whole
+        .map(|reason| Replayability::Incomplete { reason, cut: none })
+        .or(cut);
     let replayability = stream.or(incomplete).unwrap_or(Replayability::Complete);
     Some(Capture {
         format: reproit_record::Format::CURRENT,
@@ -658,14 +667,18 @@ pub(crate) fn assemble_capture(
     })
 }
 
+/// Why the writer stopped recording an operation: a cut, not a whole limit (306).
+pub(crate) fn effects_reason() -> String {
+    format!("more than {EFFECTS_PER_OPERATION} effects")
+}
+
 /// Keeps at most `EFFECTS_PER_OPERATION` effects: the calls with no end,
 /// which show where a crash waited, and the first of the others. A journal
 /// can hold more, from a writer that dropped the effects above the limit
-/// (trial 33). Gives the reason when it drops any.
-fn cap_effects(operation: &mut Operation) -> Option<String> {
-    let count = operation.effects.len();
-    if count <= EFFECTS_PER_OPERATION {
-        return None;
+/// (trial 33). True when the operation is at the limit, so it is cut (306).
+fn cap_effects(operation: &mut Operation) -> bool {
+    if operation.effects.len() <= EFFECTS_PER_OPERATION {
+        return operation.effects.len() == EFFECTS_PER_OPERATION;
     }
     let effects = std::mem::take(&mut operation.effects).into_iter();
     let (missing, ended): (Vec<Effect>, Vec<Effect>) =
@@ -676,10 +689,7 @@ fn cap_effects(operation: &mut Operation) -> Option<String> {
     for (seq, effect) in operation.effects.iter_mut().enumerate() {
         effect.seq = u32::try_from(seq).unwrap_or(u32::MAX);
     }
-    let id = &operation.id;
-    Some(format!(
-        "operation {id} has {count} effects, above the limit of {EFFECTS_PER_OPERATION}"
-    ))
+    true
 }
 
 /// Why replay cannot send the request again: its body is above the capture
@@ -726,8 +736,13 @@ pub(crate) fn mark_oversized(capture: &mut Capture) {
     let large = |e: &&Effect| to_canonical(e).map_or(true, |t| t.len() > FRAME_BYTES / 2);
     let oversized = capture.operations().flat_map(|op| &op.effects).find(large);
     let reason = oversized.map(|e| format!("effect {} is above the replay frame limit", e.seq));
-    if let Some(reason) = reason.filter(|_| capture.replayability == Replayability::Complete) {
-        capture.replayability = Replayability::Incomplete { reason };
+    let replays =
+        capture.replayability == Replayability::Complete || !capture.replayability.cut().is_empty();
+    if let Some(reason) = reason.filter(|_| replays) {
+        capture.replayability = Replayability::Incomplete {
+            reason,
+            cut: vec![],
+        };
     }
 }
 

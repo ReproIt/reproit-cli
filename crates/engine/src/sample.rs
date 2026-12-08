@@ -511,6 +511,7 @@ mod tests {
         assert_eq!(capture.label, Label::Failure);
         let reason = Replayability::Incomplete {
             reason: NOT_SAMPLED.into(),
+            cut: vec![],
         };
         assert_eq!(capture.replayability, reason);
         assert_eq!(capture.target.name, "GET /todos/:id");
@@ -575,7 +576,8 @@ mod tests {
         assert_eq!(
             capture.replayability,
             Replayability::Incomplete {
-                reason: NOT_SAMPLED.to_owned()
+                reason: NOT_SAMPLED.into(),
+                cut: vec![]
             }
         );
     }

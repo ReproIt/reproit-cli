@@ -11,7 +11,7 @@ use crate::limits::{
     BODY_BYTES, CAPTURE_BYTES, CHILD_OPERATIONS, EFFECTS_PER_OPERATION, PREFIX_OPERATIONS,
     SUBJECTS_PER_CAPTURE, TEXT_CHARS,
 };
-use crate::operation::{Input, Operation, OperationKind};
+use crate::operation::{Input, Operation, OperationId, OperationKind};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DecodeError {
@@ -129,9 +129,20 @@ fn validate(capture: &Capture) -> Result<(), String> {
             return Err(format!("child operation {id} has unknown parent {parent}"));
         }
     }
+    // A cut names an operation at the effect limit once (decision 306). A
+    // body that replay cannot send makes the whole capture incomplete.
+    let cut = capture.replayability.cut();
+    let full = |id: &OperationId| {
+        let at_limit = |op: &Operation| op.id == *id && op.effects.len() == EFFECTS_PER_OPERATION;
+        capture.operations().any(at_limit)
+    };
+    let wrong = |(i, id): (usize, &OperationId)| cut[..i].contains(id) || !full(id);
+    if cut.iter().enumerate().any(wrong) {
+        return Err("a cut operation is not an operation at the effect limit".into());
+    }
     if let Input::Http { body, .. } = &capture.target.input
         && body.is_digest_only()
-        && capture.replayability == Replayability::Complete
+        && (capture.replayability == Replayability::Complete || !cut.is_empty())
     {
         return Err("target body is stored as a digest only, so capture is incomplete".into());
     }
@@ -433,7 +444,54 @@ pub(crate) mod tests {
         assert!(validate(&capture).is_err());
         capture.replayability = Replayability::Incomplete {
             reason: "inbound body above limit".into(),
+            cut: vec![],
         };
         assert!(validate(&capture).is_ok());
+        // A cut leaves the start of the target to replay, but not its body.
+        let clock = |seq| {
+            Effect::new(
+                seq,
+                Call::Clock {
+                    source: "wall".into(),
+                },
+                json!(0),
+            )
+        };
+        let limit = u32::try_from(EFFECTS_PER_OPERATION).unwrap();
+        capture.target.effects = (0..limit).map(clock).collect();
+        capture.replayability = Replayability::Incomplete {
+            reason: "cut".into(),
+            cut: vec![capture.target.id.clone()],
+        };
+        assert!(validate(&capture).is_err());
+    }
+
+    /// Decision 306: a cut names an operation at the effect limit, once.
+    #[test]
+    fn a_cut_names_an_operation_at_the_effect_limit() {
+        let clock = |seq| {
+            Effect::new(
+                seq,
+                Call::Clock {
+                    source: "wall".into(),
+                },
+                json!(0),
+            )
+        };
+        let limit = u32::try_from(EFFECTS_PER_OPERATION).unwrap();
+        let mut capture = sample_capture();
+        let target = capture.target.id.clone();
+        let cut = |cut| Replayability::Incomplete {
+            reason: "cut".into(),
+            cut,
+        };
+        capture.replayability = cut(vec![target.clone()]);
+        assert!(validate(&capture).is_err(), "below the limit");
+        capture.target.effects = (0..limit).map(clock).collect();
+        assert!(validate(&capture).is_ok());
+        capture.replayability = cut(vec![target.clone(), target]);
+        assert!(validate(&capture).is_err(), "named twice");
+        capture.replayability = cut(vec![OperationId::try_from("h9".to_owned()).unwrap()]);
+        assert!(validate(&capture).is_err(), "not in the capture");
     }
 }

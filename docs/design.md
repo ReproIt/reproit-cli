@@ -983,8 +983,11 @@ systemd or Docker.
   than 1024 effects`, and settles the pending record of each call that it
   drops. The engine also caps each operation of a capture that it makes,
   so a journal can never give a capture that validation refuses. It keeps
-  the calls with no end and the first of the others, and the capture is
-  `incomplete` (decision 302).
+  the calls with no end and the first of the others (decision 302).
+- An operation that holds 1,024 effects is cut: its effects are true, and
+  only what came after them is unknown. The capture is `incomplete` with
+  `cut`, the list of those operations, and replay runs it (decision 306).
+  Any other limit makes the whole capture `incomplete`, with no `cut`.
 - A call with a pending record and no effect record becomes an effect with
   a `missing` end and `waited_ms`: the time from its start to the last
   alive time of the process. Such a capture is not `incomplete` (decision 240).
@@ -1409,6 +1412,16 @@ None needs privileges. If the sandbox cannot start, the command fails.
     recording.
   - In seeded replay, a MongoDB call of a capture that holds no MongoDB
     call comes from the recording, because no MongoDB starts.
+- An operation at the effect limit replays up to its cut (decision 306).
+  A call is past the cut when the app used every recorded effect of the
+  operation that ended, or made a recorded call once more than recorded.
+  A call with no end can have started after the cut, so it does not mark
+  the cut. Past the cut, no call of the operation gets an answer, also a
+  timer or a clock read. In a crash target that is the crash
+  point, `AtCrash`, and `fix` names the next step as for a call with no end
+  (decision 282). In any other operation the end is `PastCut`, and the
+  verdict is `incomplete`. A replay that ends before the cut has the usual
+  verdict, so a fix that bounds a retry loop can be proven.
 
 ## Compare and verdicts
 
