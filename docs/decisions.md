@@ -7655,3 +7655,48 @@ for each.
     - **The trial's other notes** are concerns, not blockers: `npx
       reproit` from outside the project resolved the public `reproit`
       package (404), and the trial's own app logged a customer email.
+292. **Every copy of a logger is hooked, also Fastify's own pino (trial
+    27).** The trial 27 app (Fastify, build `c2630bd8f222`) used
+    `Fastify({ logger: true })` and depended on pino 9.9.0. Fastify 5.6.2
+    needs pino `^10.1.0`, so npm put pino 10.4.0 in
+    `node_modules/fastify/node_modules/pino`. The SDK hooked only the pino
+    that `require` resolves from the app's folder, the 9.9.0 copy, and
+    `init --check` named that copy as hooked. Fastify's logger and its
+    request loggers used the other copy. So a Pino line held the test email
+    in its `email` field, and a route that logged an error and answered 200
+    made no `error_log` capture. The trial counted it as a blocker.
+    - **The model.** Each copy of pino has its own prototype and its own
+      symbols. One function hooks a pino prototype once: the write function
+      notes an error log, and `asJson` masks the line. Three paths find a
+      prototype and end there. The app's own copy at start. Each copy that
+      `require` or `import` resolves later, through a resolve hook of
+      `module.registerHooks` (Node.js 22.15 and later, so in the supported
+      range, and with no warning). The Fastify plugin, which hooks the pino
+      of `instance.log`: it walks the prototype chain to the object with
+      the `pino.write` and `pino.asJson` symbols. Request loggers and other
+      child loggers inherit that prototype. A `log` that is not pino does
+      not change. winston gets the first two paths through the same table.
+    - **init --check.** It names each direct dependency in the lockfile.
+      With each copy hooked, "hooked" is true again for pino, so the check
+      does not change, and no start warning is needed.
+    - **Rules (no change).** A structured field is masked by the rules of
+      decision 257: names, shapes, and the secrets that the journal knows.
+      The email is masked by its shape. Default masking of every string
+      field in a log line is an engine change in `redact/log.rs`, which
+      decision 257 rejected for readability. This decision does not change
+      it.
+    - **Limit.** A copy that is resolved before the one import runs is not
+      hooked, unless it is the app's own copy or the pino of Fastify's
+      logger. Design "Known limits" says so.
+    - **Tests** (`sdk-ts/test/fastify-log.test.ts`, the DGX, Node.js
+      v24.11.1). The trial 27 app as ESM and as CJS, with and without a
+      second pino in `node_modules/fastify/node_modules`: routes that log
+      an error with `request.log`, `app.log`, and a child of
+      `request.log`, and answer 200. Each email is masked in stdout, and
+      each route gives an `error_log` capture. Also a nested copy of pino
+      and of winston that `require` resolves, and a `loggerInstance` from a
+      copy that only the plugin can find. Before the change 5 of the 7
+      failed: the two apps with a nested pino and the three copy tests.
+      The two apps with one pino passed. After it all 7 pass.
+    - **Size** (`node scripts/size.mjs`): TypeScript SDK 3,529 to 3,599
+      lines (+70).

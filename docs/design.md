@@ -739,6 +739,15 @@ not through Repro It. The SDKs mask them too (decision 257, trial 21).
   `fmt::layer()` with no writer of its own. An app with its own writer
   wraps it in `Mask`. Other output is not masked: `println!`, `eprintln!`,
   `process.stdout.write`, and other loggers.
+- **Each copy.** npm puts a second version of a logger in the folder of the
+  package that needs it, such as `node_modules/fastify/node_modules/pino`.
+  `Fastify({ logger: true })` logs with that copy. So the TypeScript SDK
+  hooks each copy of pino and winston that `require` or `import` resolves
+  after the one import, with a `module.registerHooks` resolve hook, and the
+  copy that the app's own `require` finds. The Fastify plugin also hooks the
+  pino of `instance.log`, so a `loggerInstance` from a copy that no resolve
+  saw is covered. All paths end in one hook of the logger prototype, which
+  each child logger shares (decision 292).
 - **Rules.** The rules that need no whole capture: secret names and person
   fields by key (a JSON field, or `name=value` and `name: value` in text),
   `[redact] fields`, emails, phone numbers, SSNs, cards, a word with a
@@ -1851,6 +1860,10 @@ All limits are explicit and tested at the boundary.
 - An app log line is masked by names and shapes only. A name or an address
   in the free text of a log line stays, unless the journal knows it from a
   request. A line that does not go through a hooked logger is not masked.
+- A copy of pino or winston that is resolved before the one import runs is
+  not hooked, unless it is the app's own copy or the pino of Fastify's
+  logger. An ESM package can import its own copy in the static imports of
+  the entry file. A bundle that holds the logger is not hooked either.
 - A field rule in JSON text applies by name at any depth, so it can mask
   more than its path. JSON text encoded twice is not read. JSON text over
   256 KiB or 64 levels is masked whole when it holds a rule's key.

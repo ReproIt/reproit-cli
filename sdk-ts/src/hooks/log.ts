@@ -9,7 +9,9 @@
 //
 // The same hooks run in replay, so replay counts the same failures.
 
+import { createRequire, registerHooks } from "node:module";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { format } from "node:util";
 
 import { fits, probe } from "../drift.ts";
@@ -88,26 +90,24 @@ function pinoMessage(object: unknown, message: unknown): string {
   return "";
 }
 
-/** Every pino logger and child logger inherits one prototype. Each level
- * method ends in its write function with the numeric level, and the write
- * function makes the JSON line with `asJson`. */
-function installPino(require: NodeJS.Require, hooks: LogHooks): void {
-  let pino: { symbols?: { writeSym?: symbol; asJsonSym?: symbol } };
-  try {
-    pino = require("pino") as typeof pino;
-  } catch {
-    return;
-  }
-  const { writeSym, asJsonSym } = pino.symbols ?? {};
-  // pino.js loads the same file, so this is the prototype of its loggers.
-  const prototype = probe(() => {
-    const makeProto = require(join(dirname(require.resolve("pino")), "lib", "proto.js")) as () => object;
-    return Object.getPrototypeOf(makeProto()) as Record<symbol, unknown>;
-  });
-  const realWrite = writeSym && prototype?.[writeSym];
-  const realAsJson = asJsonSym && prototype?.[asJsonSym];
-  const shape = { "prototype[symbols.writeSym]": realWrite, "prototype[symbols.asJsonSym]": realAsJson };
-  if (!fits(require, "pino", shape, LIBRARY_EFFECT) || !writeSym || !asJsonSym || !prototype) return;
+type Prototype = Record<symbol, unknown>;
+
+/** The prototypes that are hooked. Each copy of pino has its own, and two
+ * paths can find the same one. */
+const hookedPino = new WeakSet<object>();
+/** A child logger inherits from its parent, so the chain grows with each
+ * level of children. */
+const CHAIN_LIMIT = 64;
+
+/** Every logger and child logger of one copy of pino inherits one
+ * prototype. Each level method ends in its write function with the numeric
+ * level, and the write function makes the JSON line with `asJson`. Every
+ * path that finds a pino logger ends here. */
+function hookPino(prototype: Prototype, writeSym: symbol, asJsonSym: symbol, hooks: LogHooks): void {
+  const realWrite = prototype[writeSym];
+  const realAsJson = prototype[asJsonSym];
+  if (hookedPino.has(prototype) || typeof realWrite !== "function" || typeof realAsJson !== "function") return;
+  hookedPino.add(prototype);
   if (hooks.notes) {
     prototype[writeSym] = function write(this: unknown, ...args: unknown[]): unknown {
       guarded(() => {
@@ -123,6 +123,41 @@ function installPino(require: NodeJS.Require, hooks: LogHooks): void {
       return typeof line === "string" ? (masked(() => line) ?? line) : line;
     };
   }
+}
+
+/** The hooks of this process, once `install` ran. */
+let active: LogHooks | null = null;
+
+/** Hooks the copy of pino that made `logger`, such as the logger that
+ * Fastify makes from its own dependency (decision 292). A copy makes its
+ * own symbols, so they are found by their names. Not a pino logger: no
+ * change. */
+export function hookLogger(logger: unknown): void {
+  const hooks = active;
+  let object: unknown = logger;
+  for (let depth = 0; hooks && typeof object === "object" && object !== null && depth < CHAIN_LIMIT; depth += 1) {
+    const symbols = Object.getOwnPropertySymbols(object);
+    const writeSym = symbols.find((symbol) => symbol.description === "pino.write");
+    const asJsonSym = symbols.find((symbol) => symbol.description === "pino.asJson");
+    if (writeSym && asJsonSym) return hookPino(object as Prototype, writeSym, asJsonSym, hooks);
+    object = Object.getPrototypeOf(object);
+  }
+}
+
+/** Hooks the copy of pino at `entry`, its `pino.js`. */
+function installPino(require: NodeJS.Require, entry: string, hooks: LogHooks): void {
+  const pino = require(entry) as { symbols?: { writeSym?: symbol; asJsonSym?: symbol } };
+  const { writeSym, asJsonSym } = pino.symbols ?? {};
+  // pino.js loads the same file, so this is the prototype of its loggers.
+  const prototype = probe(() => {
+    const makeProto = require(join(dirname(entry), "lib", "proto.js")) as () => object;
+    return Object.getPrototypeOf(makeProto()) as Prototype;
+  });
+  const realWrite = writeSym && prototype?.[writeSym];
+  const realAsJson = asJsonSym && prototype?.[asJsonSym];
+  const shape = { "prototype[symbols.writeSym]": realWrite, "prototype[symbols.asJsonSym]": realAsJson };
+  if (!fits(require, "pino", shape, LIBRARY_EFFECT) || !writeSym || !asJsonSym || !prototype) return;
+  hookPino(prototype, writeSym, asJsonSym, hooks);
 }
 
 interface WinstonInfo {
@@ -159,14 +194,9 @@ function maskInfo(info: WinstonInfo): void {
 }
 
 /** Every winston level method, `log`, and child logger ends in the Logger's
- * stream write with one info object. */
-function installWinston(require: NodeJS.Require, hooks: LogHooks): void {
-  let winston: { Logger?: { prototype: Record<string, unknown> } };
-  try {
-    winston = require("winston") as typeof winston;
-  } catch {
-    return;
-  }
+ * stream write with one info object. Hooks the copy of winston at `entry`. */
+function installWinston(require: NodeJS.Require, entry: string, hooks: LogHooks): void {
+  const winston = require(entry) as { Logger?: { prototype: Record<string, unknown> } };
   const prototype = winston.Logger?.prototype;
   const realWrite = prototype?.write;
   if (!fits(require, "winston", { "Logger.prototype.write": realWrite }, LIBRARY_EFFECT) || !prototype) return;
@@ -182,8 +212,42 @@ function installWinston(require: NodeJS.Require, hooks: LogHooks): void {
   };
 }
 
+const LOGGERS = { pino: installPino, winston: installWinston } as const;
+type Logger = keyof typeof LOGGERS;
+const isLogger = (name: string): name is Logger => Object.hasOwn(LOGGERS, name);
+
+/** The entry file of each copy of a logger that was hooked or tried. */
+const copies = new Set<string>();
+
+function installCopy(name: Logger, entry: string, hooks: LogHooks): void {
+  if (copies.has(entry)) return;
+  copies.add(entry);
+  guarded(() => LOGGERS[name](createRequire(entry), entry, hooks));
+}
+
+/** npm puts a second version of a logger in the folder of the package that
+ * needs it, such as node_modules/fastify/node_modules/pino. The app's
+ * `require` does not see that copy, so the SDK hooks each copy as `require`
+ * or `import` resolves it (decision 292). */
+function watchCopies(hooks: LogHooks): void {
+  registerHooks({
+    resolve(specifier, context, next) {
+      const resolved = next(specifier, context);
+      if (isLogger(specifier) && resolved.url.startsWith("file:")) {
+        guarded(() => installCopy(specifier, fileURLToPath(resolved.url), hooks));
+      }
+      return resolved;
+    },
+  });
+}
+
 export function install(require: NodeJS.Require, hooks: LogHooks): void {
+  if (active || (!hooks.notes && !hooks.masks)) return;
+  active = hooks;
   guarded(() => installConsole(hooks));
-  guarded(() => installPino(require, hooks));
-  guarded(() => installWinston(require, hooks));
+  for (const name of Object.keys(LOGGERS) as Logger[]) {
+    const entry = probe(() => require.resolve(name));
+    if (entry) installCopy(name, entry, hooks);
+  }
+  guarded(() => watchCopies(hooks));
 }
