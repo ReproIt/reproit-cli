@@ -8666,3 +8666,65 @@ for each.
     `build a7c3656ae0bb`. Trial 34 runs the Axum stack on the same build.
     Trials 31 and 33 installed the package in their folders and went on,
     so they count.
+
+304. **A seeded read is complete when the capture proves its whole result
+    (trial 34).** Trial 34 (Axum, sqlx MySQL, `a7c3656`) could not keep
+    any query fix. Its table is `customers (id BIGINT PRIMARY KEY
+    AUTO_INCREMENT, name, email VARCHAR(254), address)`, and `email` is not
+    unique. The model: a seeded read is complete when the capture proves
+    the whole result for its filter. Three gaps broke it.
+    - **Rows that the replay made.** A prefix create inserted a customer
+      and read it by its new ID. In seeded replay the insert gave
+      `last_insert_id` 4127, not the recorded 4126, so the read was new,
+      and `made` held only the recorded IDs. The run was `incomplete`, and
+      so was the memory pressure capture. Now each live insert adds the
+      rows that it made, by the key that the database gave: a returned
+      row (Postgres `RETURNING`) or the MySQL `last_insert_id`, named by
+      the `AUTO_INCREMENT` column. A MongoDB insert adds the `_id` of each
+      document of its command. A later read by that key is proven. A
+      Postgres `lastval()` is a separate call and does not count.
+    - **Sequences.** The Postgres seed set each sequence to the first ID
+      that the capture inserted, also when a seeded or answered row held
+      a higher ID (a row that another session made in production). The
+      replayed insert then failed with a duplicate key. The sequence now
+      takes the higher of that ID and the ID after the seeded rows, as
+      MySQL `AUTO_INCREMENT` does.
+    - **Absence by key.** In trial 34 the legacy fix read `WHERE id = ?
+      [999]`, but the capture had read `LIMIT 1`, not ID 999. So no
+      recorded read showed that customer 999 was absent: production could
+      have had one. That read stays unproven and takes the empty answer of
+      the next item. When a recorded read by a full unique key found no
+      row, the key was absent, but only an empty read before any write of
+      the capture counted (decision 186), because a write before it could
+      have removed the row. A plain insert removes no row, so now only a
+      write that can remove one counts: an update, a delete, an upsert,
+      or any statement other than an insert. A trigger on an insert that
+      deletes a row is not seen.
+    - **An empty answer.** The fixed email search found no row in the
+      seeded database, so `fix` wrote no answer file (decision 293), and
+      an answer with no row was refused: "one or more rows". No decision
+      gave a reason. In the code an answer with no row added no seed row,
+      so `incomplete` read the call as not answered, and the refusal kept
+      an answer from doing nothing. The guard against a false `fixed` is
+      elsewhere: an answer never hides a recorded row, and the live result
+      must hold each answered row. Now an answer with no row is valid and
+      says "no row of <table> matches". It holds only when the live read
+      finds no row that the replay did not make, so it cannot hide a
+      seeded or recorded row. The call is marked as answered, as usual.
+      When the read finds no row, `fix` and `keep` write the file with no
+      row and print the command and "this file says no row of <table>
+      matches. If production had one, add it here". The file holds an
+      `example` row: each column that the read returns or filters by, with
+      the value that the filter binds (masked, as the call is) or null.
+      Replay does not read `example`.
+    - **Tests.** The Rust sqlx MySQL test and the TypeScript pg test have
+      the trial shapes. Another session inserts a customer between two
+      creates, so the replayed IDs move by one. A lookup of customer 999
+      finds no row after the first create. The legacy lookup takes the
+      first customer for any ID, and its fix reads by ID. The search
+      compares the name with the email, and its fix compares the email.
+      The legacy fix is `fixed (seeded)` with no answer. One search is
+      answered with the empty file, and one with the row that production
+      had. Each capture goes through `fix`, `keep`, and `check`. Engine
+      tests cover each gap and the MongoDB insert.
+

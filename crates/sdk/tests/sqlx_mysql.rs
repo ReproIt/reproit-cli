@@ -65,7 +65,10 @@ const MIGRATION: &str = "
         CAST(1 << 63 AS SIGNED), 1.5, 17e0 / 70, 12.30, 'héllo', 'long text',
         'm l', 'a,c', '{\"a\": [1]}', 0x00ff, 0xdeadbeef, b'000100000101', '2024-02-29',
         '2024-01-02 03:04:05.000006', '2024-01-02 03:04:05', '-838:59:58.000001', 2024,
-        NULL);";
+        NULL);
+    CREATE TABLE IF NOT EXISTS customers (id BIGINT PRIMARY KEY AUTO_INCREMENT,
+        name VARCHAR(200), email VARCHAR(254), address VARCHAR(500));
+    INSERT IGNORE INTO customers VALUES (1, 'Ann Lee', 'ann@example.com', '1 Main St');";
 
 const KINDS_SQL: &str = "SELECT * FROM kinds WHERE id = ?";
 
@@ -145,6 +148,73 @@ async fn order(pool: &MySqlPool, sku: &str) -> Result<String, reproit::sqlx::Err
     Ok(format!("{count} x {price}"))
 }
 
+/// The columns of a customer, as the trial 34 app reads them (decision 304).
+const CUSTOMER: &str = "SELECT id, name, email, address FROM customers";
+
+type Customer = (i64, Option<String>, Option<String>, Option<String>);
+
+fn customer(found: Customer) -> String {
+    json!({"id": found.0, "name": found.1, "email": found.2, "address": found.3}).to_string()
+}
+
+/// A customer, or 404 when no row matches.
+fn found(result: Result<Option<Customer>, reproit::sqlx::Error>) -> Answer {
+    match result {
+        Ok(Some(found)) => (StatusCode::OK, customer(found)),
+        Ok(None) => (StatusCode::NOT_FOUND, "customer not found".into()),
+        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    }
+}
+
+/// An insert, then a read by its `last_insert_id`.
+async fn new_customer(state: State, RawQuery(query_text): RawQuery) -> Answer {
+    let query_text = query_text.unwrap_or_default();
+    let email = query_text.strip_prefix("email=").unwrap_or_default();
+    let sql = "INSERT INTO customers (name, email, address) VALUES (?, ?, ?)";
+    let insert = query(sql).bind("New").bind(email.replace("%40", "@"));
+    let done = match insert.bind("3 New St").execute(&state.0).await {
+        Ok(done) => done,
+        Err(error) => return (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    };
+    let by_id = format!("{CUSTOMER} WHERE id = ?");
+    let read = query_as::<_, Customer>(&by_id).bind(done.last_insert_id());
+    found(read.fetch_optional(&state.0).await)
+}
+
+async fn get_customer(state: State, Segment(id): Segment<i64>) -> Answer {
+    let by_id = format!("{CUSTOMER} WHERE id = ?");
+    found(query_as(&by_id).bind(id).fetch_optional(&state.0).await)
+}
+
+/// The bug: the first customer stands in for any ID. `fixed-legacy` reads
+/// by the ID.
+async fn legacy_customer(state: State, Segment(id): Segment<i64>) -> Answer {
+    if Path::new("fixed-legacy").exists() {
+        return get_customer(state, Segment(id)).await;
+    }
+    let first = format!("{CUSTOMER} LIMIT 1");
+    match query_as::<_, Customer>(&first).fetch_one(&state.0).await {
+        Ok(first) if first.0 == id => (StatusCode::OK, customer(first)),
+        Ok(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the fallback record".into(),
+        ),
+        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    }
+}
+
+/// The bug: the search compares the name, finds no one, and fails.
+/// `fixed-search` compares the email, which is no unique key.
+async fn search_customer(state: State, Segment(email): Segment<String>) -> Answer {
+    let fixed = Path::new("fixed-search").exists();
+    let column = if fixed { "email" } else { "name" };
+    let sql = format!("{CUSTOMER} WHERE {column} = ?");
+    match found(query_as(&sql).bind(email).fetch_optional(&state.0).await) {
+        (StatusCode::NOT_FOUND, _) if !fixed => (StatusCode::INTERNAL_SERVER_ERROR, "none".into()),
+        answer => answer,
+    }
+}
+
 type Answer = (StatusCode, String);
 
 fn answer(result: Result<impl ToString, reproit::sqlx::Error>) -> Answer {
@@ -174,6 +244,11 @@ fn app() {
             .route("/person", get(get_person))
             .route("/signup", get(get_signup))
             .route("/orders/{sku}", get(get_order))
+            .route("/customers/new", get(new_customer))
+            .route("/customers/{id}", get(get_customer))
+            .route("/legacy/customers/{id}", get(legacy_customer))
+            .route("/customers/search/{email}", get(search_customer))
+            .route("/customers/find/{email}", get(search_customer))
             .with_state(pool)
             .layer(reproit::Layer::new());
         reproit::serve(common::listen().await, router)
@@ -277,6 +352,24 @@ impl Mysql {
     }
 }
 
+impl Mysql {
+    /// Runs `sql` in the app database as another session would.
+    fn sql(&self, sql: &str) {
+        let args = [
+            "exec",
+            &self.name,
+            "mysql",
+            "-h127.0.0.1",
+            "-uroot",
+            "app",
+            "-e",
+            sql,
+        ];
+        let (ok, out) = run(Command::new("docker").args(args));
+        assert!(ok, "{sql}: {out}");
+    }
+}
+
 impl Drop for Mysql {
     fn drop(&mut self) {
         let _ = Command::new("docker")
@@ -345,6 +438,15 @@ fn captures(dir: &Path) -> Vec<Capture> {
 
 /// A project whose app is this test binary, with one capture for each GET.
 fn record(port: u16, gets: &[(&str, u16)]) -> (tempfile::TempDir, Vec<Capture>) {
+    record_with(port, gets, &|_| {})
+}
+
+/// `record`, which calls `before` with the index of each GET first.
+fn record_with(
+    port: u16,
+    gets: &[(&str, u16)],
+    before: &dyn Fn(usize),
+) -> (tempfile::TempDir, Vec<Capture>) {
     let project = tempfile::tempdir().unwrap();
     let dir = project.path();
     let exe = std::env::current_exe().unwrap();
@@ -369,7 +471,8 @@ fn record(port: u16, gets: &[(&str, u16)]) -> (tempfile::TempDir, Vec<Capture>) 
         .spawn()
         .unwrap();
     let app_port = common::app_port(dir, &mut app);
-    for (path, status) in gets {
+    for (at, (path, status)) in gets.iter().enumerate() {
+        before(at);
         assert_eq!(get_status(app_port, path), *status, "GET {path}");
     }
     let deadline = Instant::now() + DEADLINE;
@@ -519,4 +622,103 @@ fn a_mysql_bug_replays_is_fixed_kept_and_checked() {
         ok && out.contains("same (seeded)") && !out.contains("answered"),
         "{out}"
     );
+}
+
+/// Decision 304, trial 34. Another session inserts a customer between two
+/// creates, so a seeded replay of the second create gets another ID, and its
+/// read by that ID reads a row that the replay made. A lookup of customer
+/// 999 found no row after the first create, so the fixed legacy lookup of
+/// 999 is proven with no answer. The fixed email search finds no row in the
+/// seeded database, and its answer file says that no row matches. Kept as
+/// it is, or with the row that production had, each search is fixed.
+#[test]
+fn seeded_reads_of_rows_the_capture_never_read_are_proven_or_answered() {
+    if !docker_available() {
+        eprintln!("SKIPPED seeded_reads_of_rows_the_capture_never_read: Docker is absent");
+        return;
+    }
+    cli();
+    let mysql = Mysql::start();
+    let gets = [
+        ("/customers/new?email=ann2%40example.com", 200),
+        ("/customers/999", 404),
+        ("/customers/new?email=bo%40example.com", 200),
+        ("/legacy/customers/999", 500),
+        ("/customers/search/dee%40example.com", 500),
+        ("/customers/find/eve%40example.com", 500),
+    ];
+    let outside = "INSERT INTO customers (name, email, address) \
+        VALUES ('Dee', 'dee@example.com', '2 Side St')";
+    let (project, captures) = record_with(mysql.port, &gets, &|at| {
+        if at == 1 {
+            mysql.sql(outside);
+        }
+    });
+    let dir = project.path();
+    let legacy = capture(&captures, "GET /legacy/customers/{id}")
+        .id
+        .to_string();
+    let (_, out) = reproit(dir, &["fix", &legacy]);
+    assert!(out.contains("still_fails"), "{out}");
+    std::fs::write(dir.join("fixed-legacy"), "").unwrap();
+    let (_, out) = reproit(dir, &["fix", &legacy]);
+    assert!(
+        out.contains("fixed (seeded)") && !out.contains("answered"),
+        "{out}"
+    );
+    let (kept, out) = reproit(dir, &["keep", &legacy]);
+    assert!(kept, "{out}");
+    // Two routes, so the two failures are not one group.
+    let search = capture(&captures, "GET /customers/search/{email}")
+        .id
+        .to_string();
+    let find = capture(&captures, "GET /customers/find/{email}")
+        .id
+        .to_string();
+    std::fs::write(dir.join("fixed-search"), "").unwrap();
+    let dee = json!({"id": 3, "name": "Dee", "address": "2 Side St"});
+    answer_search(dir, &search, Some(dee));
+    answer_search(dir, &find, None);
+    let (checked, out) = reproit(dir, &["check"]);
+    println!("check: {}", out.trim());
+    assert!(
+        checked && out.contains("fixed (seeded, 1 answered call"),
+        "{out}"
+    );
+}
+
+/// The fixed search stops at its read, with a file that says that no row
+/// matches and an example row. With `fill`, the example becomes the row that
+/// production had. The answered search is fixed and kept.
+fn answer_search(dir: &Path, id: &str, fill: Option<Value>) {
+    let (_, out) = reproit(dir, &["fix", "--json", id]);
+    let stopped = serde_json::Deserializer::from_str(&out)
+        .into_iter::<Value>()
+        .next();
+    let stopped = stopped
+        .and_then(Result::ok)
+        .unwrap_or_else(|| panic!("{out}"));
+    assert_eq!(stopped["verdict"], "incomplete", "{stopped}");
+    let stop = &stopped["stopped_at"];
+    let says = "this file says no row of customers matches. If production had one";
+    assert!(stop["answer"].as_str().unwrap().contains(says), "{stop}");
+    let key = stop["call_key"].as_str().unwrap();
+    let file = dir.join(format!(".reproit/answers/{id}/{key}.json"));
+    let mut answer: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(answer["ok"]["rows"], json!([]), "{answer}");
+    let example = answer["ok"]["example"].clone();
+    assert!(
+        example["email"].as_str().unwrap().starts_with("redacted-"),
+        "{example}"
+    );
+    if let Some(mut row) = fill {
+        row["email"] = example["email"].clone();
+        answer["ok"]["rows"] = json!([row]);
+        std::fs::write(&file, answer.to_string()).unwrap();
+    }
+    let file = file.to_str().unwrap();
+    let (_, out) = reproit(dir, &["fix", id, "--answer", key, file]);
+    assert!(out.contains("fixed (seeded, 1 answered call"), "{out}");
+    let (kept, out) = reproit(dir, &["keep", id, "--answer", key, file]);
+    assert!(kept, "{out}");
 }

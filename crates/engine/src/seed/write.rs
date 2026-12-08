@@ -58,7 +58,10 @@ impl Recorded {
             }
         }
         // Replay makes the rows the capture inserted, so each sequence gives
-        // the first recorded value next.
+        // the first recorded value next. As MySQL does, it never gives a
+        // value that a seeded row holds: a row that another session made in
+        // production, or an answer, would make the replayed insert fail
+        // (decision 304).
         for (table, definition) in &schema.tables {
             for sequence in definition.sequences.as_deref().unwrap_or_default() {
                 let values = self.created.iter().filter(|(t, _)| t == table);
@@ -66,8 +69,13 @@ impl Recorded {
                 let number = |v: &Value| v.as_i64().or_else(|| v.as_str()?.parse().ok());
                 let values = values.filter_map(|(_, c)| number(c.get(&sequence.column)?));
                 if let Some(first) = values.min().filter(|first| *first > 0) {
-                    let name = literal(&sequence.sequence);
-                    let _ = writeln!(plan.sql, "SELECT setval({name}, {first}, false);");
+                    let (name, column) = (literal(&sequence.sequence), ident(&sequence.column));
+                    let _ = writeln!(
+                        plan.sql,
+                        "SELECT setval({name}, greatest({first}, (SELECT coalesce(max({column}) \
+                         + 1, 1) FROM {})), false);",
+                        table_ident(table)
+                    );
                 }
             }
         }

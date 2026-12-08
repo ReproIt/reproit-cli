@@ -372,3 +372,70 @@ fn the_seed_widens_columns_before_its_transaction_and_reads_ignore_the_width() {
     let other = plan.incomplete(&schema, &[live(read(512, "b@example.com"))]);
     assert!(other.is_some());
 }
+
+/// Decision 304, trial 34: a prefix insert gave `last_insert_id` 4127 in
+/// replay, and its read by that ID stopped. The row that a live insert
+/// made is made in replay, so the read is proven.
+#[test]
+fn a_row_that_a_live_insert_made_is_known_by_its_insert_id() {
+    let schema = schema();
+    let read = query(
+        "SELECT id, email FROM users WHERE id = ?",
+        json!([1]),
+        json!({"rows": [{"id": 1, "email": "a@x"}], "fields": sqlx_fields(&["id", "email"])}),
+    );
+    let plan = Recorded::of(&capture(vec![read])).plan(&schema);
+    let insert = live(
+        "INSERT INTO users (email, name) VALUES (?, ?)",
+        json!(["b@x", "B"]),
+        json!({"rows": [], "rows_affected": 1, "last_insert_id": 4127}),
+    );
+    let by_id = live(
+        "SELECT id, email FROM users WHERE id = ?",
+        json!([4127]),
+        json!({"rows": [{"id": 4127, "email": "b@x"}], "fields": sqlx_fields(&["id", "email"])}),
+    );
+    assert_eq!(plan.incomplete(&schema, &[insert, by_id.clone()]), None);
+    assert!(plan.incomplete(&schema, &[by_id]).is_some());
+}
+
+/// Decision 304, trial 34: an answer with no row says that no row matches.
+/// It holds while the read finds no row that the replay did not make, and a
+/// seeded row makes it fail.
+#[test]
+fn an_answer_with_no_row_holds_only_when_the_read_finds_none() {
+    let schema = schema();
+    let read = query(
+        "SELECT id, email FROM users WHERE id = ?",
+        json!([1]),
+        json!({"rows": [{"id": 1, "email": "a@x"}], "fields": sqlx_fields(&["id", "email"])}),
+    );
+    let sql = "SELECT id, email FROM users WHERE name = ?";
+    let answer = query(sql, json!(["Zed"]), json!({"rows": [], "origins": []}));
+    let mut capture = capture(vec![read]);
+    let answered = Effect::unkeyed(1, answer.0, answer.1, None).into_answer();
+    capture.target.effects.push(answered);
+    let plan = Recorded::of(&capture).plan(&schema);
+    let search = |rows: Value| {
+        let fields = sqlx_fields(&["id", "email"]);
+        live(sql, json!(["Zed"]), json!({"rows": rows, "fields": fields}))
+    };
+    assert_eq!(plan.incomplete(&schema, &[search(json!([]))]), None);
+    let seeded = search(json!([{"id": 1, "email": "a@x"}]));
+    let found = plan.incomplete(&schema, &[seeded]).unwrap();
+    assert!(found.reason.contains("did not make"), "{}", found.reason);
+    // Without the answer, the read stops with a file that says that no row
+    // matches, and an example row with the value that its filter binds.
+    let plan = Recorded::of(&capture_with_first(&capture)).plan(&schema);
+    let stop = plan.incomplete(&schema, &[search(json!([]))]).unwrap();
+    let example = json!({"id": null, "email": null, "name": "Zed"});
+    let none = json!({"ok": {"rows": [], "example": example}});
+    assert_eq!(stop.unrecorded.unwrap().found, Some(none));
+}
+
+/// `capture` without its answers.
+fn capture_with_first(capture: &Capture) -> Capture {
+    let mut capture = capture.clone();
+    capture.target.effects.retain(|e| !e.is_answer());
+    capture
+}

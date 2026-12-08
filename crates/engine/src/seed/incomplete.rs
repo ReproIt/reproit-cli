@@ -3,10 +3,10 @@
 
 use serde_json::{Map, Value, json};
 
-use super::keys::UniqueKey;
+use super::keys::{KeyIndex, UniqueKey};
 use super::{
-    Plan, Schema, Table, Unread, items, key_text, keys, ok_of, origin_tables, reach, result_rows,
-    seed_value, sql_of, unique_keys, words,
+    Plan, Schema, Table, Unread, items, key_text, keys, made_rows, ok_of, origin_tables, reach,
+    result_rows, seed_value, sql_of, unique_keys, words,
 };
 use crate::serve::{Divergence, SeededCall};
 
@@ -20,21 +20,44 @@ impl Plan {
     pub fn incomplete(&self, schema: &Schema, calls: &[SeededCall]) -> Option<Divergence> {
         let mut places = reach::Places::default();
         let mut database = (calls.iter()).filter(|c| sql_of(&c.call, self.system).is_some());
+        // The rows that the live inserts made so far (decision 304).
+        let mut made = KeyIndex::default();
         let call = |c: &SeededCall| {
             if self.results.was_too_long(c) {
                 let reason = "the capture recorded a value too long for its column here, and \
                               seeded replay widens such columns so that masks fit";
                 return Some(Divergence::text(format!("{}: {reason}", c.call.summary())));
             }
+            self.add_made(schema, c, &mut made);
             let nth = places.next(c);
             let same = self.results.same_as_recorded(c, nth);
-            (!same).then(|| self.call_incomplete(schema, c)).flatten()
+            (!same)
+                .then(|| self.call_incomplete(schema, c, &made))
+                .flatten()
         };
         let found = || database.find_map(call);
         self.incomplete.clone().map(Divergence::text).or_else(found)
     }
 
-    fn call_incomplete(&self, schema: &Schema, seeded: &SeededCall) -> Option<Divergence> {
+    /// Adds the rows that a live insert made, with the key that the
+    /// database gave: a returned row, or the MySQL `last_insert_id`.
+    fn add_made(&self, schema: &Schema, seeded: &SeededCall, made: &mut KeyIndex) {
+        let Some((sql, params)) = sql_of(&seeded.call, self.system) else {
+            return;
+        };
+        let result = ok_of(&seeded.call, &seeded.result);
+        for (table, mut row) in made_rows(&words(&sql), &sql, params, &result) {
+            super::mysql::name_insert_id(schema, &table, &mut row);
+            made.add(schema, &table, &row);
+        }
+    }
+
+    fn call_incomplete(
+        &self,
+        schema: &Schema,
+        seeded: &SeededCall,
+        live: &KeyIndex,
+    ) -> Option<Divergence> {
         let (sql, params) = sql_of(&seeded.call, self.system)?;
         let (sql, words) = (&*sql, words(&sql));
         if !words.first().is_some_and(|w| READS.contains(&w.as_str())) {
@@ -74,19 +97,33 @@ impl Plan {
                 )));
             }
             // The seeded database checks an answer: the live result holds it.
-            let answer = self.answered.get(&key).into_iter().flatten();
-            let answer: Vec<_> = answer.filter(|(t, _)| t == table).collect();
-            if !answer.is_empty() {
-                if answer.iter().all(|(_, row)| holds_row(&result, table, row)) {
+            // An answer with no row holds when the read found only rows that
+            // the replay made (decision 304).
+            if let Some(answer) = self.answered.get(&key) {
+                let answer: Vec<_> = answer.iter().filter(|(t, _)| t == table).collect();
+                let made = |row: &Map<String, Value>| {
+                    live.holds(schema, table, row) || self.made.holds(schema, table, row)
+                };
+                let mut found = result_rows(&result).filter(|(t, _)| t == table);
+                let (holds, lacks) = if answer.is_empty() {
+                    let why = format!("holds a row of {table} that the replay did not make");
+                    (found.all(|(_, row)| made(&row)), why)
+                } else {
+                    let all = answer.iter().all(|(_, row)| holds_row(&result, table, row));
+                    (all, "lacks a row of its answer".to_owned())
+                };
+                if holds {
                     continue;
                 }
                 return Some(Divergence::text(format!(
-                    "{summary}: its result lacks a row of its answer, so the answer does not \
-                     match the query. Answer with the rows that the read returns"
+                    "{summary}: its result {lacks}, so the answer does not match the query. \
+                     Answer with the rows that the read returns"
                 )));
             }
             // A unique key in the filter reads at most one row (decision 293).
-            let known = |k: &UniqueKey| self.known.has(k, true) || self.made.has(k, false);
+            let known = |k: &UniqueKey| {
+                self.known.has(k, true) || self.made.has(k, false) || live.has(k, false)
+            };
             if bound.iter().any(|k| k.0 == *table && known(k)) {
                 continue;
             }
@@ -101,7 +138,7 @@ impl Plan {
                  its filter binds no unique key of {table} to a row that the capture read or made"
             );
             let (operation, call) = (&seeded.operation_id, &seeded.call);
-            let found = found_rows(definition, &result);
+            let found = found_rows(definition, &result, &keys::bound(sql, params));
             let unread = Some((Unread::Rows(definition.clone()), found));
             return Some(Divergence::at(reason, operation, call, unread));
         }
@@ -168,7 +205,10 @@ fn holds_row(result: &Value, table: &str, answered: &Map<String, Value>) -> bool
 
 /// The rows of `table` that a live read found in the seeded database, as an
 /// answer file holds them, when each holds the primary key (decision 293).
-fn found_rows(table: &Table, result: &Value) -> Option<Value> {
+/// A read that found no row gives no row, which says that no row matches,
+/// and an `example` row to copy: each column that the read returns or
+/// filters by, with the value that its filter binds or null (decision 304).
+fn found_rows(table: &Table, result: &Value, bound: &Map<String, Value>) -> Option<Value> {
     let stored = |c: &String| table.columns.iter().any(|d| d.name == *c && !d.generated);
     let pk = table.primary_key.as_deref().filter(|pk| !pk.is_empty())?;
     let mut rows = Vec::new();
@@ -178,7 +218,25 @@ fn found_rows(table: &Table, result: &Value) -> Option<Value> {
         pk.iter().all(held).then_some(())?;
         rows.push(row);
     }
-    (!rows.is_empty()).then(|| json!({"ok": {"rows": rows}}))
+    if !rows.is_empty() {
+        return Some(json!({"ok": {"rows": rows}}));
+    }
+    let origins = items(&result["origins"]).iter();
+    let read = origins.filter(|o| o["table"] == table.name.as_str());
+    let mut names: Vec<String> = read
+        .filter_map(|o| Some(o["column"].as_str()?.to_owned()))
+        .collect();
+    if names.is_empty() {
+        names = table.columns.iter().map(|c| c.name.clone()).collect();
+    }
+    let filtered = table.columns.iter().map(|c| &c.name);
+    let filtered = filtered.filter(|c| bound.keys().any(|b| b.eq_ignore_ascii_case(c)));
+    names.extend(pk.iter().chain(filtered).cloned());
+    let value = |c: &String| bound.iter().find(|(b, _)| b.eq_ignore_ascii_case(c));
+    let example: Map<String, Value> = (names.into_iter().filter(stored))
+        .map(|c| (c.clone(), value(&c).map_or(Value::Null, |(_, v)| v.clone())))
+        .collect();
+    Some(json!({"ok": {"rows": [], "example": example}}))
 }
 
 pub(super) fn names_table(words: &[String], table: &str) -> bool {

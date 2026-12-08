@@ -310,16 +310,22 @@ pub(super) fn name_insert_ids(recorded: &Recorded, schema: &Schema) -> Option<Re
     }
     let mut named = recorded.clone();
     for (table, row) in &mut named.created {
-        let id = row.remove(INSERT_ID);
-        let sequences = schema
-            .tables
-            .get(table)
-            .and_then(|t| t.sequences.as_deref());
-        if let (Some(id), Some([sequence, ..])) = (id, sequences) {
-            row.entry(sequence.column.clone()).or_insert(id);
-        }
+        name_insert_id(schema, table, row);
     }
     Some(named)
+}
+
+/// `row` with its new ID under the name of the `AUTO_INCREMENT` column of
+/// `table`. A table with no such column takes no ID.
+pub(super) fn name_insert_id(schema: &Schema, table: &str, row: &mut Map<String, Value>) {
+    let id = row.remove(INSERT_ID);
+    let sequences = schema
+        .tables
+        .get(table)
+        .and_then(|t| t.sequences.as_deref());
+    if let (Some(id), Some([sequence, ..])) = (id, sequences) {
+        row.entry(sequence.column.clone()).or_insert(id);
+    }
 }
 
 /// The script that writes the seeded rows in one transaction. Then each

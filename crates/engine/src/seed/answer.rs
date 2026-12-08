@@ -20,6 +20,8 @@ pub fn answerable_read(call: &Call) -> bool {
 /// row must hold the primary key, and no two rows may have the same key. The
 /// seeded database, not this check, shows that the rows match the query: the
 /// read is proven only when its live result holds each row (decision 293).
+/// No row says that no row matches, which the live result must show too
+/// (decision 304).
 pub fn answer_rows(table: &Table, call: &Call, result: &Value) -> Result<Value, String> {
     if !answerable_read(call) {
         let why = "a write takes no answer: seeded replay runs it against the seeded rows";
@@ -28,7 +30,7 @@ pub fn answer_rows(table: &Table, call: &Call, result: &Value) -> Result<Value, 
     let name = &table.name;
     let rows = items(&result["ok"]["rows"]);
     let pk = table.primary_key.as_deref().unwrap_or_default();
-    if pk.is_empty() || rows.is_empty() {
+    if pk.is_empty() && !rows.is_empty() {
         let why = format!("the answer needs rows of {name}, a table with a primary key");
         return Err(why);
     }
