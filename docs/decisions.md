@@ -7802,7 +7802,7 @@ for each.
         when each of its 20 runs passes. A rule over runs, documented.
       - No deviation. The expected failure (decision 269) is in `compare`
         (`pinned_failure`), with no flag in the record.
-    - **Blockers of trials 16 to 26.** Each blocker in the "Blockers"
+    - **Blockers of trials 16 to 28.** Each blocker in the "Blockers"
       section of each report, with the rule that it broke. Trial 20 names
       two failures in one blocker, so they are 20a and 20b.
 
@@ -7833,11 +7833,14 @@ for each.
       | 26b | A changed MongoDB read by email could not be proven or kept | 1 | 268 |
       | 26c | No platform package: the app ran with capture off under `[capture] required` | none | 267 |
       | 26d | Memory pressure and crash captures diverged and could not be kept | 1 | 266, 272 |
+      | 28a | Seeded replay with a remote Docker daemon (`DOCKER_HOST=ssh://`): the migrate step timed out, as seeded replay assumes local sockets and loopback ports | none | 278 |
+      | 28b | The fault probes (sink down, disk full, lock then SIGKILL, out of memory, SDK failure) did not run, so there is no failure safety evidence. Most likely a result of 28a | none | 278 |
 
     - **Groups.** Rule 1: 20a, 22b, 23b, 25a, 26b, and 26d (6). Rule 2:
       16b, 17a, 19a, 20b, 21c, and 23a (6). Rule 3: 21a (1). Rule 4: 22a
-      and 24b (2). None: 16a, 17b, 18a, 18b, 18c, 19b, 21b, 24a, 26a, and
-      26c (10). Of these ten, five (17b, 21b, 24a, 26a, 26c) are one theme:
+      and 24b (2). None: 16a, 17b, 18a, 18b, 18c, 19b, 21b, 24a, 26a, 26c,
+      28a, and 28b (12). 28a is an assumption about the environment, and
+      28b most likely follows from it. Of the other ten, five (17b, 21b, 24a, 26a, 26c) are one theme:
       the app runs on while it cannot capture. That theme is not one of the
       four rules. Decisions 242, 256, and 267 gave it one model
       (`capturing()` and `[capture] required`), and it has no open
