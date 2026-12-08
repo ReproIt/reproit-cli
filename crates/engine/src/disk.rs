@@ -154,12 +154,7 @@ impl Recorder {
             let json = journal::effect_json(id, &effect.call, effect.result(), effect.at_us);
             self.write_effect(journal, json.as_deref(), &effect.call);
         }
-        write(Record::End {
-            id: id.clone(),
-            status: op.outcome.status,
-            error: op.outcome.error.clone(),
-            at_us: span.map(|span| span.end_us),
-        });
+        write(Record::end(id, &op.outcome, span.map(|span| span.end_us)));
     }
 }
 

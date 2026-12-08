@@ -73,7 +73,6 @@ impl Default for SampleRate {
 
 impl TryFrom<f64> for SampleRate {
     type Error = String;
-
     fn try_from(value: f64) -> Result<Self, Self::Error> {
         if !(0.0..=1.0).contains(&value) {
             return Err(format!("[record] sample must be 0.0 to 1.0, not {value}"));
@@ -149,11 +148,8 @@ pub struct App {
 
 impl App {
     pub fn start_argv(&self) -> Result<Vec<String>, ConfigError> {
-        let argv = shell_split(&self.start)?;
-        if argv.is_empty() {
-            return Err(ConfigError::Invalid("[app] start is empty".into()));
-        }
-        Ok(argv)
+        let argv = Some(shell_split(&self.start)?).filter(|argv| !argv.is_empty());
+        argv.ok_or_else(|| ConfigError::Invalid("[app] start is empty".into()))
     }
 }
 
@@ -189,7 +185,6 @@ struct SinkKeys {
 
 impl TryFrom<SinkKeys> for Sink {
     type Error = &'static str;
-
     fn try_from(keys: SinkKeys) -> Result<Sink, Self::Error> {
         if keys.kind.is_some() {
             return Err("[sink] kind is removed: delete the kind line, because the \
@@ -279,10 +274,8 @@ impl Sink {
     fn names<const N: usize>(&self, scheme: &str) -> Result<[String; N], ConfigError> {
         let rest = self.url.strip_prefix(scheme);
         let rest = rest.ok_or_else(|| self.invalid(&format!("expected {scheme}")))?;
-        let mut parts = [""; N];
-        for (part, text) in parts.iter_mut().zip(rest.splitn(N, '/')) {
-            *part = text;
-        }
+        let mut split = rest.splitn(N, '/');
+        let mut parts: [&str; N] = std::array::from_fn(|_| split.next().unwrap_or_default());
         parts[N - 1] = parts[N - 1].trim_matches('/');
         let prefix = parts[N - 1];
         if !parts[..N - 1].iter().all(|name| valid_name(name))
@@ -402,7 +395,6 @@ pub enum IgnoreRule {
 
 impl TryFrom<String> for IgnoreRule {
     type Error = String;
-
     fn try_from(value: String) -> Result<Self, Self::Error> {
         match value.strip_prefix("header:") {
             Some(name) if !name.is_empty() => Ok(IgnoreRule::Header(name.to_ascii_lowercase())),
@@ -507,7 +499,6 @@ fn holders(value: &mut Value, name: &str, found: &mut dyn FnMut(&mut Map<String,
 
 impl TryFrom<String> for JsonPath {
     type Error = String;
-
     fn try_from(text: String) -> Result<Self, Self::Error> {
         let path = parse_path(&text).map(|segments| JsonPath { segments });
         path.map_err(|reason| format!("JSON path {text:?}: {reason}"))

@@ -5,11 +5,9 @@
 //! server does not run that statement, so the SDK ends it at the same
 //! deadline with the same error.
 //!
-//! The SDKs follow each session: `Session::after` reads the `SET` and `RESET`
-//! statements that change a deadline, and `Session::deadline` gives the first
-//! one that ends a statement. A server default is not a deadline here: a
-//! recorded wait under it ends at the crash first, and a wait past it shows
-//! that it did not hold (a metadata lock, or another global value).
+//! A server default is not a deadline here: a recorded wait under it ends at
+//! the crash first, and a wait past it shows that it did not hold (a metadata
+//! lock, or another global value).
 
 use std::collections::BTreeMap;
 
@@ -21,10 +19,7 @@ use serde::{Deserialize, Serialize};
 pub const ENV_SEEDED_HELD: &str = "REPROIT_SEEDED_HELD";
 
 /// The SQL statements of a crash or cancel target that had no end (decision
-/// 303). Seeded replay runs the other statements live, but these never get
-/// an answer from the server: the SDK holds each one until a deadline of its
-/// session ends it, as in strict replay. So the deadline holds whatever lock
-/// the statement waited for in production.
+/// 303). The SDK holds each one until a deadline of its session ends it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Held {
     pub operation: String,
@@ -32,7 +27,6 @@ pub struct Held {
 }
 
 impl Held {
-    /// The held statements of `capture`, or none.
     pub fn of(capture: &Capture) -> Option<Held> {
         let missing = |e: &Effect| e.waited_ms().and(sql_of(&e.call)).map(str::to_owned);
         let statements: Vec<String> = capture.target.effects.iter().filter_map(missing).collect();
@@ -147,11 +141,8 @@ fn postgres_millis(value: &str) -> Option<u64> {
     let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
     let fraction = &fraction[..fraction.len().min(6)];
     let scale = 10u64.pow(u32::try_from(fraction.len()).ok()?);
-    let part = if fraction.is_empty() {
-        0
-    } else {
-        fraction.parse::<u64>().ok()?
-    };
+    let empty = fraction.is_empty().then_some(0);
+    let part = fraction.parse::<u64>().ok().or(empty)?;
     let us = whole.parse::<u64>().ok()?.checked_mul(unit_us)?;
     let us = us.checked_add(part.checked_mul(unit_us)? / scale)?;
     // Postgres rounds to its unit of milliseconds.
@@ -192,7 +183,6 @@ pub fn changes_session(sql: &str) -> bool {
 }
 
 impl Session {
-    /// The session after `sql` ran on it.
     pub fn after(&mut self, system: System, sql: &str) {
         let words = words(sql);
         let word = |at: usize| words.get(at).map_or("", String::as_str);
@@ -228,12 +218,10 @@ impl Session {
                 continue;
             };
             let name = name.trim_start_matches("@@").trim_start_matches("session.");
-            let Some(setting) = Setting::named(system, name) else {
+            let assigns = matches!(op.as_str(), "=" | "to" | ":=");
+            let Some(setting) = Setting::named(system, name).filter(|_| assigns) else {
                 continue;
             };
-            if !matches!(op.as_str(), "=" | "to" | ":=") {
-                continue;
-            }
             let map = if local {
                 &mut self.transaction
             } else {
@@ -293,12 +281,8 @@ fn words(sql: &str) -> Vec<String> {
             '\'' | '"' | '`' => words.push(chars.by_ref().take_while(|q| *q != c).collect()),
             '/' if chars.peek() == Some(&'*') => {
                 let mut last = ' ';
-                for next in chars.by_ref() {
-                    if last == '*' && next == '/' {
-                        break;
-                    }
-                    last = next;
-                }
+                let closes = |&n: &char| std::mem::replace(&mut last, n) == '*' && n == '/';
+                chars.by_ref().find(closes);
             }
             '-' if chars.peek() == Some(&'-') => {
                 chars.by_ref().find(|c| *c == '\n');

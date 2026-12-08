@@ -133,11 +133,8 @@ pub(crate) struct RecordKey {
 
 impl RecordKey {
     fn from_raw(raw: [u8; KEY_BYTES]) -> Option<RecordKey> {
-        let unbound = UnboundKey::new(&AES_256_GCM, &raw).ok()?;
-        Some(RecordKey {
-            aead: LessSafeKey::new(unbound),
-            raw,
-        })
+        let aead = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &raw).ok()?);
+        Some(RecordKey { aead, raw })
     }
 
     /// The record key in `wrapped`, opened with the project private key.
@@ -172,9 +169,8 @@ impl RecordKey {
         let (body, tag_slot) = rest.split_at_mut(json_end - frame_len);
         let (seq_nonce, aad) = (nonce(seq), Aad::from(&*frame));
         let sealed = (self.aead).seal_in_place_separate_tag(seq_nonce, aad, &mut body[SEQ_BYTES..]);
-        let Ok(tag) = sealed else { return false };
-        tag_slot.copy_from_slice(tag.as_ref());
-        true
+        let copy = |tag: aws_lc_rs::aead::Tag| tag_slot.copy_from_slice(tag.as_ref());
+        sealed.map(copy).is_ok()
     }
 
     /// `None` for a torn or damaged record, or a changed frame.

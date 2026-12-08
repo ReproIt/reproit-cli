@@ -35,7 +35,6 @@ checked_string!(
 /// as a start and an end (decision 279), and no build reads format 1.
 pub const FORMAT: u32 = 2;
 
-/// The capture format version [`FORMAT`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u32")]
 pub struct Format(u32);
@@ -46,12 +45,9 @@ impl Format {
 
 impl TryFrom<u32> for Format {
     type Error = String;
-
     fn try_from(value: u32) -> Result<Self, Self::Error> {
-        if value != FORMAT {
-            return Err(format!("format {value} is not {FORMAT}"));
-        }
-        Ok(Format(value))
+        let wrong = || format!("format {value} is not {FORMAT}");
+        (value == FORMAT).then_some(Format(value)).ok_or_else(wrong)
     }
 }
 
@@ -113,18 +109,14 @@ pub struct PortChange {
 
 /// How a process ended during an operation. Signal names are portable
 /// (`SIGSEGV`), so a capture from Linux compares with a replay on Windows.
+/// `Unknown`: the SDK found the operation unfinished at its next start, so
+/// no one saw how the process ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CrashKind {
-    Signal {
-        name: String,
-    },
-    ExitCode {
-        code: i32,
-    },
+    Signal { name: String },
+    ExitCode { code: i32 },
     OutOfMemory,
-    /// The SDK found the operation unfinished at its next start, so no one
-    /// saw how the process ended.
     Unknown,
 }
 

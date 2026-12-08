@@ -136,7 +136,6 @@ pub fn beside_person<'a>(mut keys: impl Iterator<Item = &'a str> + Clone) -> boo
     keys.clone().any(is_bare_name) && keys.any(marks_person)
 }
 
-/// A person field, or a bare name where `person` holds.
 pub fn is_person_key(name: &str, person: bool) -> bool {
     is_person_field(name) || (person && is_bare_name(name))
 }
@@ -357,7 +356,6 @@ impl Call {
         }
     }
 
-    /// A database or cache call as its system, statement, and parameters.
     pub fn statement(&self) -> Option<(System, &str, &[Value])> {
         match self {
             Call::Database {
@@ -378,7 +376,6 @@ impl Call {
         matches!(system, Some(Postgres | Mysql | Redis | Mongodb))
     }
 
-    /// The parameters of a database or cache call, to change in place.
     pub fn params_mut(&mut self) -> Option<&mut Vec<Value>> {
         match self {
             Call::Database { params, .. } => Some(params),
@@ -493,14 +490,12 @@ impl Effect {
 
     /// This effect, with its result given by a developer, not production.
     #[must_use]
-    pub fn into_answer(self) -> Effect {
-        let End::Result { result } = self.end else {
-            return self;
-        };
-        Effect {
-            end: End::Answer { result },
-            ..self
+    pub fn into_answer(mut self) -> Effect {
+        if let End::Result { result } = &mut self.end {
+            let result = result.take();
+            self.end = End::Answer { result };
         }
+        self
     }
 }
 

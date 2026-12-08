@@ -108,11 +108,7 @@ impl<'a> Walk<'a> {
                         walk.push_late(token, index, record);
                     }
                 }
-                Kind::Pressure => {
-                    if let Some(op) = walk.open.get_mut(token) {
-                        op.pressure = true;
-                    }
-                }
+                Kind::Pressure => walk.open.get_mut(token).map_or((), |op| op.pressure = true),
                 Kind::End => {
                     if let Some(mut op) = walk.open.remove(token) {
                         op.push(index, record);
@@ -153,15 +149,11 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// The sealed crash objects of an ended journal that no key here opens, with
-/// their store keys. `None` when the journal holds no sealed record key
-/// (`[sink] public_key` was not set): then nothing can open it.
 #[cfg(test)]
-pub(crate) fn objects(bytes: &[u8], recorder: &Recorder) -> Option<Vec<(String, Vec<u8>)>> {
-    found(bytes, recorder).map(|found| found.objects)
-}
+pub(crate) use self::tests::objects;
 
 /// What an ended journal that no key here opens holds.
+#[derive(Default)]
 pub(crate) struct Found {
     pub objects: Vec<(String, Vec<u8>)>,
     /// Operations in flight at the end that the process already reported for
@@ -173,16 +165,12 @@ pub(crate) struct Found {
 pub(crate) fn found(bytes: &[u8], recorder: &Recorder) -> Option<Found> {
     let meta = meta_of(bytes).ok()?;
     let wrapped = wrapped_of(bytes)?;
-    let none = Found {
-        objects: Vec::new(),
-        reported: 0,
-    };
     if get_u32(bytes, STATE_AT) == CLEAN {
-        return Some(none);
+        return Some(Found::default());
     }
     let walk = Walk::of(bytes);
     let Some(startup) = &walk.startup else {
-        return Some(none);
+        return Some(Found::default());
     };
     // As `crash_captures_with`: no task, and only the operations that a
     // fatal error names when there is one.
@@ -319,6 +307,13 @@ mod tests {
     use crate::journal::seal::JournalKey;
     use crate::journal::{CrashReporter, Journal};
     use crate::sink::{SPOOL_RETRY, Store, Uploader, subject_key};
+
+    /// The sealed crash objects of an ended journal that no key here opens, with
+    /// their store keys. `None` when the journal holds no sealed record key
+    /// (`[sink] public_key` was not set): then nothing can open it.
+    pub(crate) fn objects(bytes: &[u8], recorder: &Recorder) -> Option<Vec<(String, Vec<u8>)>> {
+        found(bytes, recorder).map(|found| found.objects)
+    }
     use crate::test_support::{http_input, keys};
 
     const SUBJECT: [u8; 16] = [0xab; 16];

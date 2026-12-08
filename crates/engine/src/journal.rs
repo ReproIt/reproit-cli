@@ -148,6 +148,18 @@ pub enum Record {
     },
 }
 
+impl Record {
+    pub(crate) fn end(id: &OperationId, outcome: &Outcome, at_us: Option<u64>) -> Record {
+        let (id, status, error) = (id.clone(), outcome.status, outcome.error.clone());
+        Record::End {
+            id,
+            status,
+            error,
+            at_us,
+        }
+    }
+}
+
 /// An effect record from references: cloning the result of every hooked call
 /// costs more than writing it.
 pub fn effect_json(
@@ -157,8 +169,7 @@ pub fn effect_json(
     at_us: Option<u64>,
 ) -> Option<String> {
     let (id, call, result) = (to_json(id)?, to_json(call)?, to_json(result)?);
-    let at = at_us.map(|at_us| format!(r#","at_us":{at_us}"#));
-    let at = at.unwrap_or_default();
+    let at = (at_us.map(|at_us| format!(r#","at_us":{at_us}"#))).unwrap_or_default();
     let json = format!(r#"{{"t":"effect","id":{id},"call":{call},"result":{result}{at}}}"#);
     Some(json)
 }
@@ -450,11 +461,10 @@ pub fn read(bytes: &[u8], key: Option<&JournalKey>) -> Result<Recovered, Unreada
         alive_ms: alive_ms(bytes),
         ..Recovered::default()
     };
+    let parse = |json: Vec<u8>| serde_json::from_slice::<Record>(&json).ok();
     if !state.clean {
-        for json in records(bytes, &key) {
-            if let Ok(record) = serde_json::from_slice::<Record>(&json) {
-                state.apply(record);
-            }
+        for record in records(bytes, &key).filter_map(parse) {
+            state.apply(record);
         }
     }
     state.finish();
@@ -553,9 +563,7 @@ impl Recovered {
             } => {
                 let mut open = Open::new(name, parent, input_of(input));
                 (open.started_us, open.unsampled) = (at_us, unsampled);
-                if unsampled {
-                    open.incomplete = Some(crate::sample::NOT_SAMPLED.to_owned());
-                }
+                open.incomplete = unsampled.then(|| crate::sample::NOT_SAMPLED.to_owned());
                 if self.open.insert(id.clone(), open).is_none() {
                     self.order.push(id);
                 }
@@ -793,16 +801,15 @@ pub(crate) fn crash_captures_with(
         sdk_version: meta.sdk_version,
         fault: None,
     });
+    let identity =
+        |i: &mut Unfinished| crash_identity(error_type, i.fatal.take(), &i.operation.name);
     (candidates.into_iter())
         .filter(|item| !any_fatal || item.fatal.is_some())
-        .map(|mut item| {
-            let error = crash_identity(error_type, item.fatal.take(), &item.operation.name);
-            (item, error)
-        })
+        .map(|mut item| (identity(&mut item), item))
         // Before the capture is made, so a refused one costs no memory.
-        .filter(|(_, error)| admit(error))
+        .filter(|(error, _)| admit(error))
         .take(UPLOAD_CAPTURES)
-        .filter_map(|(item, error)| {
+        .filter_map(|(error, item)| {
             let mut target = item.operation;
             target.outcome = Outcome::undigested(500, vec![], Body::Empty, Some(error));
             let incomplete = item.incomplete.or_else(|| reason.map(str::to_owned));

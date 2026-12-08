@@ -109,9 +109,8 @@ impl ErrorIdentity {
     /// The same bug as `other`. A capture from before decision 178 has no
     /// function, so the function counts only when both have one.
     pub fn same_identity(&self, other: &ErrorIdentity) -> bool {
-        let functions = self.function.is_empty()
-            || other.function.is_empty()
-            || self.function == other.function;
+        let [mine_fn, their_fn] = [&self.function, &other.function];
+        let functions = mine_fn.is_empty() || their_fn.is_empty() || mine_fn == their_fn;
         let [mine, theirs] = [self, other].map(|e| (&e.error_type, e.file(), &e.route));
         mine == theirs && functions
     }
@@ -132,11 +131,10 @@ impl ErrorIdentity {
             (" at ", &self.frame),
             (": ", &self.message),
         ];
-        let mut text = self.error_type.clone();
-        for (prefix, part) in parts.into_iter().filter(|(_, part)| !part.is_empty()) {
-            text.extend([prefix, part.as_str()]);
-        }
-        text
+        let shown = parts.into_iter().filter(|(_, part)| !part.is_empty());
+        let shown = shown.flat_map(|(prefix, part)| [prefix, part.as_str()]);
+        let head = std::iter::once(self.error_type.as_str());
+        head.chain(shown).collect()
     }
 }
 

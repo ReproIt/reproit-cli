@@ -74,9 +74,7 @@ pub(crate) fn write(out: &mut Vec<u8>, kind: Kind, token: &str, subjects: &[[u8;
     out.push(u8::try_from(token.len()).unwrap_or(u8::MAX));
     out.extend_from_slice(token);
     out.push(u8::try_from(subjects.len()).unwrap_or(u8::MAX));
-    for subject in subjects {
-        out.extend_from_slice(subject);
-    }
+    out.extend_from_slice(subjects.as_flattened());
 }
 
 /// The frame at the start of `record`, and its length.
@@ -103,13 +101,10 @@ pub(crate) fn kind_and_id(json: &[u8]) -> (Kind, Option<Cow<'_, str>>) {
         #[serde(default)]
         id: Option<String>,
     }
-    if let Some(found) = leading_kind_and_id(json) {
-        return found;
-    }
-    match serde_json::from_slice::<Head>(json) {
+    leading_kind_and_id(json).unwrap_or_else(|| match serde_json::from_slice::<Head>(json) {
         Ok(head) => (Kind::of_word(head.t.as_bytes()), head.id.map(Cow::Owned)),
         Err(_) => (Kind::Other, None),
-    }
+    })
 }
 
 fn leading_kind_and_id(json: &[u8]) -> Option<(Kind, Option<Cow<'_, str>>)> {
