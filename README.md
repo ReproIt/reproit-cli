@@ -407,7 +407,8 @@ recorded failure, or any other end, fails it.
 When the fix changes a database or cache call (an atomic update for a race, a
 cache invalidation), `check` and `keep` use seeded replay: a temporary
 Postgres or MySQL (`mysql:8.4`) and Redis in Docker or Podman with the rows
-that the capture read, marked `(seeded)`. A capture seeds the SQL system of
+that the capture read, marked `(seeded)`. The Docker daemon must run
+on the same machine as the CLI. A capture seeds the SQL system of
 its failing request. A capture with MongoDB calls also gets a temporary
 MongoDB (`mongo:8`, or `mongo:7` where 8 does not start) with the
 documents that the capture read, by `_id`.

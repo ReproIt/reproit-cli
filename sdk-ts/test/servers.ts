@@ -7,6 +7,7 @@
 // neither needs an empty server nor changes data of other runs.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { hostname } from "node:os";
 
 import { MongoClient } from "mongodb";
 import mysql from "mysql2/promise.js";
@@ -196,10 +197,42 @@ async function makeScope(kind: Kind, admin: string): Promise<Scope> {
   }
 }
 
+// Each container carries the PID and the host name of its test process, as
+// the Rust test helpers do (crates/sdk/tests/common/docker.rs). The first
+// container of a process removes the containers of this host whose process
+// has ended, as after a killed or timed-out run. A live run keeps its own.
+const OWNER_PID = "reproit.test.pid";
+const OWNER_HOST = "reproit.test.host";
+let swept = false;
+
+/** True unless no process has this PID. */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+/** Removes the test containers of this host whose process has ended. */
+function sweepEnded(): void {
+  if (swept) return;
+  swept = true;
+  const format = `{{.ID}} {{.Label "${OWNER_PID}"}}`;
+  const listed = spawnSync("docker", ["ps", "-a", "--filter", `label=${OWNER_HOST}=${hostname()}`, "--format", format], { encoding: "utf8", timeout: CALL_MS });
+  for (const line of (listed.stdout ?? "").split("\n")) {
+    const [id, pid] = line.trim().split(" ");
+    if (id && pid && /^\d+$/.test(pid) && !alive(Number(pid))) spawnSync("docker", ["rm", "-f", "-v", id], { stdio: "ignore", timeout: CALL_MS });
+  }
+}
+
 /** Starts a container of `kind` and returns its admin URL. */
 function startContainer(kind: Kind, name: string): string {
   const { image, port, env } = IMAGES[kind];
-  run("run", "-d", "--rm", "--name", name, ...env.flatMap((value) => ["-e", value]), "-p", `127.0.0.1::${port}`, image);
+  sweepEnded();
+  const owner = ["--label", `${OWNER_PID}=${process.pid}`, "--label", `${OWNER_HOST}=${hostname()}`];
+  run("run", "-d", "--rm", ...owner, "--name", name, ...env.flatMap((value) => ["-e", value]), "-p", `127.0.0.1::${port}`, image);
   const published = Number(run("port", name, `${port}/tcp`).split("\n")[0]?.split(":").pop());
   return IMAGES[kind].admin(published);
 }

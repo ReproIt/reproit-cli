@@ -213,7 +213,8 @@ impl Mysql {
                 "mysql:8",
             ],
         ];
-        let (started, out) = run(Command::new("docker").args(args.concat()));
+        let (started, out) =
+            run(Command::new("docker").args(common::docker::owned(&args.concat())));
         let mut mysql = Mysql { name, port: 0 };
         assert!(started, "docker run: {out}");
         let (_, out) = run(Command::new("docker").args(["port", &mysql.name, "3306/tcp"]));

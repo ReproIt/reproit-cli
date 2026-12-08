@@ -307,7 +307,7 @@ impl Container {
             args.extend(["-e", pair]);
         }
         args.push(image);
-        let (started, out) = run(Command::new("docker").args(&args));
+        let (started, out) = run(Command::new("docker").args(common::docker::owned(&args)));
         let mut container = Container { name, port: 0 };
         assert!(started, "docker run: {out}");
         let (_, out) = run(Command::new("docker").args(["port", &container.name, port]));

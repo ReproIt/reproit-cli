@@ -32,6 +32,7 @@ use crate::error::CliError;
 mod hold;
 mod mongodb;
 mod mysql;
+mod reach;
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_MAJOR: u64 = 17;
 /// A temporary database needs no durability, and replay runs faster without.
@@ -222,10 +223,8 @@ fn outage(
         .or_else(|| mongodb::server_failure(calls))?;
     Some(format!(
         "the seeded database or cache failed during the run, so the run proves nothing \
-         about the code: {cause}. Check that the CLI can reach the containers that it \
-         starts (a CLI in a container that uses the host's Docker socket cannot reach their \
-         sockets), or set {ENV_POSTGRES_BIN} or {ENV_MYSQL_BIN}, and {ENV_REDIS_SERVER}, to \
-         local binaries"
+         about the code: {cause}. Check that the CLI can reach the containers, or set \
+         {ENV_POSTGRES_BIN} or {ENV_MYSQL_BIN}, and {ENV_REDIS_SERVER}, to local binaries"
     ))
 }
 
@@ -425,9 +424,7 @@ impl Servers {
         let system = of.system;
         let dir = tempfile::Builder::new().prefix("reproit-seeded-").tempdir();
         let dir = dir.map_err(|e| CliError::io("temporary directory", &e))?;
-        let info = ["info", "--format", "{{.ServerVersion}}"];
-        let runs = |tool: &&str| images && output(Command::new(tool).args(info), "", tool).is_ok();
-        let tool = ["docker", "podman"].into_iter().find(runs);
+        let tool = reach::container_tool(images)?;
         let (bin, variable) = match system {
             System::Mysql => (&seeded.mysql, ENV_MYSQL_BIN),
             _ => (&seeded.postgres, ENV_POSTGRES_BIN),
@@ -446,7 +443,10 @@ impl Servers {
                 return Err(CliError::Replay(reason));
             }
         };
-        servers.wait_ready().map(|()| servers)
+        servers.wait_ready()?;
+        reach::reach(product(system), &servers.database)?;
+        reach::reach("Redis", &servers.redis)?;
+        Ok(servers)
     }
 
     /// Runs a script in `database`, or in the server's own database.
