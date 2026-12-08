@@ -359,12 +359,11 @@ impl Recorder {
         open.push(call, result, Some(elapsed_us()));
     }
 
-    /// Whether this process makes captures now: it can seal them, the journal
-    /// is open, and the disk can be written. A sink outage keeps it true,
-    /// because the spool keeps the captures (decision 242).
+    /// Whether a failure now is captured: it can be sealed, the journal is
+    /// open for a crash, and the sink or the spool takes it (decision 290).
     pub fn capturing(&self) -> bool {
-        let disk = !self.uploader.disk().stopped();
-        self.uploader.seal().is_some() && self.journal().is_some() && disk
+        let kept = !self.uploader.drops_failures();
+        self.uploader.seal().is_some() && self.journal().is_some() && kept
     }
 
     /// Keeps the operation in the ring, and captures it when it fails or is

@@ -962,28 +962,31 @@ systemd or Docker.
 
 ### Disk full
 
-When the journal or the spool cannot be written, `record` mode stops writing
-to disk, logs one warning, and the app continues. Captures still upload
-straight to the sink, and a failed upload is dropped and counted. The SDK
-tries the disk again every 30 seconds. Also while it writes, it probes the
-spool every 30 seconds with a 64 KiB file, so a full disk stops writing
-before a failed upload needs the spool (decision 267).
+The journal has all its blocks when it is made, so a full disk does not
+stop it, and crash captures still work. Captures upload straight to the
+sink from memory. Only the spool needs new space. When it cannot take a
+file, the spool stops, the SDK logs one warning, and the app continues. A
+capture whose upload fails is then dropped and counted. The SDK probes the
+spool every 30 seconds with a 64 KiB file, so it sees a full disk before a
+failed upload needs the spool (decision 267). The spool resumes when a probe
+works (decision 290). A journal that cannot be made at start stops crash
+captures and the spool for that start, and the warning says so.
 
 ### Capture health
 
 The app runs on when it cannot capture, so a health endpoint needs its own
 signal (decision 242). `reproit::capturing()` and `reproit.capturing()` are
-true only when the process makes captures now:
+true only when a failure now is captured:
 
 - record mode is on, so the mask key and the revision are valid,
 - `[sink] public_key` is set, so a capture can be sealed,
 - the journal is open, so a crash gives a capture,
-- and the disk is not stopped (see "Disk full"): the last probe or write
-  of the journal and the spool worked, and no capture was dropped for the
-  disk since then.
+- and the sink or the spool takes a failure: not both the last sink check
+  or upload failed and the spool is stopped (see "Disk full").
 
-A sink outage keeps it true, because the spool keeps each capture until
-the sink returns. A full spool drops the oldest capture and logs it. The
+So a sink outage alone keeps it true, because the spool keeps each capture
+until the sink returns. A full disk alone keeps it true, because captures
+upload (decision 290). A full spool drops the oldest capture and logs it. The
 Node.js SDK also needs its own journal writer. The call reads a mutex and
 two fields, and catches every panic or error. It never fails the app.
 
