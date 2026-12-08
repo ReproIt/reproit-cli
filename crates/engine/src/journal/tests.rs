@@ -118,6 +118,7 @@ fn sample(dir: &Path) -> Journal {
                 source: "wall".into(),
             },
             result: json!({"ok": 5}),
+            at_us: None,
         },
     );
     journal
@@ -655,6 +656,7 @@ fn a_call_with_no_result_at_the_crash_is_pending() {
             id: id("h1"),
             call: ended,
             result: json!({"ok": 6}),
+            at_us: Some(7),
         },
     );
     pending(&query, crate::buffer::now_ms() - 2_000);
@@ -666,6 +668,8 @@ fn a_call_with_no_result_at_the_crash_is_pending() {
     let effects = &captures[0].target.effects;
     assert_eq!(effects.len(), 3, "{effects:?}");
     assert_eq!(effects[1].waited_ms(), None);
+    // The capture keeps the time of the journal record (decision 283).
+    assert_eq!(effects[1].at_us, Some(7));
     assert_eq!(
         (&effects[2].call, effects[2].result()),
         (&query, &Value::Null)
@@ -694,7 +698,7 @@ fn only_a_call_in_flight_at_the_tick_gets_a_pending_record() {
         params: vec![],
     };
     let fast = recorder.pending(&id("h1"), &query(1)).unwrap();
-    recorder.settled(fast);
+    recorder.settled(fast, true);
     recorder.effect(&id("h1"), query(1), json!({"ok": {"rows": []}}));
     let clock = Call::Clock {
         source: "wall".into(),
@@ -719,8 +723,20 @@ fn only_a_call_in_flight_at_the_tick_gets_a_pending_record() {
     );
     assert_eq!(effects[1].call, query(2));
     assert!(effects[1].waited_ms().is_some());
-    recorder.settled(slow);
+    // A dropped call settles its pending record, so a crash does not show it
+    // as waiting (decision 283).
+    recorder.settled(slow, false);
     assert!(recorder.in_flight.lock().unwrap().is_empty());
+    let view = recorder.journal().unwrap().view().unwrap().to_vec();
+    let recovered = read(&view, Some(&key())).unwrap();
+    let captures = crash_captures(recovered, CrashSource::Crashed, None, None, &recorder);
+    let effects = &captures[0].target.effects;
+    assert_eq!(effects.len(), 1, "{effects:?}");
+    assert_eq!(captures[0].pending_wait_ms(), None);
+    assert!(
+        effects[0].at_us.is_some(),
+        "the effect record holds its time"
+    );
 }
 
 /// Trial 21: Fastify logs `request completed` after the response, and the
@@ -738,6 +754,7 @@ fn an_effect_after_the_end_record_stays_in_its_operation() {
             source: "wall".into(),
         },
         result: json!({ "ok": ms }),
+        at_us: Some(ms),
     };
     for (operation, ms) in [("h0", 7), ("startup", 8), ("h9", 9)] {
         write(&journal, &clock(operation, ms));
@@ -752,6 +769,8 @@ fn an_effect_after_the_end_record_stays_in_its_operation() {
             .collect::<Vec<_>>()
     };
     assert_eq!(results(h0), [json!({"ok": 7})]);
+    // A late effect keeps its time too (decision 283).
+    assert_eq!(h0.effects[0].at_us, Some(7));
     assert_eq!(
         results(recovered.startup.as_ref().unwrap()),
         [json!({"ok": 8})]

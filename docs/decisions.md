@@ -8033,3 +8033,22 @@ for each.
     - **Tests.** `a_lock_wait_crash_names_its_fix_and_keep_expect_holds_it`:
       the unchanged app prints the next step, then a statement timeout
       and `keep --expect 503` pass `keep` and `check`.
+283. **The journal holds what a capture holds (decision 276, rule 3).** A
+    crash capture is built from the journal, and a live capture from the
+    ring. The two differed in three ways.
+    - **Effect times.** An effect record had no `at_us`, so a crash capture
+      had no effect times. The record now holds it, also when the disk
+      copy writes the operation again, and the reader keeps it.
+    - **Calls with no result.** The Node.js SDK ended the pending record of
+      a cleared timer with a made-up effect (`{"ok": {"fired": false}}`),
+      and of a failed pool wait with the pool's error. A live capture holds
+      neither. Now both write a `settled` record: it ends the pending
+      record and adds no effect. Its call is redacted as a pending record's
+      is.
+    - **Dropped calls in Rust.** A Rust call that the app dropped (its
+      future cancelled) after its pending record was written stayed
+      pending. A crash then showed it as waiting, and replay waited for it.
+      `settled(ticket, answered)` now writes the `settled` record when the
+      call ends with no answer.
+    - **Tests.** The journal tests check that an effect keeps its time, a
+      late effect too, and that a dropped call is not pending after a crash.

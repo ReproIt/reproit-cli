@@ -933,6 +933,11 @@ systemd or Docker.
 - A call with a pending record and no effect record becomes an effect with
   a `missing` end and `waited_ms`: the time from its start to the last
   alive time of the process. Such a capture is not `incomplete` (decision 240).
+- A call that ends with no result (a cleared timer, a failed pool wait, a
+  call that the app dropped) gets a `settled` record. It ends the pending
+  record and adds no effect, as in a capture of the live process. An effect
+  record holds `at_us`, so a crash capture has the effect times of a live
+  capture (decision 283).
 - An effect record after the end record of its operation stays in that
   operation, as in a capture of the live process. Fastify and pino-http log
   a line after the response, and the line reads the clock (decision 255).

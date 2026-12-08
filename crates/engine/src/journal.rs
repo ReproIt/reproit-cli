@@ -109,12 +109,22 @@ pub enum Record {
         id: OperationId,
         call: Call,
         result: Value,
+        /// When the call finished, on the clock of `Span` (decision 283).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_us: Option<u64>,
     },
     /// A database, HTTP, cache, or timer call started. Its effect record ends it.
     Pending {
         id: OperationId,
         call: Call,
         at_ms: u64,
+    },
+    /// A call with a pending record ended with no effect: a timer cleared
+    /// before it fired, a pool wait that failed, or a call that the app
+    /// dropped. A capture holds no effect for it either (decision 283).
+    Settled {
+        id: OperationId,
+        call: Call,
     },
     Incomplete {
         id: OperationId,
@@ -139,10 +149,19 @@ pub enum Record {
 
 /// An effect record from references: cloning the result of every hooked call
 /// costs more than writing it.
-pub fn effect_json(id: &OperationId, call: &Call, result: &Value) -> Option<String> {
+pub fn effect_json(
+    id: &OperationId,
+    call: &Call,
+    result: &Value,
+    at_us: Option<u64>,
+) -> Option<String> {
     let (id, call, result) = (to_json(id)?, to_json(call)?, to_json(result)?);
-    let json = format!(r#"{{"t":"effect","id":{id},"call":{call},"result":{result}}}"#);
-    Some(json)
+    let at = at_us
+        .map(|at_us| format!(r#","at_us":{at_us}"#))
+        .unwrap_or_default();
+    Some(format!(
+        r#"{{"t":"effect","id":{id},"call":{call},"result":{result}{at}}}"#
+    ))
 }
 
 /// A pending record from references, as `effect_json`.
@@ -150,6 +169,12 @@ pub fn pending_json(id: &OperationId, call: &Call, at_ms: u64) -> Option<String>
     let (id, call) = (to_json(id)?, to_json(call)?);
     let json = format!(r#"{{"t":"pending","id":{id},"call":{call},"at_ms":{at_ms}}}"#);
     Some(json)
+}
+
+/// A settled record from references, as `effect_json`.
+pub fn settled_json(id: &OperationId, call: &Call) -> Option<String> {
+    let (id, call) = (to_json(id)?, to_json(call)?);
+    Some(format!(r#"{{"t":"settled","id":{id},"call":{call}}}"#))
 }
 
 fn to_json(value: &(impl Serialize + ?Sized)) -> Option<String> {
@@ -552,12 +577,22 @@ impl Recovered {
                     open.pending.push((call, at_ms));
                 }
             }
-            Record::Effect { id, call, result } => {
+            Record::Effect {
+                id,
+                call,
+                result,
+                at_us,
+            } => {
                 if let Some(open) = self.open.get_mut(&id) {
                     open.end_pending(&call);
-                    open.push(call, result, None);
+                    open.push(call, result, at_us);
                 } else {
-                    self.push_late(&id, call, result);
+                    self.push_late(&id, call, result, at_us);
+                }
+            }
+            Record::Settled { id, call } => {
+                if let Some(open) = self.open.get_mut(&id) {
+                    open.end_pending(&call);
                 }
             }
             Record::Incomplete { id, reason } => {
@@ -593,14 +628,16 @@ impl Recovered {
     /// read of a log line after the response (trial 21). The Node.js SDK
     /// keeps it in the finished operation, so the journal keeps it too, and
     /// replay of the prefix finds it (decision 255).
-    fn push_late(&mut self, id: &OperationId, call: Call, result: Value) {
+    fn push_late(&mut self, id: &OperationId, call: Call, result: Value, at_us: Option<u64>) {
         let finished = self.finished.ops.iter_mut().rev().map(|(op, _)| op);
         let mut ops = self.startup.iter_mut().chain(finished);
         if let Some(op) = ops.find(|op| op.id == *id)
             && op.effects.len() < EFFECTS_PER_OPERATION
         {
             let seq = u32::try_from(op.effects.len()).unwrap_or(u32::MAX);
-            op.effects.push(Effect::unkeyed(seq, call, result));
+            let mut effect = Effect::unkeyed(seq, call, result);
+            effect.at_us = at_us;
+            op.effects.push(effect);
         }
     }
 
