@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 
 use serde_json::{Map, Value, json};
 
+use super::stand_in::{self, Form};
 use super::{Column, Plan, Recorded, Schema, Table, items};
 
 /// The tables of the database of the session as one JSON array, in the form
@@ -349,9 +350,15 @@ fn script(
     // `ALTER TABLE` commits, so it runs before the transaction.
     let widened = super::schema::widened(schema, ident) + "START TRANSACTION;";
     let mut sql = SESSION.replace("START TRANSACTION;", &widened);
+    let stand_ins = stand_in::unread(schema, seeded, form);
     for (table, rows) in seeded {
-        for row in rows.values() {
-            sql.push_str(&insert(&schema.tables[table], row)?);
+        for (key, row) in rows {
+            let filled = stand_ins.get(table).and_then(|rows| rows.get(key));
+            sql.push_str(&insert(
+                &schema.tables[table],
+                row,
+                filled.unwrap_or(&Map::new()),
+            )?);
         }
     }
     sql.push_str("COMMIT;\n");
@@ -372,21 +379,29 @@ fn script(
     Ok(sql)
 }
 
-/// The upsert of one seeded row: recorded columns, then a typed zero for each
-/// `NOT NULL` column with no default that no read returned. A typed zero
-/// only fills a new row: it never replaces a value that the startup wrote.
-fn insert(table: &Table, recorded: &Map<String, Value>) -> Result<String, String> {
+/// The upsert of one seeded row: recorded columns, then for each `NOT NULL`
+/// column with no default that no read returned, its stand-in in `filled`
+/// (decision 319) or a typed zero. Neither replaces a value that the
+/// startup wrote.
+fn insert(
+    table: &Table,
+    recorded: &Map<String, Value>,
+    filled: &Map<String, Value>,
+) -> Result<String, String> {
     let (mut names, mut values, mut updates) = (Vec::new(), Vec::new(), Vec::new());
     let key = table.primary_key.as_deref().unwrap_or_default();
     for column in table.columns.iter().filter(|c| !c.generated) {
         let value = match recorded.get(&column.name) {
             Some(value) => literal(column, value),
-            None if column.not_null && !column.has_default => zero(column).ok_or_else(|| {
-                format!(
-                    "column {}.{} of type {} was never read and has no default or zero value",
-                    table.name, column.name, column.type_name
-                )
-            })?,
+            None if column.not_null && !column.has_default => (filled.get(&column.name))
+                .map(|value| literal(column, value))
+                .or_else(|| zero(column))
+                .ok_or_else(|| {
+                    format!(
+                        "column {}.{} of type {} was never read and has no default or zero value",
+                        table.name, column.name, column.type_name
+                    )
+                })?,
             None => continue,
         };
         let name = ident(&column.name);
@@ -397,8 +412,11 @@ fn insert(table: &Table, recorded: &Map<String, Value>) -> Result<String, String
         values.push(value);
     }
     // A row that is there already and gets no recorded value stays as it is.
+    // The name has its table, because MySQL refuses a bare name that the row
+    // alias also holds as ambiguous.
     if updates.is_empty() {
         let first = names.first().cloned().unwrap_or_default();
+        let first = format!("{}.{first}", ident(&table.name));
         updates.push(format!("{first} = {first}"));
     }
     Ok(format!(
@@ -486,6 +504,41 @@ fn zero(column: &Column) -> Option<String> {
         "json" => "'{}'".to_owned(),
         _ => return None,
     })
+}
+
+/// The stand-in form of a MySQL type, as `COLUMN_TYPE` gives it (decision 319).
+fn form(kind: &str) -> Form {
+    let starts = |prefixes: &[&str]| prefixes.iter().any(|p| kind.starts_with(p));
+    let number = |signed: u64| {
+        Form::Number(if kind.contains("unsigned") {
+            signed * 2 + 1
+        } else {
+            signed
+        })
+    };
+    match kind {
+        _ if starts(&[
+            "char",
+            "varchar",
+            "tinytext",
+            "text",
+            "mediumtext",
+            "longtext",
+        ]) =>
+        {
+            Form::Text
+        }
+        _ if starts(&["tinyint"]) => number(127),
+        _ if starts(&["smallint"]) => number(32_767),
+        _ if starts(&["mediumint"]) => number(8_388_607),
+        _ if starts(&["int"]) => number(2_147_483_647),
+        _ if starts(&["decimal"]) => Form::Number(stand_in::decimal_max(kind)),
+        _ if starts(&["bigint", "float", "double"]) => Form::Number(stand_in::SAFE_INTEGER),
+        "date" => Form::Date,
+        _ if starts(&["datetime", "timestamp"]) => Form::Timestamp,
+        _ if starts(&["varbinary", "blob", "tinyblob", "mediumblob", "longblob"]) => Form::Bytes,
+        _ => Form::Fixed,
+    }
 }
 
 /// The first label of an `enum('a','b')` type, from after its first quote.
