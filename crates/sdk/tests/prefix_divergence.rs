@@ -27,6 +27,8 @@ use reproit::sqlx::{MySqlPool, query, query_as, raw_sql};
 use reproit_record::{Capture, Label, decode_capture};
 use serde_json::{Value, json};
 
+mod common;
+
 static SEAL: std::sync::LazyLock<(String, String)> =
     std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
 
@@ -144,8 +146,9 @@ fn app() {
             .route("/customers/latest", get(latest))
             .with_state(App { pool, http, hook })
             .layer(reproit::Layer::new());
-        let port: u16 = std::env::var("APP_PORT").map_or(0, |port| port.parse().unwrap());
-        reproit::serve(("127.0.0.1", port), router).await.unwrap();
+        reproit::serve(common::listen().await, router)
+            .await
+            .unwrap();
     });
 }
 
@@ -268,14 +271,6 @@ fn reproit(dir: &Path, args: &[&str]) -> String {
     out
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 /// A webhook that answers each request with 200, on a thread of the test.
 fn webhook() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -339,19 +334,18 @@ fn record(port: u16, requests: &[Request]) -> (tempfile::TempDir, Capture) {
         SEAL.0
     );
     std::fs::write(dir.join("reproit.toml"), config).unwrap();
-    let app_port = free_port();
     let mut app = Command::new(&exe);
     app.args(["--ignored", "--exact", "app", "--nocapture"])
         .current_dir(dir);
     app.env("REPROIT_MODE", "record")
         .env("REPROIT_CONFIG", dir.join("reproit.toml"));
-    app.env("APP_PORT", app_port.to_string())
-        .env("REPROIT_REDACT_KEY", REDACT_KEY);
+    app.env("REPROIT_REDACT_KEY", REDACT_KEY);
     app.env("MYSQL_URL", format!("mysql://root@127.0.0.1:{port}/app"));
     app.env("HOOK_URL", webhook())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let _app = Killed(app.spawn().unwrap());
+    let mut app = Killed(app.spawn().unwrap());
+    let app_port = common::app_port(dir, &mut app.0);
     for (method, path, body, status) in requests {
         assert_eq!(
             send(app_port, method, path, body),

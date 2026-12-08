@@ -6,12 +6,12 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
-import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { localSink, readJournal, readSpooled, sinkKey } from "./keys.ts";
+import { appPort } from "./port.ts";
 import { tempDir } from "./project.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -26,15 +26,6 @@ const RULES = '[redact]\nfields = ["$.email", "$.password"]\n';
 // four (fixtures/privacy.ts), and the upstream answers with the last two.
 const OUTBOUND_SECRETS = ["out-bearer-5a6b7c8d", "out-cookie-1e2f3a4b", "out-auth-9c8d7e6f", "out-body-key-3c4d5e6f"];
 const UPSTREAM_SECRETS = ["up-cookie-7a8b9c0d", "up-token-2b3c4d5e"];
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
 
 /** An upstream whose JSON answer holds a field the rules redact. */
 async function upstream(): Promise<{ url: string; close: () => void }> {
@@ -71,11 +62,11 @@ function files(dir: string): string[] {
 async function run(config: string, work: (port: number, dir: string) => Promise<void>): Promise<Map<string, Buffer>> {
   const dir = tempDir("reproit-privacy-");
   writeFileSync(join(dir, "reproit.toml"), config);
-  const port = await freePort();
+  const listen = appPort(dir);
   const stub = await upstream();
   const env = {
     ...process.env,
-    PORT: String(port),
+    ...listen.env,
     PRIVACY_API_TOKEN: ENV_SECRET,
     PRIVACY_UPSTREAM: stub.url,
     REPROIT_REVISION: "abcdef0",
@@ -87,6 +78,7 @@ async function run(config: string, work: (port: number, dir: string) => Promise<
   const child = spawn(process.execPath, [join(here, "fixtures", "privacy.ts")], { cwd: join(here, ".."), env, stdio: "inherit" });
   const exited = new Promise<number | null>((resolve) => child.on("exit", resolve));
   try {
+    const port = await listen.port(child);
     for (let attempt = 0; ; attempt += 1) {
       try {
         await fetch(`http://127.0.0.1:${port}/none`);

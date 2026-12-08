@@ -14,7 +14,6 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer as createHttpServer } from "node:http";
-import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -23,6 +22,7 @@ import { BSON, Binary, Decimal128, Double, Int32, Long, MaxKey, MongoClient, Obj
 
 import { fromJson, install, toJson } from "../src/hooks/mongodb.ts";
 import { localSink, readCapture } from "./keys.ts";
+import { appPort } from "./port.ts";
 import { projectWithApp } from "./project.ts";
 import { CLI_SEEDED_SKIP, serversMissing, startServer, type TestServer } from "./servers.ts";
 
@@ -56,15 +56,6 @@ interface Verdict {
   seeded: boolean;
 }
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
-
 before(async () => {
   if (SKIP) return;
   server = await startServer("mongodb");
@@ -79,10 +70,11 @@ after(() => server?.close());
 async function record(
   dir: string, app: string, requests: [string, string, unknown?][], extra: Record<string, string> = {}, count = requests.length + 1,
 ): Promise<number[]> {
-  const port = await freePort();
-  const env = { ...process.env, ...extra, PORT: String(port), MONGO_URL: mongoUrl, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
+  const listen = appPort(dir);
+  const env = { ...process.env, ...extra, ...listen.env, MONGO_URL: mongoUrl, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
   const child: ChildProcess = spawn(process.execPath, [app, "buggy", prefix], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
   try {
+    const port = await listen.port(child);
     const send = async ([method, path, body]: [string, string, unknown?]): Promise<number> => {
       const init = body === undefined ? { method } : { method, body: JSON.stringify(body), headers: { "content-type": "application/json" } };
       return (await fetch(`http://127.0.0.1:${port}${path}`, init)).status;

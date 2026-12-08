@@ -6,12 +6,12 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { localSink, readCapture } from "./keys.ts";
+import { appPort } from "./port.ts";
 import { projectWithApp } from "./project.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -19,15 +19,6 @@ const exe = process.platform === "win32" ? "reproit.exe" : "reproit";
 const target = process.env.CARGO_TARGET_DIR ?? join(here, "..", "..", "target");
 const cli = join(target, "debug", exe);
 const STEPS = 70;
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
 
 async function failureCapture(dir: string): Promise<string> {
   const captures = join(dir, ".reproit", "captures");
@@ -42,10 +33,11 @@ async function failureCapture(dir: string): Promise<string> {
 async function record(dir: string): Promise<string> {
   const app = join(dir, "test", "fixtures", "history.ts");
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n${localSink}`);
-  const port = await freePort();
-  const env = { ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
+  const listen = appPort(dir);
+  const env = { ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
   const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: "ignore" });
   try {
+    const port = await listen.port(child);
     // A fresh copy starts in up to 16 s on the Windows VM (decision 102).
     for (let attempt = 0; attempt < 600 && child.exitCode === null; attempt += 1) {
       try {

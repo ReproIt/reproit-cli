@@ -4,25 +4,16 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { localSink, readCapture } from "../keys.ts";
+import { appPort } from "../port.ts";
 import { projectWithApp } from "../project.ts";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const target = process.env.CARGO_TARGET_DIR ?? join(sdk, "..", "target");
 const cli = join(target, "debug", process.platform === "win32" ? "reproit.exe" : "reproit");
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
 
 async function get(url: string, deadline: number): Promise<number> {
   for (;;) {
@@ -44,10 +35,11 @@ export async function recordThenCheck(fixture: string, packages: string[], path:
   const dir = projectWithApp(packages);
   const app = join(dir, "test", "fixtures", fixture);
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${[app.replaceAll("\\", "/"), ...args].join(" ")}"\n${localSink}`);
-  const port = await freePort();
-  const childEnv = { ...process.env, ...run.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
+  const listen = appPort(dir);
+  const childEnv = { ...process.env, ...run.env, ...listen.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
   const child = spawn(process.execPath, [app, ...args], { cwd: dir, env: childEnv, stdio: ["ignore", "ignore", "inherit"] });
   try {
+    const port = await listen.port(child);
     assert.equal(await get(`http://127.0.0.1:${port}${path}`, performance.now() + 60_000), 200);
     const folder = join(dir, ".reproit", "captures");
     const captures = (): string[] => (existsSync(folder) ? readdirSync(folder).filter((name) => name.endsWith(".json")) : []);

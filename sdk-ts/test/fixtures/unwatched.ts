@@ -4,6 +4,7 @@
 import "../../src/register.ts";
 import * as reproit from "../../src/index.ts";
 import express from "express";
+import { renameSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 
@@ -20,4 +21,12 @@ app.get("/quit", (_req, res) => {
 const server = http.createServer(app);
 // The first `listen` of an HTTP server ends startup.
 const ender = http.createServer().listen(0, "127.0.0.1", () => ender.close());
-net.createServer((socket) => server.emit("connection", socket)).listen(Number(process.env.PORT), "127.0.0.1");
+const handoff = net.createServer((socket) => server.emit("connection", socket));
+handoff.listen(Number(process.env.PORT), "127.0.0.1", () => {
+  // The test reads the port from this file. A rename is atomic.
+  const file = process.env.REPROIT_TEST_PORT_FILE;
+  const address = handoff.address();
+  if (!file || address === null || typeof address !== "object") return;
+  writeFileSync(`${file}.tmp`, String(address.port));
+  renameSync(`${file}.tmp`, file);
+});

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -9,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { howToWrite } from "../src/journal.ts";
 import { localConfig, readCapture, readJournal } from "./keys.ts";
+import { appPort } from "./port.ts";
 import { endApp, killApp } from "./project.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -24,15 +24,6 @@ void test("a record that can hold a secret is redacted, and one with no text is 
   for (const kind of ["env", "crypto"]) assert.equal(howToWrite(effect(kind)), 2, kind);
 });
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
-
 async function until(what: string, done: () => boolean | Promise<boolean>): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     if (await done()) return;
@@ -46,11 +37,11 @@ async function until(what: string, done: () => boolean | Promise<boolean>): Prom
 // crash during the request gave no capture. Needs `npm run build:native`.
 void test("a Fastify request is journaled from its start, then with its body", async () => {
   const dir = mkdtempSync(join(tmpdir(), "reproit-fastify-"));
-  const port = await freePort();
+  const listen = appPort(dir);
   const journals = join(dir, "journal");
   const env = {
     ...process.env,
-    PORT: String(port),
+    ...listen.env,
     REPROIT_REVISION: "abcdef0",
     REPROIT_MODE: "record",
     REPROIT_CONFIG: join(dir, "reproit.toml"),
@@ -60,6 +51,7 @@ void test("a Fastify request is journaled from its start, then with its body", a
   const child = spawn(process.execPath, [app, "fastify"], { cwd: join(here, ".."), env, stdio: ["ignore", "ignore", "ignore", "ipc"] });
   type Journaled = { t: string; id: string; name?: string; input?: { input: { body: { raw: string }; headers: unknown[] } } };
   try {
+    const port = await listen.port(child);
     await until("the app serves", async () => (await fetch(`http://127.0.0.1:${port}/work`).catch(() => null))?.ok ?? false);
     const echo = await fetch(`http://127.0.0.1:${port}/echo`, {
       method: "POST",
@@ -100,10 +92,11 @@ void test("a journal that cannot be created at start is used once its directory 
   // A regular file where the journal directory should be: creation fails.
   const blocked = join(dir, "blocked");
   writeFileSync(blocked, "");
-  const port = await freePort();
+  const listen = appPort(dir);
+  let port = 0;
   const env = {
     ...process.env,
-    PORT: String(port),
+    ...listen.env,
     REPROIT_REVISION: "abcdef0",
     REPROIT_MODE: "record",
     REPROIT_CONFIG: join(dir, "reproit.toml"),
@@ -117,6 +110,7 @@ void test("a journal that cannot be created at start is used once its directory 
   const lines = (text: string): number => stderr.split("\n").filter((line) => line.includes(text)).length;
   const work = async (): Promise<boolean> => (await fetch(`http://127.0.0.1:${port}/work`).catch(() => null))?.ok ?? false;
   try {
+    port = await listen.port(child);
     await until("the app serves", work);
     // Several retries fail: still one warning.
     await new Promise((resolve) => setTimeout(resolve, 1_000));
@@ -159,12 +153,13 @@ void test("a memory pressure report first writes the queued records of the turn"
   mkdirSync(group);
   writeFileSync(join(group, "memory.max"), "1000\n");
   writeFileSync(join(group, "memory.current"), "100\n");
-  const port = await freePort();
-  const env = { ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record", REPROIT_MEMORY_CGROUP: group };
+  const listen = appPort(dir);
+  const env = { ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record", REPROIT_MEMORY_CGROUP: group };
   const child = spawn(process.execPath, [join(here, "fixtures", "pressure.ts")], { cwd: dir, env, stdio: "ignore" });
   const grow = new AbortController();
   const captures = join(dir, ".reproit", "captures");
   try {
+    const port = await listen.port(child);
     await until("the app serves", async () => (await fetch(`http://127.0.0.1:${port}/ready`).catch(() => null))?.ok ?? false);
     // The request never answers: the abort in `finally` ends it.
     fetch(`http://127.0.0.1:${port}/grow`, { signal: grow.signal }).catch(() => undefined);

@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -12,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { generateHybridIdentity } from "age-encryption";
 
 import { AGE_HEADER, identity, openSealed, readJournal, sinkKey } from "./keys.ts";
+import { appPort } from "./port.ts";
 import { endApp, killApp, projectWithApp, tempDir } from "./project.ts";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -19,15 +19,6 @@ const target = process.env.CARGO_TARGET_DIR ?? join(sdk, "..", "target");
 const cli = join(target, "debug", process.platform === "win32" ? "reproit.exe" : "reproit");
 const SECRET = "sealed-fixture-secret";
 const WARNING = "reproit: [sink] public_key is not set: captures are not uploaded or written";
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -47,15 +38,21 @@ interface Run {
 /** Starts the Express fixture in record mode in `dir` and sends each route
  * once. */
 async function record(dir: string, app: string): Promise<Run> {
-  const port = await freePort();
-  const env = { ...process.env, PORT: String(port), FIXTURE_SECRET: SECRET, REPROIT_REVISION: "abcdef0",
+  const listen = appPort(dir);
+  const env = { ...process.env, ...listen.env, FIXTURE_SECRET: SECRET, REPROIT_REVISION: "abcdef0",
     REPROIT_MODE: "record", REPROIT_JOURNAL_DIR: join(dir, "journal") };
   // The IPC channel lets a test end the app with `endApp`.
   const child = spawn(process.execPath, [app, "express"], { cwd: dir, env, stdio: ["ignore", "ignore", "pipe", "ipc"] });
   let stderr = "";
   child.stderr?.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+  let port: number;
+  try {
+    port = await listen.port(child);
+  } catch (error) {
+    await killApp(child);
+    throw new Error(`${String(error)}: ${stderr}`);
+  }
   let statuses: number[] = [];
-  // A fresh copy starts in up to 16 s on the Windows VM (decision 102).
   for (let attempt = 0; attempt < 600 && statuses.length === 0 && child.exitCode === null; attempt += 1) {
     try {
       for (const path of ["/work", "/boom", "/check"]) statuses.push((await fetch(`http://127.0.0.1:${port}${path}`)).status);

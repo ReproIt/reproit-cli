@@ -55,6 +55,8 @@ use reproit_record::{Capture, decode_capture};
 use sqlx::{Connection, Executor, MySqlConnection, PgConnection};
 use tracing_subscriber::layer::SubscriberExt as _;
 
+mod common;
+
 static SEAL: std::sync::LazyLock<(String, String)> =
     std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
 
@@ -261,11 +263,9 @@ fn app() {
         let router = router
             .route("/health", get(health))
             .layer(reproit::Layer::new());
-        let port: u16 = reproit::env::var("CRASH_APP_PORT")
-            .unwrap()
-            .parse()
+        reproit::serve(common::listen().await, router)
+            .await
             .unwrap();
-        reproit::serve(("127.0.0.1", port), router).await.unwrap();
     });
 }
 
@@ -416,14 +416,6 @@ fn reproit(dir: &Path, args: &[&str]) -> (bool, String) {
     (ok, out)
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 /// Sends a GET and returns the stream, so a request can wait.
 fn send(port: u16, path: &str) -> TcpStream {
     let deadline = Instant::now() + DEADLINE;
@@ -445,11 +437,13 @@ fn fetch(port: u16, path: &str) -> String {
 }
 
 /// `database` is the variable of the database URL (`PG_URL` or `MYSQL_URL`) and its value.
-fn start_app(dir: &Path, database: (&str, &str), port: u16, journal_key: &str) -> Killed {
-    start_app_with(dir, &[database], port, journal_key)
+/// Returns the app once it listens, and its port.
+fn start_app(dir: &Path, database: (&str, &str), journal_key: &str) -> (Killed, u16) {
+    start_app_with(dir, &[database], journal_key)
 }
 
-fn start_app_with(dir: &Path, env: &[(&str, &str)], port: u16, journal_key: &str) -> Killed {
+/// Returns the app once it listens, and its port.
+fn start_app_with(dir: &Path, env: &[(&str, &str)], journal_key: &str) -> (Killed, u16) {
     let exe = std::env::current_exe().unwrap();
     let child = Command::new(&exe)
         .args(["--ignored", "--exact", "app", "--nocapture"])
@@ -459,13 +453,14 @@ fn start_app_with(dir: &Path, env: &[(&str, &str)], port: u16, journal_key: &str
         .env("REPROIT_REDACT_KEY", REDACT_KEY)
         .env("REPROIT_JOURNAL_KEY", journal_key)
         .env("REPROIT_JOURNAL_DIR", dir.join("journal"))
-        .env("CRASH_APP_PORT", port.to_string())
         .envs(env.iter().copied())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()
         .unwrap();
-    Killed(child)
+    let mut app = Killed(child);
+    let port = common::app_port(dir, &mut app.0);
+    (app, port)
 }
 
 /// Each stored object opened, with its ID.
@@ -508,8 +503,7 @@ fn journal_text(dir: &Path) -> String {
 /// pool, the app is killed, and the next start with `next_key` makes the
 /// captures. Returns when `made` finds them.
 fn record_crash<T>(dir: &Path, url: &str, next_key: &str, made: impl Fn() -> Option<T>) -> T {
-    let port = free_port();
-    let mut app = start_app(dir, ("PG_URL", url), port, JOURNAL_KEY);
+    let (mut app, port) = start_app(dir, ("PG_URL", url), JOURNAL_KEY);
     assert!(fetch(port, "/health").contains("ok"));
     let mut lock = block_on(PgConnection::connect(url)).unwrap();
     block_on(lock.execute("BEGIN; LOCK TABLE customers IN ACCESS EXCLUSIVE MODE")).unwrap();
@@ -531,7 +525,7 @@ fn record_crash<T>(dir: &Path, url: &str, next_key: &str, made: impl Fn() -> Opt
     let journal = journal_text(dir);
     assert!(journal.contains(r#""t":"pending""#), "{journal}");
     assert!(!journal.contains(EMAIL), "a journal record holds the email");
-    let _next = start_app(dir, ("PG_URL", url), free_port(), next_key);
+    let _next = start_app(dir, ("PG_URL", url), next_key);
     let deadline = Instant::now() + DEADLINE;
     loop {
         if let Some(found) = made() {
@@ -846,8 +840,7 @@ impl Drop for Mysql {
 /// insert waits for the metadata lock, the app is killed, and the next start
 /// makes the capture.
 fn record_mysql_crash(dir: &Path, url: &str) -> Capture {
-    let port = free_port();
-    let mut app = start_app(dir, ("MYSQL_URL", url), port, JOURNAL_KEY);
+    let (mut app, port) = start_app(dir, ("MYSQL_URL", url), JOURNAL_KEY);
     assert!(fetch(port, "/health").contains("ok"));
     let mut lock = block_on(MySqlConnection::connect(url)).unwrap();
     block_on(lock.execute("LOCK TABLES customers WRITE")).unwrap();
@@ -867,7 +860,7 @@ fn record_mysql_crash(dir: &Path, url: &str) -> Capture {
     let journal = journal_text(dir);
     assert!(journal.contains(r#""t":"pending""#), "{journal}");
     assert!(!journal.contains(EMAIL), "a journal record holds the email");
-    let _next = start_app(dir, ("MYSQL_URL", url), free_port(), JOURNAL_KEY);
+    let _next = start_app(dir, ("MYSQL_URL", url), JOURNAL_KEY);
     let deadline = Instant::now() + DEADLINE;
     loop {
         if let Some(crash) = captures(dir).into_iter().find(|c| c.crash.is_some()) {
@@ -970,8 +963,7 @@ fn a_redis_command_pending_at_a_kill_ends_with_the_response_timeout_of_a_fix() {
     let url = silent_redis(got);
     let project = project();
     let dir = project.path();
-    let port = free_port();
-    let mut app = start_app(dir, ("REDIS_URL", &url), port, JOURNAL_KEY);
+    let (mut app, port) = start_app(dir, ("REDIS_URL", &url), JOURNAL_KEY);
     assert!(fetch(port, "/health").contains("ok"));
     let _waiting = send(port, "/cache/greeting");
     gets.recv_timeout(DEADLINE)
@@ -981,7 +973,7 @@ fn a_redis_command_pending_at_a_kill_ends_with_the_response_timeout_of_a_fix() {
     app.0.wait().unwrap();
     let journal = journal_text(dir);
     assert!(journal.contains(r#""t":"pending""#), "{journal}");
-    let _next = start_app(dir, ("REDIS_URL", &url), free_port(), JOURNAL_KEY);
+    let _next = start_app(dir, ("REDIS_URL", &url), JOURNAL_KEY);
     let deadline = Instant::now() + DEADLINE;
     let crash = loop {
         if let Some(crash) = captures(dir).into_iter().find(|c| c.crash.is_some()) {
@@ -1077,8 +1069,7 @@ fn silent_partner(got: std::sync::mpsc::Sender<()>) -> String {
 fn record_cut_crash(dir: &Path, url: &str, sealed: bool) -> String {
     let (got, calls) = std::sync::mpsc::channel();
     let env = [("PG_URL", url), ("PARTNER_URL", &silent_partner(got))];
-    let port = free_port();
-    let mut app = start_app_with(dir, &env, port, JOURNAL_KEY);
+    let (mut app, port) = start_app_with(dir, &env, JOURNAL_KEY);
     assert!(fetch(port, "/health").contains("ok"));
     let _waiting = send(port, &format!("/customers/enrich/{EMAIL}"));
     calls
@@ -1095,7 +1086,7 @@ fn record_cut_crash(dir: &Path, url: &str, sealed: bool) -> String {
     } else {
         JOURNAL_KEY.to_owned()
     };
-    let _next = start_app_with(dir, &env, free_port(), &next_key);
+    let _next = start_app_with(dir, &env, &next_key);
     let deadline = Instant::now() + DEADLINE;
     loop {
         let objects = stored(dir).into_iter();

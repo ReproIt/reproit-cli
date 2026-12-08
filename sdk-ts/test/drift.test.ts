@@ -5,11 +5,11 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { localSink, readCapture } from "./keys.ts";
+import { appPort } from "./port.ts";
 import { projectWithApp } from "./project.ts";
 
 /** A `pg` whose Client keeps its query method under `method`. It answers the
@@ -27,15 +27,6 @@ module.exports = { Client, method: ${JSON.stringify(method)} };
 `;
 }
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
-
 interface Run {
   answers: string[];
   stderr: string;
@@ -44,14 +35,15 @@ interface Run {
 
 /** Starts the fixture in `mode`, sends each path, and ends it with `/quit`. */
 async function run(dir: string, mode: string): Promise<Run> {
-  const port = await freePort();
-  const env = { ...process.env, PORT: String(port), REPROIT_MODE: mode, REPROIT_REVISION: "abcdef0", REPROIT_JOURNAL_DIR: join(dir, "journal") };
+  const listen = appPort(dir);
+  const env = { ...process.env, ...listen.env, REPROIT_MODE: mode, REPROIT_REVISION: "abcdef0", REPROIT_JOURNAL_DIR: join(dir, "journal") };
   const child = spawn(process.execPath, [join(dir, "test", "fixtures", "drift.ts")], { cwd: dir, env, stdio: ["ignore", "ignore", "pipe"] });
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
   const exited = new Promise<number | null>((resolve) => child.on("exit", resolve));
   const answers: string[] = [];
   try {
+    const port = await listen.port(child);
     for (let attempt = 0; answers.length === 0; attempt += 1) {
       try {
         for (const path of ["/items", "/fail"]) {

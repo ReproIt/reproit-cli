@@ -35,6 +35,7 @@ import mysql from "mysql2/promise.js";
 import pg from "pg";
 
 import { journalRecords, localSink, readCapture, readJournal } from "./keys.ts";
+import { appPort } from "./port.ts";
 import { killApp, projectWithApp } from "./project.ts";
 import { CLI_SEEDED_SKIP, pgQuery, serversMissing, startServer, type TestServer } from "./servers.ts";
 
@@ -88,15 +89,6 @@ after(async () => {
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const listener = createServer().listen(0, "127.0.0.1", () => {
-      const address = listener.address();
-      listener.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
-
 async function until<T>(what: string, found: () => Promise<T | undefined>): Promise<T> {
   const deadline = Date.now() + WAIT_MS;
   while (Date.now() < deadline) {
@@ -137,13 +129,15 @@ interface App {
 
 /** Starts the fixture in record mode and waits until it serves. */
 async function startApp(app: App, key: string): Promise<{ child: ChildProcess; port: number }> {
-  const port = await freePort();
-  const env = { ...process.env, ...app.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record", REPROIT_JOURNAL_KEY: key };
+  const listen = appPort(app.dir);
+  const env = { ...process.env, ...app.env, ...listen.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record", REPROIT_JOURNAL_KEY: key };
   const path = join(app.dir, "test", "fixtures", app.fixture);
   const child = spawn(process.execPath, [path], { cwd: app.dir, env, stdio: ["ignore", "ignore", "inherit"] });
+  let port = 0;
   const ready = async (): Promise<true | undefined> =>
     (await fetch(`http://127.0.0.1:${port}/ready`, { signal: AbortSignal.timeout(WAIT_MS) }).catch(() => null))?.ok ? true : undefined;
   try {
+    port = await listen.port(child);
     await until("the app serves", ready);
   } catch (error) {
     await killApp(child, "SIGKILL");

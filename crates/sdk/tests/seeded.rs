@@ -29,6 +29,8 @@ use reproit_record::{Call, Capture, Input, Operation, OperationId, Replayability
 use serde_json::{Value, json};
 use sqlx::Column;
 
+mod common;
+
 /// A key pair made at run time, so no private key is committed.
 static KEYS: std::sync::LazyLock<(String, String)> =
     std::sync::LazyLock::new(reproit_engine::sink::seal::generate);
@@ -233,8 +235,9 @@ fn app() {
             .route("/mood", get(mood))
             .with_state(State { pool, redis })
             .layer(reproit::Layer::new());
-        let port: u16 = std::env::var("SEEDED_PORT").map_or(0, |port| port.parse().unwrap());
-        reproit::serve(("127.0.0.1", port), router).await.unwrap();
+        reproit::serve(common::listen().await, router)
+            .await
+            .unwrap();
     });
 }
 
@@ -353,11 +356,6 @@ fn get_status(port: u16, path: &str) -> u16 {
         assert!(Instant::now() < deadline, "app did not listen");
         std::thread::sleep(Duration::from_millis(50));
     }
-}
-
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
 }
 
 fn wait_for_captures(dir: &Path, count: usize) -> Vec<Capture> {
@@ -545,12 +543,10 @@ fn origins_then_seeded_replay() {
 }
 
 fn record(dir: &Path, pg_port: u16, redis_port: u16) -> Vec<Capture> {
-    let port = free_port();
     let mut app = spawn_app(
         dir,
         &[
             (ENV_MODE, "record".into()),
-            ("SEEDED_PORT", port.to_string()),
             (
                 "DATABASE_URL",
                 format!("postgres://reproit@127.0.0.1:{pg_port}/seeded"),
@@ -558,6 +554,7 @@ fn record(dir: &Path, pg_port: u16, redis_port: u16) -> Vec<Capture> {
             ("REDIS_URL", format!("redis://127.0.0.1:{redis_port}")),
         ],
     );
+    let port = common::app_port(dir, &mut app);
     for path in ["/list", "/count", "/join", "/cache", "/decode", "/mood"] {
         assert_eq!(get_status(port, path), 200, "{path}");
     }

@@ -15,6 +15,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use reproit_engine::journal::seal::{self, JournalKey};
 
+mod common;
+
 const TOKEN: &str = "tok-auth-9f8e7d6c";
 const EMAIL: &str = "alice@corp.example";
 const PASSWORD: &str = "hunter22-pw";
@@ -64,12 +66,7 @@ fn app() {
             .route("/login", post(login))
             .route("/quit", get(move || async move { notify.notify_one() }))
             .layer(reproit::Layer::new());
-        // The app binds a free port itself and names it in a file. A port
-        // that the test picks and frees can be taken before the app binds it.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        std::fs::write("port.tmp", port.to_string()).unwrap();
-        std::fs::rename("port.tmp", "port").unwrap();
+        let listener = common::listen().await;
         let stop = async move { quit.notified().await };
         reproit::serve(listener, router)
             .with_graceful_shutdown(stop)
@@ -120,22 +117,6 @@ fn spawn_app(dir: &Path) -> Child {
         .unwrap()
 }
 
-/// The port that the app names when it listens.
-fn app_port(dir: &Path, app: &mut Child) -> u16 {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        if let Ok(port) = std::fs::read_to_string(dir.join("port")) {
-            return port.parse().unwrap();
-        }
-        assert!(
-            app.try_wait().unwrap().is_none(),
-            "the app ended before it listened"
-        );
-        assert!(Instant::now() < deadline, "app did not listen");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 /// Sends one request and returns the status.
 fn send(port: u16, request: &str) -> u16 {
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -176,7 +157,7 @@ fn run(config: &str, requests: &[String]) -> (tempfile::TempDir, Vec<PathBuf>) {
 fn run_in(dir: &Path, config: &str, requests: &[String]) -> Vec<PathBuf> {
     std::fs::write(dir.join("reproit.toml"), config).unwrap();
     let mut app = spawn_app(dir);
-    let port = app_port(dir, &mut app);
+    let port = common::app_port(dir, &mut app);
     for request in requests {
         send(port, request);
     }

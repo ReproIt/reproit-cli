@@ -21,7 +21,7 @@
 //! reads, and the fix is still `fixed`.
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -32,6 +32,8 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use reproit_record::{Capture, Label, decode_capture};
 use serde_json::{Value, json};
+
+mod common;
 
 const DEADLINE: Duration = Duration::from_secs(30);
 const REDACT_KEY: &str = "test-redact-key-0123456789abcdef0123456789abcdef";
@@ -123,8 +125,9 @@ fn app() {
             tracing::info!(%id, at = ?reproit::time::now(), "version route added");
             router = router.route("/version", get(|| async { "2" }));
         }
-        let port: u16 = std::env::var("PROOF_PORT").map_or(0, |port| port.parse().unwrap());
-        reproit::serve(("127.0.0.1", port), router).await.unwrap();
+        reproit::serve(common::listen().await, router)
+            .await
+            .unwrap();
     });
 }
 
@@ -136,11 +139,6 @@ fn cli() -> PathBuf {
         .map(|dir| dir.join(&name))
         .find(|cli| cli.is_file());
     found.expect("build the CLI first: cargo build -p reproit-cli")
-}
-
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
 }
 
 fn send_post(port: u16, path: &str, body: &str) {
@@ -183,18 +181,17 @@ fn recorded(posts: &[(&str, &str)]) -> (tempfile::TempDir, Vec<String>) {
         SEAL.0
     );
     std::fs::write(dir.join("reproit.toml"), config).unwrap();
-    let port = free_port();
     let mut app = Command::new(&exe)
         .args(["--ignored", "--exact", "app", "--nocapture"])
         .current_dir(dir)
         .env("REPROIT_MODE", "record")
         .env("REPROIT_CONFIG", dir.join("reproit.toml"))
-        .env("PROOF_PORT", port.to_string())
         .env("REPROIT_REDACT_KEY", REDACT_KEY)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
+    let port = common::app_port(dir, &mut app);
     for (path, body) in posts {
         send_post(port, path, body);
     }

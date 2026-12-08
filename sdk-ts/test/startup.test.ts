@@ -7,12 +7,12 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { localSink, readCapture } from "./keys.ts";
+import { appPort } from "./port.ts";
 import { killApp, projectWithApp } from "./project.ts";
 
 const sdk = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -27,15 +27,6 @@ interface Report {
   detail: string;
 }
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
-
 /** Records GET /half/3 with `fixture`, and returns the project and the ID
  * of the failure capture. */
 async function recorded(fixture: string): Promise<{ dir: string; id: string }> {
@@ -43,10 +34,11 @@ async function recorded(fixture: string): Promise<{ dir: string; id: string }> {
   const dir = projectWithApp(["pino"]);
   const app = join(dir, "test", "fixtures", fixture);
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n${localSink}`);
-  const port = await freePort();
-  const env = { ...process.env, PORT: String(port), REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
+  const listen = appPort(dir);
+  const env = { ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0", REPROIT_MODE: "record" };
   const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "inherit"] });
   try {
+    const port = await listen.port(child);
     const deadline = performance.now() + WAIT_MS;
     for (;;) {
       const response = await fetch(`http://127.0.0.1:${port}/half/3`).catch(() => null);

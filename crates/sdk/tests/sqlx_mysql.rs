@@ -14,7 +14,7 @@
 
 use std::fs::File;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -30,6 +30,8 @@ use serde_json::{Value, json};
 use sqlx::mysql::types::MySqlTime;
 use sqlx::types::chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use sqlx::types::{BigDecimal, Json};
+
+mod common;
 
 /// A key pair made at run time, so no private key is committed.
 static SEAL: std::sync::LazyLock<(String, String)> =
@@ -170,8 +172,9 @@ fn app() {
             .route("/orders/{sku}", get(get_order))
             .with_state(pool)
             .layer(reproit::Layer::new());
-        let port: u16 = std::env::var("MYSQL_APP_PORT").map_or(0, |port| port.parse().unwrap());
-        reproit::serve(("127.0.0.1", port), router).await.unwrap();
+        reproit::serve(common::listen().await, router)
+            .await
+            .unwrap();
     });
 }
 
@@ -299,11 +302,6 @@ fn reproit(dir: &Path, args: &[&str]) -> (bool, String) {
     run(command.env("REPROIT_PRIVATE_KEY", &SEAL.1))
 }
 
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
-}
-
 /// The status of a GET, once the app listens.
 fn get_status(port: u16, path: &str) -> u16 {
     let deadline = Instant::now() + DEADLINE;
@@ -347,19 +345,18 @@ fn record(port: u16, gets: &[(&str, u16)]) -> (tempfile::TempDir, Vec<Capture>) 
         SEAL.0
     );
     std::fs::write(dir.join("reproit.toml"), config).unwrap();
-    let app_port = free_port();
     let mut app = Command::new(&exe)
         .args(["--ignored", "--exact", "app", "--nocapture"])
         .current_dir(dir)
         .env("REPROIT_MODE", "record")
         .env("REPROIT_CONFIG", dir.join("reproit.toml"))
-        .env("MYSQL_APP_PORT", app_port.to_string())
         .env("REPROIT_REDACT_KEY", REDACT_KEY)
         .env("MYSQL_URL", format!("mysql://root@127.0.0.1:{port}/app"))
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()
         .unwrap();
+    let app_port = common::app_port(dir, &mut app);
     for (path, status) in gets {
         assert_eq!(get_status(app_port, path), *status, "GET {path}");
     }

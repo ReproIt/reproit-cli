@@ -6,31 +6,26 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, readdirSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { localSink, readCapture } from "./keys.ts";
+import { appPort } from "./port.ts";
 import { projectWithApp } from "./project.ts";
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
 
 void test("a body read before the middleware is a warning and an incomplete capture", async () => {
   const dir = projectWithApp();
   writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "x"\n${localSink}`);
-  const port = await freePort();
-  const env = { ...process.env, PORT: String(port), REPROIT_MODE: "record", REPROIT_REVISION: "abcdef0", REPROIT_JOURNAL_DIR: join(dir, "journal") };
+  // The fixture names its own port: the preload of `appPort` would name the
+  // helper server that ends startup, which listens first.
+  const listen = appPort(dir);
+  const own = { PORT: listen.env.PORT, REPROIT_TEST_PORT_FILE: listen.env.REPROIT_TEST_PORT_FILE };
+  const env = { ...process.env, ...own, REPROIT_MODE: "record", REPROIT_REVISION: "abcdef0", REPROIT_JOURNAL_DIR: join(dir, "journal") };
   const child = spawn(process.execPath, [join(dir, "test", "fixtures", "unwatched.ts")], { cwd: dir, env, stdio: ["ignore", "ignore", "pipe"] });
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
   const exited = new Promise<number | null>((resolve) => child.on("exit", resolve));
+  const port = await listen.port(child);
   const statuses: number[] = [];
   try {
     for (let attempt = 0; statuses.length === 0; attempt += 1) {
