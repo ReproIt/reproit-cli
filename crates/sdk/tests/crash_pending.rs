@@ -1078,9 +1078,22 @@ fn record_cut_crash(dir: &Path, url: &str, sealed: bool) -> String {
     std::thread::sleep(Duration::from_millis(1_500));
     app.0.kill().unwrap();
     app.0.wait().unwrap();
-    assert!(journal_text(dir).contains(r#""t":"pending""#));
+    // A slow startup call can leave its own pending record before its
+    // result, so only the pending record of the target counts.
+    let target_pending = |dir: &Path| {
+        let text = journal_text(dir);
+        let begin = text
+            .lines()
+            .find(|l| l.contains(r#""t":"begin""#) && l.contains("enrich"));
+        let id: serde_json::Value =
+            serde_json::from_str(begin.expect("no begin of enrich")).unwrap();
+        let ours = format!(r#""id":{}"#, id["id"]);
+        text.lines()
+            .any(|l| l.contains(r#""t":"pending""#) && l.contains(&ours))
+    };
+    assert!(target_pending(dir));
     cut_after_begin(dir);
-    assert!(!journal_text(dir).contains(r#""t":"pending""#));
+    assert!(!target_pending(dir));
     let next_key = if sealed {
         "3".repeat(64)
     } else {
