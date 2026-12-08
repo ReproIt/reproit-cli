@@ -9216,3 +9216,31 @@ for each.
       engine test `an_answer_keeps_the_type_class_that_the_capture_recorded`
       covers strings, numbers, dates, nested fields, masks, and other
       collections.
+
+312. **Release loop v2, round 1 trials.** Build `aba6369`, version
+    `0.1.0-dev.20261208122830`. Checks 04:28 to 04:34, trials 04:36 to
+    06:07 (Pacific time, 2026-12-08).
+    - **Trial 38, Fastify, Postgres, Redis.** Reject, `BLOCKERS: 1`. On a
+      host where the app's `node_modules` did not exist, `npx reproit`
+      fetched the unscoped `reproit` package from npmjs and failed (fixed
+      in decision 310).
+    - **Trial 39, Axum, sqlx, MySQL, Redis.** Stopped at the 90 minute
+      time box with no report, so it counts as a failed trial. Most of its
+      time went to `reproit init` runs: each run compiles a new temporary
+      Rust project from nothing, and the trial ran `init` five times while
+      it fixed its own code. The backlog has this item.
+    - **Trial 40, Express.** Void. The agent asked whether the rule
+      "install only the published packages" allowed Express and MongoDB,
+      and `codex exec` cannot answer a question, so it stopped with no
+      report. This is a fault of the non-interactive trial setup.
+    - **Trial 41, Express, MongoDB, Redis (the rerun of 40).** Reject,
+      `BLOCKERS: 1`. Seeded MongoDB replay gave `fixed (seeded)` for a
+      query of `_id` as a string, which matches nothing in production
+      because `_id` is an ObjectId (fixed in decision 311).
+    - Round 2 fixes these two blockers. The concerns of the three reports
+      go to the backlog in `design.md` with no work.
+    - **The `seed mongodb` budget.** Decision 311 puts the group at 1,115
+      of its 1,000 lines. Core is 24,505 of 25,000. The release loop lets
+      size stop nothing below the core limit, so the fix is merged as it
+      is. The size pass of the release checks brings the group under its
+      budget, with the same behavior and no narrower check.

@@ -2391,6 +2391,29 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 
 ## Backlog
 
+- Round 1 of release loop v2 (decision 312), concerns with no work yet:
+  - `reproit init` compiles a new temporary Rust project from nothing on
+    each run, so a Rust team that runs it again after a fix waits for a
+    full cold build each time (trial 39 ran out of time on this).
+  - A seeded replay of a SIGKILL crash during a Postgres lock wait failed
+    with `Resource temporarily unavailable`, also with `--no-sandbox`,
+    so the lock-timeout fix could not be kept (trial 38).
+  - A kept check prints "a masked value could not be compared" and still
+    passes, so a green check does not prove every masked response value
+    (trial 38).
+  - OOM crash captures replayed to an unrecorded outbound HTTP call and
+    could not be kept. Repeated OOM restarts reach the limit of one crash
+    capture per crash group per minute (trial 41).
+  - `init --check` prints the lifecycle rule for an S3 sink but does not
+    apply it on MinIO (trial 41).
+  - When the disk and the sink both fail, captures are dropped and
+    `capturing` turns false. This is the designed behavior, reported as a
+    concern (trial 41).
+  - Express with MongoDB at 20 workers: record mode had 38% lower
+    throughput and 57% higher p95 (trial 41). The Node.js CPU gate covers
+    CPU per request, not throughput at saturation.
+- The `seed mongodb` adapter group is at 1,115 of 1,000 lines after
+  decision 311. The release size pass brings it under (decision 312).
 - `examples/crash.sh` on a Linux host with SELinux: the bind mounts need
   `:z`, and the cleanup cannot delete the files of the root container.
 - The Postgres and MySQL seeded containers still use `--rm` and read the
