@@ -7655,3 +7655,80 @@ for each.
     - **The trial's other notes** are concerns, not blockers: `npx
       reproit` from outside the project resolved the public `reproit`
       package (404), and the trial's own app logged a customer email.
+291. **Replay applies the recorded memory limit of a crash.** Trial 30
+    (Express, MongoDB, and Redis, build `c2630bd8f222`, blocker 2) ran the
+    app in a container with a 512 MiB limit. An allocation route gave a
+    `memory_pressure` capture. Replay of the unchanged code on the
+    operator's host, which has no 512 MiB limit, ran past the replay bound.
+    So no replay gave `still_fails`, `keep --expect-failure` refused the
+    bounded 503 fix (decision 269), and the capture could never be kept.
+    - **Root cause.** Replay did not apply the condition that decided the
+      crash. The capture holds the cgroup limit (`memory_limit_bytes`),
+      and the SDK decides memory pressure from that limit. In replay the
+      app ran with the host's limit, or none, so the same code took
+      another path. The older check, a peak at the limit when the
+      operation ends, cannot see a route that never ends.
+    - **The model.** A crash capture replays under the conditions that
+      decided its crash. The CLI gives the app the recorded limit in
+      `REPROIT_REPLAY_MEMORY_LIMIT`. In replay mode the SDK of both
+      languages polls the peak memory of the process every 50 ms, and at
+      90% of the limit, the threshold of record mode, it ends the app as
+      the kernel does: `SIGKILL`, or `STATUS_NO_MEMORY` on Windows. The
+      CLI reads either as the recorded out-of-memory crash, so the
+      unchanged code gives `still_fails`. A fix that stops at a bound
+      answers before the threshold and is compared as usual. A value that
+      is not a positive number ends the start with exit code 70, as other
+      replay setup errors do.
+    - **Why the SDK check and not an OS limit.** The check reads the
+      process peak memory, which Linux, macOS, and Windows all give. It
+      fires at the same threshold on every host, and the replay process
+      needs no cgroup, job object, or privilege. An OS limit would differ
+      by system and would kill at 100%, not at the recorded 90%. The peak
+      of one process is not the cgroup total, which also counts page
+      cache and child processes. For an app that is one process the two
+      are close, and the threshold leaves 10% of the limit for the rest.
+    - **A replay that runs past the bound names why.** When a crash target
+      ends by the operation timeout with the app still running, the
+      detail says that replay applied the recorded limit and the app did
+      not reach 90% of it, or that no limit was recorded. A bare socket
+      timeout is gone from these verdicts.
+    - **Each crash kind and the condition that decides it.**
+
+      | Crash | Recorded as | Deciding condition | Applied in replay |
+      |---|---|---|---|
+      | Signal (`SIGSEGV`, `SIGABRT`, `SIGBUS`) | `unknown` at the next start | The code and the inputs | Yes: same code and recorded inputs, any crash gives `still_fails` |
+      | Panic or uncaught error | Fatal record, `unknown` | The code and the inputs | Yes, as above |
+      | OOM kill by the kernel | `unknown`, with the journal's limit | The cgroup limit | Yes, now: the limit of the journal meta reaches the app |
+      | Memory pressure | `out_of_memory`, with the limit and peak | The cgroup limit | Yes, now |
+      | Sealed crash object | `unknown`, with the journal's limit | As the crash it holds | Yes, the same path as a journal |
+      | Call pending at a kill | `pending_ms` (decision 240) | The time to the crash | Yes: replay waits that time |
+
+      Not recorded and not applied: the Node.js heap limit, which Node.js
+      derives from the container limit (a heap crash replays as a crash
+      at 90% of the recorded limit, which still gives `still_fails` for
+      `unknown`), the stack size, the open file limit, a CPU time limit,
+      and a kill by an orchestrator probe. A disk-full crash is the work
+      of another branch. Seeded replay applies the limit too, but a
+      seeded target that runs past its bound still ends with the plain
+      seeded reason.
+    - **Tests.** `crates/sdk/tests/memory_pressure.rs` and
+      `sdk-ts/test/memory-pressure.test.ts` record an allocation route
+      under a 256 MiB test cgroup. Record mode gives a `memory_pressure`
+      capture with the limit. `fix` of the unchanged code gives
+      `still_fails` in under 2 s, with the pressure line in the detail. A
+      fix that stops at 64 MiB and answers 503 gives `different_failure`.
+      `keep --expect-failure` keeps it, `check` passes, and `check` fails
+      with `still_fails` after the revert. The Rust test also sets a kept
+      limit of 8 GiB, and `check` names the applied limit that the app did
+      not reach. On the code before this decision, both tests fail at the
+      `still_fails` step: after the 60 s bound, replay gave
+      `different_failure` with "replay socket: Resource temporarily
+      unavailable".
+    - **Checks.** The DGX (Linux arm64, Node.js v24.11.1): fmt, clippy
+      with warnings as errors, the engine and CLI tests, the Rust crash
+      tests (`crash_pending`, `fixed_proof`, `memory_pressure`), ESLint
+      and `tsc`, and 21 of 21 TypeScript crash and journal tests passed.
+      The Windows VM: clippy of the engine, CLI, and Rust SDK, and the
+      Rust memory pressure test passed. There the app ends with
+      `STATUS_NO_MEMORY`, and the verdict reads "the app ended with out
+      of memory". Size: core 22,998 of 23,000.
