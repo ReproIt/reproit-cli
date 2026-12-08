@@ -5,12 +5,14 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { chunkBytes } from "../hooks/http.ts";
+import { hookLogger } from "../hooks/log.ts";
 import {
   beginUnsampled,
   currentMode,
   endUnsampled,
   failureFor,
   finishOperation,
+  guarded,
   newContext,
   nextHttpId,
   noteError,
@@ -40,6 +42,7 @@ type Done = (error?: Error | null, value?: unknown) => void;
 
 interface FastifyInstance {
   addHook(name: string, hook: (...args: never[]) => void): void;
+  log?: unknown;
 }
 
 interface State {
@@ -115,6 +118,9 @@ export function fastify(instance: FastifyInstance, _options: unknown, done: (err
   instance.addHook("onSend", onSend);
   instance.addHook("onError", onError);
   instance.addHook("onResponse", onResponse);
+  // `Fastify({ logger: true })` logs with the pino of Fastify's own
+  // dependency. Its request loggers are children of this one.
+  guarded(() => hookLogger(instance.log));
   done();
 }
 

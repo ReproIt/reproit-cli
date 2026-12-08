@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::Router;
+use axum::extract::Path as Route;
 use axum::http::StatusCode;
 use axum::routing::get;
 
@@ -39,6 +40,12 @@ fn app() {
                 get(|| async { reproit::capturing().to_string() }),
             )
             .route("/boom", get(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
+            .route("/hang", get(|| tokio::time::sleep(DEADLINE)))
+            // Each status is its own failure group, which the sampler takes.
+            .route(
+                "/fail/{code}",
+                get(|Route(code): Route<u16>| async move { StatusCode::from_u16(code).unwrap() }),
+            )
             .route("/quit", get(move || async move { notify.notify_one() }))
             .layer(reproit::Layer::new());
         let listener = common::listen().await;
@@ -69,7 +76,8 @@ fn get_path(port: u16, path: &str) -> (u16, String) {
 }
 
 /// Starts the app in `dir` with `sink` lines in its `[sink]` table and the
-/// journal in `journal`. `key`: `REPROIT_REDACT_KEY`, or none.
+/// journal in `journal`. `key`: `REPROIT_REDACT_KEY`, or none. Its stderr
+/// goes to `app.log` in `dir`.
 fn start(dir: &Path, sink: &str, journal: &Path, key: Option<&str>) -> (Child, u16) {
     let config = format!("[app]\nstart = \"x\"\n\n[sink]\n{sink}");
     std::fs::write(dir.join("reproit.toml"), config).unwrap();
@@ -82,13 +90,20 @@ fn start(dir: &Path, sink: &str, journal: &Path, key: Option<&str>) -> (Child, u
         .env("REPROIT_CONFIG", dir.join("reproit.toml"))
         .env("REPROIT_JOURNAL_DIR", journal)
         .env("REPROIT_DISK_RETRY_MS", "200")
+        .env("REPROIT_JOURNAL_KEY", "11".repeat(32))
         .env("AWS_ACCESS_KEY_ID", "test")
         .env("AWS_SECRET_ACCESS_KEY", "test")
         .env("AWS_REGION", "us-east-1")
         .env_remove("REPROIT_REDACT_KEY")
         .env_remove("REPROIT_PRIVATE_KEY")
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(
+            std::fs::File::options()
+                .create(true)
+                .append(true)
+                .open(dir.join("app.log"))
+                .unwrap(),
+        );
     if let Some(key) = key {
         command.env("REPROIT_REDACT_KEY", key);
     }
@@ -191,9 +206,10 @@ fn capturing_stays_true_while_the_sink_is_down() {
 }
 
 /// Trial 26: a full disk with the sink down lost a capture while
-/// `capturing()` stayed true. A spool that cannot be written makes it false
-/// before a capture needs the spool, it stays false while a failed upload is
-/// dropped, and it is true again when the directory can be written.
+/// `capturing()` stayed true. The sink check at start fails, so a spool that
+/// cannot be written makes it false before a capture needs the spool. It
+/// stays false while a failed upload is dropped, and it is true again when
+/// the directory can be written (decision 290).
 #[test]
 fn capturing_is_false_while_the_spool_cannot_be_written() {
     let project = tempfile::tempdir().unwrap();
@@ -219,4 +235,98 @@ fn capturing_is_false_while_the_spool_cannot_be_written() {
     std::fs::remove_file(&spool).unwrap();
     wait_for(port, "true");
     stop(app, port);
+}
+
+/// Polls `done` for at most `DEADLINE`.
+fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + DEADLINE;
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The files in `dir` whose names start with `prefix`.
+fn files(dir: &Path, prefix: &str) -> usize {
+    let named = |entry: &std::fs::DirEntry| entry.file_name().to_string_lossy().starts_with(prefix);
+    std::fs::read_dir(dir).map_or(0, |entries| entries.flatten().filter(named).count())
+}
+
+/// The failure captures in the sink. A success with a new path is a capture too.
+fn failures(captures: &Path) -> usize {
+    files(captures, "f-")
+}
+
+/// How often `line` is in the app log.
+fn logged(dir: &Path, line: &str) -> usize {
+    let log = std::fs::read_to_string(dir.join("app.log")).unwrap_or_default();
+    log.matches(line).count()
+}
+
+/// The disk fills for the spool: a regular file stands where it should be.
+fn fill(spool: &Path) {
+    if spool.is_dir() {
+        std::fs::remove_dir_all(spool).unwrap();
+    }
+    std::fs::write(spool, "").unwrap();
+}
+
+/// Trial 30 (decision 290): a full disk after the journal is made stops only
+/// the spool. A failure still reaches the sink, a crash still gives a
+/// capture, and `capturing()` is false only while the sink is down too.
+#[test]
+fn a_full_disk_stops_only_the_spool() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    let (sink, journal) = (dir.join(".reproit"), dir.join("journal"));
+    let (captures, spool, key) = (sink.join("captures"), journal.join("spool"), public_key());
+    let (app, port) = start(dir, &key, &journal, Some(REDACT_KEY));
+    wait_for(port, "true");
+    fill(&spool);
+    until("the probe", || logged(dir, "cannot write the spool") == 1);
+    assert_eq!(capturing(port), "true", "a failure still uploads");
+    assert_eq!(get_path(port, "/fail/500").0, 500);
+    until("the failure in the sink", || failures(&captures) == 1);
+    // The sink goes down too: a failure now is lost, and one line says so.
+    let away = dir.join("sink-away");
+    std::fs::rename(&sink, &away).unwrap();
+    std::fs::write(&sink, "").unwrap();
+    assert_eq!(get_path(port, "/fail/501").0, 501);
+    assert_eq!(get_path(port, "/fail/502").0, 502);
+    wait_for(port, "false");
+    // Four refused attempts and their pauses take about 1.4 s per capture.
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(logged(dir, "the spool cannot take captures"), 1);
+    // Space returns: the spool keeps a failure until the sink returns.
+    std::fs::remove_file(&spool).unwrap();
+    wait_for(port, "true");
+    assert_eq!(get_path(port, "/fail/503").0, 503);
+    until("the spooled failure", || files(&spool, "") > 0);
+    std::fs::remove_file(&sink).unwrap();
+    std::fs::rename(&away, &sink).unwrap();
+    // A failure that uploads makes the worker send the spool.
+    assert_eq!(get_path(port, "/fail/504").0, 504);
+    until("the spool sent", || {
+        failures(&captures) == 3 && files(&spool, "") == 0
+    });
+    crash_while_full(dir, &key, app, port);
+}
+
+/// The disk fills again, and the app is killed in a request. The next start
+/// makes its crash capture from the journal and captures.
+fn crash_while_full(dir: &Path, key: &str, mut app: Child, port: u16) {
+    let (captures, journal) = (dir.join(".reproit/captures"), dir.join("journal"));
+    fill(&journal.join("spool"));
+    until("the second probe", || {
+        logged(dir, "cannot write the spool") == 2
+    });
+    let hung = std::thread::spawn(move || get_path(port, "/hang"));
+    std::thread::sleep(Duration::from_secs(1));
+    app.kill().unwrap();
+    app.wait().unwrap();
+    hung.join().unwrap();
+    let (next, port) = start(dir, key, &journal, Some(REDACT_KEY));
+    until("the crash capture", || failures(&captures) == 4);
+    wait_for(port, "true");
+    stop(next, port);
 }

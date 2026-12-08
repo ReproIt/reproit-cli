@@ -227,6 +227,67 @@ impl Pressure {
     }
 }
 
+/// Replay of a crash capture: the recorded cgroup memory limit in bytes.
+pub const ENV_REPLAY_LIMIT: &str = "REPROIT_REPLAY_MEMORY_LIMIT";
+
+/// Replay mode: at the pressure threshold of the recorded limit, the SDK
+/// ends the app as the kernel does at the limit, so the unchanged code
+/// crashes at the recorded point on any host (decision 291).
+pub fn watch_replay_limit() -> Result<(), String> {
+    let Some(limit_bytes) = replay_limit(std::env::var_os(ENV_REPLAY_LIMIT))? else {
+        return Ok(());
+    };
+    peak_bytes().ok_or("replay cannot read the peak memory to apply the recorded limit")?;
+    eprintln!("reproit: replay applies the recorded memory limit of {limit_bytes} bytes");
+    let watch = move || {
+        let mut pressure = Pressure::new(limit_bytes);
+        loop {
+            std::thread::sleep(MEMORY_POLL);
+            if (peak_bytes()).is_some_and(|bytes| pressure.observe(bytes)) {
+                let peak = pressure.peak_bytes;
+                eprintln!(
+                    "reproit: memory pressure: peak memory {peak} bytes reached \
+                     {MEMORY_PRESSURE_PERCENT}% of the recorded limit of {limit_bytes} bytes. \
+                     Replay ends the app."
+                );
+                end_out_of_memory();
+            }
+        }
+    };
+    let thread = std::thread::Builder::new().name("reproit-memory".into());
+    thread
+        .spawn(watch)
+        .map_err(|e| format!("no memory thread: {e}"))?;
+    Ok(())
+}
+
+fn replay_limit(text: Option<std::ffi::OsString>) -> Result<Option<u64>, String> {
+    let Some(text) = text else { return Ok(None) };
+    match text.to_str().and_then(|text| text.parse::<u64>().ok()) {
+        Some(bytes @ 1..) => Ok(Some(bytes)),
+        _ => Err(format!(
+            "{ENV_REPLAY_LIMIT} is {}, not a number of bytes",
+            text.display()
+        )),
+    }
+}
+
+/// Ends the process as an out-of-memory kill: `SIGKILL`, or on Windows the
+/// out-of-memory status. The CLI reads either as the recorded crash.
+fn end_out_of_memory() -> ! {
+    // SAFETY: plain calls that end this process.
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(libc::getpid(), libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        TerminateProcess(GetCurrentProcess(), 0xC000_0017);
+    }
+    std::process::abort()
+}
+
 /// Reads memory use every `MEMORY_POLL` until `wait` gives a value, which it
 /// returns. `on_pressure` runs once per episode.
 pub fn watch<T>(
@@ -277,6 +338,16 @@ mod tests {
         let mut pressure = Pressure::new(u64::MAX);
         assert!(!pressure.observe(u64::MAX / 10 * 8));
         assert!(pressure.observe(u64::MAX));
+    }
+
+    #[test]
+    fn a_replay_limit_is_a_positive_number_of_bytes() {
+        let limit = |text: &str| replay_limit(Some(text.into()));
+        assert_eq!(limit("536870912"), Ok(Some(536_870_912)));
+        assert_eq!(replay_limit(None), Ok(None));
+        for bad in ["0", "-1", "512m", "", "18446744073709551616"] {
+            assert!(limit(bad).unwrap_err().contains(ENV_REPLAY_LIMIT), "{bad}");
+        }
     }
 
     #[test]

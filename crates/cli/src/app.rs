@@ -108,7 +108,8 @@ impl Replay<'_> {
         let server = ReplayServer::bind(&dir.path().join("r.sock"), token.clone(), matcher)
             .map_err(|e| CliError::Replay(e.to_string()))?;
         let seeded_env = seeding.as_mut().map(|seeding| seeding.prepare(dir.path()));
-        let seeded_env = seeded_env.unwrap_or(Ok(vec![])).map_err(CliError::Replay)?;
+        let mut seeded_env = seeded_env.unwrap_or(Ok(vec![])).map_err(CliError::Replay)?;
+        seeded_env.extend(crash::replay_env(capture.crash.as_ref()));
         let mut child = self.start(dir.path(), &token, &seeded_env)?;
         let log = &dir.path().join("app.log");
         let day = Duration::from_hours(24);
@@ -207,8 +208,10 @@ fn drive_strict(
             end
         }
         Err(error) => {
-            let reason = format!("target {}: {error}", capture.target.id);
-            let kind = wait_up_to(child, EXIT_GRACE).and_then(crash::kind_of);
+            let status = wait_up_to(child, EXIT_GRACE);
+            let ran_on = crash::not_reached(capture.crash.as_ref().filter(|_| status.is_none()));
+            let reason = format!("target {}: {error}{ran_on}", capture.target.id);
+            let kind = status.and_then(crash::kind_of);
             let detail = with_log(&reason, log);
             match kind.filter(|_| server.divergence_since(before).is_none()) {
                 Some(kind) => ReplayEnd::Exited { kind, detail },

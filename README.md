@@ -284,10 +284,11 @@ After the start the app runs on when it cannot capture, so check capture
 health apart from app health. `reproit::capturing()` in Rust and
 `reproit.capturing()` in Node.js return true only when the process makes
 captures now: record mode is on with a valid mask key and `[sink]
-public_key`, the journal is open, and the disk can be written. The SDK
-probes the disk every 30 seconds, so a full disk turns it false before a
-capture is lost. A sink outage keeps it true, because the spool keeps the
-captures. The call is cheap and never fails.
+public_key`, the journal is open, and the sink or the spool takes a failure.
+A sink outage keeps it true, because the spool keeps the captures. A full
+disk keeps it true, because captures upload and the journal has its space.
+Both at once turn it false. The SDK probes the spool every 30 seconds, so
+this shows before a capture is lost. The call is cheap and never fails.
 Report it in a health route, but do not fail the app's health check on it:
 
 ```rust,no_run
@@ -314,7 +315,8 @@ lines in the app log:
 | `reproit: [capture] required is set` | The start failed with capture off. The line gives the reason. |
 | `reproit: record mode is off:` | No valid `REPROIT_REDACT_KEY` or `REPROIT_REDACT_KEY_FILE`, or no revision. Nothing is recorded. |
 | `reproit: [sink] public_key is not set` | No `reproit.toml` or no key in it. Nothing is captured. |
-| `reproit: cannot write the journal` or `the spool` | Disk full. It ends with `can be written again`. |
+| `reproit: cannot write the spool` | Disk full. Captures still upload, but a failed upload is dropped. It ends with `can be written again`. |
+| `reproit: cannot write the journal` | Disk full at start: no crash captures until `can be written again`. |
 | `reproit: uploads to the sink fail` | Sink outage. Captures wait in the spool until `uploads to the sink work again`. |
 | `reproit: the spool in` ... `is full` | The outage is long: the oldest spooled captures are dropped. |
 | `reproit: error:` | The Node.js SDK cannot load its platform package. Nothing is recorded. |
@@ -440,8 +442,8 @@ change, a check whose input the new code rejects is `stale`: port it with
 the requests in flight and the most recent finished ones, for crash captures.
 The spool holds captures that could not upload yet. Both hold only redacted,
 encrypted data that only the app user can read. The journal is deleted after
-a clean exit. When the disk is full, the SDK stops writing, logs one warning,
-and the app runs on.
+a clean exit. When the disk is full, the journal keeps its space, the spool
+stops, the SDK logs one warning, and the app runs on.
 
 **Uploaded, only to your sink:** a capture of each failure, crash, and success
 with a new path. It holds the request, the response, each dependency call
@@ -486,13 +488,15 @@ through Repro It. The SDK masks personal data and secrets in each line that
 pino, winston, `console`, or the Rust `tracing` fmt output (through
 `reproit::log::Mask`) writes: emails, phone numbers, SSNs, cards, known token
 formats, URL passwords, the token after `Bearer`, and the values of secret and
-person fields, also as `name=value` in text. Other text stays, so the log stays
+person fields. Each other field value (a JSON field, or `name=value` in text)
+is masked as a capture value is: numbers, dates, IDs, short codes, and your
+`[redact] keep` names stay. The words of the message stay, so the log stays
 readable. A masked value has the mask that the captures have, so a log line
 leads to its capture. Lines are masked also when recording is off because the
 redaction key is missing. `[redact] app_logs = "raw"` turns this off, and so
 does `REPROIT_MODE=off`. Other output, such as `println!` or
-`process.stdout.write`, is not masked. A name in free text stays, so keep your
-usual log redaction too.
+`process.stdout.write`, is not masked. A name in the message words stays, so
+keep your usual log redaction too.
 
 **Retention and deletion.** A capture expires after `retention_days`. For
 `s3` and `gcs`, `init` sets the bucket lifecycle rule. For `azure` it prints

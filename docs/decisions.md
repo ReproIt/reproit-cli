@@ -8052,3 +8052,245 @@ for each.
       call ends with no answer.
     - **Tests.** The journal tests check that an effect keeps its time, a
       late effect too, and that a dropped call is not pending after a crash.
+290. **A full disk stops only the spool, and capture health says whether a
+    failure now is captured (trial 30).** Trials 24, 26, and 30 each found a
+    disk-full blocker. Decision 267 fixed the health signal of trial 26 by
+    making `capturing()` false on any full disk. Trial 30 then counted that
+    false signal as a blocker. Three blockers in one class mean the model
+    was wrong, not one case.
+    - **What failed in trial 30.** The 64 MiB journal sat on a 128 MiB
+      tmpfs, and a filler took the rest. No journal write failed: the
+      journal has all its blocks from `memory::allocate`, and its writes go
+      to that mapped space. The trial counted `cannot write the journal`
+      lines and found 0. The line it missed was the 64 KiB spool probe of
+      decision 267, `cannot write the spool ... (no space left on
+      device)`. The probe stopped the disk state, and `capturing()` read
+      that state, so it was false while the journal recorded and each
+      failure uploaded. A run of the trial's setup on the DGX at the base
+      commit shows this: the journal on a 40 MiB tmpfs at 100%, one spool
+      line, a failure capture in the sink, and `capturing=false`.
+    - **Model before.** Any failed journal create, spool write, or spool
+      probe stopped "the journal and the spool", and `capturing()` was
+      false until the disk worked again. The journal never stopped in
+      fact. Only its create can fail.
+    - **Model after.** A full disk stops only writes that need new space:
+      the spool, and a journal that must be made at a start. The journal
+      records, crash captures work, and failures upload straight from
+      memory. While the spool is stopped, a capture whose upload fails is
+      dropped with the existing line `uploads to the sink fail and the
+      spool cannot take captures: captures are dropped`, once per outage.
+      `capturing()` is true when a failure now is captured: it can be
+      sealed, the journal is open, and the sink or the spool takes it. The
+      uploader keeps `sink_down`, the result of the last sink check or
+      upload, so a full disk and a sink outage together turn it false. The
+      start check sets it, so a sink that is down at start counts before
+      the first failure. The spool probe of decision 267 stays: it sees the
+      full disk before a failed upload needs the spool. A probe that works
+      resumes the spool.
+    - **Lines.** `cannot write the spool in DIR (CAUSE): failures still
+      upload, but a failed upload is dropped until it can be written
+      again`. A journal that cannot be made at start keeps its behavior for
+      that start, and its line says so: `cannot write the journal in DIR
+      (CAUSE): crash captures and the spool are off until it can be written
+      again`. The end line is `DIR can be written again: the spool takes
+      captures again`.
+    - **Removed.** The disk term of `capturing()`, the stopped branch of
+      `retry_disk`, and `Uploader::probe_spool`, which `check_spool` now
+      holds.
+    - **Where.** `crates/engine/src/disk.rs`, `crates/engine/src/sink/upload.rs`
+      (`sink_down`, `drops_failures`, `check_spool`, `health`), and
+      `Recorder::capturing` in `crates/engine/src/buffer.rs`. README
+      "Monitoring" and "What leaves your server", and design "Disk full"
+      and "Capture health".
+    - **Tests.** A regular file where the spool directory should be makes
+      each spool write fail, as a full disk does, after the journal exists.
+      `a_full_disk_stops_only_the_spool` in the engine
+      (`disk.rs`), in `crates/sdk/tests/capturing.rs`, and in
+      `sdk-ts/test/capturing.test.ts` checks, in order: `capturing()`
+      stays true, a failure reaches the sink, with the sink down too it
+      turns false and two dropped failures give one drop line, when space
+      returns a failure is spooled and the spool is sent when the sink
+      returns, and a kill in a request while the disk is full gives a crash
+      capture at the next start, which then captures. Each failure has its
+      own route or status, because the sampler takes one failure per group
+      a minute. At the base commit `5fdaa00` all three fail at the first
+      check (`capturing()` false). With the change they pass on the DGX.
+      The trial 26 tests stay and pass: the sink check at start fails, so
+      a blocked spool still makes `capturing()` false before any capture.
+    - **Size.** Core +7 (22,913 to 22,920): the sink state is new, and
+      the stopped branch and the probe accessor are gone. The Rust and
+      TypeScript SDK counts do not change. Only their tests grow.
+    - **Checks.** The DGX (Linux arm64): fmt, clippy with warnings as
+      errors on the workspace, 334 engine tests, the Rust SDK `capturing`
+      and `capture_required` tests, TS lint and typecheck, and the TS
+      `capturing`, `outage`, `required`, and `shutdown` tests (16 of 16,
+      Node.js v24.11.1).
+291. **Replay applies the recorded memory limit of a crash.** Trial 30
+    (Express, MongoDB, and Redis, build `c2630bd8f222`, blocker 2) ran the
+    app in a container with a 512 MiB limit. An allocation route gave a
+    `memory_pressure` capture. Replay of the unchanged code on the
+    operator's host, which has no 512 MiB limit, ran past the replay bound.
+    So no replay gave `still_fails`, `keep --expect-failure` refused the
+    bounded 503 fix (decision 269), and the capture could never be kept.
+    - **Root cause.** Replay did not apply the condition that decided the
+      crash. The capture holds the cgroup limit (`memory_limit_bytes`),
+      and the SDK decides memory pressure from that limit. In replay the
+      app ran with the host's limit, or none, so the same code took
+      another path. The older check, a peak at the limit when the
+      operation ends, cannot see a route that never ends.
+    - **The model.** A crash capture replays under the conditions that
+      decided its crash. The CLI gives the app the recorded limit in
+      `REPROIT_REPLAY_MEMORY_LIMIT`. In replay mode the SDK of both
+      languages polls the peak memory of the process every 50 ms, and at
+      90% of the limit, the threshold of record mode, it ends the app as
+      the kernel does: `SIGKILL`, or `STATUS_NO_MEMORY` on Windows. The
+      CLI reads either as the recorded out-of-memory crash, so the
+      unchanged code gives `still_fails`. A fix that stops at a bound
+      answers before the threshold and is compared as usual. A value that
+      is not a positive number ends the start with exit code 70, as other
+      replay setup errors do.
+    - **Why the SDK check and not an OS limit.** The check reads the
+      process peak memory, which Linux, macOS, and Windows all give. It
+      fires at the same threshold on every host, and the replay process
+      needs no cgroup, job object, or privilege. An OS limit would differ
+      by system and would kill at 100%, not at the recorded 90%. The peak
+      of one process is not the cgroup total, which also counts page
+      cache and child processes. For an app that is one process the two
+      are close, and the threshold leaves 10% of the limit for the rest.
+    - **A replay that runs past the bound names why.** When a crash target
+      ends by the operation timeout with the app still running, the
+      detail says that replay applied the recorded limit and the app did
+      not reach 90% of it, or that no limit was recorded. A bare socket
+      timeout is gone from these verdicts.
+    - **Each crash kind and the condition that decides it.**
+
+      | Crash | Recorded as | Deciding condition | Applied in replay |
+      |---|---|---|---|
+      | Signal (`SIGSEGV`, `SIGABRT`, `SIGBUS`) | `unknown` at the next start | The code and the inputs | Yes: same code and recorded inputs, any crash gives `still_fails` |
+      | Panic or uncaught error | Fatal record, `unknown` | The code and the inputs | Yes, as above |
+      | OOM kill by the kernel | `unknown`, with the journal's limit | The cgroup limit | Yes, now: the limit of the journal meta reaches the app |
+      | Memory pressure | `out_of_memory`, with the limit and peak | The cgroup limit | Yes, now |
+      | Sealed crash object | `unknown`, with the journal's limit | As the crash it holds | Yes, the same path as a journal |
+      | Call pending at a kill | `pending_ms` (decision 240) | The time to the crash | Yes: replay waits that time |
+
+      Not recorded and not applied: the Node.js heap limit, which Node.js
+      derives from the container limit (a heap crash replays as a crash
+      at 90% of the recorded limit, which still gives `still_fails` for
+      `unknown`), the stack size, the open file limit, a CPU time limit,
+      and a kill by an orchestrator probe. A disk-full crash is the work
+      of another branch. Seeded replay applies the limit too, but a
+      seeded target that runs past its bound still ends with the plain
+      seeded reason.
+    - **Tests.** `crates/sdk/tests/memory_pressure.rs` and
+      `sdk-ts/test/memory-pressure.test.ts` record an allocation route
+      under a 256 MiB test cgroup. Record mode gives a `memory_pressure`
+      capture with the limit. `fix` of the unchanged code gives
+      `still_fails` in under 2 s, with the pressure line in the detail. A
+      fix that stops at 64 MiB and answers 503 gives `different_failure`.
+      `keep --expect-failure` keeps it, `check` passes, and `check` fails
+      with `still_fails` after the revert. The Rust test also sets a kept
+      limit of 8 GiB, and `check` names the applied limit that the app did
+      not reach. On the code before this decision, both tests fail at the
+      `still_fails` step: after the 60 s bound, replay gave
+      `different_failure` with "replay socket: Resource temporarily
+      unavailable".
+    - **Checks.** The DGX (Linux arm64, Node.js v24.11.1): fmt, clippy
+      with warnings as errors, the engine and CLI tests, the Rust crash
+      tests (`crash_pending`, `fixed_proof`, `memory_pressure`), ESLint
+      and `tsc`, and 21 of 21 TypeScript crash and journal tests passed.
+      The Windows VM: clippy of the engine, CLI, and Rust SDK, and the
+      Rust memory pressure test passed. There the app ends with
+      `STATUS_NO_MEMORY`, and the verdict reads "the app ended with out
+      of memory". Size: core 22,998 of 23,000.
+292. **Every copy of a logger is hooked, also Fastify's own pino (trial
+    27).** The trial 27 app (Fastify, build `c2630bd8f222`) used
+    `Fastify({ logger: true })` and depended on pino 9.9.0. Fastify 5.6.2
+    needs pino `^10.1.0`, so npm put pino 10.4.0 in
+    `node_modules/fastify/node_modules/pino`. The SDK hooked only the pino
+    that `require` resolves from the app's folder, the 9.9.0 copy, and
+    `init --check` named that copy as hooked. Fastify's logger and its
+    request loggers used the other copy. So a Pino line held the test email
+    in its `email` field, and a route that logged an error and answered 200
+    made no `error_log` capture. The trial counted it as a blocker.
+    - **The model.** Each copy of pino has its own prototype and its own
+      symbols. One function hooks a pino prototype once: the write function
+      notes an error log, and `asJson` masks the line. Three paths find a
+      prototype and end there. The app's own copy at start. Each copy that
+      `require` or `import` resolves later, through a resolve hook of
+      `module.registerHooks` (Node.js 22.15 and later, so in the supported
+      range, and with no warning). The Fastify plugin, which hooks the pino
+      of `instance.log`: it walks the prototype chain to the object with
+      the `pino.write` and `pino.asJson` symbols. Request loggers and other
+      child loggers inherit that prototype. A `log` that is not pino does
+      not change. winston gets the first two paths through the same table.
+    - **init --check.** It names each direct dependency in the lockfile.
+      With each copy hooked, "hooked" is true again for pino, so the check
+      does not change, and no start warning is needed.
+    - **Rules (no change).** A structured field is masked by the rules of
+      decision 257: names, shapes, and the secrets that the journal knows.
+      The email is masked by its shape. Default masking of every string
+      field in a log line is an engine change in `redact/log.rs`, which
+      decision 257 rejected for readability. This decision does not change
+      it.
+    - **Limit.** A copy that is resolved before the one import runs is not
+      hooked, unless it is the app's own copy or the pino of Fastify's
+      logger. Design "Known limits" says so.
+    - **Tests** (`sdk-ts/test/fastify-log.test.ts`, the DGX, Node.js
+      v24.11.1). The trial 27 app as ESM and as CJS, with and without a
+      second pino in `node_modules/fastify/node_modules`: routes that log
+      an error with `request.log`, `app.log`, and a child of
+      `request.log`, and answer 200. Each email is masked in stdout, and
+      each route gives an `error_log` capture. Also a nested copy of pino
+      and of winston that `require` resolves, and a `loggerInstance` from a
+      copy that only the plugin can find. Before the change 5 of the 7
+      failed: the two apps with a nested pino and the three copy tests.
+      The two apps with one pino passed. After it all 7 pass.
+    - **Size** (`node scripts/size.mjs`): TypeScript SDK 3,529 to 3,599
+      lines (+70).
+294. **Each field of a structured log line gets default masking (model
+    review, rule 2).** Rule 2 of the model review says that every value is
+    masked unless it is known to be safe. Decision 257 masked a log line
+    only by names and shapes. So a pino, winston, or `tracing` field such
+    as `{ name }` with no person marker beside it, or `note`, was written
+    as it was. That is the pattern-list model that the owner wants gone.
+    - **The rule.** In a structured line each string field value gets the
+      default masking of a capture value (decision 244), after the rules of
+      decision 257. Only what default masking keeps stays raw: numbers,
+      booleans, null, ISO dates and times, UUIDs, short tokens, and the
+      `[redact] keep` names. A JSON line is a pino line or the winston info
+      object and its `%s` arguments. In a text line, such as the `tracing`
+      fmt output, the value of each `name=value` is a field. A text line
+      has no marked message, so a pair in its words is a field too.
+    - **What stays.** The message keeps its words, with the scrub of
+      decision 257. Field names stay. One engine list, `LOG_FIELDS` in
+      `redact/defaults.rs`, names the fields that stay: `level`, `time`,
+      `timestamp`, `pid`, `hostname`, `reqId`, `target`, `method`,
+      `statusCode`, `responseTime`, and the message (`msg`, `message`,
+      `stack`). A `url` field, such as Fastify's `req.url`, is masked part
+      by part, as a capture path: a query value and a raw path part get
+      masks, a number stays.
+    - **One path.** The masking lives in `redact/log.rs` and
+      `redact/defaults.rs`. The default pass gets a log flag, so the list
+      applies only to log lines. Both SDKs only give lines to `mask_log`.
+    - **Cost** (the DGX, release, `log_line_cost`, 200,000 lines, the
+      median of 3 runs). A clean pino line: 0.47 to 2.4 us, for the parse
+      of the fields. A clean `tracing` line: 0.33 to 0.54 us. A pino line
+      with an email: 3.4 to 3.8 us. A `tracing` line with secrets: 5.8 to
+      6.4 us. The sqlx line of todo-axum now changes, because its SQL text
+      fields are masked: 0.85 to 3.2 us. A line with no hit and no field
+      that changes is still written as it is.
+    - **Tests.** Engine: a pino line with `name`, `address`, a URL with a
+      query, and `count`, the same in a winston info object, and a
+      `tracing` text line. The strings are masked, the number, the
+      message, and the listed fields stay. A `[redact] keep` name stays.
+      Rust SDK: the fmt output through `Mask` with `name`, `address`,
+      `note`, and `count`. TypeScript: pino and winston with the same
+      fields. The old pino tests of the engine and of TypeScript now expect
+      a mask for `note`. On the old code these failed: the 2 new engine
+      tests and the changed engine test, the new Rust SDK test, and the new
+      and the changed TypeScript tests. The trial 27 tests (decision 292)
+      still pass.
+    - **Limit.** A pair in the words of a text line is masked as a field.
+      A value such as `513.65µs` is not a short token, so it gets a mask.
+    - **Size** (`node scripts/size.mjs`): core 22,920 to 22,977 lines
+      (+57). No cut in `redact/log.rs` kept its behavior and its cost.

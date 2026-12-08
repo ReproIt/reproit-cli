@@ -31,6 +31,12 @@ const PROTOCOL_HEADERS: &str = "accept accept-charset accept-encoding accept-lan
     last-modified pragma range retry-after server te trailer transfer-encoding upgrade \
     user-agent vary via x-powered-by";
 
+/// The fields of pino, winston, and `tracing` lines that are not app data,
+/// and the message, whose words keep the rules of decision 257. The default
+/// masking of log fields leaves them, and masks a `url` part by part.
+const LOG_FIELDS: &str = "level time timestamp pid hostname reqId target method statusCode \
+    responseTime msg message stack";
+
 /// True when `text` stays raw by default: a token of at most 32 characters
 /// of `[A-Za-z0-9_.-]` (so no `@`), white space only, a number, an ISO date
 /// or time, a UUID, or a mask, which is never masked again.
@@ -127,6 +133,8 @@ struct Pass<'a> {
     /// True in a MongoDB result, where the driver reads a mask in a regular
     /// expression as a string, so the expression stays.
     typed: bool,
+    /// True in a log line, whose `LOG_FIELDS` stay.
+    log: bool,
 }
 
 impl Redactor {
@@ -187,12 +195,22 @@ impl Redactor {
         pass.masked.into_scrub(self).error(outcome);
     }
 
+    /// Default masking of the fields of a structured log line (decision
+    /// 294): a JSON object line (`name` empty), or one `name=value` of text.
+    pub(super) fn default_log(&self, name: &str, value: &mut Value) {
+        let random = BTreeSet::new();
+        let mut pass = self.pass(&random);
+        pass.log = true;
+        pass.field(name, value);
+    }
+
     fn pass<'a>(&'a self, random: &'a BTreeSet<String>) -> Pass<'a> {
         Pass {
             redactor: self,
             random,
             masked: Secrets::default(),
             typed: false,
+            log: false,
         }
     }
 }
@@ -327,8 +345,20 @@ impl<'a> Pass<'a> {
             // `$keys` holds the key order of a MongoDB document: names, not data.
             Value::Object(map) => (map.iter_mut())
                 .filter(|(key, _)| *key != "$keys")
-                .for_each(|(_, item)| self.walk(item)),
+                .for_each(|(key, item)| self.field(key, item)),
             Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+
+    /// A log line keeps its `LOG_FIELDS` and `[redact] keep` by name.
+    fn field(&mut self, key: &str, item: &mut Value) {
+        let listed = || LOG_FIELDS.split_whitespace().any(|field| field == key);
+        if self.log && (self.keep().names(key) || listed()) {
+            return;
+        }
+        match item {
+            Value::String(url) if self.log && key == "url" => self.url(url),
+            item => self.walk(item),
         }
     }
 

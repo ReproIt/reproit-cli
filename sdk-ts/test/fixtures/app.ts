@@ -105,6 +105,10 @@ if (process.argv[2] === "fastify") {
   app.get("/pid", (_req, res) => {
     res.json({ pid: process.pid });
   });
+  // Each status is its own failure group, which the sampler takes.
+  app.get("/fail/:code", (req, res) => {
+    res.sendStatus(Number(req.params.code));
+  });
   // The README health route (decision 242).
   app.get("/health", (_req, res) => {
     res.json({ ok: true, capturing: reproit.capturing() });

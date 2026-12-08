@@ -83,6 +83,7 @@ pub fn init(revision: String, version: String) -> Result<String> {
                             "replay mode cannot reach the CLI at {socket:?}: {e}"
                         ))
                     })?;
+                reproit_engine::memory::watch_replay_limit().map_err(failure)?;
                 Runtime::Replay(client)
             }
             Ok("record") | Err(_) => {

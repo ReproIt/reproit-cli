@@ -748,13 +748,31 @@ not through Repro It. The SDKs mask them too (decision 257, trial 21).
   `fmt::layer()` with no writer of its own. An app with its own writer
   wraps it in `Mask`. Other output is not masked: `println!`, `eprintln!`,
   `process.stdout.write`, and other loggers.
+- **Each copy.** npm puts a second version of a logger in the folder of the
+  package that needs it, such as `node_modules/fastify/node_modules/pino`.
+  `Fastify({ logger: true })` logs with that copy. So the TypeScript SDK
+  hooks each copy of pino and winston that `require` or `import` resolves
+  after the one import, with a `module.registerHooks` resolve hook, and the
+  copy that the app's own `require` finds. The Fastify plugin also hooks the
+  pino of `instance.log`, so a `loggerInstance` from a copy that no resolve
+  saw is covered. All paths end in one hook of the logger prototype, which
+  each child logger shares (decision 292).
 - **Rules.** The rules that need no whole capture: secret names and person
   fields by key (a JSON field, or `name=value` and `name: value` in text),
   `[redact] fields`, emails, phone numbers, SSNs, cards, a word with a
   known token prefix, the token after `Bearer` or `Basic`, a URL password,
   and in record mode each secret that the journal knows from a request.
-  Default masking (decision 244) does not apply: a log must stay readable,
-  and most of its words are code.
+- **Fields** (decision 294). Each other string value of a structured line
+  gets default masking (decision 244), as a capture value does: a pino or
+  winston JSON field at any depth, and the value of each `name=value` in a
+  text line, such as a `tracing` field. Only what default masking keeps
+  stays raw (numbers, booleans, ISO dates and times, UUIDs, short tokens),
+  and `[redact] keep` by name. One engine list names the fields that stay:
+  `level`, `time`, `timestamp`, `pid`, `hostname`, `reqId`, `target`,
+  `method`, `statusCode`, `responseTime`, and the message (`msg`,
+  `message`, `stack`). A `url` is masked part by part, as a capture path.
+  The message words stay readable, with only the rules above. A text line
+  has no marked message, so a `name=value` in its words is a field too.
 - **Masks.** The engine masks with the redactor of record mode, so a log
   line holds the capture mask of the same value. A support engineer finds
   the capture from the masked email in a log line. Without a valid
@@ -770,9 +788,11 @@ not through Repro It. The SDKs mask them too (decision 257, trial 21).
   line with a hit loses its ANSI colors. A line is never dropped. A line
   over 1 MiB becomes a notice of its size, and so does a string over
   256 KiB. A fault in masking writes the line as it is.
-- **Cost.** One scan finds no hit in most lines, and then the line is not
-  parsed. On the DGX a pino line with no hit costs 1.0 us more in
-  Node.js, and a line with an email 6.0 us more (see "Overhead").
+- **Cost.** One scan finds no hit in most text lines, and then the line is
+  not parsed. On the DGX a pino line with no hit costs 1.0 us more in
+  Node.js, and a line with an email 6.0 us more (see "Overhead"). Field
+  masking (decision 294) parses each JSON line: the engine alone takes
+  2.4 us for a clean pino line, 1.9 us more than before.
 
 ### Sealing
 
@@ -976,28 +996,31 @@ systemd or Docker.
 
 ### Disk full
 
-When the journal or the spool cannot be written, `record` mode stops writing
-to disk, logs one warning, and the app continues. Captures still upload
-straight to the sink, and a failed upload is dropped and counted. The SDK
-tries the disk again every 30 seconds. Also while it writes, it probes the
-spool every 30 seconds with a 64 KiB file, so a full disk stops writing
-before a failed upload needs the spool (decision 267).
+The journal has all its blocks when it is made, so a full disk does not
+stop it, and crash captures still work. Captures upload straight to the
+sink from memory. Only the spool needs new space. When it cannot take a
+file, the spool stops, the SDK logs one warning, and the app continues. A
+capture whose upload fails is then dropped and counted. The SDK probes the
+spool every 30 seconds with a 64 KiB file, so it sees a full disk before a
+failed upload needs the spool (decision 267). The spool resumes when a probe
+works (decision 290). A journal that cannot be made at start stops crash
+captures and the spool for that start, and the warning says so.
 
 ### Capture health
 
 The app runs on when it cannot capture, so a health endpoint needs its own
 signal (decision 242). `reproit::capturing()` and `reproit.capturing()` are
-true only when the process makes captures now:
+true only when a failure now is captured:
 
 - record mode is on, so the mask key and the revision are valid,
 - `[sink] public_key` is set, so a capture can be sealed,
 - the journal is open, so a crash gives a capture,
-- and the disk is not stopped (see "Disk full"): the last probe or write
-  of the journal and the spool worked, and no capture was dropped for the
-  disk since then.
+- and the sink or the spool takes a failure: not both the last sink check
+  or upload failed and the spool is stopped (see "Disk full").
 
-A sink outage keeps it true, because the spool keeps each capture until
-the sink returns. A full spool drops the oldest capture and logs it. The
+So a sink outage alone keeps it true, because the spool keeps each capture
+until the sink returns. A full disk alone keeps it true, because captures
+upload (decision 290). A full spool drops the oldest capture and logs it. The
 Node.js SDK also needs its own journal writer. The call reads a mutex and
 two fields, and catches every panic or error. It never fails the app.
 
@@ -1136,14 +1159,16 @@ Environment variables:
 | `REPROIT_DEBUGGER` | Developer | Debugger command for `fix --debugger` |
 | `REPROIT_SEEDED_POSTGRES_BIN`, `REPROIT_SEEDED_REDIS_SERVER`, `REPROIT_SEEDED_MONGODB_BIN` | Developer, CI | Seeded servers without Docker |
 | `REPROIT_MEMORY_CGROUP` | Tests only | A cgroup directory to watch. Production finds its own cgroup |
+| `REPROIT_REPLAY_MEMORY_LIMIT` | Replay, set by the CLI | The recorded memory limit of a crash capture, in bytes |
 | `REPROIT_TEST_POSTGRES_URL`, `REPROIT_TEST_MYSQL_URL`, `REPROIT_TEST_MONGODB_URL`, `REPROIT_TEST_REDIS_URL` | Tests only | A shared server for the TypeScript tests, in place of a Docker container |
 
 ## Replay
 
 1. The CLI runs the build command, then starts the app with
-   `REPROIT_MODE=replay`, a socket path, and a one-time token. The app gets
-   a minimal environment: `PATH`, `HOME`, the temp and locale variables, and
-   the Windows system variables.
+   `REPROIT_MODE=replay`, a socket path, and a one-time token, and for a
+   crash capture the recorded memory limit. The app gets a minimal
+   environment: `PATH`, `HOME`, the temp and locale variables, and the
+   Windows system variables.
 2. The SDK opens two connections to the socket: an effects channel and a
    control channel. The app opens no other socket, except the `sqlx` row
    server of "Rust SDK", which only the app itself reaches. `serve` and
@@ -1274,16 +1299,25 @@ None needs privileges. If the sandbox cannot start, the command fails.
   end is `different_failure`. A fix that answers with a deliberate error,
   such as a 503 after a lock timeout, is kept with `keep --expect-failure`
   (see "Compare and verdicts").
-- Out of memory: replay measures the peak memory of the operation and fails
-  it at the recorded limit. This needs no cgroup, so it works on all three
-  systems.
+- Out of memory: replay applies the recorded memory limit (decision 291).
+  The CLI gives the app the limit of a crash capture in
+  `REPROIT_REPLAY_MEMORY_LIMIT`. The SDK checks the peak memory of the app
+  every 50 ms, and at 90% of the limit it ends the app as the kernel does:
+  `SIGKILL`, or the out-of-memory status on Windows. So the unchanged code
+  gives `still_fails` on a host with no limit, and a fix that stops at a
+  bound is compared as usual. This needs no cgroup, so it works on all
+  three systems. An operation that ends with a peak at the recorded limit
+  also gives `still_fails`.
+- A crash target that runs past the operation timeout names why: the
+  recorded limit that replay applied, which the app did not reach, or that
+  no limit was recorded.
 - A call with a `missing` end (decision 240) never answers. The CLI waits
   the longest `waited_ms` of the target plus 1 s from the start of the
   target. An app that still waits then reached the crash, so it gives
   `still_fails`. `fix` then names the next step: a fix bounds the wait (a
   timeout on the call), and its `hint` is `reproit keep <id> --expect
-  <status>` with the flags of the run (decision 282). An app that answers in time, for example with a new
-  timeout, is compared as usual. A new timer of the target fires when its
+  <status>` with the flags of the run (decision 282). An app that answers in
+  time, for example with a new timeout, is compared as usual. A new timer of the target fires when its
   delay is under the time to the crash that its earlier new timers have not
   spent, so a timeout fires and a retry loop ends.
 - A hook ends a pending call with the client's own timeout and error, as
@@ -1885,9 +1919,14 @@ All limits are explicit and tested at the boundary.
 
 - A name, a street address, or the last four digits of a card in free text
   is masked only by a field rule.
-- An app log line is masked by names and shapes only. A name or an address
-  in the free text of a log line stays, unless the journal knows it from a
-  request. A line that does not go through a hooked logger is not masked.
+- The message of an app log line is masked by names and shapes only. A
+  name or an address in its words stays, unless the journal knows it from
+  a request or the same line has it in a field. A line that does not go
+  through a hooked logger is not masked.
+- A copy of pino or winston that is resolved before the one import runs is
+  not hooked, unless it is the app's own copy or the pino of Fastify's
+  logger. An ESM package can import its own copy in the static imports of
+  the entry file. A bundle that holds the logger is not hooked either.
 - A field rule in JSON text applies by name at any depth, so it can mask
   more than its path. JSON text encoded twice is not read. JSON text over
   256 KiB or 64 levels is masked whole when it holds a rule's key.

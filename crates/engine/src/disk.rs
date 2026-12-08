@@ -1,6 +1,6 @@
-//! Disk full: when the journal or the spool cannot be written, record mode
-//! stops writing them and says so once. `watch_disk` tries again every
-//! `DISK_RETRY` on its own thread, so a request never waits on the disk.
+//! Disk full: the journal has its blocks, so only the spool needs new space.
+//! When it cannot be written, the spool stops and says so once. `watch_disk`
+//! tries again every `DISK_RETRY` on its own thread.
 
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -25,7 +25,7 @@ pub fn retry_interval(setting: Option<&str>) -> Duration {
     given.filter(valid).unwrap_or(DISK_RETRY)
 }
 
-/// The directory that could not be written, while writing is stopped.
+/// The directory that could not be written, while the spool is stopped.
 #[derive(Default)]
 pub struct Disk(Mutex<Option<PathBuf>>);
 
@@ -43,9 +43,13 @@ impl Disk {
         *stopped = Some(dir.to_path_buf());
         let text = error.to_string().to_lowercase();
         let (cause, dir) = (text.split(" (os").next().unwrap_or_default(), dir.display());
+        let off = match what {
+            "journal" => "crash captures and the spool are off",
+            _ => "failures still upload, but a failed upload is dropped",
+        };
         eprintln!(
-            "reproit: cannot write the {what} in {dir} ({cause}): the journal and the spool \
-             stop until it can be written again"
+            "reproit: cannot write the {what} in {dir} ({cause}): {off} until it can be \
+             written again"
         );
         true
     }
@@ -56,7 +60,7 @@ impl Disk {
             return false;
         };
         let dir = dir.display();
-        eprintln!("reproit: {dir} can be written again: the journal and the spool resume");
+        eprintln!("reproit: {dir} can be written again: the spool takes captures again");
         true
     }
 
@@ -106,26 +110,21 @@ impl Recorder {
         let _ = self.journal.set(journal);
     }
 
-    /// While writing is stopped, tries the journal and the spool again, and
-    /// resumes when both can be written. Else it probes the spool, so a full
-    /// disk turns `capturing()` false before a capture is lost (trial 26).
+    /// Makes the journal if it is missing, and probes the spool, so a full
+    /// disk with the sink down turns `capturing()` false before a failure is
+    /// lost (trial 26). The spool resumes when both work (decision 290).
     pub fn retry_disk(&self) {
-        let disk = self.uploader().disk();
-        if !disk.stopped() {
-            self.uploader().check_spool();
-            return;
-        }
-        // A journal made while the startup operation runs would miss its begin record.
         let (running, startup) = self.startup();
-        if running {
-            return;
-        }
         if self.journal().is_none() {
+            // A journal made while the startup operation runs would miss its begin record.
+            if running {
+                return;
+            }
             self.open_journal(startup.as_ref());
         }
         let journaled = self.journal().is_some() || self.journal_spec.is_none();
-        if journaled && self.uploader().probe_spool().is_ok() {
-            disk.resume();
+        if self.uploader().check_spool() && journaled {
+            self.uploader().disk().resume();
         }
     }
 
@@ -167,9 +166,11 @@ mod tests {
 
     use super::*;
     use crate::buffer::RecordSettings;
+    use crate::journal::CrashReporter;
     use crate::journal::Meta;
+    use crate::journal::seal::JournalKey;
     use crate::redact::Redactor;
-    use crate::sink::{SPOOL_RETRY, Store, Uploader};
+    use crate::sink::{Store, Uploader};
     use crate::test_support::http_input;
     use crate::test_support::keys;
 
@@ -188,7 +189,7 @@ mod tests {
         let uploader = Uploader::start(
             Store::Local(sink.into()),
             spool,
-            SPOOL_RETRY,
+            SHORTEST_RETRY,
             false,
             Some(keys().0.clone()),
         );
@@ -290,23 +291,76 @@ mod tests {
         assert_eq!(unfinished, [&id("r2")]);
     }
 
-    /// Trial 26: a full disk stops writing before a failed upload needs the
-    /// spool, so `capturing()` is false before a capture is lost.
+    /// Waits at most 10 s for `done`.
+    fn wait(done: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "timed out");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A failure on its own route, so the failure sampler takes each one.
+    fn fail(recorder: &Recorder, name: &str) {
+        let input = http_input("GET", &format!("/{name}"), Value::Null);
+        recorder.begin(id(name), format!("GET /{name}"), None, input);
+        let failed = Outcome::new(500, vec![], Body::Empty, None);
+        assert!(recorder.end(&id(name), failed).is_some());
+    }
+
+    /// Trial 30 (decision 290): a full disk after the journal is made stops
+    /// only the spool. A failure still uploads, a crash still has its
+    /// journal, and `capturing()` is false only while the sink is down too.
     #[test]
-    fn the_retry_probes_the_spool_while_writing_runs() {
-        let (dir, blocked) = blocked();
-        let recorder = recorder(&dir.path().join("sink"), blocked.join("spool"));
-        let disk = recorder.uploader().disk();
-        recorder.retry_disk();
-        assert!(disk.stopped());
-        std::fs::remove_file(&blocked).unwrap();
-        recorder.retry_disk();
-        assert!(!disk.stopped());
-        recorder.retry_disk();
-        assert!(
-            !disk.stopped(),
-            "a spool that can be written keeps writing on"
-        );
+    fn a_full_disk_stops_only_the_spool() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sink, spool) = (dir.path().join("sink"), dir.path().join("spool"));
+        let (journals, key) = (dir.path().join("journal"), JournalKey::random().unwrap());
+        let mut app = recorder(&sink, spool.clone());
+        let meta = Meta {
+            revision: "abcdef0".into(),
+            pid: 1,
+            ..Meta::default()
+        };
+        app.journal_spec = Some((journals.clone(), meta, 16 << 20, key.clone()));
+        app.open_journal(None);
+        app.begin(id("startup"), "startup".into(), None, Input::Startup {});
+        app.end(&id("startup"), Outcome::new(200, vec![], Body::Empty, None));
+        let (uploader, disk) = (app.uploader(), app.uploader().disk());
+        let captures = || std::fs::read_dir(sink.join("captures")).map_or(0, Iterator::count);
+        // The disk fills: the spool can take no new file.
+        std::fs::write(&spool, b"").unwrap();
+        app.retry_disk();
+        assert!(disk.stopped() && app.capturing());
+        fail(&app, "r1");
+        wait(|| captures() == 1);
+        // The sink goes down too: a failure now is lost.
+        let away = dir.path().join("sink-away");
+        std::fs::rename(&sink, &away).unwrap();
+        std::fs::write(&sink, b"").unwrap();
+        fail(&app, "r2");
+        wait(|| uploader.dropped() == 1);
+        assert!(!app.capturing());
+        // Space returns: the spool keeps failures until the sink returns.
+        std::fs::remove_file(&spool).unwrap();
+        app.retry_disk();
+        assert!(!disk.stopped() && app.capturing());
+        fail(&app, "r3");
+        wait(|| uploader.spooled() == 1);
+        std::fs::remove_file(&sink).unwrap();
+        std::fs::rename(&away, &sink).unwrap();
+        wait(|| captures() == 2 && uploader.spool_empty());
+        // The disk fills again, and the app crashes in a request.
+        std::fs::remove_dir_all(&spool).unwrap();
+        std::fs::write(&spool, b"").unwrap();
+        app.retry_disk();
+        let input = http_input("GET", "/crash", Value::Null);
+        app.begin(id("r4"), "GET /crash".into(), None, input);
+        drop(app);
+        let next = recorder(&sink, spool.clone());
+        let reporter = CrashReporter::new(journals.clone(), next, Some(key.clone()));
+        assert_eq!(reporter.report_ended().queued, 1);
+        wait(|| captures() == 3);
     }
 
     #[test]

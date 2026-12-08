@@ -3,7 +3,28 @@
 
 use std::process::ExitStatus;
 
-use reproit_record::CrashKind;
+use reproit_engine::memory::ENV_REPLAY_LIMIT;
+use reproit_record::limits::MEMORY_PRESSURE_PERCENT;
+use reproit_record::{Crash, CrashKind};
+
+/// Replay gives the app the recorded memory limit of a crash (decision 291).
+pub fn replay_env(crash: Option<&Crash>) -> Option<(&'static str, String)> {
+    let limit_bytes = crash?.memory_limit_bytes?;
+    Some((ENV_REPLAY_LIMIT, limit_bytes.to_string()))
+}
+
+/// Why a crash target that ran past its bound did not crash.
+pub fn not_reached(crash: Option<&Crash>) -> String {
+    match crash.map(|crash| crash.memory_limit_bytes) {
+        Some(Some(limit)) => format!(
+            "\nreplay applied the recorded memory limit of {limit} bytes, and the app did not \
+             reach {MEMORY_PRESSURE_PERCENT}% of it: it still grows, or it runs on without more \
+             memory"
+        ),
+        Some(None) => "\nno memory limit was recorded, so replay ran the app with no limit".into(),
+        None => String::new(),
+    }
+}
 
 /// `None` for exit code 0.
 pub fn kind_of(status: ExitStatus) -> Option<CrashKind> {
@@ -74,6 +95,23 @@ mod tests {
         assert_eq!(signal_name(libc::SIGABRT), "SIGABRT");
         assert_eq!(signal_name(libc::SIGBUS), "SIGBUS");
         assert_eq!(signal_name(64), "SIG64");
+    }
+
+    #[test]
+    fn replay_hands_the_app_the_recorded_limit_and_names_why_it_ran_on() {
+        assert_eq!((replay_env(None), not_reached(None)), (None, String::new()));
+        let mut crash = Crash {
+            source: reproit_record::CrashSource::Crashed,
+            kind: CrashKind::Unknown,
+            memory_limit_bytes: None,
+            peak_memory_bytes: None,
+        };
+        assert_eq!(replay_env(Some(&crash)), None);
+        assert!(not_reached(Some(&crash)).contains("no memory limit was recorded"));
+        crash.memory_limit_bytes = Some(512 << 20);
+        let env = (ENV_REPLAY_LIMIT, "536870912".to_owned());
+        assert_eq!(replay_env(Some(&crash)), Some(env));
+        assert!(not_reached(Some(&crash)).contains("limit of 536870912 bytes"));
     }
 
     #[test]
