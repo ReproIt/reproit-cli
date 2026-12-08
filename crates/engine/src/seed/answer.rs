@@ -105,9 +105,8 @@ pub fn serves(effect: &Effect) -> bool {
 
 /// True when a column of a SQL result has no source table (decision 96).
 pub(super) fn computed(result: &Value) -> bool {
-    items(&result["origins"])
-        .iter()
-        .any(|o| o["table"].is_null())
+    let origins = items(&result["origins"]);
+    origins.iter().any(|o| o["table"].is_null())
 }
 
 /// Checks the result rows of an answer for a read with a computed column, and
@@ -120,12 +119,8 @@ pub fn answer_result(live: &Value, call: &Call, result: &Value) -> Result<Value,
         return Err(why.into());
     }
     let columns = result_columns(live);
-    let shown = || {
-        let each = columns
-            .iter()
-            .map(|(c, class)| format!("{c} ({})", class.unwrap_or("any")));
-        each.collect::<Vec<_>>().join(", ")
-    };
+    let each = |(c, class): &(String, Option<&str>)| format!("{c} ({})", class.unwrap_or("any"));
+    let shown = || columns.iter().map(each).collect::<Vec<_>>().join(", ");
     let rows = items(&result["ok"]["rows"]);
     for (index, row) in rows.iter().enumerate() {
         let row = (row.as_object()).ok_or_else(|| format!("row {index} is not an object"))?;
@@ -173,9 +168,8 @@ pub fn result_columns(live: &Value) -> Vec<(String, Option<&'static str>)> {
         };
         let values = items(&live["rows"]).iter().map(|row| &row[name]);
         let shown = values.filter(|v| !v.is_null()).map(type_class).next();
-        let typed = fields
-            .get(index)
-            .and_then(|f| postgres_class(&f["dataTypeID"]));
+        let typed = fields.get(index).map(|f| &f["dataTypeID"]);
+        let typed = typed.and_then(postgres_class);
         if !columns.iter().any(|(n, _)| n == name) {
             columns.push((name.to_owned(), shown.or(typed)));
         }

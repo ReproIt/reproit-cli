@@ -69,10 +69,9 @@ impl Plan {
         let error = &seeded.result["error"];
         let number = error["number"].as_u64().or_else(|| error["errno"].as_u64());
         let code = error["code"].as_str();
-        if matches!(code, Some("55P03" | "57014")) || matches!(number, Some(1205 | 3024)) {
-            return None;
-        }
-        if reach::matches_no_row(schema, sql, params, self.system) {
+        let timed_out =
+            matches!(code, Some("55P03" | "57014")) || matches!(number, Some(1205 | 3024));
+        if timed_out || reach::matches_no_row(schema, sql, params, self.system) {
             return None;
         }
         // A long prefix holds requests that have nothing to do with the

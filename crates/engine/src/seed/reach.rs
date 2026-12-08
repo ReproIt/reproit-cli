@@ -30,15 +30,13 @@ impl Results {
     pub fn of(capture: &Capture, system: System) -> Results {
         let mut results = Results::default();
         for operation in capture.operations() {
-            let selects = operation.effects.iter();
+            let key = |e: &Effect| (operation.id.to_string(), e.call.key());
             let long = |e: &&Effect| too_long(&e.result()["error"]);
-            for effect in operation.effects.iter().filter(long) {
-                let key = (operation.id.to_string(), effect.call.key());
-                results.1.insert(key);
-            }
+            let long_calls = operation.effects.iter().filter(long).map(key);
+            results.1.extend(long_calls);
+            let selects = operation.effects.iter();
             for effect in selects.filter(|e| is_select(e, system) == Some(true) && !e.is_answer()) {
-                let key = (operation.id.to_string(), effect.call.key());
-                let list = results.0.entry(key).or_default();
+                let list = results.0.entry(key(effect)).or_default();
                 list.push(widthless(state_of(effect.result())));
             }
         }
@@ -52,9 +50,7 @@ impl Results {
         let recorded = self.0.get(&key).and_then(|list| list.get(nth));
         recorded.is_some_and(|recorded| *recorded == widthless(state_of(&live.result)))
     }
-}
 
-impl Results {
     /// True when the call at the place of `live` failed in the capture with a
     /// value too long for its column. The seeded database widens columns, so
     /// it cannot give that error again (decision 296).

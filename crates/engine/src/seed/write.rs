@@ -160,13 +160,10 @@ fn insert(
         let value = match recorded.get(&column.name) {
             Some(value) => value.clone(),
             None if column.not_null && !column.has_default => {
-                let filled = filled.get(&column.name).cloned();
-                filled.or_else(|| zero(column)).ok_or_else(|| {
-                    format!(
-                        "column {}.{} of type {} was never read and has no default or zero value",
-                        table.name, column.name, column.type_name
-                    )
-                })?
+                let (name, kind) = (&column.name, &column.type_name);
+                let never = format!("column {}.{name} of type {kind} was never read", table.name);
+                let filled = filled.get(name).cloned().or_else(|| zero(column));
+                filled.ok_or_else(|| format!("{never} and has no default or zero value"))?
             }
             None => continue,
         };

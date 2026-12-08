@@ -100,10 +100,8 @@ impl KeyIndex {
 
     /// The primary key of `row`: its own, or that of a row added with one of its unique keys.
     pub fn primary(&self, schema: &Schema, table: &str, row: &Row) -> Option<Vec<String>> {
-        if let Some(own) = schema.row_key(table, row) {
-            return Some(own);
-        }
+        let added = |(columns, values)| self.0.get(&(table.to_owned(), columns, values))?.clone();
         let mut held = held(schema, table, row).into_iter();
-        held.find_map(|(columns, values)| self.0.get(&(table.to_owned(), columns, values))?.clone())
+        schema.row_key(table, row).or_else(|| held.find_map(added))
     }
 }
