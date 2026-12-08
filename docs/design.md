@@ -1412,6 +1412,14 @@ temporary database that holds the recorded state.
   Each run gets a fresh database, Redis, MongoDB, and app. A container is
   removed with its anonymous volumes (`rm -f -v`, decision 271). Seeded
   replay on Windows gives `unsupported`.
+- **Local daemon:** the CLI reaches the servers through socket folders
+  that it mounts and loopback ports that the daemon publishes, so the
+  daemon must run on the CLI's machine. A Docker endpoint on another host
+  (`DOCKER_HOST`, else the current context: `ssh://`, or `tcp://` to a
+  host that is not loopback) stops seeded replay before any container
+  starts. After each server reports ready, the CLI connects to it once
+  (5 s limit for TCP), before `[seeded] migrate` or the app runs. A
+  failure names the server, its address, and the error (decision 278).
 - **Schema:** the app's migrations run at startup, or `[seeded] migrate`
   runs once into a template database. A missing table names
   `[seeded] migrate` in the error.
@@ -2041,7 +2049,10 @@ Rules:
   server from its `REPROIT_TEST_*_URL` variable, else from a Docker
   container. `sdk-ts/test/servers.ts` holds this logic. Each test file
   makes its own database, database name prefix, or Redis logical database
-  on the server, and removes it at the end. `examples/test-databases.sh`
+  on the server, and removes it at the end. A test container carries the
+  PID and host name of its test process. The first container of a process
+  removes the test containers of the host whose process ended (decision
+  278). `examples/test-databases.sh`
   starts the four servers on a host and prints the four variables. On
   Windows only the parts that need seeded replay skip (decision 238).
 - Files stay at 1,000 lines or fewer, and functions aim for 70 lines or

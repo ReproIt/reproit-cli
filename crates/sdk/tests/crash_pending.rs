@@ -336,7 +336,9 @@ impl Server {
             "127.0.0.1::5432",
         ];
         let env = ["-e", "POSTGRES_PASSWORD=test", "postgres:17"];
-        let (started, out) = run(Command::new("docker").args(args).args(env));
+        let (started, out) = run(Command::new("docker")
+            .args(common::docker::owned(&args))
+            .args(env));
         assert!(started, "docker run: {out}");
         let (_, out) = run(Command::new("docker").args(["port", &name, "5432"]));
         let port = out
@@ -804,7 +806,10 @@ impl Mysql {
         ];
         let env = ["-e", "MYSQL_ALLOW_EMPTY_PASSWORD=yes", "-e"];
         let image = [&format!("MYSQL_DATABASE={database}"), "mysql:8.4"];
-        let (started, out) = run(Command::new("docker").args(args).args(env).args(image));
+        let (started, out) = run(Command::new("docker")
+            .args(common::docker::owned(&args))
+            .args(env)
+            .args(image));
         let server = Mysql::Container(name.clone());
         assert!(started, "docker run: {out}");
         let (_, out) = run(Command::new("docker").args(["port", &name, "3306"]));

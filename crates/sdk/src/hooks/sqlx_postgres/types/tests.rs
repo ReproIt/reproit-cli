@@ -12,6 +12,10 @@ use sqlx::types::ipnetwork::IpNetwork;
 use sqlx::{Column, Row};
 
 use super::super::{PgPool, field_json, query, raw_sql, replay, rows_json};
+
+#[allow(dead_code)]
+#[path = "../../../../tests/common/docker.rs"]
+mod docker;
 use super::*;
 
 fn ty(oid: u32, name: &str, kind: PgKind) -> PgType {
@@ -104,7 +108,13 @@ impl Postgres {
             return None;
         }
         let output = docker()
-            .args(["run", "--rm", "-d", "-e", "POSTGRES_USER=reproit"])
+            .args(docker::owned(&[
+                "run",
+                "--rm",
+                "-d",
+                "-e",
+                "POSTGRES_USER=reproit",
+            ]))
             .args([
                 "-e",
                 "POSTGRES_HOST_AUTH_METHOD=trust",

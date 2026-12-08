@@ -247,7 +247,7 @@ struct Container(String);
 impl Container {
     fn start(args: &[&str]) -> Container {
         let output = Command::new("docker")
-            .args(["run", "--rm", "-d"])
+            .args(common::docker::owned(&["run", "--rm", "-d"]))
             .args(args)
             .output()
             .unwrap();

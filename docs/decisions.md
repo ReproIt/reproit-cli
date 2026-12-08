@@ -7655,3 +7655,69 @@ for each.
     - **The trial's other notes** are concerns, not blockers: `npx
       reproit` from outside the project resolved the public `reproit`
       package (404), and the trial's own app logged a customer email.
+278. **Seeded replay needs a local container daemon, and checks that the
+    CLI reaches each server (the blocker of trial 28).** Trial 28 (Axum,
+    sqlx, MySQL, Redis) ran `reproit fix` on a Mac with
+    `DOCKER_HOST=ssh://...`. Seeded replay started its MySQL on the remote
+    host. Then `[seeded] migrate` on the Mac waited 42 s and failed with
+    `pool timed out while waiting for an open connection`.
+    - **Root cause.** The CLI reaches the seeded servers through socket
+      folders that it bind-mounts and loopback ports that the daemon
+      publishes. A daemon on another host mounts its own folders and
+      publishes on its own loopback. Nothing checked this, so the first
+      error came late, from the user's own code.
+    - **The rule.** Before any container starts, `seeded/reach.rs` reads
+      the endpoint: `DOCKER_HOST`, else `docker context inspect`.
+      `unix://`, `npipe://`, and `tcp://` (or `http(s)://`) to `localhost`
+      or a loopback IP are this machine. `ssh://`, TCP to any other host,
+      and any other scheme are another machine, and seeded replay stops
+      with: `seeded replay needs a Docker daemon on this machine, but
+      Docker uses <endpoint>. Seeded replay reaches its servers through
+      local socket folders and loopback ports, which a daemon on another
+      machine does not share. Run reproit on the Docker host, or point
+      DOCKER_HOST at a local daemon`. Strict replay reads no endpoint.
+    - **The class.** After the SQL server and Redis report ready, and
+      after MongoDB is the primary, one shared check connects once from
+      the CLI to each address, a Unix socket or a TCP port (5 s limit for
+      TCP). A failure gives: `the seeded <server> is ready, but the CLI
+      cannot reach it at <address>: <error>. The CLI must run on the
+      machine of the container daemon, and not in a container`. This also
+      covers a CLI in a container that uses the host's Docker socket
+      (decision 183), so the outage text no longer explains that case.
+      One function picks the container tool for the SQL servers and for
+      MongoDB, so the endpoint check is in one place.
+    - **Test containers.** Killed or timed-out test runs left 29
+      `reproit-test-*` containers on the DGX and strix for hours: `--rm`
+      removes a detached container only when it stops. Now each test
+      container (`sdk-ts/test/servers.ts`, and the Rust SDK tests through
+      `crates/sdk/tests/common/docker.rs`) has the labels
+      `reproit.test.pid` and `reproit.test.host`. The first container of a
+      process removes the test containers of the same host whose PID no
+      longer runs. A live PID, a PID that `ps` cannot check, and a
+      container of another host stay.
+    - **Not chosen.** Making seeded replay work with a remote daemon
+      (tunnels for each socket and port): more moving parts for a setup
+      that no trial needs. A retry of `[seeded] migrate`: it hides the
+      cause.
+    - **Tests** (the DGX, `cargo fmt --check` and clippy with warnings as
+      errors clean). `seeded::reach::tests::each_scheme_loopback_host_and_context_is_classified`
+      and `an_unreachable_server_is_named_within_the_timeout` (a TEST-NET
+      port and a missing socket). `a_remote_docker_daemon_stops_seeded_replay_at_once`
+      in `crates/cli/tests/answer.rs`: with
+      `DOCKER_HOST=ssh://nobody@unreachable.invalid` the seeded check
+      ends in 0.2 s with the error, and a `docker` stub on `PATH` records
+      no call. The strict check still gets `diverged`. The container tests
+      of the CLI (Postgres, Redis, MongoDB) pass through the new check.
+      CLI and engine: 488 passed, 0 failed. The Rust SDK container tests
+      (`seeded`, `crash_pending`, `prefix_divergence`, `sqlx_mysql`,
+      `sqlx_transactions`, the Postgres type tests) passed. With a
+      labelled container of a dead PID, one of a live PID, and one of
+      another host, the first test container removed only the first, for
+      the Rust helper and for `servers.ts`.
+    - **TypeScript** (Node.js v24.11.1): `seeded`, `mongodb`, `mysql2`,
+      `crash-pending`, `prefix-masked`, and `redaction` 49 of 49, with no
+      labelled container left. `tsc --noEmit` and eslint clean.
+    - **Size.** Core 22,997 of 23,000 (+84 from 22,913). The check is
+      paid for by one container tool function for SQL and MongoDB, a
+      shorter outage text, and one probe without a retry loop. `seed
+      mongodb` 996 of 1,000 (-2).

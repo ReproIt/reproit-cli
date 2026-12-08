@@ -226,7 +226,7 @@ struct Mysql {
 impl Mysql {
     fn start() -> Mysql {
         let name = format!("reproit-sqlx-mysql-{}", std::process::id());
-        let (started, out) = run(Command::new("docker").args([
+        let (started, out) = run(Command::new("docker").args(common::docker::owned(&[
             "run",
             "-d",
             "--rm",
@@ -239,7 +239,7 @@ impl Mysql {
             "-p",
             "127.0.0.1::3306",
             "mysql:8",
-        ]));
+        ])));
         let mut mysql = Mysql { name, port: 0 };
         assert!(started, "docker run: {out}");
         let (_, out) = run(Command::new("docker").args(["port", &mysql.name, "3306/tcp"]));

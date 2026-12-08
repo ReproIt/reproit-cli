@@ -934,3 +934,54 @@ fn a_check_that_cannot_run_does_not_stop_the_others() {
     let message = results[1]["error"].as_str().unwrap_or_default();
     assert!(message.contains(needs), "{results}");
 }
+
+/// Trial 28: with `DOCKER_HOST` on another machine, seeded replay started
+/// its containers there, and `[seeded] migrate` on this machine failed after
+/// 42 s with a pool timeout. Now seeded replay stops at once with a clear
+/// error, and no `docker` command runs. Strict replay needs no Docker, so its
+/// check still gets its verdict (decision 278).
+#[cfg(unix)]
+#[test]
+fn a_remote_docker_daemon_stops_seeded_replay_at_once() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (project, ids) = recorded_failures(&["/orders", "/ship"], "");
+    let dir = project.path();
+    std::fs::write(dir.join("fixed"), "").unwrap();
+    // A `docker` that notes each call and fails, so no container starts.
+    let tools = tempfile::tempdir().unwrap();
+    let (docker, calls) = (tools.path().join("docker"), tools.path().join("calls"));
+    let script = format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n", calls.display());
+    std::fs::write(&docker, script).unwrap();
+    std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let check = |id: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_reproit"));
+        command.args(["check", id, "--no-sandbox"]).current_dir(dir);
+        command.env("REPROIT_PRIVATE_KEY", &SEAL.1);
+        command.env("PATH", tools.path());
+        command.env("DOCKER_HOST", "ssh://nobody@unreachable.invalid");
+        for name in ["POSTGRES_BIN", "MYSQL_BIN", "REDIS_SERVER", "MONGODB_BIN"] {
+            command.env_remove(format!("REPROIT_SEEDED_{name}"));
+        }
+        command.output().unwrap()
+    };
+    let started = Instant::now();
+    let seeded = check(&ids[1]);
+    let waited = started.elapsed();
+    let shown = text(&seeded);
+    assert_eq!(seeded.status.code(), Some(2), "{shown}");
+    let error = "seeded replay needs a Docker daemon on this machine, but Docker uses \
+                 ssh://nobody@unreachable.invalid. Seeded replay reaches its servers through \
+                 local socket folders and loopback ports";
+    assert!(shown.contains(error), "{shown}");
+    let fix = "Run reproit on the Docker host, or point DOCKER_HOST at a local daemon";
+    assert!(shown.contains(fix), "{shown}");
+    let ran = std::fs::read_to_string(&calls).unwrap_or_default();
+    assert!(ran.is_empty(), "docker ran: {ran}");
+    assert!(waited < Duration::from_secs(15), "{waited:?}");
+
+    let strict = check(&ids[0]);
+    let shown = text(&strict);
+    assert_eq!(strict.status.code(), Some(1), "{shown}");
+    assert!(shown.contains("FAIL diverged"), "{shown}");
+    assert!(!shown.contains("Docker"), "{shown}");
+}

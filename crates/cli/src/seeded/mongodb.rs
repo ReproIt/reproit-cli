@@ -111,10 +111,7 @@ impl Mongo {
             }
             None => file.mongodb.clone(),
         };
-        let info = ["info", "--format", "{{.ServerVersion}}"];
-        let runs =
-            |tool: &&str| containers && output(Command::new(tool).args(info), "", tool).is_ok();
-        let mut mongo = match (["docker", "podman"].into_iter().find(runs), bin) {
+        let mut mongo = match (super::reach::container_tool(containers)?, bin) {
             (Some(tool), _) => first_ready(tool)?,
             (None, Some(bin)) => {
                 let mut mongo = local(&bin, temp_dir()?)?;
@@ -131,6 +128,7 @@ impl Mongo {
             }
         };
         mongo.documents = Documents::of(capture);
+        super::reach::reach("MongoDB", &mongo.address)?;
         Ok(Some(mongo))
     }
 
