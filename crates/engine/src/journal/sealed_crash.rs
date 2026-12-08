@@ -515,7 +515,10 @@ mod tests {
         let limit = reproit_record::limits::BODY_BYTES;
         let reason =
             format!("the request body of {size} bytes is over the capture limit of {limit} bytes");
-        let incomplete = reproit_record::Replayability::Incomplete { reason };
+        let incomplete = reproit_record::Replayability::Incomplete {
+            reason,
+            cut: vec![],
+        };
         assert_eq!(capture.replayability, incomplete);
         let encoded = reproit_record::encode_capture(&capture).unwrap();
         assert_eq!(decode_capture(&encoded).unwrap().id, capture.id);

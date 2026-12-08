@@ -297,7 +297,10 @@ fn at_sample_zero_a_failure_is_still_captured() {
     let (capture, text) = open(failure);
     assert_eq!(capture.label, reproit_record::Label::Failure);
     let reason = reproit_engine::sample::NOT_SAMPLED.to_owned();
-    let incomplete = reproit_record::Replayability::Incomplete { reason };
+    let incomplete = reproit_record::Replayability::Incomplete {
+        reason,
+        cut: vec![],
+    };
     assert_eq!(capture.replayability, incomplete);
     assert_eq!(capture.target.name, "POST /login");
     assert_eq!(capture.expected.status, 500);

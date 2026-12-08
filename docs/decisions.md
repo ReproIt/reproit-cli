@@ -8892,3 +8892,75 @@ for each.
       fails `check` with `still_fails`. A 201 with an error log kept with
       `--expect 201` passes as `same`. On the code before this decision,
       the unit test and both Rust e2e tests fail.
+306. **An operation at the effect limit replays up to its cut (trial 33).**
+    After decision 302, the crash capture of trial 33 was readable, but
+    `fix` gave `incomplete: more than 1024 effects` for the whole capture.
+    So the fix, a bound on the retries of `withTransaction`, could not be
+    proven or kept.
+    - **The model.** An operation at the limit is a slice of what
+      happened: its first 1,024 effects are true, and only what came after
+      them is unknown. So the capture is incomplete only past the cut.
+      Replay serves the recorded effects as usual. In a cut operation, a
+      call is past the cut when the app used every recorded effect that
+      ended, or when it makes a recorded call once more than recorded
+      (replay can make fewer calls of another kind). After that, every
+      call of the operation is past the cut. It gets no answer, also a
+      timer or a clock read, and the verdict is `incomplete`: `replay
+      asked for <call> past the cut of operation <id>, which reached the
+      effect limit`. A replay that ends
+      before the cut has the usual verdict. In a crash target the cut is
+      the crash point, as the end of the recording is in decision 266: the
+      unchanged app gives `still_fails`, and `fix` prints the next step of
+      decision 282 (`keep <id> --expect <status>`).
+    - **A call with no end does not mark the cut.** In the test of trial
+      33, the call that waited at the kill started after the cut, so its
+      `missing` effect was the one recorded effect that the app never
+      reached, and the first run of the test gave `diverged`. So a call
+      with no end does not count. It keeps its effect, so a call of the
+      same key still waits, as in decision 240. The second run still gave
+      `diverged`: the app had used every random draw and asked for one
+      more, while a recorded call of another kind was left. So a recorded
+      call made once more than recorded is past the cut too.
+    - **The capture.** `Replayability::Incomplete` has a new field `cut`:
+      the operations at the limit, when the limit is the only one hit.
+      `assemble_capture` sets it for each operation (startup, prefix,
+      target, child) that holds 1,024 effects, so a prefix operation that
+      the writer cut is no longer `complete` by mistake. The writer's
+      reason `more than 1024 effects` (`buffer::effects_reason`) is the
+      cut, and it is the reason of a capture with a `cut`. Any other reason is whole and wins, with an empty `cut`: a body
+      stored as a digest, a request that was not sampled, a hooked library
+      that drifted, and an effect above the replay frame limit
+      (`mark_oversized`). Validation refuses a `cut` that names an
+      operation twice or one that does not hold the limit, and a target
+      body stored as a digest needs a whole `incomplete`. An older CLI
+      ignores `cut` and gives `incomplete`, as before.
+    - **Replay functions changed.** `compare::compare` (only an empty
+      `cut` is `incomplete` at once, and the new end `ReplayEnd::PastCut`),
+      `Matcher::new`, `Matcher::find`, `Matcher::ended`, the new
+      `Matcher::past_cut`, and `Matcher::ran_live` (seeded replay uses up
+      the recording of a cut operation), `serve::answer` and the new
+      `ReplayServer::past_cut` (a call past a cut is not a divergence), and
+      in the CLI `at_crash`, `drive_strict`, `drive_seeded`, and `crashed`,
+      where a past cut decides over a later divergence. `fix::next_step`
+      gives the hint of decision 282 also for a target at its cut.
+    - **With decision 303.** Decision 303 ends a call with a `missing` end
+      at a server deadline, and fails a cancelled request at its wait. The
+      cut keeps both. A `missing` end stays in a cut operation
+      (`cap_effects`), the matcher serves it as before, and it does not
+      mark the cut, so a deadline still answers it. A cancelled target is
+      a crash target here: at its cut it gives `still_fails`, as at its
+      wait. `in_flight::settled` keeps the rule of decision 302: an answer
+      above the limit settles its pending record, and a call with no
+      answer is a dropped call of decision 303.
+    - **Replaces.** The limit of decision 302 that a lock wait past 1,024
+      effects gives `incomplete`.
+    - **Tests.** Record: `a_cut_names_an_operation_at_the_effect_limit` and
+      the changed `digest_only_target_body_requires_incomplete`. Engine:
+      `a_replay_past_the_cut_is_incomplete`,
+      `an_operation_at_the_effect_limit_is_cut`, and the changed journal
+      tests of decision 302. Node.js: `mongo-lock.test.ts` now also fixes
+      the app (`withTransaction` gives up after 2 s and answers 503): the
+      unchanged app gives `still_fails` with the hint, and `keep --expect
+      503` and `check` pass. On `3bfd871` the Node.js test fails (`fix`
+      gives `incomplete`, not `still_fails`), and the Rust tests do not
+      compile, because the field `cut` does not exist there.

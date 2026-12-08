@@ -43,7 +43,7 @@ fn recorder_with(dir: &Path, fault_sink: bool) -> Recorder {
 
 fn incomplete(capture: &Capture) -> Option<&str> {
     match &capture.replayability {
-        Replayability::Incomplete { reason } => Some(reason),
+        Replayability::Incomplete { reason, .. } => Some(reason),
         _ => None,
     }
 }
@@ -828,8 +828,9 @@ fn an_operation_over_the_effect_limit_gives_a_valid_incomplete_capture() {
     let last = effects.last().unwrap();
     assert_eq!(last.call, query);
     assert!(last.waited_ms().is_some(), "the call that waited stays");
-    let reason = "operation h1 has 1102 effects, above the limit of 1024";
+    let reason = "more than 1024 effects";
     assert_eq!(incomplete(&captures[0]), Some(reason));
+    assert_eq!(captures[0].replayability.cut(), [id("h1")], "decision 306");
     // A next start redacts, which fills the body digests.
     let capture = crate::buffer::rules_redactor().redact(captures[0].clone());
     let encoded = reproit_record::encode_capture(&capture).unwrap();
@@ -870,5 +871,7 @@ fn an_answer_above_the_effect_limit_settles_its_pending_record() {
     let effects = &captures[0].target.effects;
     assert_eq!(effects.len(), EFFECTS_PER_OPERATION);
     assert!(effects.iter().all(|effect| effect.waited_ms().is_none()));
-    assert_eq!(incomplete(&captures[0]), Some("more than 1024 effects"));
+    let reason = "more than 1024 effects";
+    assert_eq!(incomplete(&captures[0]), Some(reason));
+    assert_eq!(captures[0].replayability.cut(), [id("h1")], "decision 306");
 }

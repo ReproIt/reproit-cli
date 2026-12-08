@@ -24,6 +24,7 @@ pub use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(windows)]
 pub use uds_windows::{UnixListener, UnixStream};
 
+use crate::compare::ReplayEnd;
 use crate::matcher::Matcher;
 use crate::seed::Unread;
 
@@ -339,6 +340,16 @@ impl ReplayServer {
         Some(self.shared.matcher.lock().ok()?.ended()?.1.to_owned())
     }
 
+    /// The first call past a cut, other than the crash (decision 306).
+    pub fn past_cut(&self) -> Option<ReplayEnd> {
+        let matcher = self.shared.matcher.lock().ok()?;
+        let (operation, call) = matcher.past_cut()?;
+        let at = format!("replay asked for {call} past the cut of operation {operation}");
+        Some(ReplayEnd::PastCut(format!(
+            "{at}, which reached the effect limit"
+        )))
+    }
+
     /// True when a database or cache call had no recording.
     pub fn diverged_at_state(&self) -> bool {
         self.shared.divergences.lock().is_ok_and(|d| d.at_state)
@@ -417,9 +428,10 @@ fn serve_effects(mut stream: UnixStream, shared: &Shared) {
     }
 }
 
-/// The recorded result of a call, or its divergence, counted unless it is the crash (decision 266).
+/// The recorded result of a call, or its divergence, counted unless at the crash or past a cut.
 fn answer(shared: &Shared, id: u64, operation: &OperationId, call: &Call) -> CliMessage {
-    let ended = |m: &Matcher| m.ended().is_some_and(|(id, _)| id == operation);
+    let at = |end: Option<(&OperationId, &str)>| end.is_some_and(|(id, _)| id == operation);
+    let ended = |m: &Matcher| at(m.ended()) || at(m.past_cut());
     let answer = (shared.matcher.lock()).map(|mut m| (m.answer(operation, call), ended(&m)));
     let (answer, ended) = answer.unwrap_or_else(|_| (Err("replay matcher failed".into()), false));
     let reason = match answer {

@@ -156,7 +156,8 @@ pub fn next_step(
     if verdict != Verdict::StillFails {
         return None;
     }
-    if capture.pending_wait_ms().is_some() {
+    let cut = capture.replayability.cut().contains(&capture.target.id);
+    if capture.pending_wait_ms().is_some() || cut {
         let next = "a fix bounds this wait (a timeout on the call or on the database server). Then \
              keep it";
         return Some((next.into(), "--expect <status>".into()));

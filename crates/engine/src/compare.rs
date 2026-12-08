@@ -45,6 +45,8 @@ pub enum ReplayEnd {
     AtCrash(String),
     /// A call had no recording.
     Diverged(Divergence),
+    /// A call past the cut of an operation at the effect limit (decision 306).
+    PastCut(String),
     /// The app stopped or timed out before it gave an outcome.
     Crashed(String),
     /// Prefix operations diverged and were ended, and replay went on. `prefix`
@@ -100,7 +102,9 @@ impl Comparison {
 
 /// The verdict for one replay of `capture`.
 pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Comparison {
-    if let Replayability::Incomplete { reason } = &capture.replayability {
+    if let Replayability::Incomplete { reason, cut } = &capture.replayability
+        && cut.is_empty()
+    {
         return Comparison::new(Verdict::Incomplete, reason);
     }
     if let Replayability::Unsupported { reason } = &capture.replayability {
@@ -115,6 +119,7 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
         ReplayEnd::Diverged(divergence) => {
             return Comparison::new(Verdict::Diverged, &divergence.reason);
         }
+        ReplayEnd::PastCut(detail) => return Comparison::new(Verdict::Incomplete, detail),
         ReplayEnd::Exited { kind, detail } if capture.crash.is_some() => {
             return crash_verdict(capture.crash.as_ref(), kind, detail);
         }
@@ -609,6 +614,7 @@ mod tests {
         assert_eq!(diverged.verdict, Verdict::Diverged);
         capture.replayability = Replayability::Incomplete {
             reason: "body".into(),
+            cut: vec![],
         };
         assert_eq!(
             verdict(&capture, outcome(200, json!({})), &[]),
@@ -917,5 +923,101 @@ mod tests {
         let mut capture = failure(500, None);
         capture.expected = expected;
         assert_eq!(verdict(&capture, replayed, &[]), Verdict::Fixed);
+    }
+
+    /// Decision 306: an operation at the effect limit replays up to its cut.
+    /// A call past the cut is `incomplete`, a run that ends before the cut has
+    /// the usual verdict, and a crash target still at its cut reached the crash.
+    #[test]
+    fn a_replay_past_the_cut_is_incomplete() {
+        use crate::matcher::Matcher;
+        use reproit_record::limits::EFFECTS_PER_OPERATION;
+        use reproit_record::{Call, Effect};
+        let clock = Call::Clock {
+            source: "monotonic".into(),
+        };
+        // As trial 33: the app draws fewer random values in replay, and the
+        // call that waited at the kill started past the cut.
+        let random = Call::Random {
+            bytes: 8,
+            api: None,
+        };
+        let drawn = Effect::new(0, random, json!({"ok": "00"}));
+        let limit = u32::try_from(EFFECTS_PER_OPERATION).unwrap() - 1;
+        let clocks = (1..limit).map(|seq| Effect::new(seq, clock.clone(), json!({"ok": seq})));
+        let effects = [drawn].into_iter().chain(clocks);
+        let abort = Call::Http {
+            method: "POST".into(),
+            url: "http://db.test/abort".into(),
+            headers: vec![],
+            body: Body::Empty,
+        };
+        let mut waited = Effect::new(limit, abort, Value::Null);
+        waited.end = reproit_record::End::Missing { waited_ms: 5_000 };
+        let input = http_input("POST", "/x", Value::Null);
+        let mut capture = capture_with(input, effects.chain([waited]).collect(), Value::Null);
+        let target = capture.target.id.clone();
+        capture.replayability = Replayability::Incomplete {
+            reason: "more than 1024 effects".into(),
+            cut: vec![target.clone()],
+        };
+        let timer = Call::Timer { delay_ms: 5 };
+        let mut matcher = Matcher::new(&capture);
+        for _ in 1..limit {
+            assert!(matcher.answer(&target, &clock).is_ok());
+        }
+        let stray = Call::Http {
+            method: "GET".into(),
+            url: "http://new.test/".into(),
+            headers: vec![],
+            body: Body::Empty,
+        };
+        assert!(
+            matcher.answer(&target, &stray).is_err(),
+            "a new call diverges"
+        );
+        assert_eq!(
+            matcher.past_cut(),
+            None,
+            "the recording answers up to the cut"
+        );
+        // A clock read once more than recorded is past the cut: it has no
+        // value, and then a timer neither fires nor waits.
+        assert!(matcher.answer(&target, &clock).is_err());
+        assert!(matcher.answer(&target, &timer).is_err());
+        let summary = clock.summary();
+        assert_eq!(matcher.past_cut(), Some((&target, summary.as_str())));
+        let past = compare(&capture, &ReplayEnd::PastCut("past".into()), &[]);
+        assert_eq!(
+            (past.verdict, past.detail.as_str()),
+            (Verdict::Incomplete, "past")
+        );
+        // A run that ends before the cut has the usual verdict.
+        let before = replayed(Outcome::new(200, vec![], Body::Empty, None));
+        assert_eq!(compare(&capture, &before, &[]).verdict, Verdict::Same);
+        let whole = Capture {
+            replayability: Replayability::Incomplete {
+                reason: "body".into(),
+                cut: vec![],
+            },
+            ..capture.clone()
+        };
+        assert_eq!(compare(&whole, &before, &[]).verdict, Verdict::Incomplete);
+        // A crash target still at its cut reached the crash.
+        capture.crash = Some(Crash {
+            source: reproit_record::CrashSource::Crashed,
+            kind: CrashKind::Signal {
+                name: "SIGKILL".into(),
+            },
+            memory_limit_bytes: None,
+            peak_memory_bytes: None,
+        });
+        let mut matcher = Matcher::new(&capture);
+        for _ in 1..limit {
+            assert!(matcher.answer(&target, &clock).is_ok());
+        }
+        assert!(matcher.answer(&target, &clock).is_err());
+        assert_eq!(matcher.ended(), Some((&target, summary.as_str())));
+        assert_eq!(matcher.past_cut(), None);
     }
 }
