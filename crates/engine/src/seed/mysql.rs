@@ -19,7 +19,13 @@ pub const SCHEMA_QUERY: &str = "SELECT COALESCE(JSON_ARRAYAGG(JSON_OBJECT( \
  'columns', (SELECT JSON_ARRAYAGG(JSON_OBJECT('name', c.COLUMN_NAME, 'type', c.COLUMN_TYPE, \
    'not_null', c.IS_NULLABLE = 'NO', \
    'has_default', c.COLUMN_DEFAULT IS NOT NULL OR c.EXTRA LIKE '%auto_increment%', \
-   'generated', c.GENERATION_EXPRESSION <> '')) \
+   'generated', c.GENERATION_EXPRESSION <> '', \
+   'widen', IF(c.DATA_TYPE IN ('char', 'varchar') AND c.CHARACTER_MAXIMUM_LENGTH < 128 \
+     AND c.EXTRA = '', CONCAT('MODIFY `', REPLACE(c.COLUMN_NAME, '`', '``'), '` ', c.DATA_TYPE, \
+     '(128) CHARACTER SET ', c.CHARACTER_SET_NAME, ' COLLATE ', c.COLLATION_NAME, \
+     IF(c.IS_NULLABLE = 'NO', ' NOT NULL', ' NULL'), \
+     IF(c.COLUMN_DEFAULT IS NULL, '', CONCAT(' DEFAULT ', QUOTE(c.COLUMN_DEFAULT))), \
+     ' COMMENT ', QUOTE(c.COLUMN_COMMENT)), NULL))) \
    FROM information_schema.COLUMNS c \
    WHERE c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME), \
  'primary_key', (SELECT JSON_ARRAYAGG(s.COLUMN_NAME) FROM information_schema.STATISTICS s \
@@ -332,7 +338,9 @@ fn script(
     seeded: &BTreeMap<String, BTreeMap<Vec<String>, Map<String, Value>>>,
     created: &[Created],
 ) -> Result<String, String> {
-    let mut sql = String::from(SESSION);
+    // `ALTER TABLE` commits, so it runs before the transaction.
+    let widened = super::schema::widened(schema, ident) + "START TRANSACTION;";
+    let mut sql = SESSION.replace("START TRANSACTION;", &widened);
     for (table, rows) in seeded {
         for row in rows.values() {
             sql.push_str(&insert(&schema.tables[table], row)?);

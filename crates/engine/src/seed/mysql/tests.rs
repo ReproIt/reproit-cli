@@ -263,6 +263,7 @@ fn a_typed_zero_fills_each_unread_column_of_a_mysql_type() {
             has_default: false,
             generated: false,
             enum_first: None,
+            widen: None,
         };
         zero(&column)
     };
@@ -335,4 +336,37 @@ fn a_read_by_the_unique_email_of_an_inserted_row_is_proven() {
         plan.incomplete(&schema(), &[by_email("bo@example.com")])
             .is_some()
     );
+}
+
+/// Decision 296: the MySQL seed widens before its transaction, because
+/// `ALTER TABLE` commits. A read whose result differs only in the column
+/// width that the seed widened gives its recorded result.
+#[test]
+fn the_seed_widens_columns_before_its_transaction_and_reads_ignore_the_width() {
+    let mut schema = schema();
+    let users = schema.tables.get_mut("users").unwrap();
+    users.columns[1].widen = Some("MODIFY `email` varchar(128)".into());
+    let read = |length: u32, email: &str| {
+        let field = json!([{"name": "email", "type": 253, "flags": 0, "max_length": length}]);
+        query(
+            "SELECT email FROM users WHERE name = ?",
+            json!(["Ann"]),
+            json!({"rows": [{"email": email}], "fields": field}),
+        )
+    };
+    let plan = Recorded::of(&capture(vec![read(320, "a@example.com")])).plan(&schema);
+    let widen = "ALTER TABLE `users` MODIFY `email` varchar(128);\nSTART TRANSACTION;\n";
+    assert!(plan.sql.contains(widen), "{}", plan.sql);
+    let live = |(call, result): (Call, Value)| SeededCall {
+        operation_id: OperationId::try_from("h1".to_owned()).unwrap(),
+        seq: 0,
+        call,
+        result,
+    };
+    assert_eq!(
+        plan.incomplete(&schema, &[live(read(512, "a@example.com"))]),
+        None
+    );
+    let other = plan.incomplete(&schema, &[live(read(512, "b@example.com"))]);
+    assert!(other.is_some());
 }

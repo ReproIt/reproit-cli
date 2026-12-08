@@ -1,6 +1,7 @@
 //! The schema of the seeded database, and the unique keys that identify a row.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -14,6 +15,12 @@ pub const SCHEMA_QUERY: &str = "SELECT coalesce(json_agg(json_build_object( \
  'columns', (SELECT json_agg(json_build_object('name', a.attname, \
    'type', format_type(a.atttypid, a.atttypmod), 'not_null', a.attnotnull, \
    'has_default', a.atthasdef OR a.attidentity <> '', 'generated', a.attgenerated <> '', \
+   'widen', CASE WHEN a.atttypid IN (1042, 1043) AND a.atttypmod > 0 AND a.attinhcount = 0 \
+     AND c.reloftype = 0 AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.refobjid = c.oid \
+     AND d.refobjsubid = a.attnum AND (d.classid IN ('pg_rewrite'::regclass, \
+     'pg_policy'::regclass, 'pg_trigger'::regclass) OR (d.classid = 'pg_class'::regclass \
+     AND d.objid = c.oid AND d.objsubid <> a.attnum))) THEN format('ALTER COLUMN %I TYPE %s', \
+     a.attname, CASE a.atttypid WHEN 1042 THEN 'bpchar' ELSE 'varchar' END) END, \
    'enum_first', (SELECT e.enumlabel FROM pg_enum e WHERE e.enumtypid = a.atttypid \
      ORDER BY e.enumsortorder LIMIT 1)) ORDER BY a.attnum) \
    FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped), \
@@ -50,6 +57,26 @@ pub struct Column {
     pub has_default: bool,
     pub generated: bool,
     pub enum_first: Option<String>,
+    /// The `ALTER TABLE` clause that lifts the length limit of a `CHAR(n)`
+    /// or `VARCHAR(n)` column, so that a mask fits (decision 296).
+    #[serde(default)]
+    pub widen: Option<String>,
+}
+
+/// The statements that widen the length-limited text columns of `schema`.
+pub(super) fn widened(schema: &Schema, ident: fn(&str) -> String) -> String {
+    let mut sql = String::new();
+    for (name, table) in &schema.tables {
+        let clauses: Vec<&str> = table
+            .columns
+            .iter()
+            .filter_map(|c| c.widen.as_deref())
+            .collect();
+        if !clauses.is_empty() {
+            let _ = writeln!(sql, "ALTER TABLE {} {};", ident(name), clauses.join(", "));
+        }
+    }
+    sql
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
