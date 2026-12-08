@@ -250,10 +250,8 @@ impl<'a> Pass<'a> {
                 // A MongoDB command has no positional parameter.
                 let named = sql::param_names(*system, sql);
                 let kept = |at: usize| named.iter().any(|&(i, c)| i == at && keep.names(c));
-                for (at, param) in params.iter_mut().enumerate() {
-                    if !kept(at) {
-                        self.json(param, &keep.any_depth);
-                    }
+                for (_, param) in params.iter_mut().enumerate().filter(|(at, _)| !kept(*at)) {
+                    self.json(param, &keep.any_depth);
                 }
                 self.typed = *system == System::Mongodb;
             }
@@ -310,9 +308,7 @@ impl<'a> Pass<'a> {
         self.walk(value);
         for (path, taken) in keep.iter().zip(kept).rev() {
             let mut taken = taken.into_iter();
-            path.visit_mut(value, &mut |found| {
-                *found = taken.next().unwrap_or(Value::Null);
-            });
+            path.visit_mut(value, &mut |f| *f = taken.next().unwrap_or(Value::Null));
         }
     }
 

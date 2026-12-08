@@ -11,7 +11,7 @@
 use std::io::Read as _;
 use std::path::PathBuf;
 
-use reproit_engine::compare::{Comparison, PREFIX_NOTE, ReplayEnd, compare};
+use reproit_engine::compare::{Comparison, PREFIX_NOTE, ReplayEnd, compare, pinned_failure};
 use reproit_engine::serve::Divergence;
 use reproit_record::encode::digest_json;
 use reproit_record::{Capture, Label, Verdict, encode_capture};
@@ -99,22 +99,25 @@ pub fn proven(
             write(project, capture, proof(capture, end.as_ref(), seeded)?)?;
             comparison
         }
-        Verdict::Fixed if !kept => {
-            let input = input(capture)?;
-            let proofs = read(project, capture)?;
-            let reproduced = proofs.iter().any(|p| p.starts_with(&input));
-            judged(capture, comparison, reproduced)
-        }
+        Verdict::Fixed if !kept => judged(capture, comparison, reproduced(project, capture)?),
         _ => comparison,
     };
     Ok((end, comparison, seeded))
 }
 
+/// True when a replay of the input of `capture` gave `still_fails`.
+pub fn reproduced(project: &Project, capture: &Capture) -> Result<bool, CliError> {
+    let input = input(capture)?;
+    let proofs = read(project, capture)?;
+    Ok(proofs.iter().any(|p| p.starts_with(&input)))
+}
+
 /// `comparison`, or `incomplete` for a `fixed` that no replay of the failure
-/// supports, for each failure kind. A kept fixed check expects its new
-/// outcome, so its `fixed` is a compare.
+/// supports, for each failure kind. A kept fixed or pinned check expects its
+/// new outcome, so its `fixed` is a compare.
 fn judged(capture: &Capture, comparison: Comparison, reproduced: bool) -> Comparison {
-    let claims_failure = capture.label == Label::Failure && capture.expected.is_failure();
+    let recorded = capture.expected.is_failure() && pinned_failure(capture).is_none();
+    let claims_failure = capture.label == Label::Failure && recorded;
     if comparison.verdict != Verdict::Fixed || reproduced || !claims_failure {
         return comparison;
     }
@@ -308,12 +311,15 @@ mod tests {
         assert!(detail.contains("never gave still_fails"), "{detail}");
     }
 
-    /// A kept fixed check expects its new outcome: its `fixed` is a compare
-    /// with that outcome and needs no proof. A success needs none either.
+    /// A kept fixed or pinned check expects its new outcome: its `fixed` is
+    /// a compare with that outcome and needs no proof. A success needs none
+    /// either.
     #[test]
     fn a_kept_fixed_check_and_a_success_need_no_proof() {
         let mut kept = failure("error_log");
         kept.expected = Outcome::new(200, vec![], Body::Empty, None);
+        assert_eq!(verdict(&kept, Verdict::Fixed, false), Verdict::Fixed);
+        kept.expected = Outcome::new(503, vec![], Body::Empty, None);
         assert_eq!(verdict(&kept, Verdict::Fixed, false), Verdict::Fixed);
         let mut success = failure("status");
         success.label = Label::Success;
@@ -330,12 +336,14 @@ mod tests {
         let capture = capture();
         let fix = decided(&project, &capture, false, &replied(200), false);
         assert_eq!(fix.verdict, Verdict::Incomplete, "{}", fix.detail);
+        assert!(!reproduced(&project, &capture).unwrap());
         assert_eq!(
             decided(&project, &capture, true, &replied(200), false).verdict,
             Verdict::Fixed
         );
         let still = decided(&project, &capture, false, &ended("A", 500), true);
         assert_eq!(still.verdict, Verdict::StillFails, "{}", still.detail);
+        assert!(reproduced(&project, &capture).unwrap());
         let mut answered = capture.clone();
         let mut effect = Effect::new(0, Call::Env { name: "NEW".into() }, json!({"value": "x"}));
         effect.answered = true;

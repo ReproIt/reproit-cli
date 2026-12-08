@@ -179,8 +179,7 @@ impl Recorder {
             let _ = thread.spawn(expire);
         }
         let public_key = sink.and_then(|sink| sink.public_key.as_deref());
-        let seal = public_key.map(Seal::parse).transpose();
-        let seal = seal.map_err(|error| error.to_string())?;
+        let seal = (public_key.map(Seal::parse).transpose()).map_err(|error| error.to_string())?;
         let fault = std::env::var("REPROIT_FAULT").ok().map(Value::String);
         let fault: Option<Fault> = fault.and_then(|name| serde_json::from_value(name).ok());
         let sample = config.as_ref().map_or(SampleRate::ALL, |c| c.record.sample);
@@ -192,8 +191,7 @@ impl Recorder {
             sdk_version: sdk.to_owned(),
             fault,
         };
-        let spool = journal::dir().join("spool");
-        let fault_sink = fault == Some(Fault::Sink);
+        let (spool, fault_sink) = (journal::dir().join("spool"), fault == Some(Fault::Sink));
         let uploader = Uploader::start(store, spool, SPOOL_RETRY, fault_sink, seal);
         let mut recorder = Recorder::new(settings, redactor, uploader);
         recorder.sampling = Sampling::new(sample);
@@ -674,8 +672,7 @@ pub const EXIT_CAPTURE_OFF: i32 = 78;
 /// Whether `reproit.toml` asks for capture (decision 256). A file that cannot
 /// be read asks for nothing, as with no file.
 fn capture_required() -> bool {
-    let text = std::fs::read_to_string(config_path()).unwrap_or_default();
-    config::capture_required(&text)
+    config::capture_required(&std::fs::read_to_string(config_path()).unwrap_or_default())
 }
 
 /// Why the start must fail, when record mode cannot run for `reason` and

@@ -239,8 +239,7 @@ pub fn watch<T>(
         if let Some(ended) = wait(MEMORY_POLL) {
             return ended;
         }
-        let current = group.current_bytes();
-        if current.is_some_and(|bytes| pressure.observe(bytes)) {
+        if (group.current_bytes()).is_some_and(|bytes| pressure.observe(bytes)) {
             on_pressure(Memory {
                 limit_bytes: group.limit_bytes(),
                 peak_bytes: Some(pressure.peak_bytes),

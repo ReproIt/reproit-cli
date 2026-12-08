@@ -13,6 +13,9 @@
 //! because replay passes no other variable. The CLI binary must be built
 //! (`cargo build -p reproit-cli`).
 //!
+//! Trial 24 (decision 269): a handler logged an error and answered 200, and
+//! the right fix answers 503. `keep --expect-failure` pins the 503.
+//!
 //! Decision 260: the fix also adds a route, an instance ID, and a startup
 //! line that reads the clock, so the startup makes new clock and random
 //! reads, and the fix is still `fixed`.
@@ -78,6 +81,16 @@ async fn fails(kind: &str) -> (StatusCode, &'static str) {
     }
 }
 
+/// Trial 24: logs an error and answers 200. The fix in `unavailable`
+/// answers 503 and logs nothing.
+async fn wrong() -> (StatusCode, &'static str) {
+    if Path::new("unavailable").exists() {
+        return (StatusCode::SERVICE_UNAVAILABLE, "try again");
+    }
+    tracing::error!("payment provider down, answering success anyway");
+    (StatusCode::OK, "paid")
+}
+
 #[test]
 #[ignore = "the app process of the fixed proof tests"]
 fn app() {
@@ -102,6 +115,7 @@ fn app() {
             .route("/status", post(|| fails("status")))
             .route("/panic", post(|| fails("panic")))
             .route("/logged", post(|| fails("logged")))
+            .route("/wrong", post(wrong))
             .layer(tower_http::catch_panic::CatchPanicLayer::new())
             .layer(reproit::Layer::new());
         if Path::new("fixed").exists() {
@@ -299,6 +313,51 @@ fn a_fix_needs_a_replay_that_still_failed_first() {
     let detail = report["detail"].as_str().unwrap();
     let note = "new startup clock or random reads: 2";
     assert!(detail.contains(note), "{detail}");
+}
+
+/// Trial 24 (decision 269): the right fix of a wrong 200 with an error log
+/// answers 503, which is `different_failure`. `keep --expect-failure` refuses
+/// it until the code with the bug gave `still_fails`. Then `fix` names the
+/// flag, the check is kept and passes, and the revert fails it.
+#[test]
+fn an_error_log_fixed_to_a_503_is_kept_as_an_expected_failure() {
+    let (project, ids) = recorded(&[("/wrong", "{}")]);
+    let (dir, id) = (project.path(), ids[0].as_str());
+    let pin = || reproit(dir, &["keep", id, "--expect-failure"]);
+    let fixed = dir.join("unavailable");
+    std::fs::write(&fixed, "").unwrap();
+    let report = fix(dir, id, &[]);
+    assert_eq!(report["verdict"], "different_failure", "{report}");
+    assert_eq!(report["hint"], Value::Null, "{report}");
+    let refused = pin();
+    assert_eq!(refused.status.code(), Some(2), "{}", text(&refused));
+    let rule = "--expect-failure keeps only a different_failure response";
+    assert!(text(&refused).contains(rule), "{}", text(&refused));
+    assert!(!dir.join(format!("reproit/kept/{id}.json")).exists());
+    std::fs::remove_file(&fixed).unwrap();
+    assert_eq!(fix(dir, id, &[])["verdict"], "still_fails");
+    std::fs::write(&fixed, "").unwrap();
+    let report = fix(dir, id, &[]);
+    assert_eq!(report["verdict"], "different_failure", "{report}");
+    let hint = format!("reproit keep {id} --no-sandbox --expect-failure");
+    assert_eq!(report["hint"], hint.as_str(), "{report}");
+    let kept = pin();
+    assert!(kept.status.success(), "{}", text(&kept));
+    let pinned = "fixed (expected failure: status 503, recorded)";
+    assert!(text(&kept).contains(pinned), "{}", text(&kept));
+    let checked = reproit(dir, &["--json", "check"]);
+    assert!(checked.status.success(), "{}", text(&checked));
+    let results: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(results[0]["verdict"], "fixed", "{results}");
+    assert_eq!(results[0]["expected_failure"], "status 503", "{results}");
+    std::fs::remove_file(&fixed).unwrap();
+    let checked = reproit(dir, &["check"]);
+    assert_eq!(checked.status.code(), Some(1), "{}", text(&checked));
+    assert!(
+        text(&checked).contains("FAIL still_fails"),
+        "{}",
+        text(&checked)
+    );
 }
 
 /// For each failure kind: an unrelated change with an answer still fails,

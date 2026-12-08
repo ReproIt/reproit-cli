@@ -386,6 +386,7 @@ a result from a file:
 ```sh
 reproit fix <id> --answer <call_key> paid.json   # {"ok": {"status": 200, ...}}
 reproit keep <id> --answer <call_key> paid.json  # save the check with the answer
+reproit keep <id> --expect-failure               # keep a deliberate error, such as a 503
 ```
 
 An answer never replaces a recorded call. Each verdict says how it was
@@ -393,6 +394,13 @@ proven: `fixed (recorded)`, `fixed (seeded)`, or `fixed (2 answered calls)`.
 `reproit fix <id> --set /target/effects/12/result=<json>` changes one value
 before replay, with the JSON pointer of `keep --set`. `--debugger` starts
 replay under a debugger, and `--rr` records it.
+
+Some fixes end in a deliberate error, for example a 503 when a lock wait
+times out. `fix` then gives `different_failure`. When the code with the bug
+gave `still_fails` first, `fix` prints the `keep --expect-failure` command.
+The kept check passes only while replay gives the same new failure, and
+`check` marks it as `fixed (expected failure: status 503, recorded)`. The
+recorded failure, or any other end, fails it.
 
 When the fix changes a database or cache call (an atomic update for a race, a
 cache invalidation), `check` and `keep` use seeded replay: a temporary

@@ -79,8 +79,7 @@ pub fn check(
     let runs = if overlaps(capture) { SEEDED_RUNS } else { 1 };
     let operations: Vec<_> = app::driven(capture).chain([&capture.target]).collect();
     let mut turns = Turns::of(&operations);
-    let started = Instant::now();
-    let (mut passed, mut last) = (0, None);
+    let (started, mut passed, mut last) = (Instant::now(), 0, None);
     while passed < runs && started.elapsed() < SEEDED_TIME {
         let seeded = (&servers, &recorded, &mut turns);
         let (end, mut comparison) = one_run(replay, capture, seeded, passed)?;
@@ -453,8 +452,7 @@ impl Servers {
                 return Err(CliError::Replay(reason));
             }
         };
-        servers.wait_ready()?;
-        Ok(servers)
+        servers.wait_ready().map(|()| servers)
     }
 
     /// Runs a script in `database`, or in the server's own database.
@@ -629,8 +627,7 @@ fn run_containers(tool: &str, run: &Recorded, dir: TempDir) -> Result<Servers, C
 
 /// Postgres and Redis from the `[seeded]` binaries, on Unix sockets only.
 fn local(bin: &Path, redis_server: &Path, dir: TempDir) -> Result<Servers, CliError> {
-    let path = dir.path().to_owned();
-    let data = path.join("data");
+    let (path, data) = (dir.path().to_owned(), dir.path().join("data"));
     // Without `pg_ctl` Postgres could only be killed, which leaks its memory.
     let programs = ["initdb", "postgres", "pg_ctl", "psql"];
     if let Some(program) = programs.into_iter().find(|p| !bin.join(p).is_file()) {

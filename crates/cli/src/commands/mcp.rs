@@ -41,8 +41,9 @@ const TOOLS: &str = r#"[
      "no_replay": {"type": "boolean"}}}},
   {"name": "keep",
    "description":
-     "Keep a capture as a check. routes or set translate it to a reworked API first.",
-   "schema": {"required": ["id"], "properties": {"id": "ID", "routes": "STRS", "set": "STRS"}}},
+     "Keep a capture as a check. routes or set port it. expect_failure pins a different_failure.",
+   "schema": {"required": ["id"], "properties": {"id": "ID", "routes": "STRS", "set": "STRS",
+     "expect_failure": {"type": "boolean"}}}},
   {"name": "check", "description": "Replay kept checks (or the given IDs) and compare outcomes.",
    "schema": {"required": [], "properties": {"ids": "STRS"}}},
   {"name": "remove", "description": "Remove a kept check (needs a reason) or a raw capture.",
@@ -127,6 +128,8 @@ struct Capture {
     no_replay: bool,
     #[serde(default)]
     routes: Vec<String>,
+    #[serde(default)]
+    expect_failure: bool,
 }
 
 /// A tool's arguments, in the shape of the matching command's arguments.
@@ -189,10 +192,11 @@ fn call(name: &str, arguments: &Value) -> Result<Value, CliError> {
                 set: capture.set,
                 ..Edits::default()
             };
+            let (id, pin) = (&capture.id, capture.expect_failure);
             if edits.any() {
-                json!(port::port_one(&replay, &capture.id, &edits, &flags)?)
+                json!(port::port_one(&replay, id, &edits, &flags, pin)?)
             } else {
-                json!(keep::keep_one(&replay, &capture.id, keep::Shrink::Yes)?)
+                json!(keep::keep_one(&replay, id, keep::Shrink::Yes, pin)?)
             }
         }
         "remove" => json!(remove::remove_one(project, &parse(arguments)?)?),

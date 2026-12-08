@@ -73,8 +73,7 @@ pub fn diff_failure(failure: &Capture, captures: &[Capture]) -> Result<Diff, Dif
     if failure.label != Label::Failure {
         return Err(DiffError::NotFailure(failure.id.to_string()));
     }
-    let route = &failure.target.name;
-    let route = crate::buffer::rules_redactor().masked_text(route);
+    let route = crate::buffer::rules_redactor().masked_text(&failure.target.name);
     let success = closest_success(failure, captures).ok_or(DiffError::NoSuccess(route))?;
     let (left, right) = (leaves(failure), leaves(success));
     let (left_map, right_map) = (by_field(&left), by_field(&right));
@@ -104,8 +103,7 @@ pub fn diff_identity(identity: &str, captures: &[Capture]) -> Result<Diff, DiffE
         c.label == Label::Failure && error.is_some_and(|e| e.key() == identity)
     };
     let failures = newest(captures, has_identity);
-    let first = failures.first();
-    let first = first.ok_or(DiffError::NoFailure(identity.into()))?;
+    let first = (failures.first()).ok_or(DiffError::NoFailure(identity.into()))?;
     let route = &first.target.name;
     let successes = successes(route, captures);
     if successes.is_empty() {

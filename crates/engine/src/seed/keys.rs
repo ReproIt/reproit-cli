@@ -51,10 +51,8 @@ pub(super) fn with_bound(table: Option<&Table>, mut row: Row, bound: &Row) -> Ro
     let columns: Vec<&String> = keys.iter().flat_map(|key| key.iter()).collect();
     for (name, value) in bound {
         let lower = name.to_ascii_lowercase();
-        let column = columns.iter().find(|c| **c == name || ***c == lower);
-        if let Some(column) = column {
-            let entry = row.entry((*column).clone());
-            entry.or_insert_with(|| value.clone());
+        if let Some(c) = columns.iter().find(|c| **c == name || ***c == lower) {
+            row.entry((*c).clone()).or_insert_with(|| value.clone());
         }
     }
     row

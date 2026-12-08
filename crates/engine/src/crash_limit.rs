@@ -63,8 +63,7 @@ impl CrashLimit {
     fn locked(&self) -> Option<File> {
         let open = || OpenOptions::new().read(true).write(true).open(&self.path);
         // Another reader can create it first.
-        let file = open().or_else(|_| create_private(&self.path).or_else(|_| open()));
-        let file = file.ok()?;
+        let file = (open().or_else(|_| create_private(&self.path).or_else(|_| open()))).ok()?;
         for _ in 0..LOCK_TRIES {
             if file.try_lock().is_ok() {
                 return Some(file);

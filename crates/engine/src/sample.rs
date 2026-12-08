@@ -272,9 +272,8 @@ impl Recorder {
             outcome: Outcome::new(status, vec![], Body::Empty, error),
             span: None,
         };
-        let (_, startup) = self.startup();
-        let reason = Some(NOT_SAMPLED.to_owned());
-        self.submit(self.assemble(startup?, vec![], target, reason)?, false)
+        let (startup, reason) = (self.startup().1?, Some(NOT_SAMPLED.to_owned()));
+        self.submit(self.assemble(startup, vec![], target, reason)?, false)
     }
 
     /// Within the rate limit of its error identity. When allowed, the route

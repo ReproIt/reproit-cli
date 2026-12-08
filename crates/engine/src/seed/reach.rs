@@ -73,13 +73,11 @@ pub(super) fn matches_no_row(schema: &Schema, sql: &str, params: &[Value], syste
     };
     let table = table_of(schema, &filter);
     filter.terms.iter().any(|&(index, name)| {
-        let Some(param) = params.get(index) else {
-            return false;
-        };
         let column = table.and_then(|table| column(table, name));
         // MySQL compares a refused value as a number, so only null stands there.
         let postgres = system == System::Postgres;
-        param.is_null() || (postgres && column.is_some_and(|c| refused(&c.type_name, param)))
+        let fails = |p: &Value| postgres && column.is_some_and(|c| refused(&c.type_name, p));
+        params.get(index).is_some_and(|p| p.is_null() || fails(p))
     })
 }
 
@@ -137,21 +135,17 @@ fn uuid_form(text: &str) -> bool {
 pub(super) fn empty_reads(capture: &Capture, system: System) -> Vec<(String, Vec<Value>)> {
     let startup = OperationId::startup();
     let driven = || capture.operations().filter(|op| op.id != startup);
-    let writes = driven().flat_map(|op| {
-        let start = op.span.map_or(0, |span| span.start_us);
-        let writes = (op.effects.iter()).filter(|e| is_select(e, system) == Some(false));
-        writes.map(move |_| start)
-    });
-    let first_write = writes.min();
+    let writes = |op: &&Operation| (op.effects.iter()).any(|e| is_select(e, system) == Some(false));
+    let start = |op: &Operation| op.span.map_or(0, |span| span.start_us);
+    let first_write = driven().filter(writes).map(start).min();
     let before = |effect: &&Effect| {
         let at = effect.at_us;
         at.is_some_and(|at| first_write.is_none_or(|write| at < write))
     };
     let found_nothing = |e: &Effect| e.result["ok"]["rows"].as_array().is_some_and(Vec::is_empty);
-    let effects = driven().flat_map(|op| &op.effects);
-    let empty =
-        effects.filter(|e| is_select(e, system) == Some(true) && !e.answered && found_nothing(e));
-    let reads = empty.filter(before).filter_map(|e| sql_of(&e.call, system));
+    let empty = |e: &&Effect| is_select(e, system) == Some(true) && !e.answered && found_nothing(e);
+    let found = driven().flat_map(|op| &op.effects).filter(empty);
+    let reads = found.filter(before).filter_map(|e| sql_of(&e.call, system));
     reads
         .map(|(sql, params)| (sql.into_owned(), params.to_vec()))
         .collect()

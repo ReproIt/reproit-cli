@@ -22,9 +22,7 @@ use super::{Redactor, Secrets, each_text, is_card_value, is_masked, shape};
 impl Redactor {
     /// Applies the rules inside each string of `value` that is JSON text.
     pub(super) fn mask_json_texts(&self, value: &mut Value, secrets: &mut Secrets) {
-        each_text(value, &mut |text| {
-            self.mask_json_text(text, secrets);
-        });
+        each_text(value, &mut |text| _ = self.mask_json_text(text, secrets));
     }
 
     /// Applies the rules inside `text` when it is JSON text, and returns

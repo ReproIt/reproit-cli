@@ -109,8 +109,7 @@ pub fn save(folder: &Path, dir: &Path, public_key: &str, keys: &str) -> Result<P
     let name: String = name.trim_matches(['-', '.']).chars().take(64).collect();
     let path = folder.join(format!("{name}{}", suffix(public_key)));
     private_folder(folder).map_err(|e| CliError::io(folder.display(), &e))?;
-    write_private(&path, format!("{}\n", keys.trim()).as_bytes())?;
-    Ok(path)
+    write_private(&path, format!("{}\n", keys.trim()).as_bytes()).map(|()| path)
 }
 
 /// The mask key file beside the private key file `key_file`. Its name never
@@ -130,8 +129,7 @@ pub fn find_mask_key(folder: &Path, public_key: &str) -> Option<PathBuf> {
 /// private already: `save` made `key_file` in it.
 pub fn save_mask_key(key_file: &Path, key: &str) -> Result<PathBuf, CliError> {
     let path = mask_key_path(key_file);
-    write_private(&path, key.as_bytes())?;
-    Ok(path)
+    write_private(&path, key.as_bytes()).map(|()| path)
 }
 
 /// Writes `bytes` to a new file at `path` that only the user can read, from

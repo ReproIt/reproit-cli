@@ -186,7 +186,7 @@ fn drive_strict(
     // A prefix operation that diverges ends with the error its call got, and
     // replay goes on, so a change in an earlier route does not hide the
     // target. `compare` then keeps only the verdicts that this cannot fake.
-    let mut prefix_divergence = Vec::new();
+    let mut prefix = Vec::new();
     for operation in driven(capture) {
         let before = server.divergence_count();
         let named = format!("{} ({})", operation.id, operation.name);
@@ -196,7 +196,7 @@ fn drive_strict(
         }
         // The reason names its operation (see `Matcher::answer`).
         if let Some(divergence) = server.divergence_since(before) {
-            prefix_divergence.push(divergence);
+            prefix.push(divergence);
         }
     }
     let before = server.divergence_count();
@@ -211,8 +211,7 @@ fn drive_strict(
         }
         Err(error) => {
             let reason = format!("target {}: {error}", capture.target.id);
-            let status = wait_up_to(child, EXIT_GRACE);
-            let kind = status.and_then(crash::kind_of);
+            let kind = wait_up_to(child, EXIT_GRACE).and_then(crash::kind_of);
             let detail = with_log(&reason, log);
             match kind.filter(|_| server.divergence_since(before).is_none()) {
                 Some(kind) => ReplayEnd::Exited { kind, detail },
@@ -222,10 +221,9 @@ fn drive_strict(
     };
     let diverged = server.divergence_since(before).map(ReplayEnd::Diverged);
     let end = Box::new(recording_end(server, capture).or(diverged).unwrap_or(end));
-    if prefix_divergence.is_empty() {
+    if prefix.is_empty() {
         return *end;
     }
-    let prefix = prefix_divergence;
     ReplayEnd::AfterPrefixDivergence { prefix, end }
 }
 
@@ -271,8 +269,7 @@ fn drive_seeded(
     operations.sort_by_key(|operation| operation.span.map(|span| span.start_us));
     server.keep_order(seeding.order.clone());
     let mut running: Vec<&Operation> = Vec::new();
-    let (mut target, mut result) = (None, Ok(()));
-    let mut waits_until = None;
+    let (mut target, mut result, mut waits_until) = (None, Ok(()), None);
     // Before the next operation starts, the running ones that do not overlap
     // it end. After the last, all of them end.
     for next in operations.into_iter().map(Some).chain([None]) {

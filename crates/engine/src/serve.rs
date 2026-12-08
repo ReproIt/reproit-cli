@@ -511,11 +511,10 @@ pub struct ReplayClient {
 impl ReplayClient {
     pub fn connect(path: &Path, token: &str, sdk: &str, version: &str) -> Result<Self, ServeError> {
         let stream = connect(path, [token, sdk, version], Channel::Effects)?;
-        let hello = (path.to_owned(), [token, sdk, version].map(str::to_owned));
         Ok(ReplayClient {
             stream: Mutex::new(stream),
             next_id: AtomicU64::new(0),
-            hello,
+            hello: (path.to_owned(), [token, sdk, version].map(str::to_owned)),
         })
     }
 
@@ -581,8 +580,7 @@ impl ReplayClient {
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, UnixStream>, ServeError> {
-        let poisoned = |_| ServeError::Message("replay client lock poisoned".into());
-        self.stream.lock().map_err(poisoned)
+        (self.stream.lock()).map_err(|_| ServeError::Message("replay client lock poisoned".into()))
     }
 }
 
@@ -621,12 +619,11 @@ impl ControlClient {
         outcome: Outcome,
         handled: bool,
     ) -> Result<(), ServeError> {
-        let peak_memory_bytes = crate::memory::peak_bytes();
         let ran = Ran {
             operation_id,
             outcome,
             handled,
-            peak_memory_bytes,
+            peak_memory_bytes: crate::memory::peak_bytes(),
         };
         write_frame(&mut self.0, &SdkMessage::Outcome(ran))
     }
