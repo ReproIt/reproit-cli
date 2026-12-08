@@ -55,6 +55,8 @@ pub struct Documents {
     /// The fields of each unique index of the seeded schema (`indexed`).
     unique: Vec<(Namespace, Vec<String>)>,
     places: BTreeMap<String, String>,
+    /// The type classes of each field by namespace (decision 311).
+    types: BTreeMap<Namespace, types::Types>,
 }
 
 /// One seeded document: its fields with the first recorded value, in the
@@ -103,6 +105,7 @@ impl Documents {
                     documents.answer(&command, key, effect.result());
                     continue;
                 }
+                documents.typed(&command, effect.result());
                 let place = (operation.id.to_string(), key.clone());
                 let results = documents.results.entry(place).or_default();
                 results.push(state(effect.result()));
@@ -185,6 +188,9 @@ impl Documents {
 
     fn batch(&mut self, cursor: &Cursor, batch: &Value, call_key: &str) {
         for document in items(batch).iter().filter(|_| cursor.whole) {
+            if let Some(ns) = &cursor.ns {
+                types::add(self.types.entry(ns.clone()).or_default(), "", document, 0);
+            }
             self.place(cursor.ns.as_ref(), document, cursor.partial, call_key);
         }
     }
@@ -428,7 +434,7 @@ pub fn answer_documents(
     if let Some(at) = ids.position(|id| !seen.insert(id)) {
         return Err(format!("document {at} has the _id of an earlier document"));
     }
-    types::mismatch(capture, ns, documents).map_or_else(|| Ok(result.clone()), Err)
+    types::mismatch(&Documents::of(capture), ns, documents).map_or_else(|| Ok(result.clone()), Err)
 }
 
 /// The documents of a live read: its batch, or the value of a `findAndModify`.
