@@ -61,8 +61,9 @@ pub struct FixReport {
     pub diff: Option<Diff>,
     /// Why there is no diff, for example no stored success of the route.
     pub no_diff: Option<String>,
-    /// The `keep` command of the next step: `--expect-failure` for a proven
-    /// `different_failure`, or `--expect` for a crash at a call with no end.
+    /// The next step, before its `keep` command in `hint`.
+    pub next: Option<String>,
+    /// The `keep` command of the next step, with the flags of this run.
     pub hint: Option<String>,
 }
 
@@ -80,14 +81,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
         for line in report.stopped_at.iter().flat_map(Stop::lines) {
             println!("  {line}");
         }
-        let next = match report.verdict {
-            Verdict::StillFails => {
-                "a fix bounds this wait (a timeout on the call or on the database server). Then \
-                 keep it"
-            }
-            _ => "the code with the bug gave still_fails. To keep this failure",
-        };
-        if let Some(keep) = &report.hint {
+        if let (Some(next), Some(keep)) = (&report.next, &report.hint) {
             println!("{next}: {keep}");
         }
         if args.rr {
@@ -117,11 +111,11 @@ pub fn fix_one(replay: &mut Replay, args: &Args) -> Result<FixReport, CliError> 
     // A fix that ends in a deliberate error can pin it (decision 269).
     let pin = verdict == Verdict::DifferentFailure && proof::reproduced(replay.project, &capture)?;
     let keep = answer::repeated("keep", &args.id, &args.replay, set, &args.answers);
-    // A crash at a call with no end: a fix bounds the wait (decision 282).
-    let waits = verdict == Verdict::StillFails && capture.pending_wait_ms().is_some();
-    let flag = (pin.then_some("--expect-failure")).or(waits.then_some("--expect <status>"));
+    let step = next_step(&capture, end.as_ref(), verdict, pin);
     // The same flags as this run, so the command replays the same way.
-    let hint = flag.map(|flag| format!("{keep} {flag}"));
+    let (next, hint) = step
+        .map(|(next, flag)| (next, format!("{keep} {flag}")))
+        .unzip();
     // A missing diff does not stop fix.
     let stored = sink::stored(replay.project).map_err(|e| e.to_string());
     let clues = stored
@@ -139,8 +133,46 @@ pub fn fix_one(replay: &mut Replay, args: &Args) -> Result<FixReport, CliError> 
         answered: answer::answered(&capture),
         stopped_at,
         no_diff: clues.as_ref().err().cloned(),
+        next,
         hint,
         diff: clues.ok(),
+    })
+}
+
+/// The next step after a replay, and the `keep` flag for it: `--expect-failure`
+/// for a proven `different_failure` (decision 269), or `--expect` for a crash
+/// at a call with no end (decision 282) or a new status with the same error
+/// log (decision 305).
+pub fn next_step(
+    capture: &Capture,
+    end: Option<&ReplayEnd>,
+    verdict: Verdict,
+    pin: bool,
+) -> Option<(String, String)> {
+    if pin {
+        let next = "the code with the bug gave still_fails. To keep this failure";
+        return Some((next.into(), "--expect-failure".into()));
+    }
+    if verdict != Verdict::StillFails {
+        return None;
+    }
+    if capture.pending_wait_ms().is_some() {
+        let next = "a fix bounds this wait (a timeout on the call or on the database server). Then \
+             keep it";
+        return Some((next.into(), "--expect <status>".into()));
+    }
+    let Some(ReplayEnd::Outcome { outcome, .. }) = end.map(ReplayEnd::target) else {
+        return None;
+    };
+    let logged = outcome
+        .error
+        .as_ref()
+        .is_some_and(|e| e.error_type == "error_log");
+    let status = outcome.status;
+    (logged && status != capture.target.outcome.status).then(|| {
+        let next =
+            format!("the status is now {status} and the error log stayed. If both are now correct");
+        (next, format!("--expect {status}"))
     })
 }
 

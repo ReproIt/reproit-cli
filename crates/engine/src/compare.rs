@@ -210,35 +210,41 @@ fn out_of_memory(crash: Option<&Crash>, peak: Option<u64>) -> Option<String> {
     Some(detail)
 }
 
-/// The recorded outcome is the bug, so it gives `still_fails` first and no
-/// stated outcome makes it pass. Then `capture.expect` decides (decision 281).
+/// A stated outcome decides first: replay that gives it passes, with its
+/// error log, as `same` when it is the recorded outcome and else as `fixed`
+/// (decision 305). Then the recorded failure gives `still_fails`, also for a
+/// new status with the same error log (decision 281).
 fn compare_failure(capture: &Capture, actual: &Outcome, ignore: &[IgnoreRule]) -> Comparison {
     let status = format!("status {}", actual.status);
     let detail = match &actual.error {
         Some(e) => format!("{status}: {}", e.describe()),
         None => status,
     };
+    let expected = &capture.expected;
+    // Why replay gives the stated outcome, or what differs from a kept success.
+    let met = match capture.expect {
+        Expect::Status { status } => Ok((actual.status == status).then(|| detail.clone())),
+        Expect::Kept if expected.is_failure() => Ok(
+            same_status_failure(expected, actual).then(|| format!("expected failure: {detail}"))
+        ),
+        // A kept success holds no failure: a failure never meets it.
+        Expect::Kept if actual.is_failure() => Ok(None),
+        Expect::Kept => compared(expected, actual, ignore, masker(capture))
+            .map(|unread| Some(same_detail("the kept fixed outcome", unread))),
+        Expect::Recorded => Ok(None),
+    };
+    if let Ok(Some(why)) = met {
+        let same = same_status_failure(&capture.target.outcome, actual);
+        return Comparison::new(if same { Verdict::Same } else { Verdict::Fixed }, why);
+    }
     if same_failure(&capture.target.outcome, actual) {
         return Comparison::new(Verdict::StillFails, detail);
     }
-    let expected = &capture.expected;
-    let verdict = match capture.expect {
-        Expect::Status { status } if actual.status == status => Verdict::Fixed,
-        Expect::Kept if expected.is_failure() && same_status_failure(expected, actual) => {
-            return Comparison::new(Verdict::Fixed, format!("expected failure: {detail}"));
-        }
+    let verdict = match (capture.expect, met) {
         _ if actual.is_failure() => Verdict::DifferentFailure,
-        Expect::Recorded => Verdict::Fixed,
-        Expect::Status { .. } => Verdict::Changed,
-        Expect::Kept => {
-            return match compared(expected, actual, ignore, masker(capture)) {
-                Ok(unread) => Comparison::new(
-                    Verdict::Fixed,
-                    same_detail("the kept fixed outcome", unread),
-                ),
-                Err(difference) => Comparison::new(Verdict::Changed, difference),
-            };
-        }
+        (Expect::Recorded, _) => Verdict::Fixed,
+        (_, Err(difference)) => return Comparison::new(Verdict::Changed, difference),
+        _ => Verdict::Changed,
     };
     Comparison::new(verdict, detail)
 }
@@ -765,6 +771,43 @@ mod tests {
         assert_eq!(gives(200), Verdict::Fixed);
         assert_eq!(gives(400), Verdict::Changed);
         assert_eq!(gives(500), Verdict::DifferentFailure);
+    }
+
+    /// Trial 33 (decision 305): a wrong 200 with an error log. The fix answers
+    /// 503 and keeps the log on purpose. A stated outcome decides a kept check
+    /// before the identity of the recorded failure does.
+    #[test]
+    fn a_stated_outcome_with_the_recorded_error_log_passes() {
+        let mut wrong = failure(200, Some("server.js:62"));
+        let error = wrong.target.outcome.error.clone();
+        // Replay gives the recorded error log of each capture.
+        let gives = |capture: &Capture, status| {
+            let error = capture.target.outcome.error.clone();
+            let actual = Outcome::new(status, vec![], Body::Empty, error);
+            verdict(capture, actual, &[])
+        };
+        assert_eq!(gives(&wrong, 503), Verdict::StillFails, "no stated outcome");
+        wrong.expect = Expect::Status { status: 503 };
+        assert_eq!(gives(&wrong, 503), Verdict::Fixed);
+        assert_eq!(gives(&wrong, 200), Verdict::StillFails, "the revert");
+        // What `keep` stores after that `fixed`.
+        wrong.expected = Outcome::new(503, vec![], Body::Empty, error);
+        wrong.expect = Expect::Kept;
+        assert_eq!(gives(&wrong, 503), Verdict::Fixed);
+        assert_eq!(gives(&wrong, 200), Verdict::StillFails, "the revert");
+        // A 201 with an error log that the team states is correct.
+        let mut welcome = failure(201, Some("server.js:44"));
+        welcome.expect = Expect::Status { status: 201 };
+        assert_eq!(gives(&welcome, 201), Verdict::Same);
+        // The same error log with another status is the recorded failure.
+        assert_eq!(gives(&welcome, 500), Verdict::StillFails);
+        welcome.expect = Expect::Kept;
+        assert_eq!(gives(&welcome, 201), Verdict::Same);
+        // A kept success holds no failure, so the recorded error log fails it.
+        let mut fixed = failure(200, Some("server.js:70"));
+        fixed.expected = Outcome::new(200, vec![], Body::Empty, None);
+        fixed.expect = Expect::Kept;
+        assert_eq!(gives(&fixed, 200), Verdict::StillFails);
     }
 
     #[test]

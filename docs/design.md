@@ -1412,17 +1412,28 @@ None needs privileges. If the sandbox cannot start, the command fails.
 | Success | `same`, `changed`, `diverged`, `incomplete`, `unsupported`, `stale` |
 
 A check holds what replay must give, `expect` in the capture (decision
-281). Each verdict is a fixed function of the replay result and it:
+281). Each verdict is a fixed function of the replay result and it. A
+stated outcome (`kept` or `status`) decides first: replay that gives it
+passes, with its error log, as `same` when it is the recorded outcome and
+else as `fixed`. Only then does the recorded failure give `still_fails`
+(decision 305). An error log that stays is part of the stated outcome:
 
 - `recorded` (the default): a success expects its `expected` outcome. A
   failure expects any end but the recorded failure.
 - `kept`: the `expected` outcome that `keep` stored. It is the outcome of
-  a proven fix, or a failure that `--expect-failure` pinned.
+  a proven fix, or a failure that `--expect-failure` pinned. A kept
+  success never meets a replay that is a failure.
 - `status`: the status that `keep --expect <status>` stated. The recorded
-  outcome is the bug, also for a success, such as a wrong 404. It gives
-  `still_fails`, the status gives `fixed`, another failure gives
-  `different_failure`, and another response gives `changed`. A `fixed`
-  needs a proof, as a failure does.
+  outcome is the bug, also for a success, such as a wrong 404. The status
+  gives `fixed`, also with the recorded error log. The recorded failure
+  gives `still_fails`, another failure gives `different_failure`, and
+  another response gives `changed`. A `fixed` needs a proof, as a failure
+  does. A status that is the recorded outcome (a 201 with an error log
+  that the team states is correct) gives `same`, and `keep` stores it.
+- `fix` names the next step when a replay gives `still_fails` with a new
+  status and the same error log: "the status is now 503 and the error log
+  stayed. If both are now correct", then `reproit keep <id> --expect 503`
+  with the flags of the run. A refused `keep` names it too (decision 305).
 
 `diverged` and `incomplete` always fail `check`, because they prove
 nothing. `unsupported` fails `check` only when `[check] block` lists it,
@@ -1456,7 +1467,8 @@ Windows) says nothing about the fix.
   <status>`: the verdict reads `still_fails (expected status 200,
   recorded)` until the fix.
 - A check passes only when its failures stay `fixed` and its successes stay
-  `same`.
+  `same`. A failure with a stated outcome that is the recorded one stays
+  `same` (decision 305).
 - A failure is `fixed` only after its replay still failed. See "Proof of a
   fix".
 
