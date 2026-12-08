@@ -102,6 +102,23 @@ async fn lookup() -> StatusCode {
     StatusCode::NOT_FOUND
 }
 
+/// Trial 33 (decision 305): a dependency is down. The bug answers 200 with an
+/// error log. The fix in `bounded` answers 503 and keeps the log on purpose.
+async fn degraded() -> StatusCode {
+    tracing::error!("upstream unavailable");
+    if Path::new("bounded").exists() {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    }
+    StatusCode::OK
+}
+
+/// Trial 33: a write answers 201 and logs that its welcome email failed.
+/// The team states that both are correct.
+async fn welcome() -> StatusCode {
+    tracing::error!("customer welcome email failed");
+    StatusCode::CREATED
+}
+
 #[test]
 #[ignore = "the app process of the fixed proof tests"]
 fn app() {
@@ -128,6 +145,8 @@ fn app() {
             .route("/logged", post(|| fails("logged")))
             .route("/wrong", post(wrong))
             .route("/lookup", post(lookup))
+            .route("/degraded", post(degraded))
+            .route("/welcome", post(welcome))
             .layer(tower_http::catch_panic::CatchPanicLayer::new())
             .layer(reproit::Layer::new());
         if Path::new("fixed").exists() {
@@ -389,6 +408,64 @@ fn a_wrong_404_kept_with_an_expected_status_fails_until_the_fix() {
     let results: Value = serde_json::from_slice(&checked.stdout).unwrap();
     assert_eq!(results[0]["verdict"], "fixed", "{results}");
     assert_eq!(results[0]["expected"], "status 200", "{results}");
+}
+
+/// Trial 33 (decision 305): the fix of a wrong 200 answers 503 and keeps its
+/// error log. `fix` gives `still_fails` and names `keep --expect 503`. The
+/// kept check passes with the log, and the revert to 200 fails it.
+#[test]
+fn a_503_that_keeps_its_error_log_is_kept_with_expect_and_passes() {
+    let (project, ids) = recorded(&[("/degraded", "{}")]);
+    let (dir, id) = (project.path(), ids[0].as_str());
+    assert_eq!(fix(dir, id, &[])["verdict"], "still_fails");
+    let bounded = dir.join("bounded");
+    std::fs::write(&bounded, "").unwrap();
+    let report = fix(dir, id, &[]);
+    assert_eq!(report["verdict"], "still_fails", "{report}");
+    let hint = format!("reproit keep {id} --no-sandbox --expect 503");
+    assert_eq!(report["hint"], hint.as_str(), "{report}");
+    let out = text(&reproit(dir, &["fix", id]));
+    let next = "the status is now 503 and the error log stayed. If both are now correct";
+    assert!(out.contains(&format!("{next}: {hint}")), "{out}");
+    let refused = reproit(dir, &["keep", id, "--expect-failure"]);
+    assert!(text(&refused).contains(&hint), "{}", text(&refused));
+    let kept = reproit(dir, &["keep", id, "--expect", "503"]);
+    assert!(kept.status.success(), "{}", text(&kept));
+    let checked = reproit(dir, &["--json", "check"]);
+    assert!(checked.status.success(), "{}", text(&checked));
+    let results: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(results[0]["verdict"], "fixed", "{results}");
+    assert_eq!(
+        results[0]["expected"], "failure: status 503: error_log",
+        "{results}"
+    );
+    std::fs::remove_file(&bounded).unwrap();
+    let checked = reproit(dir, &["check"]);
+    assert_eq!(checked.status.code(), Some(1), "{}", text(&checked));
+    assert!(
+        text(&checked).contains("FAIL still_fails"),
+        "{}",
+        text(&checked)
+    );
+}
+
+/// Trial 33 (decision 305): a 201 with an error log that the team states is
+/// correct is kept with `--expect 201` as `same`, and `check` passes.
+#[test]
+fn a_201_with_an_error_log_kept_as_correct_passes() {
+    let (project, ids) = recorded(&[("/welcome", "{}")]);
+    let (dir, id) = (project.path(), ids[0].as_str());
+    let kept = reproit(dir, &["keep", id, "--expect", "201"]);
+    assert!(kept.status.success(), "{}", text(&kept));
+    assert!(
+        text(&kept).contains("same (expected failure: status 201"),
+        "{}",
+        text(&kept)
+    );
+    let checked = reproit(dir, &["--json", "check"]);
+    assert!(checked.status.success(), "{}", text(&checked));
+    let results: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(results[0]["verdict"], "same", "{results}");
 }
 
 /// For each failure kind: an unrelated change with an answer still fails,

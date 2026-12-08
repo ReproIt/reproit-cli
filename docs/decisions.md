@@ -8666,3 +8666,47 @@ for each.
     `build a7c3656ae0bb`. Trial 34 runs the Axum stack on the same build.
     Trials 31 and 33 installed the package in their folders and went on,
     so they count.
+305. **A stated outcome decides a kept check first (decision 276, rule 4,
+    trial 33).** Trial 33 found a gap in decision 281. A request gave a
+    wrong 200 and logged an error. The fix answered 503 and still logged
+    the error, on purpose. `fix` gave `still_fails ... status 503:
+    error_log at server.js:62`. `keep --expect-failure` refused it, because
+    it keeps only a `different_failure`. `keep --expect 503` stored the
+    check as `still_fails`, and `check` failed. A kept 201 with an error log
+    that the team stated as correct (`keep --expect 201`) failed the same
+    way.
+    - **Cause.** The verdict compared the error identity with the recorded
+      failure before it read the stated outcome. A fix that keeps its error
+      log could never pass.
+    - **The model.** A check with a stated outcome (`kept` or `status`) is
+      decided by that outcome first. Replay that gives it passes, with its
+      error log: `same` when it is the recorded outcome, else `fixed`.
+      Replay that gives something else gets a named verdict: the recorded
+      failure is `still_fails`, another failure is `different_failure`,
+      and another response is `changed`. Only a check with no stated
+      outcome (`recorded`) uses the error identity alone, as before.
+    - **Failure or no failure.** A kept outcome holds whether it was a
+      failure. A kept success never meets a replay that is a failure, also
+      when its status and body compare as the same. `stamp.test.ts` found
+      this: a masked body compared as the same, and the recorded error log
+      must still give `still_fails`.
+    - **keep.** `keep --expect <status>` means that the outcome, with its
+      error log, is now correct. A `fixed` stores it as `kept`, as before.
+      A `same` (the stated status is the recorded one) is stored as `kept`
+      too, so `check` then expects the status and the error log.
+      `--expect-failure` stays the flag for a proven `different_failure`.
+      It is not folded in: the six commands and their flags stay.
+    - **The next step.** When replay gives `still_fails` with a new status
+      and the same error log, `fix` prints "the status is now 503 and the
+      error log stayed. If both are now correct: reproit keep <id>
+      --expect 503", with the flags of the run. The JSON `hint` is the
+      command, and the new `next` field is the sentence. A refused `keep`
+      names the same step. `fix::next_step` is the one place for the next
+      steps of decisions 269, 282, and 305.
+    - **Tests.** `compare` has a unit test on the trial shape. The Rust
+      e2e tests in `fixed_proof.rs` and the Node.js test in `proof.test.ts`
+      cover it: a wrong 200 with an error log, a fix that answers 503 with
+      the same log, `keep --expect 503`, `check` passes, and the revert
+      fails `check` with `still_fails`. A 201 with an error log kept with
+      `--expect 201` passes as `same`. On the code before this decision,
+      the unit test and both Rust e2e tests fail.

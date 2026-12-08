@@ -6,7 +6,7 @@
 // `npm run build:native`.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -138,4 +138,35 @@ void test("each failure kind still fails with answers until the fix", async () =
   const checked = spawnSync(cli, ["check"], { cwd: dir, encoding: "utf8" });
   assert.equal(checked.status, 0, checked.stdout + checked.stderr);
   assert.match(checked.stdout, /3 checked, 0 failed/);
+});
+
+// Trial 33 (decision 305): the fix of a wrong 200 answers 503 and keeps its
+// error log. `fix` names `keep --expect 503`, the kept check passes with the
+// log, and the revert to 200 fails it. A 201 with an error log that the team
+// states is correct is kept as `same` and passes.
+void test("a stated outcome with the recorded error log passes check", async () => {
+  const dir = projectWithAppCode();
+  const ids = await recorded(dir, [["/degraded", {}], ["/welcome", {}]]);
+  const degraded = ids.get("POST /degraded") ?? "";
+  const welcome = ids.get("POST /welcome") ?? "";
+  const run = (...args: string[]) => spawnSync(cli, args, { cwd: dir, encoding: "utf8" });
+  assert.equal(fix(dir, degraded).verdict, "still_fails");
+  writeFileSync(join(dir, "bounded"), "");
+  const report = fix(dir, degraded) as Report & { hint: string | null };
+  assert.equal(report.verdict, "still_fails", report.detail);
+  assert.equal(report.hint, `reproit keep ${degraded} --expect 503`);
+  const printed = run("fix", degraded);
+  assert.match(printed.stdout, /the status is now 503 and the error log stayed\. If both are now correct: reproit keep \S+ --expect 503/);
+  const kept = run("keep", degraded, "--expect", "503");
+  assert.equal(kept.status, 0, kept.stdout + kept.stderr);
+  const same = run("keep", welcome, "--expect", "201");
+  assert.equal(same.status, 0, same.stdout + same.stderr);
+  assert.match(same.stdout, /same \(expected failure: status 201/);
+  const checked = run("check");
+  assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+  assert.match(checked.stdout, /2 checked, 0 failed/);
+  rmSync(join(dir, "bounded"));
+  const reverted = run("check");
+  assert.equal(reverted.status, 1, reverted.stdout + reverted.stderr);
+  assert.match(reverted.stdout, /FAIL still_fails/);
 });

@@ -183,6 +183,11 @@ pub fn expect(
     match (comparison.verdict, end.target(), pin) {
         (Verdict::Same, _, false) if !bug => Ok(Verdict::Same),
         (Verdict::StillFails, _, false) if bug => Ok(Verdict::StillFails),
+        // The stated outcome is the recorded one: it is correct (decision 305).
+        (Verdict::Same, ReplayEnd::Outcome { outcome, .. }, false) => {
+            hold(capture, outcome, bug);
+            Ok(Verdict::Same)
+        }
         (v @ (Verdict::Changed | Verdict::Fixed), ReplayEnd::Outcome { outcome, .. }, false)
             if v == Verdict::Fixed || !bug || kept =>
         {
@@ -201,7 +206,11 @@ pub fn expect(
             let detail = super::masked(&comparison.detail);
             let verdict = answer::verdict_text(verdict, *seeded, &answer::answered(capture), None);
             let only = if pin { PIN_RULE } else { "" };
-            let reason = format!("not {verb}: replay gives {verdict}: {detail}{only}{stop}");
+            let next = super::fix::next_step(capture, Some(end), comparison.verdict, false);
+            let next = next.map_or_else(String::new, |(next, flag)| {
+                format!(". {next}: {command} {flag}")
+            });
+            let reason = format!("not {verb}: replay gives {verdict}: {detail}{only}{next}{stop}");
             Err(CliError::capture(&capture.id, reason))
         }
     }
