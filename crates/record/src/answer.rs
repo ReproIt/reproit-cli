@@ -16,7 +16,6 @@ use serde_json::{Map, Value};
 use crate::body::Body;
 use crate::effect::{Call, EffectKind, System};
 
-/// The kinds that take an answer.
 pub const ANSWERED_KINDS: [EffectKind; 3] =
     [EffectKind::Http, EffectKind::Env, EffectKind::Database];
 
@@ -99,13 +98,12 @@ fn is_mongodb(call: &Call) -> bool {
 }
 
 fn http_fits(value: &Value) -> bool {
-    let Ok(response) = HttpResponse::deserialize(value) else {
-        return false;
-    };
-    let valid_headers = response.headers.iter().all(|(name, _)| !name.is_empty());
-    // A digest cannot be sent again, and base64 must decode.
-    let sendable = !response.body.is_digest_only() && response.body.to_bytes().is_some();
-    (100..=599).contains(&response.status) && valid_headers && sendable
+    HttpResponse::deserialize(value).is_ok_and(|response| {
+        let valid_headers = response.headers.iter().all(|(name, _)| !name.is_empty());
+        // A digest cannot be sent again, and base64 must decode.
+        let sendable = !response.body.is_digest_only() && response.body.to_bytes().is_some();
+        (100..=599).contains(&response.status) && valid_headers && sendable
+    })
 }
 
 fn refusal(kind: EffectKind) -> String {
@@ -119,7 +117,6 @@ fn refusal(kind: EffectKind) -> String {
     }
 }
 
-/// What an answer for `call` must look like.
 pub fn expected(call: &Call) -> String {
     match call.kind() {
         EffectKind::Database if is_mongodb(call) => "a MongoDB answer must be {\"ok\": \

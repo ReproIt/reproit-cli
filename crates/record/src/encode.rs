@@ -91,16 +91,15 @@ fn check_format(bytes: &[u8]) -> Result<(), DecodeError> {
     }
     let Head { format } = serde_json::from_slice(bytes)?;
     let format = format.ok_or_else(|| DecodeError::Invalid("it has no format field".into()))?;
+    let invalid = |text: String| Err(DecodeError::Invalid(text));
     match format.as_u64() {
         Some(found) if found > u64::from(FORMAT) => Err(DecodeError::Newer { found }),
         Some(found) if found == u64::from(FORMAT) => Ok(()),
-        Some(found @ 1..) => Err(DecodeError::Invalid(format!(
+        Some(found @ 1..) => invalid(format!(
             "it has format {found}, and this reproit reads only format {FORMAT}, where a call \
              is a start and an end (decision 279). Capture the bug again, and keep it again"
-        ))),
-        _ => Err(DecodeError::Invalid(format!(
-            "format {format} is not a format version"
-        ))),
+        )),
+        _ => invalid(format!("format {format} is not a format version")),
     }
 }
 

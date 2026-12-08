@@ -21,12 +21,9 @@ macro_rules! checked_string {
 
         impl TryFrom<String> for $name {
             type Error = String;
-
             fn try_from(value: String) -> Result<Self, Self::Error> {
                 let valid: fn(&str) -> bool = $valid;
-                if !valid(&value) {
-                    return Err(format!($error, value));
-                }
+                valid(&value).then_some(()).ok_or_else(|| format!($error, value))?;
                 Ok($name(value))
             }
         }
@@ -43,8 +40,7 @@ macro_rules! checked_string {
 macro_rules! named_enum {
     ($(#[$meta:meta])* $name:ident { $($(#[$doc:meta])* $variant:ident = $text:literal,)+ }) => {
         $(#[$meta])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-        #[derive(serde::Serialize, serde::Deserialize)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
         pub enum $name {
             $($(#[$doc])* #[serde(rename = $text)] $variant,)+
         }

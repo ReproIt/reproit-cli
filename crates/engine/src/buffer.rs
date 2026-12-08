@@ -244,9 +244,8 @@ impl Recorder {
     /// Writes one journal record after redaction. The Node.js SDK sends the
     /// records that it must not write itself here.
     pub fn journal_json(&self, json: &[u8], force: bool) {
-        if let Some(journal) = self.journal() {
-            self.write_redacted(journal, json, force);
-        }
+        let write = |journal: &&Journal| self.write_redacted(journal, json, force);
+        self.journal().inspect(write);
     }
 
     /// Redaction parses the record only on a scan hit or with `force`.
@@ -288,9 +287,7 @@ impl Recorder {
     }
 
     pub fn mark_clean(&self) {
-        if let Some(journal) = self.journal() {
-            journal.mark_clean();
-        }
+        self.journal().inspect(|journal| journal.mark_clean());
     }
 
     /// Marks the journal clean, and deletes it when no operation is open, no
@@ -383,12 +380,7 @@ impl Recorder {
         let error = outcome.error.as_ref();
         let cancelled = error.is_some_and(|e| e.error_type == CANCELLED);
         let ended_us = elapsed_us();
-        self.journal_write(|| JournalRecord::End {
-            id: id.clone(),
-            status: outcome.status,
-            error: outcome.error.clone(),
-            at_us: Some(ended_us),
-        });
+        self.journal_write(|| JournalRecord::end(id, &outcome, Some(ended_us)));
         if let (Some(journal), true) = (self.journal(), id.as_str() == OperationId::STARTUP) {
             journal.end_startup();
         }
@@ -449,17 +441,12 @@ impl Recorder {
             open.keep_dropped();
             open.effects.iter().any(|e| e.waited_ms().is_some())
         };
+        let outcome = Outcome::new(CANCELLED_STATUS, vec![], Body::Empty, Some(error));
         if !waited {
-            self.journal_write(|| JournalRecord::End {
-                id: id.clone(),
-                status: CANCELLED_STATUS,
-                error: Some(error.clone()),
-                at_us: Some(elapsed_us()),
-            });
+            self.journal_write(|| JournalRecord::end(id, &outcome, Some(elapsed_us())));
             self.state.lock().ok()?.open.remove(id);
             return None;
         }
-        let outcome = Outcome::new(CANCELLED_STATUS, vec![], Body::Empty, Some(error));
         self.end(id, outcome)
     }
 

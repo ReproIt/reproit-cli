@@ -116,9 +116,7 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
             let comparison = compare(capture, end, ignore);
             return after_prefix_divergence(comparison, &reasons.join("\n"));
         }
-        ReplayEnd::Diverged(divergence) => {
-            return Comparison::new(Verdict::Diverged, &divergence.reason);
-        }
+        ReplayEnd::Diverged(d) => return Comparison::new(Verdict::Diverged, &d.reason),
         ReplayEnd::PastCut(detail) => return Comparison::new(Verdict::Incomplete, detail),
         ReplayEnd::Exited { kind, detail } if capture.crash.is_some() => {
             return crash_verdict(capture.crash.as_ref(), kind, detail);
@@ -186,6 +184,7 @@ pub const PREFIX_NOTE: &str = "a prefix operation diverged and was ended: ";
 /// A crash still fails when the replayed app ends the same way. A crash
 /// seen only at the next start (`unknown`) still fails on any crash.
 fn crash_verdict(crash: Option<&Crash>, kind: &CrashKind, detail: &str) -> Comparison {
+    use Verdict::{DifferentFailure, StillFails};
     // Replay has no memory limit, but a host that runs out kills the app.
     let killed = matches!(kind, CrashKind::Signal { name } if name == "SIGKILL");
     let same = match crash.map(|crash| &crash.kind) {
@@ -193,11 +192,7 @@ fn crash_verdict(crash: Option<&Crash>, kind: &CrashKind, detail: &str) -> Compa
         Some(CrashKind::OutOfMemory) => killed,
         other => other == Some(kind),
     };
-    let verdict = if same {
-        Verdict::StillFails
-    } else {
-        Verdict::DifferentFailure
-    };
+    let verdict = if same { StillFails } else { DifferentFailure };
     Comparison::new(verdict, format!("the app ended with {kind}: {detail}"))
 }
 

@@ -40,14 +40,12 @@ pub const RETENTION_DAYS: u32 = 30;
 pub const EXPIRED_CAPTURES: usize = 10_000;
 /// Subject folders of a `dir` sink that the app reads at one start.
 pub const INDEX_FOLDERS: usize = 100_000;
-/// The largest `[sink] retention_days`.
 pub const RETENTION_DAYS_MAX: u32 = 365;
 /// Subjects (masked identity values) of one capture. A capture with more is
 /// dropped, because `remove --subject` could not find it.
 pub const SUBJECTS_PER_CAPTURE: usize = 4_096;
 /// Captures that one `reproit remove --subject` deletes.
 pub const SUBJECT_CAPTURES: usize = 100_000;
-/// The shortest `REPROIT_REDACT_KEY`.
 pub const REDACT_KEY_MIN_BYTES: usize = 32;
 /// The largest file that `REPROIT_REDACT_KEY_FILE` names.
 pub const REDACT_KEY_FILE_MAX_BYTES: u64 = 4_096;
@@ -69,7 +67,6 @@ pub const BOOSTED_ROUTES: usize = 64;
 pub const SUCCESS_BUDGET: u32 = 2;
 pub const SUCCESS_INTERVAL: Duration = Duration::from_secs(60);
 pub const KEPT_CHECKS: usize = 10_000;
-/// Replays the minimizer may run for one capture.
 pub const MINIMIZER_REPLAYS: usize = 256;
 /// One frame on the replay socket.
 pub const FRAME_BYTES: usize = 1024 * 1024;

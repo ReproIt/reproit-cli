@@ -36,22 +36,14 @@ impl Ended {
     pub fn summary(&self) -> String {
         let plural = |n: usize| if n == 1 { "" } else { "s" };
         let captures = |n: usize| format!("{n} crash capture{}", plural(n));
-        let held = |n: usize| {
-            format!("{n} held back by the crash limit (one capture per crash group per minute)")
-        };
-        let reported = |n: usize| {
-            format!(
-                "{n} operation{} in flight already had a memory_pressure capture before the end",
-                plural(n)
-            )
-        };
-        let mut parts = Vec::new();
-        if self.limited > 0 {
-            parts.push(held(self.limited));
-        }
-        if self.reported > 0 {
-            parts.push(reported(self.reported));
-        }
+        let held = "held back by the crash limit (one capture per crash group per minute)";
+        let had = "in flight already had a memory_pressure capture before the end";
+        let (limited, reported) = (self.limited, self.reported);
+        let parts = [
+            (limited > 0).then(|| format!("{limited} {held}")),
+            (reported > 0).then(|| format!("{reported} operation{} {had}", plural(reported))),
+        ];
+        let parts: Vec<String> = parts.into_iter().flatten().collect();
         match (self.queued, parts.is_empty()) {
             (0, true) => "no operation was in flight, so there is no crash capture".to_owned(),
             (0, false) if self.reported == 0 => format!("no crash capture: {}", parts.join(", ")),
@@ -100,10 +92,7 @@ impl<R: Borrow<Recorder>> CrashReporter<R> {
             ended.journals += 1;
             ended.reported += found.reported;
             // A sealed route is one group. A refused journal is still deleted.
-            if objects.is_empty() {
-                return true;
-            }
-            if !self.admit(SEALED_GROUP) {
+            if !objects.is_empty() && !self.admit(SEALED_GROUP) {
                 ended.limited += objects.len();
                 return true;
             }

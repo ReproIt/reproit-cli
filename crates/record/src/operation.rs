@@ -61,7 +61,6 @@ pub enum Input {
     },
 }
 
-/// The path, the headers, and the body of an HTTP input, to change in place.
 pub type HttpParts<'a> = (&'a mut String, &'a mut [(String, String)], &'a mut Body);
 
 impl Input {
@@ -119,7 +118,6 @@ pub struct Span {
 }
 
 impl Span {
-    /// True when the two operations ran at the same time for a while.
     pub fn overlaps(self, other: Span) -> bool {
         self.start_us < other.end_us && other.start_us < self.end_us
     }
