@@ -9095,3 +9095,29 @@ for each.
       CLI prints `reproit 0.1.0-dev.20261208121441 (build 6586025af752)`.
     - Core is 24,504 of 25,000.
     - Trials 35 to 37 run on this build.
+
+309. **Release loop v2, round 1 checks.** Trials 35 to 37 were stopped
+    before they wrote a report, when the loop changed to v2, so they count
+    for nothing. Round 1 has no fix phase. `clean-room-rewrite` moved by
+    fast-forward to `aba6369`, the head of `trial-20-blockers`, which holds
+    the round 5 fixes. The build is `aba6369`, version
+    `0.1.0-dev.20261208122830`. Its product code is the code of `6586025`
+    (decision 308). Only `docs/decisions.md` changed.
+    - **Tests.** No code changed, so no tests ran in this round.
+    - **Node.js CPU gate (DGX, Node v24.11.1, in
+      `~/agent-work/reproit-build`).** Record mode adds 137 us per request
+      (gate 150 us). Round 5 was 147 us on the same code.
+    - **Published** to the npm and cargo test registries, all seven
+      binaries with the same version. The Windows part built on `E:`
+      because `C:` had 8 GB free. The stranger check in `rust:1` on linux
+      arm64 passed. The trial machine's global CLI prints
+      `reproit 0.1.0-dev.20261208122830 (build aba63698d783)`.
+    - **Trial environment.** `codex exec` starts only in a git repository
+      in a folder that the user Codex config trusts, and it reads the
+      folder's `.codex/config.toml` only then. The first start of trials
+      38 to 40 had neither and stopped at once. The second start of 39
+      and 40 ran read-only, because the user config trusted folders only
+      up to trial 38. Both are faults of the trial environment, so they
+      are void. The launcher now makes the git repository and the folder
+      config, and the user config trusts trial folders up to 48.
+    - Trials 38 (Fastify), 39 (Axum), and 40 (Express) run on this build.
