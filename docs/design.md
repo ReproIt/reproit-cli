@@ -1459,6 +1459,15 @@ temporary database that holds the recorded state.
   starts. After each server reports ready, the CLI connects to it once
   (5 s limit for TCP), before `[seeded] migrate` or the app runs. A
   failure names the server, its address, and the error (decision 278).
+- **Leftovers:** each seeded container has the labels
+  `reproit.seeded.pid` and `reproit.seeded.host`, and each temporary
+  folder is named `reproit-seeded-p<pid>-...`. At the start of seeded
+  replay the CLI removes the folders, and this host's containers with their
+  volumes, whose CLI has ended. One whose CLI runs, or whose PID `ps`
+  cannot check, stays. On Linux the SQL and Redis containers run as the
+  CLI's user (`--user`, Postgres with `PGDATA=/tmp/pgdata`), so the CLI
+  can remove the socket files in its folders when the run ends (decision
+  295).
 - **Schema:** the app's migrations run at startup, or `[seeded] migrate`
   runs once into a template database. A missing table names
   `[seeded] migrate` in the error.

@@ -387,3 +387,83 @@ fn machine_paths_take_the_place_of_the_file_and_are_checked() {
         assert!(error.to_string().starts_with(name), "{error}");
     }
 }
+
+/// The child of `a_killed_run_is_cleaned_up_by_the_next_run`: it starts the
+/// seeded servers as `reproit fix` does, then waits to be killed.
+#[test]
+#[ignore = "a child process of another test"]
+fn seeded_servers_until_killed() {
+    let _servers = Servers::start(&config::Seeded::default(), &Recorded::default(), true);
+    std::thread::sleep(Duration::from_secs(300));
+}
+
+/// Kills the child process when the test ends, also on a failure.
+struct Killed(std::process::Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = (self.0.kill(), self.0.wait());
+    }
+}
+
+/// Decision 295: a killed seeded run leaves its containers and its folder.
+/// Another run keeps them while the killed CLI runs, and removes them once it
+/// has ended. A normal run leaves no folder.
+#[test]
+fn a_killed_run_is_cleaned_up_by_the_next_run() {
+    let docker = Command::new("docker").arg("info").output();
+    if !docker.is_ok_and(|out| out.status.success()) {
+        eprintln!("skipped: Docker does not run");
+        return;
+    }
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child.args([
+        "--ignored",
+        "--exact",
+        "seeded::tests::seeded_servers_until_killed",
+    ]);
+    let mut child = Killed(
+        child
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let pid = child.0.id();
+    let label = format!("label=reproit.seeded.pid={pid}");
+    let containers = || run(Command::new("docker").args(["ps", "-a", "-q", "--filter", &label]));
+    let prefix = format!("reproit-seeded-p{pid}-");
+    let folders = || {
+        let all = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten();
+        let named = |name: &std::ffi::OsStr| name.to_string_lossy().starts_with(&prefix);
+        all.filter(|entry| named(&entry.file_name())).count()
+    };
+    let left = || (containers().lines().count(), folders());
+    let deadline = Instant::now() + READY_TIMEOUT;
+    while left() != (2, 1) {
+        assert!(Instant::now() < deadline, "the child left {:?}", left());
+        assert!(child.0.try_wait().unwrap().is_none(), "the child ended");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let normal = |label: &str| {
+        let servers = Servers::start(&config::Seeded::default(), &Recorded::default(), true);
+        let servers = servers.unwrap();
+        #[expect(
+            clippy::used_underscore_binding,
+            reason = "the folder is kept only to drop it"
+        )]
+        let folder = servers._dir.path().to_owned();
+        drop(servers);
+        assert!(
+            !folder.exists(),
+            "{label}: a normal run left {}",
+            folder.display()
+        );
+    };
+    normal("while the child runs");
+    assert_eq!(left(), (2, 1), "a live run lost its containers or folder");
+    drop(child);
+    assert_eq!(left(), (2, 1), "the killed run left nothing to clean");
+    normal("after the child was killed");
+    assert_eq!(left(), (0, 0), "the next run did not clean up");
+}

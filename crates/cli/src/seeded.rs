@@ -7,8 +7,6 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -424,8 +422,7 @@ impl Servers {
     /// else the `[seeded]` binaries.
     fn start(seeded: &config::Seeded, of: &Recorded, images: bool) -> Result<Servers, CliError> {
         let system = of.system;
-        let dir = tempfile::Builder::new().prefix("reproit-seeded-").tempdir();
-        let dir = dir.map_err(|e| CliError::io("temporary directory", &e))?;
+        let dir = reach::temp_dir()?;
         let tool = reach::container_tool(images)?;
         let (bin, variable) = match system {
             System::Mysql => (&seeded.mysql, ENV_MYSQL_BIN),
@@ -556,6 +553,15 @@ fn run_containers(tool: &str, run: &Recorded, dir: TempDir) -> Result<Servers, C
         _ => exec(&names[0], "psql"),
     };
     let root = dir.path().to_owned();
+    // On Linux the servers run as the CLI's user, so the CLI can remove the
+    // files that they make in its socket folders (decision 295).
+    #[cfg(unix)]
+    let user = {
+        use std::os::unix::fs::MetadataExt as _;
+        let meta = std::fs::metadata(&root).map_err(|e| CliError::io("seeded folder", &e))?;
+        format!("{}:{}", meta.uid(), meta.gid())
+    };
+    let labels = reach::labels();
     let mut stop_command = Command::new(tool);
     // `-v`: the images declare volumes, and a removed container leaves them.
     stop_command.args(["rm", "-f", "-v"]).args(&names);
@@ -578,16 +584,18 @@ fn run_containers(tool: &str, run: &Recorded, dir: TempDir) -> Result<Servers, C
         let (container, sockets) = (format!("{name}-{suffix}"), root.join(suffix));
         std::fs::create_dir(&sockets).map_err(|e| CliError::io("seeded socket directory", &e))?;
         let mut command = Command::new(tool);
-        command.args(["run", "-d", "--rm", "--name", container.as_str()]);
+        command
+            .args(["run", "-d", "--rm", "--name", container.as_str()])
+            .args(&labels);
         command.args("-e POSTGRES_USER=reproit -e POSTGRES_HOST_AUTH_METHOD=trust".split(' '));
+        // The image's own data folder belongs to `postgres`, so `initdb` as the
+        // CLI's user makes a new one.
+        command.args(["-e", "PGDATA=/tmp/pgdata"]);
         command.args(["-e", "MYSQL_ALLOW_EMPTY_PASSWORD=yes"]);
         let (mount, file) = socket.rsplit_once('/').unwrap_or_default();
         if linux {
-            // The container's server runs as another user, so it must create
-            // its socket in the mounted directory.
             #[cfg(unix)]
-            std::fs::set_permissions(&sockets, std::fs::Permissions::from_mode(0o777))
-                .map_err(|e| CliError::io("seeded socket directory", &e))?;
+            command.args(["--user", user.as_str()]);
             // `z` relabels the directory for SELinux hosts, so the container may
             // create its socket there. Other hosts ignore it.
             let volume = format!("{}:{mount}:z", sockets.display());
