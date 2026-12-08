@@ -7669,112 +7669,139 @@ for each.
       that a user gave (an answer). The recording of a crash target ends
       at one crash point: its pending call, else the place after its last
       recorded effect. Replay serves each end as it is. A replay that
-      reaches the crash point ends as the recorded crash. Deviations:
-      - `Effect` holds the end in three fields: `result`, `pending_ms`
-        (then `result` is null), and `answered`. These are correlated
-        fields, not one end. One end needs a new capture format in both
-        SDKs and in kept checks, so this review does not change it.
-      - The matcher holds the crash target three times: `pending`,
+      reaches the crash point ends as the recorded crash. Each deviation
+      below is a **model gap** (the model cannot express a case, so the
+      case gets a patch) or a **second path** (the model can, but the code
+      has another way).
+      - Model gap. The capture stores a call as a request and its result
+        (`Effect.result`). "The process died while it waited" does not fit,
+        so decision 240 added `pending_ms` (then `result` is null), and
+        decision 178 added `answered`. Three correlated fields hold one
+        end. Each later case is a patch on that gap: the crash clocks of
+        decision 255, the recording end of decision 266, and the answers
+        after that end. The journal already has a start (`pending`) and an
+        end (`effect`), but the capture does not.
+      - Second path. The matcher holds the crash target three times: `pending`,
         `crash_clocks`, and `ended`, each an `Option` with the same
         operation ID. The types allow a pending call and an ended
         recording at the same time.
-      - The CLI ends a crash target in two ways, in strict and in seeded
+      - Second path, from the gap. The CLI ends a crash target in two ways, in strict and in seeded
         replay: `still_waits` after the wait for a pending call (decision
         240), and `recording_end` after the end of the recording (decision
         266). Both make a `ReplayEnd::Exited` with the recorded crash
         kind, only so that `compare` gives `still_fails`. The end is made
         up to get a verdict (see rule 4).
-      - The pending record has a wall time (`at_ms`), and the effect has a
+      - Second path. The pending record has a wall time (`at_ms`), and the effect has a
         monotonic time (`at_us`) that its journal record does not carry
         (see rule 3).
-      - The TypeScript SDK ends a pending call that never becomes an effect
+      - Second path. The TypeScript SDK ends a pending call that never becomes an effect
         (a cleared timer, a pool wait that failed) with an effect record
         that only the journal gets (see rule 3).
-      - Seeded replay uses up a recording of the crash target in a second
+      - Second path. Seeded replay uses up a recording of the crash target in a second
         function (`Matcher::ran_live`), apart from `find`.
-      - An answer is refused for the whole capture for an env read, and
+      - No deviation. An answer is refused for the whole capture for an env read, and
         per operation for other calls (decision 272). This follows from
         "the environment belongs to the process" (decision 251). It stays.
     - **Rule 2: every value is masked unless it is known to be safe.** The
-      simplest version: one test of "known safe" (a plain token, a number,
-      a date or time, a UUID, a mask, the random values of the capture,
-      and code: SQL text, a route template, an error type and frame). It
-      applies to each value before the value is written or shown. Every
-      other value gets its rule mask or its default mask. Deviations:
-      - An operation name is kept as code, but it is a route template only
-        when a route matched. A request that no route took (a 404, a
-        middleware that answers before routing, an Axum fallback) is named
-        by its raw path. An Express or Fastify crash capture whose request
-        never ended is named by its request line, with the query. Default
-        masking masks that path in the input but not in the name, and the
-        error identity copies the name into `route`. CLI output masks only
-        shapes there. This is a leak of a value that is not known safe.
-      - The journal and a sealed crash object get the rules but not
-        default masking, for CPU (decision 244). They stay under the
-        journal seal, and a crash capture gets default masking when it is
-        built. A documented second level. It stays.
-      - App log lines get the rules but not default masking, so that a log
-        stays readable (decision 257). This is the inverse of the rule: a
-        word stays unless a rule finds it. The README says so. It stays
-        unless the owner decides otherwise.
-      - CLI output masks only emails, phone numbers, SSNs, and cards
-        (decision 241). It shows values that a capture masked already, and
-        replay values that the app made from them.
-      - An error text keeps its words, and only values masked elsewhere are
-        replaced in it (decision 270). It groups bugs. It stays.
-      - The "known safe" list of journal records is in two places: the
-        engine (`redacted_effect`: clock, random, timer, and spawn calls)
-        and the TypeScript SDK (`howToWrite`: the same kinds, and an end
-        with no error). The engine trusts the `Plain` byte of the SDK.
+      simplest version: one test of "known safe" that every value passes
+      through before it is written or shown, and a mask for every other
+      value. Decision 244 made this the model for capture values. The old
+      pattern rules (cards, secret names, field rules, person fields,
+      shapes, env secrets) still run first. Each one is still needed, for
+      one of two reasons, and none of them decides alone what is masked:
+      - Model gap, kept by decision 244. The "known safe" test is "looks
+        like code": a plain token of at most 32 characters, a number, a
+        date or time, a UUID. Replay needs these raw, because an app
+        branches on a status word or an ID. But that class also holds
+        personal data and secrets: a first name (`Alice`), a password or
+        key of at most 32 token characters, a ZIP code, a birth date, an
+        SSN (`123-45-6789`), a phone or card number as digits or a JSON
+        number, and an env value with a secret name. The person field, the
+        secret name, the field rule, and the shape and card rules mask
+        exactly these values inside the "safe" class. A text that is not
+        plain is masked by default anyway. A narrower safe class (mask
+        every plain token) breaks replay of most apps, so this is the
+        owner's trade of decision 244, and it stays.
+      - Not a decision of what is masked. The email, phone, SSN, card,
+        person field, and field rules also choose the form of the mask
+        (an email form, a card that still passes Luhn) and make it a
+        subject for `remove --subject`. Default masking gives neither. So
+        these rules stay also where default masking masks the value.
+      - Second path, a leak. An operation name is kept as code, but it is
+        a route template only when a route matched. A request that no
+        route took (a 404, a middleware that answers before routing, an
+        Axum fallback) is named by its raw path. An Express or Fastify
+        crash capture whose request never ended is named by its request
+        line, with the query. Default masking masks that path in the input
+        but not in the name, and the error identity copies the name into
+        `route`. CLI output masks only shapes there.
+      - Second path. The journal and a sealed crash object get the rules
+        but not default masking, for CPU (decision 244). They stay under
+        the journal seal, and a crash capture gets default masking when it
+        is built. So a capture is masked in two steps.
+      - Kept by decision. App log lines get the rules but not default
+        masking, so that a log stays readable (decision 257). The README
+        says so.
+      - Second path, no leak. CLI output masks only emails, phone numbers,
+        SSNs, and cards (decision 241). It shows values that a capture
+        masked already, and replay values that the app made from them.
+      - Kept by decision. An error text keeps its words, and only values
+        masked elsewhere are replaced in it (decisions 244 and 270).
+      - Second path, no leak. The "known safe" list of journal records is
+        in two places: the engine (`redacted_effect`: clock, random,
+        timer, and spawn calls) and the TypeScript SDK (`howToWrite`: the
+        same kinds, and an end with no error).
     - **Rule 3: a capture is a slice of the journal.** The simplest
       version: one stream of records for each process (begin, input,
-      pending, effect, end). Each capture (at the end of an operation, at
-      a crash, from a sealed crash object, at memory pressure, for a
-      failure that was not sampled) is the startup, the ring, and the
-      target of that stream, as one reader applies it. Deviations:
-      - Three builders apply the stream: the Rust `State` in `buffer.rs`,
-        the TypeScript `buffer.ts`, and the journal reader
+      start, end, operation end). Each capture (at the end of an
+      operation, at a crash, from a sealed crash object, at memory
+      pressure, for a failure that was not sampled) is the startup, the
+      ring, and the target of that stream, as one reader applies it.
+      Deviations:
+      - Second path. Three builders apply the stream: the Rust `State` in
+        `buffer.rs`, the TypeScript `buffer.ts`, and the journal reader
         (`Recovered::apply`). A live capture comes from the first two, and
         a crash or pressure capture from the third. A fourth walker
         (`sealed_crash::Walk`) picks the records of a sealed crash object,
         with its own copy of the ring limits and of `push_late`. Decision
         255 (trial 21) was a difference between these builders.
-      - In a capture but not in the journal: the `at_us` of each effect,
-        and the response headers and body of each prefix operation (the
-        end record holds only the status and the error). So a crash
-        capture has no call times, and seeded replay of its operations
-        that overlap keeps no recorded order (`Turns::of`).
-      - In the journal but not in a capture: the TypeScript SDK writes an
-        effect for a cleared timer and for a pool wait that failed only to
-        the journal. A crash capture holds them, and a live capture of the
-        same operations does not.
-      - An effect after the end of its operation: the TypeScript SDK keeps
-        it, and the Rust SDK drops it, in its buffer and in its journal.
-        Each SDK agrees with its own journal.
-      - A crash during startup gives no capture, and the startup is never a
-        target (known limit).
+      - Model gap. In a capture but not in the journal: the `at_us` of
+        each effect, and the response headers and body of each prefix
+        operation (the end record holds only the status and the error).
+        So a crash capture has no call times, and seeded replay of its
+        operations that overlap keeps no recorded order (`Turns::of`).
+      - Model gap. In the journal but not in a capture: the TypeScript SDK
+        writes an effect for a cleared timer and for a pool wait that
+        failed only to the journal. A crash capture holds them, and a live
+        capture of the same operations does not. The journal has no record
+        for "this call ended with no effect".
+      - Second path. An effect after the end of its operation: the
+        TypeScript SDK keeps it, and the Rust SDK drops it, in its buffer
+        and in its journal. Each SDK agrees with its own journal.
+      - Known limit. A crash during startup gives no capture, and the
+        startup is never a target.
     - **Rule 4: each verdict is a fixed function of the replay result.**
       The simplest version: one function of the capture, the replay end,
       and the proof record of decision 259 (a replay of the same input
       gave `still_fails`, with these ended prefix operations). Callers
       only read and write the record. Deviations:
-      - `compare` turns a `fixed` after ended prefix operations into
-        `diverged`. Then `proof::after_prefix` compares the inner end again
-        and turns it back into `fixed` when a proof matches. One verdict is
-        made in two crates, in two steps.
-      - `proof::proven` turns an unproven `fixed` into `incomplete`. Each
-        caller (`fix`, `keep`, `check`, and a port) passes its own `kept`
-        flag. `fix` and `keep` read the proof again for
-        `--expect-failure`.
-      - The crash ends of rule 1 make up an `Exited` end with the recorded
-        kind, so that `crash_verdict` gives `still_fails`.
-      - `check::decide` replaces the verdict with `unsupported` when strict
-        replay stops at a call with no seed part.
-      - Seeded replay of a capture with overlap passes only when each of
-        its 20 runs passes. A rule over runs, documented. It stays.
-      - The expected failure (decision 269) is in `compare`
-        (`pinned_failure`), with no flag in the record. One function, as
-        the rule asks.
+      - Second path. `compare` turns a `fixed` after ended prefix
+        operations into `diverged`. Then `proof::after_prefix` compares
+        the inner end again and turns it back into `fixed` when a proof
+        matches. One verdict is made in two crates, in two steps.
+      - Second path. `proof::proven` turns an unproven `fixed` into
+        `incomplete`. Each caller (`fix`, `keep`, `check`, and a port)
+        passes its own `kept` flag. `fix` and `keep` read the proof again
+        for `--expect-failure`.
+      - Second path, from the rule 1 gap. The crash ends of rule 1 make up
+        an `Exited` end with the recorded kind, so that `crash_verdict`
+        gives `still_fails`.
+      - Second path. `check::decide` replaces the verdict with
+        `unsupported` when strict replay stops at a call with no seed part.
+      - No deviation. Seeded replay of a capture with overlap passes only
+        when each of its 20 runs passes. A rule over runs, documented.
+      - No deviation. The expected failure (decision 269) is in `compare`
+        (`pinned_failure`), with no flag in the record.
     - **Blockers of trials 16 to 26.** Each blocker in the "Blockers"
       section of each report, with the rule that it broke. Trial 20 names
       two failures in one blocker, so they are 20a and 20b.
@@ -7817,10 +7844,12 @@ for each.
       deviation here.
     - **What follows.** Rules 1 and 2 have six blockers each, so their
       model is wrong, and the next decisions fix the model, not a case.
-      Rule 3 has one blocker, but its second builders are real second
-      paths. Rule 4 has two blockers, and its two step verdict is a real
-      second path. Each fix has its own decision from 277, with the
-      `design.md` change in the same commit. A change of the record format
-      (one end for each effect), the journal without default masking, and
-      app logs that keep their words need the owner, so they are reported,
-      not changed.
+      Rule 3 has one blocker, but its two model gaps and its second
+      builders are real. Rule 4 has two blockers, and its two step verdict
+      is a real second path. The owner decided the order (after this
+      review was first written): the name leak of rule 2, then one start
+      and one end for each call in the capture format (rule 1), then the
+      journal of rule 3, then one verdict step (rule 4), then a measure of
+      default masking at journal write. App logs keep decision 257. Each
+      fix has its own decision from 277, with the `design.md` change in
+      the same commit.
