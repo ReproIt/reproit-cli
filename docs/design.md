@@ -2409,6 +2409,20 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 
 ## Backlog
 
+- Round 2 of release loop v2 (decision 316), concerns with no work yet:
+  - `remove --subject` finds no capture for an email that is only in a
+    query parameter (trial 43) or only in a dynamic URL path (trial 44).
+    Two trials raised it, and it is a privacy concern for deletion on
+    request.
+  - `/health` stays `capturing: true` while the sink is down and captures
+    wait in the spool, so it shows no delivery backlog (trials 42, 44).
+  - `init` with an `s3://` sink checks AWS first. A MinIO team must add
+    `endpoint` by hand, and the README does not make it obvious (trials
+    42, 44).
+  - Record mode lowered write throughput by 35% to 38% at 12 to 16
+    concurrent clients in the Node.js trials (42, 44). The Axum trial saw
+    no latency change at concurrency 8 (43).
+  - A seeded MongoDB fix needed an answer in both planted bugs (trial 44).
 - Round 1 of release loop v2 (decision 312), concerns with no work yet:
   - `reproit init` compiles a new temporary Rust project from nothing on
     each run, so a Rust team that runs it again after a fix waits for a

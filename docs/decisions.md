@@ -9339,3 +9339,23 @@ for each.
       in a process that would choose 256 MiB.
     - Starting the app with `node -e` and a dynamic import changes
       nothing: the repeat used that command.
+
+316. **Release loop v2, round 2 trials.** Build `7acfe02`, version
+    `0.1.0-dev.20261208143624`. Trials 06:51 to 07:43 (Pacific time,
+    2026-12-08).
+    - **Trial 42, Fastify, Postgres, Redis.** Reject, `BLOCKERS: 1`. A
+      fixed aggregate query (`count(*)` over rows the capture never held)
+      gave `incomplete (seeded)` and could not be answered, so the fix
+      could not be kept (decision 314).
+    - **Trial 43, Axum, sqlx, MySQL, Redis.** Adopt with conditions,
+      `BLOCKERS: 0`. Five kept checks passed after a key rotation. A lock
+      wait with SIGKILL and an OOM kill each gave a crash capture that was
+      fixed and kept.
+    - **Trial 44, Express, MongoDB, Redis.** Reject, `BLOCKERS: 1`. Three
+      OOM kills with a request in flight gave no crash capture (decision
+      315).
+    - Round 3, the last round, fixes these two blockers. The fix of
+      trial 42 started at 07:37, before trials 43 and 44 ended, and the
+      fix phase box runs from 07:44, when the last report was read.
+    - The round 3 fix phase ended at 08:03 with both fixes merged.
+      Nothing rolled over.
