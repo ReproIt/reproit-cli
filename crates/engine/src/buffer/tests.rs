@@ -487,6 +487,11 @@ fn a_clean_end_deletes_the_journal_only_when_nothing_is_left() {
     };
     let finish = |open: bool, spooled: bool, keep: bool| {
         let dir = tempfile::tempdir().unwrap();
+        if spooled {
+            // A store that is a file: the spool retry cannot deliver the
+            // capture before the end, so it stays in the spool.
+            std::fs::write(dir.path().join("sink"), b"").unwrap();
+        }
         let recorder = journaled(dir.path(), Store::Local(dir.path().join("sink")));
         recorder.begin(id("h1"), "GET /x".into(), None, Input::Task {});
         if !open {
