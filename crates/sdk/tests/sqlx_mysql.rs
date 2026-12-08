@@ -51,8 +51,10 @@ const MIGRATION: &str = "
     CREATE TABLE IF NOT EXISTS products (sku VARCHAR(20) PRIMARY KEY,
         price DECIMAL(10, 2) NOT NULL, stock INT NOT NULL);
     INSERT IGNORE INTO products VALUES ('MUG-1', 12.50, 3);
+    CREATE TABLE IF NOT EXISTS places (id INT PRIMARY KEY, name VARCHAR(20) NOT NULL);
+    INSERT IGNORE INTO places VALUES (1, 'Ann Lee');
     CREATE TABLE IF NOT EXISTS users (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-        email VARCHAR(80) NOT NULL UNIQUE, created DATETIME(6) NOT NULL);
+        email VARCHAR(40) NOT NULL UNIQUE, created DATETIME(6) NOT NULL);
     CREATE TABLE IF NOT EXISTS kinds (id BIGINT UNSIGNED PRIMARY KEY, tiny TINYINT,
         flag BOOLEAN, small SMALLINT, medium MEDIUMINT, num INT, big BIGINT, ratio FLOAT,
         share DOUBLE, price DECIMAL(10, 2), name VARCHAR(20), note TEXT,
@@ -169,6 +171,7 @@ fn app() {
         raw_sql(MIGRATION).execute(&pool).await.unwrap();
         let router = Router::new()
             .route("/kinds", get(get_kinds))
+            .route("/place", get(get_place))
             .route("/signup", get(get_signup))
             .route("/orders/{sku}", get(get_order))
             .with_state(pool)
@@ -180,6 +183,12 @@ fn app() {
 }
 
 type State = axum::extract::State<MySqlPool>;
+
+/// A name in a `VARCHAR(20)`, whose mask is longer (decision 296).
+async fn get_place(state: State) -> Answer {
+    let read = query_as::<_, (String,)>("SELECT name FROM places WHERE id = ?").bind(1);
+    answer(read.fetch_one(&state.0).await.map(|(name,)| name))
+}
 
 async fn get_kinds(state: State) -> Answer {
     answer(kinds(&state.0).await)
@@ -441,10 +450,16 @@ fn a_mysql_bug_replays_is_fixed_kept_and_checked() {
     }
     cli();
     let mysql = Mysql::start();
-    // The signup comes first: a seeded replay of it then seeds no `kinds`
-    // row, whose masked name is longer than its VARCHAR(20).
+    // A seeded replay of the signup seeds the place, whose masked name is
+    // longer than its VARCHAR(20), and inserts a masked email that is longer
+    // than its VARCHAR(40) (decision 296).
     let signup = "/signup?email=ann%40example.com";
-    let gets = [(signup, 200), ("/kinds", 200), ("/orders/MUG-1", 500)];
+    let gets = [
+        ("/place", 200),
+        (signup, 200),
+        ("/kinds", 200),
+        ("/orders/MUG-1", 500),
+    ];
     let (project, captures) = record(mysql.port, &gets);
     let dir = project.path();
     check_recorded(&captures);

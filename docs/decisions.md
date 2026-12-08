@@ -8023,3 +8023,54 @@ for each.
       A value such as `513.65µs` is not a short token, so it gets a mask.
     - **Size** (`node scripts/size.mjs`): core 22,920 to 22,977 lines
       (+57). No cut in `redact/log.rs` kept its behavior and its cost.
+296. **The seeded database lifts the length limits of text columns.** A
+    mask is longer than most values: `redacted-` and 32 hex characters, or
+    58 characters for an email. Seeded replay seeds masks and gives the app
+    masked inputs. So a `VARCHAR(20)` name failed: the seed stopped with
+    "Data too long for column", and the app's own insert of a masked input
+    failed too. A capture that succeeded in production replayed as a false
+    `different_failure` or `diverged`.
+    - **The rule.** The seeded database is a replay sandbox, so after the
+      migration and the app's startup the seed widens each length-limited
+      text column before it writes the rows. The schema query gives each
+      column its `widen` clause, and the seed writes one `ALTER TABLE` for
+      each table. Masks keep their length: a shorter mask costs privacy.
+    - **Postgres.** `varchar(n)` becomes `varchar` and `char(n)` becomes
+      `bpchar`, the same types with no limit. The type OIDs stay, and
+      `bpchar` still ignores trailing spaces. Indexes and constraints stay.
+      A column that a view, a rule, a policy, a trigger, or a
+      generated column uses is not widened, because `ALTER COLUMN TYPE`
+      refuses it. Neither is a column of a partition or child table (its
+      parent widens it) or of a typed table.
+    - **MySQL.** `VARCHAR(n)` and `CHAR(n)` with `n` under 128 become 128
+      characters with the same charset, collation, `NULL`, default, and
+      comment. 128 holds the mask of a whole value, also an email (58) or a
+      URL with a scheme of up to 75 characters. A `utf8mb4` column of 128
+      characters is 512 bytes, so an index of up to six widened columns
+      stays under the 3,072-byte limit, and no `TEXT` type is needed. The
+      seed widens before its transaction, because `ALTER TABLE` commits.
+      A column with an `EXTRA` attribute is not widened.
+    - **Result width.** `mysql2` and `sqlx` record the width of each
+      column (`columnLength`, `max_length`). A read whose result differs
+      only there still gives its recorded result (decision 186).
+    - **The limit.** A production write that failed because a value was too
+      long now succeeds when it runs live. The capture holds the error of
+      that write (SQLSTATE 22001, as `code` or `sqlState`). A live call at
+      the place of such a recorded write makes the replay `incomplete`, so
+      it never gives `fixed`. A fix that changes the value makes a new
+      call, which runs live as before. "Known limits" lists the columns
+      that stay limited.
+    - **Tests.** The engine tests check the widening statements, the
+      width-free result, and the recorded too-long write. The TypeScript
+      signup fixture now has `name varchar(20)` and `email varchar(40)`,
+      and the MySQL SDK test has `email VARCHAR(40) UNIQUE` and seeds a
+      masked `places.name VARCHAR(20)`. On the old code the Postgres test
+      gave `different_failure (seeded): value too long for type character
+      varying(20)`, and the MySQL test failed with "Data too long for
+      column 'name'". On the new code both pass, and the reads by the
+      unique email still bind its key (decision 293).
+    - **Other defects found.** A masked value of a MySQL `SET` column
+      (`kinds.tags`) fails the seed with "Data truncated", because a mask
+      is not a member of the set. In the MySQL SDK test, a read of a table
+      named `people` goes to seeded replay where strict replay should serve
+      it. Both stay open.

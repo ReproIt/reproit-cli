@@ -882,3 +882,57 @@ fn a_system_with_no_seed_part_seeds_nothing() {
     assert!(!plan.sql.contains("INSERT"), "{}", plan.sql);
     assert_eq!(plan.incomplete, None);
 }
+
+/// Decision 296: a mask is longer than its value, so the seed lifts the length
+/// limit of each `VARCHAR(n)` and `CHAR(n)` column that the schema names,
+/// before it writes the rows.
+#[test]
+fn the_seed_widens_length_limited_columns_first() {
+    let column = |name: &str, widen: Option<&str>| {
+        json!({"name": name, "type": "character varying(20)", "not_null": false,
+               "has_default": false, "generated": false, "enum_first": null, "widen": widen})
+    };
+    let schema = Schema::parse(
+        &json!([{"name": "app.people", "columns": [
+            column("id", None), column("name", Some(r#"ALTER COLUMN "name" TYPE varchar"#))],
+            "primary_key": ["id"], "unique_keys": null, "sequences": null}])
+        .to_string(),
+    )
+    .unwrap();
+    let plan = Recorded::of(&capture(vec![])).plan(&schema);
+    let widen = "ALTER TABLE \"app\".\"people\" ALTER COLUMN \"name\" TYPE varchar;\n";
+    assert!(
+        plan.sql.starts_with(&format!(
+            "BEGIN;\nSET LOCAL session_replication_role = replica;\n{widen}"
+        )),
+        "{}",
+        plan.sql
+    );
+}
+
+/// Decision 296: a write that failed in the capture because a value was too
+/// long for its column would succeed in the widened seeded database, so a
+/// live call at its place makes the replay incomplete, never `fixed`.
+#[test]
+fn a_recorded_write_that_was_too_long_is_not_replayed_live() {
+    let (call, _) = query(
+        "INSERT INTO users (name) VALUES ($1)",
+        json!(["x"]),
+        Value::Null,
+    );
+    let error = json!({"error": {"code": "22001", "message": "value too long"}});
+    let plan = Recorded::of(&capture(vec![(call.clone(), error)])).plan(&schema());
+    let live = |operation: &str| SeededCall {
+        operation_id: OperationId::try_from(operation.to_owned()).unwrap(),
+        seq: 0,
+        call: call.clone(),
+        result: json!({"ok": {"rows": [], "rowCount": 1}}),
+    };
+    let stop = plan.incomplete(&schema(), &[live("h1")]).unwrap();
+    assert!(
+        stop.reason.contains("too long for its column"),
+        "{}",
+        stop.reason
+    );
+    assert_eq!(plan.incomplete(&schema(), &[live("h2")]), None);
+}

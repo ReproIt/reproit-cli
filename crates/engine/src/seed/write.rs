@@ -40,6 +40,7 @@ impl Recorded {
             return mysql::with_script(plan, schema, &self.created);
         }
         plan.sql = String::from("BEGIN;\nSET LOCAL session_replication_role = replica;\n");
+        plan.sql += &super::schema::widened(schema, table_ident);
         for (table, rows) in &plan.seeded {
             let (definition, target) = (&schema.tables[table], table_ident(table));
             for columns in rows.values() {

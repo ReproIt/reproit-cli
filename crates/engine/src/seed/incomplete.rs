@@ -21,6 +21,11 @@ impl Plan {
         let mut places = reach::Places::default();
         let mut database = (calls.iter()).filter(|c| sql_of(&c.call, self.system).is_some());
         let call = |c: &SeededCall| {
+            if self.results.was_too_long(c) {
+                let reason = "the capture recorded a value too long for its column here, and \
+                              seeded replay widens such columns so that masks fit";
+                return Some(Divergence::text(format!("{}: {reason}", c.call.summary())));
+            }
             let nth = places.next(c);
             let same = self.results.same_as_recorded(c, nth);
             (!same).then(|| self.call_incomplete(schema, c)).flatten()

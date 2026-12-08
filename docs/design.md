@@ -1462,6 +1462,14 @@ temporary database that holds the recorded state.
 - **Schema:** the app's migrations run at startup, or `[seeded] migrate`
   runs once into a template database. A missing table names
   `[seeded] migrate` in the error.
+- **Widened columns:** a mask is longer than most values, so before the
+  rows the seed lifts each length limit of a text column (decision 296).
+  Postgres `varchar(n)` becomes `varchar`, and `char(n)` becomes `bpchar`,
+  so the type and its comparisons stay. MySQL `VARCHAR(n)` and `CHAR(n)`
+  under 128 become 128 characters, with the same charset, collation,
+  `NULL`, default, and comment. Keys, unique constraints, and indexes stay.
+  A read whose MySQL result differs only in the column width gives its
+  recorded result.
 - **MySQL:** a capture seeds one SQL system: the system of the first
   Postgres or MySQL call of the target, else of the capture. Calls of the
   other SQL system come from the recording. The app reaches the MySQL
@@ -2005,6 +2013,19 @@ All limits are explicit and tested at the boundary.
   is strong evidence, not proof.
 - Only `column = $n` in a one-table `SELECT`, `UPDATE`, or `DELETE` binds a
   key. Casts, functions, `IN`, `ANY`, and `OR` bind nothing.
+- Seeded columns have no production length limit (decision 296). A live
+  write of a value that is too long for production succeeds. A recorded
+  write that failed with a value too long (SQLSTATE 22001) makes the replay
+  `incomplete` when it runs again, never `fixed`. Postgres does not widen a
+  column that a view, a rule, a policy, a trigger, or a generated column
+  uses, a column of a partition or child table (its parent widens it), or a
+  column of a typed table. MySQL does not widen a column with an `EXTRA`
+  attribute, such as an expression default or `ON UPDATE`. A mask can still
+  be too long for these columns. A MySQL index of more than six widened
+  `utf8mb4` columns is too long. A text with masks inside it can be longer
+  than 128 characters. In Postgres, a statement that the app prepared at
+  startup and that returns a widened column fails, because its result type
+  changed.
 - MongoDB: `_id` and the fields of a unique index bind a key. A partial or
   sparse index, `$or`, and a lookup that a recorded read found empty bind
   nothing. A unique read that found nothing is not proven. A server

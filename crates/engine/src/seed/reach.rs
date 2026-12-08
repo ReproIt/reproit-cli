@@ -18,19 +18,32 @@ use crate::serve::SeededCall;
 use crate::turns::state_of;
 
 /// The recorded result of each `SELECT`, by operation and call key, in the
-/// order of its effects. An answered read is not a recording.
+/// order of its effects. An answered read is not a recording. Then each call
+/// that failed with a value too long for its column (SQLSTATE 22001).
 #[derive(Clone, Debug, Default)]
-pub(super) struct Results(BTreeMap<(String, String), Vec<Value>>);
+pub(super) struct Results(
+    BTreeMap<(String, String), Vec<Value>>,
+    BTreeSet<(String, String)>,
+);
 
 impl Results {
     pub fn of(capture: &Capture, system: System) -> Results {
         let mut results = Results::default();
         for operation in capture.operations() {
             let selects = operation.effects.iter();
+            for effect in operation
+                .effects
+                .iter()
+                .filter(|e| too_long(&e.result["error"]))
+            {
+                results
+                    .1
+                    .insert((operation.id.to_string(), effect.call.key()));
+            }
             for effect in selects.filter(|e| is_select(e, system) == Some(true) && !e.answered) {
                 let key = (operation.id.to_string(), effect.call.key());
                 let list = results.0.entry(key).or_default();
-                list.push(state_of(&effect.result));
+                list.push(widthless(state_of(&effect.result)));
             }
         }
         results
@@ -41,8 +54,40 @@ impl Results {
     pub fn same_as_recorded(&self, live: &SeededCall, nth: usize) -> bool {
         let key = (live.operation_id.to_string(), live.call.key());
         let recorded = self.0.get(&key).and_then(|list| list.get(nth));
-        recorded.is_some_and(|recorded| *recorded == state_of(&live.result))
+        recorded.is_some_and(|recorded| *recorded == widthless(state_of(&live.result)))
     }
+}
+
+impl Results {
+    /// True when the call at the place of `live` failed in the capture with a
+    /// value too long for its column. The seeded database widens columns, so
+    /// it cannot give that error again (decision 296).
+    pub fn was_too_long(&self, live: &SeededCall) -> bool {
+        self.1
+            .contains(&(live.operation_id.to_string(), live.call.key()))
+    }
+}
+
+/// `pg` and `sqlx` give the SQLSTATE as `code`, and `mysql2` as `sqlState`.
+fn too_long(error: &Value) -> bool {
+    [&error["code"], &error["sqlState"]].contains(&&Value::from("22001"))
+}
+
+/// A result without the width of each MySQL column, which seeded replay
+/// widens so that a mask fits (decision 296).
+fn widthless(mut result: Value) -> Value {
+    let fields = result
+        .pointer_mut("/ok/fields")
+        .and_then(Value::as_array_mut);
+    for field in fields
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object_mut)
+    {
+        field.remove("max_length");
+        field.remove("columnLength");
+    }
+    result
 }
 
 /// Counts the database calls of each operation by call key, so each live

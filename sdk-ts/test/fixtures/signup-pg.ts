@@ -2,7 +2,8 @@
 // /signup/plain insert a customer and read it back. The planted bug: the read asks for
 // the next id, so it misses and the request fails. `fixed` in the working
 // directory reads by email. `signup_unique` has a UNIQUE email, and
-// `signup_plain` has a plain email column.
+// `signup_plain` has a plain email column. Each mask is longer than its
+// column allows (decision 296).
 import "../../src/register.ts";
 import * as reproit from "../../src/index.ts";
 import express from "express";
@@ -11,7 +12,7 @@ import pg from "pg";
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
 for (const [table, unique] of [["signup_unique", " UNIQUE"], ["signup_plain", ""]]) {
-  await pool.query(`CREATE TABLE IF NOT EXISTS ${table} (id bigserial PRIMARY KEY, name text NOT NULL, email text NOT NULL${unique})`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS ${table} (id bigserial PRIMARY KEY, name varchar(20) NOT NULL, email varchar(40) NOT NULL${unique})`);
 }
 
 const app = express();
