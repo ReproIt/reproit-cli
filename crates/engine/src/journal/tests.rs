@@ -665,12 +665,12 @@ fn a_call_with_no_result_at_the_crash_is_pending() {
     let captures = crash_captures(recovered, CrashSource::Crashed, None, None, &recorder);
     let effects = &captures[0].target.effects;
     assert_eq!(effects.len(), 3, "{effects:?}");
-    assert_eq!(effects[1].pending_ms, None);
+    assert_eq!(effects[1].waited_ms(), None);
     assert_eq!(
-        (&effects[2].call, &effects[2].result),
+        (&effects[2].call, effects[2].result()),
         (&query, &Value::Null)
     );
-    let waited = effects[2].pending_ms.unwrap();
+    let waited = effects[2].waited_ms().unwrap();
     assert!((2_000..2_500).contains(&waited), "{waited}");
     assert_eq!(captures[0].pending_wait_ms(), Some(waited));
     assert!(incomplete(&captures[0]).is_none());
@@ -713,9 +713,12 @@ fn only_a_call_in_flight_at_the_tick_gets_a_pending_record() {
     let captures = crash_captures(recovered, CrashSource::Crashed, None, None, &recorder);
     let effects = &captures[0].target.effects;
     assert_eq!(effects.len(), 2, "{effects:?}");
-    assert_eq!((&effects[0].call, effects[0].pending_ms), (&query(1), None));
+    assert_eq!(
+        (&effects[0].call, effects[0].waited_ms()),
+        (&query(1), None)
+    );
     assert_eq!(effects[1].call, query(2));
-    assert!(effects[1].pending_ms.is_some());
+    assert!(effects[1].waited_ms().is_some());
     recorder.settled(slow);
     assert!(recorder.in_flight.lock().unwrap().is_empty());
 }
@@ -745,7 +748,7 @@ fn an_effect_after_the_end_record_stays_in_its_operation() {
     let results = |op: &Operation| {
         op.effects
             .iter()
-            .map(|e| e.result.clone())
+            .map(|e| e.result().clone())
             .collect::<Vec<_>>()
     };
     assert_eq!(results(h0), [json!({"ok": 7})]);

@@ -237,7 +237,7 @@ pub fn fill(
     let operation = operation.ok_or_else(missing)?;
     let seq = u32::try_from(operation.effects.len()).map_err(|e| refused(e.to_string()))?;
     let mut effect = Effect::new(seq, stop.call.clone(), result);
-    effect.answered = true;
+    effect = effect.into_answer();
     operation.effects.push(effect);
     answer.used = true;
     Ok(true)
@@ -291,7 +291,7 @@ pub fn recorded_in(capture: &Capture, at: Option<&OperationId>, key: &str) -> Op
 pub fn answered(capture: &Capture) -> Vec<String> {
     let effects = capture.operations().flat_map(|op| &op.effects);
     let masked = |e: &Effect| crate::commands::masked(&label(&e.call));
-    effects.filter(|e| e.answered).map(masked).collect()
+    effects.filter(|e| e.is_answer()).map(masked).collect()
 }
 
 fn label(call: &Call) -> String {
@@ -353,7 +353,7 @@ mod tests {
                 "input": {}, "effects": effects, "outcome": outcome})
         };
         let target = operation("h1", "task", json!([env]));
-        let capture = serde_json::from_value(json!({"format": 1, "id": "f-1", "label": "failure",
+        let capture = serde_json::from_value(json!({"format": 2, "id": "f-1", "label": "failure",
             "revision": "abcdef0", "runtime": "test", "sdk_version": "0", "request_id": null,
             "captured_at_ms": 0, "replayability": {"state": "complete"},
             "startup": operation("startup", "startup", json!([])), "prefix": [],
@@ -395,7 +395,7 @@ mod tests {
         assert!(fill(&mut capture, &stop, &mut read).unwrap());
         let added = capture.target.effects.last().unwrap();
         assert_eq!(
-            (added.seq, added.answered, &added.call_key),
+            (added.seq, added.is_answer(), &added.call_key),
             (1, true, &key)
         );
         assert!(reproit_record::encode_capture(&capture).is_ok());
@@ -544,7 +544,7 @@ mod tests {
         let flags = answers(dir.path(), &[(&key, paid)]);
         let mut first = read(&flags, &capture).unwrap();
         assert!(fill(&mut capture, &stop, &mut first).unwrap());
-        assert!(capture.target.effects.last().unwrap().answered);
+        assert!(capture.target.effects.last().unwrap().is_answer());
         // The target now holds the call: a second answer would replace it.
         let mut again = read(&flags, &capture).unwrap();
         let refused = fill(&mut capture, &stop, &mut again)

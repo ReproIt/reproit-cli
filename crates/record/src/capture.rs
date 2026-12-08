@@ -6,6 +6,7 @@ use std::iter::once;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::effect::Effect;
 use crate::limits::ID_CHARS;
 use crate::operation::Operation;
 use crate::outcome::Outcome;
@@ -30,12 +31,11 @@ checked_string!(
     "invalid revision {:?}: expected a lowercase git SHA"
 );
 
-/// The capture format that this build writes and the newest that it reads. A
-/// build reads every format up to its own, so old captures and kept checks
-/// stay readable (design "Record format").
-pub const FORMAT: u32 = 1;
+/// The capture format that this build writes and reads. Format 2 stores a call
+/// as a start and an end (decision 279), and no build reads format 1.
+pub const FORMAT: u32 = 2;
 
-/// A capture format version from 1 to [`FORMAT`].
+/// The capture format version [`FORMAT`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u32")]
 pub struct Format(u32);
@@ -48,8 +48,8 @@ impl TryFrom<u32> for Format {
     type Error = String;
 
     fn try_from(value: u32) -> Result<Self, Self::Error> {
-        if !(1..=FORMAT).contains(&value) {
-            return Err(format!("format {value} is not between 1 and {FORMAT}"));
+        if value != FORMAT {
+            return Err(format!("format {value} is not {FORMAT}"));
         }
         Ok(Format(value))
     }
@@ -59,7 +59,7 @@ impl TryFrom<u32> for Format {
 /// the record, for example `capture f-1`.
 pub fn newer_format(subject: &str, found: u64) -> String {
     format!(
-        "{subject} has format {found}, but this reproit reads format {FORMAT} and older. \
+        "{subject} has format {found}, but this reproit reads format {FORMAT}. \
          Upgrade the reproit CLI."
     )
 }
@@ -196,7 +196,7 @@ impl Capture {
     /// The longest time that a call of the target had waited for its result
     /// when the process crashed. Replay ends as the crash after it (decision 240).
     pub fn pending_wait_ms(&self) -> Option<u64> {
-        (self.target.effects.iter().filter_map(|e| e.pending_ms)).max()
+        (self.target.effects.iter().filter_map(Effect::waited_ms)).max()
     }
 }
 

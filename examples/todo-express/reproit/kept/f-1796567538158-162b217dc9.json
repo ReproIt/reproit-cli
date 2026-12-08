@@ -36,7 +36,7 @@
     ],
     "status": 500
   },
-  "format": 1,
+  "format": 2,
   "id": "f-1796567538158-162b217dc9",
   "label": "failure",
   "mask_key": "08d17f92242f3b3d",
@@ -50,6 +50,7 @@
             "source": "wall"
           },
           "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+          "end": "result",
           "kind": "clock",
           "result": {
             "ok": 1796567537968
@@ -64,6 +65,7 @@
             "op": "jwt_verify"
           },
           "call_key": "sha256:192464f4b2d5acd272da5e027e715ff3bb9fc6f15d45e852d39db6ac8fe7f942",
+          "end": "result",
           "kind": "crypto",
           "result": {
             "ok": {
@@ -85,6 +87,7 @@
             "command": "GET"
           },
           "call_key": "sha256:5c75401a18b4b5d55547e1e6653b82be75da53712c8415f039200675b2496a70",
+          "end": "result",
           "kind": "cache",
           "result": {
             "ok": "1"
@@ -101,6 +104,7 @@
             "sql": "SELECT 1 FROM todos WHERE id = $2 AND user_id = $1"
           },
           "call_key": "sha256:f6a14084f68938f0ec9ba3f70bb659dfeda311384ad4f429e0c8830b9ba20d9a",
+          "end": "result",
           "kind": "database",
           "result": {
             "ok": {
@@ -136,6 +140,7 @@
             "bytes": 16
           },
           "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
+          "end": "result",
           "kind": "random",
           "result": {
             "ok": "3cbc0d9c7bd90049e5143e693a8eee47"
@@ -148,6 +153,7 @@
             "name": "AWS_PROFILE"
           },
           "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -160,6 +166,7 @@
             "name": "AWS_SHARED_CREDENTIALS_FILE"
           },
           "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -172,6 +179,7 @@
             "name": "HOME"
           },
           "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+          "end": "result",
           "kind": "env",
           "result": {
             "ok": {
@@ -186,6 +194,7 @@
             "name": "USERPROFILE"
           },
           "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -198,6 +207,7 @@
             "name": "HOMEPATH"
           },
           "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -210,6 +220,7 @@
             "name": "HOMEDRIVE"
           },
           "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -222,6 +233,7 @@
             "name": "AWS_CONFIG_FILE"
           },
           "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -234,6 +246,7 @@
             "name": "HOME"
           },
           "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+          "end": "result",
           "kind": "env",
           "result": {
             "ok": {
@@ -248,6 +261,7 @@
             "name": "USERPROFILE"
           },
           "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -260,6 +274,7 @@
             "name": "HOMEPATH"
           },
           "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -272,6 +287,7 @@
             "name": "HOMEDRIVE"
           },
           "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -284,6 +300,7 @@
             "name": "HOME"
           },
           "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+          "end": "result",
           "kind": "env",
           "result": {
             "ok": {
@@ -298,6 +315,7 @@
             "name": "USERPROFILE"
           },
           "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -310,6 +328,7 @@
             "name": "HOMEPATH"
           },
           "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -322,6 +341,7 @@
             "name": "HOMEDRIVE"
           },
           "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -334,6 +354,7 @@
             "name": "AWS_PROFILE"
           },
           "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -346,6 +367,7 @@
             "name": "AWS_SHARED_CREDENTIALS_FILE"
           },
           "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -358,6 +380,7 @@
             "name": "HOME"
           },
           "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+          "end": "result",
           "kind": "env",
           "result": {
             "ok": {
@@ -372,6 +395,7 @@
             "name": "USERPROFILE"
           },
           "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -384,6 +408,7 @@
             "name": "HOMEPATH"
           },
           "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -396,6 +421,7 @@
             "name": "HOMEDRIVE"
           },
           "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -408,6 +434,7 @@
             "name": "AWS_CONFIG_FILE"
           },
           "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -420,6 +447,7 @@
             "name": "HOME"
           },
           "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+          "end": "result",
           "kind": "env",
           "result": {
             "ok": {
@@ -434,6 +462,7 @@
             "name": "USERPROFILE"
           },
           "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -446,6 +475,7 @@
             "name": "HOMEPATH"
           },
           "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -458,6 +488,7 @@
             "name": "HOMEDRIVE"
           },
           "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -470,6 +501,7 @@
             "name": "HOME"
           },
           "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+          "end": "result",
           "kind": "env",
           "result": {
             "ok": {
@@ -484,6 +516,7 @@
             "name": "USERPROFILE"
           },
           "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -496,6 +529,7 @@
             "name": "HOMEPATH"
           },
           "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -508,6 +542,7 @@
             "name": "HOMEDRIVE"
           },
           "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -520,6 +555,7 @@
             "name": "AWS_EXECUTION_ENV"
           },
           "call_key": "sha256:a954c75a315200438de43bb2c5d0cb5a1a5278cb6d46e3504db9007684b39c1a",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -532,6 +568,7 @@
             "name": "AWS_LAMBDA_FUNCTION_NAME"
           },
           "call_key": "sha256:a7c610a7330e68ad6281b21e61b130e245311bfea35163f2fba83794832edbd8",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -544,6 +581,7 @@
             "name": "_X_AMZN_TRACE_ID"
           },
           "call_key": "sha256:5cbcee5872705c2f421d3033bc2e02429be9982611b0b8bed9c0dae38619681f",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -557,6 +595,7 @@
             "bytes": 16
           },
           "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
+          "end": "result",
           "kind": "random",
           "result": {
             "ok": "651dbbcd6123fadec09fbbaf30a10cc8"
@@ -569,6 +608,7 @@
             "source": "wall"
           },
           "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+          "end": "result",
           "kind": "clock",
           "result": {
             "ok": 1796567537974
@@ -581,6 +621,7 @@
             "source": "wall"
           },
           "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+          "end": "result",
           "kind": "clock",
           "result": {
             "ok": 1796567537974
@@ -648,6 +689,7 @@
             "url": "http://minio.reproit.localhost/attachments/todos/1/3cbc0d9c-7bd9-4049-a514-3e693a8eee47?x-id=PutObject"
           },
           "call_key": "sha256:0c5acdbe78d43ce1b1acb1b168f90881e51872af407765dbd6bbacec371790c0",
+          "end": "result",
           "kind": "http",
           "result": {
             "ok": {
@@ -727,6 +769,7 @@
             "source": "wall"
           },
           "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+          "end": "result",
           "kind": "clock",
           "result": {
             "ok": 1796567537979
@@ -745,6 +788,7 @@
             "sql": "INSERT INTO attachments (todo_id, object_key, content_type, size) VALUES ($1, $2, $3, $4) RETURNING id"
           },
           "call_key": "sha256:1363f633e0bda2b5b57b1429b356e3b5099b6767b3e6bea639153fb8729a99b2",
+          "end": "result",
           "kind": "database",
           "result": {
             "ok": {
@@ -855,6 +899,7 @@
             "source": "wall"
           },
           "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+          "end": "result",
           "kind": "clock",
           "result": {
             "ok": 1796567538009
@@ -869,6 +914,7 @@
             "op": "jwt_verify"
           },
           "call_key": "sha256:192464f4b2d5acd272da5e027e715ff3bb9fc6f15d45e852d39db6ac8fe7f942",
+          "end": "result",
           "kind": "crypto",
           "result": {
             "ok": {
@@ -890,6 +936,7 @@
             "command": "GET"
           },
           "call_key": "sha256:5c75401a18b4b5d55547e1e6653b82be75da53712c8415f039200675b2496a70",
+          "end": "result",
           "kind": "cache",
           "result": {
             "ok": "1"
@@ -907,6 +954,7 @@
             "sql": "SELECT a.id, a.object_key, a.content_type FROM attachments a JOIN todos t ON t.id = a.todo_id WHERE a.id = $3 AND a.todo_id = $2 AND t.user_id = $1"
           },
           "call_key": "sha256:824b059060c3deac80f01c8c08fe2a763b8fd732083296b569a03624ec59e458",
+          "end": "result",
           "kind": "database",
           "result": {
             "ok": {
@@ -961,6 +1009,7 @@
             "name": "AWS_EXECUTION_ENV"
           },
           "call_key": "sha256:a954c75a315200438de43bb2c5d0cb5a1a5278cb6d46e3504db9007684b39c1a",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -973,6 +1022,7 @@
             "name": "AWS_LAMBDA_FUNCTION_NAME"
           },
           "call_key": "sha256:a7c610a7330e68ad6281b21e61b130e245311bfea35163f2fba83794832edbd8",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -985,6 +1035,7 @@
             "name": "_X_AMZN_TRACE_ID"
           },
           "call_key": "sha256:5cbcee5872705c2f421d3033bc2e02429be9982611b0b8bed9c0dae38619681f",
+          "end": "result",
           "kind": "env",
           "result": {
             "error": "not_present"
@@ -998,6 +1049,7 @@
             "bytes": 16
           },
           "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
+          "end": "result",
           "kind": "random",
           "result": {
             "ok": "75c608e0248cb4e2b8fa583213ac21ac"
@@ -1010,6 +1062,7 @@
             "source": "wall"
           },
           "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+          "end": "result",
           "kind": "clock",
           "result": {
             "ok": 1796567538013
@@ -1022,6 +1075,7 @@
             "source": "wall"
           },
           "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+          "end": "result",
           "kind": "clock",
           "result": {
             "ok": 1796567538013
@@ -1034,6 +1088,7 @@
             "source": "wall"
           },
           "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+          "end": "result",
           "kind": "clock",
           "result": {
             "ok": 1796567538016
@@ -1088,6 +1143,7 @@
             "url": "http://minio.reproit.localhost/attachments/todos/1/3cbc0d9c-7bd9-4049-a514-3e693a8eee47?x-id=GetObject"
           },
           "call_key": "sha256:522ae89b4e18d53af0806e6792c513d5aa030d9d1d4c5764a42fd2178295bcb5",
+          "end": "result",
           "kind": "http",
           "result": {
             "ok": {
@@ -1248,6 +1304,7 @@
           "name": "NO_DEPRECATION"
         },
         "call_key": "sha256:f7799ee846e97cef20ca7ece3d666e063122d70276aaa40c84cba0287f81575f",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1260,6 +1317,7 @@
           "name": "TRACE_DEPRECATION"
         },
         "call_key": "sha256:8e05dda06e62a6d6c36e386b9589ab31680c9d8629cf5efb811ca399c9a3de38",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1272,6 +1330,7 @@
           "name": "NODE_V8_COVERAGE"
         },
         "call_key": "sha256:09364890da7415d577c19111ddc7b4dabb42a1eaa31eb307f99d1ef2cdcfd044",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1284,6 +1343,7 @@
           "name": "NODE_V8_COVERAGE"
         },
         "call_key": "sha256:09364890da7415d577c19111ddc7b4dabb42a1eaa31eb307f99d1ef2cdcfd044",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1296,6 +1356,7 @@
           "name": "NO_DEPRECATION"
         },
         "call_key": "sha256:f7799ee846e97cef20ca7ece3d666e063122d70276aaa40c84cba0287f81575f",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1308,6 +1369,7 @@
           "name": "TRACE_DEPRECATION"
         },
         "call_key": "sha256:8e05dda06e62a6d6c36e386b9589ab31680c9d8629cf5efb811ca399c9a3de38",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1320,6 +1382,7 @@
           "name": "AWS_LAMBDA_NODEJS_NO_GLOBAL_AWSLAMBDA"
         },
         "call_key": "sha256:784b468ce380e44319a049aef75ac382a4b94bf6af3de4f9e75bb7d4e406e074",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1332,6 +1395,7 @@
           "name": "AWS_LAMBDA_BENCHMARK_MODE"
         },
         "call_key": "sha256:3c7a8706e5b4067f2e2b817fdbccb91c6a34b1cea56cb2d9febf6acbb64e747b",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1344,6 +1408,7 @@
           "name": "PORT"
         },
         "call_key": "sha256:5f27180e314045bbe707b387ad8a246b4c1eb57a365893c01af0eb87e506d6bf",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -1358,6 +1423,7 @@
           "name": "EXAMPLE_CRASH_ROUTES"
         },
         "call_key": "sha256:80135da47d8a5997dcf763d65bda67d6c48c29cea554f49cf131cfb35abaab18",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1370,6 +1436,7 @@
           "name": "DATABASE_URL"
         },
         "call_key": "sha256:772f1a39ca4581e275880933e777f68acabb190655e77b3598854903a97c89fa",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -1385,6 +1452,7 @@
           "sql": "\nCREATE TABLE IF NOT EXISTS users (\n  id BIGSERIAL PRIMARY KEY,\n  email TEXT NOT NULL UNIQUE,\n  password_hash TEXT NOT NULL,\n  created_at TIMESTAMPTZ NOT NULL\n);\nCREATE TABLE IF NOT EXISTS todos (\n  id BIGSERIAL PRIMARY KEY,\n  user_id BIGINT NOT NULL REFERENCES users(id),\n  title TEXT NOT NULL,\n  done BOOLEAN NOT NULL DEFAULT FALSE,\n  archived BOOLEAN NOT NULL DEFAULT FALSE,\n  created_at TIMESTAMPTZ NOT NULL\n);\nCREATE TABLE IF NOT EXISTS attachments (\n  id BIGSERIAL PRIMARY KEY,\n  todo_id BIGINT NOT NULL REFERENCES todos(id),\n  object_key TEXT NOT NULL,\n  content_type TEXT,\n  size BIGINT NOT NULL\n);\nCREATE TABLE IF NOT EXISTS coupons (code TEXT PRIMARY KEY, discount INTEGER);\nINSERT INTO coupons (code, discount) VALUES ('SAVE10', 10), ('SAVE20', 20), ('LEGACY', NULL), ('SPRING', NULL) ON CONFLICT (code) DO NOTHING;\nCREATE TABLE IF NOT EXISTS items (\n  id BIGSERIAL PRIMARY KEY,\n  name TEXT NOT NULL,\n  stock INTEGER NOT NULL\n);\nINSERT INTO items (id, name, stock)\nSELECT n, 'item ' || n, 1 FROM generate_series(1, 20) AS n\nON CONFLICT (id) DO NOTHING;\n"
         },
         "call_key": "sha256:2418bc8dc479996fdf24af5527d04ed824a8fad6ebc3e9b7b94666a85745964b",
+        "end": "result",
         "kind": "database",
         "result": {
           "ok": {
@@ -1404,6 +1472,7 @@
           "name": "REDIS_URL"
         },
         "call_key": "sha256:4021e85a4c4bf93174670e08e7164374eca7909d71f5f7096064c837c9f82010",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -1419,6 +1488,7 @@
           "bytes": 4
         },
         "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
+        "end": "result",
         "kind": "random",
         "result": {
           "ok": "87eedfd1"
@@ -1432,6 +1502,7 @@
           "bytes": 4
         },
         "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
+        "end": "result",
         "kind": "random",
         "result": {
           "ok": "3f14566f"
@@ -1444,6 +1515,7 @@
           "name": "S3_ENDPOINT"
         },
         "call_key": "sha256:5001405b932bcc484334e8af10e02e0c2943c053c4d9437e7b0800f1faa3dab9",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -1458,6 +1530,7 @@
           "name": "S3_REGION"
         },
         "call_key": "sha256:ed2af0633f755fd2177defff249d65e79c19fa96902e0f979deb7f46215937c6",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -1472,6 +1545,7 @@
           "name": "S3_ACCESS_KEY"
         },
         "call_key": "sha256:d8d2c51e5d4ac3e29880dc568078c984b77b4b425637604783eb6a0c8394e990",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -1486,6 +1560,7 @@
           "name": "S3_SECRET_KEY"
         },
         "call_key": "sha256:20e8c58eb04f4172c13c9abb350c30da41061ed90f43c04ccb56001768bbddf5",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -1500,6 +1575,7 @@
           "name": "S3_BUCKET"
         },
         "call_key": "sha256:6f5aeded08faf3068219f820794f17d440dbbd8790913cdac4a61a11ed0484cb",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -1514,6 +1590,7 @@
           "name": "AWS_SDK_JS_NODE_VERSION_SUPPORT_WARNING_DISABLED"
         },
         "call_key": "sha256:6fbbfccce0bab0f38d1c8f73df7fdd8640d6e85ca67558eabc2f98f69ea81ba4",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1526,6 +1603,7 @@
           "name": "AWS_DEFAULTS_MODE"
         },
         "call_key": "sha256:09968a14871cdeb6b1e62db04e22cc97583e1de1df6cabcce8a0533706b2e612",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1538,6 +1616,7 @@
           "source": "wall"
         },
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+        "end": "result",
         "kind": "clock",
         "result": {
           "ok": 1796567537419
@@ -1550,6 +1629,7 @@
           "name": "AWS_PROFILE"
         },
         "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1562,6 +1642,7 @@
           "name": "AWS_SHARED_CREDENTIALS_FILE"
         },
         "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1574,6 +1655,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -1588,6 +1670,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1600,6 +1683,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1612,6 +1696,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1624,6 +1709,7 @@
           "name": "AWS_CONFIG_FILE"
         },
         "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1636,6 +1722,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -1650,6 +1737,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1662,6 +1750,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1674,6 +1763,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1686,6 +1776,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -1700,6 +1791,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1712,6 +1804,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1724,6 +1817,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1736,6 +1830,7 @@
           "name": "AWS_PROFILE"
         },
         "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1748,6 +1843,7 @@
           "name": "AWS_SHARED_CREDENTIALS_FILE"
         },
         "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1760,6 +1856,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -1774,6 +1871,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1786,6 +1884,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1798,6 +1897,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1810,6 +1910,7 @@
           "name": "AWS_CONFIG_FILE"
         },
         "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1822,6 +1923,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -1836,6 +1938,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1848,6 +1951,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1860,6 +1964,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1872,6 +1977,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -1886,6 +1992,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1898,6 +2005,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1910,6 +2018,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1922,6 +2031,7 @@
           "name": "AWS_PROFILE"
         },
         "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1934,6 +2044,7 @@
           "name": "AWS_SHARED_CREDENTIALS_FILE"
         },
         "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1946,6 +2057,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -1960,6 +2072,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1972,6 +2085,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1984,6 +2098,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -1996,6 +2111,7 @@
           "name": "AWS_CONFIG_FILE"
         },
         "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2008,6 +2124,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -2022,6 +2139,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2034,6 +2152,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2046,6 +2165,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2058,6 +2178,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -2072,6 +2193,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2084,6 +2206,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2096,6 +2219,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2108,6 +2232,7 @@
           "name": "AWS_PROFILE"
         },
         "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2120,6 +2245,7 @@
           "name": "AWS_SHARED_CREDENTIALS_FILE"
         },
         "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2132,6 +2258,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -2146,6 +2273,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2158,6 +2286,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2170,6 +2299,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2182,6 +2312,7 @@
           "name": "AWS_CONFIG_FILE"
         },
         "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2194,6 +2325,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -2208,6 +2340,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2220,6 +2353,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2232,6 +2366,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2244,6 +2379,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -2258,6 +2394,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2270,6 +2407,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2282,6 +2420,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2294,6 +2433,7 @@
           "name": "AWS_PROFILE"
         },
         "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2306,6 +2446,7 @@
           "name": "AWS_SHARED_CREDENTIALS_FILE"
         },
         "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2318,6 +2459,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -2332,6 +2474,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2344,6 +2487,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2356,6 +2500,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2368,6 +2513,7 @@
           "name": "AWS_CONFIG_FILE"
         },
         "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2380,6 +2526,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -2394,6 +2541,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2406,6 +2554,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2418,6 +2567,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2430,6 +2580,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -2444,6 +2595,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2456,6 +2608,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2468,6 +2621,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2480,6 +2634,7 @@
           "name": "AWS_PROFILE"
         },
         "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2492,6 +2647,7 @@
           "name": "AWS_SHARED_CREDENTIALS_FILE"
         },
         "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2504,6 +2660,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -2518,6 +2675,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2530,6 +2688,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2542,6 +2701,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2554,6 +2714,7 @@
           "name": "AWS_CONFIG_FILE"
         },
         "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2566,6 +2727,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -2580,6 +2742,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2592,6 +2755,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2604,6 +2768,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2616,6 +2781,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -2630,6 +2796,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2642,6 +2809,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2654,6 +2822,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2666,6 +2835,7 @@
           "name": "AWS_EXECUTION_ENV"
         },
         "call_key": "sha256:a954c75a315200438de43bb2c5d0cb5a1a5278cb6d46e3504db9007684b39c1a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2678,6 +2848,7 @@
           "name": "AWS_MAX_ATTEMPTS"
         },
         "call_key": "sha256:d75d0ae333d4d1c9b62ba74417d376953da9d9265e5a4a26a451a030914d6eba",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2690,6 +2861,7 @@
           "name": "AWS_PROFILE"
         },
         "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2702,6 +2874,7 @@
           "name": "AWS_SHARED_CREDENTIALS_FILE"
         },
         "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2714,6 +2887,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -2728,6 +2902,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2740,6 +2915,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2752,6 +2928,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2764,6 +2941,7 @@
           "name": "AWS_CONFIG_FILE"
         },
         "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2776,6 +2954,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -2790,6 +2969,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2802,6 +2982,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2814,6 +2995,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2826,6 +3008,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -2840,6 +3023,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2852,6 +3036,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2864,6 +3049,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2876,6 +3062,7 @@
           "name": "AWS_RETRY_MODE"
         },
         "call_key": "sha256:13c4a3bd923d04a7e5a123988cc10b0ae4552f82d4ef0a8050b3a8706dca2c19",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2888,6 +3075,7 @@
           "name": "AWS_PROFILE"
         },
         "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2900,6 +3088,7 @@
           "name": "AWS_SHARED_CREDENTIALS_FILE"
         },
         "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2912,6 +3101,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -2926,6 +3116,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2938,6 +3129,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2950,6 +3142,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2962,6 +3155,7 @@
           "name": "AWS_CONFIG_FILE"
         },
         "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -2974,6 +3168,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -2988,6 +3183,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3000,6 +3196,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3012,6 +3209,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3024,6 +3222,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -3038,6 +3237,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3050,6 +3250,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3062,6 +3263,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3074,6 +3276,7 @@
           "name": "AWS_SDK_UA_APP_ID"
         },
         "call_key": "sha256:c72186de093c068e780c175134db9f74dd73564d331791e7fcf0e5fc67366c96",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3086,6 +3289,7 @@
           "name": "AWS_PROFILE"
         },
         "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3098,6 +3302,7 @@
           "name": "AWS_SHARED_CREDENTIALS_FILE"
         },
         "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3110,6 +3315,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -3124,6 +3330,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3136,6 +3343,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3148,6 +3356,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3160,6 +3369,7 @@
           "name": "AWS_CONFIG_FILE"
         },
         "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3172,6 +3382,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -3186,6 +3397,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3198,6 +3410,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3210,6 +3423,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3222,6 +3436,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -3236,6 +3451,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3248,6 +3464,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3260,6 +3477,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3272,6 +3490,7 @@
           "name": "AWS_LAMBDA_FUNCTION_NAME"
         },
         "call_key": "sha256:a7c610a7330e68ad6281b21e61b130e245311bfea35163f2fba83794832edbd8",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3284,6 +3503,7 @@
           "name": "_X_AMZN_TRACE_ID"
         },
         "call_key": "sha256:5cbcee5872705c2f421d3033bc2e02429be9982611b0b8bed9c0dae38619681f",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3297,6 +3517,7 @@
           "bytes": 16
         },
         "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
+        "end": "result",
         "kind": "random",
         "result": {
           "ok": "a567e91ca949c2ab55400fad3c36553c"
@@ -3309,6 +3530,7 @@
           "name": "AWS_PROFILE"
         },
         "call_key": "sha256:6cfa4877ace90b43c1dc03edc0231e22c7b974a2696077240a6e0bf91fbaee2c",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3321,6 +3543,7 @@
           "name": "AWS_SHARED_CREDENTIALS_FILE"
         },
         "call_key": "sha256:dcdc72f69e8b2e5b11525e9cc07c544d3e80c2dc994e6e150bff20340f76e1ba",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3333,6 +3556,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -3347,6 +3571,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3359,6 +3584,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3371,6 +3597,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3383,6 +3610,7 @@
           "name": "AWS_CONFIG_FILE"
         },
         "call_key": "sha256:e0af9fe81e8e5d50cef5824669ed75d6aae0e6ec7e2ac9c7268725a1ffa094a3",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3395,6 +3623,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -3409,6 +3638,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3421,6 +3651,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3433,6 +3664,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3445,6 +3677,7 @@
           "name": "HOME"
         },
         "call_key": "sha256:8b981fdaf1da7cb80517515433d6720365d0ac6dceb5f3f82006cee4a03e5106",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -3459,6 +3692,7 @@
           "name": "USERPROFILE"
         },
         "call_key": "sha256:30c95e8c833adb45edcbe42665b701dff5649b743a7b7731db450161a676b392",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3471,6 +3705,7 @@
           "name": "HOMEPATH"
         },
         "call_key": "sha256:ac4622f3008cb5d294f14c02b456d9fddad010139935a60904b06f7307b3f643",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3483,6 +3718,7 @@
           "name": "HOMEDRIVE"
         },
         "call_key": "sha256:e6fc7395c79e25146fd2b4d391dba393d0d9a1a9df3dca1ce1688d6c6e7df25a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3495,6 +3731,7 @@
           "source": "wall"
         },
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+        "end": "result",
         "kind": "clock",
         "result": {
           "ok": 1796567537455
@@ -3507,6 +3744,7 @@
           "source": "wall"
         },
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+        "end": "result",
         "kind": "clock",
         "result": {
           "ok": 1796567537455
@@ -3561,6 +3799,7 @@
           "url": "http://minio.reproit.localhost/attachments/"
         },
         "call_key": "sha256:366cea8867cb724394629981f94342a38a516048f88263176557ef033806177e",
+        "end": "result",
         "kind": "http",
         "result": {
           "ok": {
@@ -3632,6 +3871,7 @@
           "source": "wall"
         },
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+        "end": "result",
         "kind": "clock",
         "result": {
           "ok": 1796567537475
@@ -3644,6 +3884,7 @@
           "name": "MAIL_URL"
         },
         "call_key": "sha256:9b123d416dd14df7b51298047ccab6b05a850574e3e321b622ebb5b63577843f",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -3658,6 +3899,7 @@
           "name": "JWT_SECRET"
         },
         "call_key": "sha256:7e7d93f5fe6570127eb807aac159aa19d4ae454b51eb8aa05898befbf55a6083",
+        "end": "result",
         "kind": "env",
         "result": {
           "ok": {
@@ -3672,6 +3914,7 @@
           "name": "NODE_ENV"
         },
         "call_key": "sha256:0f3645dcae3486297e3490838feb9b3e4bd586a46469561eb6167fc924d04abe",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3688,6 +3931,7 @@
           "command": "BRPOP"
         },
         "call_key": "sha256:74567d1c9c951d0ada9e64b4f124ec2625a9a8f566a56b9608637bd6dd30d639",
+        "end": "result",
         "kind": "cache",
         "result": {
           "ok": [
@@ -3733,6 +3977,7 @@
           "source": "wall"
         },
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+        "end": "result",
         "kind": "clock",
         "result": {
           "ok": 1796567538072
@@ -3747,6 +3992,7 @@
           "op": "jwt_verify"
         },
         "call_key": "sha256:192464f4b2d5acd272da5e027e715ff3bb9fc6f15d45e852d39db6ac8fe7f942",
+        "end": "result",
         "kind": "crypto",
         "result": {
           "ok": {
@@ -3768,6 +4014,7 @@
           "command": "GET"
         },
         "call_key": "sha256:5c75401a18b4b5d55547e1e6653b82be75da53712c8415f039200675b2496a70",
+        "end": "result",
         "kind": "cache",
         "result": {
           "ok": "1"
@@ -3785,6 +4032,7 @@
           "sql": "SELECT a.id, a.object_key, a.content_type FROM attachments a JOIN todos t ON t.id = a.todo_id WHERE a.id = $3 AND a.todo_id = $2 AND t.user_id = $1"
         },
         "call_key": "sha256:397b83971295555eb6dc7c335867a35fc63e5fd7a868b57750a267e552229e32",
+        "end": "result",
         "kind": "database",
         "result": {
           "ok": {
@@ -3839,6 +4087,7 @@
           "name": "AWS_EXECUTION_ENV"
         },
         "call_key": "sha256:a954c75a315200438de43bb2c5d0cb5a1a5278cb6d46e3504db9007684b39c1a",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3851,6 +4100,7 @@
           "name": "AWS_LAMBDA_FUNCTION_NAME"
         },
         "call_key": "sha256:a7c610a7330e68ad6281b21e61b130e245311bfea35163f2fba83794832edbd8",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3863,6 +4113,7 @@
           "name": "_X_AMZN_TRACE_ID"
         },
         "call_key": "sha256:5cbcee5872705c2f421d3033bc2e02429be9982611b0b8bed9c0dae38619681f",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"
@@ -3876,6 +4127,7 @@
           "bytes": 16
         },
         "call_key": "sha256:b15584d5bff4d863f769f8437d145571ea124fa84b3ff81fad552f4a4fbf7431",
+        "end": "result",
         "kind": "random",
         "result": {
           "ok": "da8181d27ffdfe3d5aaf745120fc0b89"
@@ -3888,6 +4140,7 @@
           "source": "wall"
         },
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+        "end": "result",
         "kind": "clock",
         "result": {
           "ok": 1796567538075
@@ -3900,6 +4153,7 @@
           "source": "wall"
         },
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+        "end": "result",
         "kind": "clock",
         "result": {
           "ok": 1796567538075
@@ -3912,6 +4166,7 @@
           "source": "wall"
         },
         "call_key": "sha256:ea940e50e52edd6c859d6f16a7e66fe7b276996ac70fbaa7fd4d380b3910d4a2",
+        "end": "result",
         "kind": "clock",
         "result": {
           "ok": 1796567538077
@@ -3966,6 +4221,7 @@
           "url": "http://minio.reproit.localhost/attachments/todos/1/redacted-69dbfc2cf37d13510f7ef14f5039a16f?x-id=GetObject"
         },
         "call_key": "sha256:851c226ce0126aca11a60fcd0100324664b895039187cb10ff7c6dc82d3584be",
+        "end": "result",
         "kind": "http",
         "result": {
           "ok": {
@@ -4054,6 +4310,7 @@
           "name": "FORCE_COLOR"
         },
         "call_key": "sha256:8899505ea28e9e5ddc8305c9c39d82e3bf0622788db60770a59a1cbf965967cf",
+        "end": "result",
         "kind": "env",
         "result": {
           "error": "not_present"

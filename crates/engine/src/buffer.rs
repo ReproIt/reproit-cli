@@ -726,7 +726,7 @@ pub(crate) fn estimated_size(operation: &Operation) -> usize {
         Input::Job { message } => value_size(message),
         _ => 0,
     };
-    let effect_size = |effect: &Effect| 64 + call_size(&effect.call) + value_size(&effect.result);
+    let effect_size = |effect: &Effect| 64 + call_size(&effect.call) + value_size(effect.result());
     let effects = sum(&operation.effects, effect_size);
     let outcome = headers_size(&operation.outcome.headers) + body_size(&operation.outcome.body);
     256 + operation.name.len() + input + effects + outcome

@@ -38,6 +38,9 @@ pub enum ReplayEnd {
     },
     /// The app process ended during the target, as `kind`.
     Exited { kind: CrashKind, detail: String },
+    /// Replay of a crash target reached the point where its recording ends:
+    /// the crash of production (decision 279).
+    AtCrash(String),
     /// A call had no recording.
     Diverged(Divergence),
     /// The app stopped or timed out before it gave an outcome.
@@ -113,7 +116,13 @@ pub fn compare(capture: &Capture, end: &ReplayEnd, ignore: &[IgnoreRule]) -> Com
         ReplayEnd::Exited { kind, detail } if capture.crash.is_some() => {
             return crash_verdict(capture.crash.as_ref(), kind, detail);
         }
-        ReplayEnd::Crashed(reason) | ReplayEnd::Exited { detail: reason, .. } => {
+        ReplayEnd::AtCrash(detail) if capture.crash.is_some() => {
+            let detail = format!("replay reached the crash: {detail}");
+            return Comparison::new(Verdict::StillFails, detail);
+        }
+        ReplayEnd::Crashed(reason)
+        | ReplayEnd::Exited { detail: reason, .. }
+        | ReplayEnd::AtCrash(reason) => {
             let verdict = match capture.label {
                 Label::Failure => Verdict::DifferentFailure,
                 Label::Success => Verdict::Changed,
@@ -183,8 +192,6 @@ fn crash_verdict(crash: Option<&Crash>, kind: &CrashKind, detail: &str) -> Compa
     let killed = matches!(kind, CrashKind::Signal { name } if name == "SIGKILL");
     let same = match crash.map(|crash| &crash.kind) {
         Some(CrashKind::Unknown) => true,
-        // Replay ended as the recorded crash: a call was still pending.
-        Some(recorded) if recorded == kind => true,
         Some(CrashKind::OutOfMemory) => killed,
         other => other == Some(kind),
     };
@@ -506,6 +513,10 @@ mod tests {
         let plain = failure(500, Some("src/a.rs:1"));
         let ended = compare(&plain, &exited(signal("SIGSEGV")), &[]).verdict;
         assert_eq!(ended, Verdict::DifferentFailure);
+        // Replay reached the point where the recording ends (decision 279).
+        let at = ReplayEnd::AtCrash("the recording ends before x".into());
+        assert_eq!(compare(&segv, &at, &[]).verdict, Verdict::StillFails);
+        assert_eq!(compare(&plain, &at, &[]).verdict, Verdict::DifferentFailure);
     }
 
     #[test]

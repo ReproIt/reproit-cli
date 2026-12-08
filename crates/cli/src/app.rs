@@ -201,7 +201,7 @@ fn drive_strict(
     let end = match control.run(&capture.target, pending.map_or(limit, |p| p.min(limit))) {
         Ok(ran) => outcome(ran),
         Err(_)
-            if let Some(end) = still_waits(capture)
+            if let Some(end) = at_crash(server, capture, true)
                 && matches!(child.try_wait(), Ok(None)) =>
         {
             end
@@ -217,7 +217,7 @@ fn drive_strict(
         }
     };
     let diverged = server.divergence_since(before).map(ReplayEnd::Diverged);
-    let end = recording_end(server, capture).or(diverged).unwrap_or(end);
+    let end = at_crash(server, capture, false).or(diverged).unwrap_or(end);
     after_prefix(prefix, end)
 }
 
@@ -229,26 +229,26 @@ fn after_prefix(prefix: Vec<Divergence>, end: ReplayEnd) -> ReplayEnd {
     ReplayEnd::AfterPrefixDivergence { prefix, end }
 }
 
-/// A call pending at the crash never answers. Replay waits the recorded time
-/// to the crash, and a little for the app to reach the call (decision 240).
+/// A call with no end never answers. Replay waits the recorded time to the
+/// crash, and a little for the app to reach the call (decision 240).
 fn pending_wait(capture: &Capture) -> Option<Duration> {
     (capture.pending_wait_ms()).map(|ms| Duration::from_millis(ms) + PENDING_GRACE)
 }
 
-/// After the wait, an app that still waits ends as the recorded crash.
-fn still_waits(capture: &Capture) -> Option<ReplayEnd> {
-    let (wait, kind) = (pending_wait(capture)?, capture.crash.as_ref()?.kind.clone());
-    let detail = format!("after {wait:?} the app still waited for the call that was pending");
-    Some(ReplayEnd::Exited { kind, detail })
-}
-
-/// Replay of a crash target went past the end of its recording, where the
-/// crash came (decision 266).
-fn recording_end(server: &ReplayServer, capture: &Capture) -> Option<ReplayEnd> {
-    let at = server.recording_end()?;
-    let kind = capture.crash.as_ref()?.kind.clone();
-    let detail = format!("the recording of the target ends before {at}, where the crash came");
-    Some(ReplayEnd::Exited { kind, detail })
+/// Replay of a crash target reached the point where its recording ends, where
+/// the crash came (decision 279). Either the app made a call past the last
+/// recorded effect (decision 266), or after the recorded wait it still
+/// `waits` for a call with no end (decision 240).
+fn at_crash(server: &ReplayServer, capture: &Capture, waits: bool) -> Option<ReplayEnd> {
+    capture.crash.as_ref()?;
+    if let Some(at) = server.recording_end() {
+        return Some(ReplayEnd::AtCrash(format!(
+            "the recording ends before {at}"
+        )));
+    }
+    let wait = pending_wait(capture).filter(|_| waits)?;
+    let detail = format!("after {wait:?} the app still waited for a call with no end");
+    Some(ReplayEnd::AtCrash(detail))
 }
 
 /// Seeded replay: seeds after the startup, then runs the prefix and the
@@ -297,13 +297,13 @@ fn drive_seeded(
         }
     }
     let timed_out = |e: &ServeError| matches!(e, ServeError::Io(e) if matches!(e.kind(), WouldBlock | TimedOut));
-    if let (Err(error), None, Some(end)) = (&result, &target, still_waits(capture))
-        && (waits_until.is_some() && timed_out(error))
-    {
-        return end;
-    }
+    let waits = matches!(&result, Err(e) if timed_out(e)) && target.is_none();
     // A call without a recording decides first, also over an outcome.
-    match (recording_end(server, capture), result, target) {
+    match (
+        at_crash(server, capture, waits && waits_until.is_some()),
+        result,
+        target,
+    ) {
         (Some(end), ..) | (None, Ok(()), Some(end)) => seeded_end(server, capture, end),
         (None, Err(error), _) => crashed(server, 0, &format!("seeded replay: {error}"), log),
         _ => crashed(server, 0, "seeded replay: the target gave no outcome", log),

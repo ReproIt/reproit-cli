@@ -32,7 +32,7 @@ const RECORD_BYTES: u64 = 16 * 1024;
 fn input(capture: &Capture) -> Result<String, CliError> {
     let mut input = capture.clone();
     for operation in input.operations_mut() {
-        operation.effects.retain(|effect| !effect.answered);
+        operation.effects.retain(|effect| !effect.is_answer());
     }
     let bytes = encode_capture(&input).map_err(|e| CliError::capture(&capture.id, e))?;
     Ok(hex::encode(Sha256::digest(bytes)))
@@ -199,7 +199,7 @@ mod tests {
             json!({"id": id, "name": "GET /x", "parent": null, "kind": kind, "input": input,
                 "effects": [], "outcome": outcome(500)})
         };
-        serde_json::from_value(json!({"format": 1, "id": "f-1", "label": "failure",
+        serde_json::from_value(json!({"format": 2, "id": "f-1", "label": "failure",
             "revision": "abcdef0", "runtime": "test", "sdk_version": "0", "request_id": null,
             "captured_at_ms": 0, "replayability": {"state": "complete"},
             "startup": operation("startup", "startup"), "prefix": [operation("h0", "http")],
@@ -346,7 +346,7 @@ mod tests {
         assert!(reproduced(&project, &capture).unwrap());
         let mut answered = capture.clone();
         let mut effect = Effect::new(0, Call::Env { name: "NEW".into() }, json!({"value": "x"}));
-        effect.answered = true;
+        effect = effect.into_answer();
         answered.target.effects.push(effect);
         let fix = decided(&project, &answered, false, &replied(200), false);
         assert_eq!(fix.verdict, Verdict::Fixed, "{}", fix.detail);

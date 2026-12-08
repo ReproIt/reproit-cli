@@ -414,7 +414,7 @@ fn check_recorded(captures: &[Capture]) {
         .find_map(|effect| match &effect.call {
             Call::Database { system, sql, .. } if sql == KINDS_SQL => {
                 assert_eq!(*system, System::Mysql);
-                Some(&effect.result["ok"])
+                Some(&effect.result()["ok"])
             }
             _ => None,
         });

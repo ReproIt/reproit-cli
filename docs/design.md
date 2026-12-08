@@ -438,24 +438,27 @@ Operation
   effects: [Effect]             // in completion order
   outcome: Outcome
 
-Effect
-  seq, call, call_key, result
+Effect                          // a call: its start and its end
+  seq, call, call_key           // the start
+  end: result { result }        // production gave the result
+     | missing { waited_ms }    // the process ended while the call waited
+     | answer { result }        // filled by --answer, not recorded
   at_us                         // completion time, for seeded order
-  answered                      // filled by --answer, not recorded
 
 Outcome
   status, headers, body, handled, error: Option<ErrorIdentity>
 ```
 
 `format` is the capture format version. `reproit_record::FORMAT` is the
-format that a build writes and the newest that it reads. A reader reads each
-format from 1 to its own, so a later replay mode reads old captures and kept
-checks. It reads `format` before the rest of the schema. A capture of a newer
-format fails with an error that names both versions and tells the user to
-upgrade the CLI, also when it has fields that the reader does not know. A
-capture with no `format`, or with a value that is not a whole number from 1
-up, is invalid. A format change that old readers cannot read gets the next
-number (decision 223).
+format that a build writes and reads. Format 2 stores a call as a start and
+an end (decision 279). A build reads no other format. A capture of format 1
+fails with an error that tells the user to capture the bug again and keep
+it again. A reader reads `format` before the rest of the schema. A capture
+of a newer format fails with an error that names both versions and tells
+the user to upgrade the CLI, also when it has fields that the reader does
+not know. A capture with no `format`, or with a value that is not a whole
+number from 1 up, is invalid. A format change that old readers cannot read
+gets the next number (decision 223).
 
 ## Capture
 
@@ -928,8 +931,8 @@ systemd or Docker.
   process. It prints one line for each crash found:
   `reproit: an earlier process ended without a clean exit: <summary>`.
 - A call with a pending record and no effect record becomes an effect with
-  a null result and `pending_ms`: the time from its start to the last alive
-  time of the process. Such a capture is not `incomplete` (decision 240).
+  a `missing` end and `waited_ms`: the time from its start to the last
+  alive time of the process. Such a capture is not `incomplete` (decision 240).
 - An effect record after the end record of its operation stays in that
   operation, as in a capture of the live process. Fastify and pino-http log
   a line after the response, and the line reads the clock (decision 255).
@@ -1270,10 +1273,10 @@ None needs privileges. If the sandbox cannot start, the command fails.
 - Out of memory: replay measures the peak memory of the operation and fails
   it at the recorded limit. This needs no cgroup, so it works on all three
   systems.
-- A call pending at the crash (decision 240) never answers. The CLI waits
-  the longest `pending_ms` of the target plus 1 s from the start of the
-  target. An app that still waits then ends as the recorded crash, so it
-  gives `still_fails`. An app that answers in time, for example with a new
+- A call with a `missing` end (decision 240) never answers. The CLI waits
+  the longest `waited_ms` of the target plus 1 s from the start of the
+  target. An app that still waits then reached the crash, so it gives
+  `still_fails`. An app that answers in time, for example with a new
   timeout, is compared as usual. A new timer of the target fires when its
   delay is under the time to the crash that its earlier new timers have not
   spent, so a timeout fires and a retry loop ends.
@@ -1289,9 +1292,13 @@ None needs privileges. If the sandbox cannot start, the command fails.
 - The recording of a crash target can end before the crash: the journal
   lost its tail, a call started less than one alive tick (100 ms) before
   the kill, or a memory pressure capture holds the request only up to the
-  report (decision 266). In a target with no pending call, after the last
-  recorded effect, the first call that replay cannot serve ends the replay
-  as the recorded crash. So the unchanged app gives `still_fails`.
+  report (decision 266). In a target with no `missing` end, after the last
+  recorded effect, the first call that replay cannot serve is the crash.
+  So the unchanged app gives `still_fails`.
+- Both are one end of replay, `AtCrash`: replay reached the point where the
+  recording of the crash target ends (decision 279). Its verdict is
+  `still_fails`, whatever kind of crash production had. `Exited` is only a
+  process that really ended in replay, with the kind it ended as.
   - A new call before that point still diverges, and an answer fills it
     in. An answer never fills in a call after that point.
   - Strict replay leaves a database or cache call after that point to

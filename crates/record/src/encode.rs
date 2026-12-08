@@ -93,7 +93,11 @@ fn check_format(bytes: &[u8]) -> Result<(), DecodeError> {
     let format = format.ok_or_else(|| DecodeError::Invalid("it has no format field".into()))?;
     match format.as_u64() {
         Some(found) if found > u64::from(FORMAT) => Err(DecodeError::Newer { found }),
-        Some(1..) => Ok(()),
+        Some(found) if found == u64::from(FORMAT) => Ok(()),
+        Some(found @ 1..) => Err(DecodeError::Invalid(format!(
+            "it has format {found}, and this reproit reads only format {FORMAT}, where a call \
+             is a start and an end (decision 279). Capture the bug again, and keep it again"
+        ))),
         _ => Err(DecodeError::Invalid(format!(
             "format {format} is not a format version"
         ))),
@@ -285,24 +289,39 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn format_one_reads_and_is_written() {
+    fn format_two_reads_and_is_written() {
         let bytes = encode_capture(&sample_capture()).unwrap();
         let value: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(value["format"], json!(1));
+        assert_eq!(value["format"], json!(2));
         assert_eq!(decode_capture(&bytes).unwrap().format, Format::CURRENT);
+    }
+
+    /// Decision 278: format 1 stored a call as a request and a result, so no
+    /// build reads it. The error says why and what to do.
+    #[test]
+    fn format_one_is_refused_with_its_reason() {
+        let mut value = serde_json::to_value(sample_capture()).unwrap();
+        value["format"] = json!(1);
+        let error = decode_capture(&serde_json::to_vec(&value).unwrap()).unwrap_err();
+        assert!(matches!(error, DecodeError::Invalid(_)), "{error}");
+        let text = error.to_string();
+        assert!(
+            text.contains("format 1") && text.contains("Capture the bug again"),
+            "{text}"
+        );
     }
 
     #[test]
     fn newer_format_gives_the_upgrade_error_before_the_schema() {
         let mut value = serde_json::to_value(sample_capture()).unwrap();
-        value["format"] = json!(2);
-        value["a_field_of_format_2"] = json!({"x": 1});
-        value["label"] = json!("a label of format 2");
+        value["format"] = json!(3);
+        value["a_field_of_format_3"] = json!({"x": 1});
+        value["label"] = json!("a label of format 3");
         let error = decode_capture(&serde_json::to_vec(&value).unwrap()).unwrap_err();
-        assert!(matches!(error, DecodeError::Newer { found: 2 }));
+        assert!(matches!(error, DecodeError::Newer { found: 3 }));
         assert_eq!(
             error.to_string(),
-            "capture has format 2, but this reproit reads format 1 and older. \
+            "capture has format 3, but this reproit reads format 2. \
              Upgrade the reproit CLI."
         );
     }

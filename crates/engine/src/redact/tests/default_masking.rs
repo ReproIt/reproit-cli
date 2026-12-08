@@ -240,7 +240,7 @@ fn each_message_scope_masks_its_strings_and_keeps_its_structure() {
             text: mask("hello there")
         }
     );
-    let result = &effects[0].result["ok"];
+    let result = &effects[0].result()["ok"];
     assert_eq!(
         result["headers"],
         json!([["x-msg", mask("all good")], ["content-type", "text/plain"]]),
@@ -281,7 +281,7 @@ fn each_storage_scope_masks_its_values_and_keeps_its_schema() {
         panic!("database call expected");
     };
     assert_eq!(params, &vec![json!(mask("buy milk")), json!("open")]);
-    let ok = &effects[2].result["ok"];
+    let ok = &effects[2].result()["ok"];
     assert_eq!(
         ok["rows"][0],
         json!({"title": mask("buy milk"), "state": "open", "n": 1, "raw": "\\x00ff",
@@ -315,7 +315,7 @@ fn each_storage_scope_masks_its_values_and_keeps_its_schema() {
     );
     let uuid = json!({"base64": "EjRWeJCrze8SNFZ4kKvN7w==", "subType": "04"});
     assert_eq!(params[0]["lsid"]["id"]["$binary"], uuid, "a UUID stays");
-    let doc = &effects[4].result["ok"]["cursor"]["firstBatch"][0];
+    let doc = &effects[4].result()["ok"]["cursor"]["firstBatch"][0];
     assert_eq!(doc["_id"], json!({"$oid": "65a1b2c3d4e5f60718293a4b"}));
     assert_eq!(doc["text"], json!(mask("call Ann")));
     let pattern = &doc["re"]["$regularExpression"]["pattern"];
@@ -351,7 +351,7 @@ fn each_storage_scope_masks_its_values_and_keeps_its_schema() {
         &vec![json!("h"), json!("first field"), json!(mask("a value"))]
     );
     // An environment value keeps its own rule (decision 208).
-    assert_eq!(effects[7].result, json!({"ok": {"value": "eu west"}}));
+    assert_eq!(*effects[7].result(), json!({"ok": {"value": "eu west"}}));
     for effect in effects {
         assert_eq!(effect.call_key, effect.call.key(), "{:?}", effect.call);
     }
@@ -428,7 +428,7 @@ fn an_error_text_loses_masked_values_and_keeps_its_identity() {
     let mask = redactor.mask("buy milk");
     assert_eq!(error.message, format!("cannot add {mask}: duplicate key"));
     assert!(error.same_identity(&identity));
-    let result = &redacted.target.effects[0].result["error"];
+    let result = &redacted.target.effects[0].result()["error"];
     assert_eq!(result["message"], json!(format!("duplicate key: {mask}")));
     assert_eq!(result["code"], json!("23505"));
 }
@@ -493,7 +493,7 @@ fn keep_paths_and_columns_leave_strings_raw() {
     // The last name of a path names a column, as for a field rule.
     assert_eq!(params(0), vec![json!("buy milk"), json!(mask)]);
     assert_eq!(params(1), vec![json!("buy milk")], "in any table");
-    let rows = |at: usize| redacted.target.effects[at].result["ok"]["rows"][0].clone();
+    let rows = |at: usize| redacted.target.effects[at].result()["ok"]["rows"][0].clone();
     assert_eq!(
         rows(2),
         json!({"t": mask, "b": mask}),
@@ -674,7 +674,7 @@ fn a_kept_check_sees_a_string_from_another_row() {
     let input = http_input("GET", "/homes/1", Value::Null);
     let mut kept = redactor.redact(capture_with(input, effects, response));
     kept.mask_key = None;
-    let stored = &kept.target.effects[0].result["ok"]["rows"];
+    let stored = &kept.target.effects[0].result()["ok"]["rows"];
     let (right, wrong) = (stored[0]["address"].clone(), stored[1]["address"].clone());
     assert!(is_masked(right.as_str().unwrap()) && right != wrong);
     let verdict = |address: &Value, note: String| {

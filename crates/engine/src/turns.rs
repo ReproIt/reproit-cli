@@ -54,7 +54,7 @@ impl Turns {
         for operation in operations {
             let mut sent_us = operation.span.map_or(0, |span| span.start_us);
             // An answered read has no recorded time: the app makes it live.
-            let ordered = |e: &&Effect| is_ordered_state_call(&e.call) && !e.answered;
+            let ordered = |e: &&Effect| is_ordered_state_call(&e.call) && !e.is_answer();
             let state = operation.effects.iter().filter(ordered);
             for (index, effect) in state.enumerate() {
                 let Some(at_us) = effect.at_us else {
@@ -66,7 +66,7 @@ impl Turns {
                     sent_us,
                     at_us,
                     call: serde_json::to_value(&effect.call).unwrap_or(Value::Null),
-                    result: state_of(&effect.result),
+                    result: state_of(effect.result()),
                 });
                 sent_us = at_us;
             }
@@ -380,7 +380,7 @@ mod tests {
         assert!(crate::redact::is_masked(&mask));
         let recorded = json!({"ok": {"rows": [{"email": mask}], "fields": [{"dataTypeID": 1}]}});
         let mut operation = order("ha", [3, 2], [10, 20]);
-        operation.effects[0].result = recorded;
+        operation.effects[0].end = reproit_record::End::Result { result: recorded };
         let turns = Turns::of(&[&operation]);
         let live = |call: Call, result: Value| SeededCall {
             operation_id: id("ha"),

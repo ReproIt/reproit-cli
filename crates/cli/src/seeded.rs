@@ -360,7 +360,7 @@ impl Run<'_> {
             return;
         };
         let effects = &capture.target.effects;
-        let pending = effects.iter().filter(|e| e.pending_ms.is_some());
+        let pending = effects.iter().filter(|e| e.waited_ms().is_some());
         let pending: Vec<&Call> = pending.map(|e| &e.call).collect();
         let Some(wait_ms) = capture.pending_wait_ms().filter(|_| !pending.is_empty()) else {
             return;

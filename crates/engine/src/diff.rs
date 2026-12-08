@@ -211,7 +211,7 @@ fn leaves(capture: &Capture) -> Vec<Leaf> {
             let call = serde_json::to_value(&effect.call).unwrap_or_default();
             let call = plain(call["call"].clone());
             walk(&format!("{group}: call"), &call, &mut out);
-            walk(&format!("{group}: $"), &effect.result, &mut out);
+            walk(&format!("{group}: $"), effect.result(), &mut out);
         }
     }
     out

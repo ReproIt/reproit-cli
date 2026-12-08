@@ -389,7 +389,7 @@ fn record_then_replay() {
     // A hash output is a secret, masked with the shape of a PHC string.
     let hashed = work.target.effects.iter().find_map(|e| match &e.call {
         reproit_record::Call::Crypto { op, .. } if op == "argon2_hash" => {
-            e.result["ok"]["output"].as_str()
+            e.result()["ok"]["output"].as_str()
         }
         _ => None,
     });

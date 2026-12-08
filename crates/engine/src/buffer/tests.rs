@@ -448,7 +448,7 @@ fn assert_crash_replays(recorder: &Recorder, journal: &std::path::Path, sql: &st
         .map(|b| serde_json::from_slice::<Value>(&b).unwrap());
     let masked_email = masked_email.unwrap()["email"].clone();
     let effects = &capture.target.effects;
-    let masked_key = effects[0].result["ok"]["value"].clone();
+    let masked_key = effects[0].result()["ok"]["value"].clone();
     let replayed = [
         Call::Database {
             system: System::Postgres,

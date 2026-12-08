@@ -27,10 +27,10 @@ impl Results {
         let mut results = Results::default();
         for operation in capture.operations() {
             let selects = operation.effects.iter();
-            for effect in selects.filter(|e| is_select(e, system) == Some(true) && !e.answered) {
+            for effect in selects.filter(|e| is_select(e, system) == Some(true) && !e.is_answer()) {
                 let key = (operation.id.to_string(), effect.call.key());
                 let list = results.0.entry(key).or_default();
-                list.push(state_of(&effect.result));
+                list.push(state_of(effect.result()));
             }
         }
         results
@@ -143,9 +143,10 @@ pub(super) fn empty_reads(capture: &Capture, system: System) -> Vec<(String, Vec
         let at = effect.at_us;
         at.is_some_and(|at| first_write.is_none_or(|write| at < write))
     };
-    let found_nothing = |e: &&Effect| e.result["ok"]["rows"].as_array().is_some_and(Vec::is_empty);
+    let found_nothing =
+        |e: &&Effect| (e.result()["ok"]["rows"].as_array()).is_some_and(Vec::is_empty);
     let effects = driven().flat_map(|op| &op.effects).filter(found_nothing);
-    let empty = effects.filter(|e| is_select(e, system) == Some(true) && !e.answered);
+    let empty = effects.filter(|e| is_select(e, system) == Some(true) && !e.is_answer());
     let reads = empty.filter(before).filter_map(|e| sql_of(&e.call, system));
     let owned = |(sql, params): (Cow<str>, &[Value])| (sql.into_owned(), params.to_vec());
     reads.map(owned).collect()

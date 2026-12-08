@@ -102,7 +102,7 @@ impl Scrub {
             self.input(&mut operation.input);
             self.outcome(&mut operation.outcome);
             for effect in &mut operation.effects {
-                self.effect(&mut effect.call, &mut effect.result);
+                effect.parts_mut(|call, result| self.effect(call, result));
                 effect.call_key = effect.call.key();
             }
         }

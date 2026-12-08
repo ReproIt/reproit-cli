@@ -634,8 +634,8 @@ fn trial_11_card_forms_are_masked_in_the_capture() {
         (json!(3), json!(1_796_286_916_351_234_u64))
     );
     let effect = &redacted.target.effects[0];
-    assert_eq!(effect.result["ok"]["rows"][0]["pan"], value["pan"]);
-    assert_eq!(effect.result["ok"]["rows"][0]["n"], json!(7));
+    assert_eq!(effect.result()["ok"]["rows"][0]["pan"], value["pan"]);
+    assert_eq!(effect.result()["ok"]["rows"][0]["n"], json!(7));
 }
 
 #[test]
@@ -822,7 +822,10 @@ fn space_dash_and_quoted_cards_are_masked_in_a_capture_and_in_the_journal() {
     let redactor = keyed();
     let redacted = redactor.redact(capture_of(&values, CARD_SQL, text));
     let mask = redactor.mask("4111111111111111");
-    let Effect { call, result, .. } = &redacted.target.effects[0];
+    let (call, result) = (
+        &redacted.target.effects[0].call,
+        redacted.target.effects[0].result(),
+    );
     let Call::Database { sql, .. } = call else {
         panic!("{call:?}");
     };
@@ -902,7 +905,7 @@ fn a_typed_date_bytes_or_id_is_no_card_and_a_plain_number_is_one() {
     let capture = capture_with(input, vec![Effect::new(0, call, rows.clone())], Value::Null);
     let redactor = keyed();
     let redacted = redactor.redact(capture);
-    let out = &redacted.target.effects[0].result["ok"]["rows"][0];
+    let out = &redacted.target.effects[0].result()["ok"]["rows"][0];
     for (key, value) in typed.as_object().unwrap() {
         assert_eq!(&out[key], value, "{key} stays raw and decodable");
     }

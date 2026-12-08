@@ -7902,3 +7902,41 @@ for each.
       with a name in it and in its query, as the request line, as the path
       only, and as a template. Before the change the name, both error
       routes, and the request ID held the name.
+279. **A call is a start and one end (decision 276, rule 1).** An effect
+    held a call and a `result`, with two add-ons: `pending_ms` for a call
+    that had no result at the crash, and `answered` for a result that a
+    developer gave. So the matcher held the crash target three times
+    (`pending`, `crash_clocks`, `ended`), and the CLI made two ends of
+    replay (`still_waits`, `recording_end`) that each made up an `Exited`
+    end with the recorded crash kind.
+    - **The model.** `Effect` is the start (`call`, `call_key`) and an
+      `end`: `result { result }`, `missing { waited_ms }`, or
+      `answer { result }`. A missing end has no result, so no code can read
+      a made-up null. `Effect::result` gives null for it, and
+      `Effect::parts_mut` lets redaction mask a call and its result as one.
+    - **Format 2.** The stored effect flattens the end into it, with the
+      tag `end`. `FORMAT` is 2, and a build reads only format 2. A capture
+      or kept check of format 1 fails with an error that says why and asks
+      to capture the bug again. No old capture is converted on read. The
+      kept checks of the examples were written again as format 2.
+    - **The matcher.** One `CrashTarget`: its operation, its latest clocks
+      (decision 255), and its `CrashPoint`. `Waits { left_ms }` is a target
+      with a missing end, and its new timers spend `left_ms` (decision
+      240). `After { reached }` is any other crash target, and `reached`
+      holds the first call past the recording (decision 266). A capture
+      with a missing end has a crash target also with no `crash` field.
+    - **One end of replay.** `ReplayEnd::AtCrash` is replay that reached
+      the point where the recording of a crash target ends: past the
+      recording, or still waiting after the recorded wait. `at_crash` in
+      the CLI makes it, and `compare` gives `still_fails`. `Exited` is now
+      only a process that ended in replay. The arm of `crash_verdict` that
+      matched the made-up kind went away. In seeded replay, a divergence
+      of the target now decides over a target that still waits, as it
+      already did in strict replay.
+    - **Not changed.** The journal still writes a pending record and an
+      effect record. They are the start and the end, and a reader makes
+      the effect from them. Each verdict stays the same for the same
+      replay.
+    - **Tests.** `format_one_is_refused_with_its_reason`, the `AtCrash`
+      verdicts in `crash_verdicts`, and the matcher, journal, and
+      `crash_pending` tests on the new ends.

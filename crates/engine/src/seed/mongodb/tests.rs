@@ -335,7 +335,7 @@ fn a_changed_read_takes_documents_as_an_answer() {
     assert!(answer_documents(&recorded, &fixed, &answer(json!([ann, ann]))).is_err());
     let stored = answer_documents(&recorded, &fixed, &answer(json!([ann]))).unwrap();
     let mut effect = Effect::new(2, fixed.clone(), stored);
-    effect.answered = true;
+    effect = effect.into_answer();
     recorded.target.effects.push(effect);
     let documents = Documents::of(&recorded);
     let seeded =

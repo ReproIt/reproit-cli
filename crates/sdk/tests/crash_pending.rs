@@ -599,7 +599,10 @@ fn raw_kept_check(dir: &Path, crash: &Capture) -> String {
         sql: SQL.into(),
         params: vec![serde_json::json!("other@example.invalid")],
     };
-    (query.call_key, query.pending_ms) = (query.call.key(), None);
+    query.call_key = query.call.key();
+    query.end = reproit_record::End::Result {
+        result: serde_json::Value::Null,
+    };
     let kept = dir.join("reproit/kept");
     std::fs::create_dir_all(&kept).unwrap();
     let json = serde_json::to_vec_pretty(&old).unwrap();
@@ -610,7 +613,7 @@ fn raw_kept_check(dir: &Path, crash: &Capture) -> String {
 /// The effect that was pending at the crash, and how long it had waited.
 fn pending(capture: &Capture) -> (&reproit_record::Call, u64) {
     let effects = &capture.target.effects;
-    let pending = effects.iter().find_map(|e| Some((&e.call, e.pending_ms?)));
+    let pending = effects.iter().find_map(|e| Some((&e.call, e.waited_ms()?)));
     pending.unwrap_or_else(|| panic!("no pending call in {}", capture.target.name))
 }
 

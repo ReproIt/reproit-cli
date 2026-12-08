@@ -16,7 +16,7 @@ impl Redactor {
             input_parts(input, &mut |part| self.pii_part(part, secrets));
             self.pii_outcome(&mut operation.outcome, secrets);
             for effect in &mut operation.effects {
-                self.pii_effect(&mut effect.call, &effect.result, secrets);
+                effect.parts_mut(|call, result| self.pii_effect(call, result, secrets));
             }
         }
         self.pii_outcome(&mut capture.expected, secrets);

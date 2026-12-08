@@ -31,7 +31,7 @@ pub fn draws(
     let mut draws = Vec::new();
     for (operation, op) in capture.operations().enumerate() {
         for (effect, recorded) in op.effects.iter().enumerate() {
-            let ok = recorded.result.get("ok").and_then(Value::as_str);
+            let ok = recorded.result().get("ok").and_then(Value::as_str);
             if let (EffectKind::Random, Some(Ok(old))) = (recorded.kind(), ok.map(hex::decode)) {
                 let mut new = vec![0; old.len()];
                 fill(&mut new)?;
@@ -57,7 +57,9 @@ pub fn refreshed(capture: &Capture, chosen: &[Draw]) -> Result<Capture, CliError
     for (index, operation) in fresh.operations_mut().enumerate() {
         for (at, effect) in operation.effects.iter_mut().enumerate() {
             if let Some(draw) = chosen.iter().find(|d| d.at == (index, at)) {
-                effect.result = json!({ "ok": hex::encode(&draw.new) });
+                effect.end = reproit_record::End::Result {
+                    result: json!({ "ok": hex::encode(&draw.new) }),
+                };
             }
         }
     }
@@ -171,7 +173,7 @@ mod tests {
 
     /// The random bytes of the login, in hex and in their UUID form.
     fn old(capture: &Capture) -> (String, String) {
-        let hex = capture.target.effects[2].result["ok"].as_str().unwrap();
+        let hex = capture.target.effects[2].result()["ok"].as_str().unwrap();
         (hex.to_owned(), uuid_form(&hex::decode(hex).unwrap()))
     }
 
@@ -223,7 +225,7 @@ mod tests {
             "an old value is left"
         );
         let random = &fresh.target.effects[2];
-        assert_eq!(random.result, json!({ "ok": "ab".repeat(16) }));
+        assert_eq!(*random.result(), json!({ "ok": "ab".repeat(16) }));
         assert_eq!(random.call, capture.target.effects[2].call);
         let key = session_key(&fresh);
         assert_eq!(key, "session:abababab-abab-4bab-abab-abababababab");
@@ -244,7 +246,7 @@ mod tests {
     /// Replay as the app would see it: the session key must be the UUID of
     /// the random bytes, or the cache call has no recording.
     fn replay_login(capture: &Capture) -> Verdict {
-        let bytes = capture.target.effects[2].result["ok"].as_str().unwrap();
+        let bytes = capture.target.effects[2].result()["ok"].as_str().unwrap();
         let matches =
             session_key(capture) == format!("session:{}", uuid_form(&hex::decode(bytes).unwrap()));
         if matches {
@@ -284,7 +286,7 @@ mod tests {
         let coin = Effect::new(6, call, json!({ "ok": "0000000000000010" }));
         capture.target.effects.push(coin);
         let heads = |c: &Capture| {
-            let bytes = hex::decode(c.target.effects[6].result["ok"].as_str().unwrap()).unwrap();
+            let bytes = hex::decode(c.target.effects[6].result()["ok"].as_str().unwrap()).unwrap();
             // `Math.random` divides the top 53 bits by 2^53.
             u64::from_le_bytes(bytes.try_into().unwrap()) >> 11 < 1 << 52
         };

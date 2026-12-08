@@ -9,10 +9,10 @@ fn capture() -> Capture {
     let origin = |name: &str| json!({"name": name, "table": "items", "column": name});
     let rows =
         json!([{"id": 1, "name": "widget", "stock": 4}, {"id": 2, "name": "gizmo", "stock": 0}]);
-    let read = json!({"seq": 0, "kind": "database", "call_key": "k",
+    let read = json!({"seq": 0, "kind": "database", "call_key": "k", "end": "result",
         "call": {"sql": "SELECT id, name, stock FROM items WHERE id <= $1", "params": [2]},
         "result": {"ok": {"rows": rows, "origins": [origin("id"), origin("name"), origin("stock")]}}});
-    let session = json!({"seq": 1, "kind": "cache", "call_key": "k",
+    let session = json!({"seq": 1, "kind": "cache", "call_key": "k", "end": "result",
         "call": {"command": "GET", "args": ["session:1"]}, "result": {"ok": "7"}});
     let operation = |id: &str, kind: &str, effects: Value| {
         json!({"id": id, "name": id,
@@ -20,7 +20,7 @@ fn capture() -> Capture {
     };
     let mut target = operation("h1", "task", json!([read, session]));
     target["input"] = json!({});
-    serde_json::from_value(json!({"format": 1, "id": "f-1", "label": "failure",
+    serde_json::from_value(json!({"format": 2, "id": "f-1", "label": "failure",
         "revision": "abcdef0", "runtime": "test", "sdk_version": "0", "request_id": null,
         "captured_at_ms": 0,
         "replayability": {"state": "complete"}, "startup": operation("startup", "startup", json!([])),

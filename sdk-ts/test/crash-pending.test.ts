@@ -192,7 +192,8 @@ async function recordCrash(app: App, waiting: (port: number, requests: AbortCont
 interface Effect {
   kind: string;
   call: { sql?: string; url?: string; command?: string };
-  pending_ms?: number;
+  end: string;
+  waited_ms?: number;
 }
 interface Capture {
   id: string;
@@ -222,7 +223,7 @@ async function pendingCapture(dir: string, name: string, pending: (effect: Effec
   assertNoEmail(text, "the crash capture");
   assert.ok(!JSON.stringify(capture.replayability).includes("incomplete"), JSON.stringify(capture.replayability));
   const waited = capture.target.effects.filter(pending);
-  assert.ok(waited.length > 0 && waited.every((effect) => (effect.pending_ms ?? 0) >= 1_000), JSON.stringify(capture.target.effects));
+  assert.ok(waited.length > 0 && waited.every((effect) => (effect.waited_ms ?? 0) >= 1_000), JSON.stringify(capture.target.effects));
   return capture;
 }
 
@@ -440,7 +441,7 @@ void test("the client timeouts of fetch and http.request end pending requests in
   };
   await recordCrash(app, waiting, release);
   const capture = await pendingCapture(app.dir, "GET /upstream", (effect) => effect.kind === "http");
-  assert.equal(capture.target.effects.filter((effect) => effect.pending_ms !== undefined).length, 3, JSON.stringify(capture.target.effects));
+  assert.equal(capture.target.effects.filter((effect) => effect.end === "missing").length, 3, JSON.stringify(capture.target.effects));
   assertStillWaits(app.dir, capture.id);
   assertFixed(app.dir, capture.id);
 });

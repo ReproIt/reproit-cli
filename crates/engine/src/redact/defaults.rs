@@ -152,7 +152,7 @@ impl Redactor {
             }
             pass.outcome(&mut operation.outcome);
             for effect in &mut operation.effects {
-                pass.effect(&mut effect.call, &mut effect.result);
+                effect.parts_mut(|call, result| pass.effect(call, result));
             }
         }
         pass.outcome(&mut capture.expected);
@@ -172,9 +172,9 @@ impl Redactor {
             route(&mut operation.outcome);
             scrub.error(&mut operation.outcome);
             for effect in &mut operation.effects {
-                if let Some(error) = effect.result.get_mut("error") {
-                    scrub_value(error, &scrub.everywhere);
-                }
+                effect.parts_mut(|_, result| {
+                    (result.get_mut("error")).map(|error| scrub_value(error, &scrub.everywhere))
+                });
                 effect.call_key = effect.call.key();
             }
         }

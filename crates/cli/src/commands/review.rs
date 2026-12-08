@@ -65,7 +65,11 @@ fn effect_fields(id: &str, effect: &Effect) -> Vec<String> {
     if matches!(kind, EffectKind::Clock | EffectKind::Random) {
         return Vec::new();
     }
-    let answered = if effect.answered { " (answered)" } else { "" };
+    let answered = if effect.is_answer() {
+        " (answered)"
+    } else {
+        ""
+    };
     let label = format!("{id} effect {} {}{answered}", effect.seq, kind.as_str());
     // A call is `{"kind": ..., "call": {...}}`. Any other form is listed
     // whole, so no value is skipped.
@@ -74,7 +78,7 @@ fn effect_fields(id: &str, effect: &Effect) -> Vec<String> {
         call = inner.take();
     }
     let mut fields = value_fields(&format!("{label} call"), &call);
-    fields.extend(value_fields(&format!("{label} result"), &effect.result));
+    fields.extend(value_fields(&format!("{label} result"), effect.result()));
     fields
 }
 
@@ -187,7 +191,7 @@ mod tests {
         let answer = json!({"ok": {"status": 200, "headers": [],
             "body": {"encoding": "json", "value": {"owner": "Ann Example"}}}});
         let mut answered = Effect::new(1, charge, answer);
-        answered.answered = true;
+        answered = answered.into_answer();
         let mut fields = effect_fields("h1", &Effect::new(0, insert, rows));
         fields.extend(effect_fields("h1", &answered));
         assert_eq!(

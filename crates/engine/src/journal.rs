@@ -13,8 +13,8 @@ use reproit_record::limits::{
     BODY_BYTES, EFFECTS_PER_OPERATION, JOURNAL_MIB_MAX, JOURNAL_MIN_BYTES, UPLOAD_CAPTURES,
 };
 use reproit_record::{
-    Body, Call, Capture, CaptureId, Crash, CrashKind, CrashSource, Effect, ErrorIdentity, Input,
-    Label, Operation, OperationId, OperationKind, Outcome, Revision,
+    Body, Call, Capture, CaptureId, Crash, CrashKind, CrashSource, Effect, End, ErrorIdentity,
+    Input, Label, Operation, OperationId, OperationKind, Outcome, Revision,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -613,7 +613,7 @@ impl Recovered {
                 for (call, at_ms) in std::mem::take(&mut open.pending) {
                     open.push(call, Value::Null, None);
                     let waited_ms = self.alive_ms.saturating_sub(at_ms);
-                    open.effects.last_mut()?.pending_ms = Some(waited_ms);
+                    open.effects.last_mut()?.end = End::Missing { waited_ms };
                 }
                 let (operation, incomplete) = open.operation(id.clone(), pending.clone(), None)?;
                 let fatal = self.fatal.get(&Some(id.clone())).cloned();

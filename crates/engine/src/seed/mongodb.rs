@@ -99,8 +99,8 @@ impl Documents {
                 let (Some(command), key) = (command(&effect.call), effect.call.key()) else {
                     continue;
                 };
-                if effect.answered {
-                    documents.answer(&command, key, &effect.result);
+                if effect.is_answer() {
+                    documents.answer(&command, key, effect.result());
                     continue;
                 }
                 let place = (operation.id.to_string(), key.clone());
@@ -108,8 +108,8 @@ impl Documents {
                     .results
                     .entry(place)
                     .or_default()
-                    .push(state(&effect.result));
-                if let Some(reply) = effect.result["ok"].get("reply") {
+                    .push(state(effect.result()));
+                if let Some(reply) = effect.result()["ok"].get("reply") {
                     documents.read(&command, &key, reply, &mut cursors);
                 }
             }
