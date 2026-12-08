@@ -414,15 +414,21 @@ impl Documents {
 type Cursors = BTreeMap<String, Cursor>;
 
 /// Checks the documents of an answer for a read where seeded replay stopped
-/// (decision 268): no two may have the same `_id`. A document that the capture
-/// read or made keeps its recorded fields (decision 293).
-pub fn answer_documents(result: &Value) -> Result<Value, String> {
-    let (mut seen, documents) = (BTreeSet::new(), items(&result["ok"]["documents"]).iter());
-    let mut ids = documents.map(|d| d["_id"].to_string());
-    let Some(at) = ids.position(|id| !seen.insert(id)) else {
-        return Ok(result.clone());
-    };
-    Err(format!("document {at} has the _id of an earlier document"))
+/// (decision 268): no two may have the same `_id`, and each field keeps the
+/// BSON type class that the capture recorded for it (decision 311). A document
+/// that the capture read or made keeps its recorded fields (decision 293).
+pub fn answer_documents(
+    capture: &Capture,
+    ns: &Namespace,
+    result: &Value,
+) -> Result<Value, String> {
+    let documents = items(&result["ok"]["documents"]);
+    let mut seen = BTreeSet::new();
+    let mut ids = documents.iter().map(|d| d["_id"].to_string());
+    if let Some(at) = ids.position(|id| !seen.insert(id)) {
+        return Err(format!("document {at} has the _id of an earlier document"));
+    }
+    types::mismatch(capture, ns, documents).map_or_else(|| Ok(result.clone()), Err)
 }
 
 /// The documents of a live read: its batch, or the value of a `findAndModify`.
@@ -586,6 +592,8 @@ fn masked(value: &Value) -> Option<String> {
 fn quoted(text: &str) -> String {
     Value::String(text.to_owned()).to_string()
 }
+
+mod types;
 
 #[cfg(test)]
 mod tests;

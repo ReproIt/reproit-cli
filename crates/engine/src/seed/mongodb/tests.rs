@@ -315,10 +315,11 @@ fn a_changed_read_takes_documents_as_an_answer() {
     let mask = "redacted-0123456789abcdef0123456789abcdef@redacted.invalid";
     let missed = find(json!({"emailAddress": mask}));
     let ann = json!({"_id": {"$oid": "65a1b2c3d4e5f6a7b8c9d0e1"}, "email": mask});
-    let read = json!({"_id": 9, "email": "bob"});
+    let bob = json!({"$oid": "65a1b2c3d4e5f6a7b8c9d0e9"});
+    let read = json!({"_id": bob, "email": "bob"});
     let mut recorded = capture(vec![
         (missed.clone(), batch(true, json!([]), 0)),
-        (find(json!({"_id": 9})), batch(true, json!([read]), 0)),
+        (find(json!({"_id": bob})), batch(true, json!([read]), 0)),
     ]);
     let fixed = find(json!({"email": mask}));
     let found = |documents: Value| live(fixed.clone(), batch(true, documents, 0));
@@ -335,9 +336,10 @@ fn a_changed_read_takes_documents_as_an_answer() {
     // An answer names each `_id` once. A document that the capture read
     // keeps its recorded fields, so an answer never hides it (decision 293).
     let answer = |documents: Value| json!({"ok": {"documents": documents}});
-    assert!(answer_documents(&answer(json!([read]))).is_ok());
-    assert!(answer_documents(&answer(json!([ann, ann]))).is_err());
-    let stored = answer_documents(&answer(json!([ann]))).unwrap();
+    let ns = ("shop".to_owned(), "orders".to_owned());
+    assert!(answer_documents(&recorded, &ns, &answer(json!([read]))).is_ok());
+    assert!(answer_documents(&recorded, &ns, &answer(json!([ann, ann]))).is_err());
+    let stored = answer_documents(&recorded, &ns, &answer(json!([ann]))).unwrap();
     let mut effect = Effect::new(2, fixed.clone(), stored);
     effect = effect.into_answer();
     recorded.target.effects.push(effect);
@@ -414,4 +416,50 @@ fn a_document_that_a_live_insert_made_is_known_by_its_id() {
     let read = live(find(json!({"_id": 9})), batch(true, json!([made]), 0));
     assert!(documents.incomplete(&[insert, read.clone()], 0).is_none());
     assert!(documents.incomplete(&[read], 0).is_some());
+}
+
+/// Trial 41 (decision 311): an answer gave `_id` as a string, as the app's
+/// JSON shows it, while the capture filtered `_id` by an `ObjectId`. MongoDB
+/// matches no value of another type class, so the answer is refused. Numbers
+/// are one class, a masked value hides its type, and a field that the
+/// capture never held takes any type.
+#[test]
+fn an_answer_keeps_the_type_class_that_the_capture_recorded() {
+    let id = json!({"$oid": "65a1b2c3d4e5f6a7b8c9d0f2"});
+    let when = json!({"$date": "2026-12-08T10:00:00.000Z"});
+    let mask = "redacted-0123456789abcdef0123456789abcdef@redacted.invalid";
+    let read = json!({"_id": id, "count": {"$numberLong": "7"}, "at": when,
+        "card": {"$numberLong": mask}, "address": {"city": "Oslo"}});
+    let recorded = capture(vec![
+        (
+            find(json!({"_id": id, "enabled": true})),
+            batch(true, json!([]), 0),
+        ),
+        (
+            find(json!({"_id": {"$in": [id]}})),
+            batch(true, json!([read]), 0),
+        ),
+    ]);
+    let ns = ("shop".to_owned(), "orders".to_owned());
+    let check = |document: Value| {
+        answer_documents(&recorded, &ns, &json!({"ok": {"documents": [document]}}))
+    };
+    let refused = check(json!({"_id": "65a1b2c3d4e5f6a7b8c9d0f2"})).unwrap_err();
+    assert!(
+        refused.starts_with(
+            "document 0: _id is a string, but the capture holds it as an \
+             ObjectId in shop.orders"
+        ),
+        "{refused}"
+    );
+    assert!(check(json!({"_id": id})).is_ok());
+    assert!(check(json!({"_id": id, "count": 3.5})).is_ok());
+    assert!(check(json!({"_id": id, "at": "2026-12-08T10:00:00.000Z"})).is_err());
+    assert!(check(json!({"_id": id, "address": {"city": 7}})).is_err());
+    assert!(check(json!({"_id": id, "card": "4111", "enabled": true, "new": "x"})).is_ok());
+    assert!(check(json!({"_id": id, "enabled": "yes"})).is_err());
+    // Another collection holds its own types.
+    let other = ("shop".to_owned(), "users".to_owned());
+    let answer = json!({"ok": {"documents": [{"_id": "u1"}]}});
+    assert!(answer_documents(&recorded, &other, &answer).is_ok());
 }

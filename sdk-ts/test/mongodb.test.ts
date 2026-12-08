@@ -407,6 +407,67 @@ void test("mongodb: a read by a unique index is proven, and another read takes t
   });
 });
 
+// Adoption trial 41 (decision 311). MongoDB stores `_id` as an ObjectId. A
+// fix that drops the wrong predicate but filters `_id` by the id as a string
+// still finds no customer in production. The user answered its read with the
+// customer as the app's JSON shows it, with a string `_id`, and seeded replay
+// said fixed. The capture filtered `_id` by an ObjectId, so that answer is
+// refused, and the answer with the ObjectId leaves the string filter
+// unproven. The fix that filters by the ObjectId is fixed with that answer.
+void test("mongodb: an answer must keep the BSON types that the capture holds", { skip: SKIP, timeout: 900_000 }, async (t) => {
+  assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
+  const dir = projectWithApp(["mongodb"]);
+  const app = join(dir, "test", "fixtures", "customer-id-mongo.ts");
+  startWith(dir, app, "buggy");
+  const id = "65a1b2c3d4e5f6a7b8c9d0f2";
+  const client = new MongoClient(mongoUrl, { serverSelectionTimeoutMS: 30_000 });
+  try {
+    await client.db(`${prefix}crm`).collection("customers").insertOne({ _id: new ObjectId(id), name: "Ann" });
+  } finally {
+    await client.close();
+  }
+  assert.deepEqual(await record(dir, app, [["GET", `/customers/${id}`]]), [500]);
+  const failure = (await stored(dir, 2)).find((c) => c.label === "failure");
+  assert.ok(failure, "no failure capture");
+  await t.test("the string filter is not fixed, and the ObjectId filter is", { skip: CLI_SEEDED_SKIP }, () => {
+    type Stopped = Verdict & { stopped_at?: { call_key: string } };
+    const run = (...args: string[]): { status: number | null; out: string } => {
+      const result = reproit(dir, ...args);
+      return { status: result.status, out: result.stdout + result.stderr };
+    };
+    const stop = (): string => {
+      const stopped = JSON.parse(reproit(dir, "fix", "--json", failure.id).stdout || "{}") as Stopped;
+      assert.equal(stopped.verdict, "incomplete", JSON.stringify(stopped));
+      return stopped.stopped_at?.call_key ?? "";
+    };
+    const file = (name: string, _id: unknown): string => {
+      const path = join(dir, `${name}.json`);
+      writeFileSync(path, JSON.stringify({ ok: { documents: [{ _id, name: "Ann" }] } }));
+      return path;
+    };
+    const [text, typed] = [file("as-json", id), file("as-bson", { $oid: id })];
+    assert.match(run("fix", failure.id).out, /still_fails/);
+
+    startWith(dir, app, "string");
+    const key = stop();
+    const refused = run("fix", failure.id, "--answer", key, text);
+    assert.notEqual(refused.status, 0, refused.out);
+    assert.doesNotMatch(refused.out, /fixed/, refused.out);
+    assert.match(refused.out, /_id is a string, but the capture holds it as an ObjectId/, refused.out);
+    const unproven = run("fix", failure.id, "--answer", key, typed);
+    assert.match(unproven.out, /incomplete \(seeded.*lacks a document of its answer/s, unproven.out);
+
+    startWith(dir, app, "fixed");
+    const answered = ["--answer", stop(), typed];
+    assert.match(run("fix", failure.id, ...answered).out, /fixed \(seeded, 1 answered call/);
+    const kept = run("keep", failure.id, ...answered);
+    assert.equal(kept.status, 0, kept.out);
+    const checked = run("check");
+    assert.equal(checked.status, 0, checked.out);
+    assert.match(checked.out, /fixed \(seeded, 1 answered call/, checked.out);
+  });
+});
+
 // The value form needs the driver's BSON classes, which install finds. The
 // round trip runs in a child process, so this process is not hooked twice.
 install(createRequire(import.meta.url));

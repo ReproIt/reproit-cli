@@ -1265,6 +1265,9 @@ result.
   primary key. A MongoDB read takes `{"ok": {"documents": [...]}}`, the
   documents that it returns, each with its `_id` (decision 268). Values are
   in the form that the capture shows, and a masked value stays masked.
+  Each field of a document keeps the BSON type class that the capture
+  recorded for it in that collection, else `fix` refuses the answer
+  (decision 311).
 - When seeded replay stops at a read that found rows or documents, `fix`
   and `keep` write them to `.reproit/answers/<capture>/<call key>.json`. The
   stop prints the command with that file and says what it assumes: the
@@ -1642,7 +1645,15 @@ temporary database that holds the recorded state.
   returns as an answer, as a SQL read takes rows (decision 268). Seeded
   replay upserts them by `_id`, as read documents. The read is then proven
   only when its live result holds each answered document, so the seeded
-  server checks that the answer matches the filter. An answered document
+  server checks that the answer matches the filter. It does so only when
+  the answer has the types of production: MongoDB matches no value of
+  another type class, such as a string `_id` with an ObjectId. So each
+  field of an answered document must have a type class that the capture
+  recorded for that field of the collection, in an equality filter, an
+  inserted document, or a read document. Int32, Long, Double, and
+  Decimal128 are one class. Null, arrays, and masked values are not
+  checked, and a field that the capture never held takes any type
+  (decision 311). An answered document
   with the `_id` of a document that the capture read or made is not
   seeded, so the recorded fields stay. A read of a document that
   only projected reads seeded is `incomplete` unless it asks only for fields
