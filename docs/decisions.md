@@ -9359,3 +9359,26 @@ for each.
       fix phase box runs from 07:44, when the last report was read.
     - The round 3 fix phase ended at 08:03 with both fixes merged.
       Nothing rolled over.
+
+317. **Release loop v2, round 3 fixes and checks.** Fix phase 07:44 to
+    08:03 (the trial 42 fix started at 07:37), checks 08:03 to 08:29
+    (Pacific time, 2026-12-08). The fixes are decisions 314 (a computed
+    SQL read takes its result rows as an answer) and 315 (an OOM kill
+    after a pressure report is not "no operation in flight"). Nothing
+    rolled over. The build is `9b864dd`, version
+    `0.1.0-dev.20261208160439`.
+    - **Tests (DGX, linux arm64, `~/agent-work/reproit-build`).** fmt and
+      workspace clippy with `-D warnings` are clean. Engine 365 passed,
+      the CLI 156 passed, and every Rust SDK suite passed, 0 failed.
+      sdk-ts typecheck and lint are clean, and the seeded, mysql2,
+      mongodb, memory-pressure, journal, crash-pending, and sealed tests
+      pass 62 of 62.
+    - **Node.js CPU gate (DGX, Node v24.11.1).** Record mode adds 138 us
+      per request (gate 150 us).
+    - **Published** to the npm and cargo test registries, all seven
+      binaries with the same version. The stranger check passed in
+      `rust:1` on linux arm64. The trial machine's global CLI prints
+      `reproit 0.1.0-dev.20261208160439 (build 9b864ddfe9d9)`.
+    - Core is 24,741 of 25,000. The `seed mongodb` group is at 1,115 of
+      1,000 (decision 312).
+    - Trials 45 (Fastify), 46 (Axum), and 47 (Express) run on this build.
