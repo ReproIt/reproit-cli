@@ -8631,3 +8631,23 @@ for each.
     - **Replaces.** The rule of decision 247 that a later raise needs code
       removed of the same size.
     - `scripts/size.mjs` and the Size rule in `docs/design.md` say 25,000.
+
+300. **The round 4 checks.** The build is `a7c3656`, version
+    `0.1.0-dev.20261208075236`. It holds decisions 276 to 298.
+    - **Tests (DGX, linux arm64).** At `9dcfdce`, after the model-review
+      merge: `cargo test --workspace` 667 passed, 0 failed. sdk-ts 166
+      passed, 0 failed. A tsc error from that merge (the journal time of a
+      finished operation's effects) was fixed, then `tsc`, the project lint
+      and the journal and crash-pending tests passed. At `a7c3656`, after
+      the size pass: `cargo test --workspace` 669 passed, 0 failed, and
+      sdk-ts 166 passed, 0 failed. Clippy with `-D warnings` and fmt are
+      clean.
+    - **Seeded tests on macOS with Docker Desktop.** The 16 seeded CLI
+      tests pass, with the `--user` change of decision 295.
+    - **Node.js CPU gate (DGX, Node v24.11.1).** Record mode adds 145 us
+      per request (gate 150 us). Round 3 was 143 us, so log field masking
+      (decision 294) costs about 2 us per request.
+    - **Published** to the npm and cargo test registries. The stranger
+      check in `rust:1` on linux arm64 passed and printed
+      `reproit 0.1.0-dev.20261208075236 (build a7c3656ae0bb)`.
+    - Trials 31 to 33 run on this build.
