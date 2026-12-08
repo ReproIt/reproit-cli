@@ -7655,3 +7655,76 @@ for each.
     - **The trial's other notes** are concerns, not blockers: `npx
       reproit` from outside the project resolved the public `reproit`
       package (404), and the trial's own app logged a customer email.
+290. **A full disk stops only the spool, and capture health says whether a
+    failure now is captured (trial 30).** Trials 24, 26, and 30 each found a
+    disk-full blocker. Decision 267 fixed the health signal of trial 26 by
+    making `capturing()` false on any full disk. Trial 30 then counted that
+    false signal as a blocker. Three blockers in one class mean the model
+    was wrong, not one case.
+    - **What failed in trial 30.** The 64 MiB journal sat on a 128 MiB
+      tmpfs, and a filler took the rest. No journal write failed: the
+      journal has all its blocks from `memory::allocate`, and its writes go
+      to that mapped space. The trial counted `cannot write the journal`
+      lines and found 0. The line it missed was the 64 KiB spool probe of
+      decision 267, `cannot write the spool ... (no space left on
+      device)`. The probe stopped the disk state, and `capturing()` read
+      that state, so it was false while the journal recorded and each
+      failure uploaded. A run of the trial's setup on the DGX at the base
+      commit shows this: the journal on a 40 MiB tmpfs at 100%, one spool
+      line, a failure capture in the sink, and `capturing=false`.
+    - **Model before.** Any failed journal create, spool write, or spool
+      probe stopped "the journal and the spool", and `capturing()` was
+      false until the disk worked again. The journal never stopped in
+      fact. Only its create can fail.
+    - **Model after.** A full disk stops only writes that need new space:
+      the spool, and a journal that must be made at a start. The journal
+      records, crash captures work, and failures upload straight from
+      memory. While the spool is stopped, a capture whose upload fails is
+      dropped with the existing line `uploads to the sink fail and the
+      spool cannot take captures: captures are dropped`, once per outage.
+      `capturing()` is true when a failure now is captured: it can be
+      sealed, the journal is open, and the sink or the spool takes it. The
+      uploader keeps `sink_down`, the result of the last sink check or
+      upload, so a full disk and a sink outage together turn it false. The
+      start check sets it, so a sink that is down at start counts before
+      the first failure. The spool probe of decision 267 stays: it sees the
+      full disk before a failed upload needs the spool. A probe that works
+      resumes the spool.
+    - **Lines.** `cannot write the spool in DIR (CAUSE): failures still
+      upload, but a failed upload is dropped until it can be written
+      again`. A journal that cannot be made at start keeps its behavior for
+      that start, and its line says so: `cannot write the journal in DIR
+      (CAUSE): crash captures and the spool are off until it can be written
+      again`. The end line is `DIR can be written again: the spool takes
+      captures again`.
+    - **Removed.** The disk term of `capturing()`, the stopped branch of
+      `retry_disk`, and `Uploader::probe_spool`, which `check_spool` now
+      holds.
+    - **Where.** `crates/engine/src/disk.rs`, `crates/engine/src/sink/upload.rs`
+      (`sink_down`, `drops_failures`, `check_spool`, `health`), and
+      `Recorder::capturing` in `crates/engine/src/buffer.rs`. README
+      "Monitoring" and "What leaves your server", and design "Disk full"
+      and "Capture health".
+    - **Tests.** A regular file where the spool directory should be makes
+      each spool write fail, as a full disk does, after the journal exists.
+      `a_full_disk_stops_only_the_spool` in the engine
+      (`disk.rs`), in `crates/sdk/tests/capturing.rs`, and in
+      `sdk-ts/test/capturing.test.ts` checks, in order: `capturing()`
+      stays true, a failure reaches the sink, with the sink down too it
+      turns false and two dropped failures give one drop line, when space
+      returns a failure is spooled and the spool is sent when the sink
+      returns, and a kill in a request while the disk is full gives a crash
+      capture at the next start, which then captures. Each failure has its
+      own route or status, because the sampler takes one failure per group
+      a minute. At the base commit `5fdaa00` all three fail at the first
+      check (`capturing()` false). With the change they pass on the DGX.
+      The trial 26 tests stay and pass: the sink check at start fails, so
+      a blocked spool still makes `capturing()` false before any capture.
+    - **Size.** Core +7 (22,913 to 22,920): the sink state is new, and
+      the stopped branch and the probe accessor are gone. The Rust and
+      TypeScript SDK counts do not change. Only their tests grow.
+    - **Checks.** The DGX (Linux arm64): fmt, clippy with warnings as
+      errors on the workspace, 334 engine tests, the Rust SDK `capturing`
+      and `capture_required` tests, TS lint and typecheck, and the TS
+      `capturing`, `outage`, `required`, and `shutdown` tests (16 of 16,
+      Node.js v24.11.1).

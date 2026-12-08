@@ -2,8 +2,8 @@
 // whether this process makes captures now. Each state runs the fixture app
 // and reads its `/health` route. Needs `npm run build:native`.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { type ChildProcess, spawn } from "node:child_process";
+import { readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -39,20 +39,36 @@ async function withApp(
   const dir = projectWithApp();
   writeFileSync(join(dir, "reproit.toml"), config);
   if (blocked) writeFileSync(join(dir, "blocked"), "");
-  const journal = blocked ? join("blocked", "journal") : "journal";
+  const app = await start(dir, join(dir, blocked ? join("blocked", "journal") : "journal"), key);
+  try {
+    await check(app.port, dir);
+  } finally {
+    await killApp(app.child);
+  }
+}
+
+interface App {
+  child: ChildProcess;
+  port: number;
+  /** How often the app's stderr holds `line`. */
+  logged: (line: string) => number;
+}
+
+/** Starts the fixture app in `dir` with its journal in `journal`. */
+async function start(dir: string, journal: string, key: string | undefined): Promise<App> {
   const listen = appPort(dir);
   const env: NodeJS.ProcessEnv = { ...process.env, ...listen.env, REPROIT_REVISION: "abcdef0",
-    REPROIT_MODE: "record", REPROIT_JOURNAL_DIR: join(dir, journal), REPROIT_DISK_RETRY_MS: "200",
-    AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "test", AWS_REGION: "us-east-1" };
+    REPROIT_MODE: "record", REPROIT_JOURNAL_DIR: journal, REPROIT_DISK_RETRY_MS: "200",
+    REPROIT_JOURNAL_KEY: "11".repeat(32), AWS_ACCESS_KEY_ID: "test", AWS_SECRET_ACCESS_KEY: "test",
+    AWS_REGION: "us-east-1" };
   if (key === undefined) delete env.REPROIT_REDACT_KEY;
   else env.REPROIT_REDACT_KEY = key;
   delete env.REPROIT_PRIVATE_KEY;
-  const child = spawn(process.execPath, [join(dir, "test", "fixtures", "app.ts")], { cwd: dir, env, stdio: "ignore" });
-  try {
-    await check(await listen.port(child), dir);
-  } finally {
-    await killApp(child);
-  }
+  const app = join(dir, "test", "fixtures", "app.ts");
+  const child = spawn(process.execPath, [app], { cwd: dir, env, stdio: ["ignore", "ignore", "pipe"] });
+  let log = "";
+  child.stderr.on("data", (chunk: Buffer) => (log += chunk.toString()));
+  return { child, port: await listen.port(child), logged: (line) => log.split(line).length - 1 };
 }
 
 void test("capturing() is true in record mode with a key and a journal", async () => {
@@ -122,5 +138,88 @@ void test("capturing() is false while the spool cannot be written and the sink i
     });
   } finally {
     await closed.close();
+  }
+});
+
+/** Polls `done` for at most WAIT_MS. */
+async function waitFor(what: string, done: () => boolean): Promise<void> {
+  const deadline = performance.now() + WAIT_MS;
+  while (!done()) {
+    if (performance.now() > deadline) throw new Error(`timed out: ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+/** The files in `dir` whose names start with `prefix`. */
+function files(dir: string, prefix = ""): number {
+  try {
+    return readdirSync(dir).filter((name) => name.startsWith(prefix)).length;
+  } catch {
+    return 0;
+  }
+}
+
+/** The failure captures in the sink. A success with a new path is a capture too. */
+const failures = (captures: string): number => files(captures, "f-");
+
+/** The disk fills for the spool: a regular file stands where it should be. */
+function fill(spool: string): void {
+  rmSync(spool, { recursive: true, force: true });
+  writeFileSync(spool, "");
+}
+
+/** A failure with its own status, so the failure sampler takes each one. */
+async function fail(port: number, code: number): Promise<void> {
+  assert.equal((await fetch(`http://127.0.0.1:${port}/fail/${code}`)).status, code);
+}
+
+// Trial 30 (decision 290): a full disk after the journal is made stops only
+// the spool. A failure still reaches the sink, a crash still gives a
+// capture, and capturing() is false only while the sink is down too.
+void test("a full disk stops only the spool", async () => {
+  const dir = projectWithApp();
+  writeFileSync(join(dir, "reproit.toml"), localConfig);
+  const [sink, journal] = [join(dir, ".reproit"), join(dir, "journal")];
+  const [captures, spool, away] = [join(sink, "captures"), join(journal, "spool"), join(dir, "away")];
+  let app = await start(dir, journal, redactKey);
+  try {
+    await until(app.port, true);
+    fill(spool);
+    await waitFor("the probe", () => app.logged("cannot write the spool") === 1);
+    assert.equal(await capturing(app.port), true, "a failure still uploads");
+    await fail(app.port, 500);
+    await waitFor("the failure in the sink", () => failures(captures) === 1);
+    // The sink goes down too: a failure now is lost, and one line says so.
+    renameSync(sink, away);
+    writeFileSync(sink, "");
+    await fail(app.port, 501);
+    await fail(app.port, 502);
+    await until(app.port, false);
+    // Four refused attempts and their pauses take about 1.4 s per capture.
+    await new Promise((resolve) => setTimeout(resolve, 4_000));
+    assert.equal(app.logged("the spool cannot take captures"), 1);
+    // Space returns: the spool keeps a failure until the sink returns.
+    rmSync(spool);
+    await until(app.port, true);
+    await fail(app.port, 503);
+    await waitFor("the spooled failure", () => files(spool) > 0);
+    rmSync(sink);
+    renameSync(away, sink);
+    // A failure that uploads makes the worker send the spool.
+    await fail(app.port, 504);
+    await waitFor("the spool sent", () => failures(captures) === 3 && files(spool) === 0);
+    // The disk fills again, and the app is killed in a request.
+    fill(spool);
+    await waitFor("the second probe", () => app.logged("cannot write the spool") === 2);
+    const hung = fetch(`http://127.0.0.1:${app.port}/hang`, { method: "POST" }).catch(() => null);
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    await killApp(app.child, "SIGKILL");
+    await hung;
+    // The next start makes the crash capture from the journal, and captures.
+    app = await start(dir, journal, redactKey);
+    await waitFor("the crash capture", () => failures(captures) === 4);
+    await until(app.port, true);
+  } finally {
+    await killApp(app.child);
   }
 });

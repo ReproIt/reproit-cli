@@ -39,6 +39,8 @@ struct Shared {
     spooled: AtomicU64,
     /// The spool dropped a capture for space in this outage, and said so.
     spool_full: AtomicBool,
+    /// The last sink check or upload failed.
+    sink_down: AtomicBool,
     /// The worker runs `Store::check` before its next upload.
     check: AtomicBool,
     /// The worker retries the spool next, also before `SPOOL_RETRY`.
@@ -177,9 +179,14 @@ impl Uploader {
         self.0.spooled.load(Relaxed)
     }
 
-    /// Whether the journal directory can be written: the spool shares it.
+    /// Whether the spool can take new files.
     pub fn disk(&self) -> &Disk {
         &self.0.disk
+    }
+
+    /// A failed upload would be dropped now: the sink and the spool both fail.
+    pub(crate) fn drops_failures(&self) -> bool {
+        self.0.disk.stopped() && self.0.sink_down.load(Relaxed)
     }
 
     /// The public key that seals captures, also the record key of the
@@ -188,16 +195,15 @@ impl Uploader {
         self.0.seal.as_ref()
     }
 
-    pub(crate) fn probe_spool(&self) -> std::io::Result<()> {
-        self.0.spool.probe()
-    }
-
-    /// Stops writing when the spool cannot be written, also before a capture needs it.
-    pub(crate) fn check_spool(&self) {
+    /// Probes the spool, also before a capture needs it. Returns whether it
+    /// can take new files. A failure stops it, as a failed write does.
+    pub(crate) fn check_spool(&self) -> bool {
         let shared = &self.0;
-        if let Some(Err(error)) = shared.seal.as_ref().map(|_| shared.spool.probe()) {
-            shared.disk.stop("spool", shared.spool.dir(), &error);
-        }
+        let Some(Err(error)) = shared.seal.as_ref().map(|_| shared.spool.probe()) else {
+            return true;
+        };
+        shared.disk.stop("spool", shared.spool.dir(), &error);
+        false
     }
 
     /// The worker checks the sink once and logs one line with the result.
@@ -377,12 +383,13 @@ fn run(shared: &Shared, store: &Store, retry: Duration, panic_in_thread: bool) {
     loop {
         match shared.next(spool_due) {
             Next::Stop => return,
-            Next::Check => eprintln!("reproit: sink {}", health(store)),
+            Next::Check => eprintln!("reproit: sink {}", health(shared, store)),
             Next::Upload(item) => {
                 assert!(!panic_in_thread, "injected fault: sink");
                 let put = || put_capture(store, &item.0, &item.1);
                 let sent = retried(put, || shared.lock().phase == Phase::Stopped);
                 let kept = shared.finish(sent.is_ok());
+                shared.sink_down.store(sent.is_err(), Relaxed);
                 log(outage.note(&sent, false, kept));
                 if sent.is_ok() {
                     spool_due = Instant::now();
@@ -397,6 +404,7 @@ fn run(shared: &Shared, store: &Store, retry: Duration, panic_in_thread: bool) {
                     continue;
                 };
                 let sent = put_capture(store, &claim.key, &claim.bytes);
+                shared.sink_down.store(sent.is_err(), Relaxed);
                 // A failed spool upload leaves the capture in the spool.
                 log(outage.note(&sent, true, true));
                 if sent.is_ok() {
@@ -432,9 +440,10 @@ fn put_capture(store: &Store, line: &str, bytes: &[u8]) -> Result<(), SinkError>
 }
 
 /// The result of `Store::check`: all steps passed, or the first error.
-fn health(store: &Store) -> String {
+fn health(shared: &Shared, store: &Store) -> String {
     let checked = store.check();
     let failed = (checked.iter()).find_map(|(step, result)| Some((step, result.as_ref().err()?)));
+    shared.sink_down.store(failed.is_some(), Relaxed);
     match failed {
         None => format!("{}: write, read, list, delete ok", store.describe()),
         Some((step, error)) => format!("check: {step} failed: {error}"),
