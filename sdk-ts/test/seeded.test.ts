@@ -850,24 +850,35 @@ void test("seeded reads of rows that the capture never read are proven or answer
     assert.match(proven.out, /fixed \(seeded\)/, proven.out);
     assert.ok(!proven.out.includes("answered"), proven.out);
     assert.equal(run("keep", legacy ?? "").status, 0);
+    // A fix proves nothing until replay of the code with the bug fails.
+    for (const id of [dee, eve]) assert.match(run("fix", id ?? "").out, /still_fails/);
     writeFileSync(join(dir, "fixed-search"), "");
-    for (const [id, fill] of [[dee, { id: 3, name: "Dee", address: "2 Side St" }], [eve, undefined]] as const) {
-      type Stopped = { verdict: string; stopped_at?: { call_key: string; answer: string } };
-      const stopped = JSON.parse(runCli(cli, dir, ["fix", "--json", id ?? ""]).stdout || "{}") as Stopped;
-      assert.equal(stopped.verdict, "incomplete", JSON.stringify(stopped));
-      const key = stopped.stopped_at?.call_key ?? "";
-      assert.match(stopped.stopped_at?.answer ?? "", /this file says no row of gap_customers matches\. If production had one, add it here/);
-      const file = join(dir, ".reproit", "answers", id ?? "", `${key}.json`);
-      const answer = JSON.parse(readFileSync(file, "utf8")) as { ok: { rows: unknown[]; example: { email: string } } };
-      assert.deepEqual(answer.ok.rows, []);
-      assert.match(answer.ok.example.email, /^redacted-[0-9a-f]+@redacted\.invalid$/);
-      if (fill) {
-        answer.ok.rows = [{ ...fill, email: answer.ok.example.email }];
-        writeFileSync(file, JSON.stringify(answer));
+    // The fixed search of Dee is in the prefix of Eve's capture, so that
+    // capture stops at it first. Production had Dee, so each answer of a
+    // search for her holds her row, and the find of Eve stays empty.
+    const deeRow = { id: 3, name: "Dee", address: "2 Side St" };
+    for (const [id, stops] of [[dee, 1], [eve, 2]] as const) {
+      type Stopped = { verdict: string; stopped_at?: { call_key: string; operation: string; answer: string } };
+      const answers: string[] = [];
+      for (let at = 0; at < stops; at += 1) {
+        const stopped = JSON.parse(runCli(cli, dir, ["fix", "--json", id ?? "", ...answers]).stdout || "{}") as Stopped;
+        assert.equal(stopped.verdict, "incomplete", JSON.stringify(stopped));
+        const stop = stopped.stopped_at;
+        assert.match(stop?.answer ?? "", /this file says no row of gap_customers matches\. If production had one, add it here/);
+        const key = stop?.call_key ?? "";
+        const file = join(dir, ".reproit", "answers", id ?? "", `${key}.json`);
+        const answer = JSON.parse(readFileSync(file, "utf8")) as { ok: { rows: unknown[]; example: { email: string } } };
+        assert.deepEqual(answer.ok.rows, []);
+        assert.match(answer.ok.example.email, /^redacted-[0-9a-f]+@redacted\.invalid$/);
+        if (stop?.operation.includes("/customers/search/")) {
+          answer.ok.rows = [{ ...deeRow, email: answer.ok.example.email }];
+          writeFileSync(file, JSON.stringify(answer));
+        }
+        answers.push("--answer", key, file);
       }
-      const fixed = run("fix", id ?? "", "--answer", key, file);
-      assert.match(fixed.out, /fixed \(seeded, 1 answered call/, fixed.out);
-      const kept = run("keep", id ?? "", "--answer", key, file);
+      const fixed = run("fix", id ?? "", ...answers);
+      assert.match(fixed.out, new RegExp(`fixed \\(seeded, ${stops} answered call`), fixed.out);
+      const kept = run("keep", id ?? "", ...answers);
       assert.equal(kept.status, 0, kept.out);
     }
     const checked = run("check");

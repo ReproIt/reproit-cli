@@ -17,11 +17,13 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::{Path as Segment, RawQuery};
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use reproit::sqlx::mysql::MySqlArguments;
 use reproit::sqlx::{MySqlPool, Row, query, query_as, query_scalar_with, raw_sql};
@@ -153,66 +155,69 @@ const CUSTOMER: &str = "SELECT id, name, email, address FROM customers";
 
 type Customer = (i64, Option<String>, Option<String>, Option<String>);
 
-fn customer(found: Customer) -> String {
-    json!({"id": found.0, "name": found.1, "email": found.2, "address": found.3}).to_string()
+/// A JSON body, so record masks its `name` and `address` as it masks
+/// those columns, also in an answer row (decision 304).
+fn customer(found: &Customer) -> Response {
+    let body = json!({"id": found.0, "name": found.1, "email": found.2, "address": found.3});
+    (StatusCode::OK, axum::Json(body)).into_response()
 }
 
 /// A customer, or 404 when no row matches.
-fn found(result: Result<Option<Customer>, reproit::sqlx::Error>) -> Answer {
+fn found(result: Result<Option<Customer>, reproit::sqlx::Error>) -> Response {
     match result {
-        Ok(Some(found)) => (StatusCode::OK, customer(found)),
-        Ok(None) => (StatusCode::NOT_FOUND, "customer not found".into()),
-        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        Ok(Some(found)) => customer(&found),
+        Ok(None) => (StatusCode::NOT_FOUND, "customer not found").into_response(),
+        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
     }
 }
 
 /// An insert, then a read by its `last_insert_id`.
-async fn new_customer(state: State, RawQuery(query_text): RawQuery) -> Answer {
+async fn new_customer(state: State, RawQuery(query_text): RawQuery) -> Response {
     let query_text = query_text.unwrap_or_default();
     let email = query_text.strip_prefix("email=").unwrap_or_default();
     let sql = "INSERT INTO customers (name, email, address) VALUES (?, ?, ?)";
     let insert = query(sql).bind("New").bind(email.replace("%40", "@"));
     let done = match insert.bind("3 New St").execute(&state.0).await {
         Ok(done) => done,
-        Err(error) => return (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        Err(error) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response();
+        }
     };
     let by_id = format!("{CUSTOMER} WHERE id = ?");
     let read = query_as::<_, Customer>(&by_id).bind(done.last_insert_id());
     found(read.fetch_optional(&state.0).await)
 }
 
-async fn get_customer(state: State, Segment(id): Segment<i64>) -> Answer {
+async fn get_customer(state: State, Segment(id): Segment<i64>) -> Response {
     let by_id = format!("{CUSTOMER} WHERE id = ?");
     found(query_as(&by_id).bind(id).fetch_optional(&state.0).await)
 }
 
 /// The bug: the first customer stands in for any ID. `fixed-legacy` reads
 /// by the ID.
-async fn legacy_customer(state: State, Segment(id): Segment<i64>) -> Answer {
+async fn legacy_customer(state: State, Segment(id): Segment<i64>) -> Response {
     if Path::new("fixed-legacy").exists() {
         return get_customer(state, Segment(id)).await;
     }
     let first = format!("{CUSTOMER} LIMIT 1");
     match query_as::<_, Customer>(&first).fetch_one(&state.0).await {
-        Ok(first) if first.0 == id => (StatusCode::OK, customer(first)),
-        Ok(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "the fallback record".into(),
-        ),
-        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        Ok(first) if first.0 == id => customer(&first),
+        Ok(_) => (StatusCode::INTERNAL_SERVER_ERROR, "the fallback record").into_response(),
+        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
     }
 }
 
 /// The bug: the search compares the name, finds no one, and fails.
 /// `fixed-search` compares the email, which is no unique key.
-async fn search_customer(state: State, Segment(email): Segment<String>) -> Answer {
+async fn search_customer(state: State, Segment(email): Segment<String>) -> Response {
     let fixed = Path::new("fixed-search").exists();
     let column = if fixed { "email" } else { "name" };
     let sql = format!("{CUSTOMER} WHERE {column} = ?");
-    match found(query_as(&sql).bind(email).fetch_optional(&state.0).await) {
-        (StatusCode::NOT_FOUND, _) if !fixed => (StatusCode::INTERNAL_SERVER_ERROR, "none".into()),
-        answer => answer,
+    let answer = found(query_as(&sql).bind(email).fetch_optional(&state.0).await);
+    if answer.status() == StatusCode::NOT_FOUND && !fixed {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "none").into_response();
     }
+    answer
 }
 
 type Answer = (StatusCode, String);
@@ -312,7 +317,10 @@ struct Mysql {
 
 impl Mysql {
     fn start() -> Mysql {
-        let name = format!("reproit-sqlx-mysql-{}", std::process::id());
+        // Tests run in parallel in one process, so the PID alone is not unique.
+        static STARTED: AtomicUsize = AtomicUsize::new(0);
+        let at = STARTED.fetch_add(1, Ordering::Relaxed);
+        let name = format!("reproit-sqlx-mysql-{}-{at}", std::process::id());
         let (started, out) = run(Command::new("docker").args(common::docker::owned(&[
             "run",
             "-d",
@@ -404,6 +412,10 @@ fn cli() -> PathBuf {
 fn reproit(dir: &Path, args: &[&str]) -> (bool, String) {
     let mut command = Command::new(cli());
     command.args(args).current_dir(dir);
+    // The mask key of record, as `reproit init` gives the project one. With
+    // no key, each CLI run masks with a new key, so keep masks an answer row
+    // with another key than the kept body (decision 304).
+    command.env("REPROIT_REDACT_KEY", REDACT_KEY);
     run(command.env("REPROIT_PRIVATE_KEY", &SEAL.1))
 }
 
@@ -438,13 +450,15 @@ fn captures(dir: &Path) -> Vec<Capture> {
 
 /// A project whose app is this test binary, with one capture for each GET.
 fn record(port: u16, gets: &[(&str, u16)]) -> (tempfile::TempDir, Vec<Capture>) {
-    record_with(port, gets, &|_| {})
+    record_with(port, gets, gets.len(), &|_| {})
 }
 
-/// `record`, which calls `before` with the index of each GET first.
+/// `record`, which waits for `count` captures and calls `before` with the
+/// index of each GET first.
 fn record_with(
     port: u16,
     gets: &[(&str, u16)],
+    count: usize,
     before: &dyn Fn(usize),
 ) -> (tempfile::TempDir, Vec<Capture>) {
     let project = tempfile::tempdir().unwrap();
@@ -478,7 +492,7 @@ fn record_with(
     let deadline = Instant::now() + DEADLINE;
     let found = loop {
         let found = captures(dir);
-        if found.len() >= gets.len() {
+        if found.len() >= count {
             break found;
         }
         assert!(Instant::now() < deadline, "{} captures", found.len());
@@ -649,7 +663,9 @@ fn seeded_reads_of_rows_the_capture_never_read_are_proven_or_answered() {
     ];
     let outside = "INSERT INTO customers (name, email, address) \
         VALUES ('Dee', 'dee@example.com', '2 Side St')";
-    let (project, captures) = record_with(mysql.port, &gets, &|at| {
+    // The second create takes the code path of the first, and record
+    // records one success for each path, so it makes no capture.
+    let (project, captures) = record_with(mysql.port, &gets, gets.len() - 1, &|at| {
         if at == 1 {
             mysql.sql(outside);
         }
@@ -668,6 +684,15 @@ fn seeded_reads_of_rows_the_capture_never_read_are_proven_or_answered() {
     );
     let (kept, out) = reproit(dir, &["keep", &legacy]);
     assert!(kept, "{out}");
+    // A fix proves nothing until replay of the code with the bug fails.
+    for route in [
+        "GET /customers/search/{email}",
+        "GET /customers/find/{email}",
+    ] {
+        let id = capture(&captures, route).id.to_string();
+        let (_, out) = reproit(dir, &["fix", &id]);
+        assert!(out.contains("still_fails"), "{out}");
+    }
     // Two routes, so the two failures are not one group.
     let search = capture(&captures, "GET /customers/search/{email}")
         .id
@@ -676,9 +701,10 @@ fn seeded_reads_of_rows_the_capture_never_read_are_proven_or_answered() {
         .id
         .to_string();
     std::fs::write(dir.join("fixed-search"), "").unwrap();
-    let dee = json!({"id": 3, "name": "Dee", "address": "2 Side St"});
-    answer_search(dir, &search, Some(dee));
-    answer_search(dir, &find, None);
+    // The fixed search of Dee is in the prefix of Eve's capture, so that
+    // capture stops at it first.
+    answer_searches(dir, &search, 1);
+    answer_searches(dir, &find, 2);
     let (checked, out) = reproit(dir, &["check"]);
     println!("check: {}", out.trim());
     assert!(
@@ -687,38 +713,53 @@ fn seeded_reads_of_rows_the_capture_never_read_are_proven_or_answered() {
     );
 }
 
-/// The fixed search stops at its read, with a file that says that no row
-/// matches and an example row. With `fill`, the example becomes the row that
-/// production had. The answered search is fixed and kept.
-fn answer_search(dir: &Path, id: &str, fill: Option<Value>) {
-    let (_, out) = reproit(dir, &["fix", "--json", id]);
-    let stopped = serde_json::Deserializer::from_str(&out)
-        .into_iter::<Value>()
-        .next();
-    let stopped = stopped
-        .and_then(Result::ok)
-        .unwrap_or_else(|| panic!("{out}"));
-    assert_eq!(stopped["verdict"], "incomplete", "{stopped}");
-    let stop = &stopped["stopped_at"];
-    let says = "this file says no row of customers matches. If production had one";
-    assert!(stop["answer"].as_str().unwrap().contains(says), "{stop}");
-    let key = stop["call_key"].as_str().unwrap();
-    let file = dir.join(format!(".reproit/answers/{id}/{key}.json"));
-    let mut answer: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    assert_eq!(answer["ok"]["rows"], json!([]), "{answer}");
-    let example = answer["ok"]["example"].clone();
-    assert!(
-        example["email"].as_str().unwrap().starts_with("redacted-"),
-        "{example}"
-    );
-    if let Some(mut row) = fill {
-        row["email"] = example["email"].clone();
-        answer["ok"]["rows"] = json!([row]);
-        std::fs::write(&file, answer.to_string()).unwrap();
+/// The fixed capture stops at each of its `stops` searches, with a file that
+/// says that no row matches and an example row. Production had Dee, so each
+/// search for her gets her row from the example, and the find of Eve stays
+/// empty. The answered capture is fixed and kept.
+fn answer_searches(dir: &Path, id: &str, stops: usize) {
+    let mut args = vec![id.to_owned()];
+    for _ in 0..stops {
+        let fix = [
+            &["fix", "--json"][..],
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        ];
+        let (_, out) = reproit(dir, &fix.concat());
+        let stopped = serde_json::Deserializer::from_str(&out)
+            .into_iter::<Value>()
+            .next();
+        let stopped = stopped
+            .and_then(Result::ok)
+            .unwrap_or_else(|| panic!("{out}"));
+        assert_eq!(stopped["verdict"], "incomplete", "{stopped}");
+        let stop = &stopped["stopped_at"];
+        let says = "this file says no row of customers matches. If production had one";
+        assert!(stop["answer"].as_str().unwrap().contains(says), "{stop}");
+        let key = stop["call_key"].as_str().unwrap();
+        let path = dir.join(format!(".reproit/answers/{id}/{key}.json"));
+        let mut answer: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(answer["ok"]["rows"], json!([]), "{answer}");
+        let example = answer["ok"]["example"].clone();
+        assert!(
+            example["email"].as_str().unwrap().starts_with("redacted-"),
+            "{example}"
+        );
+        if stop["operation"]
+            .as_str()
+            .unwrap()
+            .contains("/customers/search/")
+        {
+            let dee = json!({"id": 3, "name": "Dee", "email": example["email"],
+                "address": "2 Side St"});
+            answer["ok"]["rows"] = json!([dee]);
+            std::fs::write(&path, answer.to_string()).unwrap();
+        }
+        args.extend(["--answer".into(), key.into(), path.display().to_string()]);
     }
-    let file = file.to_str().unwrap();
-    let (_, out) = reproit(dir, &["fix", id, "--answer", key, file]);
-    assert!(out.contains("fixed (seeded, 1 answered call"), "{out}");
-    let (kept, out) = reproit(dir, &["keep", id, "--answer", key, file]);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (_, out) = reproit(dir, &[&["fix"][..], &args].concat());
+    let answered = format!("fixed (seeded, {stops} answered call");
+    assert!(out.contains(&answered), "{out}");
+    let (kept, out) = reproit(dir, &[&["keep"][..], &args].concat());
     assert!(kept, "{out}");
 }

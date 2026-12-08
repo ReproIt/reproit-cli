@@ -20,7 +20,7 @@ app.get("/ready", (_req, res) => {
   res.send("ready");
 });
 app.get("/customers/new", async (req, res) => {
-  const email = String(req.query.email ?? "");
+  const email = typeof req.query.email === "string" ? req.query.email : "";
   const made = await pool.query<{ id: string }>("INSERT INTO gap_customers (name, email, address) VALUES ($1, $2, $3) RETURNING id", ["New", email, "3 New St"]);
   const read = await pool.query(`${CUSTOMER} WHERE id = $1`, [made.rows[0]?.id]);
   res.json(read.rows[0]);
