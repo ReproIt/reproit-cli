@@ -2409,6 +2409,26 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
 
 ## Backlog
 
+- **Open blockers after release loop v2 (decision 318):**
+  - Seeded Postgres replay writes an empty string for a masked value, so
+    two rows with masked emails break a unique constraint and the seed
+    fails (trial 45).
+  - Seeded replay of a MongoDB and Redis app reports that "the seeded
+    Postgres and Redis did not start within 60s" and stops (trial 47).
+- Round 3 of release loop v2 (decision 318), concerns with no work yet:
+  - OOM and crash captures often end before an outbound call and cannot
+    be kept (trials 45, 46, 47).
+  - A crash capture of a MongoDB transaction diverged on an ObjectId made
+    inside the transaction callback (trial 47).
+  - `remove --subject` deletes the sink objects and the kept check of the
+    sink, but a kept check already in the working tree still runs
+    (trial 45).
+  - Captures keep raw numeric identifiers such as `customer:3223` in
+    Redis keys (trial 45).
+  - `init --yes` on a Node.js app does not edit the JavaScript, while the
+    README shows the edits (trial 47).
+  - Record mode halved write throughput at 16 to 20 concurrent clients
+    in the Node.js trials (45, 47).
 - Round 2 of release loop v2 (decision 316), concerns with no work yet:
   - `remove --subject` finds no capture for an email that is only in a
     query parameter (trial 43) or only in a dynamic URL path (trial 44).

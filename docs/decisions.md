@@ -9382,3 +9382,22 @@ for each.
     - Core is 24,741 of 25,000. The `seed mongodb` group is at 1,115 of
       1,000 (decision 312).
     - Trials 45 (Fastify), 46 (Axum), and 47 (Express) run on this build.
+
+318. **Release loop v2, round 3 trials, and the loop stops.** Build
+    `9b864dd`, version `0.1.0-dev.20261208160439`. Trials 08:29 to 09:32
+    (Pacific time, 2026-12-08).
+    - **Trial 45, Fastify, Postgres, Redis.** Reject, `BLOCKERS: 1`. For
+      an off-by-one query fix, seeded replay failed before the app ran:
+      `psql failed: ... duplicate key value violates unique constraint
+      "customers_email_key"`, `Key (email)=() already exists`. Two seeded
+      rows got an empty value for their masked email, so the fix could
+      not be kept.
+    - **Trial 46, Axum, sqlx, MySQL, Redis.** Adopt with conditions,
+      `BLOCKERS: 0`.
+    - **Trial 47, Express, MongoDB, Redis.** Reject, `BLOCKERS: 1`. Each
+      seeded replay of a MongoDB query fix stopped with `the seeded
+      Postgres and Redis did not start within 60s`, four times on the DGX.
+      The app uses MongoDB, not Postgres.
+    - Round 3 is the last round of the loop and it is not clean, so the
+      loop stops with these two blockers open. No round 4 and no release
+      checks ran. The backlog in `design.md` lists both blockers first.
