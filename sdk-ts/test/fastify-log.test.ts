@@ -151,7 +151,7 @@ function layout(cjs: boolean, nested: boolean): { app: string; cwd: string } {
   if (nested) nestedCopy(join(modules, "fastify"));
   const app = join(cwd, cjs ? "server.cjs" : "server.mjs");
   writeFileSync(app, appSource(cjs));
-  writeFileSync(join(cwd, "reproit.toml"), `[app]\nstart = "node ${app}"\n\n[sink]\nurl = "store"\n${sinkKey}`);
+  writeFileSync(join(cwd, "reproit.toml"), `[app]\nstart = "node ${app.replaceAll("\\", "/")}"\n\n[sink]\nurl = "store"\n${sinkKey}`);
   return { app, cwd };
 }
 
