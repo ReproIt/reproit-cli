@@ -483,6 +483,44 @@ mod tests {
         assert!(error.contains("update the CLI"), "{error}");
     }
 
+    /// Trial 31: a Node.js request body above the capture limit is journaled
+    /// raw, and the reader stores only its digest. The capture that the CLI
+    /// makes from the sealed crash object was `complete`, so validation
+    /// refused it and every command stopped. It is `incomplete`, with the
+    /// reason (decision 302).
+    #[test]
+    fn a_sealed_crash_with_a_body_above_the_limit_is_incomplete_and_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let meta = Meta {
+            revision: "abcdef0".into(),
+            runtime: "node".into(),
+            pid: 3,
+            ..Meta::default()
+        };
+        let key = JournalKey::random().unwrap();
+        let journal = Journal::create(dir.path(), &meta, 16 << 20, &key, Some(&keys().0)).unwrap();
+        begin(&journal, "startup", &[]);
+        end(&journal, "startup");
+        journal.end_startup();
+        let size = reproit_record::limits::BODY_BYTES + 1;
+        let raw = STANDARD.encode(vec![b'a'; size]);
+        let input = json!({"kind": "http", "input": {"method": "POST", "path": "/customers",
+            "headers": [], "body": {"raw": raw, "content_type": "application/json"}}});
+        let record = json!({"t": "begin", "id": "big", "name": "POST /customers", "parent": null,
+            "input": input});
+        journal.write_json(&serde_json::to_vec(&record).unwrap());
+        let bytes = journal.view().unwrap().to_vec();
+        let objects = objects(&bytes, &recorder(dir.path())).unwrap();
+        let capture = open(&objects[0].1, &keys().1).unwrap().unwrap();
+        let limit = reproit_record::limits::BODY_BYTES;
+        let reason =
+            format!("the request body of {size} bytes is over the capture limit of {limit} bytes");
+        let incomplete = reproit_record::Replayability::Incomplete { reason };
+        assert_eq!(capture.replayability, incomplete);
+        let encoded = reproit_record::encode_capture(&capture).unwrap();
+        assert_eq!(decode_capture(&encoded).unwrap().id, capture.id);
+    }
+
     /// A journal that ended cleanly holds no crash to report.
     #[test]
     fn a_clean_journal_gives_no_sealed_crash() {

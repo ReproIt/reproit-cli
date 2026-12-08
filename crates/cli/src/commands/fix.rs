@@ -121,8 +121,8 @@ pub fn fix_one(replay: &mut Replay, args: &Args) -> Result<FixReport, CliError> 
     let hint = flag.map(|flag| format!("{keep} {flag}"));
     // A missing diff does not stop fix.
     let stored = sink::stored(replay.project).map_err(|e| e.to_string());
-    let clues =
-        stored.and_then(|stored| diff_failure(&capture, &stored).map_err(|e| e.to_string()));
+    let clues = stored
+        .and_then(|stored| diff_failure(&capture, &stored.captures).map_err(|e| e.to_string()));
     let mut stopped_at = Stop::of(end.as_ref(), verdict, &capture, &command);
     if let (Some(stop), Some(end)) = (&mut stopped_at, &end) {
         stop.write_found(end, &replay.project.root, capture.id.as_str())?;
@@ -178,12 +178,12 @@ fn attach_debugger(replay: &mut Replay, args: &Args) -> Result<(), CliError> {
 pub fn diff(project: &Project, target: &str) -> Result<Diff, CliError> {
     let usage = |error: DiffError| CliError::Usage(error.to_string());
     if is_identity(target) {
-        let captures = sink::stored(project)?;
+        let captures = sink::stored(project)?.captures;
         return diff_identity(&target.to_ascii_lowercase(), &captures).map_err(usage);
     }
     let id = CaptureId::try_from(target.to_owned()).map_err(CliError::Usage)?;
     let (failure, _) = sink::load(project, id.as_str())?;
-    diff_failure(&failure, &sink::stored(project)?).map_err(usage)
+    diff_failure(&failure, &sink::stored(project)?.captures).map_err(usage)
 }
 
 fn print_diff(diff: &Diff) {

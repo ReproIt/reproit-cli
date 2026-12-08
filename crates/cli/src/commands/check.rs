@@ -12,12 +12,12 @@ use serde::Serialize;
 
 use crate::answer::{self, Stop};
 use crate::app::{Replay, ReplayFlags};
-use crate::commands::print;
+use crate::commands::{bugs, print};
 use crate::config::Project;
 use crate::error::CliError;
 use crate::proof;
 use crate::seeded;
-use crate::sink::{self, Source};
+use crate::sink::{self, Source, Unreadable};
 
 /// The end of `reproit check --help`.
 pub const FAILS: &str = "Check fails (exit code 1) when a verdict is `diverged`, or when a \
@@ -70,24 +70,32 @@ pub struct CheckError {
     pub error: String,
 }
 
-/// A verdict, or the error that stopped one check (decision 186).
+/// A verdict, the error that stopped one check (decision 186), or a check
+/// that cannot be read (decision 302).
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
 pub enum Checked {
     Verdict(CheckResult),
     Error(CheckError),
+    Unreadable(Unreadable),
 }
 
 /// Exit code 1 when a verdict blocks, and 2 when a check could not run.
 pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     let project = Project::find()?;
-    let captures = selected(&project, &args.ids)?;
+    let (captures, unreadable) = selected(&project, &args.ids)?;
+    // The other checks run. Each one that cannot be read gets its line.
+    let _ = bugs::name_unreadable(&unreadable);
+    if captures.is_empty() {
+        let _ = print(json, &unreadable, |_| {});
+        return Ok(ExitCode::from(2));
+    }
     let replay = args.replay.prepare(&project)?;
     // Text shows each result as soon as it is ready, JSON all at the end.
     let show: fn(&Checked) = if json { |_| {} } else { print_checked };
-    let results = check_all(&replay, captures, args.seeded, show);
+    let results = check_all(&replay, captures, unreadable, args.seeded, show);
     let count = |f: fn(&Checked) -> bool| results.iter().filter(|r| f(r)).count();
-    let errors = count(|r| matches!(r, Checked::Error(_)));
+    let errors = count(|r| matches!(r, Checked::Error(_) | Checked::Unreadable(_)));
     let failed = count(|r| matches!(r, Checked::Verdict(v) if v.blocks));
     let _ = print(json, &results, |all| {
         let could_not = (errors > 0).then(|| format!(", {errors} could not run"));
@@ -101,9 +109,11 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
 pub fn check_all(
     replay: &Replay,
     captures: Vec<(Capture, Source)>,
+    unreadable: Vec<Unreadable>,
     seeded: bool,
     show: fn(&Checked),
 ) -> Vec<Checked> {
+    let unreadable = unreadable.into_iter().map(Checked::Unreadable);
     let checked = captures.into_iter().map(|(capture, source)| {
         match check_one(replay, &capture, &source, seeded) {
             Ok(result) => Checked::Verdict(result),
@@ -115,7 +125,7 @@ pub fn check_all(
             }),
         }
     });
-    checked.inspect(show).collect()
+    checked.inspect(show).chain(unreadable).collect()
 }
 
 fn check_one(
@@ -195,17 +205,27 @@ fn commits_since_change(root: &Path, path: &Path) -> Option<u32> {
     count.parse().ok()
 }
 
-pub fn selected(project: &Project, ids: &[String]) -> Result<Vec<(Capture, Source)>, CliError> {
+/// The checks to run, and those that cannot be read.
+pub type Selected = (Vec<(Capture, Source)>, Vec<Unreadable>);
+
+pub fn selected(project: &Project, ids: &[String]) -> Result<Selected, CliError> {
     if ids.is_empty() {
-        let kept = sink::kept(project)?;
-        if kept.is_empty() {
+        let (kept, unreadable) = sink::kept(project)?;
+        if kept.is_empty() && unreadable.is_empty() {
             let reason = format!("no kept checks in {}", project.kept_dir().display());
             return Err(CliError::Usage(reason));
         }
         let check = |(path, capture)| (capture, Source::Kept(path));
-        return Ok(kept.into_iter().map(check).collect());
+        return Ok((kept.into_iter().map(check).collect(), unreadable));
     }
-    ids.iter().map(|id| sink::load(project, id)).collect()
+    let (mut captures, mut unreadable) = (Vec::new(), Vec::new());
+    for id in ids {
+        match sink::find(project, id)? {
+            Ok(found) => captures.push(found),
+            Err(error) => unreadable.push(error),
+        }
+    }
+    Ok((captures, unreadable))
 }
 
 fn print_checked(checked: &Checked) {
@@ -224,6 +244,8 @@ fn print_checked(checked: &Checked) {
             let head = format!("FAIL {:<18} {:<34} {}", "error", e.id, e.route);
             (head, e.error.lines().map(str::to_owned).collect())
         }
+        // `run` printed its line on stderr.
+        Checked::Unreadable(_) => return,
     };
     println!("{head}");
     for line in details {

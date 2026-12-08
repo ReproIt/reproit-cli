@@ -8666,3 +8666,88 @@ for each.
     `build a7c3656ae0bb`. Trial 34 runs the Axum stack on the same build.
     Trials 31 and 33 installed the package in their folders and went on,
     so they count.
+
+302. **One capture that cannot be read stops no command, and the engine
+    never makes a capture that validation refuses.** Two trials on build
+    `a7c3656` stored a crash capture that the CLI refused, and then `bugs`,
+    `fix`, and `remove` failed for the whole project.
+    - **Trial 31** (log `old-logs/round-logs/trial-31.log`, lines 5890 to
+      5935). A Fastify app with a 64 MiB memory limit took a burst of 800
+      requests of about 1 MiB each, and restarted. The next start stored
+      a sealed crash object (decision 176). The CLI refused the capture:
+      `target body is stored as a digest only, so capture is incomplete`.
+      The object was deleted in MinIO by hand.
+    - **Trial 33** (log `old-logs/round-logs/trial-33.log`, lines 10219,
+      10280, and 11682 to 11690). Express and MongoDB: a transaction held
+      the lock of a customer document, the app's write in
+      `withTransaction` waited, and the app got SIGKILL. The CLI refused
+      the crash capture: `operation h1 has 1166 effects, above the limit
+      of 1024`. `bugs` and `fix --no-replay` failed.
+    - **Root cause, body.** The Node.js SDK journals a request body raw,
+      of any size. The journal reader (`journal::input_of`) stores a body
+      above 256 KiB as a digest, but nothing marked the operation
+      `incomplete`. Only `Recorder::begin` of the Rust SDK did. The live
+      Node.js path (`capture_of`) had the same gap. The SDK validates
+      before it seals (`encode_capture` in `submit`), so it dropped the
+      live failure and counted it. A sealed crash object holds only sealed
+      records, so the SDK cannot validate it, and the CLI refused it.
+    - **Root cause, effects.** `withTransaction` retries a write that
+      meets a held lock. Each retry is five calls inside the request: two
+      clock reads, one random draw, `update`, and `abortTransaction`,
+      about 21 effects a second on the DGX. These are calls that the app's
+      `withTransaction` makes, not driver noise: no heartbeat or `hello`
+      is in the operation. Both SDKs stop at 1,024 effects. But a call
+      whose answer came above the limit kept its pending record open,
+      because only its effect record would have ended it. The journal
+      reader made each open pending record a `missing` effect, and had no
+      effect limit. So the crash capture held 1,024 effects and more. The
+      Rust SDK also journaled no `incomplete` record at the limit.
+    - **Rule 1. One validation.** `assemble_capture` makes every capture:
+      live, crash, Node.js, and the one that the CLI makes from a sealed
+      crash object. It now holds the limits that validation checks. A
+      target body that is a digest makes the capture `incomplete` with
+      `the request body of N bytes is over the capture limit of 262144
+      bytes` (`buffer::body_reason`, also used by `Recorder::begin`). An
+      operation above 1,024 effects keeps the calls with no end (where a
+      crash waited) and the first of the others, and the capture is
+      `incomplete` with `operation <id> has N effects, above the limit of
+      1024` (`buffer::cap_effects`). A failure that cannot be kept in
+      full is still a capture, because it shows the team the failure, the
+      route, and why replay cannot reproduce it. `fix` gives `incomplete`
+      with the reason.
+    - **Rule 2. The writer keeps the limit too.** Above the limit, both
+      SDKs journal a `settled` record for a call whose pending record was
+      written, and the `incomplete` record `more than 1024 effects`
+      (`mode.ts` `recordEffect`, `Recorder::effect`, and
+      `Recorder::settled` with `effects_full`). So a crash capture shows
+      only the call that waited at the kill.
+    - **Rule 3. One object never stops a command.** The CLI reads each
+      object through one function (`sink::Keys::read` for the sink,
+      `sink::kept` for kept checks). An object that cannot be read is an
+      `Unreadable` with its reason: JSON that is not valid, an unknown
+      format, a validation failure, or a seal that does not open. `bugs`
+      lists the others and prints one line for each on stderr, with the
+      `reproit remove <id>` command, and exits with code 2. `fix`, `keep`,
+      and `check <id>` of it fail with that line. `check` runs the other
+      checks. `remove <id>` and `remove --subject` delete by ID, and take
+      the subjects for the index from the top level of the opened object
+      without other checks. No private key is a setup error and still
+      stops the command.
+    - **Replaces.** The rule of decision 223 that `remove <id>` refuses a
+      capture of a newer format. The user asks to delete that ID, and an
+      index object left without its capture is harmless (`put_capture`).
+    - **Limits.** `mcp` `bugs` returns the value of `bugs --json`, which
+      holds only the captures that can be read. A lock wait that retries
+      past 1,024 effects gives `incomplete`, not a replay to the missing
+      end: the SDK did not record the calls above the limit.
+    - **Tests.** Engine:
+      `a_sealed_crash_with_a_body_above_the_limit_is_incomplete_and_valid`,
+      `an_operation_over_the_effect_limit_gives_a_valid_incomplete_capture`,
+      and `an_answer_above_the_effect_limit_settles_its_pending_record`.
+      CLI: `crates/cli/tests/unreadable.rs` (a dir sink, an S3 sink on
+      MinIO, and a kept check that cannot be read) and the changed
+      `crates/cli/tests/format.rs`. Node.js: `large-body.test.ts` (trial
+      31: a 1 MiB body to Fastify, a live failure, and a kill with a
+      sealed crash object) and `mongo-lock.test.ts` (trial 33: a held
+      document lock on a one-node replica set, 60 s of retries, and a
+      kill). Each fails on `74d8d44`.
