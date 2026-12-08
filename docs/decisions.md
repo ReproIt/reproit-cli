@@ -7655,3 +7655,172 @@ for each.
     - **The trial's other notes** are concerns, not blockers: `npx
       reproit` from outside the project resolved the public `reproit`
       package (404), and the trial's own app logged a customer email.
+276. **A review of the four rules of the model (trials 16 to 26).** The
+    adoption trials kept finding blockers, and each round fixed them one
+    case at a time. Before more rounds, this review checks the four rules
+    that the rest of the design rests on. For each rule it gives the
+    simplest version that keeps the promise, and each place where the
+    design or the code has a special case, a second path, or a correlated
+    flag where one model would do. Trial 29 is void (decision 275). Trials
+    27, 28, and 30 still run, and their blockers are added when they end.
+    - **Rule 1: a call is a start and an end, and the end can be missing.**
+      The simplest version: an effect is a call and one end. The end is a
+      result, no result (pending, with the time it waited), or a result
+      that a user gave (an answer). The recording of a crash target ends
+      at one crash point: its pending call, else the place after its last
+      recorded effect. Replay serves each end as it is. A replay that
+      reaches the crash point ends as the recorded crash. Deviations:
+      - `Effect` holds the end in three fields: `result`, `pending_ms`
+        (then `result` is null), and `answered`. These are correlated
+        fields, not one end. One end needs a new capture format in both
+        SDKs and in kept checks, so this review does not change it.
+      - The matcher holds the crash target three times: `pending`,
+        `crash_clocks`, and `ended`, each an `Option` with the same
+        operation ID. The types allow a pending call and an ended
+        recording at the same time.
+      - The CLI ends a crash target in two ways, in strict and in seeded
+        replay: `still_waits` after the wait for a pending call (decision
+        240), and `recording_end` after the end of the recording (decision
+        266). Both make a `ReplayEnd::Exited` with the recorded crash
+        kind, only so that `compare` gives `still_fails`. The end is made
+        up to get a verdict (see rule 4).
+      - The pending record has a wall time (`at_ms`), and the effect has a
+        monotonic time (`at_us`) that its journal record does not carry
+        (see rule 3).
+      - The TypeScript SDK ends a pending call that never becomes an effect
+        (a cleared timer, a pool wait that failed) with an effect record
+        that only the journal gets (see rule 3).
+      - Seeded replay uses up a recording of the crash target in a second
+        function (`Matcher::ran_live`), apart from `find`.
+      - An answer is refused for the whole capture for an env read, and
+        per operation for other calls (decision 272). This follows from
+        "the environment belongs to the process" (decision 251). It stays.
+    - **Rule 2: every value is masked unless it is known to be safe.** The
+      simplest version: one test of "known safe" (a plain token, a number,
+      a date or time, a UUID, a mask, the random values of the capture,
+      and code: SQL text, a route template, an error type and frame). It
+      applies to each value before the value is written or shown. Every
+      other value gets its rule mask or its default mask. Deviations:
+      - An operation name is kept as code, but it is a route template only
+        when a route matched. A request that no route took (a 404, a
+        middleware that answers before routing, an Axum fallback) is named
+        by its raw path. An Express or Fastify crash capture whose request
+        never ended is named by its request line, with the query. Default
+        masking masks that path in the input but not in the name, and the
+        error identity copies the name into `route`. CLI output masks only
+        shapes there. This is a leak of a value that is not known safe.
+      - The journal and a sealed crash object get the rules but not
+        default masking, for CPU (decision 244). They stay under the
+        journal seal, and a crash capture gets default masking when it is
+        built. A documented second level. It stays.
+      - App log lines get the rules but not default masking, so that a log
+        stays readable (decision 257). This is the inverse of the rule: a
+        word stays unless a rule finds it. The README says so. It stays
+        unless the owner decides otherwise.
+      - CLI output masks only emails, phone numbers, SSNs, and cards
+        (decision 241). It shows values that a capture masked already, and
+        replay values that the app made from them.
+      - An error text keeps its words, and only values masked elsewhere are
+        replaced in it (decision 270). It groups bugs. It stays.
+      - The "known safe" list of journal records is in two places: the
+        engine (`redacted_effect`: clock, random, timer, and spawn calls)
+        and the TypeScript SDK (`howToWrite`: the same kinds, and an end
+        with no error). The engine trusts the `Plain` byte of the SDK.
+    - **Rule 3: a capture is a slice of the journal.** The simplest
+      version: one stream of records for each process (begin, input,
+      pending, effect, end). Each capture (at the end of an operation, at
+      a crash, from a sealed crash object, at memory pressure, for a
+      failure that was not sampled) is the startup, the ring, and the
+      target of that stream, as one reader applies it. Deviations:
+      - Three builders apply the stream: the Rust `State` in `buffer.rs`,
+        the TypeScript `buffer.ts`, and the journal reader
+        (`Recovered::apply`). A live capture comes from the first two, and
+        a crash or pressure capture from the third. A fourth walker
+        (`sealed_crash::Walk`) picks the records of a sealed crash object,
+        with its own copy of the ring limits and of `push_late`. Decision
+        255 (trial 21) was a difference between these builders.
+      - In a capture but not in the journal: the `at_us` of each effect,
+        and the response headers and body of each prefix operation (the
+        end record holds only the status and the error). So a crash
+        capture has no call times, and seeded replay of its operations
+        that overlap keeps no recorded order (`Turns::of`).
+      - In the journal but not in a capture: the TypeScript SDK writes an
+        effect for a cleared timer and for a pool wait that failed only to
+        the journal. A crash capture holds them, and a live capture of the
+        same operations does not.
+      - An effect after the end of its operation: the TypeScript SDK keeps
+        it, and the Rust SDK drops it, in its buffer and in its journal.
+        Each SDK agrees with its own journal.
+      - A crash during startup gives no capture, and the startup is never a
+        target (known limit).
+    - **Rule 4: each verdict is a fixed function of the replay result.**
+      The simplest version: one function of the capture, the replay end,
+      and the proof record of decision 259 (a replay of the same input
+      gave `still_fails`, with these ended prefix operations). Callers
+      only read and write the record. Deviations:
+      - `compare` turns a `fixed` after ended prefix operations into
+        `diverged`. Then `proof::after_prefix` compares the inner end again
+        and turns it back into `fixed` when a proof matches. One verdict is
+        made in two crates, in two steps.
+      - `proof::proven` turns an unproven `fixed` into `incomplete`. Each
+        caller (`fix`, `keep`, `check`, and a port) passes its own `kept`
+        flag. `fix` and `keep` read the proof again for
+        `--expect-failure`.
+      - The crash ends of rule 1 make up an `Exited` end with the recorded
+        kind, so that `crash_verdict` gives `still_fails`.
+      - `check::decide` replaces the verdict with `unsupported` when strict
+        replay stops at a call with no seed part.
+      - Seeded replay of a capture with overlap passes only when each of
+        its 20 runs passes. A rule over runs, documented. It stays.
+      - The expected failure (decision 269) is in `compare`
+        (`pinned_failure`), with no flag in the record. One function, as
+        the rule asks.
+    - **Blockers of trials 16 to 26.** Each blocker in the "Blockers"
+      section of each report, with the rule that it broke. Trial 20 names
+      two failures in one blocker, so they are 20a and 20b.
+
+      | Trial | Blocker | Rule | Fixed by |
+      |---|---|---|---|
+      | 16a | Record CPU and latency at sample 1.0 | none | 209 |
+      | 16b | A kept check passed a wrong `NaN`: plain env values were masked, and replay computed with the masks | 2 | 208 |
+      | 17a | Name and address fields clear in a capture | 2 | 221, 244 |
+      | 17b | An empty mask key: the app ran, and `remove --subject` failed | none | 222 |
+      | 18a | No transactions in the MySQL wrapper | none | 226 |
+      | 18b | A changed MySQL call could not be seeded or kept | none | 227 |
+      | 18c | `check` passed with no kept checks | none | 229 |
+      | 19a | A bare `name` clear in a capture | 2 | 234, 244 |
+      | 19b | `tracing::error!` in a 200 made no failure capture | none | 235 |
+      | 20a | A crash with a call in flight could not be fixed or kept | 1 | 240 |
+      | 20b | The replay output of that crash showed an email | 2 | 241 |
+      | 21a | A crash capture diverged at a clock read of a prefix health check | 3 | 255 |
+      | 21b | An invalid mask key: the app served with capture off | none | 256 |
+      | 21c | The app's error log showed an email | 2 | 257 |
+      | 22a | A kept failure passed with the bug in the code (a masked name, answers) | 4 | 252, 259 |
+      | 22b | Seeded replay could not hold a pending MySQL call | 1 | 253 |
+      | 23a | `init` printed the mask key | 2 | 250 |
+      | 23b | MongoDB replay diverged at a random draw of the driver and a new env read | 1 | 251 |
+      | 24a | A full disk dropped a capture while `capturing` was true | none | 267 |
+      | 24b | A lock wait crash fixed with a 503 could never pass | 4 | 269 |
+      | 25a | A crash target whose recording ended before the crash could not be fixed or kept | 1 | 266 |
+      | 26a | A full disk dropped a capture while `capturing` was true | none | 267 |
+      | 26b | A changed MongoDB read by email could not be proven or kept | 1 | 268 |
+      | 26c | No platform package: the app ran with capture off under `[capture] required` | none | 267 |
+      | 26d | Memory pressure and crash captures diverged and could not be kept | 1 | 266, 272 |
+
+    - **Groups.** Rule 1: 20a, 22b, 23b, 25a, 26b, and 26d (6). Rule 2:
+      16b, 17a, 19a, 20b, 21c, and 23a (6). Rule 3: 21a (1). Rule 4: 22a
+      and 24b (2). None: 16a, 17b, 18a, 18b, 18c, 19b, 21b, 24a, 26a, and
+      26c (10). Of these ten, five (17b, 21b, 24a, 26a, 26c) are one theme:
+      the app runs on while it cannot capture. That theme is not one of the
+      four rules. Decisions 242, 256, and 267 gave it one model
+      (`capturing()` and `[capture] required`), and it has no open
+      deviation here.
+    - **What follows.** Rules 1 and 2 have six blockers each, so their
+      model is wrong, and the next decisions fix the model, not a case.
+      Rule 3 has one blocker, but its second builders are real second
+      paths. Rule 4 has two blockers, and its two step verdict is a real
+      second path. Each fix has its own decision from 277, with the
+      `design.md` change in the same commit. A change of the record format
+      (one end for each effect), the journal without default masking, and
+      app logs that keep their words need the owner, so they are reported,
+      not changed.
