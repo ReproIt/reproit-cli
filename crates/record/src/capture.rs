@@ -103,6 +103,15 @@ impl Replayability {
     }
 }
 
+/// The proof of a fix in a kept check (decision 343): `keep` saw the recorded failure on
+/// `reproduced` and the fix pass on `fixed`. It is in git, so it has the trust of the check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeptProof {
+    pub reproduced: Os,
+    pub fixed: Os,
+}
+
 /// The record that `reproit port` adds: where the check came from and each change to the original.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ported {
@@ -201,6 +210,10 @@ pub struct Capture {
     /// `subjects/<hex>/<id>` index that `remove --subject` reads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subjects: Vec<String>,
+    /// The proof of the fix that `keep` saw (decision 343). `None`: no proof, as in a check
+    /// that still fails or one kept before decision 343.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<KeptProof>,
 }
 
 impl Capture {
@@ -284,6 +297,31 @@ mod tests {
             Os::HOST.is_some(),
             "the SDKs run on Linux, macOS, and Windows"
         );
+    }
+
+    /// Decision 343: a kept check stores the proof of its fix in format 2. A check from
+    /// before it stores none and still loads. A proof with another field is invalid.
+    #[test]
+    fn a_kept_check_holds_the_proof_of_its_fix() {
+        let mut capture = crate::encode::tests::sample_capture();
+        let json = crate::encode_capture(&capture).unwrap();
+        assert!(!String::from_utf8_lossy(&json).contains("\"proof\""));
+        assert_eq!(crate::decode_capture(&json).unwrap().proof, None);
+        let proof = KeptProof {
+            reproduced: Os::Windows,
+            fixed: Os::Linux,
+        };
+        capture.proof = Some(proof);
+        let json = crate::encode_capture(&capture).unwrap();
+        let text = String::from_utf8_lossy(&json).into_owned();
+        let stored = r#""proof":{"fixed":"linux","reproduced":"windows"}"#;
+        assert!(text.contains(stored), "{text}");
+        assert_eq!(crate::decode_capture(&json).unwrap().proof, Some(proof));
+        let extra = text.replace(
+            stored,
+            r#""proof":{"fixed":"linux","reproduced":"windows","x":1}"#,
+        );
+        assert!(crate::decode_capture(extra.as_bytes()).is_err());
     }
 
     /// An OOM kill came after the headers of the target and before its body

@@ -255,6 +255,7 @@ pub(crate) mod tests {
             crash: None,
             mask_key: None,
             subjects: vec![],
+            proof: None,
         }
     }
 

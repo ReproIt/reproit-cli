@@ -109,6 +109,7 @@ pub(crate) mod test_support {
             crash: None,
             mask_key: None,
             subjects: vec![],
+            proof: None,
         }
     }
 

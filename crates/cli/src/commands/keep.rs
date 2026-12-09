@@ -118,10 +118,12 @@ pub fn keep_one(
     }
     let decided = check::decide(replay, &capture, false)?;
     let decided = proof::proven(replay.project, &capture, !is_new, decided)?;
+    let reproduced = proof::reproduced_on(replay.project, &capture, !is_new)?;
     let prefix_before = capture.prefix.len();
     let command = answer::command("keep", capture.id.as_str(), replay.sandbox);
     let verb = ("kept", command.as_str());
     let holds = expect(replay.project, &mut capture, &decided, verb, stated)?;
+    capture.proof = proof::of_fix(reproduced, holds);
     let (capture, path) = finish(replay, &capture, holds, decided.2, shrink, is_new)?;
     let recorded = (stated == Expect::Recorded).then_some(decided.1.verdict);
     Ok(KeepReport {

@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use reproit_engine::compare::{Comparison, ReplayEnd, recorded_failure};
 use reproit_engine::serve::Divergence;
 use reproit_record::encode::digest_json;
-use reproit_record::{Capture, Expect, Label, Os, Verdict, encode_capture};
+use reproit_record::{Capture, Expect, KeptProof, Label, Os, Verdict, encode_capture};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -31,6 +31,7 @@ const RECORD_BYTES: u64 = 16 * 1024;
 fn input(capture: &Capture) -> Result<String, CliError> {
     let mut input = capture.clone();
     input.expect = Expect::Recorded;
+    input.proof = None;
     for operation in input.operations_mut() {
         operation.effects.retain(|effect| !effect.is_answer());
     }
@@ -86,7 +87,8 @@ pub fn after_prefix(
 /// The deciding replay of a command. A `still_fails` writes its proof. A
 /// `fixed` of a recorded failure with no proof of its input is `incomplete`.
 /// `kept` is an unedited kept check: `keep` stored it only when it still
-/// failed, so its plain `fixed` needs no proof.
+/// failed, so its plain `fixed` needs no proof. On another system, its proof
+/// of a fix gives the real verdict (decision 343).
 pub fn proven(
     project: &Project,
     capture: &Capture,
@@ -107,8 +109,18 @@ pub fn proven(
             if capture.label == Label::Failure
                 && other_system(project, capture).is_some_and(|marker| !marker.is_file()) =>
         {
-            let (before, host) = (&comparison.detail, host_name());
-            let os = capture.os.map_or("", Os::as_str);
+            let before = &comparison.detail;
+            // The proof of an unedited kept check says that the bug was real and the fix
+            // passed, so the verdict here guards the fix (decision 343).
+            if let Some(proof) = capture.proof.filter(|_| kept) {
+                let (reproduced, fixed) = (proof.reproduced, proof.fixed);
+                let detail = format!(
+                    "{before}\nthe kept check holds its proof: the failure reproduced on \
+                     {reproduced} and the fix passed on {fixed}"
+                );
+                return Ok((end, Comparison::new(comparison.verdict, detail), seeded));
+            }
+            let (host, os) = (host_name(), capture.os.map_or("", Os::as_str));
             let detail = format!(
                 "{before}\nthe failure did not reproduce on {host}. It was recorded on {os}: \
                  replay it there"
@@ -132,6 +144,28 @@ fn other_system(project: &Project, capture: &Capture) -> Option<PathBuf> {
 
 fn host_name() -> &'static str {
     Os::HOST.map_or(std::env::consts::OS, Os::as_str)
+}
+
+/// The system where the recorded failure of `capture` reproduced, for the proof that `keep`
+/// stores: this one when a replay here gave `still_fails`, else the one that the unedited
+/// kept check names. Call it before `keep` sets a new expected outcome, which is another input.
+pub fn reproduced_on(
+    project: &Project,
+    capture: &Capture,
+    kept: bool,
+) -> Result<Option<Os>, CliError> {
+    let marker = other_system(project, capture).is_some_and(|marker| marker.is_file());
+    if Os::HOST.is_some() && (marker || reproduced(project, capture)?) {
+        return Ok(Os::HOST);
+    }
+    Ok(capture.proof.filter(|_| kept).map(|proof| proof.reproduced))
+}
+
+/// The proof that a kept check stores (decision 343): only for a check that `keep` holds as
+/// `fixed` after the failure reproduced. Any other check stores none.
+pub fn of_fix(reproduced: Option<Os>, holds: Verdict) -> Option<KeptProof> {
+    let fixed = Os::HOST.filter(|_| holds == Verdict::Fixed)?;
+    reproduced.map(|reproduced| KeptProof { reproduced, fixed })
 }
 
 /// True when a replay of the input of `capture` gave `still_fails`.
@@ -470,6 +504,121 @@ mod tests {
         (capture.os, capture.label) = (other, Label::Success);
         let changed = decided(&project, &capture, false, &replied(200), false);
         assert_eq!(changed.verdict, Verdict::Changed, "{}", changed.detail);
+    }
+
+    fn other_than_host() -> Os {
+        let mut others = [Os::Linux, Os::Macos, Os::Windows].into_iter();
+        others.find(|os| Some(*os) != Os::HOST).unwrap()
+    }
+
+    /// `keep` of `end` as `keep_one` runs it: the proof step, the system that reproduced the
+    /// failure, the held outcome, then the proof of the fix. The JSON round trip is the
+    /// committed file.
+    fn keep(project: &Project, capture: &Capture, kept: bool, end: ReplayEnd) -> Capture {
+        let comparison = decided(project, capture, kept, &end, false);
+        let reproduced = reproduced_on(project, capture, kept).unwrap();
+        let mut stored = capture.clone();
+        let decided = (Some(end), comparison, false);
+        let verb = ("kept", "reproit keep f-1");
+        let stated = Expect::Recorded;
+        let holds = crate::commands::keep::expect(project, &mut stored, &decided, verb, stated);
+        stored.proof = of_fix(reproduced, holds.unwrap());
+        reproit_record::decode_capture(&encode_capture(&stored).unwrap()).unwrap()
+    }
+
+    /// Decision 343: `keep` stores where the failure reproduced and where the fix passed. On
+    /// another system, `check` of that kept check gives the real verdict, not `unsupported`.
+    /// Without the proof, or once edited, it is `unsupported` with the reason (decision 339).
+    #[test]
+    fn a_kept_check_with_its_proof_gives_the_real_verdict_on_another_system() {
+        let (host, other) = (Os::HOST.unwrap(), other_than_host());
+        let fresh = project;
+        let (_dir, project) = fresh();
+        let mut capture = capture();
+        capture.os = Some(host);
+        let still = decided(&project, &capture, false, &replied(500), false);
+        assert_eq!(still.verdict, Verdict::StillFails, "{}", still.detail);
+        let mut kept = keep(&project, &capture, false, replied(200));
+        let proof = KeptProof {
+            reproduced: host,
+            fixed: host,
+        };
+        assert_eq!(kept.proof, Some(proof));
+        // The same check, recorded and kept on the other system, then checked on a clone here.
+        kept.os = Some(other);
+        kept.proof = Some(KeptProof {
+            reproduced: other,
+            fixed: other,
+        });
+        let (_ci, ci) = fresh();
+        let fix = decided(&ci, &kept, true, &replied(200), false);
+        assert_eq!(fix.verdict, Verdict::Fixed, "{}", fix.detail);
+        let why = format!("the failure reproduced on {other} and the fix passed on {other}");
+        assert!(fix.detail.contains(&why), "{}", fix.detail);
+        for status in [200, 503, 500] {
+            let ran = decided(&ci, &kept, true, &replied(status), false);
+            let real = compare(&kept, &replied(status), &[]).verdict;
+            assert_eq!(ran.verdict, real, "{status}: {}", ran.detail);
+            assert_ne!(
+                ran.verdict,
+                Verdict::Unsupported,
+                "{status}: {}",
+                ran.detail
+            );
+        }
+        let mut unproven = kept.clone();
+        unproven.proof = None;
+        for (check, unedited) in [(&unproven, true), (&kept, false)] {
+            let (_ci, ci) = fresh();
+            let ran = decided(&ci, check, unedited, &replied(200), false);
+            assert_eq!(ran.verdict, Verdict::Unsupported, "{}", ran.detail);
+            let why = format!("did not reproduce on {host}. It was recorded on {other}");
+            assert!(ran.detail.contains(&why), "{}", ran.detail);
+        }
+    }
+
+    /// Decision 343: `keep` stores a proof only for a fix after it saw the failure reproduce.
+    /// A re-keep with no reproduction here keeps the reproduction of the check it replaces.
+    #[test]
+    fn keep_stores_a_proof_only_for_a_fix_after_the_failure_reproduced() {
+        let (host, other) = (Os::HOST.unwrap(), other_than_host());
+        let fresh = project;
+        let (_dir, project) = fresh();
+        let mut capture = capture();
+        capture.os = Some(host);
+        // A plain fix with no replay that still failed is `incomplete`, so `keep` refuses it.
+        let fix = decided(&project, &capture, false, &replied(200), false);
+        assert_eq!(fix.verdict, Verdict::Incomplete, "{}", fix.detail);
+        assert_eq!(reproduced_on(&project, &capture, false).unwrap(), None);
+        // An unedited kept check passes with no record of a reproduction, and gets no proof.
+        assert_eq!(keep(&project, &capture, true, replied(200)).proof, None);
+        // A check that still fails proves no fix.
+        assert_eq!(keep(&project, &capture, false, replied(500)).proof, None);
+        assert_eq!(
+            reproduced_on(&project, &capture, false).unwrap(),
+            Some(host)
+        );
+        // The proof is not part of the input, so the record still matches.
+        let mut proven = capture.clone();
+        let proof = KeptProof {
+            reproduced: other,
+            fixed: other,
+        };
+        proven.proof = Some(proof);
+        assert!(reproduced(&project, &proven).unwrap());
+        assert_eq!(
+            keep(&project, &proven, true, replied(200))
+                .proof
+                .unwrap()
+                .reproduced,
+            host
+        );
+        // With no reproduction here, only an unedited kept check carries its own.
+        let (_clone, clone) = fresh();
+        let carried = keep(&clone, &proven, true, replied(200)).proof;
+        let fixed = host;
+        assert_eq!(carried, Some(KeptProof { fixed, ..proof }));
+        assert_eq!(reproduced_on(&clone, &proven, false).unwrap(), None);
     }
 
     /// The record keeps the newest 32 proofs, and refuses a file that is
