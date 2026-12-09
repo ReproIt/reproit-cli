@@ -224,8 +224,7 @@ pub(super) fn local(
     if !missing.is_empty() {
         let names: Vec<_> = missing.iter().map(|m| product(m.2)).collect();
         let variables: Vec<_> = missing.iter().map(|m| m.1).collect();
-        let keys: Vec<_> = missing.iter().map(|m| m.2.to_string()).collect();
-        let keys: Vec<_> = keys.iter().map(String::as_str).collect();
+        let keys: Vec<_> = missing.iter().map(|m| m.2.as_str()).collect();
         let (names, variables, keys) = (listed(&names), listed(&variables), listed(&keys));
         return Err(CliError::Replay(format!(
             "seeded replay needs Docker or Podman, or local {names} binaries: set \

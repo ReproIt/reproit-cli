@@ -108,10 +108,8 @@ impl Replay<'_> {
         matcher.seeded = seeding.is_some();
         let server = ReplayServer::bind(&dir.path().join("r.sock"), token.clone(), matcher)
             .map_err(|e| CliError::Replay(e.to_string()))?;
-        let seeded_env = seeding
-            .as_mut()
-            .map(|seeding| seeding.prepare(&server, dir.path()));
-        let mut seeded_env = seeded_env.unwrap_or_default();
+        let prepared = seeding.as_mut().map(|s| s.prepare(&server, dir.path()));
+        let mut seeded_env = prepared.unwrap_or_default();
         seeded_env.extend(crash::replay_env(capture.crash.as_ref()));
         let held = Held::of(capture).filter(|_| seeding.is_some());
         let held = held.map(|held| serde_json::to_string(&held).unwrap_or_default());
@@ -123,7 +121,7 @@ impl Replay<'_> {
         let log = &dir.path().join("app.log");
         let day = Duration::from_hours(24);
         let limit = |normal: Duration| if self.interactive { day } else { normal };
-        let end = match accept(&server, &mut child, limit(STARTUP_TIMEOUT)) {
+        let mut end = match accept(&server, &mut child, limit(STARTUP_TIMEOUT)) {
             Err(reason) => crashed(&server, 0, &reason, log),
             Ok(mut control) => {
                 let limit = limit(OPERATION_TIMEOUT);
@@ -138,7 +136,6 @@ impl Replay<'_> {
         if wait_up_to(&mut child, EXIT_GRACE).is_none() {
             let _ = (child.kill(), child.wait());
         }
-        let mut end = end;
         if let Some(seeding) = &mut seeding {
             seeding.finish(server.seeded_calls());
             seeding.adopt_masks(&capture.expected, &mut end);
