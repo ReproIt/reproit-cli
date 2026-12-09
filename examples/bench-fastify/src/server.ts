@@ -18,6 +18,11 @@ function envVar(name: string): string {
 }
 
 const db = new pg.Pool({ connectionString: envVar("DATABASE_URL"), max: 8 });
+// No wait for the WAL flush at commit, so the writes of /orders do not make
+// Postgres the bottleneck: the gate measures the app (decision 326).
+db.on("connect", (client) => {
+  client.query("SET synchronous_commit TO off").catch(() => undefined);
+});
 const cache = new Redis(envVar("REDIS_URL"));
 const payments = envVar("PAYMENTS_URL");
 await db.query(
