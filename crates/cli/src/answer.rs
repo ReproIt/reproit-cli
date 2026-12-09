@@ -72,7 +72,7 @@ impl Stop {
     }
 
     /// Writes what seeded replay found for the read where it stopped to
-    /// `.reproit/answers/<capture>/<call key>.json`, and names the file and
+    /// `.reproit/answers/<capture>/sha256-<hex>.json`, and names the file and
     /// what it assumes (decision 293).
     pub fn write_found(&mut self, end: &ReplayEnd, root: &Path, id: &str) -> Result<(), CliError> {
         let stop = end.deciding().filter(|_| self.command.is_some());
@@ -90,7 +90,9 @@ impl Stop {
         let (plural, verb) = [("s", "match"), ("", "matches")][usize::from(count == 1)];
         // Each part joined alone, so the printed path has one separator on Windows.
         let dir = root.join(".reproit").join("answers").join(id);
-        let file = dir.join(format!("{}.json", self.call_key));
+        // A call key is `sha256:<hex>`, and NTFS reads a colon in a name as a
+        // hidden data stream of a file named `sha256`, so the name uses a dash.
+        let file = dir.join(format!("{}.json", self.call_key.replace(':', "-")));
         std::fs::create_dir_all(&dir).map_err(|e| CliError::io(dir.display(), &e))?;
         crate::commands::init::write(&file, &found.to_string())?;
         let shown = quoted(&file.display().to_string());

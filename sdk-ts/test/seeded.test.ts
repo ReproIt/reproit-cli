@@ -807,7 +807,7 @@ void test("a read by a unique column is proven, and a read by another column tak
     const stopped = JSON.parse(runCli(cli, dir, ["--json", plain]).stdout || "{}") as Stopped;
     assert.equal(stopped.verdict, "incomplete", JSON.stringify(stopped));
     const stop = stopped.stopped_at;
-    const file = join(dir, ".reproit", "answers", plain, `${stop?.call_key ?? ""}.json`);
+    const file = join(dir, ".reproit", "answers", plain, `${(stop?.call_key ?? "").replace(":", "-")}.json`);
     assert.ok(stop?.command, JSON.stringify(stopped));
     assert.ok(stop.command.endsWith(` --answer ${stop.call_key} ${shellQuoted(file)}`), stop.command);
     assert.match(stop.answer, /holds 1 row of signup_plain: the row that the capture saw and that matches this read\. Production may have had more/);
@@ -902,7 +902,7 @@ void test("seeded reads of rows that the capture never read are proven or answer
         const stop = stopped.stopped_at;
         assert.match(stop?.answer ?? "", /this file says no row of gap_customers matches\. If production had one, add it here/);
         const key = stop?.call_key ?? "";
-        const file = join(dir, ".reproit", "answers", id ?? "", `${key}.json`);
+        const file = join(dir, ".reproit", "answers", id ?? "", `${key.replace(":", "-")}.json`);
         const answer = JSON.parse(readFileSync(file, "utf8")) as { ok: { rows: unknown[]; example: { email: string } } };
         assert.deepEqual(answer.ok.rows, []);
         assert.match(answer.ok.example.email, /^redacted-[0-9a-f]+@redacted\.invalid$/);

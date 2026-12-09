@@ -1331,7 +1331,8 @@ result.
   recorded for it in that collection, else `reproit <id>` refuses the answer
   (decision 311).
 - When seeded replay stops at a read that found rows or documents, `reproit <id>`
-  and `keep` write them to `.reproit/answers/<capture>/<call key>.json`. The
+  and `keep` write them to `.reproit/answers/<capture>/sha256-<hex>.json`, the
+  call key with a dash, because NTFS reads a colon as a data stream. The
   stop prints the command with that file and says what it assumes: the
   rows that the capture saw and that match the read. Production may have
   had more (decision 293). An SQL read that found no row gets a file with
