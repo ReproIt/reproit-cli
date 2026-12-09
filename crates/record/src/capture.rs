@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::effect::Effect;
 use crate::limits::ID_CHARS;
-use crate::operation::{Operation, OperationId};
+use crate::operation::{Operation, OperationId, Span};
 use crate::outcome::{CANCELLED, Expect, Outcome};
 
 checked_string!(
@@ -21,8 +21,7 @@ checked_string!(
 );
 
 checked_string!(
-    /// The git SHA of the build that recorded the capture. A capture without a
-    /// revision is rejected.
+    /// The git SHA of the build that recorded the capture. A capture without one is rejected.
     Revision,
     |value| {
         let hex = |c: char| c.is_ascii_hexdigit() && !c.is_ascii_uppercase();
@@ -75,8 +74,7 @@ pub enum Replayability {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cut: Vec<OperationId>,
     },
-    /// The operation used something replay does not support: for example a
-    /// WebSocket or a Node.js worker thread.
+    /// The operation used what replay does not support: a WebSocket, a Node.js worker thread.
     Unsupported {
         reason: String,
     },
@@ -201,26 +199,20 @@ impl Capture {
         head.chain(once(&mut self.target)).chain(&mut self.children)
     }
 
-    /// The longest time that a call of the target had waited for its result
-    /// when the process crashed, or when the caller cancelled the target.
-    /// Replay ends as the crash or the cancel after it (decisions 240, 303).
-    /// A crash target whose request body never came waited for it from its
-    /// start to the end of the process (decision 328).
+    /// The longest time that a call of the target, or a crash target for its
+    /// missing body (decision 328), had waited when the process crashed or the
+    /// caller cancelled the target. Replay ends as the crash or the cancel
+    /// after it (decisions 240 and 303).
     pub fn pending_wait_ms(&self) -> Option<u64> {
         let calls = self.target.effects.iter().filter_map(Effect::waited_ms);
-        let span = |_| {
-            self.target
-                .span
-                .map_or(0, |s| s.end_us.saturating_sub(s.start_us) / 1000)
-        };
-        let body = (self.crash.as_ref())
-            .filter(|_| self.body_missing())
-            .map(span);
+        let ms = |s: Span| s.end_us.saturating_sub(s.start_us) / 1000;
+        let span = self.target.span.map_or(0, ms);
+        let missing = self.body_missing();
+        let body = self.crash.as_ref().filter(|_| missing).map(|_| span);
         calls.chain(body).max()
     }
 
-    /// The process ended before the request body of the target came. See
-    /// `Input::body_missing`.
+    /// The process ended before the request body of the target came (`Input::body_missing`).
     pub fn body_missing(&self) -> bool {
         self.target.input.body_missing()
     }

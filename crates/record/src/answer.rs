@@ -1,14 +1,11 @@
 //! A result that a developer writes for a call with no recording
-//! (`reproit port --answer`), in the stored form `{"ok": ...}` or
-//! `{"error": ...}`. It must have the shape that the hook of the call kind
-//! reads in both SDKs, so a wrong answer never reaches the app.
-//!
-//! Http and env calls take an answer. A database read takes rows of its table
-//! where seeded replay stopped, and seeded replay writes them as seed rows. A
-//! MongoDB read takes the documents that it returns (decision 268). A
-//! cache read takes none: seeded replay gives an unread key no value, as an
-//! empty cache does. Ordered kinds match by recorded order, and a crypto
-//! result is computed, so they take none.
+//! (`reproit port --answer`): `{"ok": ...}` or `{"error": ...}`, in the shape
+//! that the hook of the call kind reads in both SDKs, so a wrong answer never
+//! reaches the app. Http and env calls take one. A database read takes seed
+//! rows of its table where seeded replay stopped, and a MongoDB read the
+//! documents that it returns (decision 268). A cache read takes none
+//! (`refusal`). Ordered kinds match by recorded order, and a crypto result is
+//! computed, so they take none.
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -61,8 +58,7 @@ struct EnvValue {
     _value: String,
 }
 
-/// Checks that `result` is a valid stored result for `call`. The error
-/// names the kind and the shape that it expected.
+/// Checks that `result` is a valid stored result for `call`, or names the expected shape.
 pub fn check(call: &Call, result: &Value) -> Result<(), String> {
     let kind = call.kind();
     if !ANSWERED_KINDS.contains(&kind) {
@@ -107,14 +103,12 @@ fn http_fits(value: &Value) -> bool {
 }
 
 fn refusal(kind: EffectKind) -> String {
-    match kind {
-        EffectKind::Cache => "a cache call takes no answer: seeded replay gives a key that the \
-             capture never read no value, as an empty cache does"
-            .into(),
-        _ => format!(
-            "a {kind} call takes no answer: only http, env, and database read calls take one"
-        ),
+    if kind == EffectKind::Cache {
+        let text = "a cache call takes no answer: seeded replay gives a key that the capture \
+                    never read no value, as an empty cache does";
+        return text.into();
     }
+    format!("a {kind} call takes no answer: only http, env, and database read calls take one")
 }
 
 pub fn expected(call: &Call) -> String {

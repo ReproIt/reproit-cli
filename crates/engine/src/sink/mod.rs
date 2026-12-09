@@ -1,7 +1,6 @@
-//! Where captures go: a directory (`.reproit/` when there is no sink), or
-//! object storage on S3, Google Cloud Storage, or Azure Blob Storage. The
-//! SDK writes through a bounded background uploader. The CLI reads, lists,
-//! and deletes through the same `Store`.
+//! Where captures go: a directory (`.reproit/` with no sink), or S3, Google
+//! Cloud Storage, or Azure Blob Storage. The SDK writes through a bounded
+//! background uploader, and the CLI uses the same `Store`.
 
 mod azure;
 mod gcs;
@@ -232,9 +231,9 @@ impl Store {
         Ok(keys)
     }
 
-    /// Deletes at most `most` captures and `subjects/` index objects of a local store from before
-    /// `cutoff_ms`, from their IDs (the app cannot open a capture), and removes empty subject
-    /// folders. Buckets expire through their `init` rules.
+    /// Deletes at most `most` local captures and `subjects/` objects from before
+    /// `cutoff_ms` by their IDs (it cannot open a capture), and empty subject
+    /// folders. Buckets expire by their `init` rules.
     pub fn delete_expired(&self, cutoff_ms: u64, most: usize) -> usize {
         let Store::Local(root) = self else { return 0 };
         let captured_ms = |key: &str| key.rsplit('/').next()?.split('-').nth(1)?.parse().ok();

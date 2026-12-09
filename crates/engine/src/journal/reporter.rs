@@ -24,9 +24,8 @@ pub struct Ended {
     pub queued: usize,
     /// Unfinished operations that the crash limit held back.
     pub limited: usize,
-    /// Unfinished operations that the ended process already gave a
-    /// `memory_pressure` capture, as before an out-of-memory kill. They were
-    /// in flight, so the line must not say that none was (decision 315).
+    /// Unfinished operations that already had a `memory_pressure` capture, as
+    /// before an OOM kill. The line must not say none was in flight (decision 315).
     pub reported: usize,
 }
 
@@ -78,10 +77,9 @@ impl<R: Borrow<Recorder>> CrashReporter<R> {
         }
     }
 
-    /// The process of each journal that can be locked has ended. Queues one
-    /// `crashed` capture per unfinished operation with no pressure mark, one
-    /// per group, and deletes the journal. A journal whose key is gone
-    /// gives one sealed crash object instead.
+    /// For each journal that can be locked (its process ended), queues one
+    /// `crashed` capture per unfinished operation with no pressure mark and
+    /// group, or one sealed crash object when its key is gone, and deletes it.
     pub fn report_ended(&self) -> Ended {
         let (mut ended, recorder) = (Ended::default(), self.recorder.borrow());
         let mut sealed_away = |bytes: &[u8]| {
@@ -115,11 +113,9 @@ impl<R: Borrow<Recorder>> CrashReporter<R> {
         ended
     }
 
-    /// Writes one `memory_pressure` capture per unfinished operation of the
-    /// live journals not reported yet, one per group, to the spool. Then the
-    /// app marks them in its journal, so its next start does not report them
-    /// as crashes. The kernel can kill the app at any moment, and a mark
-    /// before the capture is on disk loses the capture and the crash.
+    /// Spools a `memory_pressure` capture per new unfinished operation of the live
+    /// journals and group, then marks them in the journal for the next start. A
+    /// mark before the capture is on disk would lose both to a kill.
     pub fn report_pressure(&mut self, memory: Memory) -> usize {
         let (mut queued, recorder) = (0, self.recorder.borrow());
         for (path, mut recovered) in scan(&self.dir, false, self.key.as_ref(), &mut |_| false) {

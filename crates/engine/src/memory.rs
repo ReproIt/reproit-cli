@@ -229,9 +229,8 @@ impl Pressure {
 /// Replay of a crash capture: the recorded cgroup memory limit in bytes.
 pub const ENV_REPLAY_LIMIT: &str = "REPROIT_REPLAY_MEMORY_LIMIT";
 
-/// Replay mode: at the pressure threshold of the recorded limit, the SDK
-/// ends the app as the kernel does at the limit, so the unchanged code
-/// crashes at the recorded point on any host (decision 291).
+/// Replay mode: at the pressure threshold of the recorded limit, the SDK ends the app as
+/// the kernel does, so the unchanged code crashes at the recorded point on any host (291).
 pub fn watch_replay_limit() -> Result<(), String> {
     let Some(limit_bytes) = replay_limit(std::env::var_os(ENV_REPLAY_LIMIT))? else {
         return Ok(());

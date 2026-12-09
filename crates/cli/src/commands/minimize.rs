@@ -1,6 +1,5 @@
-//! Shrinks a capture before it is kept: delta debugging on the prefix
-//! operations, then on the JSON fields of the target body. A step is kept
-//! only when replay still gives the verdict that the check must hold.
+//! Shrinks a capture before it is kept: delta debugging on the prefix operations, then on
+//! the JSON fields of the target body, while replay gives the verdict the check holds.
 
 use std::collections::HashSet;
 
@@ -41,9 +40,8 @@ pub fn shrink(
     failure.map_or(Ok(smaller), Err)
 }
 
-/// The capture with only the prefix operations in `kept` (indices into the
-/// prefix) among the removable ones, and without the children of removed
-/// operations.
+/// The capture with only the prefix operations in `kept` (prefix indices) among the
+/// removable ones, and without the children of removed operations.
 fn with_prefix(capture: &Capture, removable: &[usize], kept: &[usize]) -> Capture {
     let removed = |index: &usize| removable.contains(index) && !kept.contains(index);
     let mut smaller = capture.clone();

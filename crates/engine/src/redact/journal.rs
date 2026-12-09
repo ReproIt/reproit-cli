@@ -1,9 +1,8 @@
-//! Redaction of the crash journal, one record at a time, before the record
-//! is written, with the masks of capture redaction. Records come in causal
-//! order, so a secret is known before a later record holds it. One scan
-//! finds known secrets, their digests, rule keys, and secret header names.
-//! Most records have no hit. A hit on known secrets only is replaced in the
-//! bytes. Anything else is parsed and redacted with the capture rules.
+//! Each crash journal record is redacted before it is written, with the masks
+//! of capture redaction. Records come in causal order, so a secret is known
+//! before a later record holds it. One scan finds known secrets, their
+//! digests, rule keys, and secret header names. Hits on known secrets only are
+//! replaced in the bytes. Any other hit parses the record with capture rules.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -22,19 +21,16 @@ use super::{Redactor, Secrets, each_text, header_secrets, is_masked, pii, scrub_
 use crate::journal::{Record, SUBJECT_BYTES, input_of};
 
 impl Redactor {
-    /// Redacts one journal record (JSON): `Borrowed` when it needs no
-    /// change, `None` when it cannot be redacted and must not be written.
-    /// `force` parses it whatever the scan finds: the SDKs force a record
-    /// that can hold a secret no scan knows yet (an environment read).
+    /// Redacts one journal record (JSON): `Borrowed` when it needs no change,
+    /// `None` when it cannot be redacted and must not be written. `force` parses
+    /// a record that can hold a secret no scan knows yet (an environment read).
     pub fn journal<'a>(&self, json: &'a [u8], force: bool) -> Option<Cow<'a, [u8]>> {
         let journaled = self.journaled.read().ok()?;
         let (hits, people) = journaled.scan(json);
         // Personal data has no fixed pattern to substitute: only a parse finds
         // it, unless each piece is a known secret that a hit covers.
-        let parse = force
-            || people
-            || journaled.unscannable(json)
-            || (pii::has_any(json) && !journaled.known_pii(json, &hits));
+        let unknown_pii = || pii::has_any(json) && !journaled.known_pii(json, &hits);
+        let parse = force || people || journaled.unscannable(json) || unknown_pii();
         if hits.is_empty() && !parse {
             return Some(Cow::Borrowed(json));
         }
@@ -66,8 +62,7 @@ impl Redactor {
             return Vec::new();
         };
         let mut seen = HashSet::new();
-        let new =
-            |mask: &[u8; SUBJECT_BYTES]| journaled.subjects.contains(mask) && seen.insert(*mask);
+        let new = |m: &[u8; SUBJECT_BYTES]| journaled.subjects.contains(m) && seen.insert(*m);
         masks.filter(new).collect()
     }
 
@@ -134,9 +129,8 @@ struct Known {
     mask: String,
 }
 
-/// The secrets the journal redaction of this process knows, at most
-/// `JOURNAL_SECRETS`. When full, the oldest secret from a request is
-/// forgotten first. Secrets from the environment go last, because the app
+/// The secrets this process knows, at most `JOURNAL_SECRETS`. When full, the
+/// oldest request secret goes first. Environment secrets go last: the app
 /// reads them once and uses them for its whole life.
 #[derive(Default)]
 pub(super) struct Journaled {
@@ -173,9 +167,8 @@ impl Journaled {
         let headers = SECRET_HEADERS.iter().copied().chain(headers);
         headers.for_each(|name| patterns.insert(json_text(name), Found::Header));
         // Each word with `_`, `-`, `.`, or nothing between its parts, as
-        // `is_secret_name` reads it. `session` and `sid` alone are secret only
-        // as a whole name, so `session:<id>` cache keys do not make every
-        // request parse.
+        // `is_secret_name` reads it. `session` and `sid` are secret only as a
+        // whole name, or each `session:<id>` cache key would make a parse.
         let forms_of = |w: &&str| ["_", "-", ".", ""].map(|by| w.replace('_', by));
         let forms = SECRET_WORDS.iter().flat_map(forms_of);
         for word in forms.chain(["\"session\"", "session=", "\"sid\"", "sid="].map(String::from)) {
@@ -183,10 +176,9 @@ impl Journaled {
                 patterns.insert(word, Found::Name);
                 continue;
             }
-            // `cvv` and `cvc` are short: as a key's start or end, a query
-            // name, or in brackets (`card[cvc]`, `card%5Bcvc%5D`). A card
-            // expiry is secret only next to a CVC, a card number name, or a
-            // card, which `pii::has_any` finds, so it needs no pattern.
+            // `cvv` and `cvc` are short: as a key's start or end, a query name,
+            // or in brackets (`card[cvc]`, `card%5Bcvc%5D`). A card expiry needs no
+            // pattern: it is secret only beside a CVC, a card number, or a card.
             for (start, end) in [("\"", ""), ("", "\""), ("", "="), ("[", ""), ("5B", "")] {
                 patterns.insert(format!("{start}{word}{end}"), Found::Name);
             }
@@ -214,11 +206,8 @@ impl Journaled {
     }
 
     pub(super) fn mask_known(&self, value: &mut Value) {
-        each_text(value, &mut |text| {
-            if let Some(known) = self.secrets.get(text.as_str()) {
-                text.clone_from(&known.mask);
-            }
-        });
+        let known = |text: &str| self.secrets.get(text).map(|known| known.mask.clone());
+        each_text(value, &mut |text| _ = known(text).map(|mask| *text = mask));
     }
 
     /// For a line of the app's log (decision 257): true when a rule name or
@@ -258,23 +247,20 @@ impl Journaled {
         people || !hits.is_empty() || memchr::memchr(b'\\', &body).is_some() || pii::has_any(&body)
     }
 
-    /// True when each piece of personal data in `json` is a known secret that
-    /// a hit covers outside SQL text, so `substitute` masks it as a parse
-    /// would. A request body's email (`$.email`) is then known in the later
-    /// records of its request, which need no parse (decision 246).
+    /// True when each piece of personal data in `json` is a known secret that a
+    /// hit covers outside SQL text, so `substitute` masks it as a parse would:
+    /// a body's `$.email` in later records of its request (decision 246).
     fn known_pii(&self, json: &[u8], hits: &[Hit<'_>]) -> bool {
         let Ok(text) = std::str::from_utf8(json) else {
             return false;
         };
         let sql = string_span(json, br#""sql":"#);
         let in_sql = |at| sql.is_some_and(|(start, end)| (start..end).contains(&at));
+        let known = |text: &String| self.secrets.get(text).is_some_and(|k| !k.env_only);
         let covered = |span: &std::ops::Range<usize>| {
-            hits.iter().any(|&(at, pattern, found)| {
-                let known = |text: &String| self.secrets.get(text).is_some_and(|k| !k.env_only);
-                at == span.start
-                    && pattern.len() == span.len()
-                    && matches!(found, Found::Secret(t) if known(t))
-            })
+            let spans = |&(at, p, _): &Hit<'_>| at == span.start && p.len() == span.len();
+            hits.iter()
+                .any(|hit| spans(hit) && matches!(hit.2, Found::Secret(t) if known(t)))
         };
         let found = pii::find(text);
         let substituted = |f: &pii::Found| !in_sql(f.span.start) && covered(&f.span);
@@ -294,10 +280,9 @@ impl Journaled {
         (hits, bare && near())
     }
 
-    /// The record with each known secret replaced by its mask, as a parse
-    /// would give it, or `None` when only a parse can tell: a rule finds a
-    /// value that is not a known secret, or the record is a clock or random
-    /// effect, whose result is never changed.
+    /// The record with each known secret replaced by its mask, as a parse would
+    /// give it, or `None` when only a parse can tell: a rule finds a value that
+    /// is not a known secret, or a clock or random effect, which never changes.
     fn substitute<'a>(&self, json: &'a [u8], hits: &[Hit<'_>]) -> Option<Cow<'a, [u8]>> {
         // Outside a string these bytes can only be the record kind. An
         // effect inside a row would only make more text masked.
@@ -464,10 +449,9 @@ fn own_name_at(json: &[u8]) -> Option<usize> {
     json[end..].starts_with(br#","name":"#).then_some(end + 1)
 }
 
-/// The recorder's own fields of an end, fatal, or incomplete record. A time
-/// `at_us` of 13 digits or more can pass the Luhn check of a card number,
-/// and a mask in its place would break the record. Every other field (the
-/// error, the reason, and any field this list does not know) is read.
+/// The recorder's own fields of an end, fatal, or incomplete record. An
+/// `at_us` of 13 digits can pass the Luhn check, and a mask would break the
+/// record. Every other field (the error, the reason, any new field) is read.
 fn is_recorder_key(key: &str) -> bool {
     matches!(key, "t" | "id" | "status" | "at_us")
 }
@@ -527,10 +511,9 @@ type Hit<'p> = (usize, &'p str, &'p Found);
 const HASH_BITS: u32 = 18;
 
 /// Finds many patterns in one pass: a rolling hash of the last four bytes
-/// selects the few patterns to compare. A pattern is found by the four bytes
-/// at its anchor, where the fewest other patterns are: all digests start
-/// `sha256:`, and many emails start alike. One bucket of thousands of secrets
-/// made each scan and each forgotten secret slow (decision 209).
+/// selects the few patterns to compare. A pattern's anchor is the four bytes
+/// that the fewest other patterns share: all digests start `sha256:`, and one
+/// bucket of thousands of secrets made scans slow (decision 209).
 #[derive(Default)]
 struct Patterns {
     /// One bit for each hash an anchor has: a bitmap stays in cache.

@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::body::Body;
 use crate::encode::digest_json;
 
+type Headers = Vec<(String, String)>;
+
 /// The result of one operation. For an HTTP operation `status` is the
 /// response status. For a job, task, or cron run it is 200 when the handler
 /// completed and 500 when it returned an error or panicked.
@@ -21,12 +23,7 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    pub fn new(
-        status: u16,
-        headers: Vec<(String, String)>,
-        body: Body,
-        error: Option<ErrorIdentity>,
-    ) -> Outcome {
+    pub fn new(status: u16, headers: Headers, body: Body, error: Option<ErrorIdentity>) -> Outcome {
         let mut outcome = Outcome::undigested(status, headers, body, error);
         outcome.body_digest = outcome.body.digest();
         outcome

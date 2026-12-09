@@ -1,13 +1,11 @@
-//! The deadlines that a database server keeps for a session (decision 303).
-//! A statement with no end at a crash or a cancel waited for a lock, as seeded
-//! replay holds it (decision 240). The server ends such a wait at the first
-//! deadline that the session set, with an error of its own. In replay the
-//! server does not run that statement, so the SDK ends it at the same
-//! deadline with the same error.
+//! The deadlines that a database server keeps for a session (decision 303). A
+//! statement with no end at a crash or a cancel waited for a lock, as seeded replay
+//! holds it (decision 240). The server ends such a wait at the session's first
+//! deadline with its own error. Replay does not run that statement, so the SDK ends
+//! it the same way.
 //!
-//! A server default is not a deadline here: a recorded wait under it ends at
-//! the crash first, and a wait past it shows that it did not hold (a metadata
-//! lock, or another global value).
+//! A server default is not a deadline here: a recorded wait under it ends at the crash
+//! first, and a wait past it shows that it did not hold (a metadata lock, a global value).
 
 use std::collections::BTreeMap;
 
@@ -18,10 +16,9 @@ use serde::{Deserialize, Serialize};
 /// `Held`. The SDK does not send them to the seeded server.
 pub const ENV_SEEDED_HELD: &str = "REPROIT_SEEDED_HELD";
 
-/// The statements of a crash or cancel target that had no end (decision
-/// 303). The SDK holds each one until a deadline of its session ends it. A
-/// MongoDB command that no lock holds, such as `abortTransaction`, is held
-/// here too, and only a client timeout ends it (decision 328).
+/// The statements of a crash or cancel target that had no end (decision 303). The SDK
+/// holds each until a deadline of its session ends it. A MongoDB command that no lock
+/// holds (`abortTransaction`) is held here too, until a client timeout (decision 328).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Held {
     pub operation: String,

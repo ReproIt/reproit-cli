@@ -38,12 +38,10 @@ pub fn mask_hex(text: &str) -> Option<&str> {
 pub const REDACT_KEY: &str = "REPROIT_REDACT_KEY";
 pub const REDACT_KEY_FILE: &str = "REPROIT_REDACT_KEY_FILE";
 
-/// `REPROIT_REDACT_KEY`, the secret of the deployment that makes masks
-/// stable across processes, as the HMAC key (its SHA-256). Or the content of
-/// the file that `REPROIT_REDACT_KEY_FILE` names, such as a mounted Docker or
-/// Kubernetes secret, so the key need not be in the environment (decision
-/// 250). It never comes from configuration, so a mask cannot be made again
-/// from the repository. The error says what is wrong with the key.
+/// The HMAC key (a SHA-256) from `REPROIT_REDACT_KEY`, the deployment secret
+/// that makes masks stable across processes, or from the file that
+/// `REPROIT_REDACT_KEY_FILE` names, such as a mounted secret (decision 250).
+/// Never from configuration, so the repository cannot make a mask again.
 pub fn deployment_key() -> Result<[u8; 32], String> {
     let file = std::env::var_os(REDACT_KEY_FILE);
     match (std::env::var_os(REDACT_KEY), file) {

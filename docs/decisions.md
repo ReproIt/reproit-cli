@@ -9834,3 +9834,41 @@ for each.
       origin for its spans at `init`. The reader subtracts it from the
       alive time. The crash loss test took 61 s and now takes 3 s, and it
       checks that the span is shorter than 30 s.
+
+329. **A sixth size pass brings core under its limit.** At `c7cd947` core
+    was 25,285 lines of the 25,000 ceiling (decision 299), after decisions
+    324, 325, 327, and 328. The goal was 24,970 or less. This pass removes
+    389 lines, and core is 24,896. There is no change in behavior. No
+    output text, error message, help text, file format, mask rule,
+    validation, or limit changed. About 200 of the lines are code.
+    - **Comments, about 190 lines.** Module headers and doc comments that
+      repeated the code or a decision are shorter in about 70 files. Each
+      keeps its reason and its decision or trial number. The `Uploader`
+      doc no longer says that a full queue drops a capture: since decision
+      327 the capture waits in the spool. Clap help texts and MCP tool
+      descriptions did not change.
+    - **One helper for repeated code.** `stand_in::next_free` holds the
+      loop of the next free stand-in number, which `unread` and
+      `StandIns::fill` repeated. `Servers::client` holds the SQL client
+      setup that `Servers::sql` and `Servers::hold` repeated, with the same
+      arguments in the same order. One `decode` in the CLI sink builds the
+      `Unreadable` of `read_file` and `Keys::read`. `rules_redactor_with`
+      shares its project rules read.
+    - **Merged or removed code.** The MongoDB branch of `mask_effect`
+      moved into `mask_params`, its only caller. `url_decoded`, a one-line
+      wrapper of `decode_each`, and `Servers::dir` went away.
+      `mask_json_text` no longer checks `starts_json` before `read`, which
+      makes the same check first.
+    - **Simpler forms.** A named `let` or closure where rustfmt had
+      expanded a chain, a `matches!`, or a struct literal: in `stand_in`,
+      `reach`, `turns`, `diff`, the journal and its redaction, `stores`,
+      `fresh`, `keep`, the Windows sandbox, and others. `answer::fill`
+      matches on the unread value with a guard for a call that is not a
+      database call. Type aliases shorten two signatures.
+    - **Rejected.** `NO_CARD_TYPES` as one string split at each call: it
+      adds work on the redaction path only to save lines. Removing
+      `Capture::body_missing`: an SDK test calls it. Inlining
+      `record_revision`: its tests call it. Merges that rustfmt expands
+      again, and forms that clippy rejects (`obfuscated_if_else`,
+      `field_reassign_with_default`). The forms that decisions 261, 273,
+      298, and 307 rejected stay rejected.

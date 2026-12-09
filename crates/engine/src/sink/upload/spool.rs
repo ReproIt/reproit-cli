@@ -1,8 +1,7 @@
 //! The disk spool: failed uploads wait in the journal directory. A file
-//! `<ms>-<pid>-<seq>.capture` holds the key line, a newline, and the sealed
-//! capture, so names sort oldest first. Writes go to `.tmp` and then a
-//! rename. Several processes share the directory: a process claims a file by
-//! renaming it to `.claim`, and only the process whose rename succeeds sends it.
+//! `<ms>-<pid>-<seq>.capture` (oldest first) holds the key line, a newline, and
+//! the sealed capture, written to `.tmp` and renamed. A process that shares
+//! the directory claims a file by a rename to `.claim` before it sends it.
 
 use std::io::ErrorKind::NotFound;
 use std::path::{Path, PathBuf};
@@ -51,10 +50,9 @@ impl Spool {
         Spool(dir, AtomicU64::new(0))
     }
 
-    /// Writes one capture. When the spool would grow above `SPOOL_BYTES`,
-    /// the oldest captures are deleted first. Returns the file of the stored
-    /// capture (none when it is above the bound), or why the directory
-    /// cannot be written, and the number of older captures deleted.
+    /// Writes one capture, first deleting the oldest ones that would take the
+    /// spool above `SPOOL_BYTES`. Returns the file (none above the bound) or
+    /// the write error, and the number of older captures deleted.
     pub(super) fn write(&self, key: &str, bytes: &[u8]) -> (std::io::Result<Option<PathBuf>>, u64) {
         let size = (key.len() + 1 + bytes.len()) as u64;
         if key.contains('\n') || size > SPOOL_BYTES {

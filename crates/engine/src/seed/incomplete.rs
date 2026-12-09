@@ -212,11 +212,10 @@ fn holds_row(result: &Value, table: &str, answered: &Map<String, Value>) -> bool
     result_rows(result).any(|(t, live)| t == table && shares(&live) && live.iter().all(agrees))
 }
 
-/// The rows of `table` that a live read found in the seeded database, as an
-/// answer file holds them, when each holds the primary key (decision 293).
-/// A read that found no row gives no row, which says that no row matches,
-/// and an `example` row to copy: each column that the read returns or
-/// filters by, with the value that its filter binds or null (decision 304).
+/// The rows of `table` that a live read found in the seeded database, as an answer file
+/// holds them, when each holds the primary key (decision 293). A read that found no row
+/// gives no row, which says that no row matches, and an `example` row to copy: each column
+/// that the read returns or filters by, with the value its filter binds or null (304).
 fn found_rows(table: &Table, result: &Value, bound: &Map<String, Value>) -> Option<Value> {
     let stored = |c: &String| table.columns.iter().any(|d| d.name == *c && !d.generated);
     let pk = table.primary_key.as_deref().filter(|pk| !pk.is_empty())?;
@@ -241,9 +240,8 @@ fn found_rows(table: &Table, result: &Value, bound: &Map<String, Value>) -> Opti
     let filtered = filtered.filter(|c| bound.keys().any(|b| b.eq_ignore_ascii_case(c)));
     names.extend(pk.iter().chain(filtered).cloned());
     let value = |c: &String| bound.iter().find(|(b, _)| b.eq_ignore_ascii_case(c));
-    let example: Map<String, Value> = (names.into_iter().filter(stored))
-        .map(|c| (c.clone(), value(&c).map_or(Value::Null, |(_, v)| v.clone())))
-        .collect();
+    let pair = |c: String| (c.clone(), value(&c).map_or(Value::Null, |(_, v)| v.clone()));
+    let example: Map<String, Value> = names.into_iter().filter(stored).map(pair).collect();
     Some(json!({"ok": {"rows": [], "example": example}}))
 }
 

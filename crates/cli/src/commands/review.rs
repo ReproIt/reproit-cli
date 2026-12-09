@@ -1,7 +1,6 @@
-//! The review list of a kept check: each stored value, whole, with its
-//! place. The scan finds values with a shape. A name or an address has none,
-//! so a person reads this list before a commit. It skips only what the
-//! recorder writes, and it has no cut: a hidden part could hold the value.
+//! The review list of a kept check: each stored value, whole, with its place. The scan
+//! finds no name or address, so a person reads this list before a commit. It skips only
+//! what the recorder writes, and it has no cut: a hidden part could hold the value.
 
 use crate::stdout::outln;
 use reproit_engine::redact::is_masked;
@@ -115,9 +114,8 @@ fn value_fields(label: &str, value: &Value) -> Vec<String> {
     fields
 }
 
-/// One value, whole (a cut hid a card in trial 13). A string is quoted and
-/// escaped, so a newline or a direction mark cannot hide text or make a
-/// false line. A mask shows as `(redacted)`.
+/// One value, whole (a cut hid a card in trial 13). A string is escaped, so a newline or
+/// a direction mark cannot hide text or make a false line. A mask shows as `(redacted)`.
 pub fn shown(leaf: &Value) -> String {
     leaf.as_str().map_or_else(|| leaf.to_string(), shown_text)
 }

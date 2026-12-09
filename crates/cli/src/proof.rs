@@ -1,12 +1,9 @@
-//! The proof that replay runs the path of a failure (decision 259, which
-//! joins 252 and 254). Masked inputs, seeded state, answers, and ended
-//! prefix operations can each make the code with the bug replay as `fixed`.
-//! So each `still_fails` writes a proof to `.reproit/proofs/<capture id>`:
-//! the digest of the capture as replay starts it (after `--set` and
-//! `--route`, before the answers), then the digest of the replay kind and
-//! the calls where prefix operations ended. A plain `fixed` needs a proof of
-//! the same input, and a `fixed` after ended prefix operations a proof of the
-//! same input and replay.
+//! The proof that replay runs the path of a failure (decisions 252, 254, and
+//! 259). Masked inputs, seeded state, answers, and ended prefix operations can
+//! each make the code with the bug replay as `fixed`. So each `still_fails`
+//! writes a `proof` of its input and replay to `.reproit/proofs/<capture id>`.
+//! A plain `fixed` needs a proof of the same input, and a `fixed` after ended
+//! prefix operations a proof of the same input and replay.
 
 use std::io::Read as _;
 use std::path::PathBuf;
@@ -27,9 +24,10 @@ const PROOFS_PER_CAPTURE: usize = 32;
 /// Far above 32 proofs. A larger file is not a record.
 const RECORD_BYTES: u64 = 16 * 1024;
 
-/// The capture without the answers: a fix can need them, and the replay of
-/// the old code never asked for them. An answer is always an added effect.
-/// Replay never reads `expect`, so `keep --expect` finds the proof of `fix`.
+/// The capture as replay starts it (after `--set` and `--route`), without the
+/// answers: a fix can need them, and the replay of the old code never asked
+/// for them. An answer is always an added effect. Replay never reads
+/// `expect`, so `keep --expect` finds the proof of `fix`.
 fn input(capture: &Capture) -> Result<String, CliError> {
     let mut input = capture.clone();
     input.expect = Expect::Recorded;
@@ -57,11 +55,10 @@ fn proof(capture: &Capture, end: Option<&ReplayEnd>, seeded: bool) -> Result<Str
     Ok(format!("{input} {replay}"))
 }
 
-/// One replay run: a `fixed` after ended prefix operations stands when the
-/// same replay gave `still_fails`, because only the code changed. Else their
-/// state can decide it, so it is `diverged`. A kept fixed or pinned check
-/// expects its outcome, so its `fixed` stands. It reads the one comparison
-/// of the run (decision 280). Each seeded run is read on its own.
+/// One replay run (decision 280): a `fixed` after ended prefix operations
+/// stands when the same replay gave `still_fails`, because only the code
+/// changed. Else their state can decide it, so it is `diverged`. A kept fixed
+/// or pinned check expects its outcome, so its `fixed` stands.
 pub fn after_prefix(
     project: &Project,
     capture: &Capture,
@@ -159,8 +156,7 @@ fn read(project: &Project, capture: &Capture) -> Result<Vec<String>, CliError> {
     Ok(text.lines().map(str::to_owned).collect())
 }
 
-/// Adds `proof` as the newest, keeps the newest only, and replaces the file
-/// atomically.
+/// Adds `proof` as the newest, keeps the newest only, and replaces the file atomically.
 fn write(project: &Project, capture: &Capture, proof: String) -> Result<(), CliError> {
     let mut proofs = read(project, capture)?;
     if proofs.contains(&proof) {

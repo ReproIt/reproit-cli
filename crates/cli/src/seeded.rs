@@ -1,9 +1,8 @@
 //! Seeded replay (decisions 94 to 97): the code runs against real temporary
-//! stores that hold what the capture read, and every other call comes from
-//! the recording. The stores are only those that the capture used (`stores`,
-//! decision 320): a SQL server (Postgres, or MySQL in `mysql`), Redis, and
-//! MongoDB. The app reaches the servers only through relays on Unix sockets
-//! in the replay directory. A capture with overlap runs `SEEDED_RUNS` times, and each later
+//! stores, only those that the capture used (`stores`, decision 320), that
+//! hold what it read. Every other call comes from the recording. The app
+//! reaches the stores only through relays on Unix sockets in the replay
+//! directory. A capture with overlap runs `SEEDED_RUNS` times, and each later
 //! run moves the calls whose live result differed (`Turns`, decision 178).
 
 use std::ffi::{OsStr, OsString};
@@ -261,10 +260,9 @@ fn outage(
     alive: Result<(), CliError>,
     calls: &[SeededCall],
 ) -> Option<String> {
-    let cause = relay_fault
-        .or_else(|| alive.err().map(|error| error.to_string()))
-        .or_else(|| server_failure(calls))
-        .or_else(|| mongodb::server_failure(calls))?;
+    let alive = alive.err().map(|error| error.to_string());
+    let cause = relay_fault.or(alive).or_else(|| server_failure(calls));
+    let cause = cause.or_else(|| mongodb::server_failure(calls))?;
     Some(format!(
         "a seeded store failed during the run, so the run proves nothing about the code: \
          {cause}. Check that the CLI can reach the containers, or set the local binaries \
@@ -312,8 +310,7 @@ fn name_first_left(
     (end, comparison)
 }
 
-/// One seeded run (decisions 94 and 95): what a replay needs besides the
-/// recording.
+/// One seeded run (decisions 94 and 95): what a replay needs besides the recording.
 pub struct Run<'a> {
     servers: &'a Servers,
     recorded: &'a Recorded,
@@ -335,8 +332,7 @@ pub struct Run<'a> {
 }
 
 impl Run<'_> {
-    /// Starts the relays and gives the app's seeded environment, only for
-    /// the stores that run.
+    /// Starts the relays and gives the app's seeded environment, for the stores that run.
     #[cfg_attr(not(unix), allow(unused_mut, unused_variables))]
     pub fn prepare(&mut self, dir: &Path) -> Result<Vec<(&'static str, String)>, String> {
         let text = |path: &Path| path.to_string_lossy().into_owned();
@@ -374,15 +370,13 @@ impl Run<'_> {
         Ok(env)
     }
 
-    /// Writes the recorded state, after the app's startup made the schema.
-    /// A capture with no SQL store has an empty schema.
+    /// Writes the recorded state after the app's startup made the schema (none without SQL).
     pub fn seed(&mut self) -> Result<(), String> {
         let psql = |sql: &str| self.servers.sql(Some(&self.database), sql);
-        let query = match self.servers.sql.as_ref().map(|sql| sql.system) {
-            Some(System::Mysql) => Some(seed::MYSQL_SCHEMA_QUERY),
-            Some(_) => Some(SCHEMA_QUERY),
-            None => None,
-        };
+        let query = self.servers.sql.as_ref().map(|sql| match sql.system {
+            System::Mysql => seed::MYSQL_SCHEMA_QUERY,
+            _ => SCHEMA_QUERY,
+        });
         let parse = |text: String| Schema::parse(&text).map_err(CliError::Replay);
         let schema = query.map_or(Ok(Schema::default()), |query| psql(query).and_then(parse));
         let seeded = schema.and_then(|schema| {
@@ -521,30 +515,36 @@ impl Servers {
         Ok(servers)
     }
 
-    fn dir(&self) -> &Path {
-        self.dir.path()
-    }
-
-    /// The SQL server. A call that needs it when the capture used no SQL
-    /// store is a fault of seeded replay.
+    /// The SQL server. A call that needs it when the capture used no SQL store is a fault.
     fn sql_server(&self) -> Result<&SqlServer, CliError> {
         let reason = "seeded replay started no SQL server, because the capture used no SQL store";
         let sql = self.sql.as_ref();
         sql.ok_or_else(|| CliError::Replay(reason.into()))
     }
 
-    /// Runs a script in `database`, or in the server's own database.
-    fn sql(&self, database: Option<&str>, script: &str) -> Result<String, CliError> {
+    /// The SQL client in `database`, or in the server's own database, and
+    /// whether the server is MySQL.
+    fn client(&self, database: Option<&str>) -> Result<(Command, bool), CliError> {
         let sql = self.sql_server()?;
         let mut command = Command::new(&sql.command[0]);
         command.args(&sql.command[1..]);
-        if sql.system == System::Mysql {
-            return output(command.args(database), script, "mysql");
+        let mysql = sql.system == System::Mysql;
+        if mysql {
+            command.args(database);
+        } else {
+            let database = database.unwrap_or("postgres");
+            command.args(["-U", "reproit", "-d", database, "-X", "-q"]);
         }
-        let database = database.unwrap_or("postgres");
-        command.args(["-U", "reproit", "-d", database, "-X", "-q", "-A", "-t"]);
-        command.args(["-v", "ON_ERROR_STOP=1", "-f", "-"]);
-        output(&mut command, script, "psql")
+        Ok((command, mysql))
+    }
+
+    /// Runs a script in `database`, or in the server's own database.
+    fn sql(&self, database: Option<&str>, script: &str) -> Result<String, CliError> {
+        let (mut command, mysql) = self.client(database)?;
+        if !mysql {
+            command.args(["-A", "-t", "-v", "ON_ERROR_STOP=1", "-f", "-"]);
+        }
+        output(&mut command, script, if mysql { "mysql" } else { "psql" })
     }
 
     fn redis(&self, script: &str) -> Result<(), CliError> {
@@ -572,8 +572,7 @@ impl Servers {
         mongo.map_err(|e| failed("MongoDB", e))
     }
 
-    /// The names of the SQL server and Redis, of those that run, that are
-    /// not ready yet.
+    /// The names of the SQL server and Redis, of those that run, that are not ready yet.
     fn not_ready(&self) -> Vec<&'static str> {
         let mut waiting = Vec::new();
         if let Some(sql) = &self.sql
@@ -587,8 +586,7 @@ impl Servers {
         waiting
     }
 
-    /// Waits for the SQL server and Redis. The error names only the stores
-    /// that did not start.
+    /// Waits for the SQL server and Redis. The error names only the stores that did not start.
     fn wait_ready(&self) -> Result<(), CliError> {
         let started = Instant::now();
         loop {
@@ -653,8 +651,7 @@ fn output(command: &mut Command, input: &str, what: &str) -> Result<String, CliE
     Err(CliError::Replay(format!("{what} failed: {}", error.trim())))
 }
 
-/// Copies bytes between the app's Unix socket and a server, so the app
-/// needs no network.
+/// Copies bytes between the app's Unix socket and a server, so the app needs no network.
 #[cfg(unix)]
 mod relay {
     use std::io::{self, ErrorKind, Read as _, Write as _};
@@ -770,9 +767,8 @@ mod relay {
     }
 
     /// Copies until the end of `from`. A read error on the server side is a
-    /// fault: the server broke the connection. A read error on the app side
-    /// and a write error are the end of the connection, as when the app
-    /// process ends.
+    /// fault: the server broke the connection. Another error ends the
+    /// connection, as when the app process ends.
     fn copy(
         mut from: UnixStream,
         mut to: UnixStream,

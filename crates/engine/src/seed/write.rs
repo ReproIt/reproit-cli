@@ -69,11 +69,10 @@ impl Recorded {
                 );
             }
         }
-        // Replay makes the rows the capture inserted, so each sequence gives
-        // the first recorded value next. As MySQL does, it never gives a
-        // value that a seeded row holds: a row that another session made in
-        // production, or an answer, would make the replayed insert fail
-        // (decision 304).
+        // Replay makes the rows the capture inserted, so each sequence gives the first
+        // recorded value next. As MySQL does, it never gives a value that a seeded row
+        // holds: a row that another session made in production, or an answer, would make
+        // the replayed insert fail (decision 304).
         for (table, definition) in &schema.tables {
             for sequence in definition.sequences.as_deref().unwrap_or_default() {
                 let values = self.created.iter().filter(|(t, _)| t == table);
@@ -95,10 +94,9 @@ impl Recorded {
         plan
     }
 
-    /// Adds each read row to the plan by its primary key: its own, or the
-    /// key of a recorded row with the same unique key (decision 183). A row
-    /// that a replayed insert makes again is left to it, and a row with no
-    /// known key cannot be placed.
+    /// Adds each read row to the plan by its primary key: its own, or the key of a
+    /// recorded row with the same unique key (decision 183). A row that a replayed insert
+    /// makes again is left to it, and a row with no known key cannot be placed.
     fn place_reads(&self, schema: &Schema, plan: &mut Plan) {
         for (table, columns) in &self.created {
             plan.made.add(schema, table, columns);

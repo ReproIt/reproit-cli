@@ -1,15 +1,13 @@
-//! Cards inside a run of digits that is not a card as a whole (decision
-//! 187): `4111 1111 1111 1111 12/25`. A sub-run is whole groups of the run
-//! with one kind of separator, or one group. Two passes pick cards left to
-//! right with no overlap, the longest each group starts: first the shaped
-//! sub-runs (4-4-4-4 and its kin), then the others in the gaps, so a short
-//! group next to a card does not join it and leave its last group in clear.
-//! In text, a group of a decimal number is in no card (decisions 219, 220):
-//! two groups joined by one `.`, with no other `.` next to them, so a dotted
-//! card (`4111.1111.1111.1111`) is no decimal. A `,` is no decimal mark.
-//! Bound: one read of the run into groups, one pass for the decimal marks,
-//! and at most `2 * 19 * n` window steps for `n` groups, each a constant
-//! from the group Luhn sums.
+//! Cards inside a run of digits that is not a card as a whole (decision 187):
+//! `4111 1111 1111 1111 12/25`. A sub-run is whole groups of the run with one
+//! kind of separator, or one group. Two passes pick the longest card that each
+//! group starts, left to right with no overlap: first the shaped sub-runs
+//! (4-4-4-4 and its kin), then the others in the gaps, so a short group does
+//! not join a card and leave its last group in clear. In text, two groups
+//! joined by one `.` and no other `.` are a decimal, in no card (decisions
+//! 219, 220): a dotted card has more. A `,` is no decimal mark. Bound: one
+//! read into groups, one pass for decimals, and at most `2 * 19 * n` constant
+//! window steps for `n` groups.
 
 use std::ops::Range;
 
@@ -90,11 +88,8 @@ fn with_groups(
     let mut heap = Vec::new();
     let (mut at, mut kind, mut count) = (start, 0, 0);
     loop {
-        let mut group = Group {
-            start: at,
-            kind,
-            ..Group::default()
-        };
+        let mut group = Group::default();
+        (group.start, group.kind) = (at, kind);
         while let Some(&byte) = bytes.get(at).filter(|b| b.is_ascii_digit()) {
             group.sums = luhn(group.sums, byte - b'0');
             group.len = group.len.saturating_add(1);

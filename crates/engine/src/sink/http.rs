@@ -33,9 +33,8 @@ pub(super) fn process_env() -> Env {
     Arc::new(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
 }
 
-/// Made on first use: a blocking client must not be made on an async
-/// runtime thread, and the SDK opens the store during startup. The Mozilla
-/// roots join the system roots, because a slim image has no CA package.
+/// Made on first use, not on an async runtime thread during SDK startup. The
+/// Mozilla roots join the system roots: a slim image has no CA package.
 pub(super) fn client() -> Result<&'static Client, String> {
     static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
     let made = CLIENT.get_or_init(|| {

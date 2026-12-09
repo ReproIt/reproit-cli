@@ -1,14 +1,12 @@
 //! `reproit::log::Layer` in the app's `tracing` subscriber, so an error log makes a failure
-//! capture also when the app answers 200 (decision 235), and `reproit::log::Mask` as the
-//! writer of its fmt output, so its log lines are masked (decision 257).
+//! capture also on a 200 (decision 235), and `reproit::log::Mask` as its fmt writer (decision 257).
 
 use super::{CliError, Path, Regex, read_source, rust_files};
 use crate::commands::init::has_feature;
 
 const LAYER: &str = ".with(reproit::log::Layer)";
 const MASK: &str = ".with_writer(|| reproit::log::Mask(std::io::stdout()))";
-/// The fmt builders and layer that get the writer. One with its own writer
-/// keeps it: the README says how to wrap it.
+/// The fmt builders and layer that get the writer. One with its own writer keeps it.
 const FMT_FORMS: &str =
     r"\bfmt\(\)|\b(fmt::Subscriber|FmtSubscriber)::builder\(\)|\bfmt::layer\(\)";
 /// The starts of the subscriber forms that init edits.
@@ -44,8 +42,7 @@ pub(super) fn add(
     Ok(false)
 }
 
-/// `text` with the layer in its first subscriber of `FORMS`, and with the
-/// traits that the edit calls in scope.
+/// `text` with the layer in its first subscriber of `FORMS`, and the traits it calls.
 fn with_layer(text: &str, env_filter: bool) -> Option<String> {
     let edit = |found: regex::Match<'_>| {
         let (start, form) = (found.start(), found.as_str());
@@ -90,8 +87,7 @@ fn with_layer(text: &str, env_filter: bool) -> Option<String> {
     Some(format!("{head}use tracing_subscriber::prelude::*;\n{tail}"))
 }
 
-/// `text` with `MASK` after its first fmt builder or layer, unless the text
-/// has it or the statement sets its own writer.
+/// `text` with `MASK` after its first fmt builder or layer, unless it has it or a writer.
 fn with_mask(text: &str) -> Option<String> {
     let at = Regex::new(FMT_FORMS).ok()?.find(text)?.end();
     let statement = text[at..].split(';').next().unwrap_or_default();

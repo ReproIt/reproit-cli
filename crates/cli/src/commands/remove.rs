@@ -1,9 +1,7 @@
-//! `reproit remove`: deletes a kept check, a raw capture in the sink, or
-//! both. A kept check needs a reason, which the user puts in the commit.
-//! `--subject` removes every capture that holds one person: it masks the
-//! value with the deployment key and reads the `subjects/<hex>/` index that
-//! the uploader writes. A capture is deleted by its ID also when it cannot
-//! be read (decision 302).
+//! `reproit remove`: deletes a kept check, a raw capture in the sink, or both. A kept
+//! check needs a reason for the commit. `--subject` masks the value with the deployment key
+//! and removes each capture in the `subjects/<hex>/` index of the uploader. An ID deletes
+//! also a capture that cannot be read (decision 302).
 
 use crate::stdout::outln;
 use std::process::ExitCode;
@@ -56,8 +54,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode, CliError> {
     if let Some(subject) = &args.subject {
         let how = "set REPROIT_REDACT_KEY_FILE to the mask key file of the app, or \
                    REPROIT_REDACT_KEY to the key";
-        let key =
-            deployment_key().map_err(|problem| CliError::Usage(format!("{problem}: {how}")))?;
+        let key = deployment_key().map_err(|p| CliError::Usage(format!("{p}: {how}")))?;
         let redactor = Redactor::with_key(project.config.redact.clone(), Some(key));
         let (dry_run, limit, keys) = (args.dry_run, SUBJECT_CAPTURES, &mut Keys::of(&project));
         let report = remove_subject(&project, &redactor, subject, dry_run, limit, keys)?;
@@ -113,9 +110,8 @@ pub fn remove_one(project: &Project, args: &Args) -> Result<RemoveReport, CliErr
     })
 }
 
-/// Removes the captures that the index lists for the mask of `value`, the
-/// kept checks that hold the mask, and the index. It refuses more than
-/// `limit` captures before it deletes anything.
+/// Removes the captures that the index lists for the mask of `value`, the kept checks
+/// that hold it, and the index. Over `limit` captures, it deletes nothing.
 pub fn remove_subject(
     project: &Project,
     redactor: &Redactor,

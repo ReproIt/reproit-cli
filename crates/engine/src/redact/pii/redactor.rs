@@ -60,11 +60,9 @@ impl Redactor {
             Value::Object(map) => map.values().for_each(|item| self.pii_json(item, secrets)),
             // A card can be a JSON number (trial 11). Its digits are the
             // secret, so the number gets the mask that its text gets.
-            Value::Number(number) => {
-                if let Some(text) = card_number(number) {
-                    self.pii_value(&text, secrets);
-                }
-            }
+            Value::Number(number) => card_number(number)
+                .iter()
+                .for_each(|t| self.pii_value(t, secrets)),
             Value::Null | Value::Bool(_) => {}
         }
     }
@@ -108,9 +106,7 @@ impl Redactor {
     /// as the capture holds it, so record and replay digest the same claims.
     pub(in crate::redact) fn mask_pii(&self, value: &mut Value) {
         each_card_leaf(value, &mut |leaf| match leaf {
-            Value::String(text) => {
-                self.mask_pii_text(text);
-            }
+            Value::String(text) => _ = self.mask_pii_text(text),
             Value::Number(number) => {
                 if let Some(text) = card_number(number) {
                     *leaf = Value::String(self.mask(&text));

@@ -100,8 +100,7 @@ pub struct Seeded {
     pub migrate: Option<String>,
 }
 
-/// `[capture]`: which operations count as failures, and whether the app
-/// may start with capture off.
+/// `[capture]`: which operations count as failures, and whether the app may start with capture off.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CaptureRules {
@@ -109,15 +108,13 @@ pub struct CaptureRules {
     pub error_logs: bool,
     /// The crash journal size in MiB, `JOURNAL_MIB_MIN` to `JOURNAL_MIB_MAX`.
     pub journal_mib: u32,
-    /// A start with record mode off fails (decision 256). Read through
-    /// `capture_required`.
+    /// A start with record mode off fails (decision 256). Read through `capture_required`.
     pub required: bool,
 }
 
-/// Whether the text of a `reproit.toml` sets `[capture] required` to a
-/// value other than `false` (decision 256). It reads the raw TOML, so a
-/// file that the full parse refuses for another reason still states the
-/// request. A value that is not a boolean counts as a request.
+/// Whether the text of a `reproit.toml` sets `[capture] required` to any value
+/// but `false` (decision 256). It reads the raw TOML, so a file that the full
+/// parse refuses for another reason still states the request.
 pub fn capture_required(text: &str) -> bool {
     let table: toml::Table = text.parse().unwrap_or_default();
     let required = table.get("capture").and_then(|c| c.get("required"));
@@ -169,8 +166,7 @@ pub struct Sink {
     pub public_key: Option<String>,
 }
 
-/// The keys of `[sink]` as written, so that a removed key gets a clear error
-/// instead of the generic unknown-key error.
+/// The keys of `[sink]` as written, so that a removed key gets a clear error.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SinkKeys {
@@ -560,9 +556,8 @@ impl Config {
         })?;
         config.app.start_argv()?;
         let journal = (JOURNAL_MIB_MIN..=JOURNAL_MIB_MAX).contains(&config.capture.journal_mib);
-        let reason =
-            format!("[capture] journal_mib must be {JOURNAL_MIB_MIN} to {JOURNAL_MIB_MAX}");
-        journal.then_some(()).ok_or(ConfigError::Invalid(reason))?;
+        let why = format!("[capture] journal_mib must be {JOURNAL_MIB_MIN} to {JOURNAL_MIB_MAX}");
+        journal.then_some(()).ok_or(ConfigError::Invalid(why))?;
         config.sink.as_ref().map_or(Ok(()), Sink::check)?;
         Ok(config)
     }
@@ -577,8 +572,7 @@ impl Config {
     }
 }
 
-/// Splits a command with POSIX shell quoting: single quotes, double quotes,
-/// and backslash escapes outside single quotes.
+/// Splits a command with POSIX shell quoting: quotes, and backslash escapes outside single quotes.
 pub fn shell_split(text: &str) -> Result<Vec<String>, ConfigError> {
     let mut words = Vec::new();
     // `None` between words. A quoted empty string still makes a word.

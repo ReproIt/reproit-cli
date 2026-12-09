@@ -1,7 +1,6 @@
-//! Root cause from stored captures: what differs about failing requests. A
-//! capture becomes leaves (field, JSON value): input, then effects named by
-//! shape and occurrence, so the same call aligns across captures. Masks compare
-//! by their text and show as `<redacted>`.
+//! Root cause from stored captures: what differs about failing requests. A capture
+//! becomes leaves (field, JSON value): input, then effects named by shape and occurrence,
+//! so the same call aligns across captures. Masks compare by text and show as `<redacted>`.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -94,9 +93,8 @@ pub fn diff_failure(failure: &Capture, captures: &[Capture]) -> Result<Diff, Dif
     Ok(finish(&[failure], &[success], found))
 }
 
-/// The (field, value) pairs that all failures with error identity `identity`
-/// share and no success of their route has. Fields whose value type differs
-/// from the one type all successes have there come first.
+/// The (field, value) pairs that all failures with error identity `identity` share and no
+/// success of their route has. A value type unlike the one type of all successes comes first.
 pub fn diff_identity(identity: &str, captures: &[Capture]) -> Result<Diff, DiffError> {
     let has_identity = |c: &&Capture| {
         let error = c.target.outcome.error.as_ref();
@@ -117,9 +115,8 @@ pub fn diff_identity(identity: &str, captures: &[Capture]) -> Result<Diff, DiffE
     let mut found = Vec::new();
     for (field, value) in &failure_leaves[0] {
         let at = |map: &Fields| map.get(field.as_str()).is_some_and(|v| *v == value);
-        let seen: Vec<Option<&Value>> = (success_maps.iter())
-            .map(|map| map.get(field.as_str()).copied())
-            .collect();
+        let seen = success_maps.iter().map(|m| m.get(field.as_str()).copied());
+        let seen: Vec<Option<&Value>> = seen.collect();
         if others.iter().all(at) && !seen.contains(&Some(value)) {
             let newest = seen.iter().flatten().next().copied();
             let rank = rank(false, field, value, &seen);

@@ -1,6 +1,5 @@
-//! A live call of seeded replay that failed because the temporary server or
-//! the way to it failed, not because of the app (decision 183). Such a run
-//! proves nothing about the code, so it must never give a code verdict.
+//! A live call of seeded replay that failed because the temporary server or the way to
+//! it failed, not the app (decision 183). Such a run must never give a code verdict.
 
 use serde_json::Value;
 
@@ -22,9 +21,8 @@ const SOCKET_CODES: &[&str] = &[
 /// exception, insufficient resources, system error, and a server shutdown.
 const SQLSTATE_PREFIXES: &[&str] = &["08", "53", "58", "57P01", "57P02", "57P03"];
 
-/// Messages that drivers give for a connection that the other side broke.
-/// `pg` gives the first with no code. The others are the operating system
-/// texts that `sqlx` and the Redis clients show.
+/// Messages that drivers give for a connection that the other side broke: `pg` gives the
+/// first with no code, and the others are OS texts that `sqlx` and Redis clients show.
 const BROKEN_TEXTS: &[&str] = &[
     "connection terminated unexpectedly",
     "socket closed unexpectedly",

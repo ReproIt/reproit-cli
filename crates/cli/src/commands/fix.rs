@@ -1,7 +1,6 @@
-//! `reproit fix`: replays one capture, prints the verdict, and prints the
-//! clues of what separates it from the successes of its route. Replay is
-//! deterministic, so each rerun after an edit reaches the same point. An
-//! error identity, or `--no-replay`, prints only the clues.
+//! `reproit fix`: replays one capture and prints the verdict and the clues of what
+//! separates it from the successes of its route. Replay is deterministic, so each rerun
+//! reaches the same point. An error identity, or `--no-replay`, prints only the clues.
 
 use crate::stdout::outln;
 use std::process::ExitCode;
@@ -118,8 +117,7 @@ pub fn fix_one(replay: &mut Replay, args: &Args) -> Result<FixReport, CliError> 
     let (next, hint) = step.unzip();
     // A missing diff does not stop fix.
     let stored = sink::stored(replay.project).map_err(|e| e.to_string());
-    let clues =
-        stored.and_then(|stored| diff_failure(&capture, &stored.0).map_err(|e| e.to_string()));
+    let clues = stored.and_then(|s| diff_failure(&capture, &s.0).map_err(|e| e.to_string()));
     let mut stopped_at = Stop::of(end.as_ref(), verdict, &capture, &command);
     if let (Some(stop), Some(end)) = (&mut stopped_at, &end) {
         stop.write_found(end, &replay.project.root, capture.id.as_str())?;
@@ -175,9 +173,8 @@ pub fn next_step(
     })
 }
 
-/// Sets up `--debugger` and `--rr`. Without them, replay runs as `check`
-/// runs it: the app log goes to a file, and every step has a time limit. A
-/// Node.js app under `--inspect` needs a TCP port, so it runs unsandboxed.
+/// Sets up `--debugger` and `--rr`. Without them, replay runs as `check` runs it. A Node.js
+/// app under `--inspect` needs a TCP port, so it runs unsandboxed.
 fn attach_debugger(replay: &mut Replay, args: &Args) -> Result<(), CliError> {
     if !args.debugger && !args.rr {
         return Ok(());
@@ -238,8 +235,7 @@ pub fn is_identity(text: &str) -> bool {
     text.len() == 16 && text.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Replays as `check` does, and again after each answer that fills the call
-/// where replay stopped. Each answer is used once, so this is bounded.
+/// Replays as `check` does, and again after each answer to the stop. Each is used once.
 pub fn replay_answered(
     replay: &Replay,
     capture: &mut Capture,

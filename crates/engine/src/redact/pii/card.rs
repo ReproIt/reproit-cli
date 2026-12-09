@@ -1,12 +1,10 @@
-//! Card numbers (decisions 177, 179, 187): 13 to 19 digits, in a string or
-//! a JSON number, that pass the Luhn check, with no brand check. The digits
-//! can have one kind of separator: one space or `-` with free groups, or
-//! `.`, `/`, 2 or 3 spaces, or a tab with the groups of a card (`dotted`),
-//! so dates, versions, and IP addresses do not match. A run is maximal and
-//! does not match when an ASCII letter or `_` touches it (a hex digest).
-//! In text, digits that are part of a decimal number (one `.` with digits
-//! on both sides) or of an exponent form (`1.5e-17`) are no card (decisions
-//! 219, 220), so a computed price or ratio stays raw.
+//! Card numbers (decisions 177, 179, 187): 13 to 19 digits, in a string or a
+//! JSON number, that pass the Luhn check, with no brand check. One kind of
+//! separator: one space or `-` with free groups, or `.`, `/`, 2 or 3 spaces,
+//! or a tab with the groups of a card (`dotted`), so dates, versions, and IP
+//! addresses do not match. A maximal run that an ASCII letter or `_` touches
+//! (a hex digest) is no card. In text, a decimal number (`12.5`) or an
+//! exponent (`1.5e-17`) is no card (decisions 219, 220): a price stays raw.
 
 use std::ops::{Range, RangeInclusive};
 
@@ -15,10 +13,9 @@ use super::{Found, Kind};
 mod sub_run;
 
 const CARD_DIGITS: RangeInclusive<usize> = 13..=19;
-/// The typed JSON values that the SDKs write for a type that holds no card
-/// (decision 249): a date or a time (`$date_ms` of the pg and mysql2 hooks,
-/// MongoDB `$date` and `$timestamp`), bytes (`$bytes`, `$binary`), and an ID
-/// (`$oid`, `$uuid`). Their digits are no card, and a mask would not decode.
+/// The typed JSON values of types that hold no card (decision 249): a date or
+/// time (`$date_ms`, `$date`, `$timestamp`), bytes (`$bytes`, `$binary`), and
+/// an ID (`$oid`, `$uuid`). A mask of their digits would not decode.
 const NO_CARD_TYPES: [&str; 7] = [
     "$date_ms",
     "$date",
@@ -187,12 +184,11 @@ pub(super) fn find(bytes: &[u8], each: &mut dyn FnMut(Found) -> bool) {
     }
 }
 
-/// True when raw JSON bytes can hold a card that `find` finds in a string,
-/// or a JSON number that `card_number` finds. A false hit costs a parse.
-/// The loop reads every fourth byte: each 4 bytes of a card or a number hold
-/// a digit, or a separator, `.`, `e`, or a sign with a digit within two
-/// bytes after it. In a card with 2 or 3 spaces or an escaped tab, each
-/// group of 4 digits holds such a byte.
+/// True when raw JSON bytes can hold a card that `find` or `card_number`
+/// finds. A false hit costs a parse. The loop reads every fourth byte: each 4
+/// bytes of a card or a number hold a digit, a separator, `.`, `e`, or a sign
+/// with a digit within two bytes after it. With wide separators (2 or 3
+/// spaces, an escaped tab), each group of 4 digits holds such a byte.
 pub(super) fn has_card(bytes: &[u8]) -> bool {
     let run_byte = |b: u8| b.is_ascii_digit() || is_separator(b);
     let digit = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_digit);
@@ -255,10 +251,9 @@ fn near(byte: u8) -> u8 {
     }
 }
 
-/// The card test of `find` on raw JSON, a superset of it: the byte before
-/// the run is not read, because a JSON escape can end there, and a decimal
-/// number or an exponent is not refused. The hex digits of a `\u`
-/// escape can join the run, so the run after the escape is read too.
+/// The card test of `find` on raw JSON, as a superset: the byte before the
+/// run can end a JSON escape, decimals and exponents count, and the run after
+/// a `\u` escape, whose hex digits can join the run, is read too.
 fn raw_card(bytes: &[u8], start: usize, run: &Run) -> bool {
     let alone = |run: &Run| !is_word(bytes.get(run.end));
     if (run.card() && alone(run)) || sub_run::any(bytes, start, run) {

@@ -1,7 +1,6 @@
-//! The crash journal: open and recent operations in a memory-mapped file, so
-//! they outlive a crash, also `SIGKILL`. A later reader turns each operation
-//! with no `end` record into a crash capture (decisions 48 to 51). Records are
-//! redacted, then sealed (`seal`, decision 176).
+//! The crash journal: open and recent operations in a memory-mapped file that
+//! outlives a crash or `SIGKILL`. A reader makes a crash capture of each one
+//! with no `end` record (decisions 48 to 51). Records are redacted and sealed.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
@@ -644,9 +643,8 @@ impl Recovered {
     }
 
     /// An effect after the end record of its operation, such as the clock
-    /// read of a log line after the response (trial 21). The Node.js SDK
-    /// keeps it in the finished operation, so the journal keeps it too, and
-    /// replay of the prefix finds it (decision 255).
+    /// read of a log line after the response (trial 21). As the Node.js SDK,
+    /// the journal keeps it in the finished operation (decision 255).
     fn push_late(&mut self, id: &OperationId, call: Call, result: Value, at_us: Option<u64>) {
         let finished = self.finished.ops.iter_mut().rev().map(|(op, _)| op);
         let mut ops = self.startup.iter_mut().chain(finished);
@@ -691,12 +689,9 @@ impl Recovered {
 
 impl Open {
     pub(crate) fn new(name: String, parent: Option<OperationId>, input: Option<Input>) -> Open {
-        Open {
-            name,
-            parent,
-            input,
-            ..Open::default()
-        }
+        let mut open = Open::default();
+        (open.name, open.parent, open.input) = (name, parent, input);
+        open
     }
 
     /// Adds one finished call. Its position in completion order is its `seq`.
@@ -772,10 +767,9 @@ pub(crate) fn input_of(mut value: Value) -> Option<Input> {
 /// reported for pressure.
 pub(crate) type HowEnded<'a> = (CrashSource, Option<u64>, Option<&'a HashSet<OperationId>>);
 
-/// The crash captures of the unfinished operations that `admit` takes (the
-/// crash limit), with the revision and runtime of the recording process.
-/// When a fatal error names an operation, only that one is captured: it
-/// stopped the others. `id` names each capture.
+/// The crash captures of the unfinished operations that `admit` (the crash
+/// limit) takes. When a fatal error names an operation, only that one is
+/// captured: it stopped the others. `id` names each capture.
 pub(crate) fn crash_captures_with(
     recovered: Recovered,
     (source, peak_bytes, reported): HowEnded<'_>,
@@ -833,11 +827,8 @@ pub(crate) fn crash_captures_with(
 /// The crash kind and the route. A fatal error adds its frame, function, and
 /// message, so the group follows the function, as for failures.
 fn crash_identity(error_type: &str, fatal: Option<ErrorIdentity>, route: &str) -> ErrorIdentity {
-    let mut error = ErrorIdentity {
-        error_type: error_type.to_owned(),
-        route: route.to_owned(),
-        ..ErrorIdentity::default()
-    };
+    let mut error = ErrorIdentity::default();
+    (error.error_type, error.route) = (error_type.to_owned(), route.to_owned());
     if let Some(fatal) = fatal {
         error.message = format!("{}: {}", fatal.error_type, fatal.message);
         (error.frame, error.function) = (fatal.frame, fatal.function);
@@ -845,10 +836,9 @@ fn crash_identity(error_type: &str, fatal: Option<ErrorIdentity>, route: &str) -
     error
 }
 
-/// The journals in `dir` that `key` opens. With `ended`, only those of ended
-/// processes (it can lock them), and each one read is deleted. Otherwise
-/// only live ones. `sealed_away` gets each ended journal that `key` does not
-/// open, and returns true when it reported its crashes.
+/// The journals in `dir` that `key` opens: with `ended`, those of ended
+/// processes (it can lock them, and deletes each one read), else live ones.
+/// `sealed_away` reports an ended one that `key` does not open, true if it did.
 pub(crate) fn scan(
     dir: &Path,
     ended: bool,

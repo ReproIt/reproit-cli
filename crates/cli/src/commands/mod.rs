@@ -20,9 +20,8 @@ pub mod retention;
 pub mod review;
 pub mod rust_edits;
 
-/// Prints the output of a command: `value` as JSON with `--json`, else
-/// `text`. Scripts read the JSON, and `mcp` returns the same values. Gives
-/// the exit code of a command that succeeded.
+/// Prints `value` as JSON with `--json`, else `text`. Scripts read the JSON,
+/// and `mcp` returns the same values. Gives the exit code of a success.
 pub fn print<T: serde::Serialize>(json: bool, value: &T, text: impl FnOnce(&T)) -> ExitCode {
     if json {
         let pretty = serde_json::to_string_pretty(value).unwrap_or_default();
@@ -33,10 +32,9 @@ pub fn print<T: serde::Serialize>(json: bool, value: &T, text: impl FnOnce(&T)) 
     ExitCode::SUCCESS
 }
 
-/// Text from a replay or a capture with its personal data masked, for
-/// output: the guard after redaction at the source (decision 241). A bare
-/// run of digits stays: a millisecond time, in a number or a capture ID,
-/// can pass the card check. A card in a value is quoted, and stays masked.
+/// Output text with its personal data masked: the guard after redaction at the
+/// source (decision 241). Bare digits stay: a millisecond time can pass the card
+/// check. A card in a value is quoted, and stays masked.
 pub fn masked(text: &str) -> String {
     use reproit_engine::redact::pii;
     let mut out = text.to_owned();

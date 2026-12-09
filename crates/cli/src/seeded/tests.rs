@@ -493,7 +493,7 @@ fn a_killed_run_is_cleaned_up_by_the_next_run() {
             true,
         );
         let servers = servers.unwrap();
-        let folder = servers.dir().to_owned();
+        let folder = servers.dir.path().to_owned();
         drop(servers);
         assert!(
             !folder.exists(),

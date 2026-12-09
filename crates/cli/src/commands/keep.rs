@@ -1,8 +1,7 @@
 //! `reproit keep`: replays a capture and writes it to `reproit/kept/`. A
-//! `same` success and a `still_fails` failure (shrunk) are kept as they are. A
-//! `changed` success or a `fixed` failure is kept with the new outcome as
-//! expected. Kept checks are committed to git, so each one goes through the
-//! rules of redaction, fresh random values, and a scan for secrets first.
+//! `same` success and a `still_fails` failure (shrunk) are kept as they are,
+//! a `changed` success or a `fixed` failure with the new outcome as expected.
+//! Kept checks go to git: redaction, fresh random values, and a secret scan come first.
 
 use crate::stdout::outln;
 use std::collections::BTreeSet;
@@ -14,9 +13,8 @@ use regex::Regex;
 use reproit_engine::buffer;
 use reproit_engine::compare::{self, ReplayEnd};
 use reproit_engine::minimize::corpus_key;
-use reproit_engine::redact::pii;
 use reproit_engine::redact::random_forms;
-use reproit_engine::redact::{Redactor, holds_card, is_masked, is_secret, pairs_hold_card};
+use reproit_engine::redact::{Redactor, holds_card, is_masked, is_secret, pairs_hold_card, pii};
 use reproit_record::effect::{CardField, card_field, is_secret_header};
 use reproit_record::limits::{KEPT_CHECKS, MINIMIZER_REPLAYS};
 use reproit_record::{Capture, Expect, Label, Outcome, Verdict};
@@ -160,11 +158,9 @@ pub fn state(capture: &mut Capture, stated: Expect) {
 }
 
 /// The verdict that the kept check holds from now on. A `changed` success
-/// stores the replayed outcome as expected. A check with a bug stores the
-/// outcome of a `fixed`, or with `--expect-failure` a proven
-/// `different_failure` response, as `Kept` and holds it as `fixed`
-/// (decision 281). Any other verdict that does not hold is refused as
-/// `not <verb>`, with the stop.
+/// stores the replayed outcome as expected. A check with a bug stores a
+/// `fixed`, or with `--expect-failure` a proven `different_failure`, as `Kept`
+/// and holds it as `fixed` (decision 281). Others are refused as `not <verb>`.
 pub fn expect(
     project: &Project,
     capture: &mut Capture,
@@ -199,8 +195,7 @@ pub fn expect(
             if let Some(stop) = &mut stop {
                 stop.write_found(end, &project.root, capture.id.as_str())?;
             }
-            let stop =
-                stop.map_or_else(String::new, |stop| format!("\n{}", stop.lines().join("\n")));
+            let stop = stop.map_or_else(String::new, |s| format!("\n{}", s.lines().join("\n")));
             let detail = super::masked(&comparison.detail);
             let verdict = answer::verdict_text(verdict, *seeded, &answer::answered(capture), None);
             let only = if pin { PIN_RULE } else { "" };
@@ -233,10 +228,8 @@ pub fn finish(
     shrink: Shrink,
     is_new: bool,
 ) -> Result<(Capture, PathBuf), CliError> {
-    // Each replay of a check that still waits lasts the whole recorded wait,
-    // and the minimizer would run up to 256 of them (trial 31). Such a check
-    // is kept as it is: no shrink, and no search for the random values that
-    // its verdict needs (decision 303).
+    // A check that still waits is kept as it is (decision 303): each replay
+    // lasts the whole wait, and the minimizer runs up to 256 (trial 31).
     let waits = holds == Verdict::StillFails && capture.pending_wait_ms().is_some();
     let mut budget = if waits { 0 } else { MINIMIZER_REPLAYS };
     // A strict check must stay strict: seeded replay proves less.
@@ -281,9 +274,8 @@ pub fn finish(
     Ok((capture, path))
 }
 
-/// `capture` with every stored value through the redaction of record, also
-/// a value recorded before a rule named it (trial 13). A new mask that
-/// changes the verdict is refused: the raw value must not be stored.
+/// `capture` with every stored value redacted, also one recorded before its rule (trial
+/// 13). A new mask that changes the verdict is refused: the raw value must not be stored.
 fn redacted(
     capture: &Capture,
     redactor: &Redactor,
@@ -328,9 +320,8 @@ fn add_subjects(capture: &mut Capture, more: Vec<String>) {
     capture.subjects = all.into_iter().collect();
 }
 
-/// The audit of a port as the check stores it. The value before a change is
-/// gone from the check, often on purpose, so it is stored as a mask. The
-/// value after is the stored one, or a mask when its place is gone.
+/// The audit of a port as stored: the value before a change is gone from the
+/// check, so it is a mask. The value after is the stored one, or a mask.
 fn audit(capture: &mut Capture, redactor: &Redactor) {
     let Some(mut ported) = capture.ported.take() else {
         return;
@@ -349,10 +340,9 @@ fn audit(capture: &mut Capture, redactor: &Redactor) {
     capture.ported = Some(ported);
 }
 
-/// Stores the replayed `outcome` as expected, masked as record masks it: the
-/// app can make a value that record masks (decision 179). With the key that
-/// made the capture's masks, later replay compares them exactly. Without it,
-/// the capture names no key, so a mask matches any value (decision 158).
+/// Stores the replayed `outcome` as expected, masked as record masks it
+/// (decision 179). With the capture's mask key, replay compares masks exactly.
+/// Without it, the capture names no key: a mask matches any value (decision 158).
 fn set_expected(capture: &mut Capture, outcome: &Outcome) {
     let same_key = compare::masker(capture).is_some();
     let redactor = buffer::rules_redactor();
@@ -429,9 +419,8 @@ fn findings(capture: &Capture) -> Result<Vec<String>, CliError> {
     Ok(scan_with(&app_data(value), &random_forms(capture)))
 }
 
-/// The capture without the fields that the recorder writes: IDs, times, call
-/// keys, subject hashes, and clock and random results. A time or an ID of 13
-/// to 19 digits passes the Luhn check of a card 1 time in 10.
+/// The capture without the recorder's IDs, times, call keys, subjects, and
+/// clock and random results: one of 13 to 19 digits passes the card check 1 in 10.
 fn app_data(mut capture: Value) -> Value {
     fn strip(value: &mut Value, keys: &[&str]) {
         if let Some(map) = value.as_object_mut() {
@@ -500,8 +489,7 @@ fn scan_with(value: &Value, random: &BTreeSet<String>) -> Vec<String> {
 /// The secret name of `text` at `pointer` when `text` is not masked: a query
 /// parameter in it, its header name, or a JSON key above it.
 fn unmasked_name<'a>(root: &'a Value, pointer: &'a str, text: &'a str) -> Option<&'a str> {
-    let unmasked =
-        |value: &str| !value.is_empty() && !value.contains("redacted-") && !is_masked(value);
+    let unmasked = |v: &str| !v.is_empty() && !v.contains("redacted-") && !is_masked(v);
     let query = text.split_once('?').map_or("", |(_, query)| query);
     let card = pairs_hold_card(query, true);
     let mut pairs = query.split('&').filter_map(|pair| pair.split_once('='));

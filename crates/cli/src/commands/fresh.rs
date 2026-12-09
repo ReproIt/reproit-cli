@@ -1,7 +1,6 @@
-//! Fresh random values for a kept check. A capture stores random results raw
-//! for replay, so a committed check could let a reader make the app's tokens
-//! again. Keep gives each one new bytes of the same length, also in its hex
-//! and UUID forms, and stores them only when replay gives the same verdict.
+//! Fresh random values for a kept check: with the raw results, a reader could make the
+//! app's tokens again. Keep gives each new bytes of the same length, also in its hex and
+//! UUID forms, and stores them only when replay gives the same verdict.
 
 use reproit_engine::minimize::ddmin;
 use reproit_engine::redact::{Redactor, random_forms, replace_texts, uuid_form};
@@ -87,9 +86,8 @@ pub fn rekey(capture: &mut Capture) {
     capture.expected.body_digest = capture.expected.body.digest();
 }
 
-/// `kept` with a mask in place of each random value of `drawn_from` whose
-/// call the shrink removed. Nothing draws it any more, so it only has to
-/// match itself, and a kept check holds no session ID.
+/// `kept` with a mask for each random value of `drawn_from` whose call the shrink removed:
+/// it only has to match itself, and a kept check holds no session ID.
 pub fn mask_orphans(kept: &Capture, drawn_from: &Capture) -> Result<Capture, CliError> {
     let left = random_forms(kept);
     let orphan = |f: &String| !left.contains(f) && f.len() >= 2 * MIN_REPLACED_BYTES;
@@ -102,9 +100,8 @@ pub fn mask_orphans(kept: &Capture, drawn_from: &Capture) -> Result<Capture, Cli
     replaced(kept, &pairs)
 }
 
-/// `capture` with new random values when `verdict_of` it still gives
-/// `holds`. Else an error that names the values whose refresh changes the
-/// verdict, found by delta debugging within `budget` replays.
+/// `capture` with new random values when `verdict_of` it still gives `holds`. Else an error
+/// with the values whose refresh changes the verdict, by delta debugging in `budget` replays.
 pub fn fresh(
     capture: &Capture,
     draws: &[Draw],
@@ -121,21 +118,18 @@ pub fn fresh(
         return Ok(all);
     }
     let mut failure = None;
-    let matter = ddmin(
-        draws,
-        budget,
-        &mut |subset| match refreshed(capture, subset).and_then(|c| verdict_of(&c)) {
-            Ok(verdict) if verdict != holds => {
-                changed = verdict;
-                true
-            }
-            Ok(_) => false,
-            Err(error) => {
-                failure.get_or_insert(error);
-                false
-            }
-        },
-    );
+    let mut matters = |s: &[Draw]| match refreshed(capture, s).and_then(|c| verdict_of(&c)) {
+        Ok(verdict) if verdict != holds => {
+            changed = verdict;
+            true
+        }
+        Ok(_) => false,
+        Err(error) => {
+            failure.get_or_insert(error);
+            false
+        }
+    };
+    let matter = ddmin(draws, budget, &mut matters);
     failure.map_or(Ok(()), Err)?;
     let operations: Vec<_> = capture.operations().collect();
     let lines = matter.iter().map(|Draw { at: (op, at), .. }| {

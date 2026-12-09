@@ -17,8 +17,7 @@ mod windows;
 #[cfg(windows)]
 use windows::run_helper as platform_helper;
 
-/// The hidden subcommand that applies the sandbox in a helper process and
-/// then starts the app.
+/// The hidden subcommand that applies the sandbox in a helper, then starts the app.
 pub const HELPER: &str = "__sandbox";
 
 /// The command that starts `argv` in the sandbox, or without it when
@@ -48,8 +47,7 @@ pub fn command(
     Ok(command)
 }
 
-/// The helper. `args`: the replay directory, the project root, `--`, then
-/// the app argv.
+/// The helper. `args`: the replay directory, the project root, `--`, then the app argv.
 pub fn run_helper(args: &[String]) -> ExitCode {
     match args {
         [dir, root, separator, app @ ..] if separator == "--" && !app.is_empty() => {

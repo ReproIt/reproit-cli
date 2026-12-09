@@ -45,11 +45,10 @@ pub const SECRET_WORDS: &[&str] = &[
     "card_number",
 ];
 
-/// A JSON key, header, or query parameter name that holds a secret: it
-/// contains a `SECRET_WORDS` word in any case, with or without `-`, `_`, or
-/// `.`, or it is `session` or `sid`, the session claim of a JWT. A name that
-/// ends in `type` names a kind. A card expiry name is secret only next to a
-/// card (`CardField`).
+/// A JSON key, header, or query parameter name that holds a secret: it holds
+/// a `SECRET_WORDS` word in any case, with or without `-`, `_`, or `.`, or it
+/// is `session` or `sid` (a JWT session claim), and does not end in `type` (a
+/// kind). A card expiry is secret only next to a card (`CardField`).
 pub fn is_secret_name(name: &str) -> bool {
     let compact = compact(name);
     let word = |w: &String| compact.contains(w.as_str());
@@ -99,10 +98,9 @@ pub const PERSON_WORDS: &[&str] = &[
 pub const PERSON_ENDS: &[&str] = &["address", "street"];
 
 /// A JSON key, form field, or column that holds a person's name, address, or
-/// birth date (decision 221), in any case, with or without `-`, `_`, or `.`:
-/// a `PERSON_FIELDS` name, `<person>_name`, or a name that ends in a
-/// `PERSON_ENDS` word. A bare `name` or `city` is not. The check compares
-/// bytes in place, with no allocation: redaction asks about every key.
+/// birth date (decision 221), in any case, with or without `-`, `_`, or `.`.
+/// A bare `name` or `city` is not. The check compares bytes in place, with no
+/// allocation: redaction asks about every key.
 pub fn is_person_field(name: &str) -> bool {
     let ends = |word: &str| {
         let mut back = folded(name).rev();

@@ -64,24 +64,19 @@ pub enum Input {
 pub type HttpParts<'a> = (&'a mut String, &'a mut [(String, String)], &'a mut Body);
 
 impl Input {
-    /// The request declared a body (`content-length` above 0, or
-    /// `transfer-encoding`), and the recording holds no byte of it: the
-    /// process ended before the body came. Replay sends the head and holds
-    /// the body open, as the app saw it (decisions 327 and 328).
+    /// The request declared a body, and the recording holds no byte of it: the
+    /// process ended before the body came. Replay sends the head and holds the
+    /// body open, as the app saw it (decisions 327 and 328).
     pub fn body_missing(&self) -> bool {
-        let Input::Http {
-            headers,
-            body: Body::Empty,
-            ..
-        } = self
-        else {
+        let Input::Http { headers, body, .. } = self else {
             return false;
         };
-        headers.iter().any(|(name, value)| {
-            name.eq_ignore_ascii_case("transfer-encoding")
-                || name.eq_ignore_ascii_case("content-length")
-                    && value.trim().parse::<u64>().is_ok_and(|bytes| bytes > 0)
-        })
+        *body == Body::Empty
+            && headers.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("transfer-encoding")
+                    || name.eq_ignore_ascii_case("content-length")
+                        && value.trim().parse::<u64>().is_ok_and(|bytes| bytes > 0)
+            })
     }
 
     pub fn kind(&self) -> OperationKind {

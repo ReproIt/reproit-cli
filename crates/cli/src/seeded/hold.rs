@@ -7,7 +7,6 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use reproit_engine::seed::{Holds, MYSQL_HELD, POSTGRES_HELD};
-use reproit_record::System;
 
 use super::{CliError, READY_TIMEOUT, Servers};
 
@@ -28,8 +27,7 @@ pub struct Held {
 }
 
 impl Held {
-    /// Starts each hold and waits until the server has granted it. On an
-    /// error the holds that started end again.
+    /// Starts each hold and waits until it is granted. On an error the started holds end again.
     pub fn start(servers: &Servers, database: &str, holds: &Holds) -> Result<Held, CliError> {
         let mut held = Held::default();
         let added = held.add(servers, database, holds);
@@ -96,19 +94,10 @@ fn granted(held: impl Fn() -> Result<String, CliError>) -> Result<(), CliError> 
 }
 
 impl Servers {
-    /// A session that runs `script` and keeps its locks until it is killed,
-    /// once the server has granted them.
+    /// A session that runs `script` and keeps its locks, once granted, until it is killed.
     fn hold(&self, database: &str, script: &str) -> Result<Child, CliError> {
-        let sql = self.sql_server()?;
-        let mut command = Command::new(&sql.command[0]);
-        command.args(&sql.command[1..]);
-        let held = if sql.system == System::Mysql {
-            command.arg(database);
-            MYSQL_HELD
-        } else {
-            command.args(["-U", "reproit", "-d", database, "-X", "-q"]);
-            POSTGRES_HELD
-        };
+        let (mut command, mysql) = self.client(Some(database))?;
+        let held = if mysql { MYSQL_HELD } else { POSTGRES_HELD };
         let io = |e: std::io::Error| CliError::io("the session of the pending call", &e);
         command.stdin(Stdio::piped()).stdout(Stdio::null());
         let mut child = command.stderr(Stdio::null()).spawn().map_err(io)?;
