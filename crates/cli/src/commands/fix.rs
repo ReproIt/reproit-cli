@@ -22,13 +22,11 @@ use crate::sink::{self, Source};
 
 #[derive(clap::Args, Debug, Default)]
 pub struct Args {
-    /// A capture or kept check ID, a unique ID prefix, or an error identity
-    /// from `reproit bugs`.
+    /// A capture or kept check ID, a unique ID prefix, or an error identity from `reproit bugs`.
     pub id: String,
-    /// Answer the call where replay stopped: `--answer <call_key> <file>`.
-    /// The file holds the result as a capture stores it, `{"ok": ...}` or
-    /// `{"error": ...}`. Give one for each call. `reproit keep` takes the
-    /// same flags to save the check.
+    /// Answer the call where replay stopped: `--answer <call_key> <file>`. The file holds the
+    /// result as a capture stores it, `{"ok": ...}` or `{"error": ...}`. Give one for each call.
+    /// `reproit keep` takes the same flags to save the check.
     #[arg(long = "answer", num_args = 2, value_names = ["CALL_KEY", "FILE"])]
     pub answers: Vec<String>,
     /// Change one value of the capture before replay, as `keep --set` does:
@@ -137,10 +135,9 @@ pub fn fix_one(replay: &mut Replay, args: &Args) -> Result<FixReport, CliError> 
     })
 }
 
-/// The next step after a replay, and the `keep` flag for it: `--expect-failure`
-/// for a proven `different_failure` (decision 269), or `--expect` for a crash
-/// at a call with no end (decision 282) or a new status with the same error
-/// log (decision 305).
+/// The next step after a replay, and the `keep` flag for it: `--expect-failure` for a proven
+/// `different_failure` (decision 269), or `--expect` for a crash at a call with no end (decision
+/// 282) or a new status with the same error log (decision 305).
 pub fn next_step(
     capture: &Capture,
     end: Option<&ReplayEnd>,

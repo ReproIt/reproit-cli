@@ -45,9 +45,8 @@ pub struct Args {
     /// capture on the code with the bug must have given `still_fails`.
     #[arg(long)]
     pub expect_failure: bool,
-    /// The status that replay must give, when the recorded outcome is a bug
-    /// that was not a failure, such as a wrong 404. The check fails until a
-    /// fix gives the status (decision 281).
+    /// The status that replay must give, when the recorded outcome is a bug that was not a failure,
+    /// such as a wrong 404. The check fails until a fix gives the status (decision 281).
     #[arg(long, value_name = "STATUS")]
     pub expect: Option<u16>,
     #[command(flatten)]

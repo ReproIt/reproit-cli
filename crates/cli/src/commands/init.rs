@@ -23,20 +23,18 @@ use crate::key_file;
     reason = "each one is a command-line flag"
 )]
 pub struct Args {
-    /// A body field rule to redact, for example `$.phone`. Repeat it. The
-    /// rules add to the defaults `$.email`, `$.password`, and `$.token`.
-    /// Without it, init asks. Secret names (password, token, secret, and
-    /// others) are redacted in any case.
+    /// A body field rule to redact, for example `$.phone`. Repeat it. The rules add to the defaults
+    /// `$.email`, `$.password`, and `$.token`. Without it, init asks. Secret names (password,
+    /// token, secret, and others) are redacted in any case.
     #[arg(long = "redact")]
     pub redact: Vec<String>,
     /// The project directory.
     #[arg(long, default_value = ".")]
     pub dir: PathBuf,
-    /// Write nothing. List each dependency as hooked, out of the tested
-    /// versions, or not hooked, and test the sink. Exits 1 on an unhooked
-    /// dependency that does I/O or a failed sink step. Warns on file reads
-    /// in app code, which replay does not record. Prints the bucket
-    /// lifecycle rule of an s3, gcs, or azure sink.
+    /// Write nothing. List each dependency as hooked, out of the tested versions, or not hooked,
+    /// and test the sink. Exits 1 on an unhooked dependency that does I/O or a failed sink step.
+    /// Warns on file reads in app code, which replay does not record. Prints the bucket lifecycle
+    /// rule of an s3, gcs, or azure sink.
     #[arg(long)]
     pub check: bool,
     /// Rust: print the code edits and change nothing.
@@ -63,10 +61,9 @@ pub struct Args {
 
 const DEFAULT_FIELDS: [&str; 3] = ["$.email", "$.password", "$.token"];
 
-/// One ban per line: the raw call, the crate that must be a dependency for
-/// the path to resolve (`crate/feature` when it needs a feature too), and
-/// the replacement. `init` rewrites the path, except after `~`: that
-/// replacement has another signature, so the call needs a manual edit.
+/// One ban per line: the raw call, the crate that must be a dependency for the path to resolve
+/// (`crate/feature` when it needs a feature too), and the replacement. `init` rewrites the path,
+/// except after `~`: that replacement has another signature, so the call needs a manual edit.
 pub(crate) const RUST_BANS: &str = "\
 std::time::SystemTime::now std reproit::time::now
 std::time::Instant::now std ~reproit::time::Instant::now
@@ -107,10 +104,9 @@ argon2::PasswordHasher::hash_password argon2 reproit::crypto::Argon2::hash_passw
 argon2::PasswordVerifier::verify_password argon2 reproit::crypto::Argon2::verify_password
 axum::serve axum reproit::serve";
 
-/// Banned types, in the same form. Each wrapper has the same methods, so a
-/// path rewrite also moves the method calls that the ban list reports. The
-/// wrapper `PgArguments` keeps its values for the call key. `PgRow` and
-/// `MySqlRow` are not banned: the wrapper returns them, so app code decodes
+/// Banned types, in the same form. Each wrapper has the same methods, so a path rewrite also moves
+/// the method calls that the ban list reports. The wrapper `PgArguments` keeps its values for the
+/// call key. `PgRow` and `MySqlRow` are not banned: the wrapper returns them, so app code decodes
 /// rows unchanged. The MySQL types need the `mysql` feature of `sqlx`.
 pub(crate) const RUST_BANNED_TYPES: &str = "\
 rand::rngs::OsRng rand ~reproit::rand::fill
@@ -243,10 +239,8 @@ fn rotate_key(dir: &Path, keys: &Path, json: bool) -> Result<ExitCode, CliError>
         return Err(CliError::Config(why));
     }
     let old_file = key_file::find(keys, &old);
-    let old_keys = match &old_file {
-        Some(file) => key_file::read(file)?,
-        None => std::env::var(PRIVATE_KEY).unwrap_or_default(),
-    };
+    let env_keys = || Ok(std::env::var(PRIVATE_KEY).unwrap_or_default());
+    let old_keys = old_file.as_deref().map_or_else(env_keys, key_file::read)?;
     let file = key_file::save(keys, dir, &public, &format!("{private}\n{old_keys}"))?;
     write(&path, &text)?;
     // The mask key does not change. Its file moves to the name of the new
@@ -327,8 +321,7 @@ impl Prompt {
         }
     }
 
-    /// Prints `question` and reads one line from the terminal. `None` when
-    /// there is no one to ask.
+    /// Prints `question` and reads one line from the terminal. `None` when there is no one to ask.
     pub(crate) fn ask(self, question: &str) -> Option<Result<String, CliError>> {
         (self == Prompt::Terminal).then(|| {
             out!("{question}");
@@ -543,9 +536,8 @@ const FRAMEWORKS: [Framework; 2] = [
     },
 ];
 
-/// The entry with the SDK import and the middleware after the one statement
-/// that creates the app. Unchanged when the middleware is there. `None` when
-/// there is not exactly one such statement.
+/// The entry with the SDK import and the middleware after the one statement that creates the app.
+/// Unchanged when the middleware is there. `None` when there is not exactly one such statement.
 fn with_middleware(source: &str, framework: &Framework) -> Option<String> {
     let (_, marker) = framework.call.split_once('(')?;
     if source.contains(marker.trim_end_matches(')')) {
@@ -605,10 +597,9 @@ fn ignore_local_store(dir: &Path) -> Result<Vec<String>, CliError> {
     Ok(vec![".gitignore".into()])
 }
 
-/// Adds a public key and the given sink URL under `[sink]` when the config
-/// has none. The private key goes to a new file in `keys` before the config
-/// names the public key. The result must parse, so a bad edit is never
-/// written. It is read as TOML: the file may still lack a start command.
+/// Adds a public key and the given sink URL under `[sink]` when the config has none. The private
+/// key goes to a new file in `keys` before the config names the public key. The result must parse,
+/// so a bad edit is never written. It is read as TOML: the file may still lack a start command.
 fn add_key(path: &Path, url: Option<&str>, keys: &Path) -> Result<Option<Saved>, CliError> {
     let text = read(path)?;
     let sink = toml_table(&text)?.remove("sink");

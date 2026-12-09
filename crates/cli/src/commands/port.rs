@@ -26,17 +26,14 @@ pub struct Edits {
     /// Port: rename a path prefix in every recorded request: `/todos=/tasks`.
     #[arg(long = "route")]
     pub routes: Vec<String>,
-    /// Port: set one value of the capture: `<json pointer>=<json>`, for
-    /// example `/target/input/body/value/title="x"`. `fix --set` takes the
-    /// same form.
+    /// Port: set one value of the capture: `<json pointer>=<json>`, for example
+    /// `/target/input/body/value/title="x"`. `fix --set` takes the same form.
     #[arg(long = "set")]
     pub set: Vec<String>,
-    /// Answer the call where replay stopped: `--answer <call_key> <file>`.
-    /// The file holds the result as a capture stores it, `{"ok": ...}` or
-    /// `{"error": ...}`. An http call, an env read, and a database read
-    /// where seeded replay stopped (`{"ok": {"rows": [...]}}`) take an
-    /// answer. Give one for each call. An answer never replaces a recorded
-    /// call.
+    /// Answer the call where replay stopped: `--answer <call_key> <file>`. The file holds the
+    /// result as a capture stores it, `{"ok": ...}` or `{"error": ...}`. An http call, an env read,
+    /// and a database read where seeded replay stopped (`{"ok": {"rows": [...]}}`) take an answer.
+    /// Give one for each call. An answer never replaces a recorded call.
     #[arg(long = "answer", num_args = 2, value_names = ["CALL_KEY", "FILE"])]
     #[serde(skip)]
     pub answers: Vec<String>,

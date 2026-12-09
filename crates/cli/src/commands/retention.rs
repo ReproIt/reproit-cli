@@ -17,17 +17,13 @@ pub fn set(dir: &Path, json: bool) -> Option<Value> {
     let (rule, apply) = lifecycle(&sink)?;
     let set = Store::open(Some(&sink), dir).and_then(|store| store.set_lifecycle(&rule));
     let error = set.as_ref().err().map(ToString::to_string);
-    if !json {
-        match &set {
-            Ok(true) => outln!(
-                "Set the bucket lifecycle rule: captures expire after {} days.",
-                sink.retention_days()
-            ),
-            Ok(false) => print_lifecycle(&rule, &apply),
-            Err(error) => {
-                print_lifecycle(&rule, &apply);
-                outln!("init could not set this rule: {error}");
-            }
+    if let (false, Ok(true)) = (json, &set) {
+        let days = sink.retention_days();
+        outln!("Set the bucket lifecycle rule: captures expire after {days} days.");
+    } else if !json {
+        print_lifecycle(&rule, &apply);
+        if let Some(error) = &error {
+            outln!("init could not set this rule: {error}");
         }
     }
     Some(json!({ "rule": rule, "apply": apply, "set": set.unwrap_or(false), "error": error }))
@@ -43,9 +39,8 @@ pub fn print_lifecycle(rule: &Value, apply: &str) {
     );
 }
 
-/// The bucket rules, and the command that applies them: `captures/` and the
-/// `subjects/` index expire after the retention days (decision 242). `None`
-/// for `dir`: the SDK deletes them at start.
+/// The bucket rules, and the command that applies them: `captures/` and the `subjects/` index
+/// expire after the retention days (decision 242). `None` for `dir`: the SDK deletes them at start.
 pub fn lifecycle(sink: &Sink) -> Option<(Value, String)> {
     let days = sink.retention_days();
     let under = |p: &str, dir: &str| format!("{p}/{dir}").trim_start_matches('/').to_owned();
