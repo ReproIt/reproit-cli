@@ -330,8 +330,10 @@ fn record(port: u16, requests: &[Request]) -> (tempfile::TempDir, Capture) {
     let dir = project.path();
     let exe = std::env::current_exe().unwrap();
     let start = format!("'{}' --ignored --exact app --nocapture", exe.display());
+    // A TOML basic string reads `\` as an escape, and a Windows path has many.
     let config = format!(
-        "[app]\nstart = \"{start}\"\n\n[sink]\npublic_key = \"{}\"\n",
+        "[app]\nstart = \"{}\"\n\n[sink]\npublic_key = \"{}\"\n",
+        start.replace('\\', "\\\\"),
         SEAL.0
     );
     std::fs::write(dir.join("reproit.toml"), config).unwrap();
