@@ -399,7 +399,7 @@ A new database or queue is a small adapter, not a change across the engine.
   constructor, so in replay each connection gets a socket that goes
   nowhere, and each protocol command (handshake, ping, reset, quit) ends at
   once. In seeded replay of MySQL every connection config goes to the
-  seeded socket as `root` with no password and no TLS. Its seed part is
+  MySQL bridge of the channel as `root` with no password and no TLS. Its seed part is
   the MySQL seed part (decision 227).
 - The `sqlx` adapters run a statement on a pool or on one connection. The
   facade (`hooks/sqlx.rs`) gives each adapter a `Target`: a pool, a
@@ -409,7 +409,7 @@ A new database or queue is a small adapter, not a change across the engine.
 - `sqlx` MySQL (decision 215, `hooks/sqlx_mysql.rs` in the Rust SDK): each
   call is `Call::Database` with system `mysql` and the SQL with its `?`
   placeholders, and `CONNECT` for a pool. In seeded replay of MySQL the
-  pool connects to the seeded socket as `root`, whatever the app's URL
+  pool connects to the MySQL bridge of the channel as `root`, whatever the app's URL
   says. Its seed part is the MySQL seed part (decision 227). `init` bans the MySQL pool types when the manifest turns on
   the `mysql` feature of `sqlx`, or when the source names `MySqlPool`.
 - `mongodb` (decision 214) replaces the driver's `executeOperation`, which
