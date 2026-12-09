@@ -2627,8 +2627,6 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
     few milliseconds between the two loses it.
   - A capture that waits for overlapping operations (`CAPTURE_WAIT`, at
     most 5 s) is only in memory until the wait ends.
-- The `seed mongodb` adapter group is at 1,115 of 1,000 lines after
-  decision 311. The release size pass brings it under (decision 312).
 - `examples/crash.sh` on a Linux host with SELinux: the bind mounts need
   `:z`, and the cleanup cannot delete the files of the root container.
 - The Postgres and MySQL seeded containers still use `--rm` and read the
@@ -2664,3 +2662,20 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
   `--help` does not say so.
 - `sink::load` ID validation, the GCS token scope, and `init --sink` that
   sets no endpoint.
+- A MongoDB crash or OOM capture inside a transaction is not keepable
+  (trial 58): seeded replay runs past the cut into an unrecorded
+  `abortTransaction` and then a `Math.random` read, so it gives `diverged`.
+  Decision 333 covers a held write outside a transaction.
+- A changed MongoDB filter (`$regex` to an exact match) cannot seed the empty
+  result that the fixed query needs, and `keep --answer` refuses an answer
+  that does not match the filter (trial 58). Decision 319 covers MySQL and
+  Postgres only.
+- An OOM crash capture of the Axum app replays to the kill before its
+  outbound HTTP call and stays `still_fails`, so no fixed OOM check was kept
+  (trial 57). Not yet shown to be a defect.
+- `/health` `capturing` stays true when a full journal cannot spool and an
+  upload fails, so the capture is lost with no signal (trial 59).
+- `init --check` does not name global `fetch` (undici) as hooked, and the
+  README list of Node.js libraries does not name it (trial 59).
+- The p99 gate needs the edge proxy, so it runs only on the Mac. Make the
+  example stack run on strix or the DGX without it (decision 336).

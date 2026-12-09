@@ -10278,3 +10278,53 @@ for each.
       answers 200 that made a success capture in its test app, while the
       trial app made an `error_log` failure. It is not reproduced in a
       trial and stays in the backlog until one is.
+
+336. **Release gate loop, round 2, and the release checks.** Round 2 is
+    clean, so the loop ends after it (no round 3).
+    - **Round 2 trials, 02:38 to 04:59** (Pacific time, 2026-12-09), build
+      `c531d1d58c13`. Trial 57 (Axum, sqlx, MySQL, Redis): 0 blockers,
+      adopt with conditions. Trial 58 (Express, MongoDB, Redis): 0
+      blockers, adopt with conditions. Trial 56 (Fastify, Postgres, Redis)
+      ended after 1 min 41 s with `BLOCKERS: 0` and a reject verdict, but
+      it tested nothing: the Codex sandbox refused the write to the key
+      folder, `codex exec` refused the approval, and the trial agent did
+      not move to the Linux host as trials 57 and 58 did. That is an
+      environment fault, so its count proves nothing. The Fastify slot ran
+      again as trial 59 with the same prompt and build, 03:49 to 04:59:
+      0 blockers, adopt with conditions, with fix, keep, and check done on
+      a lock timeout, an OOM kill, a wrong status, and a wrong query.
+    - **Release checks on `98138b1`** (decision 335 head and the size
+      pass):
+      - **Size pass** (`be0bc8b`): the `seed mongodb` adapter group goes
+        from 1,099 to 996 of 1,000 lines. The script builder writes the
+        same JSON text, the open cursors are a field of `Documents`, and
+        `mismatch` joins its only caller. About half of the cut is shorter
+        doc comments that keep each reason and decision number. Core stays
+        at 24,915 of 25,000. Every budget of `scripts/size.mjs` is ok,
+        so the script exits 0 for the first time since decision 311.
+        Masking did not change.
+      - **Linux (the DGX).** fmt and clippy `-D warnings` are clean. Rust
+        727 passed, 0 failed, 20 ignored. Node.js v24.11.1: 189 of 189.
+      - **macOS.** Rust 726 passed, 0 failed, 20 ignored. Node.js: 189 of
+        189.
+      - **Windows** (`E:\agent-work`, 3 build jobs). Rust 702 passed, 0
+        failed, 18 ignored. Node.js v24.18.0: 123 passed, 0 failed, 48
+        skipped (the tests that need Docker).
+      - **crash.sh.** 6 of 6 checks for `todo-axum` and for
+        `todo-express`, on the Mac.
+      - **p99 gate.** `todo-axum`, 30 rounds, on the Mac, not on strix or
+        the DGX: the example stack needs the edge proxy of
+        `examples/services/dev`, and only the Mac has it. The gate passes
+        with -5.17% (record p99 21.5 ms, off 22.7 ms) at a Mac load of
+        7.6. A negative added p99 is noise of the loaded Mac, not a gain.
+        Decision 330 measured +4.12% on the same Mac.
+      - **Node.js CPU gate.** Not run again: the size pass changes replay
+        code only (the MongoDB seed in the engine and the CLI). The round
+        checks of decision 335 gave 140 us (gate 150) and 29.2% (gate 30%)
+        for the same record path.
+    - **Published** build `98138b162aae`, version
+      `0.1.0-dev.20261209132804`, on npm (Verdaccio) and in the cargo
+      registry. The install test passed on strix, the DGX, Windows, and
+      the Mac. setup.txt and the global CLI name this build.
+    - **Rolled over to the backlog** (concerns, no blocker): see the
+      backlog entries for trials 57 to 59.
