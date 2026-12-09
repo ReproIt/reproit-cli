@@ -114,14 +114,10 @@ pub fn owner_only(file: &File) -> std::io::Result<()> {
 
 #[cfg(unix)]
 pub fn peak_bytes() -> Option<u64> {
-    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: `rusage` holds only integers, so zero bytes are a valid value.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     // SAFETY: `getrusage` writes one `rusage` into the given pointer.
-    let usage = unsafe {
-        if libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) != 0 {
-            return None;
-        }
-        usage.assume_init()
-    };
+    (unsafe { libc::getrusage(libc::RUSAGE_SELF, &raw mut usage) } == 0).then_some(())?;
     let max = u64::try_from(usage.ru_maxrss).ok()?;
     // Linux gives KiB, macOS gives bytes.
     let unit = if cfg!(target_os = "macos") { 1 } else { 1024 };
@@ -183,8 +179,7 @@ impl Cgroup {
     }
 }
 
-/// The cgroup2 mount point (else `/sys/fs/cgroup`) joined with the group
-/// path relative to the mount root.
+/// The cgroup2 mount point (else `/sys/fs/cgroup`) joined with the group path below the mount root.
 fn group_dir(membership: &str, mounts: &str) -> Option<PathBuf> {
     fn cgroup2(line: &str) -> Option<(&str, &str)> {
         let (fields, rest) = line.split_once(" - ")?;
@@ -198,8 +193,7 @@ fn group_dir(membership: &str, mounts: &str) -> Option<PathBuf> {
     Some(Path::new(mount_point).join(relative.trim_start_matches('/')))
 }
 
-/// An episode starts when use reaches the threshold. The next can start only
-/// after use falls below it again.
+/// An episode starts when use reaches the threshold. The next starts only after use falls below it.
 pub struct Pressure {
     limit_bytes: u64,
     above: bool,

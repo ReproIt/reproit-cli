@@ -1,10 +1,9 @@
-//! Sealed journal records (decision 176). The journal key is made per process
-//! (in tests read from the environment) and never written to disk. A journal's
-//! record key is the HMAC of its random salt, so no two share one. A record is
-//! AES-256-GCM (208 ns for 221 bytes, ChaCha20-Poly1305 took 344 ns) with a
-//! counter nonce under the writer lock. The header holds a check value, and the
-//! record key sealed to `[sink] public_key` for when the journal key is gone.
-//! The clear frame is the associated data, so a changed frame does not open.
+//! Sealed journal records (decision 176). The journal key is made per process (in tests read from
+//! the environment) and never written to disk. A journal's record key is the HMAC of its random
+//! salt, so no two share one. A record is AES-256-GCM (208 ns for 221 bytes, ChaCha20-Poly1305 took
+//! 344 ns) with a counter nonce under the writer lock. The header holds a check value, and the
+//! record key sealed to `[sink] public_key` for when the journal key is gone. The clear frame is
+//! the associated data, so a changed frame does not open.
 
 use std::borrow::Cow;
 
@@ -27,8 +26,7 @@ const TAG_BYTES: usize = 16;
 pub const OVERHEAD: usize = SEQ_BYTES + TAG_BYTES;
 const TOKEN_HEX: usize = 16;
 
-/// The secret that opens the journals of one process, or in tests of every
-/// process that gets the same `ENV_KEY`.
+/// The secret that opens the journals of one process (in tests, of all with the same `ENV_KEY`).
 #[derive(Clone)]
 pub struct JournalKey([u8; KEY_BYTES]);
 
@@ -143,9 +141,8 @@ impl RecordKey {
         RecordKey::from_raw(raw).ok_or_else(damaged)
     }
 
-    /// The mask key of a sealed crash object. Each read of the object gives
-    /// the same masks, so a proof of its replay holds (decision 328). Only
-    /// the holder of the private key can make it.
+    /// The mask key of a sealed crash object. Each read of the object gives the same masks, so a
+    /// proof of its replay holds (decision 328). Only the holder of the private key can make it.
     pub(crate) fn mask_key(&self) -> [u8; KEY_BYTES] {
         hmac(&self.raw, &[b"reproit sealed crash mask key"])
     }

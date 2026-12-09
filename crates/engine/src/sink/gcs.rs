@@ -1,5 +1,4 @@
-//! Google Cloud Storage through the JSON API, with Application Default
-//! Credentials.
+//! Google Cloud Storage through the JSON API, with Application Default Credentials.
 
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -18,8 +17,7 @@ const SCOPE: &str = "https://www.googleapis.com/auth/devstorage.read_write";
 struct GcsStore {
     endpoint: String,
     bucket: String,
-    /// `None` with `STORAGE_EMULATOR_HOST`: the emulator needs no token, as
-    /// with the Google client libraries.
+    /// `None` with `STORAGE_EMULATOR_HOST`: the emulator needs no token, as in Google's libraries.
     token: Option<Cached<String>>,
 }
 
@@ -113,8 +111,7 @@ impl Remote for GcsStore {
     }
 }
 
-/// Application Default Credentials: a service account key file, or the
-/// metadata server of GCE, GKE, and Cloud Run.
+/// Application Default Credentials: a key file, or the metadata server of GCE, GKE, or Cloud Run.
 fn gcp_token(env: &Env) -> Fetched<String> {
     if let Some(path) = env("GOOGLE_APPLICATION_CREDENTIALS") {
         return http::bearer(service_account(&path)?, "token endpoint");
