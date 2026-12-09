@@ -568,8 +568,10 @@ fn seeded_servers_until_killed() {
 }
 
 /// Kills the child process when the test ends, also on a failure.
+#[cfg(unix)]
 struct Killed(std::process::Child);
 
+#[cfg(unix)]
 impl Drop for Killed {
     fn drop(&mut self) {
         let _ = (self.0.kill(), self.0.wait());
