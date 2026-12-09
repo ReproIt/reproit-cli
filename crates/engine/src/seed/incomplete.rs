@@ -71,9 +71,8 @@ impl Plan {
         let code = error["code"].as_str();
         let timed_out =
             matches!(code, Some("55P03" | "57014")) || matches!(number, Some(1205 | 3024));
-        if timed_out || reach::matches_no_row(schema, sql, params, self.system) {
-            return None;
-        }
+        let no_row = || reach::matches_no_row(schema, sql, params, self.system);
+        (!timed_out && !no_row()).then_some(())?;
         // A long prefix holds requests that have nothing to do with the
         // target, so the reason names the one where the call ran.
         let place = self.places.get(seeded.operation_id.as_str());

@@ -16,6 +16,8 @@ pub fn answerable_read(call: &Call) -> bool {
     sql.is_some_and(|(sql, _)| matches!(verb(&sql).as_str(), "select" | "with"))
 }
 
+const WRITE: &str = "a write takes no answer: seeded replay runs it against the seeded rows";
+
 /// Checks the answer rows and gives the result to store. The rows get their origins, so
 /// `Recorded::of` seeds them like rows that a read returned. Each row must hold the
 /// primary key, and no two rows may share a key. The seeded database, not this check,
@@ -23,10 +25,7 @@ pub fn answerable_read(call: &Call) -> bool {
 /// holds each row (decision 293). No row says that no row matches, which the live result
 /// must show too (decision 304).
 pub fn answer_rows(table: &Table, call: &Call, result: &Value) -> Result<Value, String> {
-    if !answerable_read(call) {
-        let why = "a write takes no answer: seeded replay runs it against the seeded rows";
-        return Err(why.into());
-    }
+    answerable_read(call).then_some(()).ok_or(WRITE)?;
     let name = &table.name;
     let rows = items(&result["ok"]["rows"]);
     let pk = table.primary_key.as_deref().unwrap_or_default();
@@ -109,29 +108,22 @@ pub(super) fn computed(result: &Value) -> bool {
 /// result to store: the live result of the read with these rows. Each row holds each column
 /// of the live result and no other, and a value is null or has the column's JSON type (314).
 pub fn answer_result(live: &Value, call: &Call, result: &Value) -> Result<Value, String> {
-    if !answerable_read(call) {
-        let why = "a write takes no answer: seeded replay runs it against the seeded rows";
-        return Err(why.into());
-    }
+    answerable_read(call).then_some(()).ok_or(WRITE)?;
     let columns = result_columns(live);
     let each = |(c, class): &(String, Option<&str>)| format!("{c} ({})", class.unwrap_or("any"));
-    let shown = || columns.iter().map(each).collect::<Vec<_>>().join(", ");
+    let shown = columns.iter().map(each).collect::<Vec<_>>().join(", ");
     let rows = items(&result["ok"]["rows"]);
     for (index, row) in rows.iter().enumerate() {
         let row = (row.as_object()).ok_or_else(|| format!("row {index} is not an object"))?;
         if let Some(column) = row.keys().find(|c| !columns.iter().any(|(n, _)| n == *c)) {
             return Err(format!(
-                "row {index}: the result has no column {column} (it has {})",
-                shown()
+                "row {index}: the result has no column {column} (it has {shown})"
             ));
         }
         for (column, class) in &columns {
-            let value = row.get(column).ok_or_else(|| {
-                format!(
-                    "row {index} has no value for the column {column} (the result has {})",
-                    shown()
-                )
-            })?;
+            let lacks = || format!("row {index} has no value for the column {column}");
+            let value = row.get(column);
+            let value = value.ok_or_else(|| format!("{} (the result has {shown})", lacks()))?;
             if let Some(class) = class.filter(|c| !value.is_null() && type_class(value) != *c) {
                 return Err(format!(
                     "row {index}: the column {column} holds a {class}, not {value}"

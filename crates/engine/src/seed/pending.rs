@@ -19,12 +19,9 @@ pub const POSTGRES_HELD: &str = "SELECT count(*) FROM pg_locks WHERE locktype = 
                                  AND granted AND objid = 253 AND pid <> pg_backend_pid();";
 /// Redis commands that `CLIENT PAUSE WRITE` holds. Any other command is held
 /// with `ALL`, so a command that is not listed still waits.
-const CACHE_WRITES: &[&str] = &[
-    "SET", "SETEX", "PSETEX", "SETNX", "GETSET", "GETDEL", "GETEX", "DEL", "UNLINK", "INCR",
-    "INCRBY", "DECR", "DECRBY", "APPEND", "EXPIRE", "PEXPIRE", "HSET", "HMSET", "HSETNX", "HDEL",
-    "HINCRBY", "LPUSH", "RPUSH", "LPOP", "RPOP", "LMOVE", "SADD", "SREM", "ZADD", "ZREM",
-    "ZINCRBY", "XADD", "MSET", "PUBLISH", "EVAL", "EVALSHA",
-];
+const CACHE_WRITES: &str = "SET SETEX PSETEX SETNX GETSET GETDEL GETEX DEL UNLINK INCR INCRBY \
+    DECR DECRBY APPEND EXPIRE PEXPIRE HSET HMSET HSETNX HDEL HINCRBY LPUSH RPUSH LPOP RPOP LMOVE \
+    SADD SREM ZADD ZREM ZINCRBY XADD MSET PUBLISH EVAL EVALSHA";
 /// Redis commands that wait for state, such as an item in an empty list.
 const CACHE_BLOCKING: &str = "BLPOP BRPOP BLMOVE BRPOPLPUSH BLMPOP BZPOPMIN BZPOPMAX BZMPOP WAIT";
 /// MongoDB commands that read without a collection lock, so only a global
@@ -123,8 +120,8 @@ fn redis_hold(calls: &[(&str, &[Value])], hold_ms: u64) -> Option<String> {
         CACHE_BLOCKING.split(' ').any(|b| b == upper(c)) || (streams && args.iter().any(block))
     };
     let held: Vec<_> = calls.iter().filter(|call| !blocks(call)).collect();
-    let writes = |call: &&(&str, &[Value])| CACHE_WRITES.contains(&upper(call.0).as_str());
-    let only_writes = held.iter().all(writes);
+    let write = |c: &str| CACHE_WRITES.split(' ').any(|w| w.eq_ignore_ascii_case(c));
+    let only_writes = held.iter().all(|(c, _)| write(c));
     let mode = if only_writes { "WRITE" } else { "ALL" };
     (!held.is_empty()).then(|| format!("CLIENT PAUSE {hold_ms} {mode}\n"))
 }

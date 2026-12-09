@@ -202,10 +202,7 @@ pub(super) fn empty_reads(capture: &Capture, system: System) -> Vec<(String, Vec
     let writes = |op: &&Operation| op.effects.iter().any(removes);
     let start = |op: &Operation| op.span.map_or(0, |span| span.start_us);
     let first_write = driven().filter(writes).map(start).min();
-    let before = |effect: &&Effect| {
-        let at = effect.at_us;
-        at.is_some_and(|at| first_write.is_none_or(|write| at < write))
-    };
+    let before = |e: &&Effect| e.at_us.is_some_and(|at| first_write.is_none_or(|w| at < w));
     let found_nothing =
         |e: &&Effect| (e.result()["ok"]["rows"].as_array()).is_some_and(Vec::is_empty);
     let effects = driven().flat_map(|op| &op.effects).filter(found_nothing);

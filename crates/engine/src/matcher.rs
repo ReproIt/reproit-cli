@@ -13,6 +13,7 @@ use crate::redact::mask_match::{masked_free_text_matches, with_recorded_masks};
 use crate::redact::{Redactor, is_masked};
 use crate::serve::{Divergence, SeededCall, is_ordered_state_call};
 
+#[derive(Default)]
 pub struct Matcher {
     operations: HashMap<OperationId, Vec<Slot>>,
     /// The name of each operation other than the target, for divergences.
@@ -77,25 +78,22 @@ impl Matcher {
             clocks.retain(|(call, _)| *call != effect.call);
             clocks.push((effect.call.clone(), effect.result().clone()));
         }
-        let point = match capture.pending_wait_ms() {
-            Some(left_ms) => CrashPoint::Waits { left_ms },
-            None => CrashPoint::After { reached: None },
-        };
+        let after = CrashPoint::After { reached: None };
+        let point =
+            (capture.pending_wait_ms()).map_or(after, |left_ms| CrashPoint::Waits { left_ms });
         let id = capture.target.id.clone();
         let cut: HashSet<OperationId> = capture.replayability.cut().iter().cloned().collect();
         let failed = (capture.crash.is_some() || capture.cancelled()).then(|| id.clone());
         Matcher {
             operations,
             names,
-            seeded: false,
             crash: (capture.crash.is_some() || matches!(point, CrashPoint::Waits { .. }))
                 .then_some(CrashTarget { id, clocks, point }),
-            startup_new: 0,
             seed: capture.id.to_string(),
             masker: crate::compare::masker(capture),
             cut,
-            past_cut: Vec::new(),
             failed,
+            ..Matcher::default()
         }
     }
 
@@ -185,8 +183,7 @@ impl Matcher {
             None if startup && kind == EffectKind::Random => {
                 let hex = seeded_bytes(&self.seed, self.startup_new, call);
                 self.startup_new += 1;
-                hex.map(|hex| (u32::MAX, json!({ "ok": hex })))
-                    .ok_or_else(|| call.summary())
+                (hex.map(|hex| (u32::MAX, json!({ "ok": hex })))).ok_or_else(|| call.summary())
             }
             None if kind == EffectKind::Clock && (self.seeded || crash_target || startup) => {
                 let same = slots.iter().filter(|s| s.effect.call == *call);
@@ -389,8 +386,7 @@ fn nearest_difference(call: &Call, slots: &[Slot]) -> String {
             best = Some((differences.len(), format!("{path}: recorded {l}, now {r}")));
         }
     }
-    let found = best.map(|(_, first)| format!(" (nearest recording differs at {first})"));
-    found.unwrap_or_default()
+    (best.map(|(_, first)| format!(" (nearest recording differs at {first})"))).unwrap_or_default()
 }
 
 #[cfg(test)]
