@@ -4,9 +4,8 @@
 // before the app binds it. Then the app cannot listen, or the test talks to
 // the other listener.
 import type { ChildProcess } from "node:child_process";
-import { once } from "node:events";
 import { readFileSync, rmSync } from "node:fs";
-import { type AddressInfo, connect, createServer as createNetServer, type Server, type Socket } from "node:net";
+import { createServer as createNetServer, type Server } from "node:net";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -73,56 +72,36 @@ export interface RefusedPort {
   close: () => Promise<void>;
 }
 
-/** How long a release of the held port may take. */
-const RELEASE_LIMIT_MS = 5_000;
+/** Ports below the ephemeral ranges of Linux (from 32768) and of macOS and
+ * Windows (from 49152). No system gives them to a listener on port 0 or to
+ * an outgoing connection. */
+const FIXED_PORTS = { first: 20_000, last: 32_000 };
+const PICK_ATTEMPTS = 50;
 
 /** A loopback port that refuses each connection, as a sink that is down.
- * A connected client socket holds the port, so no other process can listen
- * on it, but nothing listens there. A freed port that the test picks can be
- * taken by another process, and a listener that ends each connection gives
- * the engine another error than a refusal. Close it in a `finally`. */
+ * Nothing listens on it, and the port is outside the ephemeral ranges, so
+ * no other socket of the tests takes it. An ephemeral port is not safe:
+ * Linux gives the source port of one outgoing connection to another
+ * connection with a different peer, and then the later listen fails with
+ * `EADDRINUSE` (decision 324). A listener that ends each connection gives
+ * the engine another error than a refusal. */
 export async function refusedPort(): Promise<RefusedPort> {
-  const holder = createNetServer();
-  await new Promise<void>((resolve) => holder.listen(0, "127.0.0.1", resolve));
-  const accepted = once(holder, "connection") as Promise<[Socket]>;
-  const client = connect((holder.address() as AddressInfo).port, "127.0.0.1");
-  client.on("error", () => undefined);
-  await once(client, "connect");
-  const [socket] = await accepted;
-  socket.on("error", () => undefined);
-  // No new connection reaches the holder. The two sockets stay open.
-  holder.close();
-  const port = client.localPort;
-  if (port === undefined) throw new Error("the holding socket has no port");
-  let released: Promise<void> | undefined;
-  // The accepted side closes first, so its TIME_WAIT is on the port of the
-  // holder and not on `port`.
-  const release = (): Promise<void> =>
-    (released ??= (async () => {
-      const closed = once(client, "close");
-      socket.destroy();
-      let timer: NodeJS.Timeout | undefined;
-      const limit = new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error("the held port was not released")), RELEASE_LIMIT_MS);
-      });
-      try {
-        await Promise.race([closed, limit]);
-      } finally {
-        clearTimeout(timer);
-      }
-    })());
-  return {
-    port,
-    listen: async (server) => {
-      await release();
-      await new Promise<void>((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(port, "127.0.0.1", () => {
-          server.off("error", reject);
-          resolve();
-        });
-      });
-    },
-    close: release,
-  };
+  for (let attempt = 0; attempt < PICK_ATTEMPTS; attempt++) {
+    const port = FIXED_PORTS.first + Math.floor(Math.random() * (FIXED_PORTS.last - FIXED_PORTS.first));
+    const probe = createNetServer();
+    if (!(await listenOn(probe, port).then(() => true, () => false))) continue;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    return { port, listen: (server) => listenOn(server, port), close: () => Promise.resolve() };
+  }
+  throw new Error(`no free port from ${FIXED_PORTS.first} to ${FIXED_PORTS.last}`);
+}
+
+function listenOn(server: Server, port: number): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
 }
