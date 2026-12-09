@@ -65,16 +65,7 @@ const DETAIL_CHARS = 300;
 // Cells whose verdict differs from EXPECTED for a known reason of one
 // system. A label matches only its own detail text, so a new failure in the
 // same cell still fails the table.
-const KNOWN = [
-  {
-    replay: "windows",
-    mode: "seeded",
-    verdict: "unsupported",
-    detail: "seeded replay does not run on Windows (decision 97)",
-    reason:
-      "seeded replay on Windows needs the replay channel of decision 338, which is not merged yet",
-  },
-];
+const KNOWN = [];
 
 // The services, as examples/services/compose.yml defines them, each on a
 // free loopback port that Docker picks.
