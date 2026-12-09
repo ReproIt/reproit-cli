@@ -665,6 +665,7 @@ impl Recovered {
             .filter(|id| !self.pressure.contains(*id))
             .filter_map(|id| {
                 let mut open = self.open.remove(id)?;
+                open.incomplete = open.incomplete.or_else(|| unread_body(open.input.as_ref()));
                 for (call, at_ms) in std::mem::take(&mut open.pending) {
                     open.push(call, Value::Null, None);
                     let waited_ms = self.alive_ms.saturating_sub(at_ms);
@@ -744,6 +745,25 @@ impl Open {
         };
         Some((operation, self.incomplete))
     }
+}
+
+/// A request that declared a body, with none in the journal, ended before
+/// the SDK read its body. Replay cannot send that body (decision 327).
+fn unread_body(input: Option<&Input>) -> Option<String> {
+    let Some(Input::Http {
+        headers,
+        body: Body::Empty,
+        ..
+    }) = input
+    else {
+        return None;
+    };
+    let declared = |(name, value): &(String, String)| {
+        name.eq_ignore_ascii_case("transfer-encoding")
+            || name.eq_ignore_ascii_case("content-length") && value.trim() != "0"
+    };
+    let reason = "the process ended before the request body was read";
+    headers.iter().any(declared).then(|| reason.to_owned())
 }
 
 /// An input, with a Node.js raw HTTP body encoded as the engine stores it.

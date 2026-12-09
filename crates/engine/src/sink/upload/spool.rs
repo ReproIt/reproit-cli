@@ -52,13 +52,13 @@ impl Spool {
     }
 
     /// Writes one capture. When the spool would grow above `SPOOL_BYTES`,
-    /// the oldest captures are deleted first. Returns whether the capture
-    /// was stored (not when it is above the bound), or why the directory
+    /// the oldest captures are deleted first. Returns the file of the stored
+    /// capture (none when it is above the bound), or why the directory
     /// cannot be written, and the number of older captures deleted.
-    pub(super) fn write(&self, key: &str, bytes: &[u8]) -> (std::io::Result<bool>, u64) {
+    pub(super) fn write(&self, key: &str, bytes: &[u8]) -> (std::io::Result<Option<PathBuf>>, u64) {
         let size = (key.len() + 1 + bytes.len()) as u64;
         if key.contains('\n') || size > SPOOL_BYTES {
-            return (Ok(false), 0);
+            return (Ok(None), 0);
         }
         let files = match self.scan() {
             Ok(files) => files,
@@ -73,16 +73,16 @@ impl Spool {
             total -= file.len;
         }
         if total + size > SPOOL_BYTES {
-            return (Ok(false), evicted);
+            return (Ok(None), evicted);
         }
-        let partial = self.partial();
-        let content = [key.as_bytes(), b"\n", bytes].concat();
-        let written = write_private(&partial, &content)
-            .and_then(|()| std::fs::rename(&partial, partial.with_extension(PENDING)));
+        let (partial, content) = (self.partial(), [key.as_bytes(), b"\n", bytes].concat());
+        let path = partial.with_extension(PENDING);
+        let written =
+            write_private(&partial, &content).and_then(|()| std::fs::rename(&partial, &path));
         if written.is_err() {
             let _ = std::fs::remove_file(&partial);
         }
-        (written.map(|()| true), evicted)
+        (written.map(|()| Some(path)), evicted)
     }
 
     /// Whether the directory takes new data, from a file as large as a
@@ -111,9 +111,11 @@ impl Spool {
         self.scan().is_ok_and(|files| files.is_empty())
     }
 
-    /// Claims the oldest pending capture. `None` when the spool is empty.
-    pub(super) fn claim(&self) -> Option<Claim> {
-        for file in self.scan().ok()?.into_iter().filter(|file| file.pending) {
+    /// Claims the oldest pending capture that `skip` does not name. `None`
+    /// when there is none.
+    pub(super) fn claim(&self, skip: impl Fn(&Path) -> bool) -> Option<Claim> {
+        let files = self.scan().ok()?.into_iter();
+        for file in files.filter(|file| file.pending && !skip(&file.path)) {
             let path = file.path.with_extension(CLAIMED);
             if std::fs::rename(&file.path, &path).is_err() {
                 // Another process claimed it first.
@@ -203,7 +205,7 @@ mod tests {
         let body = |size: u64| vec![b'x'; usize::try_from(size).unwrap() - KEY.len() - 1];
         let write = |size| {
             let (stored, evicted) = spool.write(KEY, &body(size));
-            (stored.unwrap(), evicted)
+            (stored.unwrap().is_some(), evicted)
         };
         let mut results: Vec<_> = (0..7).map(|_| write(file_bytes)).collect();
         results.push(write(file_bytes.checked_add_signed(extra).unwrap()));
@@ -227,7 +229,7 @@ mod tests {
         assert_eq!(results.last().unwrap().1, 1);
         assert_eq!(pending(dir.path()), 7);
         // The oldest is gone: the first claim is the second file written.
-        let claim = spool.claim().unwrap();
+        let claim = spool.claim(|_| false).unwrap();
         assert!(claim.path.to_string_lossy().contains("-000001."));
     }
 
@@ -236,17 +238,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let first = Spool::new(dir.path().to_path_buf());
         let second = Spool::new(dir.path().to_path_buf());
-        assert!(first.write(KEY, b"{}").0.unwrap());
-        let claim = first.claim().unwrap();
+        assert!(first.write(KEY, b"{}").0.unwrap().is_some());
+        let claim = first.claim(|_| false).unwrap();
         assert_eq!(
             (claim.key.as_str(), claim.bytes.as_slice()),
             (KEY, &b"{}"[..])
         );
-        assert!(second.claim().is_none());
+        assert!(second.claim(|_| false).is_none());
         claim.release();
-        let claim = second.claim().unwrap();
+        let claim = second.claim(|_| false).unwrap();
         claim.done();
-        assert!(first.claim().is_none());
+        assert!(first.claim(|_| false).is_none());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }
