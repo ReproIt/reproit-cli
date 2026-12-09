@@ -7,19 +7,20 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use reproit_engine::bridge::{Fault, Limit, Store, pipe};
+use reproit_engine::bridge::{CONNECTIONS, Fault, Limit, Store, pipe};
 use reproit_engine::compare::{Comparison, ReplayEnd};
 use reproit_engine::matcher::first_left;
 use reproit_engine::seed::{
     self, Holds, Plan, Recorded, SCHEMA_QUERY, Schema, StandIns, server_failure,
 };
 use reproit_engine::serve::{
-    Divergence, ENV_SEEDED_DATABASE, ENV_SEEDED_STAND_INS, ENV_SEEDED_STORES, ReplayServer,
-    SeededCall, SeededCalls, UnixStream, Unrecorded,
+    Divergence, ENV_SEEDED_DATABASE, ENV_SEEDED_STAND_INS, ENV_SEEDED_STORES, Forward,
+    ReplayServer, SeededCall, SeededCalls, UnixStream, Unrecorded,
 };
 use reproit_engine::turns::Turns;
 use reproit_record::limits::{SEEDED_RUNS, SEEDED_TIME};
@@ -331,18 +332,12 @@ impl Run<'_> {
         let mut to = Vec::new();
         let mut env = Vec::new();
         if let Some(sql) = &self.servers.sql {
-            let store = if sql.system == System::Mysql {
-                Store::Mysql
-            } else {
-                Store::Postgres
-            };
+            let mysql = sql.system == System::Mysql;
+            let store = if mysql { Store::Mysql } else { Store::Postgres };
             to.push((store, product(sql.system), sql.address.clone()));
             env.push((ENV_SEEDED_DATABASE, self.database.clone()));
             let stand_ins = self.stand_ins.insert(dir.join("stand-ins.json"));
-            env.push((
-                ENV_SEEDED_STAND_INS,
-                stand_ins.to_string_lossy().into_owned(),
-            ));
+            env.push((ENV_SEEDED_STAND_INS, stand_ins.display().to_string()));
         }
         if let Some(redis) = &self.servers.redis {
             to.push((Store::Redis, "Redis", redis.address.clone()));
@@ -636,34 +631,28 @@ fn output(command: &mut Command, input: &str, what: &str) -> Result<String, CliE
 /// `CONNECTIONS` at once for each store. A store that does not run, a stream
 /// too many, and a server that the CLI cannot reach close the stream with a
 /// fault (decision 183).
-fn forward(to: Vec<(Store, &'static str, Address)>) -> reproit_engine::serve::Forward {
-    let to: Vec<_> = to
-        .into_iter()
-        .map(|(s, name, at)| (s, name, at, Limit::default()))
-        .collect();
+fn forward(to: Vec<(Store, &'static str, Address)>) -> Forward {
+    let limits = std::iter::repeat_with(Limit::default);
+    let to: Vec<_> = to.into_iter().zip(limits).collect();
     Box::new(move |store, app, fault: &Fault| {
-        let Some((_, name, address, limit)) = to.iter().find(|(s, ..)| *s == store) else {
+        let Some(((_, name, address), limit)) = to.iter().find(|((s, ..), _)| *s == store) else {
             let store = store.name();
-            return fault.record(format!(
-                "the app opened a stream to {store}, which does not run"
-            ));
+            let text = format!("the app opened a stream to {store}, which does not run");
+            return fault.record(text);
         };
         let Some(slot) = limit.take() else {
-            let limit = reproit_engine::bridge::CONNECTIONS;
-            let text = format!("the app opened more than {limit} connections to the seeded {name}");
-            return fault.record(format!("{text} at once"));
+            let text = format!("the app opened more than {CONNECTIONS} connections to the seeded");
+            return fault.record(format!("{text} {name} at once"));
         };
         let (address, fault, name) = (address.clone(), fault.clone(), *name);
         let thread = std::thread::Builder::new().name("reproit-seeded-forward".into());
         let _ = thread.spawn(move || {
             let broke = Some((fault.clone(), name.to_owned()));
             let piped = match &address {
-                Address::Unix(path) => {
-                    UnixStream::connect(path).and_then(|s| pipe(app, s, slot, broke))
+                Address::Unix(at) => {
+                    UnixStream::connect(at).and_then(|s| pipe(app, s, slot, broke))
                 }
-                Address::Tcp(at) => {
-                    std::net::TcpStream::connect(at).and_then(|s| pipe(app, s, slot, broke))
-                }
+                Address::Tcp(at) => TcpStream::connect(at).and_then(|s| pipe(app, s, slot, broke)),
             };
             if let Err(error) = piped {
                 fault.record(format!("cannot reach the seeded {name}: {error}"));

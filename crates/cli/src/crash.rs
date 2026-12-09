@@ -9,8 +9,7 @@ use reproit_record::{Crash, CrashKind};
 
 /// Replay gives the app the recorded memory limit of a crash (decision 291).
 pub fn replay_env(crash: Option<&Crash>) -> Option<(&'static str, String)> {
-    let limit_bytes = crash?.memory_limit_bytes?;
-    Some((ENV_REPLAY_LIMIT, limit_bytes.to_string()))
+    Some((ENV_REPLAY_LIMIT, crash?.memory_limit_bytes?.to_string()))
 }
 
 /// Why a crash target that ran past its bound did not crash.

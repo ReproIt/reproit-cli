@@ -68,8 +68,7 @@ fn sweep(tool: Option<&str>) {
     let temp = std::env::temp_dir();
     for folder in std::fs::read_dir(temp).into_iter().flatten().flatten() {
         let name = folder.file_name().to_string_lossy().into_owned();
-        let pid = name.strip_prefix(FOLDER);
-        let pid = pid.and_then(|rest| rest.split_once('-'));
+        let pid = name.strip_prefix(FOLDER).and_then(|r| r.split_once('-'));
         if pid.is_some_and(|(pid, _)| ended(pid)) {
             let _ = std::fs::remove_dir_all(folder.path());
         }

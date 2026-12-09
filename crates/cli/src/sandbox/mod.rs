@@ -49,15 +49,14 @@ pub fn command(
 
 /// The helper. `args`: the replay directory, the project root, `--`, then the app argv.
 pub fn run_helper(args: &[String]) -> ExitCode {
-    match args {
-        [dir, root, separator, app @ ..] if separator == "--" && !app.is_empty() => {
-            platform_helper(Path::new(dir), Path::new(root), app)
-        }
-        _ => {
-            eprintln!("error: sandbox helper: expected <replay dir> <project root> -- <program>");
-            ExitCode::from(2)
-        }
+    if let [dir, root, separator, app @ ..] = args
+        && separator == "--"
+        && !app.is_empty()
+    {
+        return platform_helper(Path::new(dir), Path::new(root), app);
     }
+    eprintln!("error: sandbox helper: expected <replay dir> <project root> -- <program>");
+    ExitCode::from(2)
 }
 
 /// Applies the sandbox to this process, then replaces it with the app, so

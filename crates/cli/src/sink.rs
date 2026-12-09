@@ -41,10 +41,6 @@ impl Unreadable {
         let remove = format!("reproit remove {id}{why}");
         format!("{what} {id} cannot be read: {reason}. To delete it, run `{remove}`")
     }
-
-    pub fn error(&self) -> CliError {
-        CliError::Usage(self.line())
-    }
 }
 
 /// A capture, or why the object of the ID cannot be read.
@@ -53,7 +49,7 @@ type Decoded = Result<Capture, Unreadable>;
 
 /// Finds a capture by ID, or by a unique ID prefix. Kept checks win.
 pub fn load(project: &Project, id: &str) -> Result<(Capture, Source), CliError> {
-    find(project, id)?.map_err(|unreadable| unreadable.error())
+    find(project, id)?.map_err(|unreadable| CliError::Usage(unreadable.line()))
 }
 
 /// As `load`, with an object that cannot be read as `Err` inside.
@@ -230,8 +226,7 @@ fn id_of(key: &str) -> Option<&str> {
 }
 
 fn read_file(path: &Path, id: &str) -> Decoded {
-    let bytes = std::fs::read(path).map_err(|error| error.to_string());
-    decode(bytes, id, true)
+    decode(std::fs::read(path).map_err(|e| e.to_string()), id, true)
 }
 
 fn decode(bytes: Result<Vec<u8>, String>, id: &str, kept: bool) -> Decoded {
