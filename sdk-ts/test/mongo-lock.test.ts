@@ -43,6 +43,7 @@ before(async () => {
   try {
     await client.db(DB).collection<{ _id: number; name: string }>("customers").insertOne({ _id: 1, name: "Ann" });
     await client.db(DB).createCollection("added");
+    await client.db(DB).createCollection("customers55");
   } finally {
     await client.close();
   }
@@ -198,6 +199,75 @@ void test("a crash while a transaction abort waits replays to the crash, and a b
   assert.equal(found.verdict, "still_fails", fixed.out);
   assert.match(found.detail ?? "", /still waited for a call with no end/);
   writeFileSync(join(dir, "fixed"), "");
+  const kept = reproit(dir, "keep", capture.id, "--expect", "503", "--no-sandbox");
+  const held = "fixed (expected failure: status 503";
+  assert.ok(kept.status === 0 && kept.out.includes(held), kept.out);
+  const checked = reproit(dir, "check", "--no-sandbox");
+  assert.ok(checked.status === 0 && checked.out.includes(held), checked.out);
+});
+
+// Trial 55 (decision 332): the insert of a transaction has no end under
+// `fsyncLock`, and the app is killed. Replay held the insert to the crash,
+// also when the app set a timeout of the driver, so `keep` could not hold
+// the fix. Now a timeout option ends the held call as the driver ends it,
+// with its error, at each level where the app can set it. The abort of
+// `withTransaction` then waits as in production. A timer of the route ends
+// the wait too.
+void test("a crash while an insert waits replays to the crash, and a driver timeout is kept", { skip: MONGO_RS_SKIP, timeout: 900_000 }, async () => {
+  assert.ok(existsSync(cli), `build the CLI first: ${cli}`);
+  const fixture = "timeout-mongo.ts";
+  const dir = projectWithApp(["mongodb"]);
+  const app = join(dir, "test", "fixtures", fixture).replaceAll("\\", "/");
+  writeFileSync(join(dir, "reproit.toml"), `[app]\nstart = "node ${app}"\n${localSink}`);
+  const admin = new MongoClient(server?.url ?? "");
+  let { child, port } = await start(dir, journalKey, fixture);
+  const requests = new AbortController();
+  try {
+    await admin.db("admin").command({ fsync: 1, lock: true });
+    void fetch(`http://127.0.0.1:${port}/customers`, { method: "POST", signal: requests.signal }).catch(() => undefined);
+    await pause(4_000);
+    await killApp(child, "SIGKILL");
+    ({ child, port } = await start(dir, journalKey, fixture));
+  } finally {
+    requests.abort();
+    await admin.db("admin").command({ fsyncUnlock: 1 }).catch(() => undefined);
+    await admin.close();
+  }
+  const folder = join(dir, ".reproit", "captures");
+  const crashed = async (): Promise<{ id: string; target: { effects: { end: string; call: { sql?: string } }[] } } | undefined> => {
+    for (const file of existsSync(folder) ? readdirSync(folder).filter((f) => f.endsWith(".json")) : []) {
+      const capture = JSON.parse(await readCapture(join(folder, file))) as { id: string; crash?: unknown; target: { effects: { end: string; call: { sql?: string } }[] } };
+      if (capture.crash) return capture;
+    }
+    return undefined;
+  };
+  const capture = await until("the crash capture", crashed).finally(() => killApp(child, "SIGKILL"));
+  const pending = capture.target.effects.filter((effect) => effect.end === "missing").map((effect) => effect.call.sql);
+  assert.ok(pending.some((sql) => sql?.includes('"op":"insert"')), JSON.stringify(capture.target.effects));
+
+  const verdict = (): { verdict?: string; detail?: string; out: string } => {
+    const fixed = reproit(dir, "fix", capture.id, "--no-sandbox", "--json");
+    return { ...(JSON.parse(fixed.stdout || "{}") as { verdict?: string; detail?: string }), out: fixed.out };
+  };
+  const unchanged = verdict();
+  assert.equal(unchanged.verdict, "still_fails", unchanged.out);
+  assert.match(unchanged.detail ?? "", /still waited for a call with no end/);
+  // As the real driver of each version ends the insert under `fsyncLock`
+  // (decision 332): 503, or a wait to the crash.
+  const driver = JSON.parse(readFileSync(join(dir, "node_modules", "mongodb", "package.json"), "utf8")) as { version: string };
+  const csot = Number(driver.version.split(".")[0]) < 7;
+  // With mongodb 7 the socket fix changes the insert, so it runs seeded on
+  // the held server, which the CLI refuses as a failed store (decision 332).
+  const fixes = { client: csot, both: true, db: false, collection: false, operation: false, socket: csot, route: true };
+  for (const [fix, ends] of Object.entries(fixes)) {
+    if (fix === "socket" && !csot) continue;
+    writeFileSync(join(dir, "fixed"), fix);
+    const ended = verdict();
+    const why = `mongodb ${driver.version}, ${fix}: ${ended.out}`;
+    if (!ends) assert.equal(ended.verdict, "still_fails", why);
+    else assert.ok(ended.verdict !== "still_fails" && /status 503/.test(ended.detail ?? ""), why);
+  }
+  writeFileSync(join(dir, "fixed"), csot ? "client" : "route");
   const kept = reproit(dir, "keep", capture.id, "--expect", "503", "--no-sandbox");
   const held = "fixed (expected failure: status 503";
   assert.ok(kept.status === 0 && kept.out.includes(held), kept.out);

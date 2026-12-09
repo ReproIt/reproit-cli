@@ -1453,13 +1453,28 @@ None needs privileges. If the sandbox cannot start, the command fails.
   the driver does: `pg` `query_timeout`, `mysql2` `timeout`, ioredis
   `commandTimeout`, the node-redis command `timeout`, the Rust `redis`
   response timeout (decision 265), a `fetch` signal, and the `http.request`
-  timeout. A fix that changes the call runs seeded
+  timeout. The `mongodb` hook follows the options that the driver of the
+  app applies (decision 332): `timeoutMS` (CSOT, mongodb 6) of the client,
+  database, collection, operation, or the session of `withTransaction`,
+  with `MongoOperationTimeoutError`, and else `socketTimeoutMS`, with
+  `MongoNetworkTimeoutError`, twice for a retryable call outside a
+  transaction. The error goes through the operation's own `handleError`.
+  From mongodb 7 `timeoutMS` has no effect, so it ends nothing.
+  `maxTimeMS` and `wtimeoutMS` are in the command, and
+  `waitQueueTimeoutMS` bounds only the wait for a pooled connection, which
+  a pending call already has. A fix that changes the call runs seeded
   replay.
 - The MongoDB hook of Node.js gives each served command to the session of
   the driver as the connection does: at the send (`applySession`, where
   mongodb 6 starts a transaction) and at the reply. So the transaction
   state moves on, the driver sends the recorded `abortTransaction` or
   `commitTransaction`, and replay reaches it (decisions 328 and 333).
+- A MongoDB command that a client timeout ended leaves its session stalled
+  in replay (decision 332): the server never answered it. A later command of
+  that session, such as the abort that `withTransaction` sends, waits too,
+  and only its own timeout ends it. A pending command goes to the session
+  at its send too, as a served one does. A server deadline is an answer, so
+  it stalls nothing.
 - A crash target whose headers name a body length, and whose recording
   holds no byte of the body, ended before the body came (an OOM kill
   under load). Replay sends the headers with the recorded length and no
@@ -2255,6 +2270,10 @@ All limits are explicit and tested at the boundary.
   still gives `still_fails`.
 - A memory pressure capture whose target had a pending call ends as the
   recorded crash after the wait, also for a fix that lowers the memory.
+- A MongoDB `socketTimeoutMS` in `withTransaction` makes the error
+  transient, so the driver runs the callback again. Its new ObjectId was
+  never drawn in production, so replay diverges. In production the
+  retries go on to the limit of 120 s.
 - A kill less than 100 ms (one tick) after a call starts leaves that call
   out of the crash capture, as before decision 240. Replay ends at that
   call as the crash (decision 266). The time from the call to the crash is

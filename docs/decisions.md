@@ -10041,6 +10041,104 @@ for each.
     - **Where.** `sdk-ts/src/serve.ts`, `sdk-ts/src/middleware/fastify.ts`,
       and `express.ts`.
 
+332. **A pending MongoDB call ends as the driver ends it.** Trial 55
+    (Express 5.3.0, mongodb 6.19.0): an insert in `withTransaction` waited
+    under `fsyncLock`, and SIGKILL ended the app. The crash capture replayed
+    to `still_fails`, with the hint "a fix bounds this wait (a timeout on
+    the call or on the database server)". The trial then set `timeoutMS`
+    on the client and a `Promise.race` timer on the route. Replay still
+    waited, so `keep` could not hold the fix (`trial-55/REPORT.md`, line
+    64, and the round log near line 12598).
+    - **Root cause 1.** `hookedExecute` in `sdk-ts/src/hooks/mongodb.ts`
+      gave `effect()` no `whilePending`, so a call pending at the crash
+      never ended, whatever the timeout options. The `pg` and `mysql2`
+      hooks end such a call with their driver's timeout (decision 240).
+    - **Root cause 2.** With `timeoutMS`, mongodb 6 makes a CSOT context in
+      `withTransaction`, which reads `performance.now`. The recording made
+      no such read, so the fixed app diverged at `clock monotonic`.
+    - **Root cause 3.** The driver sends the abort of a transaction whose
+      command timed out. Production never got there, so the abort was a new
+      call, and replay left the recording at `abortTransaction`.
+    - **Ground truth.** A script ran the real drivers against a MongoDB 7
+      replica set under `fsyncLock` on the DGX. With mongodb 6.19, a client
+      `timeoutMS` of 1 s ended the insert after 1 s ("Timed out during
+      socket read") and the abort after one more second, so the app got
+      `MongoOperationTimeoutError` after 2 s. A `timeoutMS` of the
+      collection ended the insert, but the abort had no timeout and waited.
+      A `socketTimeoutMS` of 400 ms ended a retryable insert outside a
+      transaction after two tries, 807 ms, with `MongoNetworkTimeoutError`.
+      With mongodb 7.10 `timeoutMS` has no effect (the driver says so), and
+      only `socketTimeoutMS` ended the wait.
+    - **The fix, all in the SDK hook.** In replay the `mongodb` hook gives
+      each operation a `whilePending` that ends it as the driver would:
+      the remaining time of the CSOT context (the session's, or the one
+      that `withTransaction` or the abort passes), else `timeoutMS` of the
+      operation, which the driver resolves from the client, database, and
+      collection. Its error is `MongoOperationTimeoutError`. With no CSOT,
+      `socketTimeoutMS` of the client gives `MongoNetworkTimeoutError`,
+      twice the time for a retryable read or write outside a transaction,
+      and a transient label in one. The error goes through the operation's
+      own `handleError`. The timer is the hooked `setTimeout`, so the CLI
+      decides whether it ends before the crash (decision 240). The pending
+      command goes to the session at its send (`toSession` of decision
+      333), so its transaction is in progress, and `withTransaction` sends
+      the abort as in production. A client timeout leaves the session stalled: the server
+      never answered it, so a later command of the session (the abort)
+      skips the recording and waits, and only its own timeout ends it. The
+      driver's timeout classes read the clock quietly: when they read it
+      is the driver's doing.
+    - **Rejected.** A first version held, in the engine matcher, every new
+      database call of the same system after a call with no end. It broke
+      trial 31 (`crash-pending.test.ts`): a Postgres `statement_timeout` is
+      an answer of the server, and the app's next statement got no answer,
+      so the fix gave 500, not 502. The engine cannot tell a client timeout
+      from a server deadline, and the hook can. Core does not change.
+    - **Options not followed.** `maxTimeMS` and `wtimeoutMS` are in the
+      command, so a fix that sets one changes the call and runs seeded
+      replay (decision 303). `wtimeoutMS` also bounds only the wait for
+      replication after the write, not a lock wait. `waitQueueTimeoutMS`
+      bounds the wait for a pooled connection, which a pending call already
+      has. The connection number in the `socketTimeoutMS` message is 0,
+      because replay has no connection.
+    - **Open.** A `socketTimeoutMS` in `withTransaction` makes the error
+      transient, so the driver runs the callback again, and the insert
+      draws a new ObjectId that production never drew. Replay diverges.
+      In production the retries go on to the limit of 120 s. With mongodb
+      7.10 the socket fix of the test (an insert with no transaction) runs
+      seeded replay, whose live insert times out on the held server, and
+      the CLI refuses the run as a failed store. With mongodb 6.19 the same
+      fix replays to 503.
+    - **Found, not caused here.** With mongodb 6.19 the trial 33 and trial
+      47 tests of `mongo-lock.test.ts` fail at `a977694` too: trial 47
+      diverges at `random 12 bytes from ObjectId`, and the `keep` of trial
+      33 overflows the output buffer of the test (`ENOBUFS`). Both pass
+      with mongodb 7.10, the version of the suite. After the rebase on
+      decision 333, trial 47 passes with 6.19 too.
+    - **Tests.** `sdk-ts/test/mongo-lock.test.ts`, "a crash while an
+      insert waits replays to the crash, and a driver timeout is kept",
+      with the fixture `timeout-mongo.ts` in the trial 55 shape. The
+      unchanged app gives `still_fails`. Then each fix gives what the real
+      driver of that version gives: with mongodb 6.19, 503 for `timeoutMS`
+      of the client, `still_fails` for `timeoutMS` of the database,
+      collection, or operation (the abort waits), and 503 for
+      `socketTimeoutMS` and for a route timer. With mongodb 7.10 every
+      `timeoutMS` gives `still_fails`. `keep --expect 503` and `check`
+      hold the client `timeoutMS` fix (mongodb 6) or the route fix
+      (mongodb 7). Before this change the 6.19 client fix gave
+      `still_fails`, and the fix of both timeouts diverged at `clock
+      monotonic`.
+    - **Checks** (DGX, Node.js v24.11.1, rebased on `f1e8c8c`): `cargo fmt
+      --check` and `clippy -D warnings` clean, engine 380 passed. With
+      mongodb 7.10, `mongo-lock`, `mongodb`, `crash-pending`, and `seeded`
+      passed 60 of 60, trial 31 included. With mongodb 6.19, `mongo-lock`,
+      `mongodb`, and `crash-pending` passed 35 of 36: only trial 33 fails,
+      as at `a977694`. Trial 47 passes after decision 333. Before the
+      rebase, the full Node.js suite with mongodb 6.19 passed 127 tests up
+      to `recordkey.test.ts`, where the run was stopped, with only trials
+      33 and 47 failing. The full suite did not run after the rebase.
+    - **Size.** Core does not change: 24,915 of 25,000 after decision
+      333.
+
 333. **A crash capture cut in a MongoDB request replays to its cut (trial
     55).** Trial 55 (Express 5, mongodb 6.19, Redis, a partner POST) had a
     memory pressure capture and an OOM capture of `POST /customers` that

@@ -58,7 +58,13 @@ interface ObjectIdClass {
 
 interface Operation {
   ns: { db: string };
-  session?: unknown;
+  session?: {
+    timeoutContext?: unknown;
+    inTransaction?: () => boolean;
+  };
+  options?: { timeoutMS?: unknown };
+  canRetryRead?: boolean;
+  canRetryWrite?: boolean;
   server?: unknown;
   commandName?: string;
   bsonOptions?: object;
@@ -257,6 +263,89 @@ function rebuilt(recorded: unknown): unknown {
   return error;
 }
 
+/** The client options that bound a call. */
+interface Bounds {
+  socketTimeoutMS?: unknown;
+  retryReads?: unknown;
+  retryWrites?: unknown;
+  hosts?: unknown[];
+}
+
+/** The timeout of the driver (CSOT): of the session in `withTransaction`, or
+ * `timeoutMS` of the client, database, collection, or operation. */
+interface Csot {
+  csotEnabled?: () => boolean;
+  remainingTimeMS?: number;
+}
+
+/** Replay: a call pending at the crash ends as the driver ends it under the
+ * app's timeout options (decision 332), with the driver's error through the
+ * operation's own `handleError`. The timer hook asks the CLI whether the
+ * timeout fires before the crash (decision 240). `maxTimeMS` and
+ * `wtimeoutMS` are in the command, so a fix that sets one changes the call.
+ * The command was sent, so its transaction is in progress, as the connection
+ * makes it: `withTransaction` then sends the abort. The server never answered
+ * the session, so each later command of it waits too (`STALLED`), and only
+ * its own timeout ends it. A server deadline is no client timeout here. */
+function driverTimeout(client: unknown, operation: Operation, timeout: unknown): () => Promise<() => unknown> {
+  const context = (timeout ?? operation.session?.timeoutContext) as Csot | undefined;
+  const given = operation.options?.timeoutMS;
+  // From mongodb 7, `timeoutMS` has no effect, and the driver makes no CSOT context.
+  const csot = context?.csotEnabled?.() ? quietly(() => context.remainingTimeMS ?? 0) : typeof given === "number" && given > 0 ? given : Infinity;
+  const bounds: Bounds = (client as { options?: Bounds } | null)?.options ?? {};
+  let ms = csot;
+  let error = (): Error => new (mongo.MongoOperationTimeoutError as new (message: string) => Error)(`Timed out during socket read (${ms}ms)`);
+  if (!Number.isFinite(csot) && typeof bounds.socketTimeoutMS === "number" && bounds.socketTimeoutMS > 0) {
+    ms = bounds.socketTimeoutMS * (retriesNetwork(operation, bounds) ? 2 : 1);
+    error = () => socketTimedOut(operation, bounds);
+  }
+  return () => {
+    toSession(operation, undefined);
+    if (!Number.isFinite(ms)) return new Promise(() => undefined);
+    return new Promise((resolve) => setTimeout(() => {
+      if (operation.session) STALLED.add(operation.session);
+      resolve(() => operation.handleError(error()));
+    }, Math.max(0, ms)));
+  };
+}
+
+/** Replay: sessions whose pending command a client timeout ended. */
+const STALLED = new WeakSet<object>();
+
+/** A network error is retried once outside a transaction (decision 332). */
+function retriesNetwork(operation: Operation, bounds: Bounds): boolean {
+  if (operation.session?.inTransaction?.() === true) return false;
+  return (operation.canRetryRead === true && bounds.retryReads !== false) || (operation.canRetryWrite === true && bounds.retryWrites !== false);
+}
+
+/** The driver's error for `socketTimeoutMS`. Replay has no connection, so
+ * its number is 0. In a transaction the error is transient, so
+ * `withTransaction` runs the callback again. */
+function socketTimedOut(operation: Operation, bounds: Bounds): Error {
+  const Class = mongo.MongoNetworkTimeoutError as new (message: string) => Error & { addErrorLabel(label: string): void };
+  const error = new Class(`connection 0 to ${String(bounds.hosts?.[0])} timed out`);
+  if (operation.session?.inTransaction?.() === true) error.addErrorLabel("TransientTransactionError");
+  return error;
+}
+
+/** The timeouts of the driver read the clock. When they read it is the
+ * driver's doing, so the reads are quiet: a fix that sets `timeoutMS` must
+ * not diverge on the clock (trial 55 with mongodb 6.19). */
+function quietClock(target: { prototype?: object } | undefined, statics: string[]): void {
+  const quiet = (fn: Method): Method => function (this: unknown, ...args: unknown[]) {
+    return quietly(() => fn.apply(this, args));
+  };
+  const wrap = (holder: object, key: string): void => {
+    const found: { get?: Method; value?: unknown; configurable?: boolean } | undefined = Object.getOwnPropertyDescriptor(holder, key);
+    if (!found?.configurable) return;
+    if (found.get) Object.defineProperty(holder, key, { ...found, get: quiet(found.get) });
+    else if (typeof found.value === "function") Object.defineProperty(holder, key, { ...found, value: quiet(found.value as Method) });
+  };
+  if (!target?.prototype) return;
+  for (const key of Object.getOwnPropertyNames(target.prototype)) if (key !== "constructor") wrap(target.prototype, key);
+  for (const key of statics) wrap(target, key);
+}
+
 /** Watches the handlers of one live operation, so record mode knows what
  * the last attempt got. An error that `handleOk` threw also reaches
  * `handleError`, and replay repeats both steps. */
@@ -339,6 +428,10 @@ function hookedExecute(real: Execute): Execute {
   return function executeOperation(client, operation, timeout) {
     const args: [unknown, Operation, unknown?] = [client, operation, timeout];
     if (passThrough()) return real(...args);
+    // Past the recording: production sent it to a server that never answered.
+    if (operation.session && STALLED.has(operation.session) && currentMode() === "replay") {
+      return driverTimeout(client, operation, timeout)().then((run) => run());
+    }
     if (operation.commandName === "bulkWrite") return unrecorded(real, args, "client bulkWrite");
     let call: Call;
     try {
@@ -351,6 +444,7 @@ function hookedExecute(real: Execute): Execute {
       () => recorded(real, args),
       (ok) => answered(operation, ok),
       mongoErrorJson,
+      currentMode() === "replay" ? driverTimeout(client, operation, timeout) : undefined,
     ).then(
       (run) => run(),
       (error: unknown) => {
@@ -493,4 +587,8 @@ export function install(require: NodeJS.Require): void {
   execute.executeOperation = hookedExecute(execute.executeOperation as Execute);
   hookConnections(client, execute, session, pool);
   hookObjectId(objectId);
+  const timeouts = part("./timeout.js") as Record<string, { prototype?: object } | undefined>;
+  quietClock(timeouts.Timeout, ["expires", "reject"]);
+  quietClock(timeouts.TimeoutContext, ["create"]);
+  quietClock(timeouts.CSOTTimeoutContext, []);
 }
