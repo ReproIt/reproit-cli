@@ -10312,16 +10312,21 @@ for each.
         skipped (the tests that need Docker).
       - **crash.sh.** 6 of 6 checks for `todo-axum` and for
         `todo-express`, on the Mac.
-      - **p99 gate.** `todo-axum`, 30 rounds, on the Mac, not on strix or
-        the DGX: the example stack needs the edge proxy of
-        `examples/services/dev`, and only the Mac has it. The gate passes
-        with -5.17% (record p99 21.5 ms, off 22.7 ms) at a Mac load of
-        7.6. A negative added p99 is noise of the loaded Mac, not a gain.
-        Decision 330 measured +4.12% on the same Mac.
-      - **Node.js CPU gate.** Not run again: the size pass changes replay
-        code only (the MongoDB seed in the engine and the CLI). The round
-        checks of decision 335 gave 140 us (gate 150) and 29.2% (gate 30%)
-        for the same record path.
+      - **p99 gate, strix.** `todo-axum`, 30 rounds, behind a copy of
+        the edge proxy in a work folder (Traefik needs `label=disable` for
+        the Docker socket under SELinux, and the bench must wait until
+        MinIO answers through it). It fails: record mode adds 11.74%
+        (532 us) to the median p99, against 5%. The same run of `cc1374d`,
+        the head before this release, also fails with 10.04% (391 us).
+        Record mode adds 230 us of CPU per request now and 212 us then.
+        So the result on strix is the host, not this release: the gate
+        always passed on the Mac (decision 330: +4.12%), where today it
+        gave -5.17% at a load of 7.6, which is noise. The p99 gate does not
+        pass on strix, for the old or the new code.
+      - **Node.js CPU gate, the DGX.** 30 rounds on `98138b1`: record mode
+        adds 148 us of CPU per request (gate 150) and loses 28.3% of the
+        peak of `POST /orders` at concurrency 24 (gate 30%). Both pass,
+        with small margins.
     - **Published** build `98138b162aae`, version
       `0.1.0-dev.20261209132804`, on npm (Verdaccio) and in the cargo
       registry. The install test passed on strix, the DGX, Windows, and

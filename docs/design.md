@@ -2677,5 +2677,9 @@ Steps 1 to 14 are built (see `decisions.md`). The adoption trial after step
   upload fails, so the capture is lost with no signal (trial 59).
 - `init --check` does not name global `fetch` (undici) as hooked, and the
   README list of Node.js libraries does not name it (trial 59).
-- The p99 gate needs the edge proxy, so it runs only on the Mac. Make the
-  example stack run on strix or the DGX without it (decision 336).
+- The `todo-axum` p99 gate fails on strix for this release (+11.74%) and
+  for `cc1374d` (+10.04%), and passes on the Mac. Find what record mode
+  adds to the p99 on x86_64 Linux (decision 336).
+- The p99 gate needs the edge proxy of `examples/services/dev`. On a Linux
+  host with SELinux, Traefik needs `label=disable`, and the bench creates
+  the captures bucket before Traefik routes MinIO (decision 336).
