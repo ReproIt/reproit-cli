@@ -313,8 +313,9 @@ fn drive_seeded(
             running.push(next);
         }
     }
-    let timed_out = |e: &ServeError| matches!(e, ServeError::Io(e) if matches!(e.kind(), WouldBlock | TimedOut));
-    let waits = matches!(&result, Err(e) if timed_out(e)) && target.is_none();
+    let waits =
+        matches!(&result, Err(ServeError::Io(e)) if matches!(e.kind(), WouldBlock | TimedOut));
+    let waits = waits && target.is_none();
     // A call without a recording decides first, also over an outcome.
     let at = at_crash(server, capture, waits && waits_until.is_some());
     let at = at.or_else(|| server.past_cut());
