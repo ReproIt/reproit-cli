@@ -1,18 +1,14 @@
-//! The MongoDB seed part of seeded replay (decision 228): a temporary
-//! MongoDB in a container (`mongo:8`, else `mongo:7`), or from the `[seeded] mongodb`
-//! binaries. It is the one node of a replica set, as a hosted MongoDB is, so
-//! transactions run. It listens on a Unix socket where it can, and the app
-//! reaches it only through a relay. `mongosh` writes the documents. Each run
-//! starts from empty databases that hold the collections and indexes that
-//! `[seeded] migrate` made.
+//! The MongoDB seed part of seeded replay (decision 228): one node of a replica
+//! set, as a hosted MongoDB is, so transactions run. The app reaches it only
+//! through a relay. Each run starts from the schema that `[seeded] migrate` made.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use reproit_engine::seed::mongodb::Documents;
-use reproit_engine::serve::{Divergence, SeededCall};
+use reproit_engine::seed::mongodb::{Documents, Found};
+use reproit_engine::serve::SeededCall;
 use reproit_record::{Capture, config};
 
 #[cfg(unix)]
@@ -21,10 +17,6 @@ use super::{Address, READY_TIMEOUT, argv, output};
 use crate::app;
 use crate::error::CliError;
 
-pub use reproit_engine::seed::mongodb::server_failure;
-
-type Found = Option<Divergence>;
-
 /// The socket of the relay in the replay directory. The SDK connects to it.
 #[cfg(unix)]
 pub const SOCKET: &str = "mongodb.sock";
@@ -32,9 +24,8 @@ pub const SOCKET: &str = "mongodb.sock";
 pub const ENV_SEEDED_MONGODB: &str = "REPROIT_SEEDED_MONGODB";
 /// The `[seeded] mongodb` directory of this machine (decision 186).
 pub const ENV_MONGODB_BIN: &str = "REPROIT_SEEDED_MONGODB_BIN";
-/// The images in the order to try. MongoDB 8 refuses to start on Linux
-/// kernels 6.19 to 7.0.13 (SERVER-121912), such as the Docker Desktop VM of
-/// macOS. MongoDB 7 runs there.
+/// MongoDB 8 refuses to start on Linux 6.19 to 7.0.13 (SERVER-121912), such
+/// as the Docker Desktop VM of macOS, where MongoDB 7 runs.
 const IMAGES: [&str; 2] = ["mongo:8", "mongo:7"];
 /// No diagnostics, little cache, and the `sleep` test command (decision 253).
 const FAST: &str = "--setParameter diagnosticDataCollectionEnabled=false --wiredTigerCacheSizeGB \
@@ -43,8 +34,7 @@ const FAST: &str = "--setParameter diagnosticDataCollectionEnabled=false --wired
 const RUN_SCRIPT: &str = "f=$(mktemp) && cat > \"$f\" && \"$0\" --quiet --norc \"$1\" \
                           --file \"$f\"; s=$?; rm -f \"${f:?}\"; exit $s";
 const OPTIONS: &str = "directConnection=true&serverSelectionTimeoutMS=5000";
-/// Drops every database of the app, then makes the collections and indexes
-/// of `schema` again.
+/// Drops the app's databases, then makes the kept collections and indexes.
 const RESET: &str = r#"const schema = EJSON.parse(SCHEMA, { relaxed: false });
 const own = ["admin", "config", "local"];
 for (const { name } of db.adminCommand({ listDatabases: 1, nameOnly: true }).databases) {
@@ -70,9 +60,7 @@ for (const { name: database } of db.adminCommand({ listDatabases: 1, nameOnly: t
 }
 print(EJSON.stringify(schema, { relaxed: false }));
 "#;
-
-/// Prints the fields of each unique index by namespace. A partial or sparse
-/// index leaves out documents, so it is no key.
+/// Prints unique index fields by namespace. A partial or sparse index skips documents: no key.
 const UNIQUE: &str = r#"const plain = (i) => i.unique && !i.sparse && !i.partialFilterExpression
   && Object.values(i.key).every((v) => typeof v === "number");
 const dbs = db.adminCommand({ listDatabases: 1, nameOnly: true }).databases.map((d) => d.name);
@@ -89,8 +77,6 @@ pub struct Mongo {
     /// Containers: the tool and the container name.
     container: Option<(String, String)>,
     process: Option<Child>,
-    /// The port of the replica set member.
-    port: u16,
     documents: Documents,
     /// The collections and indexes after `[seeded] migrate`, as Extended JSON.
     schema: String,
@@ -98,24 +84,23 @@ pub struct Mongo {
 }
 
 impl Mongo {
-    /// The server of a capture that used MongoDB. Containers when
-    /// `containers` allows them and Docker or Podman runs, else the
-    /// `[seeded] mongodb` binaries.
+    /// Containers when `containers` allows them and Docker or Podman runs,
+    /// else the `[seeded] mongodb` binaries.
     pub fn start(
         capture: &Capture,
         file: &config::Seeded,
         machine: Option<OsString>,
         containers: bool,
     ) -> Result<Mongo, CliError> {
-        let bin = match machine.map(PathBuf::from) {
-            Some(path) if path.is_absolute() && path.is_dir() => Some(path),
-            Some(path) => {
-                let path = path.display();
-                let reason = format!("{ENV_MONGODB_BIN} must be the absolute path of a directory");
-                return Err(CliError::Usage(format!("{reason}, not \"{path}\"")));
-            }
-            None => file.mongodb.clone(),
-        };
+        let bin = machine.map(PathBuf::from);
+        if let Some(path) = bin.as_ref().filter(|p| !p.is_absolute() || !p.is_dir()) {
+            let reason = format!("{ENV_MONGODB_BIN} must be the absolute path of a directory");
+            return Err(CliError::Usage(format!(
+                "{reason}, not \"{}\"",
+                path.display()
+            )));
+        }
+        let bin = bin.or_else(|| file.mongodb.clone());
         let mut mongo = match (super::reach::container_tool(containers)?, bin) {
             (Some(tool), _) => first_ready(tool)?,
             (None, Some(bin)) => local(&bin, super::reach::temp_dir()?)?,
@@ -143,26 +128,22 @@ impl Mongo {
 
     /// Keeps the collections and indexes that `[seeded] migrate` made.
     pub fn keep_schema(&mut self) -> Result<(), CliError> {
-        let schema = self.script(SCHEMA)?;
-        schema.trim().clone_into(&mut self.schema);
+        self.script(SCHEMA)?.trim().clone_into(&mut self.schema);
         Ok(())
     }
 
     /// Before each run: empty databases with the kept schema.
     pub fn reset(&self) -> Result<(), CliError> {
-        let kept = self.schema.as_str();
-        let schema = if kept.is_empty() { "[]" } else { kept };
-        let literal = serde_json::Value::String(schema.to_owned()).to_string();
+        let schema = Some(self.schema.as_str()).filter(|kept| !kept.is_empty());
+        let literal = serde_json::json!(schema.unwrap_or("[]")).to_string();
         self.script(&RESET.replacen("SCHEMA", &literal, 1))
             .map(drop)
     }
 
     /// After the app's startup: the recorded documents.
     pub fn seed(&self) -> Result<(), CliError> {
-        if self.documents.count() == 0 {
-            return Ok(());
-        }
-        self.script(&self.documents.script()).map(drop)
+        let script = (self.documents.count() > 0).then(|| self.documents.script());
+        script.map_or(Ok(()), |script| self.script(&script).map(drop))
     }
 
     pub fn alive(&self) -> Result<(), CliError> {
@@ -193,10 +174,8 @@ impl Mongo {
         output(command.args(&self.shell[1..]), script, "mongosh")
     }
 
-    /// Waits until the server is the primary of its replica set, which it
-    /// starts on the first check that reaches it.
-    fn wait_ready(&mut self) -> Result<(), CliError> {
-        let port = self.port;
+    /// Waits until member `port` is the primary of its replica set, which the first check starts.
+    fn wait_ready(&mut self, port: u16) -> Result<(), CliError> {
         let ready = format!(
             "try {{ rs.status(); }} catch (error) {{ rs.initiate({{ _id: \"rs\", members: \
              [{{ _id: 0, host: \"127.0.0.1:{port}\" }}] }}); }}\n\
@@ -230,18 +209,15 @@ impl Mongo {
         Ok(())
     }
 
-    /// Why the server ended, if it did: the exit status of a local `mongod`,
-    /// or the fatal log message of a container.
+    /// The exit status of a local `mongod` that ended, or the fatal log line of a container.
     fn ended(&mut self) -> Option<String> {
         if let Some(Ok(Some(status))) = self.process.as_mut().map(Child::try_wait) {
             return Some(status.to_string());
         }
         let (tool, name) = self.container.as_ref()?;
         let state = ["inspect", "--format", "{{.State.Running}}", name.as_str()];
-        let running = output(Command::new(tool).args(state), "", "inspect").ok()?;
-        if running.trim() != "false" {
-            return None;
-        }
+        let running = output(Command::new(tool).args(state), "", "inspect").ok();
+        running.filter(|running| running.trim() == "false")?;
         let logs = Command::new(tool).args(["logs", name]).output().ok()?;
         let text = String::from_utf8_lossy(&logs.stdout) + String::from_utf8_lossy(&logs.stderr);
         Some(fatal(&text).unwrap_or_else(|| "the container stopped".to_owned()))
@@ -251,8 +227,7 @@ impl Mongo {
 /// The message of the first fatal line of a `mongod` log.
 fn fatal(log: &str) -> Option<String> {
     let parsed = |line: &str| serde_json::from_str::<serde_json::Value>(line).ok();
-    let lines = log.lines().filter_map(parsed);
-    let mut fatal = lines.filter(|line| line["s"] == "F");
+    let mut fatal = log.lines().filter_map(parsed).filter(|l| l["s"] == "F");
     fatal.find_map(|line| line["msg"].as_str().map(str::to_owned))
 }
 
@@ -262,9 +237,8 @@ fn first_ready(tool: &str) -> Result<Mongo, CliError> {
     let mut ended = Vec::new();
     for image in IMAGES {
         let mut mongo = container(tool, image, super::reach::temp_dir()?)?;
-        match mongo.wait_ready() {
-            // A server that ended has no published port, so the port is read
-            // once it is ready.
+        match mongo.wait_ready(27017) {
+            // A server that ended has no published port, so read it once ready.
             Ok(()) if cfg!(target_os = "linux") => return Ok(mongo),
             Ok(()) => return mongo.publish().map(|()| mongo),
             Err(error) if mongo.ended().is_some() => ended.push(format!("{image}: {error}")),
@@ -288,20 +262,17 @@ impl Drop for Mongo {
     }
 }
 
-/// MongoDB in a container. On Linux it listens on a Unix socket in a mounted
-/// directory and has no network. Docker Desktop on macOS cannot share a Unix
-/// socket with the host, so there it publishes a loopback port.
+/// MongoDB in a container: on Linux on a Unix socket in a mounted directory, with
+/// no network. Docker Desktop on macOS cannot share a socket, so it publishes a port.
 fn container(tool: &str, image: &str, dir: tempfile::TempDir) -> Result<Mongo, CliError> {
     let name = format!("reproit-seeded-{}-mongodb", app::random_token());
-    let linux = cfg!(target_os = "linux");
     let sockets = dir.path().join("mongodb");
     std::fs::create_dir(&sockets).map_err(|e| CliError::io("seeded socket directory", &e))?;
     let mut run = Command::new(tool);
-    // No `--rm`: the log of a server that ended must stay readable. Drop
-    // removes the container.
+    // No `--rm`, so the log of a server that ended stays readable. Drop removes it.
     run.args(["run", "-d", "--name", name.as_str()]);
     run.args(super::reach::labels());
-    let bind = if linux {
+    let bind = if cfg!(target_os = "linux") {
         // The server runs as another user, so it must create its socket in
         // the mounted directory. `z` relabels it for SELinux hosts.
         #[cfg(unix)]
@@ -322,16 +293,14 @@ fn container(tool: &str, image: &str, dir: tempfile::TempDir) -> Result<Mongo, C
         format!("{image} mongod --replSet rs --port 27017 {FAST} {bind} --filePermissions 0777");
     run.args(args.split(' '));
     let url = format!("mongodb://127.0.0.1:27017/?{OPTIONS}");
-    let shell = [
-        tool, "exec", "-i", &name, "sh", "-c", RUN_SCRIPT, "mongosh", &url,
-    ];
+    let mut shell = argv(&[tool, "exec", "-i", &name, "sh", "-c", RUN_SCRIPT]);
+    shell.extend(argv(&["mongosh", &url]));
     // Built first, so an error below still removes the container.
     let mongo = Mongo {
         address: Address::Unix(sockets.join("mongodb-27017.sock")),
-        shell: argv(&shell),
+        shell,
         container: Some((tool.to_owned(), name.clone())),
         process: None,
-        port: 27017,
         documents: Documents::default(),
         schema: String::new(),
         _dir: dir,
@@ -340,9 +309,8 @@ fn container(tool: &str, image: &str, dir: tempfile::TempDir) -> Result<Mongo, C
     Ok(mongo)
 }
 
-/// A ready `mongod` and `mongosh` from the `[seeded] mongodb` directory. It
-/// listens on a Unix socket and on a loopback port, which the replica set
-/// needs to name its member.
+/// A ready `mongod` from the `[seeded] mongodb` directory, on a Unix socket and
+/// a loopback port, which the replica set needs to name its member.
 fn local(bin: &Path, dir: tempfile::TempDir) -> Result<Mongo, CliError> {
     let absent = |program: &&str| !bin.join(program).is_file();
     if let Some(program) = ["mongod", "mongosh"].into_iter().find(absent) {
@@ -355,8 +323,7 @@ fn local(bin: &Path, dir: tempfile::TempDir) -> Result<Mongo, CliError> {
     let listener = std::net::TcpListener::bind("127.0.0.1:0");
     let port = listener.and_then(|l| l.local_addr()).map(|a| a.port());
     let port = port.map_err(|e| CliError::io("a free port for mongod", &e))?;
-    let log = std::fs::File::create(path.join("mongod.log")).map(Stdio::from);
-    let log = log.map_err(|e| CliError::io("seeded server log", &e))?;
+    let log = super::stores::log_file(&path, "mongod.log")?;
     let mut mongod = Command::new(bin.join("mongod"));
     mongod.arg("--dbpath").arg(&data);
     mongod.arg("--unixSocketPrefix").arg(&path);
@@ -364,22 +331,18 @@ fn local(bin: &Path, dir: tempfile::TempDir) -> Result<Mongo, CliError> {
     mongod.args(args.split(' ')).stdout(log);
     let process = mongod.stderr(Stdio::null()).spawn();
     let process = process.map_err(|e| CliError::Replay(format!("mongod: {e}")))?;
-    let socket = path.join(format!("mongodb-{port}.sock"));
-    let url = format!("mongodb://{}/?{OPTIONS}", encoded(&socket));
-    let mongosh = bin.join("mongosh");
-    let mut shell = argv(&["sh", "-c", RUN_SCRIPT]);
-    shell.extend([mongosh.into_os_string(), url.into()]);
     let mut mongo = Mongo {
-        address: Address::Unix(socket),
-        shell,
+        address: Address::Unix(path.join(format!("mongodb-{port}.sock"))),
+        shell: argv(&["sh", "-c", RUN_SCRIPT]),
         container: None,
         process: Some(process),
-        port,
         documents: Documents::default(),
         schema: String::new(),
         _dir: dir,
     };
-    mongo.wait_ready().map(|()| mongo)
+    let mongosh = [bin.join("mongosh").into_os_string(), mongo.url().into()];
+    mongo.shell.extend(mongosh);
+    mongo.wait_ready(port).map(|()| mongo)
 }
 
 /// A socket path as the host of a MongoDB URL: percent-encoded.

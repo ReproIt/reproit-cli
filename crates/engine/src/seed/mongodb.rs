@@ -1,12 +1,7 @@
-//! The MongoDB seed part (decision 228). `Documents::of` collects the read
-//! documents by `_id`, and `Documents::script` writes them. `incomplete`
-//! applies decision 96: a read by `_id` or a unique index (decision 293), of a
-//! collection read in full, with its recorded result, or with the documents of
-//! its answer (decision 268) proves that no unread document changed it.
-//! The CLI runs the server: nothing here does I/O.
+//! The MongoDB seed part (decision 228): the read documents, their script, and
+//! `incomplete` (decisions 96, 268, and 293). No I/O: the CLI runs the server.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 
 use reproit_record::limits::SEEDED_ROWS;
 use reproit_record::{Call, Capture, Operation, System};
@@ -19,8 +14,7 @@ use crate::serve::{Divergence, SeededCall};
 
 /// Commands whose result depends on which documents match their filter.
 const READS: &str = "find aggregate count distinct findAndModify update delete";
-/// Pipeline stages that return each document whole, so the documents of an
-/// `aggregate` with only these stages are documents of its collection.
+/// Stages after which an `aggregate` still gives whole documents of its collection.
 const WHOLE: &[&str] = &["$match", "$sort", "$limit", "$skip"];
 /// Pipeline stages that read another collection.
 const JOINS: &[&str] = &["$lookup", "$graphLookup", "$unionWith"];
@@ -35,15 +29,14 @@ const BROKEN_CODES: &[i64] = &[6, 7, 89, 91, 189, 10107, 11600, 11602, 13435, 13
 
 /// A database and a collection.
 pub type Namespace = (String, String);
-type Found = Option<Divergence>;
+pub type Found = Option<Divergence>;
 
 /// The MongoDB state that a capture read, in recorded order.
 #[derive(Clone, Debug, Default)]
 pub struct Documents {
     /// Each seeded document by its namespace and its `_id` as JSON text.
     seeded: BTreeMap<Namespace, BTreeMap<String, Document>>,
-    /// The `_id` of each document that a recorded write made first. Replay
-    /// makes it again, so it is not seeded.
+    /// `_id` values that a recorded write made first: replay makes them, not the seed.
     created: BTreeSet<(Namespace, String)>,
     /// Collections that a `find` with no filter read to the end.
     full: BTreeSet<Namespace>,
@@ -58,10 +51,11 @@ pub struct Documents {
     places: BTreeMap<String, String>,
     /// The type classes of each field by namespace (decision 311).
     types: BTreeMap<Namespace, Types>,
+    /// The open cursors of recorded reads by their id, while `of` reads.
+    cursors: BTreeMap<String, Cursor>,
 }
 
-/// One seeded document: its fields with the first recorded value, in the
-/// order of the app's document.
+/// One seeded document: the first recorded value of each field, in the app's order.
 #[derive(Clone, Debug, Default)]
 struct Document {
     fields: Map<String, Value>,
@@ -77,7 +71,7 @@ struct Command<'a> {
 }
 
 /// An open cursor of a recorded `find` or `aggregate`.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Cursor {
     ns: Option<Namespace>,
     /// Its documents are whole documents of the collection.
@@ -95,7 +89,6 @@ impl Documents {
             places: reach::places(capture),
             ..Documents::default()
         };
-        let mut cursors = BTreeMap::new();
         for operation in operations {
             for effect in &operation.effects {
                 let (Some(command), key) = (command(&effect.call), effect.call.key()) else {
@@ -110,7 +103,7 @@ impl Documents {
                 let results = documents.results.entry(place).or_default();
                 results.push(state(effect.result()));
                 if let Some(reply) = effect.result()["ok"].get("reply") {
-                    documents.read(&command, &key, reply, &mut cursors);
+                    documents.read(&command, &key, reply);
                 }
             }
         }
@@ -127,9 +120,8 @@ impl Documents {
         self.seeded.values().map(BTreeMap::len).sum()
     }
 
-    /// Keeps the classes of a recorded call: in equality filters (a value,
-    /// `$eq`, or `$in`), inserted documents, and a `findAndModify` value. A
-    /// cursor batch keeps its classes in `batch`.
+    /// Keeps the classes of equality filters (a value, `$eq`, or `$in`),
+    /// inserted documents, and a `findAndModify` value. `page` keeps a batch.
     fn typed(&mut self, command: &Command, result: &Value) {
         let Some(ns) = &command.ns else { return };
         let held = self.types.entry(ns.clone()).or_default();
@@ -137,9 +129,8 @@ impl Documents {
             for (name, value) in filter.iter().filter(|(name, _)| !name.starts_with('$')) {
                 let one = std::slice::from_ref(value.get("$eq").unwrap_or(value));
                 let values = value.get("$in").map_or(one, items).iter();
-                held.entry(name.clone())
-                    .or_default()
-                    .extend(values.filter_map(class));
+                let classes = values.filter_map(class);
+                held.entry(name.clone()).or_default().extend(classes);
             }
         }
         let value = &result["ok"]["reply"]["value"];
@@ -165,15 +156,14 @@ impl Documents {
         seeded || self.created.contains(&(ns.clone(), id.to_owned()))
     }
 
-    fn read(&mut self, command: &Command, call_key: &str, reply: &Value, cursors: &mut Cursors) {
+    fn read(&mut self, command: &Command, call_key: &str, reply: &Value) {
         let (body, ns) = (command.body, command.ns.as_ref());
         match command.op.as_str() {
             "insert" => self.made(ns, items(&body["documents"])),
             "update" => self.made(ns, items(&reply["upserted"])),
             "findAndModify" => match reply["lastErrorObject"].get("upserted") {
                 Some(id) => self.made(ns, &[json!({"_id": id})]),
-                // With `new` the value is the document after the change, so
-                // the state before it is not known.
+                // With `new` the value is after the change: the state before is unknown.
                 None if !truthy(&body["new"]) => {
                     let partial = !is_empty(&body["fields"]);
                     self.place(ns, &reply["value"], partial, call_key);
@@ -181,38 +171,29 @@ impl Documents {
                 None => {}
             },
             "find" | "aggregate" => {
-                let whole = whole(command);
                 let partial = command.op == "find" && !is_empty(&body["projection"]);
                 let cut = ["limit", "skip"].iter().any(|f| !body[f].is_null());
                 let full = command.op == "find" && !partial && !cut && is_empty(&body["filter"]);
                 let cursor = Cursor {
                     ns: ns.cloned(),
-                    whole,
+                    whole: whole(command),
                     partial,
                     full,
                 };
-                self.page(cursor, &reply["cursor"], "firstBatch", call_key, cursors);
+                self.page(cursor, &reply["cursor"], "firstBatch", call_key);
             }
             "getMore" => {
-                if let Some(cursor) = cursors.remove(&body["getMore"].to_string()) {
-                    self.page(cursor, &reply["cursor"], "nextBatch", call_key, cursors);
+                if let Some(cursor) = self.cursors.remove(&body["getMore"].to_string()) {
+                    self.page(cursor, &reply["cursor"], "nextBatch", call_key);
                 }
             }
             _ => {}
         }
     }
 
-    /// Places the documents of a batch, then keeps a cursor that has more
-    /// batches. A cursor of a full read that ends marks its collection as
-    /// read in full.
-    fn page(
-        &mut self,
-        cursor: Cursor,
-        reply: &Value,
-        batch: &str,
-        key: &str,
-        cursors: &mut Cursors,
-    ) {
+    /// Places the documents of a batch and keeps a cursor with more batches.
+    /// A full read that ends marks its collection as read in full.
+    fn page(&mut self, cursor: Cursor, reply: &Value, batch: &str, key: &str) {
         for document in items(&reply[batch]).iter().filter(|_| cursor.whole) {
             if let Some(ns) = &cursor.ns {
                 add(self.types.entry(ns.clone()).or_default(), "", document, 0);
@@ -223,7 +204,7 @@ impl Documents {
         let number = id.get("$numberLong").and_then(Value::as_str);
         let ended = id.as_i64() == Some(0) || number == Some("0") || id.is_null();
         if !ended {
-            cursors.insert(id.to_string(), cursor);
+            self.cursors.insert(id.to_string(), cursor);
         } else if let (true, Some(ns)) = (cursor.full, cursor.ns) {
             self.full.insert(ns);
         }
@@ -261,36 +242,26 @@ impl Documents {
             let value = fields[*name].clone();
             seeded.fields.entry((*name).clone()).or_insert(value);
         }
-        // The first read, or the first whole document, gives the app's field
-        // order. The fields of other reads follow.
+        // The first read, or the first whole document, gives the field order.
         let first = new || (was_partial && !partial);
         let mut names: Vec<String> = order.into_iter().filter(|_| first).cloned().collect();
         names.append(&mut seeded.order);
+        names.extend(seeded.fields.keys().cloned());
         let mut seen = BTreeSet::new();
         names.retain(|name| seen.insert(name.clone()));
-        let missing = seeded.fields.keys().filter(|name| !seen.contains(*name));
-        names.extend(missing.cloned());
         seeded.order = names;
     }
 
     /// A `mongosh` script that upserts each seeded document by `_id`, with
     /// document validation off, as Postgres seeds with foreign keys off.
-    /// MongoDB indexes a missing field as null, so each field of a unique
-    /// index that a document lacks gets a stand-in from its `_id` (decision
-    /// 319). A sparse or partial index skips such a document.
+    /// MongoDB indexes a missing field as null, so a missing field of a unique
+    /// index gets a stand-in from the `_id` (decision 319).
     pub fn script(&self) -> String {
-        let mut data = String::from("[");
-        for (index, ((database, collection), documents)) in self.seeded.iter().enumerate() {
-            let comma = if index == 0 { "" } else { "," };
-            let (database, collection) = (quoted(database), quoted(collection));
-            let _ = write!(data, "{comma}[{database},{collection},[");
-            for (at, document) in documents.values().enumerate() {
-                data.push_str(if at == 0 { "" } else { "," });
-                write_document(&document.fields, &document.order, &mut data);
-            }
-            data.push_str("]]");
+        let mut data = Vec::new();
+        for ((db, name), documents) in &self.seeded {
+            let documents = list(documents.values().map(|d| object(&d.fields, &d.order)));
+            data.push(format!("[{},{},{documents}]", quoted(db), quoted(name)));
         }
-        data.push(']');
         format!(
             "const data = EJSON.parse({}, {{ relaxed: false }});\n{STAND_INS}\
              for (const [name, collection, documents] of data) {{\n\
@@ -300,13 +271,12 @@ impl Documents {
              replacement: standIns(doc, fields), upsert: true }} }}));\n\
              \x20 target.bulkWrite(writes, {{ ordered: true, bypassDocumentValidation: true }});\n\
              }}\n",
-            quoted(&data)
+            quoted(&list(data.into_iter()))
         )
     }
 
-    /// The first reason the live MongoDB calls can depend on documents that
-    /// the capture never read, if any. `rows` are the rows and cache keys
-    /// that the other seed parts write: all share `SEEDED_ROWS`.
+    /// The first reason the live MongoDB calls can depend on unread documents, if
+    /// any. `rows` (the other seed parts' rows and cache keys) share `SEEDED_ROWS`.
     pub fn incomplete(&self, calls: &[SeededCall], rows: usize) -> Option<Divergence> {
         let count = self.count() + rows;
         if count > SEEDED_ROWS {
@@ -326,10 +296,9 @@ impl Documents {
             let nth = places.next(live);
             let key = (live.operation_id.to_string(), live.call.key());
             let recorded = self.results.get(&key).and_then(|list| list.get(nth));
-            let same = recorded.is_some_and(|recorded| *recorded == state(&live.result));
-            (!same)
-                .then(|| replayed.call_incomplete(live, &command))
-                .flatten()
+            let changed = recorded.is_none_or(|recorded| *recorded != state(&live.result));
+            let found = changed.then(|| replayed.call_incomplete(live, &command));
+            found.flatten()
         })
     }
 
@@ -394,9 +363,8 @@ impl Documents {
             let unread = Some((Unread::Documents(ns.0.clone(), ns.1.clone()), found));
             return Some(Divergence::at(reason, operation, call, unread));
         }
-        Some(Divergence::text(format!(
-            "{reason}. Change the query and record the failure again"
-        )))
+        let reason = format!("{reason}. Change the query and record the failure again");
+        Some(Divergence::text(reason))
     }
 
     /// True when the filter fixes a unique index of each found document, and
@@ -419,9 +387,8 @@ impl Documents {
         let fields = projection.and_then(Value::as_object);
         let fields = fields.filter(|fields| fields.values().all(truthy));
         let wanted: Option<Vec<&String>> = fields.map(|f| f.keys().filter(named).collect());
-        let lacks = |doc: &Document| match &wanted {
-            Some(fields) => fields.iter().any(|f| !doc.fields.contains_key(*f)),
-            None => true,
+        let lacks = |doc: &Document| {
+            (wanted.as_ref()).is_none_or(|f| f.iter().any(|f| !doc.fields.contains_key(*f)))
         };
         let seeded = self.seeded.get(ns)?;
         let mut found = returned(live).filter_map(|d| seeded.get(&d.get("_id")?.to_string()));
@@ -435,24 +402,33 @@ impl Documents {
     }
 }
 
-type Cursors = BTreeMap<String, Cursor>;
-
-/// Checks the documents of an answer for a read where seeded replay stopped
-/// (decision 268): no two may have the same `_id`, and each field keeps the
-/// BSON type class that the capture recorded for it (decision 311). A document
-/// that the capture read or made keeps its recorded fields (decision 293).
-pub fn answer_documents(
-    capture: &Capture,
-    ns: &Namespace,
-    result: &Value,
-) -> Result<Value, String> {
-    let documents = items(&result["ok"]["documents"]);
+/// Checks the documents of an answer where seeded replay stopped (decision
+/// 268): no two share an `_id`, and each field keeps its recorded BSON type
+/// class (decision 311). A read or made document keeps its fields (decision 293).
+pub fn answer_documents(capture: &Capture, ns: &Namespace, given: &Value) -> Result<Value, String> {
+    let documents = items(&given["ok"]["documents"]);
     let mut seen = BTreeSet::new();
     let mut ids = documents.iter().map(|d| d["_id"].to_string());
     if let Some(at) = ids.position(|id| !seen.insert(id)) {
         return Err(format!("document {at} has the _id of an earlier document"));
     }
-    mismatch(&Documents::of(capture), ns, documents).map_or_else(|| Ok(result.clone()), Err)
+    let types = Documents::of(capture).types;
+    let mismatch = documents.iter().enumerate().find_map(|(at, document)| {
+        let mut answered = Types::new();
+        add(&mut answered, "", document, 0);
+        answered.into_iter().find_map(|(path, classes)| {
+            let held = types.get(ns)?.get(&path)?;
+            let class = classes.into_iter().find(|class| !held.contains(class))?;
+            let held = held.iter().copied().collect::<Vec<_>>().join(" or ");
+            Some(format!(
+                "document {at}: {path} is {class}, but the capture holds it as {held} in {}.{}, \
+                 and MongoDB matches no value of another type. Write it as MongoDB stores it, \
+                 in Extended JSON such as {{\"$oid\": \"<hex>\"}} or {{\"$date\": \"<time>\"}}",
+                ns.0, ns.1
+            ))
+        })
+    });
+    mismatch.map_or_else(|| Ok(given.clone()), Err)
 }
 
 /// The documents of a live read: its batch, or the value of a `findAndModify`.
@@ -485,11 +461,9 @@ fn command(call: &Call) -> Option<Command<'_>> {
     let statement: Value = serde_json::from_str(statement).ok()?;
     let database = statement["db"].as_str()?;
     let collection = statement["collection"].as_str();
-    Some(Command {
-        ns: collection.map(|c| (database.to_owned(), c.to_owned())),
-        op: statement["op"].as_str()?.to_owned(),
-        body: params.first()?,
-    })
+    let ns = collection.map(|c| (database.to_owned(), c.to_owned()));
+    let (op, body) = (statement["op"].as_str()?.to_owned(), params.first()?);
+    Some(Command { ns, op, body })
 }
 
 /// A result without the fields that a new server or cursor changes.
@@ -499,14 +473,12 @@ fn state(result: &Value) -> Value {
     if let Some(reply) = reply.and_then(Value::as_object_mut) {
         reply.retain(|field, _| !listed(SERVER_FIELDS, field));
         if let Some(cursor) = reply.get_mut("cursor").and_then(Value::as_object_mut) {
-            cursor.remove("id");
-            cursor.remove("$keys");
+            cursor.retain(|field, _| field != "id" && field != "$keys");
         }
     }
     result
 }
 
-/// The filters that choose the documents of a read command.
 fn filters<'a>(command: &Command<'a>) -> Vec<&'a Value> {
     let body = command.body;
     let first = items(&body["pipeline"]).first();
@@ -567,45 +539,34 @@ fn ordered_keys(fields: &Map<String, Value>) -> Vec<&String> {
     names
 }
 
-fn write_document(fields: &Map<String, Value>, order: &[String], out: &mut String) {
-    out.push('{');
-    let named = order.iter().filter_map(|n| Some((n, fields.get(n)?)));
-    for (index, (name, value)) in named.enumerate() {
-        out.push_str(if index == 0 { "" } else { "," });
-        let _ = write!(out, "{}:", quoted(name));
-        write_value(value, out);
-    }
-    out.push('}');
+fn object<'a>(fields: &Map<String, Value>, order: impl IntoIterator<Item = &'a String>) -> String {
+    let named = order.into_iter().filter_map(|n| Some((n, fields.get(n)?)));
+    let named = named.map(|(name, value)| format!("{}:{}", quoted(name), value_text(value)));
+    format!("{{{}}}", named.collect::<Vec<_>>().join(","))
 }
 
 /// Extended JSON text in the app's key order. A type wrapper that redaction
 /// masked inside gives the mask, as the SDK reads it in replay.
-fn write_value(value: &Value, out: &mut String) {
+fn value_text(value: &Value) -> String {
     match value {
         Value::Object(fields) => {
             let keys = ordered_keys(fields);
             let wrapper = keys.first().is_some_and(|k| k.starts_with('$'));
-            if let Some(mask) = masked(value).filter(|_| wrapper) {
-                out.push_str(&quoted(&mask));
-                return;
+            match masked(value).filter(|_| wrapper) {
+                Some(mask) => quoted(&mask),
+                None => object(fields, keys),
             }
-            let order: Vec<String> = keys.into_iter().cloned().collect();
-            write_document(fields, &order, out);
         }
-        Value::Array(list) => {
-            out.push('[');
-            for (index, item) in list.iter().enumerate() {
-                out.push_str(if index == 0 { "" } else { "," });
-                write_value(item, out);
-            }
-            out.push(']');
-        }
-        other => out.push_str(&other.to_string()),
+        Value::Array(items) => list(items.iter().map(value_text)),
+        other => other.to_string(),
     }
 }
 
-/// `mongosh` code that fills each field of a unique index that a document
-/// lacks. A missing collection has no index, and a dotted field is left out.
+fn list(texts: impl Iterator<Item = String>) -> String {
+    format!("[{}]", texts.collect::<Vec<_>>().join(","))
+}
+
+/// A missing collection has no index, and a dotted field gets no stand-in.
 const STAND_INS: &str = "const uniqueFields = (target) => { let all = [];
   try { all = target.getIndexes(); } catch (error) { all = []; }
   const unique = all.filter((i) => i.unique && !i.sparse && !i.partialFilterExpression);
@@ -627,46 +588,21 @@ fn quoted(text: &str) -> String {
     Value::String(text.to_owned()).to_string()
 }
 
-// The BSON types of an answer (decision 311). MongoDB matches a value only
-// with a stored value of the same type class: a string never matches an
-// `ObjectId`, and all numbers match each other.
-
 /// The server stops nesting at 100 levels.
 const DEPTH: usize = 100;
 const DOCUMENT: &str = "a document";
 
-/// The class names of each field path of one collection.
+/// The BSON type classes of each field path of one collection (decision 311).
+/// MongoDB matches a value only with a stored value of the same class: a
+/// string never matches an `ObjectId`, and all numbers match each other.
 type Types = BTreeMap<String, BTreeSet<&'static str>>;
-
-/// The first field of an answered document with a class that the capture
-/// never held for that field of `ns`, as a reason.
-fn mismatch(documents: &Documents, ns: &Namespace, answer: &[Value]) -> Option<String> {
-    let held = documents.types.get(ns)?;
-    answer.iter().enumerate().find_map(|(at, document)| {
-        let mut answered = Types::new();
-        add(&mut answered, "", document, 0);
-        answered.into_iter().find_map(|(path, classes)| {
-            let held = held.get(&path)?;
-            let class = classes.into_iter().find(|class| !held.contains(class))?;
-            let held = held.iter().copied().collect::<Vec<_>>().join(" or ");
-            Some(format!(
-                "document {at}: {path} is {class}, but the capture holds it as {held} in {}.{}, \
-                 and MongoDB matches no value of another type. Write it as MongoDB stores it, \
-                 in Extended JSON such as {{\"$oid\": \"<hex>\"}} or {{\"$date\": \"<time>\"}}",
-                ns.0, ns.1
-            ))
-        })
-    })
-}
 
 /// The class of each field by its dotted path, also in nested documents.
 fn add(types: &mut Types, prefix: &str, document: &Value, depth: usize) {
-    let fields = document
-        .as_object()
-        .filter(|_| depth <= DEPTH)
-        .into_iter()
-        .flatten();
-    for (name, value) in fields.filter(|(name, _)| *name != "$keys") {
+    let Some(fields) = document.as_object().filter(|_| depth <= DEPTH) else {
+        return;
+    };
+    for (name, value) in fields.iter().filter(|(name, _)| *name != "$keys") {
         let (path, Some(class)) = (format!("{prefix}{name}"), class(value)) else {
             continue;
         };
@@ -677,13 +613,11 @@ fn add(types: &mut Types, prefix: &str, document: &Value, depth: usize) {
     }
 }
 
-/// The type class of MongoDB's comparison order. None for null, which also
-/// matches a missing field, an array, which matches by its items, a mask,
-/// which hides the type, and an operator.
+/// The type class of MongoDB's comparison order. None for null (it matches a
+/// missing field), an array (it matches by its items), a mask, and an operator.
 fn class(value: &Value) -> Option<&'static str> {
-    let first = value
-        .as_object()
-        .and_then(|f| ordered_keys(f).first().map(|k| k.as_str()));
+    let keys = value.as_object().map(ordered_keys).unwrap_or_default();
+    let first = keys.first().map(|k| k.as_str());
     let wrapper = first.filter(|key| key.starts_with('$'));
     match (value, wrapper) {
         (Value::Null | Value::Array(_), _) => None,
