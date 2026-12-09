@@ -9997,3 +9997,46 @@ for each.
       install test passed on strix, the DGX (glibc and musl each), Windows,
       and the Mac. setup.txt and the global CLI on the trial machine name
       this build.
+
+331. **Replay sends an HTTP operation to the server of the middleware.**
+    Trial 53 (Fastify 5, ESM, pino): `GET /debug/throw` always throws and
+    answered 500 in production, but `reproit fix` gave `incomplete
+    (recorded): status 200`. The error-log, SIGKILL, and OOM captures of
+    the same app gave `incomplete` too.
+    - **Repeat.** `sdk-ts/test/second-server.test.ts` records the trial
+      shape with the CLI of this source: the capture is `failure 500 GET
+      /debug/throw`, and `fix` gives `incomplete`, `status 200`, for
+      Fastify and for Express.
+    - **Cause.** The app runs a helper HTTP server in the same process
+      (the enrichment stub) and calls its `listen` before `app.listen`. In
+      replay mode `serve.ts` ran every operation on the first server that
+      called `listen`. The helper answered 200, no middleware reported an
+      outcome, and after 2 s the dispatcher took the helper's response as
+      the outcome. A later `listen` also got no callback and no
+      `listening` event, so `await app.listen()` never returned in replay.
+      The record path of decisions 326 to 328 is not involved. The trials
+      before 53 had one server, so this was not a regression of this
+      build.
+    - **Rule.** An HTTP operation replays on the server that the SDK
+      middleware runs on, as in production. The Fastify plugin marks
+      `instance.server`. An `express()` middleware is marked, and `listen`
+      marks a server whose Express app holds it in its own stack. Each
+      `listen` in replay mode now calls back and emits `listening`, and
+      only the first starts the replay loop. When the middleware exists
+      and none of its servers listens yet, an operation waits for one, at
+      most 10 s, then takes the first server. Without the middleware the
+      first server serves, as before.
+    - **Rejected.** The listen order or port of the server in the capture:
+      a record format change in core for a fact the SDK knows from the
+      framework. The last server that listens: a metrics server can listen
+      after the app.
+    - **Tests.** `second-server.test.ts`: a throw with a helper server
+      that listens after the Fastify plugin, before it, and before an
+      Express app. Each gives `still_fails`. All three gave `incomplete` on
+      the code before this decision.
+    - **Open.** In the test fixture, `app.log.error` in a Fastify route
+      that answers 200 made a `success` capture, not an `error_log`
+      failure. The trial app made one. The cause is not known yet. This change
+      does not touch the record path.
+    - **Where.** `sdk-ts/src/serve.ts`, `sdk-ts/src/middleware/fastify.ts`,
+      and `express.ts`.

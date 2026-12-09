@@ -20,7 +20,7 @@ import {
   operations,
   sampleRequest,
 } from "../mode.ts";
-import { NAME_HEADER, OPERATION_HEADER, reportOutcome } from "../serve.ts";
+import { markAppServer, NAME_HEADER, OPERATION_HEADER, reportOutcome } from "../serve.ts";
 import { type HttpInput, httpInput, httpOutcome, journalBegin, unwatchBody, watchBody } from "./begin.ts";
 
 interface FastifyRequest {
@@ -43,6 +43,7 @@ type Done = (error?: Error | null, value?: unknown) => void;
 interface FastifyInstance {
   addHook(name: string, hook: (...args: never[]) => void): void;
   log?: unknown;
+  server?: unknown;
 }
 
 interface State {
@@ -118,6 +119,9 @@ export function fastify(instance: FastifyInstance, _options: unknown, done: (err
   instance.addHook("onSend", onSend);
   instance.addHook("onError", onError);
   instance.addHook("onResponse", onResponse);
+  // Replay sends each operation to this server, not to another one in the
+  // process that listened first (decision 331).
+  markAppServer(instance.server);
   // `Fastify({ logger: true })` logs with the pino of Fastify's own
   // dependency. Its request loggers are children of this one.
   guarded(() => hookLogger(instance.log));

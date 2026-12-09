@@ -326,6 +326,12 @@ middleware still gives the recorded body (decision 264). A server that
 read the body before the middleware there, the SDK warns once with the fix
 and the capture is `incomplete`.
 
+Replay mode runs each HTTP operation on the server of the middleware: the
+Fastify plugin marks its instance server, and `listen` marks a server whose
+Express app holds `express()`. A helper server in the same process that
+listens first does not get the operations (decision 331). Without the
+middleware, the first server that listens serves.
+
 When a library changes so that a patch cannot attach, the SDK does not patch
 it, logs one warning, and marks every capture of the process `incomplete`. It
 never changes app behavior.
