@@ -99,10 +99,7 @@ fn next_free(form: Form, n: &mut u64, held: &BTreeSet<String>) -> Option<Value> 
 pub(super) fn unread(schema: &Schema, seeded: &Rows, form: fn(&str) -> Form) -> Rows {
     let mut stand_ins = Rows::new();
     for (name, rows) in seeded {
-        let Some(table) = schema.tables.get(name) else {
-            continue;
-        };
-        for column in keyed_columns(table) {
+        for column in schema.tables.get(name).into_iter().flat_map(keyed_columns) {
             let kind = form(&column.type_name);
             let held = rows.values().filter_map(|r| key_text(r.get(&column.name)?));
             let held: BTreeSet<String> = held.collect();
@@ -133,11 +130,6 @@ fn keyed_columns(table: &Table) -> impl Iterator<Item = &Column> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StandIns(BTreeMap<String, (u64, Form)>);
 
-/// True for a form that cannot hold the text of a mask.
-fn typed(form: Form) -> bool {
-    !matches!(form, Form::Text | Form::Fixed)
-}
-
 /// The text of the `n`th stand-in of a form, as a parameter or a text column takes it.
 fn text(form: Form, n: u64) -> Option<String> {
     nth(form, n).and_then(|value| key_text(&value))
@@ -165,15 +157,16 @@ impl StandIns {
             for (name, value) in row {
                 let kind = column(table, name).map(|c| form(&c.type_name));
                 let mask = value.as_str().filter(|text| is_masked(text));
-                match (mask, kind.filter(|f| typed(*f))) {
+                // Only a form that cannot hold the text of a mask takes a stand-in.
+                let typed = kind.filter(|f| !matches!(f, Form::Text | Form::Fixed));
+                match (mask, typed) {
                     (Some(mask), Some(kind)) => _ = masks.entry(mask).or_insert(kind),
                     (Some(_), None) => {}
                     (None, _) => held.extend(key_text(value)),
                 }
             }
         }
-        let mut stand_ins = StandIns::default();
-        let mut n = 0_u64;
+        let (mut stand_ins, mut n) = (StandIns::default(), 0_u64);
         for (mask, kind) in masks {
             let many = "the capture holds more masked values than a column type has stand-ins";
             next_free(kind, &mut n, &held).ok_or_else(|| many.to_owned())?;

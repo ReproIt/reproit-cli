@@ -100,10 +100,8 @@ fn read(mut file: &File) -> Seen {
     }
     let mut seen: Seen = serde_json::from_slice(&bytes).unwrap_or_default();
     seen.retain(|key, _| key.chars().count() <= KEY_CHARS);
-    if seen.len() > CRASH_GROUPS {
-        return Seen::new();
-    }
-    seen
+    let seen = Some(seen).filter(|seen| seen.len() <= CRASH_GROUPS);
+    seen.unwrap_or_default()
 }
 
 fn write(mut file: &File, seen: &Seen) -> std::io::Result<()> {

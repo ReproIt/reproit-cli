@@ -35,8 +35,7 @@ pub use schema::{Column, SCHEMA_QUERY, Schema, Sequence, Table};
 use schema::{same_key, unique_keys};
 pub use stand_in::StandIns;
 
-/// What an answer gives for a read where seeded replay stopped (decisions
-/// 178 and 268).
+/// What an answer gives for a read where seeded replay stopped (decisions 178 and 268).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Unread {
     /// Rows of a table.
@@ -133,8 +132,7 @@ impl Recorded {
         let sql = |s: System| matches!(s, System::Postgres | System::Mysql).then_some(s);
         let target = std::iter::once(&capture.target).chain(operations.iter().copied());
         let mut effects = target.flat_map(|operation| &operation.effects);
-        let found = effects.find_map(|e| sql(e.call.statement()?.0));
-        recorded.system = found.unwrap_or_default();
+        recorded.system = (effects.find_map(|e| sql(e.call.statement()?.0))).unwrap_or_default();
         let system = recorded.system;
         // Each seed part takes the calls of its own system.
         for effect in operations.iter().flat_map(|operation| &operation.effects) {
@@ -353,11 +351,8 @@ fn words(sql: &str) -> Vec<String> {
             let word: String = chars.by_ref().take_while(|c| *c != '"').collect();
             words.push(word.to_ascii_lowercase());
         } else if in_word(&c) || c == '$' {
-            let mut word = c.to_string();
-            while let Some(next) = chars.next_if(in_word) {
-                word.push(next);
-            }
-            words.push(word.to_ascii_lowercase());
+            let rest: String = std::iter::from_fn(|| chars.next_if(in_word)).collect();
+            words.push(format!("{c}{rest}").to_ascii_lowercase());
         }
     }
     words

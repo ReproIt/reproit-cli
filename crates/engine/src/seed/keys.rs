@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use super::{Schema, Table, key_text, seed_value, unique_keys};
 
 /// Values by column: a table row, or the values that a query binds.
-type Row = Map<String, Value>;
+pub(super) type Row = Map<String, Value>;
 
 /// One table row from one result row of a recorded read.
 #[derive(Clone, Debug)]
@@ -22,13 +22,6 @@ pub(super) struct Read {
     pub bound: Row,
     /// The call key of the read, so a replay can name it.
     pub call_key: String,
-}
-
-impl Read {
-    /// The row, with the bound value of each unique key column of `table` that it did not return.
-    pub fn keyed(&self, table: Option<&Table>) -> Row {
-        with_bound(table, self.columns.clone(), &self.bound)
-    }
 }
 
 /// The parameter values that a one-table read binds with `column = $n`.

@@ -199,10 +199,8 @@ fn leaves(capture: &Capture) -> Vec<Leaf> {
         let shape = effect.call.shape();
         let count = occurrences.entry(shape.clone()).or_default();
         *count += 1;
-        let group = match *count {
-            1 => format!("effect {shape}"),
-            n => format!("effect#{n} {shape}"),
-        };
+        let nth = (*count > 1).then(|| format!("#{count}"));
+        let group = format!("effect{} {shape}", nth.unwrap_or_default());
         walk(&group, &json!("present"), &mut out);
         if ![EffectKind::Clock, EffectKind::Random, EffectKind::Spawn].contains(&effect.kind()) {
             let call = serde_json::to_value(&effect.call).unwrap_or_default();
